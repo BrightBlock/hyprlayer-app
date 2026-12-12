@@ -26,18 +26,18 @@ reqwest = { version = "0.12", default-features = false }
 gpui = { package = "gpui-pre", version = "=0.3.16", features = ["test-support"], optional = true }
 gpui-component = { version = "=0.13.0", optional = true }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", optional = true }
-hyprlayer-client = { path = "../hyprlayer-client", optional = true }
+hyprlayer-client = { path = "../hyprlayer-client" }
 hyprlayer-desktop = { path = "../hyprlayer-desktop", optional = true }
 hyprlayer-ui = { path = "../hyprlayer-ui", optional = true }
 
 [features]
 # The GPUI tier. Off by default so the server's release gate never builds GPUI.
-gpui = ["dep:gpui", "dep:gpui-component", "dep:gpui_apple", "dep:gpui_platform", "dep:hyprlayer-client", "dep:hyprlayer-desktop", "hyprlayer-desktop/test-support", "dep:hyprlayer-ui", "hyprlayer-ui/drive-bridge"]
+gpui = ["dep:gpui", "dep:gpui-component", "dep:gpui_apple", "dep:gpui_platform", "dep:hyprlayer-desktop", "hyprlayer-desktop/test-support", "dep:hyprlayer-ui", "hyprlayer-ui/drive-bridge"]
 
 [dev-dependencies]
 ghostty-vt.workspace = true
-hyprlayer-client = { path = "../hyprlayer-client" }
 vt100 = "0.16"
+log = { version = "0.4", features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -45,7 +45,6 @@ libc = "0.2"
 [[bin]]
 name = "e2e-askpass"
 path = "src/bin/e2e_askpass.rs"
-required-features = ["gpui"]
 
 [[bin]]
 name = "fake-ssh"

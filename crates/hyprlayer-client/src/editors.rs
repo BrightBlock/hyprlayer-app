@@ -470,26 +470,3 @@ fn resolve_icns(app_path: &Path) -> Option<PathBuf> {
     }
     largest.map(|(_, path)| path)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn detect_always_includes_file_manager_first() {
-        let targets = detect();
-        assert!(!targets.is_empty());
-        assert_eq!(targets[0].id, "files");
-        assert!(matches!(targets[0].kind, EditorKind::Files));
-        assert!(targets[0].open_with.is_none());
-    }
-
-    #[test]
-    fn catalog_ids_are_unique() {
-        let mut ids: Vec<&str> = CANDIDATES.iter().map(|c| c.id).collect();
-        ids.sort_unstable();
-        let len = ids.len();
-        ids.dedup();
-        assert_eq!(ids.len(), len, "duplicate candidate id in catalog");
-    }
-}

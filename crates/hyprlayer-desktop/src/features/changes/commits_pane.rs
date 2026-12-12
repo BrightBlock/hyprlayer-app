@@ -131,16 +131,12 @@ impl ChangesPanel {
     pub(super) fn render_commits_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         self.sync_commits_list(cx);
         let panel = cx.entity();
-        #[cfg(test)]
-        let built = self.built_commit_rows.clone();
         list(self.commits_list.clone(), move |ix, _window, cx| {
             let t = tokens(cx);
             let this = panel.read(cx);
             let Some(item) = this.commits_items.get(ix) else {
                 return div().into_any_element();
             };
-            #[cfg(test)]
-            built.set(built.get() + 1);
             match item {
                 CommitRow::Loading => loading(&t),
                 CommitRow::Error(e) => note_for(e, cx).into_any_element(),

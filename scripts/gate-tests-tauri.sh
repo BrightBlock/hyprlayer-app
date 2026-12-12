@@ -14,4 +14,4 @@ hl_zig "$PWD"
 # tauri-build refuses to compile the app without the externalBin sidecar, and
 # src-tauri/binaries/ is gitignored, so a clean checkout has none.
 step node scripts/build-server-sidecar.mjs --debug
-step cargo test -p hyprlayer-app --lib -- --exact tests::typescript_bindings_export
+step cargo run -p hyprlayer-app --example export_bindings

@@ -366,8 +366,7 @@ impl TerminalView {
                     #[cfg(any(
                         debug_assertions,
                         feature = "drive-bridge",
-                        feature = "test-support",
-                        test
+                        feature = "test-support"
                     ))]
                     {
                         const MAX_RECORDED_COPIES: usize = 64;
@@ -380,8 +379,7 @@ impl TerminalView {
                     #[cfg(not(any(
                         debug_assertions,
                         feature = "drive-bridge",
-                        feature = "test-support",
-                        test
+                        feature = "test-support"
                     )))]
                     effects::run(Effect::Copy { text }, cx);
                 }
@@ -729,24 +727,5 @@ pub(super) async fn drain(
         if updated.is_err() {
             return;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A Restart that resumes the conversation leaves the old agent for the server to replace, so
-    /// the new one keeps its reply and tasks; one that can't name it closes the old one first.
-    #[test]
-    fn only_a_resume_of_a_named_conversation_hands_the_old_pty_over() {
-        let resume = |session_id: Option<&str>, resume| PtyLaunchSession {
-            session_id: session_id.map(str::to_string),
-            resume,
-            ..Default::default()
-        };
-        assert!(hands_over(&resume(Some("s2"), true)));
-        assert!(!hands_over(&resume(None, true)), "codex's resume --last");
-        assert!(!hands_over(&resume(Some("s2"), false)), "a fresh start");
     }
 }

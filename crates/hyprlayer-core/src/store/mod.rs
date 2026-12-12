@@ -28,8 +28,6 @@ use crate::error::Result;
 
 pub struct Db {
     conn: Mutex<Connection>,
-    #[cfg(any(test, feature = "test-support"))]
-    session_event_gate: Mutex<Option<std::sync::Arc<sessions::SessionEventGateFn>>>,
 }
 
 impl Db {
@@ -55,8 +53,6 @@ impl Db {
         conn.execute_batch("PRAGMA optimize;")?;
         Ok(Self {
             conn: Mutex::new(conn),
-            #[cfg(any(test, feature = "test-support"))]
-            session_event_gate: Mutex::new(None),
         })
     }
 

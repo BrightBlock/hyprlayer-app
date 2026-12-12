@@ -2142,33 +2142,3 @@ impl RpcClient {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use hyprlayer_proto::Features;
-
-    use super::*;
-
-    #[tokio::test]
-    async fn closing_the_connection_wakes_a_stream_waiting_for_credit() {
-        let outbound = Outbound::new(Features::ALL, false);
-        let tx = StreamTx {
-            outbound: outbound.clone(),
-            stream_id: 1,
-            queue: Arc::new(Credit::new(STREAM_QUEUE_BYTES)),
-            ended: Arc::default(),
-            credit: Arc::new(Credit::new(0)),
-        };
-        let closing = async {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            outbound.close();
-        };
-        let woke = tokio::time::timeout(Duration::from_secs(2), async {
-            tokio::join!(tx.ready(), closing).0.is_none()
-        })
-        .await;
-        assert_eq!(woke, Ok(true), "a closed connection must end the wait");
-    }
-}

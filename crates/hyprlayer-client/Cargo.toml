@@ -8,10 +8,6 @@ repository.workspace = true
 publish = false
 
 [[bin]]
-name = "hyprlayer-askpass"
-path = "src/bin/hyprlayer-askpass.rs"
-
-[[bin]]
 name = "transcript-replay"
 path = "src/bin/transcript-replay.rs"
 
@@ -36,6 +32,3 @@ uuid = { version = "1.23.3", features = ["v4"] }
 png = "0.18"
 base64 = "0.22"
 
-[dev-dependencies]
-hyprlayer-e2e = { path = "../hyprlayer-e2e" }
-tempfile = "3"

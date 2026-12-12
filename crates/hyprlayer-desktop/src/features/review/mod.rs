@@ -315,10 +315,6 @@ pub struct ReviewTab {
     memo: RefCell<Memo>,
     tree_list: gpui::ListState,
     tree_keys: RefCell<Vec<String>>,
-    #[cfg(test)]
-    built_tree_rows: Rc<std::cell::Cell<usize>>,
-    #[cfg(test)]
-    test_review: Option<Entity<ReviewView>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -393,10 +389,6 @@ struct Memo {
     attributed: Option<(AttributionStamp, Rc<attribution::Attribution>)>,
     layout: Option<CachedLayout>,
     threads: Option<(ReviewStamp, Rc<CachedThreads>)>,
-    #[cfg(test)]
-    layout_builds: usize,
-    #[cfg(test)]
-    thread_builds: usize,
 }
 
 type AttributionStamp = (Option<PlanStamp>, LogStamp, String);
@@ -518,10 +510,6 @@ impl ReviewTab {
             memo: RefCell::default(),
             tree_list: gpui::ListState::new(0, gpui::ListAlignment::Top, gpui::px(200.)),
             tree_keys: RefCell::new(Vec::new()),
-            #[cfg(test)]
-            built_tree_rows: Rc::default(),
-            #[cfg(test)]
-            test_review: None,
             _subscriptions: subscriptions,
         }
         .with_goto(cx);
@@ -597,10 +585,6 @@ impl ReviewTab {
     }
 
     fn data<'a>(&self, cx: &'a App) -> Option<&'a ReviewView> {
-        #[cfg(test)]
-        if let Some(review) = &self.test_review {
-            return Some(review.read(cx));
-        }
         self.review.read(cx).last()
     }
 
@@ -879,10 +863,6 @@ impl ReviewTab {
             .collect();
         let cached = Rc::new(CachedThreads { threads, by_root });
         let mut memo = self.memo.borrow_mut();
-        #[cfg(test)]
-        {
-            memo.thread_builds += 1;
-        }
         memo.threads = Some((stamp, cached.clone()));
         cached
     }
@@ -971,10 +951,6 @@ impl ReviewTab {
         let groups = Rc::new(groups);
         let ordered = Rc::new(ordered);
         let mut memo = self.memo.borrow_mut();
-        #[cfg(test)]
-        {
-            memo.layout_builds += 1;
-        }
         memo.layout = Some(CachedLayout {
             stamp,
             groups: groups.clone(),

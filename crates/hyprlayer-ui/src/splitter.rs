@@ -82,39 +82,3 @@ pub fn keyed(
         }
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const SIDEBAR: Extent = Extent {
-        size: 268.0,
-        min: 180.0,
-        max: 360.0,
-        grows: 1.0,
-    };
-
-    #[test]
-    fn arrows_step_and_shift_steps_further() {
-        assert_eq!(keyed_size("right", false, Axis::X, SIDEBAR), Some(284.0));
-        assert_eq!(keyed_size("left", true, Axis::X, SIDEBAR), Some(204.0));
-        let right_panel = Extent {
-            grows: -1.0,
-            ..SIDEBAR
-        };
-        assert_eq!(keyed_size("left", false, Axis::X, right_panel), Some(284.0));
-    }
-
-    #[test]
-    fn sizes_stay_inside_the_range() {
-        let wide = Extent {
-            size: 350.0,
-            ..SIDEBAR
-        };
-        assert_eq!(keyed_size("right", true, Axis::X, wide), Some(360.0));
-        assert_eq!(keyed_size("home", false, Axis::X, wide), Some(180.0));
-        assert_eq!(keyed_size("end", false, Axis::X, wide), Some(360.0));
-        assert_eq!(keyed_size("up", false, Axis::X, wide), None);
-        assert_eq!(keyed_size("up", false, Axis::Y, wide), Some(334.0));
-    }
-}

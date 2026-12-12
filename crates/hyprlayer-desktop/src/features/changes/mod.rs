@@ -12,8 +12,6 @@ mod files_pane;
 mod header;
 mod merge;
 pub(crate) mod ship;
-#[cfg(test)]
-mod tests;
 mod ui;
 
 pub use aside::{
@@ -21,11 +19,7 @@ pub use aside::{
     toggle, PlanAsideKey,
 };
 
-#[cfg(test)]
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-#[cfg(test)]
-use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -260,18 +254,6 @@ pub struct ChangesPanel {
     commits_list: ListState,
     commits_items: Vec<CommitRow>,
     commits_keys: Vec<String>,
-    #[cfg(test)]
-    tree_builds: Cell<usize>,
-    #[cfg(test)]
-    built_change_rows: Rc<Cell<usize>>,
-    #[cfg(test)]
-    built_commit_rows: Rc<Cell<usize>>,
-    #[cfg(test)]
-    test_status: Option<WorktreeGitStatus>,
-    #[cfg(test)]
-    test_commits: Option<Vec<CommitEntry>>,
-    #[cfg(test)]
-    test_gate: Option<Option<ship::Gate>>,
     discarding: bool,
     discard_error: Option<UiError>,
     workstreams: Read<(), Vec<WorkstreamView>>,
@@ -496,18 +478,6 @@ impl ChangesPanel {
             commits_list: ListState::new(0, ListAlignment::Top, gpui::px(200.0)),
             commits_items: Vec::new(),
             commits_keys: Vec::new(),
-            #[cfg(test)]
-            tree_builds: Cell::new(0),
-            #[cfg(test)]
-            built_change_rows: Rc::default(),
-            #[cfg(test)]
-            built_commit_rows: Rc::default(),
-            #[cfg(test)]
-            test_status: None,
-            #[cfg(test)]
-            test_commits: None,
-            #[cfg(test)]
-            test_gate: None,
             discarding: false,
             discard_error: None,
             workstreams,
@@ -635,18 +605,10 @@ impl ChangesPanel {
     }
 
     fn git_status<'a>(&'a self, cx: &'a App) -> Option<&'a WorktreeGitStatus> {
-        #[cfg(test)]
-        if let Some(status) = &self.test_status {
-            return Some(status);
-        }
         self.status.as_ref()?.read(cx).last()
     }
 
     fn commits_slice<'a>(&'a self, cx: &'a App) -> Option<&'a [CommitEntry]> {
-        #[cfg(test)]
-        if let Some(commits) = &self.test_commits {
-            return Some(commits.as_slice());
-        }
         self.commits.as_ref()?.read(cx).last().map(Vec::as_slice)
     }
 

@@ -117,10 +117,6 @@ pub struct PlanView {
     error: Option<UiError>,
     /// Validate, review and ship once an implement session builds this plan.
     lifecycle: Option<Box<dyn PlanLifecycle>>,
-    #[cfg(test)]
-    derive_calls: usize,
-    #[cfg(test)]
-    input_builds: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -229,10 +225,6 @@ impl PlanView {
             checking: BTreeSet::new(),
             error: None,
             lifecycle,
-            #[cfg(test)]
-            derive_calls: 0,
-            #[cfg(test)]
-            input_builds: 0,
             _subscriptions: subscriptions,
         };
         // A quiet session's model may never notify again; `usePlan` parses at render.

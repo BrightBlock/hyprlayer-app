@@ -93,34 +93,6 @@ impl Question {
         &self.pending.request_id
     }
 
-    #[cfg(test)]
-    pub(crate) fn open_other_for_test(
-        &mut self,
-        value: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Entity<InputState> {
-        self.toggle_other(window, cx);
-        let key = &self.pending.questions[self.draft.read(cx).step].question;
-        let input = self
-            .inputs
-            .get(key)
-            .expect("other input opened")
-            .input
-            .clone();
-        input.update(cx, |s, cx| {
-            s.set_value(value, window, cx);
-            s.focus(window, cx);
-        });
-        input
-    }
-
-    #[cfg(test)]
-    pub(crate) fn pick_for_test(&mut self, label: &str, cx: &mut Context<Self>) {
-        self.toggle(label, cx);
-        self.advance(cx);
-    }
-
     pub fn dump(&self, cx: &gpui::App) -> Value {
         let draft = self.draft.read(cx);
         json!({
@@ -615,44 +587,5 @@ fn action(
         button.opacity(0.5).cursor_not_allowed()
     } else {
         button.on_click(handler)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use hyprlayer_core::models::QuestionOption;
-
-    use super::*;
-
-    #[test]
-    fn prose_keeps_markdown_and_line_breaks() {
-        let questions = vec![Asked {
-            question: "Which **plan**?\n- one\n- two\n\n```\ncode\n```".into(),
-            header: String::new(),
-            multi_select: false,
-            options: vec![
-                QuestionOption {
-                    label: "A".into(),
-                    description: "First line\nsecond `line`".into(),
-                },
-                QuestionOption {
-                    label: "B".into(),
-                    description: String::new(),
-                },
-            ],
-        }];
-        assert_eq!(
-            prose_sources(&questions),
-            vec![
-                (
-                    "q0".to_string(),
-                    "Which **plan**?  \n- one  \n- two  \n\n```\ncode\n```".to_string()
-                ),
-                (
-                    "q0:o0".to_string(),
-                    "First line  \nsecond `line`  ".to_string()
-                ),
-            ]
-        );
     }
 }

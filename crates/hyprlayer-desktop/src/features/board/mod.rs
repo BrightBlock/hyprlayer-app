@@ -302,10 +302,6 @@ pub struct BoardView {
     table_tick: Option<gpui::Task<()>>,
     /// The table row the detail column shows: an agent's session or terminal, or a workstream.
     table_selected: Option<String>,
-    #[cfg(test)]
-    pub(super) last_lines: std::cell::RefCell<HashMap<String, Option<String>>>,
-    #[cfg(test)]
-    pub(crate) sync_runs: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -357,10 +353,6 @@ impl BoardView {
             model_observers: HashMap::new(),
             table_tick: None,
             table_selected: None,
-            #[cfg(test)]
-            last_lines: std::cell::RefCell::new(HashMap::new()),
-            #[cfg(test)]
-            sync_runs: 0,
             _subscriptions: subscriptions,
         }
     }
@@ -368,10 +360,6 @@ impl BoardView {
     fn sync_subscriptions(&mut self, cx: &mut Context<Self>) {
         if !self.active {
             return;
-        }
-        #[cfg(test)]
-        {
-            self.sync_runs += 1;
         }
         let Some(project) = self.props.project.clone() else {
             self.cards
@@ -406,11 +394,6 @@ impl BoardView {
 
     pub fn renders(&self) -> u64 {
         self.renders
-    }
-
-    #[cfg(test)]
-    pub(crate) fn last_rendered_line(&self, id: &str) -> Option<String> {
-        self.last_lines.borrow().get(id).cloned().flatten()
     }
 
     pub(crate) fn picker_open(&self) -> bool {

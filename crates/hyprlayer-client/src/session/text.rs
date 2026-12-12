@@ -170,19 +170,3 @@ pub fn split_inline_thinking(text: &str) -> (Option<String>, String) {
         (Some(joined), js_trim(&answer).to_string())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn skill_body_name_splits_unix_and_windows_paths() {
-        let name = |dir: &str| skill_body_name(&format!("{SKILL_BODY_PREFIX} {dir}\n\nbody"));
-        assert_eq!(name("/home/me/.claude/skills/foo").as_deref(), Some("foo"));
-        assert_eq!(
-            name(r"C:\Users\me\.claude\skills\bar").as_deref(),
-            Some("bar")
-        );
-        assert_eq!(name("").as_deref(), Some("skill"));
-    }
-}

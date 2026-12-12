@@ -29,6 +29,11 @@ pub use hyprlayer_client::{
 use crate::client_identity::ClientIdentity;
 use crate::state::AppState;
 
+/// Writes the IPC bindings the frontend imports; `cargo run -p hyprlayer-app --example export_bindings` calls it.
+pub fn export_bindings(path: &std::path::Path) -> Result<(), specta_typescript::Error> {
+    specta_builder().export(specta_typescript::Typescript::default(), path)
+}
+
 fn specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
         .commands(collect_commands![
@@ -905,85 +910,4 @@ fn macos_menu(handle: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<taur
             &help_menu,
         ])
         .build()
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::Value;
-
-    #[test]
-    fn typescript_bindings_export() {
-        std::fs::create_dir_all("../src/lib").expect("frontend src/lib exists");
-        super::specta_builder()
-            .export(
-                specta_typescript::Typescript::default(),
-                "../src/lib/bindings.ts",
-            )
-            .expect("bindings must export cleanly");
-    }
-
-    #[test]
-    fn selected_ipc_commands_stay_registered() {
-        let out = tempfile::NamedTempFile::new().expect("tempfile");
-        super::specta_builder()
-            .export(specta_typescript::Typescript::default(), out.path())
-            .expect("bindings must export cleanly");
-        let bindings = std::fs::read_to_string(out.path()).unwrap();
-        for command in [
-            "getSessionLog:",
-            "answerQuestion:",
-            "setBinaryOverride:",
-            "getAppSettings:",
-            "startGoal:",
-            "listGoals:",
-        ] {
-            assert!(
-                bindings.contains(command),
-                "{command} is missing from the generated bindings"
-            );
-        }
-    }
-
-    fn merge(base: &mut Value, overlay: &Value) {
-        match (base, overlay) {
-            (Value::Object(base), Value::Object(overlay)) => {
-                for (key, value) in overlay {
-                    merge(base.entry(key.clone()).or_insert(Value::Null), value);
-                }
-            }
-            (base, overlay) => *base = overlay.clone(),
-        }
-    }
-
-    #[test]
-    fn platform_configs_merge_into_a_valid_config() {
-        let base: Value = serde_json::from_str(include_str!("../tauri.conf.json"))
-            .expect("tauri.conf.json is valid JSON");
-        for (platform, overlay) in [
-            ("linux", include_str!("../tauri.linux.conf.json")),
-            ("windows", include_str!("../tauri.windows.conf.json")),
-        ] {
-            let overlay: Value =
-                serde_json::from_str(overlay).unwrap_or_else(|e| panic!("{platform}: {e}"));
-            let mut merged = base.clone();
-            merge(&mut merged, &overlay);
-            serde_json::from_value::<tauri::utils::config::Config>(merged)
-                .unwrap_or_else(|e| panic!("{platform} config does not deserialize: {e}"));
-        }
-    }
-
-    #[test]
-    fn linux_min_size_stays_below_the_tiling_squeeze_threshold() {
-        let overlay: Value =
-            serde_json::from_str(include_str!("../tauri.linux.conf.json")).unwrap();
-        let windows = overlay["app"]["windows"]
-            .as_array()
-            .expect("linux config declares app.windows");
-        let main = windows
-            .iter()
-            .find(|w| w["label"] == "main")
-            .expect("linux config declares the main window");
-        assert!(main["minWidth"].as_f64().unwrap() <= 500.0);
-        assert!(main["minHeight"].as_f64().unwrap() <= 400.0);
-    }
 }

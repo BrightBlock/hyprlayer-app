@@ -4,7 +4,6 @@ pub mod agents;
 pub mod attachments;
 mod attribution;
 pub mod avatars;
-pub mod builder;
 mod doc_status;
 pub mod goals;
 pub(crate) mod lead_dirs;
@@ -968,45 +967,6 @@ fn is_agent_socket(path: &std::path::Path) -> bool {
 #[cfg(not(unix))]
 fn is_agent_socket(_: &std::path::Path) -> bool {
     true
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl HyprlayerRuntime {
-    #[doc(hidden)]
-    pub async fn install_opencode_child_for_test(&self, child: crate::process::SupervisedChild) {
-        self.opencode.install_child_for_test(child).await;
-    }
-
-    #[doc(hidden)]
-    pub async fn test_watched_workstreams(&self) -> Vec<String> {
-        let watched = self.watchers.worktree_watch.lock().await;
-        let mut ids: Vec<String> = watched
-            .iter()
-            .filter(|(_, handle)| handle.is_some())
-            .map(|(id, _)| id.clone())
-            .collect();
-        ids.sort();
-        ids
-    }
-
-    /// Test-only raw ingress into a session's actor, for forcing an
-    /// attachment past its lag threshold without a real harness process. Not
-    /// part of the supported facade.
-    #[doc(hidden)]
-    pub async fn test_session_ingress(
-        &self,
-        session_id: &str,
-    ) -> tokio::sync::mpsc::Sender<crate::claude::SessionEvent> {
-        self.session_actors.ingress(session_id).await
-    }
-
-    /// Test-only database access, for seeding a session row directly rather
-    /// than paying for a real git-backed workstream. Not part of the
-    /// supported facade.
-    #[doc(hidden)]
-    pub fn test_db(&self) -> Arc<Db> {
-        self.db.clone()
-    }
 }
 
 fn is_missing_required(status: &BinaryStatus) -> bool {

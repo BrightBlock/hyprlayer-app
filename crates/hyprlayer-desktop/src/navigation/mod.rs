@@ -2381,6 +2381,3 @@ impl Render for Navigation {
             })
     }
 }
-
-#[cfg(test)]
-mod tests;

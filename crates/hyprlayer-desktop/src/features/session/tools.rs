@@ -862,21 +862,6 @@ impl DiffCache {
     pub fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
         self.entries.retain(|(id, _), _| keep(id));
     }
-
-    #[cfg(test)]
-    pub fn computations(&self) -> usize {
-        self.computations
-    }
-}
-
-#[cfg(test)]
-thread_local! {
-    static EDIT_DIFF_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-pub(crate) fn edit_diff_calls() -> usize {
-    EDIT_DIFF_CALLS.with(std::cell::Cell::get)
 }
 
 /// `editDiffFromTool`: an Edit's or a MultiEdit's pairs, hunks between pairs.
@@ -884,8 +869,6 @@ pub fn edit_diff(name: &str, input: &str) -> Option<EditDiff> {
     if !matches!(name, "Edit" | "MultiEdit") {
         return None;
     }
-    #[cfg(test)]
-    EDIT_DIFF_CALLS.with(|c| c.set(c.get() + 1));
     let obj = parse_input(input)?;
     let pair = |o: &Map<String, Value>| (field(o, "old_string"), field(o, "new_string"));
     let pairs: Vec<(String, String)> = match name {
@@ -1126,125 +1109,5 @@ pub fn naming(entry: &super::store::SessionEntry) -> Naming<'_> {
         harness: entry.harness,
         mcp_servers: &entry.view.mcp_servers,
         cwd: None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{is_plan_path, pretty_input, summary, Harness, Naming};
-
-    #[test]
-    fn a_codex_script_previews_on_one_line_and_expands_with_its_lines() {
-        let naming = Naming {
-            harness: Some(Harness::Codex),
-            ..Naming::default()
-        };
-        let command = "/usr/bin/bash -lc 'if true; then \t\n\techo\tone\r\n\nfi\n'";
-        let input = serde_json::json!({ "command": command, "cwd": "/repo" }).to_string();
-        assert_eq!(
-            summary("Bash", &input, naming),
-            "if true; then ⏎ echo one ⏎ fi"
-        );
-        assert_eq!(
-            pretty_input("Bash", &input, naming),
-            "if true; then\n    echo    one\n\nfi"
-        );
-    }
-
-    #[test]
-    fn a_claude_command_row_reads_as_before() {
-        let input = r#"{"command":"git status"}"#;
-        let naming = Naming {
-            harness: Some(Harness::Claude),
-            ..Naming::default()
-        };
-        assert_eq!(summary("Bash", input, naming), "git status");
-        assert_eq!(
-            pretty_input("Bash", input, naming),
-            "{\n  \"command\": \"git status\"\n}"
-        );
-    }
-
-    #[test]
-    fn a_plan_sits_directly_in_plans() {
-        assert!(is_plan_path("/t/shared/plans/2026-06-15-x.md"));
-        assert!(is_plan_path(r"C:\t\shared\plan\x.md"));
-        assert!(!is_plan_path(
-            "/t/shared/plans/assets/2026-11-30-live/README.md"
-        ));
-        assert!(!is_plan_path(r"C:\t\shared\plans\assets\live\README.md"));
-        assert!(!is_plan_path("/t/shared/plans/x.txt"));
-    }
-
-    #[test]
-    fn edit_diff_flat_dp_and_cache_compute_only_on_demand() {
-        use super::{has_edit_diff, DiffCache, DiffKind};
-
-        let edit_input = serde_json::json!({
-            "file_path": "/repo/src/lib.rs",
-            "old_string": "fn a() {}\nfn b() {}\nfn c() {}",
-            "new_string": "fn a() {}\nfn b_new() {}\nfn c() {}\nfn d() {}"
-        })
-        .to_string();
-        assert!(has_edit_diff("Edit", &edit_input));
-        assert!(!has_edit_diff("Read", &edit_input));
-
-        let mut cache = DiffCache::default();
-        assert_eq!(cache.computations(), 0);
-
-        let diff = cache
-            .get_or_compute("tu-1", "Edit", &edit_input)
-            .expect("an edit diff");
-        assert_eq!(cache.computations(), 1);
-        assert_eq!(diff.additions, 2);
-        assert_eq!(diff.deletions, 1);
-        assert!(diff
-            .lines
-            .iter()
-            .any(|l| l.kind == DiffKind::Context && l.text == " fn a() {}"));
-        assert!(diff
-            .lines
-            .iter()
-            .any(|l| l.kind == DiffKind::Del && l.text == "-fn b() {}"));
-        assert!(diff
-            .lines
-            .iter()
-            .any(|l| l.kind == DiffKind::Add && l.text == "+fn b_new() {}"));
-
-        // Second lookup hits the cache without recomputing.
-        let again = cache.get_or_compute("tu-1", "Edit", &edit_input);
-        assert_eq!(again, Some(diff));
-        assert_eq!(cache.computations(), 1);
-
-        // Updated input for the same tool_use_id recomputes instead of serving a stale diff.
-        let updated_input = serde_json::json!({
-            "file_path": "/repo/src/lib.rs",
-            "old_string": "fn a() {}",
-            "new_string": "fn a_v2() {}\nfn b_v2() {}"
-        })
-        .to_string();
-        let updated = cache
-            .get_or_compute("tu-1", "Edit", &updated_input)
-            .expect("recomputed diff");
-        assert_eq!(cache.computations(), 2);
-        assert_eq!(updated.additions, 2);
-        assert_eq!(updated.deletions, 1);
-
-        let multi_input = serde_json::json!({
-            "file_path": "/repo/src/lib.rs",
-            "edits": [
-                { "old_string": "one", "new_string": "ONE" },
-                { "old_string": "two", "new_string": "TWO" }
-            ]
-        })
-        .to_string();
-        assert!(has_edit_diff("MultiEdit", &multi_input));
-        let multi = cache
-            .get_or_compute("tu-2", "MultiEdit", &multi_input)
-            .expect("a multi-edit diff");
-        assert_eq!(cache.computations(), 3);
-        assert_eq!(multi.additions, 2);
-        assert_eq!(multi.deletions, 2);
-        assert!(multi.lines.iter().any(|l| l.kind == DiffKind::Hunk));
     }
 }

@@ -329,18 +329,3 @@ fn spawn(what: &str, mut command: Command) -> Result<(), String> {
     }));
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn spawn_reports_missing_binary_synchronously() {
-        let err = spawn(
-            "opening file in missing app",
-            Command::new("/nonexistent/hyprlayer-missing-binary-for-test"),
-        )
-        .expect_err("missing binary must return an error to the caller");
-        assert!(err.contains("opening file in missing app failed"));
-    }
-}

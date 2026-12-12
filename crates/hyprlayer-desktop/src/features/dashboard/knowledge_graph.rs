@@ -108,10 +108,6 @@ pub struct KnowledgeGraph {
     _pulse: Option<Task<()>>,
     _activation: Subscription,
     _keys: Option<Subscription>,
-    #[cfg(test)]
-    wakes: usize,
-    #[cfg(test)]
-    key_installs: usize,
 }
 
 impl KnowledgeGraph {
@@ -145,10 +141,6 @@ impl KnowledgeGraph {
             _pulse: None,
             _activation: activation,
             _keys: None,
-            #[cfg(test)]
-            wakes: 0,
-            #[cfg(test)]
-            key_installs: 0,
         };
         this.set_active(true, cx);
         this
@@ -157,10 +149,6 @@ impl KnowledgeGraph {
     pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
         if active {
             if self._keys.is_none() {
-                #[cfg(test)]
-                {
-                    self.key_installs += 1;
-                }
                 let this = cx.weak_entity();
                 let nav = self.nav.clone();
                 self._keys = Some(cx.intercept_keystrokes(move |_, window, cx| {
@@ -176,21 +164,6 @@ impl KnowledgeGraph {
             self._keys = None;
             self._pulse = None;
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn keys_installed(&self) -> bool {
-        self._keys.is_some()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn key_install_count(&self) -> usize {
-        self.key_installs
-    }
-
-    #[cfg(test)]
-    pub(crate) fn wake_count(&self) -> usize {
-        self.wakes
     }
 
     fn ensure_grain(&self, cx: &mut Context<Self>) {
@@ -370,10 +343,6 @@ impl KnowledgeGraph {
 
     /// Input keeps a running pulse going as it is, and starts a resting one on a new loop.
     fn wake(&mut self, cx: &mut Context<Self>) {
-        #[cfg(test)]
-        {
-            self.wakes += 1;
-        }
         let now = cx.background_executor().now();
         if !self.pulsing(now) {
             self.pulse_origin = now;

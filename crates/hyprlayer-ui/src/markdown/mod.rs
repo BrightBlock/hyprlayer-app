@@ -16,8 +16,6 @@ use crate::theme::tokens;
 use crate::type_scale::{Type, Typed as _};
 
 mod fence;
-#[cfg(test)]
-mod tests;
 
 /// One parsed state per transcript item, kept while its row is unmounted and grown in place as
 /// the item streams.

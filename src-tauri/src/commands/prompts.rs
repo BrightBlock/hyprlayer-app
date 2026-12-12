@@ -307,32 +307,3 @@ pub async fn read_prompt_import(path: String) -> CmdResult<String> {
         .await
         .map_err(|e| AppError::internal(format!("read {path}: {e}")))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn write_prompt_export_appends_the_extension_when_absent() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("share");
-        let path = write_prompt_export(target.display().to_string(), "{}".into())
-            .await
-            .unwrap();
-
-        assert!(path.ends_with(".hlprompts"), "{path}");
-        assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), "{}");
-    }
-
-    #[tokio::test]
-    async fn write_prompt_export_refuses_a_different_extension() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("share.txt");
-        let err = write_prompt_export(target.display().to_string(), "{}".into())
-            .await
-            .unwrap_err();
-
-        assert_eq!(err.code, "prompts_file_invalid");
-        assert!(!target.exists());
-    }
-}

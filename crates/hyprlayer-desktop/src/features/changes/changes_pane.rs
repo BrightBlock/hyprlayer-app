@@ -137,8 +137,6 @@ impl ChangesPanel {
         };
         let unstaged = build_tree(&status.unstaged);
         let staged = build_tree(&status.staged);
-        #[cfg(test)]
-        self.tree_builds.set(self.tree_builds.get() + 1);
         self.cached_trees = Some(CachedTrees {
             rev: self.status_rev,
             unstaged,
@@ -304,16 +302,12 @@ impl ChangesPanel {
     pub(super) fn render_changes_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         self.sync_changes_list(cx);
         let panel = cx.entity();
-        #[cfg(test)]
-        let built = self.built_change_rows.clone();
         list(self.changes_list.clone(), move |ix, _window, cx| {
             let t = tokens(cx);
             let this = panel.read(cx);
             let Some(item) = this.changes_items.get(ix) else {
                 return div().into_any_element();
             };
-            #[cfg(test)]
-            built.set(built.get() + 1);
             match item {
                 ChangeRow::DocsCard(docs) => this.docs_card(docs, &panel, cx),
                 ChangeRow::Loading => loading(&t),
