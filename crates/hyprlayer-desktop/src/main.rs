@@ -37,7 +37,10 @@ fn main() {
     config.home = dirs::home_dir();
     config.disk_access = DiskAccess::for_launch();
     config.updates = update::config_for_launch();
-    config.autostart = hyprlayer_client::autostart::Autostart::for_launch();
+    config.autostart = hyprlayer_client::autostart::Autostart::for_launch(
+        &config.identifier,
+        launch.profile_dir.as_deref(),
+    );
     log::info!(
         "hyprlayer-native starting: pid {}, {}, {} build, {}/{}, protocol {}, server: {}, data {}, logs {}",
         std::process::id(),

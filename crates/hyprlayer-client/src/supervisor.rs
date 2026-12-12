@@ -28,7 +28,7 @@ use crate::hosts::{self, Host, Target};
 use crate::kept_server::{self, SERVER_FILE};
 use crate::provision;
 use crate::server_version::{self, Fit, MIN_SERVER_VERSION, SERVER_VERSION};
-use crate::ssh::{self, Ended, Ssh, SshCommand};
+use crate::ssh::{self, Ended, RemoteScript, Ssh, SshCommand};
 use crate::swap_record::{self, SwapRecord};
 
 const CONNECT_RETRIES: u32 = 10;
@@ -577,9 +577,10 @@ async fn ssh_relay_connect(
         mut cmd,
         mut sign_in,
         batch,
-    } = ssh.command(host).await;
-    cmd.arg(provision::relay_command(&version))
-        .kill_on_drop(true)
+    } = ssh
+        .command(host, &RemoteScript::sh(&provision::relay_command(&version)))
+        .await;
+    cmd.kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -800,7 +801,11 @@ fn changed_host_key(stderr: &str) -> Option<(String, Option<String>)> {
 /// Runs a short script on the host and returns its stdout. Separate from
 /// `ssh_relay_connect`, which goes straight into relay mode and so cannot
 /// carry a second command (plan Phase 7 §2).
-pub(crate) async fn ssh_capture(host: &Host, script: &str, ssh: &Ssh) -> Result<String, AppError> {
+pub(crate) async fn ssh_capture(
+    host: &Host,
+    script: &RemoteScript,
+    ssh: &Ssh,
+) -> Result<String, AppError> {
     let output = ssh_run(host, script, Stdio::null(), ssh).await?;
     Ok(String::from_utf8_lossy(&output).into_owned())
 }
@@ -810,7 +815,7 @@ pub(crate) async fn ssh_capture(host: &Host, script: &str, ssh: &Ssh) -> Result<
 /// round trips: an interrupted push cannot reach the rename (plan Phase 7 §3).
 pub(crate) async fn ssh_send_file(
     host: &Host,
-    script: &str,
+    script: &RemoteScript,
     file: &Path,
     ssh: &Ssh,
 ) -> Result<(), AppError> {
@@ -821,14 +826,18 @@ pub(crate) async fn ssh_send_file(
         .map(|_| ())
 }
 
-async fn ssh_run(host: &Host, script: &str, stdin: Stdio, ssh: &Ssh) -> Result<Vec<u8>, AppError> {
+async fn ssh_run(
+    host: &Host,
+    script: &RemoteScript,
+    stdin: Stdio,
+    ssh: &Ssh,
+) -> Result<Vec<u8>, AppError> {
     let SshCommand {
         mut cmd,
         mut sign_in,
         batch,
-    } = ssh.command(host).await;
+    } = ssh.command(host, script).await;
     let child = cmd
-        .arg(script)
         .kill_on_drop(true)
         .stdin(stdin)
         .stdout(Stdio::piped())

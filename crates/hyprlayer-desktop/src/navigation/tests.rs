@@ -1905,3 +1905,37 @@ fn search_palette_hugs_its_results(cx: &mut gpui::TestAppContext) {
         "one hint line, not the 420px cap: {panel:?}"
     );
 }
+
+/// Home counts every project's thoughts; its way into the Library shows that same set, whichever
+/// project the Library was last scoped to.
+#[gpui::test]
+fn home_opens_the_library_unscoped(cx: &mut gpui::TestAppContext) {
+    let proj_a = "/tmp/proj-a";
+    let (h, vcx) = setup_shell(
+        vec![sample_project(proj_a, "proj-a")],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        cx,
+    );
+    let scope = |vcx: &mut gpui::VisualTestContext| {
+        vcx.run_until_parked();
+        let page = h
+            .nav
+            .read_with(vcx, |n, _| n.library.page.clone())
+            .expect("the Library page");
+        page.read_with(vcx, |p, _| p.search.project.clone())
+    };
+    h.nav.update(vcx, |n, cx| {
+        n.state.library.last_project = Some("proj-a".into());
+        n.go(Route::Library, cx);
+    });
+    assert_eq!(
+        scope(vcx),
+        Some("proj-a".into()),
+        "the rail's way in keeps the scope"
+    );
+    h.nav.update(vcx, |n, cx| n.go(Route::Home, cx));
+    h.nav.update(vcx, |n, cx| n.open_library_unscoped(cx));
+    assert_eq!(scope(vcx), None);
+}

@@ -274,6 +274,14 @@ impl Hosts {
     }
 
     /// `None` until the launch attempt reports, as `connection_status` has no data yet.
+    /// The label of the host whose server this client talks to; `None` for this machine's.
+    pub fn connected_host(&self, cx: &App) -> Option<String> {
+        match self.connection.read(cx).target() {
+            Target::Remote(host) => Some(host.label.clone()),
+            Target::Own | Target::LocalProfile(_) => None,
+        }
+    }
+
     pub fn link(&self, cx: &App) -> Option<Link> {
         let c = self.connection.read(cx);
         let (host, local_name) = match c.target() {

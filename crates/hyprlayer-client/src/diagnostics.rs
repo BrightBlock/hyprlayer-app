@@ -8,7 +8,7 @@ use hyprlayer_server::logging as server_logging;
 use crate::hosts::Target;
 use crate::provision;
 use crate::server_version::{MIN_SERVER_VERSION, SERVER_VERSION};
-use crate::ssh::Ssh;
+use crate::ssh::{RemoteScript, Ssh};
 use crate::supervisor;
 
 const TAIL_BYTES: u64 = 64 * 1024;
@@ -114,7 +114,13 @@ async fn server_logs(
             let Some(version) = version else {
                 return format!("no usable server is installed on {}\n", host.destination);
             };
-            match supervisor::ssh_capture(host, &provision::logs_command(&version), ssh).await {
+            match supervisor::ssh_capture(
+                host,
+                &RemoteScript::sh(&provision::logs_command(&version)),
+                ssh,
+            )
+            .await
+            {
                 Ok(text) => format!("on {}:\n{text}", host.destination),
                 Err(e) => format!(
                     "could not read the server logs on {}: {}: {}\n",

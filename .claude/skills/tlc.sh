@@ -21,6 +21,10 @@ tlc_setup() {
   jvm="-Xmx${TLC_HEAP:-6g} -XX:+UseParallelGC -XX:ParallelGCThreads=$workers"
 }
 
+# What setsid --wait does, for a host without setsid(1) (macOS): an ssh command's shell leads its
+# session already, so fork, give the child a session of its own, and exit with its status.
+tlc_setsid_pl='my $p = fork // die "fork: $!"; if ($p) { waitpid $p, 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8) } POSIX::setsid() > 0 or die "setsid: $!"; exec { $ARGV[0] } @ARGV or die "exec $ARGV[0]: $!"'
+
 tlc_quote() {
   printf "'%s' " "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
@@ -76,7 +80,8 @@ tlc_remote() {
   done
   # A relative path on the remote resolves against its $HOME.
   # Its own process group, recorded, so tlc_clean can stop the TLC runs if this side is interrupted.
-  $tlc_ssh "$host" "cd && exec setsid --wait sh -c 'echo \$\$ > $run/pgid && exec \"\$@\"' sh env TLC_HOST=local TLC_LOOP_ONLY=1 \
+  $tlc_ssh "$host" "cd && if command -v setsid >/dev/null 2>&1; then set -- setsid --wait; else set -- perl -MPOSIX -e '$tlc_setsid_pl' --; fi && \
+    exec \"\$@\" sh -c 'echo \$\$ > $run/pgid && exec \"\$@\"' sh env TLC_HOST=local TLC_LOOP_ONLY=1 \
     TLC_WORKERS=${TLC_WORKERS:-16} TLC_HEAP=${TLC_HEAP:-24g} OUT=\$HOME/$run/out $env sh $run/$skill/check.sh $args" &
   # sh runs a trap only once its foreground child exits; a background ssh lets a TERM stop this run at once.
   wait $! || true

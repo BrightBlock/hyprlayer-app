@@ -17,8 +17,10 @@ CONSTANTS
   MaxTabCloses, \* the person closing the child's tab (withdraw_session_relays)
   MaxLags,
   MaxRestarts,
-  Old           \* TRUE: the code before the fixes, a broken variant (any caller's halting
+  Old,          \* TRUE: the code before the fixes, a broken variant (any caller's halting
                 \* forgot the relays; nothing read a relay question raised after its settle)
+  OldSettle     \* TRUE: the code before the double-settle fix, a broken variant (the waiter's
+                \* settle took the relay, then marked the settle only once its withdrawal failed)
 
 Asks == 1..MaxAsks
 None == 0
@@ -31,6 +33,7 @@ VARIABLES
   noticed,    \* the worker's Child.noticed
   pend,       \* notices handed to notify_spawner_guarded: [k |-> "ask" | "settled", a |-> ask]
   post,       \* asks whose waiter sent the notice and has yet to run `relayed`
+  claims,     \* asks whose relay the waiter's settle took (settle_relay) and has yet to tell
   relayed,    \* ChildNotices.relayed (one spawner, so a set of asks)
   settled,    \* ChildNotices.settled
   sq,         \* the spawner's open question with source relay:<child>: the ask it relays, or None
@@ -48,12 +51,12 @@ VARIABLES
               \* halted the child itself
   halts, tabCloses, lags, restarts
 
-vars == <<live, ask, raised, q, noticed, pend, post, relayed, settled, sq, sqNew, watch, ans, ansTook, knows,
+vars == <<live, ask, raised, q, noticed, pend, post, claims, relayed, settled, sq, sqNew, watch, ans, ansTook, knows,
           toUser, ended, heardAsk, told, early, dont, halts, tabCloses, lags, restarts>>
 
 Init ==
   /\ live = TRUE /\ ask = None /\ raised = 0 /\ q = <<>> /\ noticed = {} /\ pend = {}
-  /\ post = {} /\ relayed = {} /\ settled = {} /\ sq = None /\ sqNew = FALSE /\ watch = FALSE /\ ans = None
+  /\ post = {} /\ claims = {} /\ relayed = {} /\ settled = {} /\ sq = None /\ sqNew = FALSE /\ watch = FALSE /\ ans = None
   /\ ansTook = FALSE /\ knows = {} /\ toUser = {} /\ ended = {}
   /\ heardAsk = [a \in Asks |-> 0] /\ told = [a \in Asks |-> 0] /\ early = {} /\ dont = {}
   /\ halts = 0 /\ tabCloses = 0 /\ lags = 0 /\ restarts = 0
@@ -111,14 +114,14 @@ ApplySettle(s) ==
 Raise ==
   /\ live /\ ask = None /\ raised < MaxAsks
   /\ raised' = raised + 1 /\ ask' = raised + 1 /\ q' = Append(q, "ask")
-  /\ UNCHANGED <<live, noticed, pend, post, relayed, settled, sq, sqNew, watch, ans, ansTook, knows, toUser,
+  /\ UNCHANGED <<claims, live, noticed, pend, post, relayed, settled, sq, sqNew, watch, ans, ansTook, knows, toUser,
                  ended, heardAsk, told, early, dont, halts, tabCloses, lags, restarts>>
 
 \* The person answers it in the child's own tab; the resumed turn's events follow.
 OwnTab ==
   /\ live /\ ask /= None
   /\ ask' = None /\ ended' = ended \cup {ask} /\ q' = Append(q, "moved")
-  /\ UNCHANGED <<live, raised, noticed, pend, post, relayed, settled, sq, sqNew, watch, ans, ansTook, knows,
+  /\ UNCHANGED <<claims, live, raised, noticed, pend, post, relayed, settled, sq, sqNew, watch, ans, ansTook, knows,
                  toUser, heardAsk, told, early, dont, halts, tabCloses, lags, restarts>>
 
 \* The child exits (the person stops it, or it crashes) with whatever it asked.
@@ -126,7 +129,7 @@ ExitChild ==
   /\ live
   /\ live' = FALSE /\ ask' = None /\ q' = Append(q, "exit")
   /\ ended' = IF ask /= None THEN ended \cup {ask} ELSE ended
-  /\ UNCHANGED <<raised, noticed, pend, post, relayed, settled, sq, sqNew, watch, ans, ansTook, knows, toUser,
+  /\ UNCHANGED <<claims, raised, noticed, pend, post, relayed, settled, sq, sqNew, watch, ans, ansTook, knows, toUser,
                  heardAsk, told, early, dont, halts, tabCloses, lags, restarts>>
 
 \* AgentControlService::halting then the kill or interrupt, which ends the ask. Only the
@@ -143,7 +146,7 @@ Halt(who) ==
   /\ IF Old \/ who = "spawner"
      THEN relayed' = {} /\ settled' = {}
      ELSE UNCHANGED <<relayed, settled>>
-  /\ UNCHANGED <<raised, noticed, pend, post, sq, sqNew, watch, ans, ansTook, knows, toUser, heardAsk, told,
+  /\ UNCHANGED <<claims, raised, noticed, pend, post, sq, sqNew, watch, ans, ansTook, knows, toUser, heardAsk, told,
                  early, tabCloses, lags, restarts>>
 
 \* spawn_worker: settle_relays(child) for any child event (relay_child), then on_event.
@@ -162,7 +165,7 @@ WorkerStep ==
         /\ noticed' = CASE e = "exit" -> {}
                         [] fresh -> noticed \cup {ask}
                         [] OTHER -> noticed
-  /\ UNCHANGED <<dont, live, ask, raised, post, sqNew, ans, ansTook, knows, toUser, ended, heardAsk, halts,
+  /\ UNCHANGED <<claims, dont, live, ask, raised, post, sqNew, ans, ansTook, knows, toUser, ended, heardAsk, halts,
                  tabCloses, lags, restarts>>
 
 \* RecvError::Lagged drops the oldest events; resync settles every relayed child, then runs
@@ -178,7 +181,7 @@ Lag ==
         /\ early' = s.early /\ watch' = s.watch
         /\ pend' = IF fresh THEN s.pend \cup {[k |-> "ask", a |-> ask]} ELSE s.pend
         /\ noticed' = IF ~live THEN {} ELSE IF fresh THEN noticed \cup {ask} ELSE noticed
-  /\ UNCHANGED <<dont, live, ask, raised, post, sqNew, ans, ansTook, knows, toUser, ended, heardAsk, halts,
+  /\ UNCHANGED <<claims, dont, live, ask, raised, post, sqNew, ans, ansTook, knows, toUser, ended, heardAsk, halts,
                  tabCloses, restarts>>
 
 \* Waiter::deliver for an ask notice: dropped if NoticeGuard::SessionPrompt is stale;
@@ -190,16 +193,48 @@ DeliverAsk(a) ==
      THEN /\ relayed' = relayed \cup {a} /\ knows' = knows \cup {a}
           /\ heardAsk' = [heardAsk EXCEPT ![a] = @ + 1] /\ post' = post \cup {a}
      ELSE UNCHANGED <<relayed, knows, heardAsk, post>>
-  /\ UNCHANGED <<live, ask, raised, q, noticed, settled, sq, sqNew, watch, ans, ansTook, toUser, ended, told,
+  /\ UNCHANGED <<claims, live, ask, raised, q, noticed, settled, sq, sqNew, watch, ans, ansTook, toUser, ended, told,
                  early, dont, halts, tabCloses, lags, restarts>>
 
 \* Waiter::relayed after the send: settle_relays, so an answer that raced the send is seen.
+\* Unlike the worker's settle, which runs in the worker's own loop, this one runs beside the
+\* worker: taking each settled relay (settle_relay, which marks the settle with it) is one
+\* step, and telling it (tell_settled's withdrawal or notice) another. OldSettle: the take
+\* did not mark, and the tell marked only when it sent the notice.
 PostSend(a) ==
   /\ a \in post
-  /\ post' = post \ {a}
-  /\ ApplySettle(SettleAll(relayed, settled, sq, pend, told, early))
-  /\ UNCHANGED <<dont, live, ask, raised, q, noticed, sqNew, watch, ans, ansTook, knows, toUser, ended, heardAsk,
-                 halts, tabCloses, lags, restarts>>
+  /\ LET done == {x \in relayed : IsSettled(x)} IN
+     /\ post' = post \ {a}
+     /\ relayed' = relayed \ done
+     /\ claims' = claims \cup done
+     /\ settled' = IF OldSettle THEN settled ELSE settled \cup done
+  /\ UNCHANGED <<dont, live, ask, raised, q, noticed, pend, sq, sqNew, watch, ans, ansTook, knows,
+                 toUser, ended, heardAsk, told, early, halts, tabCloses, lags, restarts>>
+
+\* tell_settled for a taken relay. Its settle already spent (a dead relay's withdrawal, the
+\* spawner's halt, a tab close), it tells nothing. Otherwise withdraw_relayed_questions answers
+\* the spawner's open relay:<child> question, once asks_over finds the child no longer asking,
+\* and reads the settle (read_settle). With none open, or the child asking again, the
+\* AskSettled notice is queued, and a question left open has the child watched, as in Dead.
+\* OldSettle: no mark to check and no asks_over, so it always tells, withdrawing whatever
+\* relay question is open, and marks the settle only as it queues the notice.
+Tell(a) ==
+  /\ a \in claims
+  /\ claims' = claims \ {a}
+  /\ CASE ~OldSettle /\ a \notin settled ->
+            UNCHANGED <<sq, told, early, settled, pend, watch>>
+       [] sq /= None /\ (OldSettle \/ ~live \/ ask = None) ->
+            /\ sq' = None /\ told' = [told EXCEPT ![a] = @ + 1]
+            /\ early' = IF sq = ask /\ live THEN early \cup {sq} ELSE early
+            /\ settled' = settled \ {a}
+            /\ UNCHANGED <<pend, watch>>
+       [] OTHER ->
+            /\ settled' = settled \cup {a}
+            /\ pend' = pend \cup {[k |-> "settled", a |-> a]}
+            /\ watch' = (watch \/ sq /= None)
+            /\ UNCHANGED <<sq, told, early>>
+  /\ UNCHANGED <<dont, live, ask, raised, q, noticed, post, relayed, sqNew, ans, ansTook,
+                 knows, toUser, ended, heardAsk, halts, tabCloses, lags, restarts>>
 
 \* An AskSettled notice: NoticeGuard::AskSettled holds while the settle is unread; the send
 \* marks it read.
@@ -209,7 +244,7 @@ DeliverSettled(a) ==
   /\ IF a \in settled
      THEN told' = [told EXCEPT ![a] = @ + 1] /\ settled' = settled \ {a}
      ELSE UNCHANGED <<told, settled>>
-  /\ UNCHANGED <<live, ask, raised, q, noticed, post, relayed, sq, sqNew, watch, ans, ansTook, knows, toUser,
+  /\ UNCHANGED <<claims, live, ask, raised, q, noticed, post, relayed, sq, sqNew, watch, ans, ansTook, knows, toUser,
                  ended, heardAsk, early, dont, halts, tabCloses, lags, restarts>>
 
 \* The spawner, having read the ask's notice, asks the user with source relay:<child>; its
@@ -219,7 +254,7 @@ DeliverSettled(a) ==
 RelayToUser(a) ==
   /\ SpawnerIdle /\ a \in knows /\ a \notin toUser /\ told[a] = 0 /\ a \notin dont
   /\ sq' = a /\ sqNew' = ~Old /\ toUser' = toUser \cup {a}
-  /\ UNCHANGED <<live, ask, raised, q, noticed, pend, post, relayed, settled, watch, ans, ansTook, knows, ended,
+  /\ UNCHANGED <<claims, live, ask, raised, q, noticed, pend, post, relayed, settled, watch, ans, ansTook, knows, ended,
                  heardAsk, told, early, dont, halts, tabCloses, lags, restarts>>
 
 \* The worker reads the spawner's own SessionLifecycle AwaitingQuestion (on_event):
@@ -232,7 +267,7 @@ CheckRelayQuestion ==
                               told |-> told, early |-> early]), watch)
      IN /\ sq' = s.sq /\ settled' = s.settled /\ told' = s.told /\ early' = s.early
         /\ watch' = s.watch
-  /\ UNCHANGED <<dont, live, ask, raised, q, noticed, pend, post, relayed, ans, ansTook, knows,
+  /\ UNCHANGED <<claims, dont, live, ask, raised, q, noticed, pend, post, relayed, ans, ansTook, knows,
                  toUser, ended, heardAsk, halts, tabCloses, lags, restarts>>
 
 \* The user answers the spawner's question, and the spawner starts `answering`: take_relay.
@@ -241,7 +276,7 @@ UserAnswers ==
   /\ sq' = None
   /\ ans' = sq /\ ansTook' = (sq \in relayed)
   /\ relayed' = relayed \ {sq}
-  /\ UNCHANGED <<live, ask, raised, q, noticed, pend, post, settled, sqNew, watch, knows, toUser, ended,
+  /\ UNCHANGED <<claims, live, ask, raised, q, noticed, pend, post, settled, sqNew, watch, knows, toUser, ended,
                  heardAsk, told, early, dont, halts, tabCloses, lags, restarts>>
 
 \* The answer lands, or fails: the relay goes back and settle_relays runs; PromptAnswered
@@ -260,7 +295,7 @@ AnswerLands ==
              /\ told' = IF answered /\ s.told[ans] = told[ans]
                         THEN [s.told EXCEPT ![ans] = @ + 1] ELSE s.told
              /\ UNCHANGED <<ask, ended, q>>
-  /\ UNCHANGED <<dont, live, raised, noticed, post, sqNew, watch, knows, toUser, heardAsk, halts, tabCloses,
+  /\ UNCHANGED <<claims, dont, live, raised, noticed, post, sqNew, watch, knows, toUser, heardAsk, halts, tabCloses,
                  lags, restarts>>
 
 \* The person closes the child's tab: withdraw_relays answers the spawner's relay:<child>
@@ -272,7 +307,7 @@ TabClose ==
      THEN sq' = None /\ relayed' = {} /\ settled' = {}
           /\ dont' = dont \cup knows \cup (IF ask /= None THEN {ask} ELSE {})
      ELSE UNCHANGED <<sq, relayed, settled, dont>>
-  /\ UNCHANGED <<live, ask, raised, q, noticed, pend, post, sqNew, watch, ans, ansTook, knows, toUser, ended,
+  /\ UNCHANGED <<claims, live, ask, raised, q, noticed, pend, post, sqNew, watch, ans, ansTook, knows, toUser, ended,
                  heardAsk, told, early, halts, lags, restarts>>
 
 \* Shutdown kills every session: the child's ask and the spawner's question die with their
@@ -281,19 +316,19 @@ Restart ==
   /\ restarts < MaxRestarts
   /\ restarts' = restarts + 1
   /\ ended' = IF ask /= None THEN ended \cup {ask} ELSE ended
-  /\ ask' = None /\ q' = <<>> /\ noticed' = {} /\ pend' = {} /\ post' = {}
+  /\ ask' = None /\ q' = <<>> /\ noticed' = {} /\ pend' = {} /\ post' = {} /\ claims' = {}
   /\ relayed' = {} /\ settled' = {} /\ sq' = None /\ sqNew' = FALSE /\ watch' = FALSE
   /\ ans' = None /\ ansTook' = FALSE
   /\ UNCHANGED <<live, raised, knows, toUser, heardAsk, told, early, dont, halts, tabCloses, lags>>
 
-Quiet == q = <<>> /\ post = {} /\ ans = None /\ ~sqNew
+Quiet == q = <<>> /\ post = {} /\ claims = {} /\ ans = None /\ ~sqNew
 
 Done == Quiet /\ UNCHANGED vars
 
 Next ==
   \/ Raise \/ OwnTab \/ ExitChild \/ \E who \in Halters : Halt(who)
   \/ WorkerStep \/ Lag
-  \/ \E a \in Asks : DeliverAsk(a) \/ PostSend(a) \/ DeliverSettled(a) \/ RelayToUser(a)
+  \/ \E a \in Asks : DeliverAsk(a) \/ PostSend(a) \/ Tell(a) \/ DeliverSettled(a) \/ RelayToUser(a)
   \/ CheckRelayQuestion \/ UserAnswers \/ AnswerLands \/ TabClose \/ Restart
   \/ Done
 
