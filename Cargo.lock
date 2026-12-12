@@ -4235,6 +4235,7 @@ name = "hyprlayer-e2e"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "dirs 5.0.1",
  "dunce",
  "ghostty-vt",
  "git2",
@@ -4256,7 +4257,9 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml 0.8.23",
+ "uuid",
  "vt100",
+ "which 7.0.3",
 ]
 
 [[package]]

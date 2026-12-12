@@ -37,6 +37,9 @@ gpui = ["dep:gpui", "dep:gpui-component", "dep:gpui_platform", "dep:hyprlayer-de
 [dev-dependencies]
 ghostty-vt.workspace = true
 vt100 = "0.16"
+dirs = "5"
+uuid = { version = "1.23.3", features = ["v4"] }
+which = "7"
 log = { version = "0.4", features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
