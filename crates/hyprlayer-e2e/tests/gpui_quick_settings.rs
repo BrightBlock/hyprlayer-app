@@ -127,6 +127,7 @@ fn open_popover(shell: &mut Shell) -> (bool, Value) {
 fn gpui_quick_settings() {
     let io = Io::start();
     let sandbox = Sandbox::new();
+    sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
     let mut j = Journey::new("gpui_quick_settings", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let mut server = io.handle().block_on(Server::start(&sandbox));

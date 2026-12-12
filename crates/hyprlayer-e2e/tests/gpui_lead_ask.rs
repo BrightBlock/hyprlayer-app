@@ -136,6 +136,7 @@ fn parsed(result: &Value) -> Value {
 fn gpui_lead_ask() {
     let io = Io::start();
     let sandbox = Sandbox::new();
+    sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
     goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let mut j = Journey::new("gpui_lead_ask", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);

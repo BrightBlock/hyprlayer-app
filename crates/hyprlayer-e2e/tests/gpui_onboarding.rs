@@ -31,6 +31,7 @@ fn bytes(path: &std::path::Path) -> Option<Vec<u8>> {
 fn gpui_onboarding() {
     let io = Io::start();
     let sandbox = Sandbox::new();
+    sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
     let mut j = Journey::new("gpui_onboarding", &sandbox);
     // The CLI runs against no config only through `init_thoughts_repo`; `ai status` would enrol
     // telemetry and reach GitHub, so the seed comes back before the agents step.

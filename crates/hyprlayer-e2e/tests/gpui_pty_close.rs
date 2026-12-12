@@ -65,6 +65,7 @@ fn close_tab(shell: &mut Shell, key: &str) -> bool {
 fn gpui_pty_close() {
     let io = Io::start();
     let sandbox = Sandbox::new();
+    sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
     let pty_claude = install(&sandbox, "pty-claude", PTY_CLAUDE);
     let mut j = Journey::new("gpui_pty_close", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
