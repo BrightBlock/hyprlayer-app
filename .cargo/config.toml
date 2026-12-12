@@ -1,3 +1,7 @@
 # Async unwind tables' epilogue CFI forces most frames into DWARF, overflowing ld's 16 MB __eh_frame limit.
 [target.aarch64-apple-darwin]
 rustflags = ["-Cforce-unwind-tables=no"]
+
+[alias]
+# The desktop release and its helpers (xtask/): cargo xtask help.
+xtask = "run -q --profile xtask -p xtask --"

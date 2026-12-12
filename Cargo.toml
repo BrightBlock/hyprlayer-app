@@ -11,6 +11,7 @@ members = [
     "crates/hyprlayer-server",
     "crates/hyprlayer-e2e",
     "crates/ghostty-vt",
+    "xtask",
 ]
 
 [workspace.package]
@@ -41,6 +42,13 @@ strip = true
 
 [patch.crates-io]
 portable-pty = { path = "vendor/portable-pty" }
+
+# `cargo xtask`: its own build, so its regex-heavy lint runs at full speed without changing anyone's dev build.
+[profile.xtask]
+inherits = "dev"
+
+[profile.xtask.package."*"]
+opt-level = 3
 
 # The writer base64s an attachment as it sends it; unoptimized, that and not the link paces a debug read.
 [profile.dev.package.base64]

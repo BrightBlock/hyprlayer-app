@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// changelog.json's entry for a release being cut, for scripts/release.sh and scripts/desktop/release.sh.
+// changelog.json's entry for a release being cut, for scripts/release.sh and `cargo xtask release`.
 // Usage: changelog-entry.mjs <version> --since <tag> [--promote] [--headless] [--rerun <command>] [--dry-run]
 // A complete entry passes. Otherwise `claude -p` drafts what is blank: --headless writes it and passes,
 // and without it the draft is written for review and this exits 1. --dry-run prints a draft and writes nothing.

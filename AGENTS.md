@@ -6,9 +6,10 @@
 |---|---|
 | `cargo fmt --all` | Format the Rust workspace — **run before every push** |
 | `cargo clippy --workspace --all-targets` | Must be warning-free |
+| `cargo xtask lint` | The Rust/GPUI side's lint: no unit tests, no private names, signing values or key files in tracked files, then the server compat check |
 | `cargo nextest run -p hyprlayer-e2e` | The E2E scenarios, one process each, in parallel; the only Rust tests the repo keeps |
 | `cargo run -p hyprlayer-app --example export_bindings` | Regenerates `src/lib/bindings.ts` |
-| `pnpm typecheck` / `pnpm lint` | tsc; ESLint (enforces import boundaries) and the repo's checks, `check-no-unit-tests.mjs` among them |
+| `pnpm typecheck` / `pnpm lint` | the Tauri frontend's tsc; ESLint (enforces import boundaries), then `cargo xtask lint` |
 | `pnpm build` | typecheck + vite build |
 
 Run the compile gate (fmt, clippy, typecheck, lint) before pushing. There is no CI (releases are built locally), so
@@ -17,10 +18,22 @@ it. The release gate, `scripts/release.sh`, runs the E2E scenarios as one `cargo
 run -p hyprlayer-e2e --run-ignored all`, which adds the container tier and the desktop's ssh sign-in. On macOS that Rust half,
 `scripts/gate-tests.sh`, runs on the Linux test host; `GATE_HOST=local` runs it here, which
 needs Docker and cargo-nextest 0.9.145+ (`brew install cargo-nextest`). It leaves out the GPUI scenarios, which
-`scripts/desktop/gate.sh` runs. `release.sh`, which still publishes Tauri, then runs
+the GPUI release's gate (`cargo xtask gate`, the same run plus the GPUI crates and scenarios) adds. `release.sh`,
+which still publishes Tauri, then runs
 `scripts/gate-tests-tauri.sh`'s Tauri bindings export alone, brings `bindings.ts` back and fails on drift; the GPUI
-release (`scripts/desktop/release.sh`) doesn't.
-One gate runs per host at a time: `scripts/gate-lock.pl` refuses a second while one holds its lock.
+release (`cargo xtask release`) doesn't.
+One gate runs per host at a time: `scripts/gate-lock.pl` and `cargo xtask gate` take the same lock and refuse a
+second while one holds it.
+
+**The desktop release is `cargo xtask`** (`xtask/`, out of the gate and never published): `cargo xtask preflight
+rc` checks everything a release needs in seconds, `cargo xtask release <rc|promote|patch|x.y.z>` cuts, gates,
+builds, signs, notarizes and publishes, `release resume` carries on one that stopped, and `--dry-run` prints
+each command instead of running it. It runs from a plain ssh session: signing uses the release keychain that
+`cargo xtask setup-mac-signing` makes once, never the login keychain. Every signing or personal value (identity,
+notary key, website repo, authors) comes from the environment or `~/.config/hyprlayer-release/release.env`;
+none is written in the repo, and `cargo xtask lint` rejects identities, team ids, key files and personal
+emails in tracked files. No Node runs in the GPUI build, release or gate path; Node and pnpm are only the
+Tauri app's frontend build. See `docs/RELEASING-desktop.md`.
 
 **Lean testing** (the Mac and the test hosts are shared). Implementers run `scripts/e2e.sh affected`: it runs only
 the E2E and gpui scenarios the branch's own changes reach, per `crates/hyprlayer-e2e/affected.toml`, and any
@@ -37,16 +50,16 @@ A new scenario, or one that starts covering a new area, adds its lines to `affec
 
 **The test hosts.** Remote work goes to the Linux and Windows test hosts named in the untracked
 `~/.config/hyprlayer-dev/hosts.env` (copy `scripts/hosts.env.example`; `scripts/hosts.sh` loads it, and the environment wins).
-`pnpm lint` runs `scripts/check-private.mjs`, which rejects private host, user and path names in tracked files.
+`cargo xtask lint` rejects private host, user and path names in tracked files.
 
 **Docker: the Linux test host for tests, the Mac's Docker Desktop for release builds.** The gate's Rust half, the
 container tier (`scripts/e2e.sh containers`), the verify skill's `container.sh` and `win-clippy` use the test host's
 Docker. `eval "$(scripts/remote-host.sh env)"` points `docker` at it (x86_64) for the shell; `container.sh` and
 `verify.sh` do it themselves. `release-local.sh`'s Windows and Linux legs (`scripts/builders/run.sh`), its Linux
 `--smoke`, and `stage-server-binary.sh`'s Linux build use the Mac's local Docker Desktop (arm64, cross-compiling).
-The GPUI desktop's Windows release is the exception: `run.sh windows … --desktop` compiles it natively on the Windows
-test host over ssh (`scripts/builders/windows/compile-native.sh`, so gpui's shaders come from fxc.exe) and only signs
-and packs it in the container. With that host down the leg fails; nothing falls back to cargo-xwin.
+The GPUI desktop's release builds with `cargo xtask build <linux|windows>` instead, on the same images, and its
+Windows leg is the exception: it compiles natively on the Windows test host over ssh (so gpui's shaders come from
+fxc.exe) and only signs and packs in the container. With that host down the leg fails; nothing falls back to cargo-xwin.
 A `-v` bind mount names a path on that host, so `scripts/remote-host.sh sync` copies the tree there first: git's
 tracked and unignored files plus `dist/`, pruning the rest except the host's own `target/`, `src-tauri/binaries/` and
 `node_modules/`.
@@ -113,9 +126,9 @@ regenerate `bindings.ts`, and commit it. On the frontend,
 `unwrap(commands.yourCommand(...))` from `src/lib/ipc.ts` throws the typed error.
 
 **Server versioning.** Changes under `crates/hyprlayer-{server,core,models,proto}`
-need a server version bump before release (`release.sh` enforces it). Raise
+need a server version bump before release (`release.sh` and `cargo xtask preflight` enforce it). Raise
 `MIN_SERVER_VERSION` only when the app depends on the change;
-`scripts/check-server-compat.mjs` (in `pnpm lint` and `release.sh`) fails when an
+`cargo xtask check-server-compat` (in `cargo xtask lint`, the gate and `release.sh`) fails when an
 RPC the app calls is missing or different at `server-v<MIN_SERVER_VERSION>`. Its
 fixtures run with `scripts/test-server-compat.sh`.
 

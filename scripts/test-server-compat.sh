@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Runs check-server-compat.mjs against throwaway repos with tagged rpc.rs variants
+# Runs `cargo xtask check-server-compat` against throwaway repos with tagged rpc.rs variants
 # and compares the exit codes and messages with scripts/check-server-compat.golden.txt.
 # BLESS=1 rewrites the golden; review its diff like code.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-CHECK="$PWD/scripts/check-server-compat.mjs"
+cargo build -q --profile xtask -p xtask
+CHECK="${CARGO_TARGET_DIR:-$PWD/target}/xtask/xtask"
 GOLDEN="$PWD/scripts/check-server-compat.golden.txt"
 OUT_DIR="$PWD/target/server-compat"
 RESULTS="$OUT_DIR/results.txt"
@@ -96,7 +97,7 @@ case_() {
   rm -rf "$WORK/$name" && cp -R "$WORK/base" "$WORK/$name"
   (cd "$WORK/$name" && set -e && eval "$setup") || { echo "✗ setup failed for $name"; exit 1; }
   local code=0 out
-  out="$(node "$CHECK" --root "$WORK/$name" 2>&1)" || code=$?
+  out="$("$CHECK" check-server-compat --root "$WORK/$name" 2>&1)" || code=$?
   printf '## %s\nexit: %s\n%s\n\n' "$name" "$code" "$out" >> "$RESULTS"
 }
 

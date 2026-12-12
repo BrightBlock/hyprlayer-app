@@ -187,6 +187,7 @@
 "scripts/gate-tests-tauri.sh" = []
 "scripts/gate-lock.pl" = []
 "scripts/build-server-sidecar.mjs" = []
+"xtask/*" = []
 "scripts/smoke.sh" = []
 "scripts/stage-server-binary.sh" = []
 "vendor/zig-pkg/*" = []

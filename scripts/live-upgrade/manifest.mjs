@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // manifest.mjs <serve dir> <base url> <latest|rc> <version> <mac tarball or -> <win setup or ->
-// Writes <serve>/<channel>.json in the published shape (scripts/desktop/publish.sh) and keeps
+// Writes <serve>/<channel>.json in the published shape (`cargo xtask release`) and keeps
 // <serve>/changelog.json carrying every staged version, newest first.
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";

@@ -17,7 +17,7 @@ if [[ $kind == tauri ]]; then
   pnpm tauri build --target aarch64-apple-darwin --bundles app
   ditto "$CARGO_TARGET_DIR/aarch64-apple-darwin/release/bundle/macos/Hyprlayer.app" "$out/Hyprlayer.app"
 else
-  scripts/desktop/build-macos.sh --features "$features" --adhoc --out "$out/build"
+  cargo xtask build-macos --features "$features" --adhoc --out "$out/build"
   ditto "$out/build/Hyprlayer.app" "$out/Hyprlayer.app"
   rm -rf "$out/build"
 fi

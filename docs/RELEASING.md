@@ -33,7 +33,7 @@ public:  aur.archlinux.org/hyprlayer-desktop-bin  (PKGBUILD only)
   │                       + a rendered PKGBUILD/.SRCINFO (no signature — see below)
   ├─ --smoke (optional) → install-tests both before publishing (see "Smoke tests")
   ├─ release      → GitHub Release on hyprlayer-app (public) w/ assets
-  ├─ manifest     → latest.json + changelog.json → jtsiros/hyprlayer.dev
+  ├─ manifest     → latest.json + changelog.json → the website repo (HYPRLAYER_WEBSITE_REPO)
   │                 (darwin-aarch64 + windows-x86_64) → Vercel
   ├─ cask         → BrightBlock/homebrew-tap version + dmg sha256 bump
   └─ aur          → hyprlayer-desktop-bin PKGBUILD + .SRCINFO
@@ -122,7 +122,7 @@ git push && git push --tags
 | --- | --- |
 | `TAURI_SIGNING_PRIVATE_KEY` | Contents of the ed25519 private key (`~/.tauri/hyprlayer_updater.key`). |
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | The key's password — empty here, so set it to an empty string (or omit). |
-| `WEBSITE_REPO_TOKEN` | A PAT with `contents:write` on `jtsiros/brightblock.ai` (it's private), so `bump-website` can push the manifest. |
+| `WEBSITE_REPO_TOKEN` | A PAT with `contents:write` on the website repo (it is private), so `bump-website` can push the manifest. |
 
 The signing keypair was generated with `pnpm tauri signer generate`. **Back up
 the private key** — if it's lost, existing installs can no longer verify
@@ -207,7 +207,7 @@ signs. Verify a cut build with `spctl -a -vvv -t install <app>` and
 
 ### Windows (Authenticode through Azure Artifact Signing)
 
-Desktop releases (`scripts/desktop/publish.sh`, see
+Desktop releases (`cargo xtask release`, see
 [RELEASING-desktop.md](RELEASING-desktop.md)) sign the Windows build with Azure
 Artifact Signing, which Microsoft called Trusted Signing before. Microsoft holds
 the key and issues certificates that last three days, so there is no `.pfx` or USB
@@ -269,8 +269,8 @@ Windows server is the same signed file. The updater's ed25519 signature is made
 afterwards, over the signed setup exe. Every signature carries an RFC 3161
 timestamp, so it outlives its certificate.
 
-**Test it before a release** with `scripts/desktop/publish.sh --dry-run` and the
-variables set: the rehearsal signs and publishes nothing. On a Windows machine,
+**Test it before a release** with `scripts/desktop/build-windows.sh` and the
+variables set: it builds and signs the Windows leg alone and publishes nothing. On a Windows machine,
 `Get-AuthenticodeSignature <setup.exe>` should report `Valid`.
 
 Signing does not clear SmartScreen at once. Microsoft builds reputation from
@@ -327,9 +327,9 @@ rather than 79 KB). Tauri calls cross-compiling experimental and cannot
 cross-build an MSI; the release ships NSIS only.
 
 **The GPUI desktop's Windows compile runs on Windows.** gpui compiles its HLSL shaders with
-`fxc.exe`, which exists only on Windows, so `run.sh windows <source.tgz> <out-dir> --desktop` does not
-compile in the container. It runs `scripts/builders/windows/compile-native.sh`, which copies the source
-tarball to the Windows build host over ssh, runs `compile-native.ps1` there (the release build
+`fxc.exe`, which exists only on Windows, so `cargo xtask build windows` (and Tauri's `run.sh windows
+<source.tgz> <out-dir> --desktop`, through `scripts/builders/windows/compile-native.sh`) does not compile in
+the container. It copies the source tarball to the Windows build host over ssh, runs `compile-native.ps1` there (the release build
 `scripts/desktop/compile.sh` describes, with the same features, `--locked`, the static CRT and mise.toml's
 Zig), and copies `hyprlayer-native.exe` and `hyprlayer-server.exe` back into the stage dir, checking each
 one's SHA-256. The script fails unless gpui's build dir holds fxc's output, so the shipped shaders always

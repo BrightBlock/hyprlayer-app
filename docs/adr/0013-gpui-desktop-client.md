@@ -201,7 +201,7 @@ shell keeps the label an AUMID's first toast showed, so the key must exist befor
 so a broken GPUI crate cannot fail a server release. The GPUI E2E tier is
 `cargo test -p hyprlayer-e2e --features gpui --test gpui_skeleton --test gpui_session`. The `gpui` feature makes
 `hyprlayer-desktop` an optional dependency of the E2E crate, so no default build pulls GPUI in.
-`scripts/check-server-compat.mjs` reads both GPUI crates, so their RPC calls meet
+`cargo xtask check-server-compat` reads both GPUI crates, so their RPC calls meet
 `MIN_SERVER_VERSION`.
 
 ### Windows build
@@ -209,8 +209,8 @@ so a broken GPUI crate cannot fail a server release. The GPUI E2E tier is
 Windows releases compile on Windows. `gpui-pre-d3d11` compiles its HLSL with `fxc.exe`, which
 only runs on Windows. Off Windows, a release build for Windows panics unless `GPUI_SHADERS_DIR`
 names a dir of prebuilt `.cso` files, and a debug build gets empty placeholders that cannot
-create a renderer. So `scripts/builders/run.sh windows … --desktop` sends the release's source
-tarball to the Windows test host over ssh (`scripts/builders/windows/compile-native.sh`), compiles
+create a renderer. So `cargo xtask build windows` sends the release's source
+tarball to the Windows test host over ssh, compiles
 `hyprlayer-native` and `hyprlayer-server` there in release, and brings the exes back. jsign and
 `makensis` then sign and pack them in the windows builder container, which alone holds the signing
 credentials. The compile clears `GPUI_SHADERS_DIR` and fails unless every shader object is a DXBC
