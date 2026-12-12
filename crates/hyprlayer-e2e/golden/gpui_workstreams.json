@@ -116,6 +116,8 @@
               "show_dot_files",
               "sidebar_collapsed",
               "sidebar_width",
+              "table_details_hidden",
+              "table_rows",
               "tabs",
               "tasks_collapsed"
             ]
