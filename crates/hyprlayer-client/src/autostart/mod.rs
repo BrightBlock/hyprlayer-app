@@ -251,18 +251,30 @@ pub fn render_windows_run(system_root: &Path, launcher: &Path) -> Result<String,
     ))
 }
 
-/// The name a profile's service goes by: its identifier, which is its data dir's name.
-fn service_name(app_data_dir: &Path) -> Result<String, String> {
-    app_data_dir
-        .file_name()
-        .and_then(|n| n.to_str())
-        .filter(|n| {
-            !n.is_empty()
-                && n.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-        })
-        .map(|n| format!("{n}.server"))
-        .ok_or_else(|| format!("{} has no name a service can take", app_data_dir.display()))
+/// The name a profile's service goes by. The default profile's is its identifier's. A
+/// `--profile-dir` profile keeps its data in `<dir>/data` and shares its identifier with any
+/// other profile launched the same way, so its name adds a hash of that dir.
+pub fn service_name(identifier: &str, profile_dir: Option<&Path>) -> Result<String, String> {
+    let valid = !identifier.is_empty()
+        && identifier
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    match (valid, profile_dir) {
+        (false, _) => Err(format!("{identifier} is no name a service can take")),
+        (true, None) => Ok(format!("{identifier}.server")),
+        (true, Some(dir)) => Ok(format!("{identifier}.{}.server", dir_hash(dir))),
+    }
+}
+
+/// The first 12 hex digits of the dir's absolute path's sha256.
+fn dir_hash(dir: &Path) -> String {
+    use sha2::{Digest as _, Sha256};
+    let abs = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+    Sha256::digest(abs.as_os_str().as_encoded_bytes())
+        .iter()
+        .take(6)
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -309,6 +321,8 @@ fn system_root() -> PathBuf {
 #[derive(Clone, Debug)]
 pub struct Autostart {
     manager: Manager,
+    /// `service_name`'s answer for this launch's profile.
+    service: Result<String, String>,
     /// systemd's user unit dir, or `~/Library/LaunchAgents`; unused on Windows.
     definitions: PathBuf,
     /// `%SystemRoot%`, for the Windows definition.
@@ -334,7 +348,7 @@ pub enum Status {
 impl Autostart {
     /// This platform's service manager, unless this launch must not install one: a debug
     /// build, whose kept server is a dev build, or a run with `HYPRLAYER_NO_AUTOSTART` set.
-    pub fn for_launch() -> Option<Self> {
+    pub fn for_launch(identifier: &str, profile_dir: Option<&Path>) -> Option<Self> {
         if cfg!(debug_assertions) || std::env::var_os(DISABLE_ENV).is_some() {
             return None;
         }
@@ -350,6 +364,7 @@ impl Autostart {
         };
         Some(Self {
             manager,
+            service: service_name(identifier, profile_dir),
             definitions,
             system_root: system_root(),
             run: run_command,
@@ -357,9 +372,10 @@ impl Autostart {
     }
 
     #[cfg(all(test, windows))]
-    fn for_windows() -> Self {
+    fn for_windows(identifier: &str) -> Self {
         Self {
             manager: Manager::WindowsRun,
+            service: service_name(identifier, None),
             definitions: PathBuf::new(),
             system_root: system_root(),
             run: run_command,
@@ -390,7 +406,7 @@ impl Autostart {
     }
 
     fn install(&self, paths: &AppPaths, point: impl FnOnce(&Path)) -> Result<(), String> {
-        let name = service_name(&paths.data)?;
+        let name = self.service.clone()?;
         let launcher = launcher(&paths.data);
         let target_file = dir(&paths.data).join(TARGET);
         let script = match self.manager {
@@ -459,7 +475,7 @@ impl Autostart {
     }
 
     fn remove(&self, app_data_dir: &Path) -> Result<(), String> {
-        let name = service_name(app_data_dir)?;
+        let name = self.service.clone()?;
         match self.manager {
             Manager::Systemd => {
                 let unit = self.unit_path(&name);
@@ -524,6 +540,7 @@ mod tests {
     fn autostart(manager: Manager, root: &Path) -> Autostart {
         Autostart {
             manager,
+            service: service_name("ai.brightblock.hyprlayer", None),
             definitions: root.join("definitions"),
             system_root: PathBuf::from(r"C:\Windows"),
             run: record,
@@ -706,6 +723,52 @@ mod tests {
     }
 
     #[test]
+    fn the_default_profile_keeps_its_service_name() {
+        assert_eq!(
+            service_name("ai.brightblock.hyprlayer", None).unwrap(),
+            "ai.brightblock.hyprlayer.server"
+        );
+        assert!(service_name("a b", None).is_err());
+    }
+
+    /// Every `--profile-dir` profile keeps its data in `<dir>/data`, often under one identifier.
+    #[test]
+    fn two_profile_dirs_install_two_services() {
+        let _ = ran();
+        let root = tempfile::tempdir().unwrap();
+        let id = "ai.brightblock.hyprlayer.dev";
+        let units: Vec<PathBuf> = ["one", "two"]
+            .iter()
+            .map(|name| {
+                let dir = root.path().join(name);
+                let autostart = Autostart {
+                    service: service_name(id, Some(&dir)),
+                    ..autostart(Manager::Systemd, root.path())
+                };
+                let paths = AppPaths {
+                    config: dir.join("config"),
+                    data: dir.join("data"),
+                    log: dir.join("logs"),
+                };
+                let status = autostart.apply(&paths, true, |data| {
+                    point(data, Path::new("/kept/0.9.9/hyprlayer-server")).unwrap();
+                });
+                assert_eq!(status, Status::On);
+                autostart.unit_path(&autostart.service.clone().unwrap())
+            })
+            .collect();
+        assert_ne!(units[0], units[1]);
+        assert!(units.iter().all(|unit| unit.exists()));
+        let name = units[0].file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with(&format!("{id}.")) && name.ends_with(".server.service"));
+        assert_eq!(
+            service_name(id, Some(&root.path().join("one"))),
+            service_name(id, Some(&root.path().join("one"))),
+            "a profile's name holds from launch to launch"
+        );
+    }
+
+    #[test]
     fn launchd_writes_the_agent_without_loading_it() {
         let _ = ran();
         let root = tempfile::tempdir().unwrap();
@@ -742,8 +805,8 @@ mod tests {
             data: root.join("data").join("hyprlayer-autostart-live"),
             log: root.join("logs").join("hyprlayer-autostart-live"),
         };
-        let autostart = Autostart::for_windows();
-        let name = service_name(&paths.data).unwrap();
+        let autostart = Autostart::for_windows("hyprlayer-autostart-live");
+        let name = autostart.service.clone().unwrap();
         let query = || {
             std::process::Command::new("reg")
                 .args(["query", RUN_KEY, "/v", &name])
