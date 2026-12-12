@@ -203,7 +203,7 @@ shell keeps the label an AUMID's first toast showed, so the key must exist befor
 so a broken GPUI crate cannot fail a server release. The GPUI E2E tier is
 `cargo test -p hyprlayer-e2e --features gpui --test gpui_skeleton --test gpui_session`. The `gpui` feature makes
 `hyprlayer-desktop` an optional dependency of the E2E crate, so no default build pulls GPUI in.
-`scripts/check-server-compat.mjs` reads both GPUI crates, so their RPC calls meet
+`cargo xtask check-server-compat` reads both GPUI crates, so their RPC calls meet
 `MIN_SERVER_VERSION`.
 
 ### Windows build

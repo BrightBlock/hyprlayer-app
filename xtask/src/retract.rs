@@ -247,13 +247,6 @@ pub fn run(config: &Config, opts: &Options) -> Result<()> {
             .args(["show", "--stat", "--format=  %s", "HEAD"])
             .read()?
     );
-    match (site_dir.join("package.json").exists(), crate::cmd::have("npm")) {
-        (true, true) => build_retracted(&site_dir, config)?,
-        (false, _) => ui::warn("the website clone has no package.json, so it is not built"),
-        (true, false) => {
-            ui::warn("no npm: the website is not built before the push. If its build fails, the live check below times out")
-        }
-    }
     if dry_run() {
         println!(
             "  \x1b[2mwould run: git -C {} push origin HEAD, then wait for {live_url}\x1b[0m",
@@ -299,15 +292,6 @@ pub fn run(config: &Config, opts: &Options) -> Result<()> {
     );
     remind();
     Ok(())
-}
-
-/// The site build runs even in a dry run: it is local, and it shows the retract leaves a site that builds.
-fn build_retracted(site_dir: &Path, config: &Config) -> Result<()> {
-    let was = dry_run();
-    crate::cmd::set_dry_run(false);
-    let result = site::build(site_dir, &config.cache);
-    crate::cmd::set_dry_run(was);
-    result
 }
 
 /// A candidate of a retracted stable may carry the same fault, and the Dev channel still offers it.

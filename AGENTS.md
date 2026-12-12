@@ -6,9 +6,10 @@
 |---|---|
 | `cargo fmt --all` | Format the Rust workspace — **run before every push** |
 | `cargo clippy --workspace --all-targets` | Must be warning-free |
+| `cargo xtask lint` | The Rust/GPUI side's lint: no private names, signing values or key files in tracked files, then the server compat check |
 | `cargo test` | Rust tests, including E2E scenarios; regenerates `src/lib/bindings.ts` |
 | `cargo nextest run --workspace` | The same tests, one process each, in parallel; optional locally, required by the release gate |
-| `pnpm typecheck` / `pnpm lint` / `pnpm test` | tsc, ESLint (enforces import boundaries), Vitest |
+| `pnpm typecheck` / `pnpm lint` / `pnpm test` | the Tauri frontend's tsc, ESLint (enforces import boundaries; `pnpm lint` also runs `cargo xtask lint`), Vitest |
 | `pnpm build` | typecheck + vite build |
 
 Run all of these before pushing. There is no CI (releases are built locally), so
@@ -28,8 +29,9 @@ builds, signs, notarizes and publishes, `release resume` carries on one that sto
 each command instead of running it. It runs from a plain ssh session: signing uses the release keychain that
 `cargo xtask setup-mac-signing` makes once, never the login keychain. Every signing or personal value (identity,
 notary key, website repo, authors) comes from the environment or `~/.config/hyprlayer-release/release.env`;
-none is written in the repo, and `pnpm lint`'s `check-private.mjs` rejects identities, team ids, key file
-names and personal emails in tracked files. See `docs/RELEASING-desktop.md`.
+none is written in the repo, and `cargo xtask lint` rejects identities, team ids, key files and personal
+emails in tracked files. No Node runs in the GPUI build, release or gate path; Node and pnpm are only the
+Tauri app's frontend build. See `docs/RELEASING-desktop.md`.
 
 **Lean testing** (the Mac and the test hosts are shared). Implementers run `scripts/e2e.sh affected`: it runs only
 the E2E and gpui scenarios the branch's own changes reach, per `crates/hyprlayer-e2e/affected.toml`, and any
@@ -46,7 +48,7 @@ A new scenario, or one that starts covering a new area, adds its lines to `affec
 
 **The test hosts.** Remote work goes to the Linux and Windows test hosts named in the untracked
 `~/.config/hyprlayer-dev/hosts.env` (copy `scripts/hosts.env.example`; `scripts/hosts.sh` loads it, and the environment wins).
-`pnpm lint` runs `scripts/check-private.mjs`, which rejects private host, user and path names in tracked files.
+`cargo xtask lint` rejects private host, user and path names in tracked files.
 
 **Docker: the Linux test host for tests, the Mac's Docker Desktop for release builds.** The gate's Rust half, the
 container tier (`scripts/e2e.sh containers`), the verify skill's `container.sh` and `win-clippy` use the test host's
@@ -124,7 +126,7 @@ regenerate and commit `bindings.ts`. On the frontend,
 **Server versioning.** Changes under `crates/hyprlayer-{server,core,models,proto}`
 need a server version bump before release (`release.sh` and `cargo xtask preflight` enforce it). Raise
 `MIN_SERVER_VERSION` only when the app depends on the change;
-`scripts/check-server-compat.mjs` (in `pnpm lint` and `release.sh`) fails when an
+`cargo xtask check-server-compat` (in `cargo xtask lint`, the gate and `release.sh`) fails when an
 RPC the app calls is missing or different at `server-v<MIN_SERVER_VERSION>`. Its
 fixtures run with `scripts/test-server-compat.sh`.
 

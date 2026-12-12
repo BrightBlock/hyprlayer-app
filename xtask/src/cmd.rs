@@ -25,7 +25,6 @@ pub struct Cmd {
     args: Vec<OsString>,
     dir: Option<PathBuf>,
     envs: Vec<(String, OsString)>,
-    env_removes: Vec<String>,
     stdin: Option<Vec<u8>>,
     secrets: Vec<String>,
     timeout: Option<Duration>,
@@ -38,7 +37,6 @@ impl Cmd {
             args: Vec::new(),
             dir: None,
             envs: Vec::new(),
-            env_removes: Vec::new(),
             stdin: None,
             secrets: Vec::new(),
             timeout: None,
@@ -66,11 +64,6 @@ impl Cmd {
 
     pub fn env(mut self, key: impl Into<String>, value: impl Into<OsString>) -> Self {
         self.envs.push((key.into(), value.into()));
-        self
-    }
-
-    pub fn env_remove(mut self, key: impl Into<String>) -> Self {
-        self.env_removes.push(key.into());
         self
     }
 
@@ -126,9 +119,6 @@ impl Cmd {
         }
         self.envs.iter().for_each(|(k, v)| {
             cmd.env(k, v);
-        });
-        self.env_removes.iter().for_each(|k| {
-            cmd.env_remove(k);
         });
         cmd
     }
@@ -213,28 +203,6 @@ impl Cmd {
         Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
     }
 
-    /// As `read`, but a failure shows the last `lines` lines of stdout and stderr together: a build tool's
-    /// error is often on stdout.
-    pub fn read_tail(&self, lines: usize) -> Result<String> {
-        let out = self.spawn_output(Stdio::piped(), Stdio::piped())?;
-        if !out.status.success() {
-            let both = format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            let all: Vec<&str> = both.lines().filter(|l| !l.trim().is_empty()).collect();
-            let tail = all[all.len().saturating_sub(lines)..].join("\n");
-            bail!(
-                "`{}` failed ({}); its last lines:\n{}",
-                self.display(),
-                out.status,
-                self.redact(&tail)
-            );
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
-    }
-
     /// Whether it succeeds, with its output discarded.
     pub fn status(&self) -> bool {
         self.spawn_output(Stdio::null(), Stdio::null())
@@ -257,19 +225,6 @@ impl Cmd {
             bail!("`{}` failed ({})", self.display(), out.status);
         }
         Ok(())
-    }
-
-    /// Runs it with stderr shown and returns stdout; a dry run prints it and returns `placeholder`.
-    pub fn run_read(&self, placeholder: &str) -> Result<String> {
-        if dry_run() {
-            println!("  \x1b[2mwould run: {}\x1b[0m", self.display());
-            return Ok(placeholder.to_string());
-        }
-        let out = self.spawn_output(Stdio::piped(), Stdio::inherit())?;
-        if !out.status.success() {
-            bail!("`{}` failed ({})", self.display(), out.status);
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
     }
 }
 

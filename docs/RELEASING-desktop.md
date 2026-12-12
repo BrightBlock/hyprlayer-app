@@ -70,7 +70,7 @@ history`), the updater key, and the Windows build host. Each failure prints its 
 release with nothing started. The Windows host is only checked: the release never starts it.
 
 It runs from main with a clean tree (apart from `changelog.json`), and HEAD must be `origin/main` after a
-fetch, so a release that was cut but never published has to be published first. It refuses:
+fetch, so a release that was cut but never published has to be resumed or discarded first. It refuses:
 
 - `patch`, `minor` or `major` while the newest tag is a release candidate: promote it or cut another rc;
 - `promote` when anything besides `changelog.json`, the desktop's `Cargo.toml` and `Cargo.lock` changed
@@ -79,7 +79,7 @@ fetch, so a release that was cut but never published has to be published first. 
   a release candidate.
 
 `changelog.json` needs an entry for the new version with a `summary` and at least one note. When it lacks
-one, `scripts/changelog-entry.mjs` has `claude -p` draft it from the commit messages since the newest tag,
+one, `cargo xtask changelog-entry` has `claude -p` draft it from the commit messages since the newest tag,
 with the two entries before it as examples. On `promote` it condenses the rc entries instead. In a terminal
 the draft is written to `changelog.json` and the cut stops: edit it, then re-run. If `claude` fails there,
 you get a blank stub to fill in (on `promote`, the newest rc's summary and every rc's notes).
@@ -100,10 +100,10 @@ picks another.
 To see a draft without cutting anything:
 
 ```sh
-node scripts/changelog-entry.mjs 9.9.9 --since v0.9.4 --dry-run   # add --promote to condense rc entries
+cargo xtask --dry-run changelog-entry 9.9.9 --since v0.9.4   # add --promote to condense rc entries
 ```
 
-Then it runs `check-server-compat.mjs` and the gate (`cargo xtask gate` runs it alone), `scripts/desktop/gate.sh`: `cargo fmt --check`,
+Then it runs `cargo xtask lint` (the private-names check and `check-server-compat`) and the gate (`cargo xtask gate` runs it alone), `scripts/desktop/gate.sh`: `cargo fmt --check`,
 clippy and nextest for `hyprlayer-client`, `hyprlayer-ui` and `hyprlayer-desktop`, a `packaged` build check,
 the GPUI E2E scenarios, and `scripts/gate-tests.sh`, the server's Rust tests (server, core, client, E2E and
 the container tier, so it needs Docker; Tauri stays out). One gate runs per host at a time: a second one
@@ -115,7 +115,26 @@ preflight refuses for a stable release; promoting an ungated candidate runs the 
 skips it.
 
 Last, it sets the version in `crates/hyprlayer-desktop/Cargo.toml` and `Cargo.lock`, commits
-`release: v<version>` and tags it. Nothing is pushed.
+`release: v<version>` and tags it. Nothing is pushed. If the commit or a tag fails, the cut undoes what it
+did, so `release <bump>` simply runs again.
+
+### When main moves
+
+The release commit and its tags go out in one `git push --atomic` after a fresh fetch, so a tag is never
+public without its commit on main. If main gained a commit while the release built, the push stops before
+anything is public. Then:
+
+```sh
+cargo xtask release discard   # drops the unpushed tags and the release commit, keeps changelog.json
+git pull --ff-only
+cargo xtask release rc        # cut again on the new main
+```
+
+`discard` refuses a tag that is already on origin. A tag that reached origin without its GitHub release
+(a run killed between the push and the release) is not a shipped release: `release resume` at that tag
+carries on from the push, and `release <bump>` refuses to cut over it. A `server-v` tag counts as
+shipped only when its GitHub release holds `hyprlayer-server-sha256sums.txt`; otherwise the next release
+ships that server.
 
 ## Server releases
 
@@ -139,11 +158,11 @@ resume` (or the same `release` command again) skips them and starts where it sto
    compiled natively on the Windows build host over ssh and then signed and packed in its container
    ([RELEASING.md](RELEASING.md#build-containers)). It builds the macOS leg here, Developer ID signed, with the app and the dmg
    each notarized and stapled (`cargo xtask build-macos` builds that leg alone);
-2. minisigns the updater tarball and the setup exe with `pnpm exec tauri signer sign`, and stops if the
-   key is not the one the apps trust;
-3. writes `updates/latest.json` or `updates/rc.json` and `changelog.json` into a clone of the website, and
-   builds the site with them;
-4. pushes main, the tag and a new `server-v` tag;
+2. minisigns the updater tarball and the setup exe with the updater key, as `tauri signer sign` does (the
+   same minisign crate and version, the same comments, base64 like Tauri's `.sig`), and stops if the key
+   is not the one the apps trust. `cargo xtask sign-updater <file>` signs one by hand;
+3. writes `updates/latest.json` or `updates/rc.json` and `changelog.json` into a clone of the website;
+4. pushes main, the tag and a new `server-v` tag in one atomic push ([When main moves](#when-main-moves));
 5. creates the GitHub release (`--prerelease` for an rc), and the server's when it is new;
 6. checks every asset URL;
 7. pushes the website, then waits for the live manifest to serve the new version;
@@ -152,11 +171,14 @@ resume` (or the same `release` command again) skips them and starts where it sto
    `hyprlayer-server-bin` when its server is newer.
 
 It needs Docker, the Windows build host reachable over ssh (`HL_WIN_BUILD_HOST`, default
-`HL_WINDOWS_HOST`), Node with npm, the AUR ssh key, and the [release configuration](#release-configuration).
+`HL_WINDOWS_HOST`), the AUR ssh key, and the [release configuration](#release-configuration). No Node: the
+release, its gate and its lint (`cargo xtask lint`) are Rust and shell.
 
 Each step leaves a target that is already current alone. A build is reused while
 `target/desktop-release/<platform>/.source` matches the version, tree, features and signing (`--rebuild`
-ignores it). A signature is reused while the file and key are the same. A GitHub release only gets the
+ignores it, on resume too). The release notes and the preflight describe the build that is kept, not the
+variables of the run that resumes it, so a kept unsigned Windows build is never announced as signed. A
+signature is reused while the file and key are the same. A GitHub release only gets the
 assets it lacks or holds with other bytes, and its notes body is rewritten when it differs, which replaces
 edits made on GitHub. A manifest re-published at the same version keeps its first
 `pub_date`. Notarization is resumable too: each submission's id is kept beside the build, keyed by what was
@@ -171,24 +193,23 @@ Tauri builds read `latest.json` until their users move over.
 **Windows signing.** With none of the six variables set, a release candidate builds Windows unsigned and
 warns. A stable release stops before building anything, because everyone on Windows would update to a build
 SmartScreen cannot name. To ship a stable one unsigned on purpose, run with
-`HYPRLAYER_ALLOW_UNSIGNED_WINDOWS=1`; it prints a warning banner. A dry run of a stable release only warns
-that the real one would refuse. Setting some of the six and not the rest always stops.
+`HYPRLAYER_ALLOW_UNSIGNED_WINDOWS=1`; it prints a warning banner. The preflight fails the same way in a dry
+run, so the rehearsal shows the refusal. A build kept from an earlier run counts as what it was built as,
+whatever the variables say now. Setting some of the six and not the rest always stops.
 
 On macOS, xtask adds Docker Desktop's bin directory to `PATH`, since an ssh session lacks it and Docker then
 cannot find its credential helper.
 
 ### The website
 
-The website is a separate repo that Vercel builds on every push, so a build that fails there means the new
-manifest never deploys. The release therefore builds the commit it is about to push (`npm run build`, after
-`npm ci` when the lockfile or Node changed) before anything is public, and stops with the build's last lines
-if it fails. The build runs in `~/.cache/hyprlayer-release/site` (under `XDG_CACHE_HOME` when set), which
-keeps `node_modules` between runs.
+The website is a separate repo that its host builds on every push. The release only writes the manifest and
+the changelog into a clone and pushes them: building the site is the site's own job, so a release needs no
+Node. A build that fails there means the new manifest never deploys, which the live check below catches.
 
 After the push it polls the manifest the apps read (`DEFAULT_BASE` in
 `crates/hyprlayer-client/src/update/mod.rs`) for five minutes (`HYPRLAYER_DEPLOY_TIMEOUT`, in seconds),
 until it serves the pushed file byte for byte, so an older copy of the same version does not pass.
-If it never does, it stops with "the website didn't deploy: check Vercel". Fix the
+If it never does, it stops with "the website didn't deploy: check its host". Fix the
 deployment, then `cargo xtask release resume`: it picks up where it stopped.
 
 ### Rehearsing
@@ -203,7 +224,9 @@ the GitHub releases, the website and AUR pushes) without running it.
 
 ### Smoke tests
 
-`cargo xtask release --smoke …` install-tests what it built before it asks to publish. The Windows test host is checked before anything builds.
+`cargo xtask release --smoke …` install-tests what it built before it asks to publish. The Windows test host
+is checked before anything builds, and a signed smoke test without `HYPRLAYER_SIGNING_PUBLISHER` stops in
+the preflight.
 
 - **Linux** (`scripts/desktop/smoke-linux.sh`, Docker only): installs the deb on Ubuntu 24.04 and
   Debian 13, the rpm on Fedora and the rc AUR package on Arch, and checks the `/usr/bin` links, the
@@ -223,7 +246,7 @@ cargo xtask retract 0.10.1-rc.2  # rc.json back to the candidate before it
 ```
 
 Only the release a manifest is serving can be retracted. It needs `HYPRLAYER_WEBSITE_REPO`, gh with access to the website,
-Node, and this repo (it reads origin's tags). It:
+and this repo (it reads origin's tags). The version may be written with or without its `v`. It:
 
 1. takes the previous release's manifest from the website's git history, byte for byte, so nothing is built
    or signed again, and checks that its assets are still downloadable. The first release candidate has none
@@ -232,9 +255,8 @@ Node, and this repo (it reads origin's tags). It:
    Linux builds read, and adds it to `updates/retracted.json`. The repo's `changelog.json` is history and
    stays as it is: a release leaves retracted entries out of what it uploads, and refuses to publish a
    retracted version again;
-3. builds the site, asks, pushes, and waits for the live manifest. `--yes` skips the question. Without npm
-   it warns and pushes the site unbuilt, so a retract does not wait for a Node setup; the live check still
-   catches a failed deployment.
+3. asks, pushes, and waits for the live manifest. `--yes` skips the question. The site's host builds it;
+   the live check catches a failed deployment.
 
 **Retract the candidate too.** A promoted release is its last candidate's code, and the Dev channel still
 reads `rc.json`. When that still offers a candidate of the stable version you retract, it says so and
@@ -301,9 +323,12 @@ refuses a secret file others can read. A CI runner sets the same variables from 
 The login keychain is locked in an ssh session, so codesign there fails with `errSecInternalComponent`.
 The release signs from a keychain of its own instead, `~/Library/Keychains/hyprlayer-release.keychain-db`
 (`HYPRLAYER_RELEASE_KEYCHAIN`), holding only the Developer ID Application identity. Its key's partition list
-lets codesign use it without a prompt. A run unlocks it with its password (it locks again after 6 hours idle),
-signs with `codesign --keychain … --timestamp --options runtime`, and puts it on the search list only while
-it runs, for the tools that look only there; at the end it is taken off and locked. Notarization uses the
+lets codesign use it without a prompt. A run unlocks it with its password (it locks again after 6 hours idle)
+and signs with `codesign --keychain … --timestamp --options runtime`. It never puts the keychain on the
+search list, since `--keychain` finds it there; the password goes to `security -i` on stdin, never in argv,
+where `ps` would show it. The keychain is locked again when the run ends, fails or is stopped (SIGINT,
+SIGTERM, SIGHUP), and the preflight leaves it as locked as it found it. A search-list entry an older run
+left behind is taken off by the next run or preflight, with a warning. Notarization uses the
 App Store Connect API key (`notarytool --key --key-id --issuer`), never an Apple ID or the login keychain.
 
 Set it up once, on the Mac, at its desk:
@@ -322,7 +347,9 @@ Set it up once, on the Mac, at its desk:
    Apple's Developer ID G2 intermediate when no keychain has it, copies the notary key, writes `release.env`
    and `gh-token`, and signs a test binary to prove it works. It never changes or deletes the login keychain
    or a certificate in it, and running it again changes nothing already in place (`--recreate` remakes the
-   release keychain alone). `cargo xtask setup-mac-signing --help` lists each step.
+   release keychain alone). It refuses a keychain path that is the login or default keychain, one already
+   on the search list, or one outside your home, so `--recreate` can delete only its own.
+   `cargo xtask setup-mac-signing --help` lists each step; `--dry-run` prints them on a Mac never set up.
 3. Delete the `.p12`.
 4. From an ssh session, run `cargo xtask preflight rc`: the signing, notary and gh lines should pass.
 

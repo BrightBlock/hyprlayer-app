@@ -4,4 +4,4 @@ rustflags = ["-Cforce-unwind-tables=no"]
 
 [alias]
 # The desktop release and its helpers (xtask/): cargo xtask help.
-xtask = "run -q -p xtask --"
+xtask = "run -q --profile xtask -p xtask --"

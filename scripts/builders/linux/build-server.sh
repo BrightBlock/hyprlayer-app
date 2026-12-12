@@ -24,10 +24,10 @@ cd /build
 . scripts/zig.sh
 hl_zig "$PWD"
 
-# The release leg's own invocation, so both compile the same units.
-HYPRLAYER_SIDECAR_TARGET="$TRIPLE" node scripts/build-server-sidecar.mjs
-BIN="src-tauri/binaries/hyprlayer-server-$TRIPLE"
-[[ -f "$BIN" ]] || die "build-server-sidecar.mjs staged nothing at $BIN"
+# The desktop leg's own invocation (scripts/desktop/compile.sh), so both compile the same units.
+cargo build --release --locked --target "$TRIPLE" -p hyprlayer-server
+BIN="$CARGO_TARGET_DIR/$TRIPLE/release/hyprlayer-server"
+[[ -f "$BIN" ]] || die "cargo built nothing at $BIN"
 cp "$BIN" "/out/hyprlayer-server-$TRIPLE"
 
 echo "SERVER_BIN=/out/hyprlayer-server-$TRIPLE"

@@ -165,10 +165,9 @@ pub fn updater_key_path() -> PathBuf {
         })
 }
 
-/// The updater key's text: the file at TAURI_SIGNING_PRIVATE_KEY_PATH (default ~/.tauri/hyprlayer_updater.key),
-/// or TAURI_SIGNING_PRIVATE_KEY, which holds the key or a path to it.
-/// The updater key's text, without the newline an editor adds, which the signer rejects.
-fn updater_key() -> Result<String> {
+/// The updater key's text, without the newline an editor adds: the file at TAURI_SIGNING_PRIVATE_KEY_PATH
+/// (default ~/.tauri/hyprlayer_updater.key), or TAURI_SIGNING_PRIVATE_KEY, which holds the key or a path to it.
+pub fn updater_key() -> Result<String> {
     updater_key_text().map(|k| k.trim().to_string())
 }
 
@@ -212,31 +211,39 @@ pub fn key_id(base64_file: &str) -> Option<String> {
 }
 
 fn base64_decode(text: &str) -> Option<Vec<u8>> {
-    let value = |c: u8| match c {
-        b'A'..=b'Z' => Some(c - b'A'),
-        b'a'..=b'z' => Some(c - b'a' + 26),
-        b'0'..=b'9' => Some(c - b'0' + 52),
-        b'+' => Some(62),
-        b'/' => Some(63),
-        _ => None,
-    };
-    let digits: Option<Vec<u8>> = text
-        .bytes()
-        .filter(|c| *c != b'=' && !c.is_ascii_whitespace())
-        .map(value)
-        .collect();
-    let digits = digits?;
-    Some(
-        digits
-            .chunks(4)
-            .flat_map(|chunk| {
-                let n = chunk.iter().fold(0u32, |acc, d| acc << 6 | u32::from(*d))
-                    << (6 * (4 - chunk.len()));
-                let bytes = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
-                bytes.into_iter().take(chunk.len().saturating_sub(1))
-            })
-            .collect(),
+    use base64::Engine as _;
+    let compact: String = text.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    base64::engine::general_purpose::STANDARD
+        .decode(compact)
+        .ok()
+}
+
+/// What `tauri signer sign` writes for `file`: a minisign signature over its BLAKE2b-512 hash, with tauri's
+/// comments, the whole text base64'd. `key` is the tauri key file's text.
+pub fn minisign(key: &str, password: &str, file: &Path) -> Result<String> {
+    use base64::Engine as _;
+    let text = base64_decode(key.trim())
+        .and_then(|b| String::from_utf8(b).ok())
+        .context("the updater key is not base64 of a minisign secret key")?;
+    let secret = minisign::SecretKeyBox::from_string(&text)
+        .and_then(|b| b.into_secret_key(Some(password.to_string())))
+        .map_err(|e| {
+            anyhow::anyhow!("the updater key: {e} (check TAURI_SIGNING_PRIVATE_KEY_PASSWORD)")
+        })?;
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+    let trusted = format!("timestamp:{seconds}\tfile:{}", file_name(file));
+    let data = std::fs::File::open(file).with_context(|| format!("opening {}", file.display()))?;
+    let signature = minisign::sign(
+        None,
+        &secret,
+        std::io::BufReader::new(data),
+        Some(&trusted),
+        Some("signature from tauri secret key"),
     )
+    .map_err(|e| anyhow::anyhow!("signing {}: {e}", file.display()))?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(signature.to_string()))
 }
 
 /// Minisigns the updater tarball and the setup exe. A signature is kept beside its file, keyed by the file and
@@ -244,7 +251,10 @@ fn base64_decode(text: &str) -> Option<Vec<u8>> {
 pub fn sign_updater(release: &Release) -> Result<(String, String)> {
     if dry_run() {
         [release.tarball(), release.setup()].iter().for_each(|f| {
-            println!("  \x1b[2mwould run: pnpm exec tauri signer sign {} (the key in its environment)\x1b[0m", f.display());
+            println!(
+                "  \x1b[2mwould minisign {} with the updater key\x1b[0m",
+                f.display()
+            );
         });
         return Ok(("<signature>".into(), "<signature>".into()));
     }
@@ -260,16 +270,7 @@ pub fn sign_updater(release: &Release) -> Result<(String, String)> {
         let source_file = PathBuf::from(format!("{}.source", sig_file.display()));
         if !sig_file.exists() || files::read(&source_file).as_deref() != Some(source.as_str()) {
             let _ = std::fs::remove_file(&sig_file);
-            // The key goes in the signer's environment, never its arguments; the path variable must be absent.
-            Cmd::new("pnpm")
-                .args(["exec", "tauri", "signer", "sign"])
-                .arg(file)
-                .dir(&release.config.root)
-                .env("TAURI_SIGNING_PRIVATE_KEY", &key)
-                .env("TAURI_SIGNING_PRIVATE_KEY_PASSWORD", &password)
-                .env_remove("TAURI_SIGNING_PRIVATE_KEY_PATH")
-                .secret(key.clone())
-                .read()?;
+            files::write(&sig_file, &minisign(&key, &password, file)?)?;
             files::write(&source_file, &source)?;
         }
         files::read(&sig_file).with_context(|| format!("signing made no {}", sig_file.display()))
@@ -297,7 +298,8 @@ pub fn refuse_retracted(release: &Release) -> Result<()> {
     site::refuse_retracted(&dir, &release.version.to_string())
 }
 
-/// Writes the manifest and the changelog into a fresh clone of the website and builds it; nothing is pushed.
+/// Writes the manifest and the changelog into a fresh clone of the website; nothing is pushed. Building it is
+/// the site host's job.
 /// Returns whether the website changed.
 pub fn prepare_site(release: &Release, sigs: &(String, String)) -> Result<bool> {
     clone_site(release)?;
@@ -309,7 +311,6 @@ pub fn prepare_site(release: &Release, sigs: &(String, String)) -> Result<bool> 
             "  \x1b[2mwould write {} for {version}, and its changelog.json, then commit\x1b[0m",
             release.manifest()
         );
-        site::build(&site_dir, &release.config.cache)?;
         return Ok(true);
     }
     // Again: it may have been retracted while the builds ran.
@@ -380,7 +381,6 @@ pub fn prepare_site(release: &Release, sigs: &(String, String)) -> Result<bool> 
         &site_dir,
         &format!("hyprlayer: {manifest_name} → {version}, and the changelog"),
     )?;
-    site::build(&site_dir, &release.config.cache)?;
     Ok(changed)
 }
 
@@ -487,14 +487,16 @@ pub fn publish_github(release: &Release) -> Result<()> {
     } else {
         crate::legs::built_signed(&release.out.join("windows"))
     };
-    let body = Cmd::new("node")
-        .arg("scripts/desktop/release-notes.mjs")
-        .arg(release.version.to_string())
-        .args(signed.then_some("--windows-signed"))
-        .args(&assets)
-        .dir(root)
-        .run_read("release notes")?;
-    if !dry_run() {
+    if dry_run() {
+        println!("  \x1b[2mwould write the release notes from changelog.json (windows signed: {signed})\x1b[0m");
+    } else {
+        let body = crate::notes::render(
+            root,
+            &release.names,
+            &release.version.to_string(),
+            signed,
+            &assets,
+        )?;
         files::write(&notes, &format!("{body}\n"))?;
     }
     let flags: &[&str] = if release.tag_is_rc() {

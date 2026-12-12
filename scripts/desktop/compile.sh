@@ -9,7 +9,7 @@ cd "$(dirname "$0")/../.."
 TRIPLE=${1:?usage: compile.sh <target-triple> [features]}
 FEATURES=${2-packaged}
 
-# A static CRT, so neither exe needs the VC++ redistributable (build-server-sidecar.mjs does the same).
+# A static CRT, so neither exe needs the VC++ redistributable.
 # RUSTFLAGS only here: on Linux it would mask the builder's per-target sysroot flags.
 [[ $TRIPLE != *windows* ]] || export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"
 

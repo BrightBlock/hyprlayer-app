@@ -86,10 +86,7 @@ pub fn run(config: &Config, force: bool) -> Result<()> {
         ));
         return Ok(());
     }
-    Cmd::new("node")
-        .arg("scripts/check-server-compat.mjs")
-        .dir(root)
-        .run_always()?;
+    crate::lint::run(root)?;
     if remote() {
         ui::say("gate on the Linux test host (GATE_HOST=local runs it here)");
         // Before the sync, which would rewrite the tree under a gate already running from this checkout.

@@ -1,6 +1,8 @@
 //! `cargo xtask`: the desktop release. `cargo xtask help` lists the commands and every variable they read.
 
+mod changelog;
 mod cmd;
+mod compat;
 mod config;
 mod files;
 mod gate;
@@ -8,8 +10,10 @@ mod git;
 mod github;
 mod keychain;
 mod legs;
+mod lint;
 mod macos;
 mod names;
+mod notes;
 mod preflight;
 mod publish;
 mod release;
@@ -46,6 +50,18 @@ cargo xtask [--dry-run] <command>
       Builds, signs and notarizes the macOS app, tarball and dmg; prints VERSION=, APP=, TARBALL=, DMG=, SERVER_BIN=.
   setup-mac-signing [--help] ...
       One-time setup of headless signing on the releasing Mac.
+  lint [--root <repo>]
+      The checks no compiler makes: no private names, signing values or key files in tracked files
+      (from ~/.config/hyprlayer-dev/hosts.env), then check-server-compat.
+  check-server-compat [--root <repo>]
+      Fails when the app calls an RPC that MIN_SERVER_VERSION's server lacks or has with another signature.
+  changelog-entry <version> --since <tag> [--promote] [--headless]
+      Checks changelog.json's entry for a release, drafting a blank one with `claude -p` (the cut runs it);
+      with --dry-run it prints a draft and writes nothing.
+  release-notes <version> [--windows-signed] [asset]...
+      Prints the GitHub release body: changelog.json's entry, then how to install each asset.
+  sign-updater <file>...
+      Minisigns each file with the updater key into <file>.sig, as `tauri signer sign` does.
   help
       This, and the variables below.
 
@@ -82,6 +98,8 @@ const VALUED: &[&str] = &[
     "--website-repo",
     "--gh-account",
     "--identity",
+    "--root",
+    "--since",
 ];
 
 impl Args {
@@ -174,6 +192,26 @@ fn run(raw: Vec<String>) -> Result<()> {
         return Ok(());
     }
     let root = repo_root()?;
+    if command == "lint" {
+        args.only(&["--root"])?;
+        args.at_most(1)?;
+        return lint::run(&args.value("--root").map(PathBuf::from).unwrap_or(root));
+    }
+    if command == "check-server-compat" {
+        args.only(&["--root"])?;
+        args.at_most(1)?;
+        let root = args.value("--root").map(PathBuf::from).unwrap_or(root);
+        return match compat::check(&root) {
+            Ok(line) => {
+                println!("{line}");
+                Ok(())
+            }
+            Err(failures) => {
+                eprintln!("{}", compat::render(&failures));
+                std::process::exit(1)
+            }
+        };
+    }
     let config = Config::new(&root);
     config.load_env()?;
 
@@ -220,6 +258,56 @@ fn run(raw: Vec<String>) -> Result<()> {
                     smoke: args.has("--smoke"),
                 },
             )
+        }
+        "changelog-entry" => {
+            args.only(&["--since", "--promote", "--headless"])?;
+            args.at_most(2)?;
+            let version = args.word(1).context("changelog-entry needs the version")?;
+            let since = args
+                .value("--since")
+                .context("changelog-entry needs --since <tag>")?;
+            changelog::ensure(
+                &root,
+                &changelog::Options {
+                    version,
+                    since: &since,
+                    promote: args.has("--promote"),
+                    headless: args.has("--headless"),
+                    rerun: "cargo xtask changelog-entry",
+                    dry_run: cmd::dry_run(),
+                },
+            )
+        }
+        "release-notes" => {
+            args.only(&["--windows-signed"])?;
+            let version = args.word(1).context("release-notes needs the version")?;
+            let assets: Vec<PathBuf> = args.words[2..].iter().map(PathBuf::from).collect();
+            let names = names::Names::load(&root)?;
+            println!(
+                "{}",
+                notes::render(
+                    &root,
+                    &names,
+                    version,
+                    args.has("--windows-signed"),
+                    &assets
+                )?
+            );
+            Ok(())
+        }
+        "sign-updater" => {
+            args.only(&[])?;
+            let key = publish::updater_key()?;
+            let password = config::env("TAURI_SIGNING_PRIVATE_KEY_PASSWORD").unwrap_or_default();
+            args.words[1..].iter().try_for_each(|f| {
+                let file = Path::new(f);
+                files::write(
+                    &PathBuf::from(format!("{f}.sig")),
+                    &publish::minisign(&key, &password, file)?,
+                )?;
+                ui::ok(format!("{f}.sig"));
+                Ok(())
+            })
         }
         "gate" => {
             args.only(&["--force"])?;

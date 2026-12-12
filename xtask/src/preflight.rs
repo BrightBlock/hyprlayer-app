@@ -1020,9 +1020,7 @@ fn check_windows(ctx: &Ctx) -> Check {
 /// What a release would otherwise find missing only after an hour of builds.
 fn check_tools(ctx: &Ctx) -> Check {
     let stable = ctx.target().is_some_and(|v| !v.is_rc());
-    let common = [
-        "git", "gh", "node", "npm", "pnpm", "curl", "tar", "ssh", "docker",
-    ];
+    let common = ["git", "gh", "curl", "tar", "ssh", "docker"];
     let mac = [
         "xcrun", "codesign", "security", "hdiutil", "ditto", "rustup", "cargo", "spctl",
     ];

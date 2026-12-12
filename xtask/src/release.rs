@@ -291,19 +291,21 @@ fn cut(config: &Config, opts: &Options, bump: &str, timer: &mut Timer) -> Result
     timer.begin("changelog");
     let headless = opts.yes || !std::io::stdin().is_terminal();
     let rerun = format!("cargo xtask release {bump}");
-    Cmd::new("node")
-        .args([
-            "scripts/changelog-entry.mjs",
-            &new.to_string(),
-            "--since",
-            &format!("v{newest}"),
-            "--rerun",
-            &rerun,
-        ])
-        .args((bump == "promote").then_some("--promote"))
-        .args(headless.then_some("--headless"))
-        .dir(root)
-        .run()?;
+    if dry_run() {
+        println!("  \x1b[2mwould check changelog.json's v{new} entry, drafting a blank one with claude (cargo xtask --dry-run changelog-entry {new} --since v{newest} shows a draft)\x1b[0m");
+    } else {
+        crate::changelog::ensure(
+            root,
+            &crate::changelog::Options {
+                version: &new.to_string(),
+                since: &format!("v{newest}"),
+                promote: bump == "promote",
+                headless,
+                rerun: &rerun,
+                dry_run: false,
+            },
+        )?;
+    }
 
     timer.begin("gate");
     let head = git::head(root)?;
@@ -311,10 +313,7 @@ fn cut(config: &Config, opts: &Options, bump: &str, timer: &mut Timer) -> Result
         if !new.is_rc() {
             bail!("--ungated cuts only a release candidate");
         }
-        Cmd::new("node")
-            .arg("scripts/check-server-compat.mjs")
-            .dir(root)
-            .run_always()?;
+        crate::lint::run(root)?;
         ui::warn(format!(
             "--ungated: v{new} is cut without the gate, and publishing it will say so"
         ));

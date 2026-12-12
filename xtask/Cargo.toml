@@ -8,6 +8,11 @@ description = "The desktop release: preflight, cut, build, sign, notarize and pu
 
 [dependencies]
 anyhow = "1"
+base64 = "0.22"
+fancy-regex = "0.14"
+indexmap = { version = "2", features = ["serde"] }
+minisign = "=0.7.3"
+regex = "1"
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.10"
