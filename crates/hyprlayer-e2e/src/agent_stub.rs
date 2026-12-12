@@ -857,7 +857,7 @@ pub fn stage_pty_hook_claude(sandbox: &Sandbox, exe: &str) -> PathBuf {
     std::fs::create_dir_all(&dir).expect("create the engines dir");
     let path = dir.join(format!("pty-claude{}", std::env::consts::EXE_SUFFIX));
     std::fs::hard_link(exe, &path)
-        .or_else(|_| std::fs::copy(exe, &path).map(drop))
+        .or_else(|_| hyprlayer_core::process::copy_executable(Path::new(exe), &path))
         .expect("stage the PTY hook stub");
     path
 }
@@ -867,13 +867,7 @@ pub fn install(sandbox: &Sandbox, name: &str, script: &str) -> PathBuf {
     let dir = sandbox.root.join("engines");
     std::fs::create_dir_all(&dir).expect("create the engines dir");
     let path = dir.join(name);
-    std::fs::write(&path, script).expect("write an engine stub");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .expect("make an engine stub executable");
-    }
+    hyprlayer_core::process::write_executable(&path, script).expect("write an engine stub");
     path
 }
 

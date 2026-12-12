@@ -1553,11 +1553,9 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn the_auto_compact_window_reaches_only_a_claude_that_takes_it() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("claude");
-        std::fs::write(&script, "#!/bin/sh\necho \"$*\" > argv\n").unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::process::write_executable(&script, "#!/bin/sh\necho \"$*\" > argv\n").unwrap();
         let cases = [
             (Some(400_000), Some([2, 1, 221]), true),
             (Some(400_000), None, true),
@@ -1609,7 +1607,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn an_ask_answered_elsewhere_is_resolved_once() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let lines = [
             r#"{"type":"control_request","request_id":"perm","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"touch x"},"tool_use_id":"toolu_perm"}}"#,
@@ -1627,8 +1624,7 @@ mod tests {
         ];
         let script = dir.path().join("claude");
         let body: String = lines.iter().map(|l| format!("echo '{l}'\n")).collect();
-        std::fs::write(&script, format!("#!/bin/sh\n{body}sleep 1\n")).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::process::write_executable(&script, format!("#!/bin/sh\n{body}sleep 1\n")).unwrap();
         let (driver, mut events) = ClaudeDriver::spawn(SpawnConfig {
             claude_bin: script,
             cwd: dir.path().to_path_buf(),

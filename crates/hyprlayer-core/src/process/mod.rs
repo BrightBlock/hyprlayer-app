@@ -1,5 +1,6 @@
 pub mod appimage;
 pub mod binaries;
+mod executable;
 pub mod exit;
 #[cfg(windows)]
 pub(crate) mod job;
@@ -15,6 +16,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Notify;
 
 use crate::error::{CoreError, Result};
+
+pub use executable::{copy_executable, write_executable};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 const BOUNDED_READ_CHUNK: usize = 8 * 1024;

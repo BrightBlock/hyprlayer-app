@@ -361,7 +361,6 @@ pub fn askpass_helper() -> Option<i32> {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
 
     use super::*;
 
@@ -370,7 +369,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let counter = dir.path().join("calls");
         let script = dir.path().join("fake-ssh");
-        std::fs::write(
+        hyprlayer_core::process::write_executable(
             &script,
             format!(
                 "#!/bin/sh\necho x >> \"{}\"\necho \"controlpath none\"\necho \"proxyjump none\"\n",
@@ -378,7 +377,6 @@ mod tests {
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let ssh = Ssh::new(SshSetup {
             program: script,

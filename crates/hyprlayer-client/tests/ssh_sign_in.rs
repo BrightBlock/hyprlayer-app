@@ -545,7 +545,7 @@ impl Desktop {
         )
         .expect("write the desktop ssh config");
         let program = dir.join("ssh");
-        std::fs::write(
+        hyprlayer_core::process::write_executable(
             &program,
             format!(
                 "#!/bin/sh\nexec /usr/bin/ssh -F '{}' \"$@\"\n",
@@ -553,8 +553,6 @@ impl Desktop {
             ),
         )
         .expect("write the ssh wrapper");
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
-            .expect("make the wrapper executable");
         Self {
             program,
             known_hosts,

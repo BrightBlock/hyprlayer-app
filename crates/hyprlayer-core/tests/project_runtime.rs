@@ -53,18 +53,13 @@ fn test_paths(root: &Path) -> RuntimePaths {
 // so the script answers that specially and defers everything else to `exit_code`.
 fn write_fake_hyprlayer(root: &Path, exit_code: i32) -> PathBuf {
     let script = root.join(format!("fake-hyprlayer-{exit_code}.sh"));
-    std::fs::write(
+    hyprlayer_core::process::write_executable(
         &script,
         format!(
             "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo \"hyprlayer 9.9.9\"\n  exit 0\nfi\nexit {exit_code}\n"
         ),
     )
     .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
     script
 }
 

@@ -159,14 +159,11 @@ async fn a_second_open_on_the_same_profile_is_rejected_without_mutation() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_started_runtime_frees_its_profile_as_soon_as_it_is_dropped() {
-    use std::os::unix::fs::PermissionsExt;
-
     let root = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
 
     let shell = home.path().join("slow-login-shell");
-    std::fs::write(&shell, "#!/bin/sh\nsleep 3\n").unwrap();
-    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+    hyprlayer_core::process::write_executable(&shell, "#!/bin/sh\nsleep 3\n").unwrap();
 
     let mut environment = test_environment(home.path());
     environment.process_env.insert(

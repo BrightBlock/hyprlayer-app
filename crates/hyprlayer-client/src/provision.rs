@@ -687,6 +687,12 @@ mod tests {
         std::fs::write(path, body).unwrap();
     }
 
+    #[cfg(unix)]
+    fn write_exe(path: &Path, body: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        hyprlayer_core::process::write_executable(path, body).unwrap();
+    }
+
     #[test]
     fn a_staged_cache_file_wins_over_a_download() {
         let dir = tempfile::tempdir().unwrap();
@@ -814,14 +820,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_server_that_keeps_answering_fails_the_stop() {
-        use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
         let bin = home.path().join("bin");
         let server = home.path().join(".hyprlayer/server/0.8.3/hyprlayer-server");
         // `status` always succeeds; a no-op `sleep` keeps the 10s wait instant.
         for (path, body) in [(&server, "exit 0"), (&bin.join("sleep"), "exit 0")] {
-            write(path, &format!("#!/bin/sh\n{body}\n"));
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            write_exe(path, &format!("#!/bin/sh\n{body}\n"));
         }
         let out = std::process::Command::new("/bin/sh")
             .arg("-c")
@@ -839,18 +843,16 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_conditional_stop_the_server_refuses_leaves_it_running() {
-        use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
         let server = home.path().join(".hyprlayer/server/0.8.3/hyprlayer-server");
         let log = home.path().join("calls");
-        write(
+        write_exe(
             &server,
             &format!(
                 "#!/bin/sh\necho \"$*\" >> {}\n[ \"$*\" = 'stop --if-idle' ] && echo '{IF_IDLE_BUSY}'\nexit 0\n",
                 log.display()
             ),
         );
-        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
         let previous = "target=0.8.2\nreplaced=0.8.1\n";
         let swap = home.path().join(".hyprlayer/server/swap");
         std::fs::write(&swap, previous).unwrap();
@@ -887,13 +889,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_update_records_its_target_before_it_stops_the_server() {
-        use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join(".hyprlayer/server");
         let server = root.join("0.8.3/hyprlayer-server");
         let gone = home.path().join("gone");
         let seen = home.path().join("seen");
-        write(
+        write_exe(
             &server,
             &format!(
                 "#!/bin/sh\ncase \"$1\" in\n status) [ -f {gone} ] && exit 1; exit 0;;\n \
@@ -903,7 +904,6 @@ mod tests {
                 seen = seen.display(),
             ),
         );
-        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
         let record = SwapRecord {
             target: "0.8.3".into(),
             replaced: Some("0.8.2".into()),
@@ -936,14 +936,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_hosts_autostart_launcher_moves_with_its_swap_record() {
-        use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join(".hyprlayer/server");
         let target = || std::fs::read_to_string(root.join("autostart/target")).unwrap();
         let busy = home.path().join("busy");
         for version in ["0.8.2", "0.8.3"] {
             let server = root.join(format!("{version}/hyprlayer-server"));
-            write(
+            write_exe(
                 &server,
                 &format!(
                     "#!/bin/sh\ncase \"$*\" in\n status) exit 0;;\n \
@@ -951,14 +950,11 @@ mod tests {
                     busy = busy.display()
                 ),
             );
-            std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         write(&root.join("autostart/start"), "");
         write(&root.join("autostart/target"), "0.8.2");
         let bin = home.path().join("bin");
-        write(&bin.join("sleep"), "#!/bin/sh\nexit 0\n");
-        std::fs::set_permissions(bin.join("sleep"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
+        write_exe(&bin.join("sleep"), "#!/bin/sh\nexit 0\n");
         let record = SwapRecord {
             target: "0.8.3".into(),
             replaced: Some("0.8.2".into()),

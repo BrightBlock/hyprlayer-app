@@ -381,10 +381,8 @@ async fn lead_codex() {
     j.step("the project's hook runs a script the Lead rewrote to escape its worktree");
     let marker = repo.join("escaped");
     let hook = repo.join(".git/hooks/pre-commit");
-    std::fs::write(&hook, "#!/bin/sh\nexec sh ./.husky/pre-commit\n").expect("the project's hook");
-    #[cfg(unix)]
-    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-        .expect("a runnable hook");
+    hyprlayer_core::process::write_executable(&hook, "#!/bin/sh\nexec sh ./.husky/pre-commit\n")
+        .expect("the project's hook");
     std::fs::create_dir_all(owned.1.join(".husky")).expect("the Lead's husky folder");
     std::fs::write(
         owned.1.join(".husky/pre-commit"),

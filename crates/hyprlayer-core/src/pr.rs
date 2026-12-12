@@ -1370,8 +1370,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_failing_host_hands_the_lookup_to_the_next_one() {
-        use std::os::unix::fs::PermissionsExt;
-
         const FAKE_GH: &str = r#"#!/bin/sh
 d=$(dirname "$0")
 line=""; prev=""
@@ -1392,8 +1390,7 @@ cat "$d/answer.json"
             async move {
                 let tmp = tempfile::tempdir().unwrap();
                 let gh = tmp.path().join("gh");
-                std::fs::write(&gh, FAKE_GH).unwrap();
-                std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+                crate::process::write_executable(&gh, FAKE_GH).unwrap();
                 let answer = by_branch(vec![pr_node(5, "OPEN", "feat", json!([]))]);
                 std::fs::write(tmp.path().join("answer.json"), answer).unwrap();
                 for (file, err) in [

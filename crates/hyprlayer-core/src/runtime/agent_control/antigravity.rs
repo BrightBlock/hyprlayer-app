@@ -1677,7 +1677,6 @@ finally:
     }
 
     fn install_fake_agy_with_id(root: &Path, log_dir: &Path, conv_id: Option<&str>) -> String {
-        use std::os::unix::fs::PermissionsExt;
         let path = root.join("fake-agy");
         let home = root.join("home");
         let conv_literal = match conv_id {
@@ -1694,8 +1693,7 @@ finally:
                 &serde_json::to_string(&home.display().to_string()).unwrap(),
             )
             .replace("__CONV_ID__", &conv_literal);
-        std::fs::write(&path, body).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::process::write_executable(&path, body).unwrap();
         path.display().to_string()
     }
 
