@@ -34,7 +34,7 @@ VARIABLES
   \* the server and its live entry
   up, live, st, psid, reply, tasks, ctx, nudge, saved,
   pipe,      \* hooks in flight: [ev, s] with s the session the process was in
-  side,      \* reads and reports in flight: [k |-> "read" | "rollout" | "status" | "usage" | "started", s, tag]
+  side,      \* reads and reports in flight: [k |-> "read" | "rollout" | "status" | "usage" | "started" | "loaded", s, tag]
   queue,     \* PtyStore's channel: syncs not yet written
   row,       \* the pty_agents row: Rec plus resumes
   resumes,
@@ -164,8 +164,12 @@ Land ==
                  LET new == psid # 0
                  IN Save(IF st \in {"Starting", "Exited"} THEN "Idle" ELSE st, x.s,
                          IF new THEN 0 ELSE reply, IF new THEN 0 ELSE tasks, IF new THEN 0 ELSE ctx)
+            \* A resume launch's thread, once the TUI loaded it (codex_remote.rs subscribe_loaded,
+            \* loaded_resume): thread_started with the session it holds, so no clear.
+            [] x.k = "loaded" /\ psid = x.s ->
+                 Save(IF st \in {"Starting", "Exited"} THEN "Idle" ELSE st, psid, reply, tasks, ctx)
             [] OTHER -> UNCHANGED <<st, psid, reply, tasks, ctx, nudge, saved, queue>>
-       /\ begun' = IF x.k = "started" /\ psid # x.s THEN x.s ELSE begun
+       /\ begun' = IF (x.k = "started" /\ psid # x.s) \/ (x.k = "loaded" /\ psid = x.s) THEN x.s ELSE begun
   /\ UNCHANGED <<alive, sess, began, turn, owed, up, live, pipe, row, resumes, cutSess, lastSess, resumedSess,
                  verdict, turns, restarts>>
 
@@ -270,7 +274,8 @@ Down(graceful) ==
 \* resume_after_restart → resume_pty → restart_skip (resume.rs:72): only a row that was
 \* mid-turn, with a conversation, under MAX_PTY_RESUMES. relaunch (:260) bumps resumes
 \* (record_pty_resume), launches `--resume <row's session>`, and terminals.rs:696-732 seeds the
-\* entry from the row with the nudge owed.
+\* entry from the row with the nudge owed. A codex with its app-server follows the thread it
+\* resumes (CodexRemote::resume), and learns when the TUI has loaded it.
 Up ==
   /\ ~up
   /\ up' = TRUE
@@ -280,10 +285,11 @@ Up ==
           /\ psid' = row.psid /\ reply' = row.reply /\ tasks' = row.tasks /\ ctx' = row.ctx
           /\ nudge' = TRUE /\ saved' = row /\ resumes' = resumes + 1
           /\ verdict' = "resumed" /\ resumedSess' = row.psid /\ begun' = 0
+          /\ side' = IF ~Claude /\ Remote THEN {[k |-> "loaded", s |-> row.psid, tag |-> 0]} ELSE {}
      ELSE /\ verdict' = "skipped"
           /\ UNCHANGED <<live, alive, sess, began, turn, owed, st, psid, reply, tasks, ctx, nudge, saved,
-                         resumes, resumedSess, begun>>
-  /\ UNCHANGED <<pipe, side, queue, row, cutSess, lastSess, turns, restarts>>
+                         resumes, resumedSess, begun, side>>
+  /\ UNCHANGED <<pipe, queue, row, cutSess, lastSess, turns, restarts>>
 
 Next ==
   \/ Deliver \/ Land \/ Write
@@ -316,6 +322,11 @@ ResumeMatchesCut ==
   verdict # "none" => ((verdict = "resumed") <=> (cutSess # 0))
 ResumesItsConversation ==
   verdict = "resumed" => resumedSess = lastSess
+
+\* A resumed agent at rest whose TUI is up (claude sent SessionStart; codex's signals landed)
+\* doesn't read Starting, so its tab and its spawner's waits see it ready.
+ResumeSettles ==
+  Quiescent /\ live /\ verdict = "resumed" /\ turn = "idle" /\ (Claude => began) => st # "Starting"
 
 \* Not a rule: it must FAIL, which shows a restart resume is reachable, so the two rules above
 \* do not pass for want of one.

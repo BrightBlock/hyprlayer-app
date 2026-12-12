@@ -94,6 +94,9 @@ mod unix {
         turned: bool,
         /// A resume can't take the bypass flag, so the bypass pair waits for the loaded thread.
         owe_bypass: bool,
+        /// A resume launch until the TUI has its thread loaded, which starts the session: codex
+        /// fires `SessionStart` only with a prompt.
+        resuming: bool,
         model: Option<String>,
         effort: Option<String>,
         plan: bool,
@@ -111,6 +114,11 @@ mod unix {
                 self.turned = false;
             }
             replaced
+        }
+
+        /// Whether `thread`, now loaded, is the one a resume launch was waiting on; true once.
+        fn loaded_resume(&mut self, thread: &str) -> bool {
+            self.thread.as_deref() == Some(thread) && std::mem::take(&mut self.resuming)
         }
     }
 
@@ -321,6 +329,7 @@ mod unix {
                 let mut state = self.lock();
                 state.turned = true;
                 state.owe_bypass = bypass;
+                state.resuming = true;
             }
             if let Some(thread) = thread {
                 self.adopt_thread(&thread);
@@ -363,6 +372,10 @@ mod unix {
                     return;
                 };
                 if self.loaded(&thread).await {
+                    let resumed = self.lock().loaded_resume(&thread);
+                    if let Some(agents) = self.agents.upgrade().filter(|_| resumed) {
+                        agents.thread_started(&self.terminal_id, &thread);
+                    }
                     if std::mem::take(&mut self.lock().owe_bypass) {
                         if let Err(e) = self.update(&thread, bypass_pair()).await {
                             tracing::warn!(
@@ -961,6 +974,21 @@ mod unix {
             assert!(state.turned);
             assert!(state.replaced_by("t2"));
             assert!(!state.turned, "the new thread has no turn to resume yet");
+        }
+
+        /// codex fires `SessionStart` only with a prompt, so a resumed TUI sat at Starting until the
+        /// next one; the thread it resumed, once loaded, starts its session, once.
+        #[test]
+        fn a_resumed_thread_starts_its_session_once_loaded() {
+            let mut state = State {
+                thread: Some("t1".into()),
+                ..State::default()
+            };
+            assert!(!state.loaded_resume("t1"), "a fresh launch's thread");
+            state.resuming = true;
+            assert!(!state.loaded_resume("t0"), "another thread");
+            assert!(state.loaded_resume("t1"));
+            assert!(!state.loaded_resume("t1"), "only once");
         }
 
         /// The bar's model went back to codex's default after `/clear`; a new thread takes each

@@ -49,6 +49,7 @@ Each model runs in several configs, one `.cfg` each:
 | `PtySessionRow.RowMatchesLive` | Once the writer is idle too, the stored row says what the live agent shows. | A restart, or the stopped-agents list, shows what the agent no longer shows. |
 | `PtySessionRow.ResumeMatchesCut` | A restart resumes the agent exactly when the stop or crash cut a turn the server knew was running. | A cut turn stays dead, or a finished one gets a "carry on" nudge. |
 | `PtySessionRow.ResumesItsConversation` | A restart resumes the conversation the agent was last in. | The agent resumes an older conversation than the one it was in. |
+| `PtySessionRow.ResumeSettles` | A resumed agent at rest, its TUI up, doesn't read Starting. | The tab reads "starting" until the person's next prompt, and a spawner's waits never see it ready. |
 | `*.TypeOK` | The variables stay in their domains. | None, it only guards the model. |
 | `PtyAskFold.NeverAnswered`, `PtySessionRow.NeverResumed` | Not rules. Each must FAIL, which shows the model reaches an answered ask or a restart resume, so the rules above can't pass for want of one. | A rule that passes because nothing reaches what it checks. |
 
@@ -200,6 +201,20 @@ No `SessionStart` at `/new` (`-codex-embedded`):
    FAIL). The one signal left is the screen: the TUI redraws its header box
    at `/new`, which a screen watch could read; that is a possible later item.
 
+A resumed codex sits at Starting (`ResumeSettles`):
+
+11. **Was a bug (codex with its app-server); open, embedded codex: a resumed
+    codex read Starting until the person's next prompt.** codex fires
+    `SessionStart` only with a prompt, and a resumed TUI's own
+    `thread/started` names the thread the remote already follows, so
+    `replaced_by` is false and nothing started its session. A restart or a
+    tab's Restart left it "starting" for as long as nobody typed. Now the
+    remote marks a resume launch (`CodexRemote::resume`, `resuming`), and
+    once the TUI has that thread loaded (`subscribe_loaded`,
+    `loaded_resume`) it calls `thread_started` with the same id: `Starting`
+    goes `Idle` and nothing is cleared. An embedded codex has no such
+    signal: `PtySessionRow-codex-embedded.ResumeSettles`, an expected FAIL.
+
 Suggested fixes for what is left. `Fixed = TRUE` in `PtySessionRow-claude-fixed`
 models the one for 7 and passes:
 
@@ -271,11 +286,11 @@ or report checks the session; the shutdown order; and what `restart_skip`,
 | `Deliver` | `apply` → `fold`'s session-id and new-session clear (:1450-1476), plan (:1477), state arms; `apply` starts `read_rollout` (embedded codex only) or `read_claude_tasks` (claude, on UserPromptSubmit, PostToolUse, Stop, StopFailure, Interrupt), each tagged with the session the entry is in once folded (:753-787) |
 | `Save` (inside the steps) | `emit` (:1141) → `save_entry` (:1171) → `next_saved` (:1275) → `StoreOp::Sync` (:1196) |
 | `Write` | the `pty-agent-store` thread (:1344) → `sync_pty_agent` (store/pty_agents.rs:169) |
-| `Land` | `read_claude_tasks` (:981, session check :1002), `read_rollout` (:949, session check :970), `report_status` (:858, `stale_report` :866, :1263); codex's app-server (codex_remote.rs `notified` :440): `tokenUsage` for the thread it follows (`ours` :455, :478), `thread/started` for a thread in place of it (`replaced_by` :108) → `thread_started` (pty_agents.rs:801) → `apply` of a bare `SessionStart` |
+| `Land` | `read_claude_tasks` (:981, session check :1002), `read_rollout` (:949, session check :970), `report_status` (:858, `stale_report` :866, :1263); codex's app-server (codex_remote.rs `notified` :440): `tokenUsage` for the thread it follows (`ours` :455, :478), `thread/started` for a thread in place of it (`replaced_by` :108) → `thread_started` (pty_agents.rs:801) → `apply` of a bare `SessionStart`; `loaded`: a resume launch's thread once the TUI loaded it (`subscribe_loaded`, `loaded_resume`) → `thread_started` with the same id |
 | `Boot`, `Prompt`, `ListTool`, `TurnEnds`, `NewSession`, `StatusLine`, `Usage` | the agent's hooks, its statusLine face and codex's app-server notifications; codex sends `SessionStart` with a session's first prompt (spawn.rs:1674); `Prompt` after a restart is `send_first_prompt`'s nudge (spawn.rs:1576, resume.rs:382) |
 | `Down(TRUE)` | `shutdown` (runtime/mod.rs:754) → `server_stopping` (:267, save every entry, flush) → PTYs killed, `release` keeps the row (:431) |
 | `Down(FALSE)` | a crash: the writer's channel is lost |
-| `Up` | `resume_after_restart` (resume.rs:742) → `restart_skip` (:72) → `relaunch` (:260, `record_pty_resume` :306) → `launch_agent` seeding the entry from the row (terminals.rs:696-732) with `nudge_owed` |
+| `Up` | `resume_after_restart` (resume.rs:742) → `restart_skip` (:72) → `relaunch` (:260, `record_pty_resume` :306) → `launch_agent` seeding the entry from the row (terminals.rs:696-732) with `nudge_owed`; a codex with its app-server gets `loaded` in flight (`CodexRemote::resume`) |
 
 Granularity: an action is one step only where the code makes it one. That
 means one `apply` under the entries lock, one settle wake, one
@@ -342,6 +357,8 @@ The `idle_prompt` Notification comes only after the settle ran.
      (`e \in {"Stop"}`).
    - `PtyAskFold-claude.BusyWhileTurn`: the settle skips claude's screen
      check (`Boxed == TRUE`).
+   - `PtySessionRow-codex.ResumeSettles`: `Up` puts no `loaded` in flight
+     (`side' = {}`), as before finding 11's fix.
    - `PtyAskFold-claude.AnsweredNotAsking`: the settle reads no answered
      ask off the screen (`AnswerShown == FALSE`), as before finding 10's fix.
    - `PtyAskFold-codex.FirstPromptLands`: codex pastes only at `Idle` (drop

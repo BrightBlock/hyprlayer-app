@@ -71,13 +71,40 @@ struct Batch {
     tail_dirty: bool,
 }
 
+/// The PTY a relaunch replaces, ended once its replacement's launch returns.
+struct Retiring {
+    closed: watch::Sender<bool>,
+    stream: Option<u64>,
+    terminal: Option<String>,
+}
+
+impl Retiring {
+    async fn end(self, client: &RpcClient) {
+        self.closed.send_replace(true);
+        end(client, self.stream, self.terminal).await;
+    }
+}
+
+/// A launch resuming a named conversation replaces, on the server, the agent that holds it and
+/// takes over its row; closing that agent first would drop the row before the launch reads it.
+fn hands_over(launch: &PtyLaunchSession) -> bool {
+    launch.resume && launch.session_id.is_some()
+}
+
 impl TerminalView {
-    /// `restartRef`: ends the agent's PTY, then launches it again with `launch`.
+    /// `restartRef`: launches the agent again with `launch`, and ends its PTY.
     pub fn relaunch(&mut self, launch: PtyLaunchSession, cx: &mut Context<Self>) {
         if !matches!(self.kind, Kind::Agent { .. }) {
             return;
         }
-        self.close(cx);
+        let retiring = match hands_over(&launch) && self.fit.is_some() && self.client(cx).is_some()
+        {
+            true => Some(self.retire()),
+            false => {
+                self.close(cx);
+                None
+            }
+        };
         self.closed = watch::Sender::new(false);
         self.launch = launch;
         self.terminal = None;
@@ -91,8 +118,18 @@ impl TerminalView {
         self.tail = Some(Tail::default());
         self.quiet = None;
         self.reported = None;
-        self.start(cx);
+        self.launch_replacing(retiring, cx);
         cx.notify();
+    }
+
+    /// Lets go of the PTY without ending it: its stream's messages stop counting.
+    fn retire(&mut self) -> Retiring {
+        self.link.generation += 1;
+        Retiring {
+            closed: std::mem::replace(&mut self.closed, watch::Sender::new(false)),
+            stream: self.link.stream.take(),
+            terminal: self.terminal.clone().filter(|_| self.kind.owns_pty()),
+        }
     }
 
     /// A launch whose tab isn't shown starts at `DEFAULT_GRID`, as Tauri's does; its first fit resizes it.
@@ -105,6 +142,10 @@ impl TerminalView {
 
     /// Opens or attaches once the pane has a fit, so the PTY starts at the size it is shown at.
     fn start(&mut self, cx: &mut Context<Self>) {
+        self.launch_replacing(None, cx);
+    }
+
+    fn launch_replacing(&mut self, retiring: Option<Retiring>, cx: &mut Context<Self>) {
         if let (Kind::Output { text }, Some((cols, rows))) = (&self.kind, self.fit) {
             self.started = true;
             let _ = self.screen.resize(cols, rows);
@@ -121,6 +162,11 @@ impl TerminalView {
         let (generation, tx, kind) = (self.link.generation, self.tx.clone(), self.kind.clone());
         if self.launch.first_prompt.is_some() && action::action_launch_fails() {
             let _ = tx.send(Msg::Failed(generation, "The launch was refused.".into()));
+            if let Some(old) = retiring {
+                self.io
+                    .handle()
+                    .spawn(async move { old.end(&client).await });
+            }
             return;
         }
         let (terminal, closed, owned, launch) = (
@@ -131,6 +177,9 @@ impl TerminalView {
         );
         self.io.handle().spawn(async move {
             let opened = open(&client, kind, terminal, launch, cols, rows).await;
+            if let Some(old) = retiring {
+                old.end(&client).await;
+            }
             match opened {
                 Ok((terminal, stream, events, session, hooked)) => {
                     let _ = tx.send(Msg::Opened {
@@ -680,5 +729,24 @@ pub(super) async fn drain(
         if updated.is_err() {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A Restart that resumes the conversation leaves the old agent for the server to replace, so
+    /// the new one keeps its reply and tasks; one that can't name it closes the old one first.
+    #[test]
+    fn only_a_resume_of_a_named_conversation_hands_the_old_pty_over() {
+        let resume = |session_id: Option<&str>, resume| PtyLaunchSession {
+            session_id: session_id.map(str::to_string),
+            resume,
+            ..Default::default()
+        };
+        assert!(hands_over(&resume(Some("s2"), true)));
+        assert!(!hands_over(&resume(None, true)), "codex's resume --last");
+        assert!(!hands_over(&resume(Some("s2"), false)), "a fresh start");
     }
 }

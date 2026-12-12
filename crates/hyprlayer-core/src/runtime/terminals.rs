@@ -134,10 +134,16 @@ pub struct LaunchAgentRequest {
     pub resume_of: Option<PtyAgentRow>,
 }
 
-/// What a desktop's resuming launch takes over from a stopped agent it replaced.
+/// The restart nudge a desktop's resuming launch takes over from a stopped agent it replaced.
 enum SupersededNudge {
     MidTurn,
     Background(Vec<AgentTask>),
+}
+
+/// The agent a resuming launch replaced: the conversation's row, and any nudge it still owed.
+struct Superseded {
+    row: PtyAgentRow,
+    nudge: Option<SupersededNudge>,
 }
 
 /// The agent that asked for a PTY launch; the desktop's own launches have none.
@@ -364,13 +370,13 @@ impl TerminalService<'_> {
     }
 
     /// A launch resuming a conversation a stored agent holds replaces that agent, so two never
-    /// share it; returns any restart nudge the replaced agent still owed.
+    /// share it; returns its row and any restart nudge it still owed.
     async fn supersede(
         &self,
         ws: &Workstream,
         engine_id: &str,
         session_id: &str,
-    ) -> Result<Option<SupersededNudge>> {
+    ) -> Result<Option<Superseded>> {
         let db = self.runtime.db.clone();
         let (ws_id, engine, sid) = (ws.id.clone(), engine_id.to_string(), session_id.to_string());
         let Some(row) = blocking(move || db.pty_agent_holding(&ws_id, &engine, &sid)).await? else {
@@ -388,11 +394,11 @@ impl TerminalService<'_> {
         );
         self.end_agent(&row.terminal_id, Ended::Superseded).await?;
         let owed = row.needs_restart_resume() && (!live || row.resumes > 0);
-        Ok(owed.then_some(if row.working {
-            SupersededNudge::MidTurn
-        } else {
-            SupersededNudge::Background(row.pending_tasks)
-        }))
+        let nudge = owed.then(|| match row.working {
+            true => SupersededNudge::MidTurn,
+            false => SupersededNudge::Background(row.pending_tasks.clone()),
+        });
+        Ok(Some(Superseded { row, nudge }))
     }
 
     pub async fn open_cli(&self, req: OpenCliTerminalRequest) -> Result<TerminalAttachment> {
@@ -472,12 +478,14 @@ impl TerminalService<'_> {
             return Err(CoreError::TerminalCommandEmpty);
         }
         let resume_of = req.resume_of;
-        let superseded_nudge = match req.session.session_id.as_deref() {
+        let superseded = match req.session.session_id.as_deref() {
             Some(sid) if req.session.resume && resume_of.is_none() => {
                 self.supersede(&ws, &engine.id, sid).await?
             }
             _ => None,
         };
+        let (superseded_nudge, superseded) =
+            superseded.map_or((None, None), |s| (s.nudge, Some(s.row)));
         let mode = match &req.lineage {
             Some(lineage) => lineage.mode,
             None if req.session.bypass => PermissionMode::BypassPermissions,
@@ -663,6 +671,16 @@ impl TerminalService<'_> {
             Some(SupersededNudge::Background(tasks)) => (false, tasks.clone()),
             None => (false, Vec::new()),
         };
+        // The conversation a launch resumes shows what it showed, under its own row or a replaced one's.
+        let conversation = resume_of.as_ref().or(superseded.as_ref());
+        let title = conversation.and_then(|row| row.title.clone());
+        let last_reply = conversation.and_then(|row| row.last_reply.clone());
+        let last_reply_stale = conversation
+            .is_some_and(|row| last_reply.is_some() && (row.last_reply_stale || row.working));
+        let tasks = conversation.and_then(|row| row.tasks.clone());
+        let context = superseded
+            .as_ref()
+            .and_then(|row| row.status.context.clone());
         let tracked = hooked || screen_read;
         let record = tracked.then(|| match resume_of {
             Some(ref row) => PtyAgentRow {
@@ -678,14 +696,17 @@ impl TerminalService<'_> {
                 depth: req.lineage.as_ref().map_or(0, |l| l.depth),
                 mode: req.lineage.as_ref().map(|l| l.mode),
                 provider_session_id: provider_session_id.clone(),
-                title: None,
+                title: title.clone(),
                 working: superseded_working,
                 resumes: 0,
-                last_reply: None,
-                last_reply_stale: false,
-                status: Default::default(),
+                last_reply: last_reply.clone(),
+                last_reply_stale,
+                status: PtyAgentStatus {
+                    context: context.clone(),
+                    ..Default::default()
+                },
                 pending_tasks: superseded_tasks,
-                tasks: None,
+                tasks: tasks.clone(),
             },
         });
         if let Some(lineage) = req.lineage {
@@ -693,14 +714,17 @@ impl TerminalService<'_> {
                 .agent_links
                 .link(&terminal_id, lineage.parent, lineage.depth);
         }
-        // Seed status, title, and last_reply from a resumed row; fall back to launch flags for agy mode.
+        // Seed the status from a resumed row, or a replaced one's context; fall back to launch flags for agy mode.
         let mut status = resume_of
             .as_ref()
             .map(|row| PtyAgentStatus {
                 controllable: false,
                 ..row.status.clone()
             })
-            .unwrap_or_default();
+            .unwrap_or(PtyAgentStatus {
+                context,
+                ..Default::default()
+            });
         if status.permission_mode.is_none() && screen_read {
             status.permission_mode = Some(if launched_bypass {
                 permission_mode_flag(PermissionMode::BypassPermissions).to_string()
@@ -709,11 +733,6 @@ impl TerminalService<'_> {
                     .unwrap_or_else(|| permission_mode_flag(PermissionMode::Default).to_string())
             });
         }
-        let last_reply = resume_of.as_ref().and_then(|row| row.last_reply.clone());
-        let last_reply_stale = resume_of
-            .as_ref()
-            .is_some_and(|row| last_reply.is_some() && (row.last_reply_stale || row.working));
-        let title = resume_of.as_ref().and_then(|row| row.title.clone());
         self.runtime.pty_agents.register(PtyLaunchEntry {
             agent: PtyAgent {
                 terminal_id: terminal_id.clone(),
@@ -729,7 +748,7 @@ impl TerminalService<'_> {
                 title,
                 status,
                 turn_started_at: None,
-                tasks: resume_of.as_ref().and_then(|row| row.tasks.clone()),
+                tasks,
             },
             session: pty.clone(),
             token,
