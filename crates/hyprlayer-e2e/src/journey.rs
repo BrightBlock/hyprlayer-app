@@ -335,17 +335,32 @@ fn is_time(key: &str) -> bool {
         || key == "mtime"
 }
 
-fn artifact_dir(scenario: &str) -> PathBuf {
+/// `target/e2e/<scenario>`, where a scenario's report and logs land.
+pub fn artifact_dir(scenario: &str) -> PathBuf {
     target_dir().join("e2e").join(scenario)
 }
 
-/// Cargo's target dir, from the running test's `<target>/<profile>/deps/<test>`.
+/// Cargo's target dir: the running test's nearest ancestor holding the `CACHEDIR.TAG` cargo writes
+/// there. The test's depth under it is cargo's layout to change: `<profile>/deps/<test>` until 1.100,
+/// `<profile>/build/<package>/<hash>/out/<test>` since.
 pub(crate) fn target_dir() -> PathBuf {
+    target_and_profile().0
+}
+
+/// The target dir and the profile directory under it that the running test was built into.
+pub(crate) fn target_and_profile() -> (PathBuf, PathBuf) {
     let exe = std::env::current_exe().expect("locate the test executable");
-    exe.ancestors()
-        .nth(3)
-        .expect("<target>/<profile>/deps/<test>")
-        .to_path_buf()
+    let root = exe
+        .ancestors()
+        .find(|dir| dir.join("CACHEDIR.TAG").is_file())
+        .unwrap_or_else(|| panic!("no cargo target dir above {}", exe.display()));
+    let profile = exe
+        .strip_prefix(root)
+        .ok()
+        .and_then(|rel| rel.components().next())
+        .map(|c| root.join(c))
+        .unwrap_or_else(|| panic!("no profile dir in {}", exe.display()));
+    (root.to_path_buf(), profile)
 }
 
 fn golden_path(scenario: &str) -> PathBuf {
