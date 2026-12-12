@@ -38,40 +38,47 @@ FAIL PtySessionRow-claude-async.SessionDataFresh        # finding 8
 PASS PtySessionRow-claude-async.RowMatchesLive
 FAIL PtySessionRow-claude-async.ResumeMatchesCut        # findings 7, 8
 FAIL PtySessionRow-claude-async.ResumesItsConversation  # findings 7, 8
+PASS PtySessionRow-claude-async.ResumeSettles
 FAIL PtySessionRow-claude-async.NeverResumed            # not a rule: must FAIL (the path is reachable)
 PASS PtySessionRow-claude.TypeOK
 PASS PtySessionRow-claude.SessionDataFresh
 PASS PtySessionRow-claude.RowMatchesLive
 PASS PtySessionRow-claude.ResumeMatchesCut
 PASS PtySessionRow-claude.ResumesItsConversation
+PASS PtySessionRow-claude.ResumeSettles
 FAIL PtySessionRow-claude.NeverResumed                  # not a rule: must FAIL (the path is reachable)
 PASS PtySessionRow-claude-crash.TypeOK
 PASS PtySessionRow-claude-crash.SessionDataFresh
 PASS PtySessionRow-claude-crash.RowMatchesLive
 FAIL PtySessionRow-claude-crash.ResumeMatchesCut        # finding 7: a crash loses the writer's queue
 FAIL PtySessionRow-claude-crash.ResumesItsConversation  # finding 7
+PASS PtySessionRow-claude-crash.ResumeSettles
 FAIL PtySessionRow-claude-crash.NeverResumed            # not a rule: must FAIL (the path is reachable)
 PASS PtySessionRow-claude-fixed.TypeOK
 PASS PtySessionRow-claude-fixed.SessionDataFresh
 PASS PtySessionRow-claude-fixed.RowMatchesLive
 PASS PtySessionRow-claude-fixed.ResumeMatchesCut
 PASS PtySessionRow-claude-fixed.ResumesItsConversation
+PASS PtySessionRow-claude-fixed.ResumeSettles
 FAIL PtySessionRow-claude-fixed.NeverResumed            # not a rule: must FAIL (the path is reachable)
 PASS PtySessionRow-codex-async.TypeOK
 FAIL PtySessionRow-codex-async.SessionDataFresh         # finding 8
 PASS PtySessionRow-codex-async.RowMatchesLive
 FAIL PtySessionRow-codex-async.ResumeMatchesCut         # findings 7, 8
 FAIL PtySessionRow-codex-async.ResumesItsConversation   # findings 7, 8
+PASS PtySessionRow-codex-async.ResumeSettles
 FAIL PtySessionRow-codex-async.NeverResumed             # not a rule: must FAIL (the path is reachable)
 PASS PtySessionRow-codex-embedded.TypeOK
 FAIL PtySessionRow-codex-embedded.SessionDataFresh      # finding 9, accepted: codex 0.174 sends no hook at /new; display only
 PASS PtySessionRow-codex-embedded.RowMatchesLive
 PASS PtySessionRow-codex-embedded.ResumeMatchesCut
 PASS PtySessionRow-codex-embedded.ResumesItsConversation
+FAIL PtySessionRow-codex-embedded.ResumeSettles         # finding 11: an embedded codex has no signal that its resumed TUI is up
 FAIL PtySessionRow-codex-embedded.NeverResumed          # not a rule: must FAIL (the path is reachable)
 PASS PtySessionRow-codex.TypeOK
 PASS PtySessionRow-codex.SessionDataFresh
 PASS PtySessionRow-codex.RowMatchesLive
 PASS PtySessionRow-codex.ResumeMatchesCut
 PASS PtySessionRow-codex.ResumesItsConversation
+PASS PtySessionRow-codex.ResumeSettles
 FAIL PtySessionRow-codex.NeverResumed                   # not a rule: must FAIL (the path is reachable)

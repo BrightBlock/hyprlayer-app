@@ -2874,6 +2874,33 @@ mod tests {
         assert_eq!(agent.state, PtyAgentState::Idle);
     }
 
+    /// A resumed codex's loaded thread is the one it holds: it idles and keeps what it showed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_resumed_codex_thread_loading_idles_it_and_keeps_its_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tasked_agent(dir.path(), "t-rx", "codex", None).await;
+        let agents = &rt.pty_agents;
+        let tasks = TaskProgress {
+            done: 1,
+            total: 2,
+            active: None,
+        };
+        {
+            let mut entries = lock(&agents.entries);
+            let agent = &mut entries.get_mut("t-rx").unwrap().agent;
+            agent.state = PtyAgentState::Starting;
+            agent.last_reply = Some("ok2".into());
+            agent.tasks = Some(tasks.clone());
+        }
+        agents.thread_started("t-rx", "p1");
+        let agent = agents.snapshot("t-rx").unwrap().agent;
+        assert_eq!(agent.state, PtyAgentState::Idle);
+        assert_eq!(agent.last_reply.as_deref(), Some("ok2"));
+        assert_eq!(agent.tasks, Some(tasks));
+        rt.shutdown().await;
+    }
+
     fn started(session: &str) -> AgentSignal {
         AgentSignal {
             event: "SessionStart".into(),

@@ -1067,6 +1067,51 @@ mod tests {
             rt.shutdown().await;
         }
 
+        /// A tab's Restart closes nothing first: the launch resuming the conversation replaces the
+        /// agent that holds it, and takes what that conversation showed.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_desktop_resume_keeps_the_conversations_reply_tasks_and_title() {
+            let root = tempfile::tempdir().unwrap();
+            let rt = test_runtime(root.path()).await;
+            let id = stored_agent(&rt, root.path()).await;
+            let row = rt.db.pty_agent(&id).unwrap().unwrap();
+            let tasks = hyprlayer_models::TaskProgress {
+                done: 1,
+                total: 2,
+                active: None,
+            };
+            rt.db
+                .upsert_pty_agent(&PtyAgentRow {
+                    working: false,
+                    last_reply: Some("ok2".into()),
+                    tasks: Some(tasks.clone()),
+                    ..row.clone()
+                })
+                .unwrap();
+            let (_, launched) = rt
+                .terminals()
+                .launch_agent(LaunchAgentRequest {
+                    workstream_id: row.workstream_id,
+                    engine_id: "claude-code".into(),
+                    session: PtyLaunchSession {
+                        session_id: Some(SID.into()),
+                        resume: true,
+                        ..Default::default()
+                    },
+                    cols: 80,
+                    rows: 24,
+                    lineage: None,
+                    resume_of: None,
+                })
+                .await
+                .unwrap();
+            let agent = rt.pty_agents.snapshot(&launched.terminal_id).unwrap().agent;
+            assert_eq!(agent.last_reply.as_deref(), Some("ok2"));
+            assert_eq!(agent.tasks, Some(tasks));
+            assert_eq!(agent.title.as_deref(), Some("Long task"));
+            rt.shutdown().await;
+        }
+
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn a_restart_resumes_under_the_claude_config_dir_or_starts_fresh() {
             let root = tempfile::tempdir().unwrap();
