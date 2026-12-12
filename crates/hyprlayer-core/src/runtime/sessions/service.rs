@@ -40,6 +40,7 @@ use serde::{Deserialize, Serialize};
 use super::followup::{self, Followup, FollowupTurn};
 use super::goal_loop::is_idle;
 use super::recap;
+use super::registry::LeadLaunch;
 use super::wake::open_background_tasks;
 use super::workflow_bridge::{self, WorkflowChannel};
 use super::SessionAttachment;
@@ -293,17 +294,22 @@ impl SessionService<'_> {
         held: &OpGuard<'_>,
     ) -> Result<Arc<dyn AgentDriver>> {
         let driver = self.require_live(session_id).await?;
-        if self
+        let lead_relaunch = match self
             .lead_sandbox_outdated(session_id, driver.as_ref())
             .await?
-            && is_idle(&self.runtime.session_actors, session_id).await
         {
-            tracing::info!("session {session_id}: relaunching for the Lead's new write access");
-            if let Err(e) = self.relaunch_in_place(session_id, true, held).await {
-                self.end_kept_streams(session_id).await;
-                return Err(e);
+            true => Some("its new write access"),
+            false => self.lead_relaunch_due(session_id).await,
+        };
+        if let Some(why) = lead_relaunch {
+            if is_idle(&self.runtime.session_actors, session_id).await {
+                tracing::info!("session {session_id}: relaunching the Lead for {why}");
+                if let Err(e) = self.relaunch_in_place(session_id, true, held).await {
+                    self.end_kept_streams(session_id).await;
+                    return Err(e);
+                }
+                return self.require_live(session_id).await;
             }
-            return self.require_live(session_id).await;
         }
         self.runtime
             .opencode
@@ -356,6 +362,46 @@ impl SessionService<'_> {
             .codex_sandbox_roots(session_id, &project, mode.unwrap_or(PermissionMode::Auto))
             .await?;
         Ok(active != wanted)
+    }
+
+    /// Why a Lead's harness should relaunch before its next turn: rules that changed since it
+    /// launched, read here rather than watched, since only the next turn can use them.
+    async fn lead_relaunch_due(&self, session_id: &str) -> Option<&'static str> {
+        let launched = self
+            .runtime
+            .session_registry
+            .lead_launch(session_id)
+            .await?;
+        if launched.restart_asked {
+            return Some("a person's Restart");
+        }
+        let current = self.lead_prompt(&launched.project_path).await;
+        (current != launched.prompt).then_some("its new rules")
+    }
+
+    async fn lead_prompt(&self, project_path: &str) -> String {
+        let settings = self.runtime.settings.get().await.agent_control.lead();
+        lead::prompt_for(&settings, project_path)
+    }
+
+    /// A person's Restart of a running Lead, resuming its conversation: now when no turn runs,
+    /// otherwise before its next one. True when it relaunched now.
+    pub(crate) async fn restart_lead(&self, session_id: &str, held: &OpGuard<'_>) -> Result<bool> {
+        let registry = &self.runtime.session_registry;
+        if registry.lead_launch(session_id).await.is_none() {
+            return Err(CoreError::SessionNotFound {
+                session_id: session_id.to_string(),
+            });
+        }
+        if !is_idle(&self.runtime.session_actors, session_id).await {
+            registry.ask_lead_restart(session_id).await;
+            return Ok(false);
+        }
+        if let Err(e) = self.relaunch_in_place(session_id, true, held).await {
+            self.end_kept_streams(session_id).await;
+            return Err(e);
+        }
+        Ok(true)
     }
 
     pub async fn send(
@@ -1374,10 +1420,7 @@ impl SessionService<'_> {
         .flatten()
     }
 
-    async fn codex_lead_instructions(&self, project_path: &str) -> String {
-        let settings = self.runtime.settings.get().await.agent_control.lead();
-        let rules = lead::rules_in_effect(&settings, project_path);
-        let prompt = lead::agent(&settings, rules.as_deref()).prompt;
+    async fn codex_lead_instructions(&self, prompt: &str, project_path: &str) -> String {
         let memory = self
             .lead_memory_index(project_path)
             .await
@@ -2127,8 +2170,17 @@ impl SessionService<'_> {
             }
         };
         let (identity_env, token) = identity.unzip();
+        let lead_prompt = match session.lead {
+            true => Some(self.lead_prompt(&params.project_path).await),
+            false => None,
+        };
         let spawned = self
-            .spawn_driver(&params, policy, identity_env.unwrap_or_default())
+            .spawn_driver(
+                &params,
+                policy,
+                identity_env.unwrap_or_default(),
+                lead_prompt.as_deref(),
+            )
             .await;
         let (driver, rx, launched_mode) = match spawned {
             Ok(spawned) => spawned,
@@ -2178,6 +2230,17 @@ impl SessionService<'_> {
             .session_registry
             .insert(session_id.clone(), driver.clone(), launched_mode)
             .await;
+        if let Some(prompt) = lead_prompt {
+            let launch = LeadLaunch {
+                project_path: params.project_path.clone(),
+                prompt,
+                restart_asked: false,
+            };
+            self.runtime
+                .session_registry
+                .set_lead_launch(&session_id, launch)
+                .await;
+        }
 
         let ingress = self.runtime.session_actors.ingress(&session_id).await;
 
@@ -2287,6 +2350,7 @@ impl SessionService<'_> {
         params: &LaunchSessionParams,
         policy: LaunchPolicy,
         identity_env: Vec<(String, String)>,
+        lead_prompt: Option<&str>,
     ) -> Result<(
         Arc<dyn AgentDriver>,
         broadcast::Receiver<SessionEvent>,
@@ -2392,8 +2456,8 @@ impl SessionService<'_> {
                     skill_roots.push(plugin.join("skills"));
                 }
 
-                let developer_instructions = match &lead {
-                    Some(_) => Some(self.codex_lead_instructions(project_path).await),
+                let developer_instructions = match lead_prompt {
+                    Some(prompt) => Some(self.codex_lead_instructions(prompt, project_path).await),
                     None => self.codex_developer_instructions(session).await,
                 };
 
@@ -2470,10 +2534,8 @@ impl SessionService<'_> {
                     unreachable!("claude harness yields a claude launch policy")
                 };
                 let settings = self.runtime.settings.get().await;
-                if session.lead {
-                    let lead = settings.agent_control.lead();
-                    let file = lead::rules_in_effect(&lead, project_path);
-                    let mut lead_agent = lead::agent(&lead, file.as_deref());
+                if let Some(prompt) = lead_prompt {
+                    let mut lead_agent = lead::agent(prompt.to_string());
                     lead_agent.hooks = self
                         .runtime
                         .agent_control_endpoint
