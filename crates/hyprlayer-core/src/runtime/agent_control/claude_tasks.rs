@@ -91,6 +91,8 @@ impl ClaudeTaskTail {
         if let Err(e) = tail.fold_list_backlog(path, offset) {
             tracing::debug!("claude transcript {} unread: {e}", path.display());
         }
+        // The process that wrote the backlog is gone, and so is any turn it left open.
+        tail.list.end_turn();
         tail
     }
 
@@ -154,6 +156,15 @@ impl ClaudeTaskTail {
                 self.fold_record(&value, &mut delta);
             }
         }
+        delta.list = self.list.tasks().progress();
+        Ok(delta)
+    }
+
+    /// `read` at a turn's end (`Stop`, `StopFailure`, `Interrupt`): what still waits on a result
+    /// gets none.
+    pub(crate) fn read_turn_end(&mut self, path: &Path) -> std::io::Result<ClaudeTaskDelta> {
+        let mut delta = self.read(path)?;
+        self.list.end_turn();
         delta.list = self.list.tasks().progress();
         Ok(delta)
     }
@@ -465,6 +476,32 @@ mod tests {
 
     fn progress(list: Option<TaskProgress>) -> Option<(u32, u32, Option<String>)> {
         list.map(|p| (p.done, p.total, p.active))
+    }
+
+    #[test]
+    fn a_task_create_still_awaiting_at_turn_end_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        append(&path, &format!("{}\n", TASK_TOOLS.lines().next().unwrap()));
+        let mut tail = ClaudeTaskTail::default();
+        assert_eq!(progress(tail.read(&path).unwrap().list), Some((0, 2, None)));
+        assert_eq!(progress(tail.read_turn_end(&path).unwrap().list), None);
+    }
+
+    #[test]
+    fn a_resumed_tail_drops_a_task_create_the_last_process_never_finished() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let mut lines = TASK_TOOLS.lines();
+        let calls = lines.next().unwrap();
+        let first_result = lines.next().unwrap();
+        append(&path, &format!("{calls}\n{first_result}\n"));
+        let mut tail = ClaudeTaskTail::from_existing(&path);
+        assert_eq!(
+            progress(tail.read(&path).unwrap().list),
+            Some((0, 1, None)),
+            "toolu_21's result never came: its process is gone"
+        );
     }
 
     #[test]

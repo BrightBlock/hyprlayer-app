@@ -278,15 +278,31 @@ impl EventFold {
             } => {
                 if let Some((name, input)) = self.awaiting.remove(tool_use_id) {
                     let ok = (!is_error).then_some(content.as_str());
-                    if ok.is_some() && name == "TaskCreate" {
-                        self.tasks.delete(&pending_key(tool_use_id));
+                    match (name.as_str(), ok) {
+                        // A failed create made no task; a created one is keyed by its own id.
+                        ("TaskCreate", None) => self.tasks.delete(&pending_key(tool_use_id)),
+                        ("TaskCreate", Some(_)) => {
+                            self.tasks.delete(&pending_key(tool_use_id));
+                            apply(&mut self.tasks, &name, &input, ok, tool_use_id, false);
+                        }
+                        _ => apply(&mut self.tasks, &name, &input, ok, tool_use_id, false),
                     }
-                    apply(&mut self.tasks, &name, &input, ok, tool_use_id, false);
                 }
             }
+            SessionEvent::TurnDone { .. } | SessionEvent::Exited { .. } => self.end_turn(),
             _ => {}
         }
         self.tasks != before
+    }
+
+    /// The turn is over, so a call still waiting on its result never gets one: a create whose
+    /// result never came made no task.
+    pub fn end_turn(&mut self) {
+        for (id, (name, _)) in self.awaiting.drain() {
+            if name == "TaskCreate" {
+                self.tasks.delete(&pending_key(&id));
+            }
+        }
     }
 }
 
@@ -394,6 +410,38 @@ mod tests {
             Some((0, 1)),
             "a cancelled batch is closed, so a new one clears it"
         );
+    }
+
+    #[test]
+    fn a_task_create_that_failed_created_nothing() {
+        let mut fold = EventFold::default();
+        fold.apply(&tool_use("c1", "TaskCreate", r#"{"subject":"lint"}"#, None));
+        fold.apply(&SessionEvent::ToolResult {
+            tool_use_id: "c1".into(),
+            content: "[Request interrupted by user for tool use]".into(),
+            is_error: true,
+            parent_id: None,
+        });
+        assert_eq!(progress(&fold), None);
+    }
+
+    #[test]
+    fn a_turn_that_ends_before_a_task_creates_result_drops_it() {
+        let mut fold = EventFold::default();
+        fold.apply(&tool_use("c1", "TaskCreate", r#"{"subject":"a"}"#, None));
+        fold.apply(&result("c1", "Task #1 created successfully"));
+        fold.apply(&tool_use("c2", "TaskCreate", r#"{"subject":"b"}"#, None));
+        assert_eq!(progress(&fold), Some((0, 2)));
+        assert!(fold.apply(&SessionEvent::TurnDone {
+            cost_usd: None,
+            num_turns: None,
+            context_tokens: None,
+            turn_status: None,
+            thread_tokens: None,
+        }));
+        assert_eq!(progress(&fold), Some((0, 1)), "c2's task is a phantom");
+        assert!(!fold.awaiting());
+        assert!(!fold.apply(&result("c2", "Task #2 created successfully")));
     }
 
     #[test]
