@@ -199,6 +199,7 @@ impl AgentControlService<'_> {
                 parent_session_id,
                 parent_terminal,
                 lead: false,
+                takes_over: None,
             },
             _admission: admission,
         })

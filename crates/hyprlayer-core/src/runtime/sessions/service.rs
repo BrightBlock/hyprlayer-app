@@ -30,7 +30,8 @@ use crate::runtime::lead_dirs;
 use crate::runtime::HyprlayerRuntime;
 use crate::skills;
 use crate::store::{
-    FirstTurnRecord, HeldMessage, LogCursor, NewSession, Session, SessionLogEntry, Workstream,
+    FirstTurnRecord, HeldMessage, LeadHandoff, LogCursor, NewSession, Session, SessionLogEntry,
+    SessionStart, Workstream,
 };
 use crate::AgentControlEndpoint;
 use hyprlayer_models::{ClientRef, RuntimeEvent, SessionRev, SessionTurns};
@@ -87,6 +88,8 @@ pub struct SessionLineage {
     /// A spawning terminal and the child's depth; no row can name a terminal, so it is kept in memory.
     pub parent_terminal: Option<(String, u32)>,
     pub lead: bool,
+    /// For a Lead: the Lead it takes over from, in the same write as its row.
+    pub takes_over: Option<String>,
 }
 
 impl SessionLineage {
@@ -96,6 +99,7 @@ impl SessionLineage {
             parent_session_id: None,
             parent_terminal: None,
             lead: false,
+            takes_over: None,
         }
     }
 
@@ -106,9 +110,10 @@ impl SessionLineage {
         }
     }
 
-    pub fn lead() -> Self {
+    pub fn lead(takes_over: Option<String>) -> Self {
         Self {
             lead: true,
+            takes_over,
             ..Self::user()
         }
     }
@@ -116,6 +121,8 @@ impl SessionLineage {
 
 pub struct StartedStageSession {
     pub session: Session,
+    /// What a Lead took over, written with its row.
+    pub handoff: Option<LeadHandoff>,
     pub prompt: String,
     pub launch: LaunchAndConverseParams,
 }
@@ -1654,7 +1661,7 @@ impl SessionService<'_> {
         let requested = (model.clone(), effort.clone());
 
         let parent_terminal = lineage.parent_terminal.clone();
-        let session = {
+        let (session, handoff) = {
             let new = NewSession {
                 id: uuid::Uuid::new_v4().to_string(),
                 workstream_id: workstream.id.clone(),
@@ -1665,30 +1672,20 @@ impl SessionService<'_> {
             };
             let db = self.runtime.db.clone();
             blocking(move || {
-                let mut session = db.insert_session(new)?;
                 // A retry of a start that never launched runs what was asked for, not the harness default.
-                db.set_session_model(&session.id, requested.0.as_deref())?;
-                db.set_session_effort(&session.id, requested.1.as_deref())?;
-                db.set_session_requested_permission_mode(&session.id, permission_mode)?;
-                session.requested_permission_mode = permission_mode;
-                if permission_mode.is_some() {
-                    session.permission_mode = permission_mode;
-                }
-                db.set_session_first_turn(&session.id, &first_turn)?;
-                if lineage.origin != SessionOrigin::User || lineage.parent_session_id.is_some() {
-                    db.set_session_lineage(
-                        &session.id,
-                        lineage.origin,
-                        lineage.parent_session_id.as_deref(),
-                    )?;
-                    session.origin = lineage.origin;
-                    session.parent_session_id = lineage.parent_session_id;
-                }
-                if lineage.lead {
-                    db.mark_session_lead(&session.id)?;
-                    session.lead = true;
-                }
-                Ok(session)
+                db.insert_started_session(
+                    new,
+                    SessionStart {
+                        model: requested.0.as_deref(),
+                        effort: requested.1.as_deref(),
+                        permission_mode,
+                        first_turn: &first_turn,
+                        origin: lineage.origin,
+                        parent_session_id: lineage.parent_session_id.as_deref(),
+                        lead: lineage.lead,
+                        takes_over: lineage.takes_over.as_deref(),
+                    },
+                )
             })
             .await?
         };
@@ -1712,6 +1709,7 @@ impl SessionService<'_> {
 
         Ok(StartedStageSession {
             session: session.clone(),
+            handoff,
             prompt,
             launch: LaunchAndConverseParams {
                 session,

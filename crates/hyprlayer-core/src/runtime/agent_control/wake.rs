@@ -897,18 +897,16 @@ fn pty_readiness(rt: &HyprlayerRuntime, terminal_id: &str) -> Readiness {
     }
 }
 
-/// A Lead that could not take a child's notice gets it at its next relaunch; one a person
-/// stopped, and any other spawner, loses it.
+/// A Lead that could not take a child's notice gets it at its next relaunch, or the Lead that
+/// takes over from it does, even when a person stopped or archived it. Any other spawner loses it.
 async fn keep_notice(rt: &HyprlayerRuntime, session_id: &str, text: &str, why: &CoreError) {
     let (db, id) = (rt.db.clone(), session_id.to_string());
-    let kept = blocking(move || {
-        Ok(db.get_session(&id)?.is_some_and(|s| s.lead) && !db.session_person_stopped(&id)?)
-    })
-    .await
-    .unwrap_or_else(|e| {
-        tracing::warn!("session {session_id}: its row is unreadable: {e}");
-        false
-    });
+    let kept = blocking(move || Ok(db.get_session(&id)?.is_some_and(|s| s.lead)))
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("session {session_id}: its row is unreadable: {e}");
+            false
+        });
     if !kept {
         return tracing::warn!("a child's notice was dropped: session {session_id}: {why}");
     }
@@ -918,7 +916,7 @@ async fn keep_notice(rt: &HyprlayerRuntime, session_id: &str, text: &str, why: &
 
 pub(crate) fn author() -> ClientRef {
     ClientRef {
-        client_id: format!("{}hyprlayer", ClientRef::AGENT_PREFIX),
+        client_id: crate::store::notice_author_id(),
         device: "hyprlayer".into(),
     }
 }
@@ -1788,5 +1786,54 @@ mod tests {
             assert!(eventually(|| again.db.held_messages(&successor).unwrap().is_empty()).await);
             assert_eq!(heard(root.path()), 1);
         }
+    }
+
+    /// A person stopped the Lead and archived it; its successor is seated by the next message.
+    #[tokio::test]
+    async fn a_report_to_a_lead_a_person_stopped_is_held_for_whoever_takes_over() {
+        use crate::store::NewSession;
+
+        let root = tempfile::tempdir().unwrap();
+        let rt = super::super::test_runtime(root.path()).await;
+        let main = rt
+            .db
+            .insert_workstream(NewWorkstream {
+                project_path: "/repo".into(),
+                title: "main".into(),
+                slug: "main".into(),
+                branch: "main".into(),
+                worktree_path: "/repo".into(),
+                base_branch: "origin/main".into(),
+                worktree_mode: WorktreeMode::Inplace,
+            })
+            .unwrap()
+            .id;
+        rt.db
+            .insert_session(NewSession {
+                id: "lead".into(),
+                workstream_id: main,
+                stage: crate::pipeline::Stage::General,
+                harness: crate::agent::Harness::Claude,
+                cwd: "/repo".into(),
+                first_input: None,
+            })
+            .unwrap();
+        rt.db.mark_session_lead("lead").unwrap();
+        rt.db.settle_session("lead").unwrap();
+        rt.db.set_session_person_stopped("lead", true).unwrap();
+        rt.db.set_session_archived("lead", true).unwrap();
+
+        keep_notice(
+            &rt,
+            "lead",
+            "the child finished",
+            &super::super::denied("archived"),
+        )
+        .await;
+
+        assert!(
+            held::has_notices(&rt, "lead").await,
+            "the report was dropped before a successor could take it"
+        );
     }
 }

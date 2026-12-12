@@ -2,6 +2,7 @@ use rusqlite::types::ValueRef;
 use rusqlite::{params, OptionalExtension, Row, ToSql, Transaction};
 use serde::{Deserialize, Serialize};
 
+use super::lead_handoffs::{self, LeadHandoff};
 use super::session_event_codec::{decode_raw_event, encode_raw_event};
 use super::{now_ms, Db};
 use crate::agent::Harness;
@@ -75,6 +76,19 @@ pub struct FirstTurnRecord {
     pub text: String,
     pub prompt_name: Option<String>,
     pub client_message_id: String,
+}
+
+/// What a start writes with its row.
+pub struct SessionStart<'a> {
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    pub permission_mode: Option<PermissionMode>,
+    pub first_turn: &'a FirstTurnRecord,
+    pub origin: SessionOrigin,
+    pub parent_session_id: Option<&'a str>,
+    pub lead: bool,
+    /// The Lead this one takes over from, for a Lead.
+    pub takes_over: Option<&'a str>,
 }
 
 /// What a session's title is generated from.
@@ -367,6 +381,64 @@ fn preview_of(text: &str) -> Option<String> {
     (!cut.is_empty()).then_some(cut)
 }
 
+fn new_row(new: &NewSession) -> Session {
+    Session {
+        id: new.id.clone(),
+        workstream_id: new.workstream_id.clone(),
+        stage: new.stage,
+        harness: new.harness,
+        provider_session_id: None,
+        cwd: new.cwd.clone(),
+        state: SessionState::Starting,
+        model: None,
+        cost_usd: None,
+        started_at: now_ms(),
+        ended_at: None,
+        exit_summary: None,
+        title: None,
+        preview: None,
+        archived_at: None,
+        working: true,
+        last_active_at: None,
+        goal: None,
+        origin: SessionOrigin::User,
+        parent_session_id: None,
+        effort: None,
+        requested_permission_mode: None,
+        permission_mode: Some(pipeline::policy_for(new.stage).permission_mode),
+        lead: false,
+    }
+}
+
+fn insert_row(
+    conn: &rusqlite::Connection,
+    session: &Session,
+    first_input: Option<&str>,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO sessions (id, workstream_id, stage, harness, claude_session_id, cwd,
+                                       state, model, cost_usd, started_at, ended_at, exit_summary,
+                                       first_input)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+        params![
+            session.id,
+            session.workstream_id,
+            session.stage.as_str(),
+            session.harness.as_str(),
+            session.provider_session_id,
+            session.cwd,
+            session.state.as_str(),
+            session.model,
+            session.cost_usd,
+            session.started_at,
+            session.ended_at,
+            session.exit_summary,
+            first_input,
+        ],
+    )?;
+    Ok(())
+}
+
 impl Db {
     /// Leads that are archived, or that ended with no conversation to resume.
     pub fn finished_lead_session_ids(&self) -> Result<Vec<String>> {
@@ -381,57 +453,56 @@ impl Db {
     }
 
     pub fn insert_session(&self, new: NewSession) -> Result<Session> {
-        let session = Session {
-            id: new.id,
-            workstream_id: new.workstream_id,
-            stage: new.stage,
-            harness: new.harness,
-            provider_session_id: None,
-            cwd: new.cwd,
-            state: SessionState::Starting,
-            model: None,
-            cost_usd: None,
-            started_at: now_ms(),
-            ended_at: None,
-            exit_summary: None,
-            title: None,
-            preview: None,
-            archived_at: None,
-            working: true,
-            last_active_at: None,
-            goal: None,
-            origin: SessionOrigin::User,
-            parent_session_id: None,
-            effort: None,
-            requested_permission_mode: None,
-            permission_mode: Some(pipeline::policy_for(new.stage).permission_mode),
-            lead: false,
-        };
-        self.with(|conn| {
-            conn.execute(
-                "INSERT INTO sessions (id, workstream_id, stage, harness, claude_session_id, cwd,
-                                       state, model, cost_usd, started_at, ended_at, exit_summary,
-                                       first_input)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+        let session = new_row(&new);
+        self.with(|conn| insert_row(conn, &session, new.first_input.as_deref()))?;
+        Ok(session)
+    }
+
+    /// Inserts a session with what its start asked for, and for a Lead that takes over, the
+    /// handoff: a crash leaves all of it or none.
+    pub fn insert_started_session(
+        &self,
+        new: NewSession,
+        start: SessionStart<'_>,
+    ) -> Result<(Session, Option<LeadHandoff>)> {
+        let first_turn = serde_json::to_string(start.first_turn)
+            .map_err(|e| CoreError::Io(std::io::Error::other(e)))?;
+        let mut session = new_row(&new);
+        let handoff = self.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            insert_row(&tx, &session, new.first_input.as_deref())?;
+            let origin = match start.lead {
+                true => LEAD_ORIGIN,
+                false => start.origin.as_str(),
+            };
+            tx.execute(
+                "UPDATE sessions SET model = ?2, effort = ?3, requested_permission_mode = ?4,
+                        first_turn = ?5, origin = ?6, parent_session_id = ?7
+                  WHERE id = ?1",
                 params![
                     session.id,
-                    session.workstream_id,
-                    session.stage.as_str(),
-                    session.harness.as_str(),
-                    session.provider_session_id,
-                    session.cwd,
-                    session.state.as_str(),
-                    session.model,
-                    session.cost_usd,
-                    session.started_at,
-                    session.ended_at,
-                    session.exit_summary,
-                    new.first_input,
+                    start.model,
+                    start.effort,
+                    start.permission_mode.map(PermissionMode::as_str),
+                    first_turn,
+                    origin,
+                    start.parent_session_id,
                 ],
             )?;
-            Ok(())
+            let handoff = start
+                .takes_over
+                .filter(|_| start.lead)
+                .map(|from| lead_handoffs::take_over(&tx, from, &session.id))
+                .transpose()?;
+            tx.commit()?;
+            Ok(handoff)
         })?;
-        Ok(session)
+        session.requested_permission_mode = start.permission_mode;
+        session.permission_mode = start.permission_mode.or(session.permission_mode);
+        session.origin = start.origin;
+        session.parent_session_id = start.parent_session_id.map(str::to_string);
+        session.lead = start.lead;
+        Ok((session, handoff))
     }
 
     pub fn get_session(&self, id: &str) -> Result<Option<Session>> {
@@ -1377,18 +1448,6 @@ impl Db {
                 "DELETE FROM held_messages
                   WHERE nonce = ?2 AND (session_id = ?1 OR sender IS NULL)",
                 params![session_id, nonce],
-            )?;
-            Ok(())
-        })
-    }
-
-    /// Moves what `author_id` told `from`, with no sender to tell, to `to`, as never resent.
-    pub fn reassign_held(&self, from: &str, to: &str, author_id: &str) -> Result<()> {
-        self.with(|conn| {
-            conn.execute(
-                "UPDATE held_messages SET session_id = ?2, resent = 0
-                  WHERE session_id = ?1 AND author_id = ?3 AND sender IS NULL",
-                params![from, to, author_id],
             )?;
             Ok(())
         })

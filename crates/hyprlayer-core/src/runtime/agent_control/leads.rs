@@ -14,7 +14,7 @@ use crate::runtime::sessions::{
 };
 use crate::runtime::workstreams::{CreateWorkstreamRequest, ListWorkstreamsRequest};
 use crate::settings::LeadSettings;
-use crate::store::{LeadHandoff, Session, Workstream};
+use crate::store::{Session, Workstream};
 
 #[derive(Default)]
 struct LeadMessage<'a> {
@@ -284,7 +284,7 @@ impl AgentControlService<'_> {
                     let (db, id) = (self.runtime.db.clone(), session_id.to_string());
                     blocking(move || db.set_session_person_stopped(&id, true)).await?;
                 }
-                let previous = sitting;
+                let (previous, main_id) = (sitting, main.id.clone());
                 let result = self
                     .deliver_lead(
                         main,
@@ -309,8 +309,13 @@ impl AgentControlService<'_> {
                         .await;
                 }
                 // A client resumes a session to send into it; a replaced Lead is not left running,
-                // whether or not the Lead that sits took the message.
-                if replaced && sessions.is_live(session_id).await {
+                // whether or not the Lead that sits took the message. Taking back a handoff that
+                // never launched can seat it again.
+                let seated = self.sitting_lead(&main_id).await?.map(|lead| lead.id);
+                if replaced
+                    && seated.as_deref() != Some(session_id)
+                    && sessions.is_live(session_id).await
+                {
                     if let Err(error) = sessions.kill(session_id).await {
                         tracing::warn!(session = %session_id, %error, "failed to stop a replaced Lead");
                     }
@@ -348,6 +353,18 @@ impl AgentControlService<'_> {
         let mode = settings.permission_mode();
         let harness = settings.harness(&project_path);
         let sessions = self.runtime.sessions();
+        let mut previous = previous;
+        // A Lead that never ran is no handoff source: the seat goes back to the Lead before it.
+        while let Some(never_ran) =
+            previous.take_if(|p| p.harness != harness && p.provider_session_id.is_none())
+        {
+            if sessions.is_live(&never_ran.id).await {
+                previous = Some(never_ran);
+                break;
+            }
+            self.retire(&project_path, &never_ran.id).await?;
+            previous = self.sitting_lead(&main.id).await?;
+        }
         if let Some(session) = previous.clone().filter(|s| s.harness == harness) {
             let id = session.id.clone();
             {
@@ -402,15 +419,15 @@ impl AgentControlService<'_> {
                     client_message_id: nonce.map(str::to_string),
                     parent_session_id: None,
                 },
-                SessionLineage::lead(),
+                SessionLineage::lead(from),
             )
             .await?;
         let id = started.session.id.clone();
+        let handoff = started.handoff.take();
         // Before the launch, so a codex sandbox opens the worktrees it takes over.
-        let handoff = match &from {
-            Some(from) => Some(self.hand_over_lead(&project_path, from, &id).await?),
-            None => None,
-        };
+        if let Some(handoff) = &handoff {
+            self.relink(&project_path, &handoff.from, &id);
+        }
         if let Some(previous) = &previous {
             started.launch.frame_prompt(
                 "You take over as this project's Lead Engineer from your predecessor on another engine. The agents it started and the worktrees it owned are now yours.",
@@ -421,20 +438,8 @@ impl AgentControlService<'_> {
             .launch_and_converse(started.launch, context.author)
             .await;
         match (&launched, handoff) {
-            // So the next message switches again, from the Lead that still works. The row is
-            // archived straight in the store: its failed start may not have settled yet.
-            (Err(_), Some(handoff)) => {
-                let db = self.runtime.db.clone();
-                let failed = id.clone();
-                let data = self.runtime.paths.app_data_dir.clone();
-                blocking(move || {
-                    db.set_session_archived(&failed, true)?;
-                    lead_dirs::remove(&data, &failed);
-                    Ok(())
-                })
-                .await?;
-                self.take_back_lead(&project_path, handoff).await?;
-            }
+            // So the next message switches again, from the Lead that still works.
+            (Err(_), Some(_)) => self.retire(&project_path, &id).await?,
             (Ok(()), Some(handoff)) => {
                 if sessions.is_live(&handoff.from).await {
                     if let Err(error) = sessions.kill(&handoff.from).await {
@@ -511,33 +516,22 @@ impl AgentControlService<'_> {
         ))
     }
 
-    /// Keeps reports from reviving `from` and gives `to` the agents it spawned, live or stopped,
-    /// and its worktrees. `from` keeps running until `to` has launched. The caller holds the
-    /// project's Lead lock, which delivery of reports waits on.
-    async fn hand_over_lead(&self, project: &str, from: &str, to: &str) -> Result<LeadHandoff> {
-        let db = self.runtime.db.clone();
-        let stopped = from.to_string();
-        blocking(move || db.set_session_person_stopped(&stopped, true)).await?;
-        let db = self.runtime.db.clone();
-        let (old, new) = (from.to_string(), to.to_string());
-        let handoff = blocking(move || db.hand_over_lead(&old, &new)).await?;
-        // `from` is not relaunched to take what it was told, so `to` holds it from here.
-        held::reassign_notices(self.runtime, from, to).await;
-        self.relink(project, from, to);
-        Ok(handoff)
-    }
-
-    async fn take_back_lead(&self, project: &str, handoff: LeadHandoff) -> Result<()> {
-        let db = self.runtime.db.clone();
-        let (seq, from) = (handoff.seq, handoff.from.clone());
-        blocking(move || {
-            db.revert_lead_handoff(seq)?;
-            db.set_session_person_stopped(&from, false)
+    /// Archives a Lead row that never conversed, so it neither sits nor hands over, and gives
+    /// what it was handed back to the Lead it took over from. Straight in the store: a failed
+    /// start may not have settled yet.
+    async fn retire(&self, project: &str, never_ran: &str) -> Result<()> {
+        let (db, id) = (self.runtime.db.clone(), never_ran.to_string());
+        let data = self.runtime.paths.app_data_dir.clone();
+        let back = blocking(move || {
+            let back = db.retire_unlaunched_lead(&id)?;
+            lead_dirs::remove(&data, &id);
+            Ok(back)
         })
         .await?;
-        held::reassign_notices(self.runtime, &handoff.to, &handoff.from).await;
-        self.deliver_held_notices(&handoff.from).await;
-        self.relink(project, &handoff.to, &handoff.from);
+        if let Some(back) = back {
+            self.deliver_held_notices(&back).await;
+            self.relink(project, never_ran, &back);
+        }
         Ok(())
     }
 
@@ -860,6 +854,18 @@ mod tests {
             self.rt.db.hand_over_lead(from, to).unwrap();
         }
 
+        /// The harness reported its conversation id, so the row can be resumed.
+        fn conversed(&self, id: &str) {
+            let started = crate::store::SessionRowMutation {
+                provider_session_id: crate::store::FieldOp::Set(format!("{id}-conversation")),
+                ..Default::default()
+            };
+            self.rt
+                .db
+                .apply_session_event(id, 0, "init", "{}", started)
+                .unwrap();
+        }
+
         async fn run(&self, id: &str) {
             self.rt
                 .session_registry
@@ -1032,5 +1038,68 @@ mod tests {
             session_id: "claude".into(),
         };
         assert!(control.hold_lead_seat(&caller).await.is_err());
+    }
+
+    /// The codex Lead's first start fails, then the person switches the project to claude.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_lead_whose_first_start_failed_is_never_handed_over_from() {
+        let p = LeadProject::new(Harness::Codex).await;
+        let control = p.rt.agent_control();
+        let _ = control.message_lead(&p.project, "hi", None).await;
+        let failed = p.rt.db.list_sessions(&p.main).unwrap()[0].id.clone();
+
+        control
+            .set_lead_harness(&p.project, Some(Harness::Claude))
+            .await
+            .unwrap();
+        let _ = control.message_lead(&p.project, "again", None).await;
+
+        assert_eq!(
+            p.handoffs_from(&failed),
+            0,
+            "the Lead that never ran handed over"
+        );
+        let row = p.rt.db.get_session(&failed).unwrap().unwrap();
+        assert!(
+            row.archived_at.is_some(),
+            "the Lead that never ran still sits"
+        );
+    }
+
+    /// The server died between a handoff to codex and codex's launch; the setting is back on claude.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_takeover_that_never_launched_gives_the_seat_back_when_the_setting_returns() {
+        let p = LeadProject::new(Harness::Claude).await;
+        p.lead("claude", Harness::Claude);
+        p.conversed("claude");
+        p.lead("child", Harness::Claude);
+        p.rt.db
+            .set_session_lineage("child", SessionOrigin::Agent, Some("claude"))
+            .unwrap();
+        p.lead("codex", Harness::Codex);
+        p.handed_over("claude", "codex");
+
+        let _ =
+            p.rt.agent_control()
+                .message_lead(&p.project, "hi", None)
+                .await;
+
+        assert_eq!(
+            p.handoffs_from("codex"),
+            0,
+            "the Lead that never ran handed over"
+        );
+        let parent =
+            p.rt.db
+                .get_session("child")
+                .unwrap()
+                .unwrap()
+                .parent_session_id;
+        assert_eq!(parent.as_deref(), Some("claude"));
+        assert_eq!(p.rt.db.lead_replacement("claude").unwrap(), None);
+        let codex = p.rt.db.get_session("codex").unwrap().unwrap();
+        assert!(codex.archived_at.is_some());
     }
 }

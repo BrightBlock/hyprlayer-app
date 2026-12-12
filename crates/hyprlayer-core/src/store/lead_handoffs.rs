@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use hyprlayer_models::AgentCaller;
+use hyprlayer_models::{AgentCaller, ClientRef};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::{now_ms, Db};
@@ -22,42 +22,48 @@ pub struct LeadHandoff {
 }
 
 impl Db {
-    /// Moves the agents `from` spawned and the worktrees it owns to `to`, and records the move.
+    /// Retires `from` as a person's stop does, moves the agents it spawned, the worktrees it
+    /// owns and what hyprlayer told it to `to`, and records the move.
     pub fn hand_over_lead(&self, from: &str, to: &str) -> Result<LeadHandoff> {
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
-            let moved = move_holdings(&tx, from, to)?;
-            let json = |ids: &[String]| serde_json::json!(ids).to_string();
-            tx.execute(
-                "INSERT INTO lead_handoffs (from_session, to_session, at, sessions, terminals, worktrees)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    from,
-                    to,
-                    now_ms(),
-                    json(&moved.sessions),
-                    json(&moved.terminals),
-                    json(&moved.worktrees)
-                ],
-            )?;
-            let seq = tx.last_insert_rowid();
+            let handoff = take_over(&tx, from, to)?;
             tx.commit()?;
-            Ok(LeadHandoff { seq, ..moved })
+            Ok(handoff)
         })
     }
 
-    /// Gives a handoff's source back everything its successor holds; the record stays, marked.
+    /// Gives a handoff's source back everything its successor holds and lets it lead again;
+    /// the record stays, marked.
     pub fn revert_lead_handoff(&self, seq: i64) -> Result<()> {
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
-            let (from, to): (String, String) = tx.query_row(
-                "UPDATE lead_handoffs SET reverted = 1 WHERE seq = ?1
-                 RETURNING from_session, to_session",
-                [seq],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+            give_back(&tx, seq)?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    /// Archives a Lead row that never conversed, and takes back the handoff that seated it:
+    /// the Lead it took over from, if any, leads again.
+    pub fn retire_unlaunched_lead(&self, session_id: &str) -> Result<Option<String>> {
+        self.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let seq: Option<i64> = tx
+                .query_row(
+                    "SELECT seq FROM lead_handoffs WHERE to_session = ?1 AND reverted = 0
+                     ORDER BY seq DESC LIMIT 1",
+                    [session_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let back = seq.map(|seq| give_back(&tx, seq)).transpose()?;
+            tx.execute(
+                "UPDATE sessions SET archived_at = COALESCE(archived_at, ?2) WHERE id = ?1",
+                params![session_id, now_ms()],
             )?;
-            move_holdings(&tx, &to, &from)?;
-            tx.commit()
+            tx.commit()?;
+            Ok(back)
         })
     }
 
@@ -124,12 +130,67 @@ fn spawner(id: &str) -> rusqlite::Result<String> {
     .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))
 }
 
+/// How `held_messages.author_id` names hyprlayer, the author of every notice.
+pub fn notice_author_id() -> String {
+    format!("{}hyprlayer", ClientRef::AGENT_PREFIX)
+}
+
+/// One write with the caller's: `to` holds everything once it commits, `from` nothing.
+pub(super) fn take_over(conn: &Connection, from: &str, to: &str) -> rusqlite::Result<LeadHandoff> {
+    let stopped = conn.execute(
+        "UPDATE sessions SET person_stopped_at = ?2 WHERE id = ?1",
+        params![from, now_ms()],
+    )?;
+    if stopped != 1 {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
+    let moved = move_holdings(conn, from, to)?;
+    let json = |ids: &[String]| serde_json::json!(ids).to_string();
+    conn.execute(
+        "INSERT INTO lead_handoffs (from_session, to_session, at, sessions, terminals, worktrees)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            from,
+            to,
+            now_ms(),
+            json(&moved.sessions),
+            json(&moved.terminals),
+            json(&moved.worktrees)
+        ],
+    )?;
+    Ok(LeadHandoff {
+        seq: conn.last_insert_rowid(),
+        ..moved
+    })
+}
+
+/// The handoff's source, which holds and leads again.
+fn give_back(conn: &Connection, seq: i64) -> rusqlite::Result<String> {
+    let (from, to): (String, String) = conn.query_row(
+        "UPDATE lead_handoffs SET reverted = 1 WHERE seq = ?1
+         RETURNING from_session, to_session",
+        [seq],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    move_holdings(conn, &to, &from)?;
+    conn.execute(
+        "UPDATE sessions SET person_stopped_at = NULL WHERE id = ?1",
+        [&from],
+    )?;
+    Ok(from)
+}
+
 fn move_holdings(conn: &Connection, from: &str, to: &str) -> rusqlite::Result<LeadHandoff> {
     let ids = |sql: &str, old: &str, new: &str| -> rusqlite::Result<Vec<String>> {
         let mut statement = conn.prepare(sql)?;
         let rows = statement.query_map([old, new], |row| row.get(0))?;
         rows.collect()
     };
+    conn.execute(
+        "UPDATE held_messages SET session_id = ?2, resent = 0
+          WHERE session_id = ?1 AND author_id = ?3 AND sender IS NULL",
+        params![from, to, notice_author_id()],
+    )?;
     Ok(LeadHandoff {
         seq: 0,
         from: from.to_string(),
@@ -259,5 +320,94 @@ mod tests {
         db.hand_over_lead("b", "c").unwrap();
         assert_eq!(db.lead_successor("a").unwrap().as_deref(), Some("c"));
         assert_eq!(db.lead_successor("c").unwrap(), None);
+    }
+
+    fn lead_start<'a>(
+        turn: &'a crate::store::FirstTurnRecord,
+        from: &'a str,
+    ) -> crate::store::SessionStart<'a> {
+        crate::store::SessionStart {
+            model: None,
+            effort: None,
+            permission_mode: None,
+            first_turn: turn,
+            origin: SessionOrigin::User,
+            parent_session_id: None,
+            lead: true,
+            takes_over: Some(from),
+        }
+    }
+
+    fn new_lead(workstream: &str) -> NewSession {
+        NewSession {
+            id: "new".into(),
+            workstream_id: workstream.into(),
+            stage: Stage::General,
+            harness: Harness::Codex,
+            cwd: "/wt".into(),
+            first_input: None,
+        }
+    }
+
+    /// The server can die anywhere around the write, so the row is never seated without its handoff.
+    #[test]
+    fn a_lead_that_takes_over_is_written_with_its_handoff_or_not_at_all() {
+        let (db, workstream) = db_with_leads(&["old", "child"]);
+        db.set_session_lineage("child", SessionOrigin::Agent, Some("old"))
+            .unwrap();
+        let turn = crate::store::FirstTurnRecord {
+            text: "hi".into(),
+            prompt_name: None,
+            client_message_id: "m".into(),
+        };
+
+        let refused = db.insert_started_session(new_lead(&workstream), lead_start(&turn, "gone"));
+        assert!(refused.is_err());
+        assert!(db.get_session("new").unwrap().is_none());
+
+        let (row, handoff) = db
+            .insert_started_session(new_lead(&workstream), lead_start(&turn, "old"))
+            .unwrap();
+        assert!(row.lead && db.get_session("new").unwrap().unwrap().lead);
+        assert_eq!(handoff.unwrap().sessions, ["child"]);
+        assert_eq!(db.lead_replacement("old").unwrap().as_deref(), Some("new"));
+        assert_eq!(parent(&db, "child").as_deref(), Some("new"));
+    }
+
+    #[test]
+    fn retiring_a_lead_that_never_ran_seats_the_one_it_took_over_from() {
+        let (db, _) = db_with_leads(&["old", "new", "child"]);
+        db.set_session_lineage("child", SessionOrigin::Agent, Some("old"))
+            .unwrap();
+        db.hold_message(&crate::store::HeldMessage {
+            session_id: "old".into(),
+            nonce: "n".into(),
+            text: "the child finished".into(),
+            prompt_name: None,
+            author: Some(hyprlayer_models::session::ClientRef {
+                client_id: notice_author_id(),
+                device: "hyprlayer".into(),
+            }),
+            sender: None,
+            project_path: None,
+            resent: false,
+        })
+        .unwrap();
+        db.hand_over_lead("old", "new").unwrap();
+        assert_eq!(db.held_messages("new").unwrap().len(), 1);
+
+        let back = db.retire_unlaunched_lead("new").unwrap();
+
+        assert_eq!(back.as_deref(), Some("old"));
+        assert!(db
+            .get_session("new")
+            .unwrap()
+            .unwrap()
+            .archived_at
+            .is_some());
+        assert_eq!(db.lead_replacement("old").unwrap(), None);
+        assert!(!db.session_person_stopped("old").unwrap());
+        assert_eq!(parent(&db, "child").as_deref(), Some("old"));
+        assert_eq!(db.held_messages("old").unwrap().len(), 1);
     }
 }

@@ -11,7 +11,7 @@ mod sessions;
 mod workstreams;
 
 pub use goals::*;
-pub use lead_handoffs::LeadHandoff;
+pub use lead_handoffs::{notice_author_id, LeadHandoff};
 pub use library::*;
 pub use projects::*;
 pub use pty_agents::*;
