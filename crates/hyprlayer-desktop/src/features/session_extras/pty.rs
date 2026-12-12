@@ -128,7 +128,6 @@ pub fn focused(nav: &Navigation, cx: &App) -> Option<Focused> {
     let agent = terminal
         .as_deref()
         .and_then(|t| sessions::pty_agent(ws, t, cx));
-    let launch = resuming(launch, agent.as_ref());
     let engine = launch
         .as_ref()
         .map(|l| l.engine.clone())
@@ -140,17 +139,6 @@ pub fn focused(nav: &Navigation, cx: &App) -> Option<Focused> {
         agent,
         engine,
         terminal,
-    })
-}
-
-/// The view keeps the session its launch reported, but `/clear` and codex's `/new` move the agent
-/// to another one, which only the server's row follows.
-fn resuming(launch: Option<AgentLaunch>, agent: Option<&PtyAgent>) -> Option<AgentLaunch> {
-    launch.map(|l| AgentLaunch {
-        session: agent
-            .and_then(|a| a.provider_session_id.clone())
-            .or(l.session),
-        ..l
     })
 }
 
@@ -731,31 +719,6 @@ pub fn dump(nav: &Navigation, cx: &App) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
-
-    fn launch(session: &str) -> AgentLaunch {
-        AgentLaunch {
-            engine: "claude".into(),
-            terminal: Some("t".into()),
-            session: Some(session.into()),
-            bypass: false,
-        }
-    }
-
-    fn row(session: Option<&str>) -> PtyAgent {
-        serde_json::from_value(json!({
-            "terminalId": "t",
-            "workstreamId": "w",
-            "engineId": "claude",
-            "state": "exited",
-            "providerSessionId": session,
-        }))
-        .expect("a listed agent")
-    }
-
-    fn session(launch: Option<AgentLaunch>) -> Option<String> {
-        launch.and_then(|l| l.session)
-    }
 
     /// The server's reason reaches the toast: a bare "Model not changed" read as no error at all.
     #[test]
@@ -765,19 +728,5 @@ mod tests {
             "Model not changed: Opus 4.1 isn't in claude's /model list"
         );
         assert_eq!(not_changed("Effort", None), "Effort not changed");
-    }
-
-    #[test]
-    fn restart_resumes_the_conversation_the_agent_moved_to() {
-        let moved = resuming(Some(launch("opened")), Some(&row(Some("after-clear"))));
-        assert_eq!(session(moved).as_deref(), Some("after-clear"));
-    }
-
-    #[test]
-    fn restart_keeps_the_launch_conversation_until_the_server_reports_one() {
-        let unreported = resuming(Some(launch("opened")), Some(&row(None)));
-        assert_eq!(session(unreported).as_deref(), Some("opened"));
-        let unlisted = resuming(Some(launch("opened")), None);
-        assert_eq!(session(unlisted).as_deref(), Some("opened"));
     }
 }

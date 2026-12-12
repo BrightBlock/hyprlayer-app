@@ -67,10 +67,12 @@ impl TerminalView {
             terminal_id,
             engine_id,
             state,
+            provider_session_id,
             ..
         } = event
         {
             if self.terminal.as_deref() == Some(terminal_id.as_str()) {
+                self.follow_session(provider_session_id.as_deref());
                 if *state != PtyAgentState::Exited {
                     self.come_back(cx);
                 }
@@ -95,6 +97,7 @@ impl TerminalView {
                 .find(|a| a.terminal_id == terminal && a.state != PtyAgentState::Exited);
             if let Some(a) = agent {
                 let _ = this.update(cx, |this, cx| {
+                    this.follow_session(a.provider_session_id.as_deref());
                     this.come_back(cx);
                     if a.hooked {
                         this.reported_state(&a.engine_id, a.state, cx)
@@ -103,6 +106,14 @@ impl TerminalView {
             }
         })
         .detach();
+    }
+
+    /// `/clear` and codex's `/new` move the agent to another conversation, which a Restart
+    /// resumes; once its agent stops, the server lists it nowhere to say so.
+    fn follow_session(&mut self, reported: Option<&str>) {
+        if let Some(session) = reported {
+            self.session = Some(session.to_string());
+        }
     }
 
     fn reported_state(&mut self, engine: &str, state: PtyAgentState, cx: &mut Context<Self>) {
