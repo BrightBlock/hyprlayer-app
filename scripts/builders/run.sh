@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds one platform's release artifacts in its container, with --server-only just
 # the Linux hyprlayer-server, or with --desktop the GPUI desktop's packages (Windows compiles those on the
-# Windows build host, scripts/builders/windows/compile-native.sh):
+# Windows build host, scripts/builders/windows/compile-native.sh). The GPUI release runs its own port of the
+# --desktop path (`cargo xtask build`); Tauri's release-local.sh and stage-server-binary.sh run this one:
 #   scripts/builders/run.sh <windows|linux> <source.tgz> <out-dir> [--server-only|--desktop]
 # Containers run on the Docker host's own architecture (HYPRLAYER_BUILDER_PLATFORM overrides).
 set -euo pipefail
@@ -25,7 +26,9 @@ docker info >/dev/null 2>&1 || { echo "Docker is not running" >&2; exit 1; }
 
 # The Mac's toolchain, so all three legs compile with the same rustc and pnpm.
 RUST_VERSION="$(rustc -V | awk '{print $2}')"
-PNPM_VERSION="$(node -p 'require("./package.json").packageManager.split("@")[1]')"
+# Read without node, so a server or desktop leg runs on a host with none.
+PNPM_VERSION="$(sed -n 's/^ *"packageManager": *"pnpm@\([^"]*\)".*/\1/p' package.json)"
+[[ -n $PNPM_VERSION ]] || { echo "package.json's packageManager is not pnpm@<version>" >&2; exit 1; }
 IMAGE="hyprlayer-builder/$PLATFORM"
 # release-local.sh's cleanup removes containers by this label, so only its own.
 RUN_LABEL="hyprlayer-builder.run=${HYPRLAYER_BUILDER_RUN:-run-$$}"

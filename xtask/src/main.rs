@@ -1,6 +1,8 @@
 //! `cargo xtask`: the desktop release. `cargo xtask help` lists the commands and every variable they read.
 
+mod builders;
 mod changelog;
+mod cleanup;
 mod cmd;
 mod compat;
 mod config;
@@ -20,8 +22,10 @@ mod release;
 mod retract;
 mod setup;
 mod site;
+mod smoke;
 mod ui;
 mod version;
+mod windows;
 mod zig;
 
 use anyhow::{bail, Context, Result};
@@ -48,6 +52,13 @@ cargo xtask [--dry-run] <command>
       Takes a published release off its update manifest, back to the one before (docs/RELEASING-desktop.md).
   build-macos [--features <list>] [--out <dir>] [--adhoc] [--no-notarize] [--dev]
       Builds, signs and notarizes the macOS app, tarball and dmg; prints VERSION=, APP=, TARBALL=, DMG=, SERVER_BIN=.
+  build <linux|windows> [--features <list>] [--out <dir>]
+      Builds that platform's desktop packages from HEAD in its builder container; Windows compiles on the
+      Windows build host over ssh first.
+  smoke-linux <packages-dir> [--out <dir>]
+      Installs a Linux build's packages on clean distro containers and checks each.
+  smoke-windows <setup.exe> <hyprlayer-server.exe> [--publisher <name>] [--out <dir>], or smoke-windows --check
+      Installs, launches and uninstalls the desktop on the Windows test host, then puts back what was there.
   setup-mac-signing [--help] ...
       One-time setup of headless signing on the releasing Mac.
   lint [--root <repo>]
@@ -71,7 +82,9 @@ Variables (set in the environment, or in <config dir>/release.env):
 ";
 
 fn main() -> ExitCode {
-    match run(std::env::args().skip(1).collect()) {
+    let result = run(std::env::args().skip(1).collect());
+    cleanup::yield_to_signal();
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             ui::fail(format!("{err:#}"));
@@ -100,6 +113,7 @@ const VALUED: &[&str] = &[
     "--identity",
     "--root",
     "--since",
+    "--publisher",
 ];
 
 impl Args {
@@ -337,6 +351,57 @@ fn run(raw: Vec<String>) -> Result<()> {
                 },
             )
         }
+        "build" => {
+            args.only(&["--features", "--out"])?;
+            args.at_most(2)?;
+            let platform =
+                builders::Platform::parse(args.word(1).context("build needs linux or windows")?)?;
+            let out = absolute(
+                args.value("--out")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| config.out().join(platform.name())),
+            )?;
+            let features = args
+                .value("--features")
+                .unwrap_or_else(|| "packaged".into());
+            let source = format!("{} (cargo xtask build)", git::head(&root)?);
+            legs::leg(&root, platform.name(), &out, &source, &features, true)
+        }
+        "smoke-linux" => {
+            args.only(&["--out"])?;
+            args.at_most(2)?;
+            let pkgs = args.word(1).context("smoke-linux needs the packages dir")?;
+            let out = args
+                .value("--out")
+                .unwrap_or_else(|| "target/smoke/desktop-linux".into());
+            smoke::linux(
+                &root,
+                &absolute(PathBuf::from(pkgs))?,
+                &absolute(PathBuf::from(out))?,
+            )
+        }
+        "smoke-windows" => {
+            args.only(&["--publisher", "--out", "--check"])?;
+            if args.has("--check") {
+                args.at_most(1)?;
+                return windows::smoke_check();
+            }
+            args.at_most(3)?;
+            let setup = args.word(1).context("smoke-windows needs the setup.exe")?;
+            let server = args
+                .word(2)
+                .context("smoke-windows needs the hyprlayer-server.exe")?;
+            let out = args
+                .value("--out")
+                .unwrap_or_else(|| "target/smoke/desktop-windows".into());
+            windows::smoke(
+                &root,
+                &absolute(PathBuf::from(setup))?,
+                &absolute(PathBuf::from(server))?,
+                args.value("--publisher").as_deref(),
+                &absolute(PathBuf::from(out))?,
+            )
+        }
         "build-macos" => {
             args.only(&["--features", "--out", "--adhoc", "--no-notarize", "--dev"])?;
             args.at_most(1)?;
@@ -368,6 +433,10 @@ fn run(raw: Vec<String>) -> Result<()> {
         }
         other => bail!("unknown command {other} (cargo xtask help)"),
     }
+}
+
+fn absolute(path: PathBuf) -> Result<PathBuf> {
+    Ok(std::path::absolute(path)?)
 }
 
 fn build_macos(config: &Config, args: &Args) -> Result<()> {

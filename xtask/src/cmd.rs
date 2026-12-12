@@ -112,6 +112,7 @@ impl Cmd {
     }
 
     fn command(&self) -> Command {
+        crate::cleanup::yield_to_signal();
         let mut cmd = Command::new(&self.program);
         cmd.args(&self.args);
         if let Some(dir) = &self.dir {
@@ -216,6 +217,94 @@ impl Cmd {
             return Ok(());
         }
         self.run_always()
+    }
+
+    /// As `run` with its output kept back, and shown only when it fails: `docker build --quiet`.
+    pub fn run_quiet(&self) -> Result<()> {
+        if dry_run() {
+            println!("  \x1b[2mwould run: {}\x1b[0m", self.display());
+            return Ok(());
+        }
+        self.read().map(drop)
+    }
+
+    /// As `run`, and also returns what it printed, stdout and stderr together as they came, whether it
+    /// succeeded or not, appending it to `report` as it comes when given. A dry run prints it and returns "".
+    pub fn run_tee(&self, report: Option<&Path>) -> (Result<()>, String) {
+        use std::io::{Read, Write};
+        if dry_run() {
+            println!("  \x1b[2mwould run: {}\x1b[0m", self.display());
+            return (Ok(()), String::new());
+        }
+        let mut cmd = self.command();
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                return (
+                    Err(anyhow::anyhow!("could not start `{}`: {e}", self.display())),
+                    String::new(),
+                )
+            }
+        };
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let report = std::sync::Arc::new(report.and_then(|path| {
+            std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(path)
+                .ok()
+        }));
+        let tee = |pipe: Box<dyn Read + Send>, to_err: bool| {
+            let (log, report) = (log.clone(), report.clone());
+            std::thread::spawn(move || {
+                let mut pipe = pipe;
+                let mut buf = [0u8; 8192];
+                while let Ok(n @ 1..) = pipe.read(&mut buf) {
+                    let _ = match to_err {
+                        true => std::io::stderr().write_all(&buf[..n]),
+                        false => std::io::stdout().write_all(&buf[..n]),
+                    };
+                    let mut log = log.lock().unwrap_or_else(|e| e.into_inner());
+                    log.extend_from_slice(&buf[..n]);
+                    // Under the log's lock, so the two pipes' chunks reach the report whole and in order.
+                    if let Some(mut file) = report.as_ref().as_ref() {
+                        let _ = file.write_all(&buf[..n]);
+                    }
+                }
+            })
+        };
+        let readers = [
+            tee(Box::new(child.stdout.take().expect("piped stdout")), false),
+            tee(Box::new(child.stderr.take().expect("piped stderr")), true),
+        ];
+        let status = child.wait();
+        readers.into_iter().for_each(|r| {
+            let _ = r.join();
+        });
+        let text =
+            String::from_utf8_lossy(&log.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
+        let result = match status {
+            Ok(status) if status.success() => Ok(()),
+            Ok(status) => Err(anyhow::anyhow!("`{}` failed ({status})", self.display())),
+            Err(e) => Err(anyhow::anyhow!("`{}` did not finish: {e}", self.display())),
+        };
+        (result, text)
+    }
+
+    /// As `run`, with stdout and stderr appended to `log` instead of shown.
+    pub fn run_logged(&self, log: &std::fs::File) -> Result<()> {
+        if dry_run() {
+            println!("  \x1b[2mwould run: {}\x1b[0m", self.display());
+            return Ok(());
+        }
+        let out = self.spawn_output(log.try_clone()?.into(), log.try_clone()?.into())?;
+        if !out.status.success() {
+            bail!("`{}` failed ({})", self.display(), out.status);
+        }
+        Ok(())
     }
 
     /// As `run`, in a dry run too: a step that only builds or checks something local.

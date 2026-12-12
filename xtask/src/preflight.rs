@@ -983,13 +983,7 @@ fn check_windows(ctx: &Ctx) -> Check {
             format!("this tree's Windows build is done already; {signed}"),
         );
     }
-    let root = &ctx.config.root;
-    if !Cmd::new("scripts/builders/windows/compile-native.sh")
-        .arg("--check")
-        .dir(root)
-        .timeout(45)
-        .status()
-    {
+    if !crate::windows::build_host().is_ok_and(|host| crate::windows::reachable(&host)) {
         let host = env("HL_WIN_BUILD_HOST")
             .or_else(|| env("HL_WINDOWS_HOST"))
             .unwrap_or_else(|| {

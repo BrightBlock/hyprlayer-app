@@ -56,7 +56,7 @@ case "$cmd" in
     src=$(sync_tree | tail -1)
     export DOCKER_HOST=ssh://$DEST:22 PATH=$SHIM:$PATH
     rust=$(rustc -V | awk '{print $2}')
-    pnpm=$(node -p 'require("'"$ROOT"'/package.json").packageManager.split("@")[1]')
+    pnpm=$(sed -n 's/^ *"packageManager": *"pnpm@\([^"]*\)".*/\1/p' "$ROOT/package.json")
     docker build --quiet --build-arg "RUST_VERSION=$rust" --build-arg "PNPM_VERSION=$pnpm" \
       --tag hyprlayer-builder/windows "$ROOT/scripts/builders/windows" > /dev/null
     args=${*:---workspace --all-targets}

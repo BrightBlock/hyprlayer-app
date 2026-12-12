@@ -4,12 +4,12 @@
 //! however it ends: on drop, and on SIGHUP, SIGINT or SIGTERM. Its password reaches `security` on stdin, never
 //! in argv, where `ps` would show it.
 
+use crate::cleanup::{on_exit, OnExit};
 use crate::cmd::Cmd;
 use crate::config::Config;
 use crate::ui;
 use anyhow::{bail, Result};
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::path::Path;
 
 /// The user's keychain search list.
 pub fn search_list() -> Result<Vec<String>> {
@@ -82,12 +82,9 @@ pub fn unlist(path: &Path) -> Result<bool> {
     Ok(true)
 }
 
-/// The keychain a signal must lock before the process exits.
-static OPEN: Mutex<Option<PathBuf>> = Mutex::new(None);
-
 /// The release keychain, unlocked while this lives.
 pub struct Keychain {
-    pub path: PathBuf,
+    _locks: OnExit,
 }
 
 impl Keychain {
@@ -105,83 +102,11 @@ impl Keychain {
                 path.display()
             ));
         }
-        signals::install();
-        *OPEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.clone());
+        let locks = {
+            let path = path.clone();
+            on_exit("the release keychain is locked again", move || lock(&path))
+        };
         unlock(&path, &config.keychain_password()?)?;
-        Ok(Self { path })
+        Ok(Self { _locks: locks })
     }
-}
-
-impl Drop for Keychain {
-    fn drop(&mut self) {
-        *OPEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        lock(&self.path);
-    }
-}
-
-/// Locks the open keychain, for a signal about to end the process.
-#[cfg(unix)]
-fn lock_open() {
-    if let Some(path) = OPEN.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        lock(&path);
-    }
-}
-
-#[cfg(unix)]
-mod signals {
-    use std::io::Read;
-    use std::os::fd::FromRawFd;
-    use std::sync::atomic::{AtomicI32, Ordering};
-    use std::sync::Once;
-
-    /// The write end of the self-pipe: a signal handler may only write(2), so a thread does the rest.
-    static PIPE: AtomicI32 = AtomicI32::new(-1);
-
-    extern "C" fn on_signal(signal: libc::c_int) {
-        let fd = PIPE.load(Ordering::Relaxed);
-        let byte = signal as u8;
-        // SAFETY: write(2) is async-signal-safe, and fd is the pipe opened in install.
-        unsafe { libc::write(fd, (&byte as *const u8).cast(), 1) };
-    }
-
-    pub fn install() {
-        static ONCE: Once = Once::new();
-        ONCE.call_once(|| {
-            let mut fds = [0; 2];
-            // SAFETY: fds has room for the two descriptors pipe(2) writes.
-            if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-                return;
-            }
-            PIPE.store(fds[1], Ordering::Relaxed);
-            // SAFETY: fds[0] is a fresh descriptor this file now owns alone.
-            let mut reader = unsafe { std::fs::File::from_raw_fd(fds[0]) };
-            std::thread::spawn(move || {
-                let mut byte = [0u8; 1];
-                if reader.read_exact(&mut byte).is_ok() {
-                    super::lock_open();
-                    crate::ui::fail(format!(
-                        "stopped by signal {}: the release keychain is locked again",
-                        byte[0]
-                    ));
-                    std::process::exit(128 + i32::from(byte[0]));
-                }
-            });
-            [libc::SIGHUP, libc::SIGINT, libc::SIGTERM]
-                .into_iter()
-                .for_each(|signal| {
-                    // SAFETY: on_signal only calls write(2), which is async-signal-safe.
-                    unsafe {
-                        libc::signal(
-                            signal,
-                            on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t,
-                        )
-                    };
-                });
-        });
-    }
-}
-
-#[cfg(not(unix))]
-mod signals {
-    pub fn install() {}
 }

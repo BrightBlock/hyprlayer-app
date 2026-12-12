@@ -5,7 +5,7 @@
 //! target/desktop-release/release-state.json for the tag and commit they belong to, so `release resume`
 //! skips them and carries on with the first one that has not finished.
 
-use crate::cmd::{dry_run, Cmd};
+use crate::cmd::dry_run;
 use crate::config::{env, Config};
 use crate::files;
 use crate::gate::{self, GateState};
@@ -529,10 +529,7 @@ fn publish_phases(
     });
     publish::refuse_retracted(&release)?;
     if opts.smoke {
-        Cmd::new("scripts/builders/smoke/windows.sh")
-            .arg("--check")
-            .dir(root)
-            .run_always()
+        crate::windows::smoke_check()
             .context("the Windows smoke test cannot run: free its host, or drop --smoke")?;
     }
 
@@ -594,20 +591,27 @@ fn publish_phases(
     let sigs = publish::sign_updater(&release)?;
     if opts.smoke {
         step(t, Phase::Smoke, timer, |_| {
-            Cmd::new("scripts/desktop/smoke-linux.sh")
-                .arg(out.join("linux"))
-                .dir(root)
-                .run()
-                .context("the Linux smoke test failed: nothing was published")?;
-            Cmd::new("scripts/builders/smoke/windows.sh")
-                .arg("--desktop")
-                .args(matches!(signing, legs::WindowsSigning::Signed { .. }).then_some("--signed"))
-                .arg(release.setup())
-                .arg(&release.server_bins()[2])
-                .arg("target/smoke/desktop-windows")
-                .dir(root)
-                .run()
-                .context("the Windows smoke test failed, or its host was unreachable or busy: nothing was published")
+            crate::smoke::linux(
+                root,
+                &out.join("linux"),
+                &root.join("target/smoke/desktop-linux"),
+            )
+            .context("the Linux smoke test failed: nothing was published")?;
+            let publisher = match signing {
+                legs::WindowsSigning::Signed { .. } => Some(
+                    env("HYPRLAYER_SIGNING_PUBLISHER")
+                        .context("the signed smoke test needs HYPRLAYER_SIGNING_PUBLISHER, the certificate's name")?,
+                ),
+                _ => None,
+            };
+            crate::windows::smoke(
+                root,
+                &release.setup(),
+                &release.server_bins()[2],
+                publisher.as_deref(),
+                &root.join("target/smoke/desktop-windows"),
+            )
+            .context("the Windows smoke test failed, or its host was unreachable or busy: nothing was published")
         })?;
     }
 

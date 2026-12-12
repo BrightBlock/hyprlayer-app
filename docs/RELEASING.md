@@ -327,9 +327,9 @@ rather than 79 KB). Tauri calls cross-compiling experimental and cannot
 cross-build an MSI; the release ships NSIS only.
 
 **The GPUI desktop's Windows compile runs on Windows.** gpui compiles its HLSL shaders with
-`fxc.exe`, which exists only on Windows, so `run.sh windows <source.tgz> <out-dir> --desktop` does not
-compile in the container. It runs `scripts/builders/windows/compile-native.sh`, which copies the source
-tarball to the Windows build host over ssh, runs `compile-native.ps1` there (the release build
+`fxc.exe`, which exists only on Windows, so `cargo xtask build windows` (and Tauri's `run.sh windows
+<source.tgz> <out-dir> --desktop`, through `scripts/builders/windows/compile-native.sh`) does not compile in
+the container. It copies the source tarball to the Windows build host over ssh, runs `compile-native.ps1` there (the release build
 `scripts/desktop/compile.sh` describes, with the same features, `--locked`, the static CRT and mise.toml's
 Zig), and copies `hyprlayer-native.exe` and `hyprlayer-server.exe` back into the stage dir, checking each
 one's SHA-256. The script fails unless gpui's build dir holds fxc's output, so the shipped shaders always

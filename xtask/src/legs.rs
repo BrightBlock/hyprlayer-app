@@ -1,6 +1,6 @@
-//! The Linux and Windows legs: each builds a `git archive` of HEAD through scripts/builders/run.sh, Linux in its
-//! container and Windows compiled natively on the Windows build host over ssh, then signed and packed in its
-//! container. A leg is reused while its out dir's `.source` names the same source.
+//! The Linux and Windows legs: each builds a `git archive` of HEAD (`builders::desktop`), Linux in its container
+//! and Windows compiled natively on the Windows build host over ssh, then signed and packed in its container. A
+//! leg is reused while its out dir's `.source` names the same source.
 
 use crate::cmd::{dry_run, Cmd};
 use crate::config::env;
@@ -86,6 +86,12 @@ pub fn leg(
         "hyprlayer-src-{platform}-{}.tgz",
         std::process::id()
     ));
+    let _removes = {
+        let tarball = tarball.clone();
+        crate::cleanup::on_exit(format!("{} is removed", tarball.display()), move || {
+            let _ = std::fs::remove_file(&tarball);
+        })
+    };
     Cmd::new("git")
         .arg("-C")
         .arg(root)
@@ -93,16 +99,13 @@ pub fn leg(
         .arg(&tarball)
         .arg("HEAD")
         .run()?;
-    let result = Cmd::new("scripts/builders/run.sh")
-        .arg(platform)
-        .arg(&tarball)
-        .arg(out)
-        .arg("--desktop")
-        .dir(root)
-        .env("HYPRLAYER_DESKTOP_FEATURES", features)
-        .run();
-    let _ = std::fs::remove_file(&tarball);
-    result?;
+    crate::builders::desktop(
+        root,
+        crate::builders::Platform::parse(platform)?,
+        features,
+        &tarball,
+        out,
+    )?;
     if !dry_run() {
         files::write(&out.join(".source"), &format!("{source}\n"))?;
     }

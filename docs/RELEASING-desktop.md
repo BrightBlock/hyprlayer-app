@@ -157,7 +157,8 @@ resume` (or the same `release` command again) skips them and starts where it sto
 1. builds the Linux leg in its container from `git archive HEAD`, and the Windows leg from the same archive,
    compiled natively on the Windows build host over ssh and then signed and packed in its container
    ([RELEASING.md](RELEASING.md#build-containers)). It builds the macOS leg here, Developer ID signed, with the app and the dmg
-   each notarized and stapled (`cargo xtask build-macos` builds that leg alone);
+   each notarized and stapled. `cargo xtask build <linux|windows>` and `cargo xtask build-macos` build one
+   leg alone;
 2. minisigns the updater tarball and the setup exe with the updater key, as `tauri signer sign` does (the
    same minisign crate and version, the same comments, base64 like Tauri's `.sig`), and stops if the key
    is not the one the apps trust. `cargo xtask sign-updater <file>` signs one by hand;
@@ -173,6 +174,16 @@ resume` (or the same `release` command again) skips them and starts where it sto
 It needs Docker, the Windows build host reachable over ssh (`HL_WIN_BUILD_HOST`, default
 `HL_WINDOWS_HOST`), the AUR ssh key, and the [release configuration](#release-configuration). No Node: the
 release, its gate and its lint (`cargo xtask lint`) are Rust and shell.
+
+xtask drives everything outside the containers and the Windows hosts itself: the builder images, the
+containers, the ssh and scp to the Windows hosts, the checksums. The scripts inside the images
+(`scripts/builders/<platform>/`), the PowerShell halves on Windows (`compile-native.ps1`, `windows-host.ps1`)
+and the smoke test's in-container `smoke-linux-host.sh` stay as they are. `scripts/builders/run.sh`,
+`compile-native.sh` and `smoke/windows.sh` remain for Tauri's release. The Windows ssh connections never share
+a ControlMaster, whose keepalives would come from another ssh. Whatever stops a run, a failure or SIGHUP,
+SIGINT or SIGTERM, it removes its containers (they carry a `hyprlayer-builder.run` label), kills its build
+on the Windows build host, deletes its temporary files, puts back the Windows test host's install, and locks
+the release keychain.
 
 Each step leaves a target that is already current alone. A build is reused while
 `target/desktop-release/<platform>/.source` matches the version, tree, features and signing (`--rebuild`
@@ -228,11 +239,12 @@ the GitHub releases, the website and AUR pushes) without running it.
 is checked before anything builds, and a signed smoke test without `HYPRLAYER_SIGNING_PUBLISHER` stops in
 the preflight.
 
-- **Linux** (`scripts/desktop/smoke-linux.sh`, Docker only): installs the deb on Ubuntu 24.04 and
+- **Linux** (`cargo xtask smoke-linux <packages-dir>`, Docker only): installs the deb on Ubuntu 24.04 and
   Debian 13, the rpm on Fedora and the rc AUR package on Arch, and checks the `/usr/bin` links, the
   libraries, the server and `install-source`. On Arch it also launches the app under Xvfb with software
   Vulkan until it reaches its server.
-- **Windows** (`scripts/builders/smoke/windows.sh --desktop`, on `HL_WINDOWS_HOST`): installs, launches,
+- **Windows** (`cargo xtask smoke-windows <setup.exe> <hyprlayer-server.exe>`, on `HYPRLAYER_WIN_TEST_HOST`,
+  default `HL_WINDOWS_HOST`; `--check` only checks that the host is reachable and idle): installs, launches,
   checks the toast AUMID and the server connection, uninstalls, and puts back the host's install and
   profile, as [RELEASING.md](RELEASING.md#smoke-tests---smoke) describes. A signed build must also show a
   valid, timestamped signature on the setup exe, the app, the server and the uninstaller, from a
