@@ -793,8 +793,8 @@ instead of raw output, so every desktop on a PTY shows one interpretation of it.
   1,000 history rows.
 
 The guard is `crates/hyprlayer-e2e/tests/shared_terminal_screen.rs`, whose frame
-clients C and D render frames in `@xterm/headless` 5.5 and must show the cells and
-history of a libghostty screen fed the same bytes.
+clients C and D render frames in hyprlayer-client's `FrameScreen` and must show the cells,
+wraps, history and key modes of a libghostty screen fed the same bytes.
 
 ## What we're not doing
 

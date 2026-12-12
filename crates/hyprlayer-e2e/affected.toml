@@ -159,11 +159,10 @@
 "crates/hyprlayer-e2e/src/bin/opencode_stub.rs" = ["opencode_key_edited_outside", "opencode_resume", "reload_mid_turn"]
 "crates/hyprlayer-e2e/src/bin/perf_fixture.rs" = []
 "crates/hyprlayer-e2e/src/bin/live_fixture.rs" = []
-"crates/hyprlayer-e2e/xterm/*" = ["shared_terminal_screen"]
 "crates/hyprlayer-e2e/containers/*" = ["remote_host", "remote_slow_start", "server_memory"]
 # outside the Rust tiers
-"package.json" = ["shared_terminal_screen"]
-"pnpm-lock.yaml" = ["shared_terminal_screen"]
+"package.json" = []
+"pnpm-lock.yaml" = []
 "scripts/gpui-fonts.py" = []
 "scripts/perf/*" = []
 "scripts/release*" = []
@@ -212,7 +211,7 @@
 "vite.config.ts" = []
 "tsconfig*.json" = []
 "eslint.config.js" = []
-"pnpm-workspace.yaml" = ["shared_terminal_screen"]
+"pnpm-workspace.yaml" = []
 
 # Tauri frontend. No scenario runs webview code: a feature maps to the scenarios for the server
 # behaviour it calls (its commands.* RPCs), everything else under src/ to none.
