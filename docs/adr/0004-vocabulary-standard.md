@@ -52,7 +52,7 @@ the TEXT columns backward-compatible.
 ## Consequences
 
 - Adding a new stage/harness/mode variant requires updating the Rust enum,
-  regenerating bindings (`cargo test`), and updating any tolerant-parser to
+  regenerating bindings (`cargo run -p hyprlayer-app --example export_bindings`), and updating any tolerant-parser to
   accept the new string. No frontend re-declaration needed.
 - The frontend `lib/domain/` directory is the authority on what vocabulary is
   shared. Adding a file there is an explicit signal that the type is export-grade.

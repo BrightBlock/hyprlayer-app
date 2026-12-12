@@ -3,7 +3,7 @@
 //! shape as much as our own code — which only a live run can check.
 //!
 //! Needs network, a `gh` authenticated with `repo` scope, and push access to
-//! `E2E_REPO`. It is the one scenario that deliberately defeats the sandbox's
+//! the fixture repo that `HYPRLAYER_E2E_GITHUB` names. It is the one scenario that deliberately defeats the sandbox's
 //! "keep the network out" pin, so it stays behind `--ignored`.
 //!
 //! The run leaves a merged PR behind. GitHub has no API for deleting a pull
@@ -17,19 +17,30 @@ use hyprlayer_core::pr::MergeMethod;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
 
-const E2E_REPO: &str = "jtsiros/hyprlayer-e2e-fixture";
-
 /// `--ignored` alone is not enough to opt in. `scripts/release.sh` runs
 /// `cargo nextest run --run-ignored all` as its gate, and this scenario would
 /// then open a pull request on every release and demand network plus GitHub
 /// auth on the release builder.
 const OPT_IN: &str = "HYPRLAYER_E2E_GITHUB";
 
+/// The fixture repo, as `owner/name`. The opt-in variable names it, so no account is written here.
+fn e2e_repo() -> &'static str {
+    static REPO: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    REPO.get_or_init(|| {
+        std::env::var(OPT_IN)
+            .ok()
+            .filter(|repo| repo.contains('/'))
+            .unwrap_or_else(|| panic!("set {OPT_IN} to the fixture repo, as owner/name"))
+    })
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs GitHub: cargo test -p hyprlayer-e2e -- --ignored"]
 async fn pr_lifecycle() {
     if std::env::var_os(OPT_IN).is_none() {
-        eprintln!("skipping pr_lifecycle: set {OPT_IN}=1 to run it against {E2E_REPO}");
+        eprintln!(
+            "skipping pr_lifecycle: set {OPT_IN}=<owner>/<name>, the fixture repo, to run it"
+        );
         return;
     }
     let mut sandbox = Sandbox::new();
@@ -73,7 +84,7 @@ async fn pr_lifecycle() {
     let pushed = gh_json(
         &gh,
         &token,
-        &["api", &format!("repos/{E2E_REPO}/branches/{branch}")],
+        &["api", &format!("repos/{}/branches/{branch}", e2e_repo())],
     );
     assert_eq!(
         text(&pushed, "/name"),
@@ -91,7 +102,7 @@ async fn pr_lifecycle() {
             "pr",
             "create",
             "--repo",
-            E2E_REPO,
+            e2e_repo(),
             "--base",
             "main",
             "--head",
@@ -108,7 +119,7 @@ async fn pr_lifecycle() {
     // matching digit in the artifact, and it turned "E2E probe" into
     // "E$PRE probe". The number is kept out of the evidence instead.
     j.alias(
-        format!("https://github.com/{E2E_REPO}/pull/{number}"),
+        format!("https://github.com/{}/pull/{number}", e2e_repo()),
         "$PR_URL",
     );
     let by_branch = j
@@ -206,7 +217,7 @@ async fn pr_lifecycle() {
             "view",
             &number.to_string(),
             "--repo",
-            E2E_REPO,
+            e2e_repo(),
             "--json",
             "state,mergedAt",
         ],
@@ -234,7 +245,7 @@ async fn pr_lifecycle() {
             "api",
             "--method",
             "DELETE",
-            &format!("repos/{E2E_REPO}/git/refs/heads/{branch}"),
+            &format!("repos/{}/git/refs/heads/{branch}", e2e_repo()),
         ],
     );
 
@@ -268,7 +279,10 @@ fn gh_token(gh: &Path) -> String {
 fn clone_fixture(sandbox: &Sandbox, token: &str) -> std::path::PathBuf {
     let dest = sandbox.home.join("code").join("fixture");
     std::fs::create_dir_all(dest.parent().expect("code dir")).expect("create the code dir");
-    let url = format!("https://x-access-token:{token}@github.com/{E2E_REPO}.git");
+    let url = format!(
+        "https://x-access-token:{token}@github.com/{}.git",
+        e2e_repo()
+    );
     sandbox.git(
         &sandbox.home,
         &["clone", "--quiet", &url, &dest.display().to_string()],
@@ -301,7 +315,14 @@ fn pr_number_for(gh: &Path, token: &str, branch: &str) -> u64 {
         gh,
         token,
         &[
-            "pr", "list", "--repo", E2E_REPO, "--head", branch, "--json", "number",
+            "pr",
+            "list",
+            "--repo",
+            e2e_repo(),
+            "--head",
+            branch,
+            "--json",
+            "number",
         ],
     );
     found

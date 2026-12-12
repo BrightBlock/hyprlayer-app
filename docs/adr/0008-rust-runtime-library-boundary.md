@@ -509,11 +509,13 @@ throughout.
   `AppError` per vertical slice) exist so that every later phase can prove it
   changed nothing it didn't mean to, before it's trusted to change what it does
   mean to. Bindings drift is caught by `release.sh`'s gate, which regenerates
-  `src/lib/bindings.ts` through `cargo test` and fails on a dirty file; the
+  `src/lib/bindings.ts` and fails on a dirty file; the
   standalone `scripts/check-bindings.sh` that did the same regenerate-and-compare
   was deleted as a second copy of that check wired into nothing.
-  *(Amended 2026-10-07 — the gate now regenerates it through its single
-  `cargo nextest run`; a plain `cargo test` still regenerates it too.)*
+  *(Amended 2026-12-12: #456 removed the crate tests and these fixtures with them;
+  the E2E scenarios hold the wire and on-disk contracts now, and the gate
+  regenerates the bindings with `cargo run -p hyprlayer-app --example export_bindings`
+  in `scripts/gate-tests-tauri.sh`.)*
 - **Runtime migrations run once, and that is a deliberate narrowing.** The ledger at
   `<app_data_dir>/runtime-migrations.json` records each migration on completion and
   never reruns it. Some of what it replaced were *every-launch* guards — the OpenCode

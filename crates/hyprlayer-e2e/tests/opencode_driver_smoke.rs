@@ -13,7 +13,7 @@ use hyprlayer_core::opencode::runtime::{OpenCodeDriver, OpenCodeServer};
 use hyprlayer_core::{HyprlayerRuntime, RuntimeEnvironment, RuntimeOptions, RuntimePaths};
 use tokio::sync::broadcast;
 
-/// `headless_runtime.rs`'s environment with the real `PATH`, so the resolver finds opencode.
+/// A throwaway profile's environment, with no login shell and the real `PATH`, so the resolver finds opencode.
 fn environment(home: &Path) -> RuntimeEnvironment {
     let mut process_env = BTreeMap::new();
     process_env.insert(

@@ -85,7 +85,7 @@ Mode is the cheapest one each feature works in. **Cost** marks anything that spe
 - [Changes tab](./review-changes-tab.md) covers the changes, commits and files tabs, stage/unstage, discard and the diff viewer tab. Uses the `review_lifecycle` sandbox, free.
 - [Review workspace](./review-workspace.md) covers opening the review, its file tree, diff pane and viewed state, and how to serve the kept `review_lifecycle` sandbox from a container. Sandbox, free.
 - [Review notes, threads and verdicts](./review-threads.md) covers notes, comments, replies, resolve, Submit review and delivery to the agent. Sandbox, free.
-- [Review lifecycle steps](./review-lifecycle.md) covers the Plan tab's Implement/Validate/Review/Ship stages and the chat's validate and Ready for review cards. Shared; anything that starts an agent runs only in `jtsiros/hyprlayer-live-tests`.
+- [Review lifecycle steps](./review-lifecycle.md) covers the Plan tab's Implement/Validate/Review/Ship stages and the chat's validate and Ready for review cards. Shared; anything that starts an agent runs only in the live-test repo (`HL_LIVE_TESTS_REPO`, ADR-0012).
 - [Ship and pull requests](./ship-pr.md) covers the Ship check, PR bar, merge, archive, attach PR, CI checks, target branch and update from base. Sandbox for the offline tier; the live tier is gated by ADR-0012.
 
 ## Not yet mapped

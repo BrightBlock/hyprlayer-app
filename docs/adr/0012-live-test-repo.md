@@ -5,8 +5,8 @@
 ## Decision
 
 Any test that opens, merges or closes a real pull request, or has real agents write
-thoughts docs, runs against **`jtsiros/hyprlayer-live-tests`** (private), never a real
-project. It is cloned at `~/hyprlayer/repos/hyprlayer-live-tests` and imported in the dev
+thoughts docs, runs against the private **`hyprlayer-live-tests`** repo (`HL_LIVE_TESTS_REPO`
+in the untracked hosts.env names it as `owner/name`), never a real project. It is cloned at `~/hyprlayer/repos/hyprlayer-live-tests` and imported in the dev
 profile (`ai.brightblock.hyprlayer.dev`); its thoughts map to `repos/hyprlayer-live-tests/`.
 
 **Use it** when behavior depends on GitHub or agent timing: the PR watcher, merge, close and
@@ -14,7 +14,8 @@ archive flows, doc status settlement, Ship and describe_pr. Run it before claimi
 change works live.
 
 **Don't use it** for repeatable checks: those are `crates/hyprlayer-e2e` scenarios with a stub
-`gh`. The release gate's `pr_lifecycle` keeps its own fixture, `jtsiros/hyprlayer-e2e-fixture`.
+`gh`. The release gate's `pr_lifecycle` keeps its own fixture repo, which
+`HYPRLAYER_E2E_GITHUB` names (`owner/name`) when the scenario is opted in.
 
 **How:**
 

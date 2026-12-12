@@ -1,5 +1,5 @@
 //! G10's live-check fixture: a sandboxed server with `HYPRLAYER_LIVE_REPO` (a clone of
-//! `jtsiros/hyprlayer-live-tests`, ADR-0012) imported, a workstream with a plan attached and two
+//! the private `hyprlayer-live-tests` repo, ADR-0012) imported, a workstream with a plan attached and two
 //! edited files, and on unix a stub implement session to take a review. Prints one JSON line,
 //! then serves until `<sandbox>/stop` exists.
 
