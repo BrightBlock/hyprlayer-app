@@ -74,10 +74,7 @@ pub fn toggle(cx: &mut App) {
 }
 
 fn done(tasks: &[Task]) -> usize {
-    tasks
-        .iter()
-        .filter(|t| t.status == Status::Completed)
-        .count()
+    tasks.iter().filter(|t| t.status.is_closed()).count()
 }
 
 /// The panel's state for the drive bridge and the E2E.
@@ -111,7 +108,7 @@ fn glyph(status: &Status, working: bool, cx: &App) -> AnyElement {
         Status::Completed => icon(Key::Check, Size::Xs)
             .text_color(t.ok)
             .into_any_element(),
-        Status::Pending | Status::Other(_) => div()
+        Status::Pending | Status::Cancelled | Status::Other(_) => div()
             .size(zpx(12.))
             .rounded(zpx(3.))
             .border_1()
@@ -177,7 +174,7 @@ pub fn tasks_panel(session: &Entity<SessionModel>, cx: &App) -> Option<AnyElemen
             .min_w_0()
             .child(task.subject.clone())
             .map(|el| match task.status {
-                Status::Completed => {
+                Status::Completed | Status::Cancelled => {
                     let mut el = el.text_color(t.ink_dim);
                     el.text_style().strikethrough = Some(StrikethroughStyle {
                         thickness: gpui::px(1.),
