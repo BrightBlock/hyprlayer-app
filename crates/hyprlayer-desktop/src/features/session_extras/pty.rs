@@ -6,6 +6,7 @@ use std::sync::Arc;
 use gpui::{App, Context, Entity, Focusable as _, WeakEntity, Window};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::codex::CodexModel;
+use hyprlayer_core::terminal::engines::harness_of;
 use hyprlayer_models::{
     Harness, PermissionMode, PtyAgent, PtyAgentState, PtyControlOutcome, PtyLaunchSession,
 };
@@ -47,15 +48,6 @@ fn checks_disk(engine: &str) -> bool {
     matches!(engine, "claude-code" | "codex" | "antigravity")
 }
 
-/// `PTY_HARNESS`.
-fn harness(engine: &str) -> Option<Harness> {
-    match engine {
-        "claude-code" => Some(Harness::Claude),
-        "codex" => Some(Harness::Codex),
-        _ => None,
-    }
-}
-
 /// The focused tab's agent: its view when this tab launched it, and the server's row.
 #[derive(Clone)]
 pub struct Focused {
@@ -76,7 +68,7 @@ impl Focused {
     /// The harness whose catalog its controls read, once it reports a model (`useClaudeProbe(reports)`).
     pub fn reporting(&self) -> Option<Harness> {
         let model = self.status().and_then(|s| s.model.as_ref());
-        harness(&self.engine).filter(|_| model.is_some())
+        harness_of(&self.engine).filter(|_| model.is_some())
     }
 
     /// The menus' owner: a switch to another agent closes an open one.
@@ -186,7 +178,7 @@ fn snapshot(f: &Focused) -> Snapshot {
         drivable,
         toggle,
         controllable,
-        claude: harness(&f.engine) == Some(Harness::Claude),
+        claude: harness_of(&f.engine) == Some(Harness::Claude),
     }
 }
 
@@ -338,7 +330,7 @@ pub fn controls(f: &Focused, cat: Catalogs) -> Controls {
     };
     let planning = status.is_some_and(|s| s.planning);
     Controls {
-        harness: harness(&f.engine),
+        harness: harness_of(&f.engine),
         interactive: s.drivable,
         context: status.and_then(|s| s.context.as_ref()).and_then(|c| {
             (c.window > 0).then_some(ContextUse {

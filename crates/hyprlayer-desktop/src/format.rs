@@ -286,12 +286,6 @@ pub fn harness_brand(key: &str) -> hyprlayer_ui::brand::Brand {
     }
 }
 
-/// `harness_brand` for a key that names a known vendor; `None` for anything else, which
-/// `harness_brand` would otherwise show as Claude.
-pub fn known_harness_brand(key: &str) -> Option<hyprlayer_ui::brand::Brand> {
-    matches!(key, "claude" | "codex" | "opencode" | "ollama").then(|| harness_brand(key))
-}
-
 pub fn stage_label(stage: hyprlayer_core::Stage) -> &'static str {
     match stage {
         hyprlayer_core::Stage::Research => "Research",
@@ -331,14 +325,6 @@ pub fn newest_session<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_a_known_vendor_gets_a_mark() {
-        use hyprlayer_ui::brand::Brand;
-        assert_eq!(known_harness_brand("codex"), Some(Brand::OpenAi));
-        assert_eq!(known_harness_brand("claude"), Some(Brand::Claude));
-        assert_eq!(known_harness_brand("aider"), None, "not shown as Claude");
-    }
 
     fn at_two_past_two() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 1, 1, 14, 5, 0).unwrap()
