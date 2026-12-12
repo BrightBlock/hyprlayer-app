@@ -15,9 +15,7 @@ the server (ADR-0009). Until the cutover the binary is `hyprlayer-native`, a dev
   together with `=`, in `hyprlayer-ui` and `hyprlayer-desktop`, and move together in one PR.
   `hyprlayer-ui` also names `gpui-base` at gpui-component's own version (`=0.13.0`), for the rich
   text view under gpui-component's; it moves with gpui-component.
-  The E2E crate's `gpui` feature pins `gpui-pre-platform` and, on macOS, `gpui-pre-apple` to the
-  same version: `gpui_fonts` measures with the real text system, and the Mac platform only builds
-  on the main thread.
+  The E2E crate's `gpui` feature pins `gpui-pre-platform` to the same version.
 - `cargo tree -d | grep -i gpui` shows one `gpui-pre`. A second `gpui` in the tree is the
   September spike's failure and blocks the PR that adds it.
 - Zed's GPL crates (`editor`, `terminal_view`, `markdown`, `ui`) are reference reading only.
@@ -245,7 +243,7 @@ native widgets on all three platforms, and the pinned pair from crates.io compil
   (`fonts::pick`), as text size is, and every type token, code face and the terminal follow it.
 - GPUI has no letter spacing, so each tracked token has its own face with the tracking in its
   advances. GPUI rounds line boxes where WebKit truncates them, so `typed()` sets the truncated
-  pixel height outside Windows. `gpui_fonts` checks every token's face.
+  pixel height outside Windows.
 - A window AppKit reports occluded (covered, minimised, hidden or on another Space) stops its
   display link and draws nothing on its own, and on Hyprland a locked session holds the window's
   frames while `visible` stays true. So every read (`ids`, `find`, `click`, `state`) draws one

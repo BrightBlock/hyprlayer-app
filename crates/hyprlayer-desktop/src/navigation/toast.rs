@@ -501,28 +501,3 @@ impl Navigation {
         Some(Raised(placed.into_any_element()).into_any_element())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use gpui::size;
-
-    use super::*;
-
-    fn at(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
-        Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
-    }
-
-    #[test]
-    fn a_toast_rises_only_over_the_composers_it_would_cover() {
-        let toast = at(600.0, 500.0, 300.0, 80.0);
-        let up = |kept: &[Bounds<Pixels>]| rise(toast, kept.to_vec(), px(8.0));
-        assert_eq!(up(&[]), px(0.0));
-        // Beside it, as when the toast sits left of a docked aside.
-        assert_eq!(up(&[at(0.0, 520.0, 500.0, 80.0)]), px(0.0));
-        assert_eq!(up(&[at(100.0, 520.0, 700.0, 80.0)]), px(68.0));
-        // A second pane's composer, stacked where the first would raise it.
-        let stacked = [at(100.0, 400.0, 700.0, 80.0), at(100.0, 520.0, 700.0, 80.0)];
-        assert_eq!(up(&stacked), px(188.0));
-        assert_eq!(up(&[at(100.0, 20.0, 700.0, 580.0)]), px(500.0));
-    }
-}

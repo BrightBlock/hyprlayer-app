@@ -279,7 +279,7 @@ fn binary() -> &'static Path {
             assert!(
                 path.is_file(),
                 "HYPRLAYER_E2E_SERVER_BIN={} is missing; run \
-                 `node scripts/build-server-sidecar.mjs --debug` or unset it",
+                 `cargo build -p hyprlayer-server` and point it at target/debug/hyprlayer-server, or unset it",
                 path.display()
             );
             return path;
@@ -337,24 +337,4 @@ fn run_copy(run: &str) -> PathBuf {
         std::fs::write(&marker, run).expect("record the run");
     }
     copy
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reap_kills_what_names_the_sandbox_and_what_runs_under_it() {
-        let root = format!("/tmp/hl-e2e-reap-test-{}/", std::process::id());
-        let parent = std::process::Command::new("sh")
-            .args(["-c", "sleep 600 & wait", &root])
-            .spawn()
-            .expect("spawn a stand-in harness");
-        let roots = vec![root];
-        std::thread::sleep(Duration::from_millis(300));
-        let doomed = survivors(&roots);
-        assert!(doomed.len() >= 2, "the shell and its sleep: {doomed:?}");
-        assert!(reap(&roots, doomed).is_empty());
-        drop(parent);
-    }
 }

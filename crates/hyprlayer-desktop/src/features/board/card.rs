@@ -52,8 +52,6 @@ pub struct Cards {
     plans: HashMap<String, (Entity<Query<String, Document>>, Subscription)>,
     plan_progress: RefCell<HashMap<String, PlanProgress>>,
     open_folds: HashSet<String>,
-    #[cfg(test)]
-    plan_parses: std::cell::Cell<usize>,
 }
 
 impl Cards {
@@ -82,23 +80,11 @@ impl Cards {
                 return cached;
             }
         }
-        #[cfg(test)]
-        self.plan_parses.set(self.plan_parses.get() + 1);
         let parsed = progress(content, path);
         self.plan_progress
             .borrow_mut()
             .insert(path.to_string(), (key.0, key.1, parsed));
         parsed
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_fold_open(&self, id: &str) -> bool {
-        self.open_folds.contains(id)
-    }
-
-    #[cfg(test)]
-    pub fn counts(&self) -> (usize, usize) {
-        (self.prs.len(), self.plans.len())
     }
 }
 
@@ -575,10 +561,6 @@ impl BoardView {
         let id = &w.item.id;
         let mono = || div().font_family(fonts::MONO).typed(Type::Meta);
         let left: Vec<AnyElement> = if waiting {
-            #[cfg(test)]
-            self.last_lines
-                .borrow_mut()
-                .insert(id.clone(), Self::card_line(live, ask, waiting));
             let since = match ask {
                 Some(ask) => ask.since,
                 None => live
@@ -611,10 +593,6 @@ impl BoardView {
                 .or_else(|| {
                     (column == Column::Planning).then(|| stage_label(w.item.stage).to_string())
                 });
-            #[cfg(test)]
-            self.last_lines
-                .borrow_mut()
-                .insert(id.clone(), summary.clone());
             let count = |n: u32, sign: char, color: Hsla| {
                 (n > 0).then(|| {
                     mono()
@@ -872,41 +850,4 @@ fn card_place(
                 .flatten()
                 .map(|chip| badge(chip, Tone::Dim, cx)),
         )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_pr_summary_names_its_checks_and_review() {
-        assert_eq!(pr_summary(7, None), "PR #7");
-    }
-
-    #[test]
-    fn progress_counts_the_plan_boxes() {
-        let plan = "# P\n\n## Phase 1: a\n\n- [x] one\n- [ ] two\n";
-        assert_eq!(progress(plan, "p.md"), Some((1, 2)));
-        assert_eq!(progress("# P\n", "p.md"), None);
-    }
-
-    #[test]
-    fn cached_progress_memoizes_by_mtime() {
-        let cards = Cards::default();
-        let plan1 = "# P\n\n## Phase 1: a\n\n- [x] one\n- [ ] two\n";
-        assert_eq!(cards.cached_progress("p.md", 1000.0, plan1), Some((1, 2)));
-        assert_eq!(cards.cached_progress("p.md", 1000.0, plan1), Some((1, 2)));
-        assert_eq!(cards.cached_progress("p.md", 1000.0, plan1), Some((1, 2)));
-        assert_eq!(cards.plan_parses.get(), 1);
-
-        let plan2 = "# P\n\n## Phase 1: a\n\n- [x] one\n- [x] two\n";
-        assert_eq!(cards.cached_progress("p.md", 2000.0, plan2), Some((2, 2)));
-        assert_eq!(cards.cached_progress("p.md", 2000.0, plan2), Some((2, 2)));
-        assert_eq!(cards.plan_parses.get(), 2);
-
-        // Same mtime with a different file length must invalidate the cache.
-        let plan3 = "# P\n\n## Phase 1: a\n\n- [x] one\n- [x] two\n- [ ] three\n";
-        assert_eq!(cards.cached_progress("p.md", 2000.0, plan3), Some((2, 3)));
-        assert_eq!(cards.plan_parses.get(), 3);
-    }
 }

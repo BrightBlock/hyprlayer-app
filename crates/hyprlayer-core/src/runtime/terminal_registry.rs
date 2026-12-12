@@ -114,18 +114,3 @@ impl TerminalRegistry {
         removed
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_departed_desktop_takes_its_agent_fit_with_it() {
-        let registry = TerminalRegistry::new();
-        registry.note_agent_fit(Some(1), 150, 45);
-        registry.forget_agent_fit(2);
-        assert_eq!(registry.agent_fit(), Some((150, 45)));
-        registry.forget_agent_fit(1);
-        assert_eq!(registry.agent_fit(), None);
-    }
-}

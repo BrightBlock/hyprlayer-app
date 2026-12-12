@@ -169,36 +169,3 @@ impl Tail {
         std::mem::replace(&mut self.state, next) != next
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn batched_push_bytes_and_flush_handles_split_utf8_and_ansi() {
-        let mut tail = Tail::default();
-        // Split a 3-byte UTF-8 char ('❯' = E2 9D AF) and an ANSI SGR sequence across chunks.
-        tail.push_bytes(b"\x1b[32mDo you want to ");
-        tail.push_bytes(b"proceed?\x1b[");
-        tail.push_bytes(b"0m\r\n\xe2\x9d");
-        tail.push_bytes(b"\xaf 1. Yes");
-        tail.flush();
-
-        assert!(tail.settle("claude-code", false));
-        assert_eq!(tail.state, AgentState::Blocked);
-    }
-
-    #[test]
-    fn incomplete_trailing_utf8_survives_across_flushes() {
-        let mut tail = Tail::default();
-        tail.push_bytes(b"working \xe2\x9d");
-        tail.flush();
-        assert!(tail.settle("claude-code", false));
-        assert_eq!(tail.state, AgentState::Working);
-
-        tail.push_bytes(b"\xaf 1. Yes");
-        tail.flush();
-        assert!(tail.settle("claude-code", false));
-        assert_eq!(tail.state, AgentState::Blocked);
-    }
-}

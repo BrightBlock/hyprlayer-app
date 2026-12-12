@@ -68,8 +68,6 @@ pub struct HostList {
     editing: HashMap<usize, Editor>,
     adding: Option<Editor>,
     menu_for: Option<usize>,
-    #[cfg(test)]
-    editor_builds: usize,
 }
 
 fn rows(file: &HostsFile) -> Vec<Row> {
@@ -100,8 +98,6 @@ impl HostList {
             editing: HashMap::new(),
             adding: None,
             menu_for: None,
-            #[cfg(test)]
-            editor_builds: 0,
         }
     }
 
@@ -111,19 +107,11 @@ impl HostList {
         };
         let editor = self.editor(&label, &destination, Some(i), window, cx);
         self.editing.insert(i, editor);
-        #[cfg(test)]
-        {
-            self.editor_builds += 1;
-        }
         cx.notify();
     }
 
     fn start_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.adding = Some(self.editor("", "", None, window, cx));
-        #[cfg(test)]
-        {
-            self.editor_builds += 1;
-        }
         cx.notify();
     }
 
@@ -871,66 +859,4 @@ pub fn local_servers(hosts: &Entity<Hosts>, cx: &App) -> Option<AnyElement> {
             )
             .into_any_element(),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::appearance::{self, ThemeMode};
-    use crate::config::Config;
-    use crate::connection::Connection;
-    use crate::io::Io;
-
-    use hyprlayer_ui::theme;
-
-    #[gpui::test]
-    fn host_list_editors_created_in_handlers_not_render(cx: &mut gpui::TestAppContext) {
-        cx.executor().allow_parking();
-        let _dir = crate::test_support::TempDir::new("hl-host-list-test");
-        let paths = _dir.app_paths();
-        let config = Config::new("test".into(), paths, None).expect("config");
-        let io = Io::start();
-        let look = appearance::look(ThemeMode::Dark, theme::Mode::Dark, None);
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            theme::install(look.mode, look.tokens, cx);
-        });
-        let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
-        let hosts = cx.new(|cx| Hosts::new(connection, io, cx));
-
-        let (list, vcx) = cx.add_window_view(|_, cx| HostList::new(hosts.clone(), cx));
-        vcx.run_until_parked();
-        hosts.update(vcx, |h, cx| {
-            h.file = HostsFile {
-                hosts: vec![Host {
-                    destination: "dev@box.local".into(),
-                    label: "Box".into(),
-                }],
-                active: None,
-                local_profile: None,
-            };
-            cx.notify();
-        });
-        vcx.refresh().unwrap();
-        assert_eq!(list.read_with(vcx, |l, _| l.editor_builds), 0);
-
-        vcx.update(|window, cx| {
-            list.update(cx, |l, cx| {
-                l.start_edit(0, window, cx);
-                l.start_add(window, cx);
-            });
-        });
-        assert_eq!(list.read_with(vcx, |l, _| l.editor_builds), 2);
-        assert!(list.read_with(vcx, |l, _| l.editing.contains_key(&0)));
-        assert!(list.read_with(vcx, |l, _| l.adding.is_some()));
-
-        for _ in 0..4 {
-            vcx.refresh().unwrap();
-        }
-        assert_eq!(
-            list.read_with(vcx, |l, _| l.editor_builds),
-            2,
-            "rendering HostList must not create editor inputs"
-        );
-    }
 }

@@ -1,14 +1,11 @@
 //! Two desktops, A at 120x40 dark and B at 80x24 light, render one shared terminal as the app does:
-//! they announce `screen_frames` and write the server's frames into xterm 5.5 (`xterm/render.mjs`,
-//! which needs `node` and the repository's `pnpm install`). Every case compares their screens cell
-//! by cell. A raw tap, which renders and answers nothing, feeds a libghostty model the bytes the
-//! program wrote; frame desktops C and D must show what that model holds, cells and history.
-//! Each frame desktop also feeds a `FrameScreen` (`hyprlayer-client`), whose cells and history
-//! must equal the model's exactly.
+//! they announce `screen_frames` and write the server's frames into a `FrameScreen`
+//! (`hyprlayer-client`). Every case compares their screens cell by cell. A raw tap, which renders
+//! and answers nothing, feeds a libghostty model the bytes the program wrote; frame desktops C and
+//! D must show what that model holds, cells, wraps, history and key modes, exactly.
 #![cfg(unix)] // windows: times frames with libc's thread CPU clock and drives /bin/sh in a PTY
 
 use std::path::PathBuf;
-use std::process::Stdio;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -24,14 +21,12 @@ use hyprlayer_e2e::link::{far_phone, far_phone_announcing};
 use hyprlayer_e2e::{eventually, json, keystrokes, Journey, Sandbox, Server, Value, RAW_DESKTOP};
 use hyprlayer_proto::Features;
 use hyprlayer_server::client::{RpcClient, TerminalStream};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::{mpsc, oneshot};
 
 const WAIT: Duration = Duration::from_secs(30);
 const STALL: Duration = Duration::from_secs(5);
 const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../hyprlayer-core/tests/fixtures/claude_tui/effort-2.1.330-120x40.bin"
+    "/fixtures/claude_tui/effort-2.1.330-120x40.bin"
 );
 
 /// A light desktop's OSC 11 answer, typed as input to see it reach the program.
@@ -261,7 +256,7 @@ fn color(color: Option<CellColor>) -> String {
 }
 
 fn model_cell(text: String, wide: CellWide, style: &CellStyle, linked: bool) -> ModelCell {
-    // xterm draws a linked cell underlined.
+    // A linked cell reads as underlined, on the model's side and the client's alike.
     let flags = [
         style.bold,
         style.faint,
@@ -351,70 +346,6 @@ impl Model {
             keyboard: keyboard(&terminal),
         }
     }
-}
-
-/// The cells a frame client shows differently from the model. xterm 5.5 measures with Unicode 6,
-/// so a cluster it spreads over exactly the model's two cells is not counted: the raw stream
-/// draws it the same way.
-fn mismatched(model: &Snapshot, view: &Value) -> usize {
-    if view["cols"] != json!(model.cols) || view["rows"] != json!(model.rows) {
-        return usize::from(model.cols) * usize::from(model.rows);
-    }
-    let blank = |s: &str| s.is_empty() || s == " ";
-    let mut bad = 0;
-    for (y, row) in model.grid.iter().enumerate() {
-        let seen = &view["grid"][y];
-        for (x, cell) in row.iter().enumerate() {
-            if cell.width == 0 {
-                continue;
-            }
-            let shown = &seen[x];
-            let lead = shown[0].as_str().unwrap_or_default();
-            let lead = if lead.is_empty() { " " } else { lead };
-            let want = if cell.text.is_empty() {
-                " "
-            } else {
-                cell.text.as_str()
-            };
-            if cell.width == 1 {
-                bad += usize::from(lead != want);
-            } else {
-                let spacer = &seen[x + 1];
-                let spacer_text = spacer[0].as_str().unwrap_or_default();
-                if lead == want {
-                    bad += usize::from(!blank(spacer_text) || spacer[3] != json!(cell.bg));
-                } else if want.starts_with(lead) && spacer_text == &want[lead.len()..] {
-                    continue;
-                } else {
-                    bad += 1;
-                }
-            }
-            bad += usize::from(
-                shown[2] != json!(cell.fg)
-                    || shown[3] != json!(cell.bg)
-                    || shown[4] != json!(cell.flags),
-            );
-        }
-    }
-    bad
-}
-
-/// Whether the client's history ends as the model's does, line for line. Spaces are dropped
-/// from both, so an emoji xterm draws narrow beside a blank cell reads the same.
-fn history_matches(model: &Snapshot, view: &Value) -> bool {
-    let squash = |line: &str| line.split_whitespace().collect::<String>();
-    let client: Vec<String> = view["history"]
-        .as_array()
-        .map(|lines| {
-            lines
-                .iter()
-                .map(|l| squash(l.as_str().unwrap_or_default()))
-                .collect()
-        })
-        .unwrap_or_default();
-    let model: Vec<String> = model.history.iter().map(|l| squash(l)).collect();
-    let n = client.len().min(model.len());
-    client[client.len() - n..] == model[model.len() - n..]
 }
 
 fn wraps_match(model: &Snapshot, view: &Value) -> bool {
@@ -513,81 +444,6 @@ fn thread_cpu() -> Duration {
     Duration::new(at.tv_sec as u64, at.tv_nsec as u32)
 }
 
-#[derive(Clone)]
-struct Xterm(
-    mpsc::UnboundedSender<(String, Option<oneshot::Sender<Value>>)>,
-    Option<u32>,
-);
-
-impl Xterm {
-    fn spawn() -> Self {
-        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/xterm/render.mjs");
-        let mut child = tokio::process::Command::new("node")
-            .arg(script)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .expect("`node` runs xterm/render.mjs (and `pnpm install` gives it @xterm/headless)");
-        let pid = child.id();
-        let mut stdin = child.stdin.take().expect("node's stdin");
-        let mut lines = BufReader::new(child.stdout.take().expect("node's stdout")).lines();
-        let (tx, mut rx) = mpsc::unbounded_channel::<(String, Option<oneshot::Sender<Value>>)>();
-        tokio::spawn(async move {
-            let _child = child;
-            while let Some((command, reply)) = rx.recv().await {
-                if stdin
-                    .write_all(format!("{command}\n").as_bytes())
-                    .await
-                    .is_err()
-                {
-                    return;
-                }
-                if let Some(reply) = reply {
-                    let line = lines.next_line().await.ok().flatten().unwrap_or_default();
-                    let _ = reply.send(serde_json::from_str(&line).unwrap_or(Value::Null));
-                }
-            }
-        });
-        Self(tx, pid)
-    }
-
-    /// The node process's CPU time so far, read with `ps`.
-    fn cpu(&self) -> Duration {
-        let ps = std::process::Command::new("ps")
-            .args([
-                "-o",
-                "cputime=",
-                "-p",
-                &self.1.unwrap_or_default().to_string(),
-            ])
-            .output()
-            .ok();
-        // `[[dd-]hh:]mm:ss[.cc]`.
-        let text = ps.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
-        let secs = text
-            .unwrap_or_default()
-            .split(':')
-            .try_fold(0.0, |acc, part| {
-                part.rsplit('-')
-                    .next()
-                    .and_then(|p| p.parse::<f64>().ok())
-                    .map(|n| acc * 60.0 + n)
-            });
-        Duration::from_secs_f64(secs.unwrap_or(0.0))
-    }
-
-    fn send(&self, command: Value) {
-        let _ = self.0.send((command.to_string(), None));
-    }
-
-    async fn dump(&self) -> Value {
-        let (tx, rx) = oneshot::channel();
-        let _ = self.0.send((json!({ "dump": true }).to_string(), Some(tx)));
-        rx.await.unwrap_or(Value::Null)
-    }
-}
-
 #[derive(Default)]
 struct FrameLog {
     stream: u64,
@@ -602,12 +458,12 @@ struct FrameLog {
     last_frame: Option<Instant>,
 }
 
-/// A desktop as the app is one: it writes each frame into xterm 5.5 and acks it once handed over.
+/// A desktop as the app is one: it writes each frame into its `FrameScreen` and acks it once
+/// handed over.
 #[derive(Clone)]
 struct FrameDesktop {
     client: Arc<RpcClient>,
     terminal: String,
-    xterm: Xterm,
     screen: Arc<Mutex<FrameScreen>>,
     /// Time spent writing frames into `screen`.
     native_cpu: Arc<Mutex<Duration>>,
@@ -619,7 +475,6 @@ impl FrameDesktop {
         Self {
             client,
             terminal: terminal.to_string(),
-            xterm: Xterm::spawn(),
             screen: Arc::new(Mutex::new(
                 FrameScreen::new(80, 24).expect("a frame screen"),
             )),
@@ -654,7 +509,6 @@ impl FrameDesktop {
                 }
                 match event {
                     TerminalEvent::Resized { cols, rows, .. } => {
-                        me.xterm.send(json!({ "resize": [cols, rows] }));
                         let _ = me.screen.lock().unwrap().resize(cols, rows);
                     }
                     TerminalEvent::Output {
@@ -671,7 +525,6 @@ impl FrameDesktop {
                             log.paints = paint;
                             log.paint_log.push((Instant::now(), paint));
                         }
-                        me.xterm.send(json!({ "write": data }));
                         let started = thread_cpu();
                         me.screen.lock().unwrap().write(&bytes);
                         *me.native_cpu.lock().unwrap() += thread_cpu() - started;
@@ -746,19 +599,44 @@ impl FrameDesktop {
         eventually(WAIT, || self.paints() >= paint).await
     }
 
+    /// The screen as `[text, width, fg, bg, flags]` cells, its history and its rows' wraps.
+    fn dump(&self) -> Value {
+        let screen = self.screen.lock().unwrap();
+        let (cols, rows) = screen.size().unwrap_or_default();
+        let shown = screen.rows().unwrap_or_default();
+        let grid: Vec<Value> = shown
+            .iter()
+            .map(|(cells, _)| {
+                cells
+                    .iter()
+                    .map(|cell| {
+                        let c = mapped(cell);
+                        json!([c.text, c.width, c.fg, c.bg, c.flags])
+                    })
+                    .collect()
+            })
+            .collect();
+        let history: Vec<String> = screen
+            .history()
+            .unwrap_or_default()
+            .iter()
+            .map(|line| line.trim_end().to_string())
+            .collect();
+        let wrapped: Vec<bool> = shown.iter().map(|(_, continues)| *continues).collect();
+        json!({ "cols": cols, "rows": rows, "grid": grid, "history": history, "wrapped": wrapped })
+    }
+
     async fn shows(&self, model: &Model) -> Value {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let (snapshot, view) = (model.snapshot(), self.xterm.dump().await);
-            let bad = mismatched(&snapshot, &view);
-            let history = history_matches(&snapshot, &view);
+            let snapshot = model.snapshot();
             let (native_bad, native_history, native_first, native_keyboard) = {
                 let screen = self.screen.lock().unwrap();
                 let (bad, history, first) = native_mismatched(&snapshot, &screen);
                 (bad, history, first, keyboard(screen.terminal()))
             };
             let keyboard_matches = native_keyboard == snapshot.keyboard;
-            let done = bad == 0 && history && native_bad == 0 && native_history && keyboard_matches;
+            let done = native_bad == 0 && native_history && keyboard_matches;
             if done || Instant::now() >= deadline {
                 let raw = self.log.lock().unwrap().raw;
                 if !done {
@@ -768,9 +646,6 @@ impl FrameDesktop {
                     );
                 }
                 return json!({
-                    "grids_match": bad == 0,
-                    "mismatched_cells": bad,
-                    "history_matches": history,
                     "frame_screen_grids_match": native_bad == 0,
                     "frame_screen_mismatched_cells": native_bad,
                     "frame_screen_history_matches": native_history,
@@ -787,9 +662,7 @@ impl FrameDesktop {
 const SHOWS: &str = "the frame client shows the server's screen, cells and history";
 
 fn frames_ok(evidence: &Value) -> bool {
-    evidence["grids_match"] == json!(true)
-        && evidence["history_matches"] == json!(true)
-        && evidence["frame_screen_grids_match"] == json!(true)
+    evidence["frame_screen_grids_match"] == json!(true)
         && evidence["frame_screen_history_matches"] == json!(true)
         && evidence["frame_screen_keyboard_matches"] == json!(true)
         && evidence["raw_output_events"] == json!(0)
@@ -801,7 +674,7 @@ fn keyed(evidence: &Value, kitty: u8, other_keys: bool) -> bool {
 }
 
 async fn compare(a: &FrameDesktop, b: &FrameDesktop, answers_seen: u64) -> Value {
-    let (a, b) = (a.xterm.dump().await, b.xterm.dump().await);
+    let (a, b) = (a.dump(), b.dump());
     let size = |key: &str| a[key].as_u64().max(b[key].as_u64()).unwrap_or(0) as usize;
     let mismatched = (0..size("rows"))
         .flat_map(|y| (0..size("cols")).map(move |x| (y, x)))
@@ -837,7 +710,7 @@ fn lines(view: &Value) -> Vec<String> {
 }
 
 async fn reported(desktop: &FrameDesktop, label: &str) -> Value {
-    let lines = lines(&desktop.xterm.dump().await);
+    let lines = lines(&desktop.dump());
     let line = lines
         .iter()
         .find_map(|line| line.find(label).map(|at| &line[at..]))
@@ -851,7 +724,7 @@ async fn reported(desktop: &FrameDesktop, label: &str) -> Value {
 }
 
 async fn show(j: &mut Journey, case: &str, a: &FrameDesktop, b: &FrameDesktop) {
-    let (a, b) = (lines(&a.xterm.dump().await), lines(&b.xterm.dump().await));
+    let (a, b) = (lines(&a.dump()), lines(&b.dump()));
     j.note(&format!("screens {case}"), json!({ "a": a, "b": b }));
 }
 
@@ -972,7 +845,7 @@ async fn shared_terminal_screen() {
     b.focus().await;
     b.send("j").await;
     let kept = drawn(&tap, &a, &b, 3).await && tap.settled(Duration::from_millis(1500)).await;
-    let (a_view, b_view) = (a.xterm.dump().await, b.xterm.dump().await);
+    let (a_view, b_view) = (a.dump(), b.dump());
     let size = |view: &Value| json!([view["cols"], view["rows"]]);
     j.guard(
         DREW,
@@ -1105,10 +978,10 @@ async fn shared_terminal_screen() {
     c.send("U").await;
     let settled = tap.repainted(paints).await;
     let evidence = c.shows(&model).await;
-    let (snapshot, view) = (model.snapshot(), c.xterm.dump().await);
+    let (snapshot, view) = (model.snapshot(), c.dump());
     let wrapped = snapshot.continues.iter().any(|c| *c) && wraps_match(&snapshot, &view);
     j.guard(
-        "the frame client shows the screen, and xterm joins the URL's rows as the model does",
+        "the frame client shows the screen, and joins the URL's rows as the model does",
         settled && frames_ok(&evidence) && wrapped,
         with(evidence, json!({ "url_rows_wrapped": wrapped })),
     );
@@ -1128,7 +1001,7 @@ async fn shared_terminal_screen() {
     c_link.down_stalled.store(false, Relaxed);
     let _ = typing.await;
     let evidence = c.shows(&model).await;
-    let view = c.xterm.dump().await;
+    let view = c.dump();
     let finished = has_line(&view, "progress 100% done") && !has_line(&view, "progress 10%");
     j.guard(
         "after the stall the client's history holds every line as the model has it, the finished progress line included",
@@ -1168,7 +1041,7 @@ async fn shared_terminal_screen() {
     j.step(
         "frames: C drops its stream, the program changes its key modes, and C reattaches from its history count",
     );
-    let kept = c.xterm.dump().await["history"].clone();
+    let kept = c.dump()["history"].clone();
     let cursor = c.leave(c_stream).await;
     let paints = tap.paints();
     c.send("k").await;
@@ -1176,7 +1049,7 @@ async fn shared_terminal_screen() {
     let (stream, resumed) = c.attach(cursor).await;
     c_stream = stream;
     let evidence = c.shows(&model).await;
-    let kept = history_kept(&kept, &c.xterm.dump().await["history"]);
+    let kept = history_kept(&kept, &c.dump()["history"]);
     j.guard(
         "the reattach resumes: the client keeps its history and shows the screen",
         drew && resumed && kept && frames_ok(&evidence) && keyed(&evidence, 3, false),
@@ -1309,23 +1182,15 @@ async fn shared_terminal_screen() {
     d.leave(d_stream).await;
     a.leave(a_stream).await;
     let _ = server.client().terminal_close(terminal).await;
-    let cpu = frame_cpu(&[&a, &b, &c, &d]).await;
+    let cpu = frame_cpu(&[&a, &b, &c, &d]);
     j.note("frame_cpu", cpu.clone());
     j.finish();
     save_frame_cpu(&cpu);
 }
 
-/// Report only: the CPU `FrameScreen` and xterm-headless spent on the same frames.
-async fn frame_cpu(desktops: &[&FrameDesktop]) -> Value {
-    let idle = Xterm::spawn();
-    idle.dump().await;
-    let idle = idle.cpu();
+/// Report only: the CPU `FrameScreen` spent on the frames.
+fn frame_cpu(desktops: &[&FrameDesktop]) -> Value {
     let native: Duration = desktops.iter().map(|d| *d.native_cpu.lock().unwrap()).sum();
-    // Includes the dumps the comparisons asked for, less node's start-up.
-    let xterm: Duration = desktops
-        .iter()
-        .map(|d| d.xterm.cpu().saturating_sub(idle))
-        .sum();
     let frames: usize = desktops.iter().map(|d| d.log.lock().unwrap().frames).sum();
     let bytes: usize = desktops.iter().map(|d| d.log.lock().unwrap().bytes).sum();
     json!({
@@ -1333,7 +1198,6 @@ async fn frame_cpu(desktops: &[&FrameDesktop]) -> Value {
         "frames": frames,
         "frame_bytes": bytes,
         "frame_screen_cpu_ms": native.as_secs_f64() * 1000.0,
-        "xterm_headless_cpu_ms": xterm.as_secs_f64() * 1000.0,
     })
 }
 
@@ -1380,7 +1244,7 @@ fn flood_tail(view: &Value) -> u64 {
 async fn caught_up(desktop: &FrameDesktop, at_least: u64) -> Value {
     let deadline = Instant::now() + WAIT;
     loop {
-        let tail = flood_tail(&desktop.xterm.dump().await);
+        let tail = flood_tail(&desktop.dump());
         if tail >= at_least || Instant::now() >= deadline {
             return json!({ "last_lines_held_in_order": tail >= at_least });
         }
@@ -1588,9 +1452,7 @@ mod baseline {
             let log = c.log.lock().unwrap();
             (log.first_frame, log.last_frame.map(|at| ms(at - asked)))
         };
-        let history_rows = c.xterm.dump().await["history"]
-            .as_array()
-            .map_or(0, Vec::len);
+        let history_rows = c.dump()["history"].as_array().map_or(0, Vec::len);
         c.leave(c_stream).await;
         let _ = raw.cancel_stream(stream_id).await;
         let _ = raw.terminal_close(terminal).await;

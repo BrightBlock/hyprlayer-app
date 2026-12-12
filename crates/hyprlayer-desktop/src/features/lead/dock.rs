@@ -153,12 +153,6 @@ pub struct LeadDockView {
     sync_signal: Entity<()>,
     renders: u64,
     _subscriptions: Vec<Subscription>,
-    #[cfg(test)]
-    pub(crate) ask_builds: usize,
-    #[cfg(test)]
-    pub(crate) host_poll_starts: usize,
-    #[cfg(test)]
-    pub(crate) sync_runs: usize,
 }
 
 /// Sibling overlay view mounted above the board while the Lead dock is open/animating.
@@ -349,12 +343,6 @@ impl LeadDockView {
             sync_signal,
             renders: 0,
             _subscriptions: subscriptions,
-            #[cfg(test)]
-            ask_builds: 0,
-            #[cfg(test)]
-            host_poll_starts: 0,
-            #[cfg(test)]
-            sync_runs: 0,
         }
     }
 
@@ -376,18 +364,10 @@ impl LeadDockView {
         let (dock, path) = (cx.weak_entity(), project.to_string());
         let ask = cx.new(|cx| super::LeadAsk::new(dock, path.clone(), window, cx));
         self.lead_ask = Some((path, ask.clone()));
-        #[cfg(test)]
-        {
-            self.ask_builds += 1;
-        }
         ask
     }
 
     pub(super) fn sync_lead_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(test)]
-        {
-            self.sync_runs += 1;
-        }
         self.sync_host_poll(cx);
         let Some(project) = self.props.project.clone() else {
             return;
@@ -444,21 +424,6 @@ impl LeadDockView {
 
     pub fn renders(&self) -> u64 {
         self.renders
-    }
-
-    #[cfg(test)]
-    pub(crate) fn subscription_count(&self) -> usize {
-        self._subscriptions.len() + usize::from(self.lead_queue.is_some())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn lead_queue_entity(&self) -> Option<LeadQueue> {
-        self.lead_queue.as_ref().map(|(_, q, _)| q.clone())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn host_poll_query(&self) -> Option<Entity<Query<(), HostStats>>> {
-        self.dock.host.as_ref().map(|h| h.query.clone())
     }
 
     pub(crate) fn board_height(&self) -> Rc<Cell<f32>> {
@@ -1507,10 +1472,6 @@ impl LeadDockView {
             _observe: observe,
             _poll: poll,
         });
-        #[cfg(test)]
-        {
-            self.host_poll_starts += 1;
-        }
     }
 
     pub(super) fn host_stats(&self, cx: &App) -> Option<HostStats> {

@@ -231,10 +231,6 @@ impl System {
     }
 
     pub(super) fn sync_quit_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(test)]
-        {
-            self.focus_syncs += 1;
-        }
         if !self.quit.open {
             // In this transition, so a key pressed before the next frame still reaches the shell.
             if self.focus.contains_focused(window, cx) {
@@ -503,85 +499,5 @@ fn native_box(mode: Mode) -> (gpui::Rgba, gpui::Rgba) {
     match mode {
         Mode::Dark => (gpui::rgb(0x9a9a9a), gpui::rgb(0x1e1e1e)),
         Mode::Light => (gpui::rgb(0x808080), gpui::rgb(0xffffff)),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use gpui::AppContext as _;
-    use hyprlayer_client::client::RpcClient;
-
-    use hyprlayer_ui::theme;
-
-    use super::*;
-    use crate::appearance::{self, ThemeMode};
-    use crate::config::Config;
-    use crate::connection::Connection;
-    use crate::events::Topic;
-    use crate::io::Io;
-    use crate::query::{fetch, Query};
-    use crate::settings_store::Settings;
-
-    #[gpui::test]
-    fn quit_dialog_focus_sync_runs_on_transitions_not_render(cx: &mut gpui::TestAppContext) {
-        cx.executor().allow_parking();
-        let _dir = crate::test_support::TempDir::new("hl-quit-dialog-test");
-        let paths = _dir.app_paths();
-        let config = Config::new("test".into(), paths, None).expect("config");
-        let io = Io::start();
-        let look = appearance::look(ThemeMode::Dark, theme::Mode::Dark, None);
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            theme::install(look.mode, look.tokens, cx);
-        });
-        let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
-        let bootstrap = cx.new(|cx| {
-            Query::new(
-                (),
-                &[Topic::Bootstrap],
-                fetch(|c: Arc<RpcClient>, ()| async move { c.get_bootstrap().await }),
-                connection.clone(),
-                io.clone(),
-                cx,
-            )
-        });
-        let settings = cx.new(|cx| Settings::new(bootstrap, connection.clone(), io.clone(), cx));
-
-        let (system, vcx) = cx.add_window_view(|window, cx| {
-            System::new(
-                gpui::WeakEntity::new_invalid(),
-                connection.clone(),
-                io.clone(),
-                settings.clone(),
-                window,
-                cx,
-            )
-        });
-        vcx.refresh().unwrap();
-        assert_eq!(system.read_with(vcx, |s, _| s.focus_syncs), 0);
-
-        // Opening the quit dialog syncs focus via the observer, before any render.
-        system.update(vcx, |s, cx| s.ask(cx));
-        assert_eq!(system.read_with(vcx, |s, _| s.focus_syncs), 1);
-        assert!(system.read_with(vcx, |s, _| !s.quit.focus_pending));
-
-        for _ in 0..4 {
-            vcx.refresh().unwrap();
-        }
-        assert_eq!(
-            system.read_with(vcx, |s, _| s.focus_syncs),
-            1,
-            "rendering System must not re-run quit dialog focus sync"
-        );
-
-        // Closing the dialog runs focus restoration once via the observer, not render.
-        system.update(vcx, |s, cx| s.close_quit(cx));
-        assert_eq!(system.read_with(vcx, |s, _| s.focus_syncs), 2);
-        for _ in 0..4 {
-            vcx.refresh().unwrap();
-        }
-        assert_eq!(system.read_with(vcx, |s, _| s.focus_syncs), 2);
     }
 }

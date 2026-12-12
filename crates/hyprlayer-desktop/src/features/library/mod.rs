@@ -317,12 +317,6 @@ pub struct Library {
     /// The open doc's web-URL read, watched so the title bar's action paints when it lands.
     web_url: Option<WebUrl>,
     _subs: Vec<gpui::Subscription>,
-    #[cfg(test)]
-    pub(crate) page_builds: usize,
-    #[cfg(test)]
-    pub(crate) status_sync_updates: usize,
-    #[cfg(test)]
-    pub(crate) web_url_watches: usize,
 }
 
 /// Leaving the Library: a route, or Go Back.
@@ -385,10 +379,6 @@ impl Navigation {
         };
         let path = self.route.project_path().map(str::to_string);
         sync.update(cx, |s, cx| s.follow(path, cx));
-        #[cfg(test)]
-        {
-            self.library.status_sync_updates += 1;
-        }
     }
 
     /// `toggleLibraryNav` with no `from`: the last search, else the last project visited.
@@ -528,10 +518,6 @@ impl Navigation {
         if self.library.web_url.as_ref().map(|(q, _)| q) != web.as_ref() {
             self.library.web_url = web.map(|q| {
                 let observed = cx.observe(&q, |_, _, cx| cx.notify());
-                #[cfg(test)]
-                {
-                    self.library.web_url_watches += 1;
-                }
                 (q, observed)
             });
         }
@@ -556,10 +542,6 @@ impl Navigation {
                     cx.notify();
                 }));
                 self.library.page = Some(page.clone());
-                #[cfg(test)]
-                {
-                    self.library.page_builds += 1;
-                }
                 page
             }
             None => return,

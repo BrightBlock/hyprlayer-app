@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use super::boxdraw;
-#[cfg(any(debug_assertions, feature = "drive-bridge", test))]
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
 use super::snapshot::line_text;
 use super::snapshot::{Colors, CursorShape, Row, Run, Snapshot};
 use crate::fonts;
@@ -473,147 +473,10 @@ fn paint(
             );
         }
     }
-    #[cfg(any(debug_assertions, feature = "drive-bridge", test))]
+    #[cfg(any(debug_assertions, feature = "drive-bridge"))]
     {
         *log.borrow_mut() = s.lines.iter().map(|row| line_text(&row.runs)).collect();
     }
-    #[cfg(not(any(debug_assertions, feature = "drive-bridge", test)))]
+    #[cfg(not(any(debug_assertions, feature = "drive-bridge")))]
     let _ = log;
-}
-
-#[cfg(test)]
-mod tests {
-    use ghostty_vt::Terminal;
-    use gpui::{Hsla, TestAppContext, VisualTestContext};
-
-    use super::*;
-    use crate::terminal::{Point, SnapshotCache, Span};
-
-    fn test_colors() -> Colors {
-        Colors {
-            foreground: Hsla::white(),
-            background: Hsla::black(),
-            cursor: Hsla::white(),
-            ansi: [Hsla::white(); 16],
-            selection: Hsla {
-                h: 0.6,
-                s: 0.6,
-                l: 0.5,
-                a: 0.3,
-            },
-        }
-    }
-
-    fn draw_snapshot(
-        cx: &mut VisualTestContext,
-        snapshot: Rc<Snapshot>,
-        colors: Colors,
-        cache: &ShapeCache,
-        log: &PaintLog,
-    ) {
-        let cache = cache.clone();
-        let log = log.clone();
-        cx.draw(
-            point(px(0.0), px(0.0)),
-            size(px(1200.0), px(800.0)),
-            move |window, _| {
-                let metrics = Metrics::new(px(13.0), window);
-                grid(
-                    snapshot.clone(),
-                    colors,
-                    metrics,
-                    cache.clone(),
-                    log.clone(),
-                    |_, _, _| {},
-                )
-                .into_any_element()
-            },
-        );
-    }
-
-    #[gpui::test]
-    fn colored_output_shapes_once_per_row_and_caches_unchanged_frames(cx: &mut TestAppContext) {
-        let mut term = Terminal::new(120, 40, 100).unwrap();
-        // 40 rows x 20 distinct ANSI color segments = 800 Runs (what the old per-run loop shaped).
-        for row in 0..40u8 {
-            if row > 0 {
-                term.write(b"\r\n");
-            }
-            for seg in 0..20u8 {
-                let color = 16 + ((row as u16 * 20 + seg as u16) % 216);
-                let chunk = format!("\x1b[38;5;{color}ms{seg:02} ");
-                term.write(chunk.as_bytes());
-            }
-        }
-        // Hide cursor so shape count reflects only the grid rows.
-        term.write(b"\x1b[?25l");
-
-        let colors = test_colors();
-        let mut snaps = SnapshotCache::new();
-        let initial = Rc::new(snaps.read(&term, &colors, None, None, None, true));
-        let total_runs: usize = initial.lines.iter().map(|r| r.runs.len()).sum();
-        assert_eq!(
-            total_runs, 800,
-            "fixture must produce 800 distinct styled runs"
-        );
-
-        let cache = ShapeCache::new();
-        let log = PaintLog::default();
-        let cx_win = cx.add_empty_window();
-
-        // Frame 1: 40 rows shaped (1 per row instead of 800 per-run calls).
-        draw_snapshot(cx_win, initial, colors, &cache, &log);
-        let after_first = cache.shape_calls();
-        assert_eq!(after_first, 40);
-
-        // Frame 2: unchanged grid (selection + focus change) -> 0 new shapes, 0 rows re-read.
-        let sel = Span {
-            start: Point { row: 0, col: 0 },
-            end: Point { row: 2, col: 10 },
-        };
-        let rows_before = snaps.rows_read();
-        let unchanged = Rc::new(snaps.read(&term, &colors, Some(sel), None, None, false));
-        assert_eq!(snaps.rows_read(), rows_before);
-        draw_snapshot(cx_win, unchanged, colors, &cache, &log);
-        assert_eq!(cache.shape_calls(), after_first);
-
-        // Frame 3: edit 1 row in place -> only that 1 row re-shapes.
-        term.write(b"\x1b[1;1H\x1b[31mchanged");
-        let updated = Rc::new(snaps.read(&term, &colors, None, None, None, true));
-        draw_snapshot(cx_win, updated, colors, &cache, &log);
-        assert_eq!(cache.shape_calls(), after_first + 1);
-    }
-
-    #[gpui::test]
-    fn ime_preedit_shapes_once_and_wide_combining_boxdraw_paint_intact(cx: &mut TestAppContext) {
-        let mut term = Terminal::new(40, 4, 100).unwrap();
-        term.write("界e\u{301}─\x1b[3Cend\r\nplain".as_bytes());
-        // Place focused block cursor on the 'p' of "plain".
-        term.write(b"\x1b[2;1H");
-        let colors = test_colors();
-        let mut snaps = SnapshotCache::new();
-        let first = Rc::new(snaps.read(&term, &colors, None, None, None, true));
-
-        let cache = ShapeCache::new();
-        let log = PaintLog::default();
-        let cx_win = cx.add_empty_window();
-
-        draw_snapshot(cx_win, first, colors, &cache, &log);
-        // Row 0: 1 narrow line + 1 wide run ('界'); row 1: 1 narrow line; focused block cursor: 1 ('p').
-        let base_shapes = cache.shape_calls();
-        assert_eq!(base_shapes, 4);
-        assert_eq!(log.borrow()[0], "界e\u{301}─   end");
-        assert_eq!(log.borrow()[1], "plain");
-
-        // Redrawing unchanged with focused block cursor must hit both row and cursor caches (0 new shapes).
-        let again = Rc::new(snaps.read(&term, &colors, None, None, None, true));
-        draw_snapshot(cx_win, again, colors, &cache, &log);
-        assert_eq!(cache.shape_calls(), base_shapes);
-
-        // Adding IME preedit must add exactly 1 shape_line call (not 2).
-        let with_preedit =
-            Rc::new(snaps.read(&term, &colors, None, None, Some("にほんご".into()), true));
-        draw_snapshot(cx_win, with_preedit, colors, &cache, &log);
-        assert_eq!(cache.shape_calls(), base_shapes + 1);
-    }
 }

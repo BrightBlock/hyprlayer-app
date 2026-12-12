@@ -26,7 +26,7 @@ const SETTLE: Duration = Duration::from_secs(30);
 
 fn stage_omarchy_theme(dir: &Path, name: &str) {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../hyprlayer-core/tests/fixtures/omarchy")
+        .join("fixtures/omarchy")
         .join(name)
         .join("colors.toml");
     std::fs::create_dir_all(dir.join("theme")).expect("stage the Omarchy dir");

@@ -1,5 +1,5 @@
 //! The user-facing names the updater needs, the Rust copy of `packaging/desktop/names.env`.
-//! `scripts/desktop/names.test.sh` fails when the two disagree, so change both together.
+//! Nothing compares the two, so change both together.
 
 /// The AUR package that follows stable releases.
 pub const AUR_STABLE: &str = "hyprlayer-desktop-bin";

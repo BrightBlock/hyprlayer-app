@@ -449,19 +449,6 @@ impl IterationWatch {
     }
 }
 
-/// Ends after our echo, a `TurnDone` and `quiet` with no turn item while the actor is idle.
-#[cfg(any(test, feature = "test-support"))]
-pub async fn watch_iteration(
-    watch: &mut Watch,
-    nonce: &str,
-    quiet: Duration,
-    idle: Idle<'_>,
-) -> IterationEnd {
-    let mut state = IterationWatch::new(nonce, quiet);
-    while state.finish(watch, idle).await != Progress::Ended {}
-    state.into_end()
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum Escalation {
     Ended {

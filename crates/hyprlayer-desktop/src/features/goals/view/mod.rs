@@ -90,8 +90,6 @@ pub struct GoalView {
     editors: HashMap<Field, (Editor, Subscription)>,
     busy: bool,
     error: Option<UiError>,
-    #[cfg(test)]
-    editor_creations: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -146,8 +144,6 @@ impl GoalView {
             editors: HashMap::new(),
             busy: false,
             error: None,
-            #[cfg(test)]
-            editor_creations: 0,
             _subscriptions: subscriptions,
         };
         this.settle(window, cx);

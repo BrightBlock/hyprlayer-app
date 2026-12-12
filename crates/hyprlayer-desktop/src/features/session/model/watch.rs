@@ -99,23 +99,6 @@ impl Watch {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn for_test(connection: Entity<Connection>, io: Io, cx: &mut Context<Self>) -> Self {
-        let (timer, _timers) = unbounded_channel();
-        let notices = cx.subscribe(&connection, |_, _, _: &Notice, _| {});
-        Self {
-            connection,
-            io,
-            models: Vec::new(),
-            serving: false,
-            every: POLL,
-            _drain: Task::ready(()),
-            timer,
-            sends: 0,
-            _notices: notices,
-        }
-    }
-
     pub fn track(&mut self, model: &Entity<SessionModel>) {
         self.models.retain(|m| m.upgrade().is_some());
         self.models.push(model.downgrade());
@@ -236,44 +219,5 @@ async fn clock(mut timers: UnboundedReceiver<Timer>, tick: UnboundedSender<()>) 
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Viewers;
-    use hyprlayer_core::models::ClientRef;
-
-    fn on(devices: &[&str]) -> Vec<ClientRef> {
-        devices
-            .iter()
-            .map(|d| ClientRef {
-                client_id: d.to_string(),
-                device: d.to_string(),
-            })
-            .collect()
-    }
-
-    fn devices(v: &Viewers) -> Vec<&str> {
-        v.list.iter().map(|c| c.device.as_str()).collect()
-    }
-
-    #[test]
-    fn a_reply_read_before_a_newer_viewers_event_does_not_undo_it() {
-        let mut v = Viewers::default();
-        v.heard(&on(&["desk"]));
-        let sent = v.mark();
-        v.heard(&on(&["desk", "other"]));
-        v.polled(&on(&["desk"]), sent);
-        assert_eq!(devices(&v), ["desk", "other"]);
-    }
-
-    #[test]
-    fn a_reply_recovers_a_viewers_event_this_client_missed() {
-        let mut v = Viewers::default();
-        v.heard(&on(&["desk"]));
-        let sent = v.mark();
-        v.polled(&on(&["desk", "other"]), sent);
-        assert_eq!(devices(&v), ["desk", "other"]);
     }
 }

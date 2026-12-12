@@ -9,6 +9,9 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[lib]
+doctest = false
+
 [features]
 # Element-bounds tracking, PaintLog capture, and test-inspection globals (drive bridge and E2E).
 # Always on in debug and unit-test builds; compiled out of release builds unless enabled here.
@@ -44,5 +47,3 @@ similar = { version = "2", default-features = false }
 # `hint` redraws glyphs on the pixel grid; gpui-pre rasterizes with the same usvg.
 usvg = { version = "0.49", default-features = false }
 
-[dev-dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.16", features = ["test-support"] }

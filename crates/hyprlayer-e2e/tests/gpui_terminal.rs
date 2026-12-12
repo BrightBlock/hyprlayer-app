@@ -35,7 +35,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 const SETTLE: Duration = Duration::from_secs(30);
 const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../hyprlayer-core/tests/fixtures/claude_tui/effort-2.1.330-120x40.bin"
+    "/fixtures/claude_tui/effort-2.1.330-120x40.bin"
 );
 
 /// Forwards each desktop connection to the server; `cut` drops every live one, and `hold` keeps

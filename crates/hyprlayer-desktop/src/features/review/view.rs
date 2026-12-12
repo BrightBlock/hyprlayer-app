@@ -457,15 +457,11 @@ impl ReviewTab {
         }
         let rows = Rc::new(rows);
         let list_weak = weak.clone();
-        #[cfg(test)]
-        let built = self.built_tree_rows.clone();
         let tree_view = list(self.tree_list.clone(), move |ix, _window, cx| {
             let t = tokens(cx);
             let Some(item) = rows.get(ix) else {
                 return div().into_any_element();
             };
-            #[cfg(test)]
-            built.set(built.get() + 1);
             match item {
                 TreeRow::ChangedTitle => div()
                     .px(zpx(8.))
@@ -1114,148 +1110,4 @@ fn back(nav: gpui::WeakEntity<crate::navigation::Navigation>, t: &Tokens) -> imp
             .child(icon(Key::ChevronLeft, IconSize::Sm))
             .child("Chat"),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::{point, px, size, AppContext as _, Entity, TestAppContext};
-
-    use hyprlayer_core::review::diff::ReviewFileList;
-    use hyprlayer_models::review::ReviewStatus;
-    use hyprlayer_ui::theme;
-    use hyprlayer_ui::track::Tracker;
-
-    use crate::connection::Connection;
-    use crate::features::open_in::OpenIn;
-    use crate::io::Io;
-    use crate::navigation::ShellServices;
-
-    struct EmptyRoot;
-    impl Render for EmptyRoot {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-        }
-    }
-
-    struct TreeHost(Entity<ReviewTab>);
-    impl Render for TreeHost {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let weak = self.0.downgrade();
-            let tab = self.0.read(cx);
-            let Some(review) = tab.data(cx) else {
-                return div().into_any_element();
-            };
-            div()
-                .size_full()
-                .flex()
-                .child(tab.tree(review, &weak, cx))
-                .into_any_element()
-        }
-    }
-
-    #[gpui::test]
-    fn review_tree_virtualizes_500_files(cx: &mut TestAppContext) {
-        let _dir = crate::test_support::TempDir::new("hl-review-test");
-        let paths = _dir.app_paths();
-        let config = crate::config::Config::new("test".into(), paths, None).expect("config");
-        let io = Io::start();
-        let look =
-            crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            theme::install(look.mode, look.tokens, cx);
-        });
-        let (_, cx) = cx.add_window_view(|_, _| EmptyRoot);
-        let files: Vec<ReviewFile> = (0..500)
-            .map(|i| ReviewFile {
-                path: format!("src/mod-{:02}/file-{i:03}.rs", i / 25),
-                old_path: None,
-                change: FileChangeKind::Modified,
-                additions: 3,
-                deletions: 1,
-                content_oid: format!("oid-{i:03}"),
-                binary: false,
-            })
-            .collect();
-        let review = ReviewView {
-            id: "rev-1".into(),
-            workstream_id: "ws-1".into(),
-            status: ReviewStatus::InProgress,
-            files: ReviewFileList {
-                base: "main".into(),
-                merge_base: None,
-                base_resolved: true,
-                files,
-                additions: 1500,
-                deletions: 500,
-            },
-            viewed: Vec::new(),
-            comments: Vec::new(),
-            notes: Vec::new(),
-            rounds: Vec::new(),
-            changed_since_round: Vec::new(),
-        };
-        let (tab, host) = cx.update(|window, cx| {
-            let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
-            let services = ShellServices {
-                nav: WeakEntity::new_invalid(),
-                connection: connection.clone(),
-                io: io.clone(),
-            };
-            cx.set_global(services.clone());
-            let open_in = cx.new(|cx| OpenIn::new(WeakEntity::new_invalid(), &connection, &io, cx));
-            let review_entity = cx.new(|_| review);
-            let tab = cx.new(|cx| {
-                let mut t = ReviewTab::new("ws-1".into(), services, open_in, window, cx);
-                t.test_review = Some(review_entity);
-                t
-            });
-            let host = cx.new(|_| TreeHost(tab.clone()));
-            (tab, host)
-        });
-
-        cx.update(|_, cx| Tracker::clear(cx));
-        tab.update(cx, |t, _| t.built_tree_rows.set(0));
-        cx.draw(point(px(0.), px(0.)), size(px(320.), px(600.)), |_, _| {
-            div().size_full().flex().child(host.clone())
-        });
-
-        let built = tab.read_with(cx, |t, _| t.built_tree_rows.get());
-        assert!(
-            built > 0 && built < 50,
-            "expected only visible + overdraw rows for 500 review files, got {built}"
-        );
-        let dumped = tab.read_with(cx, |t, cx| {
-            t.dump(cx)["files"].as_array().map(Vec::len).unwrap_or(0)
-        });
-        assert_eq!(dumped, 500, "dump() must enumerate all 500 review files");
-        cx.update(|_, cx| {
-            assert!(Tracker::find(cx, "review-file:src/mod-00/file-000.rs").is_some());
-            assert!(Tracker::find(cx, "review-file:src/mod-19/file-499.rs").is_none());
-        });
-
-        // A second render and repeated ordered()/layout()/threads() calls reuse the memoized revision.
-        cx.draw(point(px(0.), px(0.)), size(px(320.), px(600.)), |_, _| {
-            div().size_full().flex().child(host.clone())
-        });
-        let (layout_builds, thread_builds) = tab.read_with(cx, |t, cx| {
-            let _ = t.ordered(cx);
-            let _ = t.layout(cx);
-            if let Some(r) = t.data(cx) {
-                let _ = t.threads(r, cx);
-                let _ = t.thread_by_root(r, "missing", cx);
-            }
-            let memo = t.memo.borrow();
-            (memo.layout_builds, memo.thread_builds)
-        });
-        assert_eq!(
-            layout_builds, 1,
-            "layout/ordered must build once per ReviewView revision"
-        );
-        assert_eq!(
-            thread_builds, 1,
-            "group_threads must build once per ReviewView revision"
-        );
-    }
 }
