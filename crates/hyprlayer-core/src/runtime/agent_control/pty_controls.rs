@@ -864,6 +864,17 @@ pub(super) fn ready(rows: &[String]) -> bool {
     !covered(rows) && input_line(rows).is_some()
 }
 
+/// codex's composer: a `›` row under a rule. An approval or any other dialog takes the whole
+/// bottom pane, its rules too, and a past prompt's `›` row in the transcript sits under none.
+pub(super) fn codex_ready(rows: &[String]) -> bool {
+    rows.windows(2).any(|w| {
+        is_rule(&w[0])
+            && w[1]
+                .strip_prefix('›')
+                .is_some_and(|rest| !rest.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+    })
+}
+
 /// `ready` for a box a multi-line paste may have grown: a `❯` line under a rule, nothing over it.
 pub(super) fn composing(rows: &[String]) -> bool {
     !covered(rows)

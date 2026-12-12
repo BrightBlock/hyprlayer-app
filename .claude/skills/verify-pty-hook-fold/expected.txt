@@ -17,22 +17,29 @@ FAIL PtyAskFold-codex-async.AskingIffAsk                # finding 8
 FAIL PtyAskFold-codex-async.IdleAfterStop               # finding 8
 FAIL PtyAskFold-codex-async.BusyWhileTurn               # finding 8
 FAIL PtyAskFold-codex-async.FirstPromptLands            # finding 8
-FAIL PtyAskFold-codex-async.AnsweredNotAsking           # findings 8, 10
+FAIL PtyAskFold-codex-async.AnsweredNotAsking           # finding 8
 FAIL PtyAskFold-codex-async.NeverAnswered               # not a rule: must FAIL (the path is reachable)
 PASS PtyAskFold-codex.TypeOK
 PASS PtyAskFold-codex.AskingIffAsk
 PASS PtyAskFold-codex.IdleAfterStop
 PASS PtyAskFold-codex.BusyWhileTurn
 PASS PtyAskFold-codex.FirstPromptLands
-FAIL PtyAskFold-codex.AnsweredNotAsking                 # finding 10: no screen or hook says the ask was allowed
+PASS PtyAskFold-codex.AnsweredNotAsking
 FAIL PtyAskFold-codex.NeverAnswered                     # not a rule: must FAIL (the path is reachable)
 PASS PtyAskFold-codex-decline.TypeOK
-FAIL PtyAskFold-codex-decline.AskingIffAsk              # finding 3, expected: codex 0.174 interrupts the turn on a decline
+PASS PtyAskFold-codex-decline.AskingIffAsk
 PASS PtyAskFold-codex-decline.IdleAfterStop
 PASS PtyAskFold-codex-decline.BusyWhileTurn
 PASS PtyAskFold-codex-decline.FirstPromptLands
-FAIL PtyAskFold-codex-decline.AnsweredNotAsking         # finding 10: no screen or hook says the ask was allowed
+PASS PtyAskFold-codex-decline.AnsweredNotAsking
 FAIL PtyAskFold-codex-decline.NeverAnswered             # not a rule: must FAIL (the path is reachable)
+PASS PtyAskFold-codex-embedded.TypeOK
+PASS PtyAskFold-codex-embedded.AskingIffAsk
+PASS PtyAskFold-codex-embedded.IdleAfterStop
+PASS PtyAskFold-codex-embedded.BusyWhileTurn
+PASS PtyAskFold-codex-embedded.FirstPromptLands
+PASS PtyAskFold-codex-embedded.AnsweredNotAsking
+FAIL PtyAskFold-codex-embedded.NeverAnswered            # not a rule: must FAIL (the path is reachable)
 PASS PtyAskFold-opencode-async.TypeOK
 FAIL PtyAskFold-opencode-async.AskingIffAsk             # finding 8
 FAIL PtyAskFold-opencode-async.IdleAfterStop            # finding 8
@@ -92,7 +99,7 @@ FAIL PtySessionRow-codex-embedded.SessionDataFresh      # finding 9, accepted: c
 PASS PtySessionRow-codex-embedded.RowMatchesLive
 PASS PtySessionRow-codex-embedded.ResumeMatchesCut
 PASS PtySessionRow-codex-embedded.ResumesItsConversation
-FAIL PtySessionRow-codex-embedded.ResumeSettles         # finding 11: an embedded codex has no signal that its resumed TUI is up
+PASS PtySessionRow-codex-embedded.ResumeSettles
 FAIL PtySessionRow-codex-embedded.NeverResumed          # not a rule: must FAIL (the path is reachable)
 FAIL PtySessionRow-codex-embedded.NeverReopened         # not a rule: must FAIL (an idle agent comes back)
 PASS PtySessionRow-codex.TypeOK
