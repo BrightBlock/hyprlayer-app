@@ -106,12 +106,27 @@ struct ThoughtsTarget<'a> {
 pub struct ProjectView {
     pub path: String,
     pub mapped_name: String,
-    pub thoughts_project: String,
+    /// The Library scope a project's thoughts live under; a folder project has none.
+    #[serde(with = "no_scope_as_empty")]
+    pub thoughts_project: Option<String>,
     pub profile: Option<String>,
     pub backend_kind: String,
     pub exists_on_disk: bool,
     pub origin_url: Option<String>,
     pub source: ProjectSource,
+}
+
+/// Older clients read `thoughts_project` as a string, so "no scope" stays `""` on the wire.
+mod no_scope_as_empty {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(scope: &Option<String>, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(scope.as_deref().unwrap_or_default())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+        Option::<String>::deserialize(d).map(|scope| scope.filter(|s| !s.is_empty()))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -431,13 +446,11 @@ impl ProjectService<'_> {
                     .as_ref()
                     .map(|e| e.backend.kind().as_str().to_string())
                     .unwrap_or_else(|| "git".to_string());
-                let thoughts_project = if r.source.is_git() {
+                let thoughts_project = r.source.is_git().then(|| {
                     eff.as_ref()
                         .and_then(|e| e.mapped_name.clone())
                         .unwrap_or_else(|| r.name.clone())
-                } else {
-                    String::new()
-                };
+                });
                 ProjectView {
                     exists_on_disk: Path::new(&r.path).is_dir(),
                     path: r.path,
