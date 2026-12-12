@@ -5,13 +5,14 @@ use std::collections::HashMap;
 
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::AppSettings;
+use hyprlayer_core::terminal::engines::harness_of;
 use hyprlayer_models::{PtyAgent, PtyAgentState, TaskProgress};
 
 use super::Live;
 use crate::features::agents::model::model_display_name;
 use crate::features::dashboard::fleet::{pty_activity, registry_activity, Activity};
 use crate::features::terminal::engine_label;
-use crate::format::{harness_brand, harness_short_name, known_harness_brand};
+use crate::format::{harness_brand, harness_short_name};
 use hyprlayer_ui::brand::Brand;
 
 #[derive(Clone, Copy, Debug)]
@@ -246,7 +247,7 @@ impl RowAgent {
             Source::Pty(agent) => Self {
                 title: agent.title.clone(),
                 harness: engine_label(&agent.engine_id, settings),
-                brand: known_harness_brand(&agent.engine_id),
+                brand: harness_of(&agent.engine_id).map(|h| harness_brand(h.as_str())),
                 model: agent.status.model.clone(),
                 activity: (agent.activity.clone()).filter(|_| agent.turn_started_at.is_some()),
                 turn_started_at: agent.turn_started_at,
@@ -306,6 +307,20 @@ mod tests {
             turn_started_at: None,
             tasks: None,
         }
+    }
+
+    #[test]
+    fn a_terminal_agent_shows_its_harness_mark_when_its_engine_has_one() {
+        let brand = |engine: &str| {
+            let agent = PtyAgent {
+                engine_id: engine.into(),
+                ..pty("t1", "w1", PtyAgentState::Idle)
+            };
+            RowAgent::of(Source::Pty(&agent), None).brand
+        };
+        assert_eq!(brand("claude-code"), Some(Brand::Claude));
+        assert_eq!(brand("codex"), Some(Brand::OpenAi));
+        assert_eq!(brand("aider"), None, "not shown as Claude");
     }
 
     fn session(id: &str, started_at: f64, model: Option<&str>) -> ActiveSession {
@@ -469,6 +484,11 @@ mod tests {
         assert_eq!(
             rows[0].agent.as_ref().map(|a| a.harness.as_str()),
             Some("Claude Code")
+        );
+        assert_eq!(
+            rows[0].agent.as_ref().and_then(|a| a.brand),
+            Some(Brand::Claude),
+            "claude's TUI engine is claude-code, and its row shows claude's mark"
         );
         assert_eq!(rows[1].agent, None);
         assert_eq!(rows[1].workstream, "Quiet");
