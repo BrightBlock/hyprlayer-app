@@ -14,13 +14,14 @@ use crate::docs::plan_outline::{plan_outline, BoxSection};
 use crate::pipeline::{
     goal_check_label, validate_allow_rules, validation_goal_note, Stage, EVALUATOR_SYSTEM,
 };
+use crate::process::login_shell::LoginCommand;
 use crate::process::Exec;
 use crate::review::validation_report::{find_validation_report, parse_validation_report};
 use crate::runtime::providers::CheckOutcome;
 use crate::runtime::scripts::script_env;
 use crate::runtime::sessions::goal_loop::{idle_probe, IterationWatch, Progress, Watch, QUIET};
 use crate::runtime::sessions::{SessionLineage, StartStageSessionRequest};
-use crate::runtime::terminals::{default_shell, login_shell_args};
+use crate::runtime::terminals::login_command;
 use crate::runtime::HyprlayerRuntime;
 use crate::scripts::build_block;
 use crate::store::Workstream;
@@ -686,8 +687,9 @@ async fn run_command(
     timeout_secs: u32,
     cancel: &Notify,
 ) -> (GoalCheckResult, bool) {
-    let exec = Exec::new(default_shell())
-        .args(login_shell_args(&build_block(command)))
+    let LoginCommand { program, args } = login_command(&build_block(command));
+    let exec = Exec::new(program)
+        .args(args)
         .cwd(cwd)
         .envs(env.iter().cloned())
         .timeout(Duration::from_secs(u64::from(timeout_secs)));

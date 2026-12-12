@@ -8,6 +8,7 @@ use tokio::sync::broadcast;
 use hyprlayer_models::RuntimeEvent;
 
 use crate::error::{CoreError, Result};
+use crate::process::login_shell::LoginCommand;
 use crate::process::Exec;
 use crate::repo_settings::{self, ScriptSettings};
 use crate::scripts::{self, ScriptKind};
@@ -17,7 +18,7 @@ use crate::terminal::{PtySession, RingReader, SpawnTerminal, TerminalChunk};
 use super::agent_control::lead_scripts::{ScriptSandbox, NOTICE_ENV};
 use super::agent_control::AgentIdentity;
 use super::script_registry::{RunPhase, ScriptRegistry, ScriptRuntime};
-use super::terminals::{default_shell, login_shell_args};
+use super::terminals::login_command;
 use super::HyprlayerRuntime;
 
 const SETUP_TIMEOUT_SECS: u64 = 600;
@@ -160,20 +161,22 @@ impl ScriptService<'_> {
         };
         let port = self.runtime.scripts.take_port(&item.id).await;
         let augmented = self.runtime.binaries.augmented_path().await;
-        let shell = default_shell();
         Ok(match sandbox {
-            None => Launch {
-                program: shell,
-                args: login_shell_args(&scripts::build_block(commands)),
-                cwd: PathBuf::from(&item.worktree_path),
-                env: script_env(
-                    item,
-                    port,
-                    &augmented,
-                    self.runtime.environment.overlay_env(),
-                ),
-                sandbox: None,
-            },
+            None => {
+                let LoginCommand { program, args } = login_command(&scripts::build_block(commands));
+                Launch {
+                    program,
+                    args,
+                    cwd: PathBuf::from(&item.worktree_path),
+                    env: script_env(
+                        item,
+                        port,
+                        &augmented,
+                        self.runtime.environment.overlay_env(),
+                    ),
+                    sandbox: None,
+                }
+            }
             // The client's agent sockets are out of reach in there, so no overlay.
             Some(sandbox) => {
                 let block = scripts::build_block(&format!(
@@ -181,13 +184,14 @@ impl ScriptService<'_> {
                     scripts::ENV_WORKTREE
                 ));
                 let text = |value: OsString| value.to_string_lossy().into_owned();
+                let LoginCommand { program, args } = login_command(&block);
                 Launch {
                     program: sandbox.codex().to_path_buf(),
                     args: sandbox
-                        .args(&shell)
+                        .args(&program)
                         .into_iter()
                         .map(text)
-                        .chain(login_shell_args(&block))
+                        .chain(args)
                         .collect(),
                     cwd: sandbox.home().to_path_buf(),
                     env: script_env(item, port, &augmented, Vec::new())

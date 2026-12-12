@@ -486,20 +486,32 @@ fn well_known_dirs(environment: &crate::env::RuntimeEnvironment) -> Vec<PathBuf>
 
 #[cfg(unix)]
 async fn capture_login_shell_path(shell: Option<&std::ffi::OsStr>) -> Option<OsString> {
+    use super::login_shell::{login_command, speaks_sh, LoginCommand};
+    /// What a non-sh shell's profile prints comes before it, as sh prints it after the exec.
+    const MARK: &str = "hyprlayer-login-path:";
     let shell = shell
-        .map(OsString::from)
+        .map(PathBuf::from)
         .unwrap_or_else(|| "/bin/zsh".into());
-    let output = Exec::new(&shell)
-        .args(["-lic", r#"printf %s "$PATH""#])
+    let sh = speaks_sh(&shell);
+    let line = if sh {
+        r#"printf %s "$PATH""#.to_string()
+    } else {
+        format!(r#"printf '%s%s' '{MARK}' "$PATH""#)
+    };
+    let LoginCommand { program, args } = login_command(&shell, &line, true);
+    let output = Exec::new(program)
+        .args(args)
         .timeout(Duration::from_secs(8))
         .run_unchecked()
         .await
         .ok()?;
-    if output.exit_code == Some(0) && !output.stdout.trim().is_empty() {
-        Some(OsString::from(output.stdout.trim().to_string()))
+    let path = if sh {
+        Some(output.stdout.trim())
     } else {
-        None
-    }
+        output.stdout.rsplit_once(MARK).map(|(_, path)| path.trim())
+    };
+    path.filter(|path| output.exit_code == Some(0) && !path.is_empty())
+        .map(OsString::from)
 }
 
 async fn probe_version(path: &PathBuf) -> Option<String> {
@@ -753,5 +765,124 @@ mod tests {
             .set_override(BinaryKind::Claude, Some(fake.clone()))
             .await;
         assert_eq!(resolver.resolve(BinaryKind::Claude).await, Some(fake));
+    }
+
+    /// fish adds this entry only inside `status is-interactive`, which main's `fish -lic` read.
+    /// `fish` here is a wrapper that pins HOME to a temp dir.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_path_capture_reads_a_non_sh_shells_interactive_config() {
+        use std::os::unix::fs::PermissionsExt;
+        let real = std::env::var_os("HOME")
+            .map(|home| PathBuf::from(home).join(".cache/pr432/shells/fish-dl/fish"))
+            .filter(|fish| fish.is_file())
+            .or_else(|| which::which("fish").ok());
+        let Some(real) = real else {
+            eprintln!("skipped: no fish here");
+            return;
+        };
+        let home = tempfile::tempdir().unwrap();
+        let only = home.path().join("onlyint");
+        let conf = home.path().join(".config/fish");
+        std::fs::create_dir_all(&only).unwrap();
+        std::fs::create_dir_all(&conf).unwrap();
+        std::fs::write(
+            conf.join("config.fish"),
+            "if status is-interactive\n  fish_add_path -g $HOME/onlyint\nend\n",
+        )
+        .unwrap();
+        let wrapper = home.path().join("fish");
+        std::fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\nHOME='{h}' XDG_CONFIG_HOME='{h}/.config' XDG_DATA_HOME='{h}/.local/share' exec '{r}' \"$@\"\n",
+                h = home.path().display(),
+                r = real.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let captured = capture_login_shell_path(Some(wrapper.as_os_str()))
+            .await
+            .expect("a PATH");
+        assert!(
+            env::split_paths(&captured).any(|dir| dir == only),
+            "{captured:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    fn bash_with(home: &std::path::Path, bashrc: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(home.join("onlyint")).unwrap();
+        std::fs::write(home.join(".bash_profile"), ". ~/.bashrc\n").unwrap();
+        std::fs::write(home.join(".bashrc"), bashrc).unwrap();
+        let wrapper = home.join("bash");
+        std::fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\nHOME='{}' exec /usr/bin/bash \"$@\"\n",
+                home.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        wrapper
+    }
+
+    #[cfg(unix)]
+    async fn mains_capture(shell: &std::path::Path) -> (Option<String>, Duration) {
+        let started = std::time::Instant::now();
+        let out = Exec::new(shell)
+            .args(["-lic", r#"printf %s "$PATH""#])
+            .timeout(Duration::from_secs(8))
+            .run_unchecked()
+            .await
+            .ok()
+            .filter(|out| out.exit_code == Some(0) && !out.stdout.trim().is_empty())
+            .map(|out| out.stdout.trim().to_string());
+        (out, started.elapsed())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_sh_shells_path_capture_is_mains() {
+        for bashrc in [
+            "case $- in *i*) PATH=$HOME/onlyint:$PATH;; esac\n",
+            "case $- in *i*) PATH=$HOME/onlyint:$PATH; read -r answer; read -r x </dev/tty;; esac\n",
+            "PATH=$HOME/onlyint:$PATH\ncase $- in *i*) exec /usr/bin/bash --norc --noprofile;; esac\n",
+            "export PATH=\n",
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let shell = bash_with(home.path(), bashrc);
+            let (main, _) = mains_capture(&shell).await;
+            let head = capture_login_shell_path(Some(shell.as_os_str()))
+                .await
+                .map(|path| path.to_string_lossy().into_owned());
+            assert_eq!(head, main, "bashrc {bashrc:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_sh_shells_path_capture_gives_up_when_mains_does() {
+        let home = tempfile::tempdir().unwrap();
+        let shell = bash_with(home.path(), "sleep 41.432\n");
+        let (_, main) = mains_capture(&shell).await;
+        let started = std::time::Instant::now();
+        let head = capture_login_shell_path(Some(shell.as_os_str())).await;
+        let head_took = started.elapsed();
+        let pids = std::process::Command::new("pgrep")
+            .args(["-f", "^sleep 41.432$"])
+            .output()
+            .unwrap();
+        for pid in String::from_utf8_lossy(&pids.stdout).split_whitespace() {
+            let _ = std::process::Command::new("kill").arg(pid).status();
+        }
+        assert!(
+            head.is_none() && head_took <= main + Duration::from_secs(1),
+            "main gave up after {main:?}, head after {head_took:?}"
+        );
     }
 }

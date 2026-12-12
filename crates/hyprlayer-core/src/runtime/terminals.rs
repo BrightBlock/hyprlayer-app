@@ -14,6 +14,7 @@ use crate::claude::driver::permission_mode_flag;
 use crate::error::{CoreError, Result};
 use crate::pipeline::{self, Stage};
 use crate::process::binaries::{parse_semver, BinaryKind};
+use crate::process::login_shell::{self, LoginCommand};
 use crate::process::Exec;
 use crate::settings::Engine;
 use crate::store::{PtyAgentRow, Workstream};
@@ -420,10 +421,10 @@ impl TerminalService<'_> {
 
     pub async fn open_shell(&self, req: OpenShellTerminalRequest) -> Result<TerminalAttachment> {
         ensure_running(self.runtime)?;
-        let args = login_shell_args(&req.command);
+        let LoginCommand { program, args } = login_command(&req.command);
         let env = self.runtime.child_env().await;
         let session = PtySession::spawn(SpawnTerminal {
-            shell: default_shell(),
+            shell: program,
             args,
             cwd: self.home(),
             cols: req.cols,
@@ -446,9 +447,11 @@ impl TerminalService<'_> {
             .hold_unarchived(&req.workstream_id)
             .await?;
         let env = self.runtime.child_env().await;
+        let LoginCommand { program, args } =
+            login_command(&agent_command_line(&req.command, &req.args));
         let session = PtySession::spawn(SpawnTerminal {
-            shell: default_shell(),
-            args: login_shell_args(&agent_command_line(&req.command, &req.args)),
+            shell: program,
+            args,
             cwd: PathBuf::from(&ws.worktree_path),
             cols: req.cols,
             rows: req.rows,
@@ -605,9 +608,11 @@ impl TerminalService<'_> {
             argv.extend(Self::pty_tool_args(stage));
         }
 
+        let LoginCommand { program, args } =
+            login_command(&agent_command_line(&engine.command, &argv));
         let pty = match PtySession::spawn(SpawnTerminal {
-            shell: default_shell(),
-            args: login_shell_args(&agent_command_line(&engine.command, &argv)),
+            shell: program,
+            args,
             cwd: PathBuf::from(&ws.worktree_path),
             cols: req.cols,
             rows: req.rows,
@@ -1069,8 +1074,9 @@ impl TerminalService<'_> {
 
     async fn probe_codex(&self, command: &str, args: &[&str], cwd: &Path) -> Option<String> {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        Exec::new(default_shell())
-            .args(login_shell_args(&agent_command_line(command, &args)))
+        let LoginCommand { program, args } = login_command(&agent_command_line(command, &args));
+        Exec::new(program)
+            .args(args)
             .cwd(cwd)
             .envs(self.runtime.child_env().await)
             .timeout(VERSION_PROBE_TIMEOUT)
@@ -1600,19 +1606,10 @@ fn system_powershell() -> Option<PathBuf> {
         .filter(|path| path.is_file())
 }
 
-pub fn login_shell_args(command: &str) -> Vec<String> {
-    #[cfg(not(windows))]
-    {
-        vec!["-lc".to_string(), command.to_string()]
-    }
-    #[cfg(windows)]
-    {
-        vec![
-            "-NoProfile".to_string(),
-            "-Command".to_string(),
-            command.to_string(),
-        ]
-    }
+/// `line` (sh syntax; PowerShell on Windows) under the user's login shell, which a fish, csh or
+/// pwsh `$SHELL` can't parse itself.
+pub(crate) fn login_command(line: &str) -> LoginCommand {
+    login_shell::login_command(&default_shell(), line, false)
 }
 
 #[cfg(test)]
@@ -1660,15 +1657,6 @@ mod tests {
     #[test]
     fn resolve_shell_falls_back_to_bin_sh() {
         assert_eq!(resolve_shell(None), PathBuf::from("/bin/sh"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn login_shell_args_wraps_the_command_for_a_login_shell() {
-        assert_eq!(
-            login_shell_args("echo hi"),
-            vec!["-lc".to_string(), "echo hi".to_string()]
-        );
     }
 
     #[cfg(unix)]
