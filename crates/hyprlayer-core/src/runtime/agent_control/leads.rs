@@ -5,6 +5,7 @@ use hyprlayer_models::{AgentCaller, ClientRef, Harness, LeadView, RuntimeEvent, 
 use tokio::sync::OwnedMutexGuard;
 
 use super::{blocking, AgentControlService};
+use crate::claude::PermissionMode;
 use crate::error::{CoreError, Result};
 use crate::gitops;
 use crate::pipeline::Stage;
@@ -370,27 +371,8 @@ impl AgentControlService<'_> {
             {
                 let op = sessions.op_lock(&id).await;
                 let _resuming = op.lock().await;
-                if !sessions.is_live(&id).await {
-                    sessions
-                        .launch(LaunchSessionParams {
-                            permission_mode: Some(
-                                session
-                                    .requested_permission_mode
-                                    .map_or(mode, |chosen| super::spawn::lower(chosen, mode)),
-                            ),
-                            session,
-                            project_path: main.project_path,
-                            model: None,
-                            effort: None,
-                            resume: true,
-                            boundary_on_relaunch: true,
-                            max_budget_usd: None,
-                            extra_allowed_tools: Vec::new(),
-                            extra_disallowed_tools: Vec::new(),
-                            report_only: false,
-                        })
-                        .await?;
-                }
+                self.resume_exited_lead(session, main.project_path, mode)
+                    .await?;
             }
             self.note_human_turn(&id);
             sessions
@@ -451,6 +433,65 @@ impl AgentControlService<'_> {
             _ => {}
         }
         launched.map(|()| id)
+    }
+
+    /// For a caller holding the session's op lock.
+    async fn resume_exited_lead(
+        &self,
+        session: Session,
+        project_path: String,
+        mode: PermissionMode,
+    ) -> Result<()> {
+        let sessions = self.runtime.sessions();
+        if sessions.is_live(&session.id).await {
+            return Ok(());
+        }
+        sessions
+            .launch(LaunchSessionParams {
+                permission_mode: Some(
+                    session
+                        .requested_permission_mode
+                        .map_or(mode, |chosen| super::spawn::lower(chosen, mode)),
+                ),
+                session,
+                project_path,
+                model: None,
+                effort: None,
+                resume: true,
+                boundary_on_relaunch: true,
+                max_budget_usd: None,
+                extra_allowed_tools: Vec::new(),
+                extra_disallowed_tools: Vec::new(),
+                report_only: false,
+            })
+            .await
+    }
+
+    /// A person's Restart: the Lead that sits relaunches on the current rules, resuming its own
+    /// conversation, now or once its turn ends. True when it runs again now.
+    pub async fn restart_lead(&self, project_path: &str) -> Result<bool> {
+        let _one_lead = self.lock_lead(project_path).await;
+        let settings = self.runtime.settings.get().await.agent_control.lead();
+        if !settings.enabled {
+            return Err(CoreError::LeadDisabled);
+        }
+        let no_lead = || super::denied("this project has no Lead to restart");
+        let main = self
+            .active_workstreams(project_path)
+            .await?
+            .into_iter()
+            .find(Workstream::is_inplace)
+            .ok_or_else(no_lead)?;
+        let lead = self.sitting_lead(&main.id).await?.ok_or_else(no_lead)?;
+        let sessions = self.runtime.sessions();
+        let op = sessions.op_lock(&lead.id).await;
+        let held = op.lock().await;
+        if sessions.is_live(&lead.id).await {
+            return sessions.restart_lead(&lead.id, &held).await;
+        }
+        self.resume_exited_lead(lead, main.project_path, settings.permission_mode())
+            .await
+            .map(|()| true)
     }
 
     /// For a Lead that stands after a switch: what moved to it, or back to it.
@@ -1101,5 +1142,338 @@ mod tests {
         assert_eq!(p.rt.db.lead_replacement("claude").unwrap(), None);
         let codex = p.rt.db.get_session("codex").unwrap().unwrap();
         assert!(codex.archived_at.is_some());
+    }
+}
+
+/// A claude that logs each launch's agent file and `--resume`, records its input, and ends a turn
+/// per line, once `busy` is gone.
+#[cfg(all(test, unix))]
+mod rule_reloads {
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use hyprlayer_models::{AgentControlLevel, Harness};
+
+    use super::super::test_runtime_with_path;
+    use crate::pipeline::Stage;
+    use crate::runtime::sessions::goal_loop::is_idle;
+    use crate::runtime::HyprlayerRuntime;
+    use crate::settings::LeadRuleScope;
+    use crate::store::{NewSession, NewWorkstream, WorktreeMode};
+
+    struct Lead {
+        rt: Arc<HyprlayerRuntime>,
+        root: tempfile::TempDir,
+        project: String,
+    }
+
+    impl Lead {
+        async fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let bin = root.path().join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let file = |name: &str| root.path().join(name).display().to_string();
+            crate::process::write_executable(
+                &bin.join("claude"),
+                format!(
+                    "#!/bin/sh\n[ \"$1\" = --version ] && echo '9.0.0 (Claude Code)' && exit 0\n\
+                     prev=; resume=none\n\
+                     for a in \"$@\"; do [ \"$prev\" = --agents ] && agents=\"$a\"; [ \"$prev\" = --resume ] && resume=\"$a\"; prev=\"$a\"; done\n\
+                     {{ echo \"=== launch resume=$resume\"; cat \"$agents\"; echo; }} >> '{launches}'\n\
+                     while IFS= read -r line; do\n\
+                     printf '%s\\n' \"$line\" >> '{input}'\n\
+                     ( while [ -e '{busy}' ]; do sleep 0.05; done; echo '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}}' ) &\n\
+                     done\n",
+                    launches = file("launches"),
+                    input = file("input"),
+                    busy = file("busy"),
+                ),
+            )
+            .unwrap();
+            let path = format!("{}:/usr/bin:/bin", bin.display());
+            let rt = test_runtime_with_path(root.path(), Some(path.into())).await;
+            rt.settings
+                .update(|s| {
+                    s.agent_control.level = AgentControlLevel::Full;
+                    let mut lead = s.agent_control.lead();
+                    lead.enabled = true;
+                    s.agent_control.lead = Some(lead);
+                })
+                .await
+                .unwrap();
+            let repo = root.path().join("repo");
+            git2::Repository::init(&repo).unwrap();
+            let project = repo.display().to_string();
+            let main = rt
+                .db
+                .insert_workstream(NewWorkstream {
+                    project_path: project.clone(),
+                    title: "main".into(),
+                    slug: "main".into(),
+                    branch: "main".into(),
+                    worktree_path: project.clone(),
+                    base_branch: "origin/main".into(),
+                    worktree_mode: WorktreeMode::Inplace,
+                })
+                .unwrap()
+                .id;
+            rt.db
+                .insert_session(NewSession {
+                    id: "lead".into(),
+                    workstream_id: main,
+                    stage: Stage::General,
+                    harness: Harness::Claude,
+                    cwd: project.clone(),
+                    first_input: None,
+                })
+                .unwrap();
+            rt.db.mark_session_lead("lead").unwrap();
+            rt.db
+                .with(|conn| conn.execute("UPDATE sessions SET claude_session_id = 'conv-1'", []))
+                .unwrap();
+            let config = serde_json::json!({
+                "version": 4,
+                "thoughts": {
+                    "user": "",
+                    "backend": {
+                        "kind": "git",
+                        "thoughtsRepo": root.path().join("thoughts").display().to_string(),
+                        "reposDir": "repos",
+                        "globalDir": "global",
+                    },
+                    "repoMappings": {},
+                }
+            });
+            std::fs::write(&rt.paths.hyprlayer_config_file, config.to_string()).unwrap();
+            rt.db.settle_session("lead").unwrap();
+            let lead = Self { rt, root, project };
+            lead.scope(LeadRuleScope::InheritAndFile).await;
+            lead.write_rules("RULE_ONE");
+            lead
+        }
+
+        async fn scope(&self, scope: LeadRuleScope) {
+            let project = self.project.clone();
+            self.rt
+                .settings
+                .update(move |s| {
+                    let mut lead = s.agent_control.lead();
+                    lead.projects.insert(project, scope);
+                    s.agent_control.lead = Some(lead);
+                })
+                .await
+                .unwrap();
+        }
+
+        async fn launched(&self, count: usize) -> Vec<String> {
+            eventually(|| self.launches().len() >= count).await;
+            self.launches()
+        }
+
+        fn write_rules(&self, rules: &str) {
+            let path = crate::lead::project_rules_path(Path::new(&self.project));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, format!("---\nname: lead-engineer\n---\n\n{rules}\n")).unwrap();
+        }
+
+        fn read(&self, name: &str) -> String {
+            std::fs::read_to_string(self.root.path().join(name)).unwrap_or_default()
+        }
+
+        /// Each launch's `--resume` and agent file, in order.
+        fn launches(&self) -> Vec<String> {
+            self.read("launches")
+                .split("=== launch ")
+                .filter(|launch| !launch.is_empty())
+                .map(str::to_string)
+                .collect()
+        }
+
+        fn heard(&self, text: &str) -> usize {
+            self.read("input").matches(text).count()
+        }
+
+        fn busy(&self, on: bool) {
+            let busy = self.root.path().join("busy");
+            match on {
+                true => std::fs::write(busy, "").unwrap(),
+                false => std::fs::remove_file(busy).unwrap(),
+            }
+        }
+
+        async fn send_only(&self, text: &str) {
+            self.rt
+                .agent_control()
+                .send_session_message("lead", text, &[], None, None, Default::default())
+                .await
+                .unwrap();
+        }
+
+        async fn send(&self, text: &str) {
+            self.send_only(text).await;
+            assert!(
+                eventually(|| self.heard(text) > 0).await,
+                "{text} never reached the Lead"
+            );
+        }
+
+        async fn settle(&self) {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while !is_idle(&self.rt.session_actors, "lead").await {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the turn never ended"
+                );
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+
+        async fn restart(&self) -> bool {
+            self.rt
+                .agent_control()
+                .restart_lead(&self.project)
+                .await
+                .unwrap()
+        }
+    }
+
+    async fn eventually(check: impl Fn() -> bool) -> bool {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !check() {
+            if tokio::time::Instant::now() > deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        true
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_edited_rules_file_reaches_the_leads_next_turn_in_the_same_conversation() {
+        let lead = Lead::new().await;
+        assert!(lead.restart().await, "an exited Lead starts at once");
+        lead.send("one").await;
+        lead.settle().await;
+        assert_eq!(lead.launches().len(), 1);
+        assert!(lead.launches()[0].contains("RULE_ONE"));
+
+        lead.write_rules("RULE_TWO");
+        lead.send("two").await;
+        lead.settle().await;
+
+        let launches = lead.launches();
+        assert_eq!(launches.len(), 2, "{launches:?}");
+        assert!(launches[1].starts_with("resume=lead\n"), "{}", launches[1]);
+        assert!(launches[1].contains("RULE_TWO") && !launches[1].contains("RULE_ONE"));
+        assert_eq!((lead.heard("one"), lead.heard("two")), (1, 1));
+
+        lead.send("three").await;
+        assert_eq!(lead.launches().len(), 2, "unchanged rules relaunch nothing");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_edited_guardrail_reaches_the_leads_next_turn() {
+        let lead = Lead::new().await;
+        lead.restart().await;
+        lead.send("one").await;
+        lead.settle().await;
+
+        lead.rt
+            .settings
+            .update(|s| {
+                let mut settings = s.agent_control.lead();
+                settings.rules[0].text = "GUARDRAIL_TWO".into();
+                s.agent_control.lead = Some(settings);
+            })
+            .await
+            .unwrap();
+        lead.send("two").await;
+
+        let launches = lead.launches();
+        assert_eq!(launches.len(), 2, "{launches:?}");
+        assert!(launches[1].starts_with("resume=lead\n") && launches[1].contains("GUARDRAIL_TWO"));
+
+        lead.settle().await;
+        lead.scope(LeadRuleScope::InheritOnly).await;
+        lead.send("three").await;
+        let launches = lead.launches();
+        assert_eq!(launches.len(), 3, "{launches:?}");
+        assert!(
+            !launches[2].contains("RULE_ONE"),
+            "the project's file is out of scope"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rules_edited_mid_turn_wait_for_the_turn_to_end() {
+        let lead = Lead::new().await;
+        lead.restart().await;
+        lead.busy(true);
+        lead.send("one").await;
+
+        lead.write_rules("RULE_TWO");
+        lead.send_only("more").await;
+        assert_eq!(
+            lead.launches().len(),
+            1,
+            "a send mid-turn relaunches nothing"
+        );
+
+        lead.busy(false);
+        lead.settle().await;
+        lead.send("two").await;
+        let launches = lead.launches();
+        assert_eq!(launches.len(), 2, "{launches:?}");
+        assert!(launches[1].contains("RULE_TWO"));
+        let heard = ["one", "more", "two"].map(|text| lead.heard(text));
+        assert_eq!(heard, [1, 1, 1], "a relaunch loses and repeats nothing");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_restart_relaunches_an_idle_lead_in_its_own_conversation_and_seat() {
+        let lead = Lead::new().await;
+        lead.restart().await;
+        lead.send("one").await;
+        lead.settle().await;
+
+        assert!(lead.restart().await);
+
+        let launches = lead.launched(2).await;
+        assert_eq!(launches.len(), 2, "{launches:?}");
+        assert!(launches[1].starts_with("resume=lead\n"));
+        assert!(lead.rt.sessions().is_live("lead").await);
+        let view = lead
+            .rt
+            .agent_control()
+            .lead_view(lead.project.clone())
+            .await
+            .unwrap();
+        assert_eq!(view.session_id.as_deref(), Some("lead"));
+        lead.send("two").await;
+        assert_eq!(lead.launches().len(), 2, "a Restart is spent once it ran");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_restart_asked_mid_turn_runs_before_the_next_turn() {
+        let lead = Lead::new().await;
+        lead.restart().await;
+        lead.busy(true);
+        lead.send("one").await;
+
+        assert!(!lead.restart().await);
+        lead.busy(false);
+        lead.settle().await;
+        assert_eq!(
+            lead.launches().len(),
+            1,
+            "nothing relaunches until a turn is due"
+        );
+
+        lead.send("two").await;
+        assert_eq!(lead.launches().len(), 2);
+        lead.settle().await;
+        lead.send("three").await;
+        assert_eq!(lead.launches().len(), 2);
     }
 }

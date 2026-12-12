@@ -137,14 +137,28 @@ pub fn rules_in_effect(settings: &LeadSettings, checkout: &str) -> Option<String
     }
 }
 
-pub fn agent(settings: &LeadSettings, project_rules: Option<&str>) -> SessionAgent {
-    let mut prompt = format!("{}\n\n## Guardrails\n\n", PROMPT.trim_end());
-    for rule in settings.rules.iter().filter(|r| r.enabled) {
-        prompt.push_str(&format!("- **{}.** {}\n", rule.title, rule.text));
-    }
-    if let Some(rules) = project_rules {
-        prompt.push_str(&format!("\n## Project rules\n\n{rules}\n"));
-    }
+/// What a Lead in `checkout` launches with, and what a running one is relaunched for once it differs.
+pub fn prompt_for(settings: &LeadSettings, checkout: &str) -> String {
+    prompt(settings, rules_in_effect(settings, checkout).as_deref())
+}
+
+pub fn prompt(settings: &LeadSettings, project_rules: Option<&str>) -> String {
+    let guardrails: String = settings
+        .rules
+        .iter()
+        .filter(|r| r.enabled)
+        .map(|rule| format!("- **{}.** {}\n", rule.title, rule.text))
+        .collect();
+    let project = project_rules
+        .map(|rules| format!("\n## Project rules\n\n{rules}\n"))
+        .unwrap_or_default();
+    format!(
+        "{}\n\n## Guardrails\n\n{guardrails}{project}",
+        PROMPT.trim_end()
+    )
+}
+
+pub fn agent(prompt: String) -> SessionAgent {
     SessionAgent {
         name: LEAD_AGENT_NAME,
         description: "Starts, checks and lands work in this project's workstreams.",
@@ -166,7 +180,7 @@ mod tests {
 
     #[test]
     fn the_prompt_carries_enabled_rules_only() {
-        let agent = agent(&settings(), None);
+        let agent = agent(prompt(&settings(), None));
         assert_eq!(agent.name, LEAD_AGENT_NAME);
         assert!(agent.prompt.starts_with("You are the Lead Engineer"));
         assert!(agent
@@ -178,7 +192,7 @@ mod tests {
 
     #[test]
     fn project_rules_follow_the_guardrails() {
-        let agent = agent(&settings(), Some("Run `make check` before any PR."));
+        let agent = agent(prompt(&settings(), Some("Run `make check` before any PR.")));
         assert!(agent
             .prompt
             .ends_with("\n## Project rules\n\nRun `make check` before any PR.\n"));
