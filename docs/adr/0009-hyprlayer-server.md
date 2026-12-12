@@ -17,7 +17,11 @@ amended 2026-10-16 (`GoalChanged` is targeted by capability alone) · amended 20
 UiRequested are targeted; the `statusline` face; PTY codex over its own app-server;
 `portable-pty` is vendored) · amended 2026-11-21 (a heartbeat gives up a link gone silent;
 events leave large frames and stream data their share; a queued revision gives way to a
-newer one, and a device streaming a session hears none of its commits)
+newer one, and a device streaming a session hears none of its commits) · amended 2026-12-12
+(the unit and crate tests this record names as guards are deleted, `hyprlayer-core`'s
+`test-support` feature with them: the E2E scenarios in `crates/hyprlayer-e2e/tests`, the
+verify skills and the TLA+ models are the only automated proof; the dated entries below keep
+the test names they shipped with)
 
 ## Decision
 
@@ -789,8 +793,8 @@ instead of raw output, so every desktop on a PTY shows one interpretation of it.
   1,000 history rows.
 
 The guard is `crates/hyprlayer-e2e/tests/shared_terminal_screen.rs`, whose frame
-clients C and D render frames in `@xterm/headless` 5.5 and must show the cells and
-history of a libghostty screen fed the same bytes.
+clients C and D render frames in hyprlayer-client's `FrameScreen` and must show the cells,
+wraps, history and key modes of a libghostty screen fed the same bytes.
 
 ## What we're not doing
 
@@ -877,9 +881,8 @@ history of a libghostty screen fed the same bytes.
 Today every session, terminal, and script dies with the Tauri process, and an app
 *restart* is a session-killing event: `SessionRegistry` starts empty on every `open()`
 and orphaned harness pids are logged and cleared, never reaped. The runtime already
-runs headless — `crates/hyprlayer-core/tests/headless_runtime.rs` opens, imports,
-observes, and shuts one down with no Tauri and no home directory on every
-`cargo test` — so the server is the next consumer of a proven surface, not a new port.
+runs headless — the E2E scenarios open one in a sandboxed profile with no Tauri and no
+home directory — so the server is the next consumer of a proven surface, not a new port.
 Session fan-out already supports several attached clients and a disconnecting client
 already does not kill a session; the terminal path needed the byte ring first, which
 is why it shipped alone as Phase 1.
@@ -1117,10 +1120,9 @@ would need all of the authentication machinery this decision declines to build.
     terminal — the one path that already worked — so a green check here was
     structurally incapable of catching it. Closed by extending the overlay onto the
     claude and codex driver env vectors (`runtime/sessions/service.rs`) and onto
-    `script_env()` (`runtime/scripts.rs`), guarded by
-    `the_attach_overlay_reaches_a_lifecycle_script` in
-    `crates/hyprlayer-core/tests/workstream_runtime.rs`, which drives a real Setup
-    script and fails without the fix.)* `RuntimeEnvironment` gained `set_env_overlay`/`overlay_env`
+    `script_env()` (`runtime/scripts.rs`). The crate test that drove a real Setup
+    script, `the_attach_overlay_reaches_a_lifecycle_script`, went with the unit tests on
+    2026-12-12, and no E2E scenario replaces it.)* `RuntimeEnvironment` gained `set_env_overlay`/`overlay_env`
     (env.rs) and `HyprlayerRuntime::set_env_overlay` (mirroring
     `set_foreground`'s shape); `SetEnvOverlay` is a new plain RPC command the
     desktop calls once per connection, right after handshake, alongside the

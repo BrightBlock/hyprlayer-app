@@ -34,7 +34,7 @@ Tags are `v<version>`, shared with the Tauri line's past tags, and the newest on
 A point release of a candidate, `0.10.0-rc.3.1`, sorts between `rc.3` and `rc.4` and is an rc everywhere
 (deb `0.10.0~rc.3.1`, AUR `0.10.0rc3.1`); cut it by name: `release.sh 0.10.0-rc.3.1`.
 
-`scripts/desktop/version.sh` owns these spellings and the asset names; `version.test.sh` checks them.
+`scripts/desktop/version.sh` owns these spellings and the asset names.
 
 A stable release writes `updates/latest.json`; a release candidate writes `updates/rc.json`. The app on
 the rc channel (Dev in the app) reads both and offers the greater, so stable never has to touch `rc.json`. Publishing
@@ -177,8 +177,7 @@ After the push it polls the manifest the apps read (`DEFAULT_BASE` in
 `crates/hyprlayer-client/src/update/mod.rs`) for five minutes (`HYPRLAYER_DEPLOY_TIMEOUT`, in seconds),
 until it serves the pushed file byte for byte, so an older copy of the same version does not pass.
 If it never does, it stops with "the website didn't deploy: check Vercel". Fix the
-deployment, then re-run `publish.sh`: it picks up where it stopped. `scripts/desktop/site.test.sh` checks
-both steps.
+deployment, then re-run `publish.sh`: it picks up where it stopped.
 
 ### Rehearsing
 
@@ -264,8 +263,7 @@ Rehearse against a full clone of the website (not `--depth 1`), with nothing pus
 scripts/desktop/retract.sh --dry-run --fixtures <dir> <version>   # <dir>/site is the clone
 ```
 
-`<dir>/tags.txt`, one tag per line, replaces this repo's tags. `scripts/desktop/retract.test.sh` checks the
-rules above on a scratch website.
+`<dir>/tags.txt`, one tag per line, replaces this repo's tags.
 
 ## The switch from Tauri
 

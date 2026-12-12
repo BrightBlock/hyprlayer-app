@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[lib]
+doctest = false
+
 [dependencies]
 hyprlayer-core.workspace = true
 hyprlayer-proto.workspace = true

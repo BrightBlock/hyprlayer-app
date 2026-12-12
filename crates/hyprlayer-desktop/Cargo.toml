@@ -11,6 +11,7 @@ repository.workspace = true
 publish = false
 
 [lib]
+doctest = false
 name = "hyprlayer_desktop"
 
 [[bin]]

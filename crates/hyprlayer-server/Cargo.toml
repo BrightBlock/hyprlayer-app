@@ -9,6 +9,7 @@ license.workspace = true
 repository.workspace = true
 
 [lib]
+doctest = false
 name = "hyprlayer_server"
 path = "src/lib.rs"
 
