@@ -1,6 +1,6 @@
 ---
 name: verify-pty-hook-fold
-description: Model-check, with TLA+, how the server folds a hooked PTY agent's (claude, codex or opencode) hook signals into its state and its stored row. It shows asking exactly while an ask is open, settles Idle after Stop, Interrupt or a cancelled ask, never reads Working at rest, pastes its first prompt, keeps a new session's data apart from the last one's, and its stored row says what the live agent shows, so a restart resumes the turn it cut, in its own conversation, and an open tab's agent comes back after a server stop or crash, once, in the conversation it was in, while a closed tab's stays down. Use before merging a change to agent_control/pty_agents.rs (apply, fold, fold_turn, asking, settles, unprompt, answered, startup_prompt, note_input, settle, publish, emit, save_entry, next_saved, PtyStore, report_status, read_rollout, read_claude_tasks, thread_started, register, release, server_stopping), codex_remote.rs's thread/started and tokenUsage (notified, replaced_by), store/pty_agents.rs (sync_pty_agent, upsert_pty_agent), resume.rs (restart_skip, relaunch, resume_after_restart, resume_pty, ResumeCause), terminals.rs's seed from the stored row and supersede, close and end_agent, the desktop's PTY Restart (hyprlayer-desktop terminal/view stream.rs relaunch, hands_over, retire; agent.rs follow_agent, reconcile_agent, follow_session; session_extras/pty.rs restart), spawn.rs's first_prompt, prompts.rs's answer_screen, claude_tasks.rs, rollout.rs, the hook side (hook.rs run_hook and trim_opencode, report_agent_signal, inject.rs CLAUDE_HOOK_EVENTS and CODEX_HOOK_EVENTS, opencode_plugin.js). Also use whenever a PTY agent stays asking, Working at rest, Idle mid-turn, never gets its first prompt, shows another session's reply, tasks or context, or a restart resumes the wrong turn or conversation, leaves an open tab at "[agent exited]", or runs two agents on one conversation.
+description: Model-check, with TLA+, how the server folds a hooked PTY agent's (claude, codex or opencode) hook signals into its state and its stored row. It shows asking exactly while an ask is open, settles Idle after Stop, Interrupt or a cancelled ask, never reads Working at rest, pastes its first prompt, keeps a new session's data apart from the last one's, and its stored row says what the live agent shows, so a restart resumes the turn it cut, in its own conversation, and an open tab's agent comes back after a server stop or crash, once, in the conversation it was in, while a closed tab's stays down. Use before merging a change to agent_control/pty_agents.rs (apply, fold, fold_turn, asking, settles, unprompt, answered, startup_prompt, note_input, settle, publish, emit, save_entry, next_saved, PtyStore, report_status, read_rollout, read_claude_tasks, thread_started, register, release, server_stopping), codex_remote.rs's thread/started, tokenUsage and approvals (notified, replaced_by, requested, serverRequest/resolved), approval_resolved, watch_resumed_codex, pty_controls.rs codex_ready, store/pty_agents.rs (sync_pty_agent, upsert_pty_agent), resume.rs (restart_skip, relaunch, resume_after_restart, resume_pty, ResumeCause), terminals.rs's seed from the stored row and supersede, close and end_agent, the desktop's PTY Restart (hyprlayer-desktop terminal/view stream.rs relaunch, hands_over, retire; agent.rs follow_agent, reconcile_agent, follow_session; session_extras/pty.rs restart), spawn.rs's first_prompt, prompts.rs's answer_screen, claude_tasks.rs, rollout.rs, the hook side (hook.rs run_hook and trim_opencode, report_agent_signal, inject.rs CLAUDE_HOOK_EVENTS and CODEX_HOOK_EVENTS, opencode_plugin.js). Also use whenever a PTY agent stays asking, Working at rest, Idle mid-turn, never gets its first prompt, shows another session's reply, tasks or context, or a restart resumes the wrong turn or conversation, leaves an open tab at "[agent exited]", or runs two agents on one conversation.
 ---
 
 # Verify the PTY hook fold
@@ -41,8 +41,8 @@ Each model runs in several configs, one `.cfg` each:
 | Config | What it is |
 |---|---|
 | `-claude`, `-codex` | The code, hooks folded in the order the agent sent them. This is the normal case: claude and codex wait for each hook command, and the command waits for the server's reply. `PtySessionRow`'s codex configs run codex with its app-server (`Remote`), as on Linux and macOS. |
-| `-codex-embedded` | `PtySessionRow`: codex with no app-server (Windows, or a socket path over `MAX_SOCKET_PATH`), its context from rollout reads (finding 9). |
-| `-codex-decline` | `PtyAskFold`: codex going on with the turn after a declined call. codex 0.174 doesn't (finding 3, expected); this config is the probe for one that does. |
+| `-codex-embedded` | codex with no app-server (Windows, or a socket path over `MAX_SOCKET_PATH`): in `PtySessionRow` its context from rollout reads (finding 9) and its resume seen up off the screen; in `PtyAskFold` its answered approval read off the screen (finding 10). `PtyAskFold`'s other codex configs run it with its app-server (`Remote`). |
+| `-codex-decline` | `PtyAskFold`: codex going on with the turn after a declined call. codex 0.174 doesn't (finding 3, expected); this config is the probe for one that does, and its app-server's `serverRequest/resolved` now closes that ask too. |
 | `-claude-crash` | `PtySessionRow`: a restart may also be a crash, which loses the writer's queue. |
 | `-opencode` | `PtyAskFold`: opencode 2.5.1 through the plugin, with parallel calls as it runs them. It sends its plugin's ready at boot (`SessionStart`), a session's `SessionStart` with its first prompt, a reply when an ask is allowed (`PostToolUse` naming the ask) and, on a decline, the reply, the call's failure and `Interrupt`. A question is a form, folded as claude's AskUserQuestion. |
 | `-claude-async`, `-codex-async`, `-opencode-async` | Hooks folded in any order, and parallel tool calls. That happens when a hook's report outlives `REPORT_BUDGET` (500 ms, hook.rs:20): the hook exits, the agent goes on, and the server may fold it later, behind newer hooks on other connections. |
@@ -141,8 +141,10 @@ rules pass in every config that runs them in order:
    ends the turn ("Conversation interrupted") and fires `Interrupt`, which
    idles the agent, with no further tool call and no `Stop`. That is
    `PtyAskFold-codex`, which passes. `PtyAskFold-codex-decline.AskingIffAsk`
-   stays as the probe for a codex that adds a "continue without running it"
-   decline. Run the same live check after raising `CODEX_HOOKS_MIN`.
+   is the probe for a codex that adds a "continue without running it"
+   decline; it passes since finding 10's fix, as the app-server resolves a
+   declined request as it does an allowed one. Run the same live check after
+   raising `CODEX_HOOKS_MIN`.
 4. **Was a bug (claude and codex): a new session kept the last session's
    `last_reply` in the stored row.** `next_saved` fell back to the stored
    reply, and `sync_pty_agent` kept it through `COALESCE`. Now `next_saved`
@@ -194,18 +196,28 @@ Hooks out of order (`-async`):
 
 An allowed ask (`AnsweredNotAsking`):
 
-10. **Was a bug (claude); open for codex: an allowed permission left the
-    agent asking until the call's `PostToolUse`.** No hook reports an
+10. **Was a bug (claude and codex): an allowed permission left the agent
+    asking until the call's `PostToolUse`.** No hook reports an
     answered permission, so a long call (a 40 s `sleep`) read
     `AwaitingPermission` while claude showed "Running…". The person's Enter
     armed the settle, which waits for 2 s of quiet and gives up after 30 s of
     output, so it never saw the call run. Now output under claude's input box
     while an ask is open closes the ask (`settle`, pty_agents.rs:1103,
-    `close_ask`, the hand-back `answered` uses). A codex has no screen to
-    read and no hook between `PermissionRequest` and `PostToolUse`, so it
-    still reads asking: `PtyAskFold-codex.AnsweredNotAsking`,
-    `-codex-decline.AnsweredNotAsking`. Its app-server sees the approval
-    request and could report its answer.
+    `close_ask`, the hand-back `answered` uses). codex 0.174 has no hook
+    between `PermissionRequest` and `PostToolUse` either, and an embedded
+    codex writes no rollout line until the call ends (live check,
+    2026-12-12). Its app-server does report the answer: every client gets the
+    approval request (`item/commandExecution/requestApproval` and the
+    `fileChange` and `permissions` ones) and, the moment the TUI answers it,
+    `serverRequest/resolved` (8 s before the call's `item/completed` on a
+    `sleep 8`). The remote keeps each request with the ask it arrived in
+    (`requested`, `ask_of`), and its resolution closes that ask
+    (`approval_resolved`): never a newer one, and of several the oldest. An
+    embedded codex gets the claude treatment off its screen: the settle reads
+    its composer (`codex_ready`, a `›` row under a rule, which an approval
+    dialog replaces), so output under it with an ask open closes the ask.
+    Was `PtyAskFold-codex.AnsweredNotAsking`, `-codex-decline.AnsweredNotAsking`;
+    `-codex-embedded` checks the screen path.
 
 No `SessionStart` at `/new` (`-codex-embedded`):
 
@@ -230,8 +242,8 @@ No `SessionStart` at `/new` (`-codex-embedded`):
 
 A resumed codex sits at Starting (`ResumeSettles`):
 
-11. **Was a bug (codex with its app-server); open, embedded codex: a resumed
-    codex read Starting until the person's next prompt.** codex fires
+11. **Was a bug (codex): a resumed codex read Starting until the person's
+    next prompt.** codex fires
     `SessionStart` only with a prompt, and a resumed TUI's own
     `thread/started` names the thread the remote already follows, so
     `replaced_by` is false and nothing started its session. A restart or a
@@ -240,7 +252,12 @@ A resumed codex sits at Starting (`ResumeSettles`):
     once the TUI has that thread loaded (`subscribe_loaded`,
     `loaded_resume`) it calls `thread_started` with the same id: `Starting`
     goes `Idle` and nothing is cleared. An embedded codex has no such
-    signal: `PtySessionRow-codex-embedded.ResumeSettles`, an expected FAIL.
+    signal: no hook, and its resume writes nothing to the rollout file until
+    the next prompt (live check, 2026-12-12). Its screen does: the server
+    watches a resumed embedded codex's screen (`watch_resumed_codex`) and,
+    once its composer shows past any hook review or update prompt over it,
+    `Starting` goes `Idle` (`tui_up`). Was
+    `PtySessionRow-codex-embedded.ResumeSettles`.
 
 A tab across a server restart and its Restart (`PtyReopen`; the live check of
 `ad230052d`, failures 1, 3 and 4):
@@ -336,12 +353,13 @@ git diff --stat ad230052d7b44842c25a5e50485f38dd185bb54b -- \
 Anything listed means: read the diff against the tables below. These do not
 move the models: titles, activity text, the model/effort/permission-mode
 parts of the status, the codex app-server (`CodexRemote`) but its
-`thread/started` and `tokenUsage`, Antigravity, the
+`thread/started`, `tokenUsage`, approval requests and `serverRequest/resolved`, Antigravity, the
 footer follower, held messages, `claim_captured_session_id`, background task
 ids and `dead_task_ids`, the throttle of activity-only emits, and labels.
 These do: what any fold arm does to `state` or `asks`; which events
 `CLAUDE_HOOK_EVENTS` or `CODEX_HOOK_EVENTS` send; what `answered`,
-`startup_prompt`, `unprompt`, `note_input`, `settles` or `settle` do; when
+`approval_resolved`, `startup_prompt`, `unprompt`, `note_input`, `settles`, `settle`,
+`read_screen`, `codex_ready` or `watch_resumed_codex` do; when
 `first_prompt` pastes; what a `SessionStart` with a new id clears, and when `thread_started`
 sends one; what
 `next_saved`, `save_entry` or `sync_pty_agent` write or keep; whether a read
@@ -356,7 +374,9 @@ it ends the old PTY.
 | Model action | Code (at the sync commit) |
 |---|---|
 | `Deliver` | `report_signal` (mod.rs:638) → `apply` (pty_agents.rs:707): `signals` bumps, `startup_prompt` taken and `unprompt` (:727, :1410), `fold` (:1425, arms :1481-1556, asks cleared off an ask :1557), `publish` (:1022, `entry.ask` bumps on entering an ask) |
-| `SettleWake` | `settle` (:1089): stale on a newer signal or a state `settles` rejects; idles on 2 s quiet with claude's input box shown (`ready`), ends on a prompt on screen, gives up after 30 s of output; output under the input box while asking closes the ask (`close_ask`) and the settle goes on (`AnswerShown`) |
+| `SettleWake` | `settle` (:1089): stale on a newer signal or a state `settles` rejects; idles on 2 s quiet with claude's input box (`ready`) or an embedded codex's composer (`codex_ready`) shown (`read_screen`), ends on a prompt on screen, gives up after 30 s of output; output under the input box while asking closes the ask (`close_ask`) and the settle goes on (`AnswerShown`) |
+| `RequestSeen` | codex_remote.rs `receive` → `requested`: an approval request for the thread it follows, kept with `ask_of` |
+| `ResolvedLands` | `notified`'s `serverRequest/resolved` → `approval_resolved(terminal_id, ask)` |
 | `StartupPoll` | `first_prompt`'s loop (spawn.rs:1600, :1661, :1689) → `startup_prompt` (pty_agents.rs:692) |
 | `SendFirst` | `first_prompt`: paste at `Idle` (`idle`, spawn.rs:1636), for opencode after a quiet spell too (its plugin's ready can come before the TUI draws, `painted`), or for codex after a quiet spell while `Starting` (:1675) |
 | `SpawnerTrust`, `SpawnerAllow`, `Decline` by the spawner | `answer_screen` (prompts.rs:333) → `choose_on_screen` → `choose_with` (pty_controls.rs:1078, returns once the prompt is gone :1103) |
@@ -376,7 +396,7 @@ it ends the old PTY.
 | `Boot`, `Prompt`, `ListTool`, `TurnEnds`, `NewSession`, `StatusLine`, `Usage` | the agent's hooks, its statusLine face and codex's app-server notifications; codex sends `SessionStart` with a session's first prompt (spawn.rs:1674); `Prompt` after a restart is `send_first_prompt`'s nudge (spawn.rs:1576, resume.rs:382) |
 | `Down(TRUE)` | `shutdown` (runtime/mod.rs:754) → `server_stopping` (:267, save every entry, flush) → PTYs killed, `release` keeps the row (:431) |
 | `Down(FALSE)` | a crash: the writer's channel is lost |
-| `Up` | `resume_after_restart` (resume.rs:742) → `restart_skip` (:72) → `relaunch` (:260, `record_pty_resume` :306) → `launch_agent` seeding the entry from the row (terminals.rs:696-732) with `nudge_owed`; a codex with its app-server gets `loaded` in flight (`CodexRemote::resume`) |
+| `Up` | `resume_after_restart` (resume.rs:742) → `restart_skip` (:72) → `relaunch` (:260, `record_pty_resume` :306) → `launch_agent` seeding the entry from the row (terminals.rs:696-732) with `nudge_owed`; a codex with its app-server gets `loaded` in flight (`CodexRemote::resume`), an embedded one `shown` (terminals.rs → `watch_resumed_codex` → `tui_up`) |
 
 `PtyReopen.tla`:
 
@@ -416,6 +436,13 @@ folds it on its own connection.
   calls, and forwards their asks only while the TUI's run goes on), a
   background subagent's ask after the run ended (dropped: it never reads
   asking), and a second root session running beside the one the TUI shows.
+- `PtyAskFold` takes the remote to hear each approval request no later than
+  the TUI shows it (the app-server writes it to every client) and to be
+  subscribed by then (it subscribes once the thread goes active). A request it
+  missed leaves that ask to its `PostToolUse`, as before finding 10's fix. The
+  embedded screen path models `codex_ready` as "no ask on screen"; the captured
+  0.174 frames bear that out, and a future TUI that keeps its composer under an
+  approval would break it.
 - Out of `PtyAskFold`: `SessionEnd`/`/clear` mid-turn, compaction's
   `SessionStart`, `StopFailure` (folded like `Stop`), the toolless
   `PermissionRequest`, and claude's question asked through its own
@@ -472,6 +499,13 @@ also takes the session claude's first statusLine names before its
      (`side' = {}`), as before finding 11's fix.
    - `PtyAskFold-claude.AnsweredNotAsking`: the settle reads no answered
      ask off the screen (`AnswerShown == FALSE`), as before finding 10's fix.
+   - `PtyAskFold-codex.AnsweredNotAsking`, `-codex-decline.AnsweredNotAsking`
+     and `.AskingIffAsk`: `serverRequest/resolved` closes nothing
+     (`IF FALSE` in `ResolvedLands`), as before finding 10's fix for codex.
+   - `PtyAskFold-codex-embedded.AnsweredNotAsking`: the settle reads only
+     claude's screen (`Claude` for `Screen` in `AnswerShown`).
+   - `PtySessionRow-codex-embedded.ResumeSettles`: `Up` puts no `shown` in
+     flight, as before finding 11's fix for an embedded codex.
    - `PtyAskFold-codex.FirstPromptLands`: codex pastes only at `Idle` (drop
      the `Starting` branch of `CanPaste`).
    - `PtySessionRow-claude.ResumeMatchesCut`: shutdown without the flush
