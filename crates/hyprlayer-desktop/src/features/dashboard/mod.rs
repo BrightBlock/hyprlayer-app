@@ -579,7 +579,7 @@ impl Dashboard {
                         .items_center()
                         .gap(zpx(14.0))
                         .children(inline)
-                        .child(stat_pills(pills, t))
+                        .child(stat_pills(pills, &self.nav, t))
                         .when(home.no_docs, |el| {
                             el.child(tracked(
                                 "dashboard:no-docs",
@@ -868,7 +868,7 @@ impl Dashboard {
                         on_click(
                             button("dashboard:open-library", false, t),
                             &self.nav,
-                            Arc::new(|n, _, cx| n.go(Route::Library, cx)),
+                            Arc::new(|n, _, cx| n.open_library_unscoped(cx)),
                         )
                         .child("Open library"),
                     )),
@@ -1206,7 +1206,7 @@ fn scrim(t: Tokens) -> Div {
         .children(bands)
 }
 
-fn stat_pills(p: &Pills, t: Tokens) -> Stateful<Div> {
+fn stat_pills(p: &Pills, nav: &WeakEntity<Navigation>, t: Tokens) -> Stateful<Div> {
     let pill = |n: usize, word: &str| {
         let count = n.to_string();
         let text = format!("{count} {word}");
@@ -1255,7 +1255,17 @@ fn stat_pills(p: &Pills, t: Tokens) -> Stateful<Div> {
         .items_center()
         .justify_center()
         .gap(zpx(8.0))
-        .child(pill(docs, &plural(docs, "document", "documents")))
+        .child(tracked(
+            "dashboard:pill:documents",
+            on_click(
+                pill(docs, &plural(docs, "document", "documents"))
+                    .id("dashboard:pill:documents")
+                    .cursor_pointer()
+                    .hover(move |s| s.border_color(t.ink_4)),
+                nav,
+                Arc::new(|n, _, cx| n.open_library_unscoped(cx)),
+            ),
+        ))
         .child(pill(p.links, &plural(p.links, "link", "links")))
         .child(pill(p.projects, &plural(p.projects, "project", "projects")))
         .children(tail);

@@ -102,6 +102,12 @@ fn count(n: impl ToString) -> AnyElement {
     div().child(n.to_string()).into_any_element()
 }
 
+/// The way back to every project's thoughts: always while scoped, since a scope's counts can't
+/// tell whether thoughts sit outside it (in no project at all, say); unscoped, once any exists.
+fn show_scope_all(unscoped: bool, total: u32) -> bool {
+    !unscoped || total > 0
+}
+
 /// `GroupLabel`.
 fn group_label(
     id: &str,
@@ -455,6 +461,24 @@ impl LibraryPage {
                 .into_any_element()
             })
             .collect();
+        let unscoped = self.search.project.is_none();
+        let total = counts.as_ref().map_or(0, |c| c.total);
+        let scope_all = show_scope_all(unscoped, total).then(|| {
+            tracked(
+                "library-scope-all",
+                nav_row(
+                    "library-scope-all",
+                    unscoped,
+                    icon(Key::Layers, Size::Sm).into_any_element(),
+                    "All projects".into(),
+                    None,
+                    unscoped.then(|| count(total)),
+                    t,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.set_project(None, window, cx))),
+            )
+        });
         let all_row = (!all.is_empty()).then(|| {
             tracked(
                 "library-all-projects",
@@ -493,6 +517,7 @@ impl LibraryPage {
             .child(group_label("status", "Status", None, t))
             .children(statuses)
             .child(group_label("projects", "Projects", Some(find), t))
+            .children(scope_all)
             .children(projects)
             .children(all_row)
             .children(self.render_picker(window, cx));
@@ -767,4 +792,18 @@ fn highlighted(text: &str, query: &str, t: Tokens) -> AnyElement {
                 .child(s)
         }))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::show_scope_all;
+
+    /// A thought in no project counts on Home but in no project's row, so a scoped Library must
+    /// still lead back to it.
+    #[test]
+    fn all_projects_shows_while_scoped_or_once_any_thought_exists() {
+        assert!(show_scope_all(false, 0));
+        assert!(show_scope_all(true, 1));
+        assert!(!show_scope_all(true, 0));
+    }
 }

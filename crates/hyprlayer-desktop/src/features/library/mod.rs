@@ -443,6 +443,14 @@ impl Navigation {
         self.land_doc(id, from, cx);
     }
 
+    /// Home's way in: every project's thoughts with nothing filtered, the set Home counts.
+    pub fn open_library_unscoped(&mut self, cx: &mut Context<Self>) {
+        self.go(Route::Library, cx);
+        self.library.arrival = Some((Search::default(), None, None));
+        self.poke_library(cx);
+        cx.notify();
+    }
+
     /// `show_doc` without a window: an unsaved doc on screen asks once the route observer runs.
     pub fn land_doc(&mut self, id: String, from: Option<String>, cx: &mut Context<Self>) {
         self.go(Route::Library, cx);
