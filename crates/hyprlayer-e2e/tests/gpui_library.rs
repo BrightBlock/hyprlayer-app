@@ -206,7 +206,7 @@ fn gpui_library() {
             .block_on(client.get_bootstrap())
             .ok()
             .and_then(|b| b.projects.into_iter().find(|p| p.path == path))
-            .map(|p| p.thoughts_project)
+            .and_then(|p| p.thoughts_project)
             .expect("the project's thoughts name")
     };
     let (demo_name, other_name) = (thoughts_of(&project), thoughts_of(&other));

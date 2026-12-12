@@ -87,9 +87,15 @@ impl Filters {
 }
 
 /// `LibrarySearch`: what the page shows. `project` is a thoughts project name.
+/// Older builds saved a folder project's missing scope as `""`, which matches no thoughts.
+fn scope<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(d).map(|s| s.filter(|s| !s.is_empty()))
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Search {
+    #[serde(deserialize_with = "scope")]
     pub project: Option<String>,
     #[serde(rename = "box")]
     pub boxed: Option<String>,
@@ -102,6 +108,7 @@ pub struct Search {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Memory {
+    #[serde(deserialize_with = "scope")]
     pub last_project: Option<String>,
     pub last_search: Option<Search>,
     pub by_project: BTreeMap<String, Search>,

@@ -155,7 +155,7 @@ impl CreateDoc {
             .collect();
         let project = git
             .iter()
-            .find(|p| initial.as_deref() == Some(p.thoughts_project.as_str()))
+            .find(|p| p.thoughts_project.is_some() && initial == p.thoughts_project)
             .or(git.first())
             .map(|p| p.path.clone());
         let projects = git.into_iter().map(|p| (p.path, p.mapped_name)).collect();

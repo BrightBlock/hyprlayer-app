@@ -699,7 +699,7 @@ impl LibraryPage {
         let labels: Rc<HashMap<String, String>> = Rc::new(
             self.projects(cx)
                 .into_iter()
-                .map(|p| (p.thoughts_project, p.mapped_name))
+                .filter_map(|p| p.thoughts_project.map(|name| (name, p.mapped_name)))
                 .collect(),
         );
         let label = |name: &str| {
