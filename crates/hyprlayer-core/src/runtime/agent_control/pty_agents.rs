@@ -3538,6 +3538,63 @@ mod tests {
         );
     }
 
+    /// launch_agent's order on a resume: the tail takes EOF, the entry registers, and only then
+    /// can the new process run a turn, since a hook for an unregistered terminal is dropped and
+    /// the first prompt pastes after `register`. What lands past EOF is the replaced PTY's, which
+    /// a Restart keeps running until the launch returns (#427), and the whole-list read shows it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_resumed_claude_tail_sees_what_lands_past_its_end_and_nothing_lands_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("session.jsonl");
+        std::fs::write(
+            &transcript,
+            include_str!("../../../tests/fixtures/pty_tasks/claude_todo_in_progress.jsonl"),
+        )
+        .unwrap();
+        let rt = super::super::test_runtime(dir.path()).await;
+        let agents = &rt.pty_agents;
+        let tail = ClaudeTaskTail::from_existing(&transcript);
+        let stop = AgentSignal {
+            event: "Stop".into(),
+            session_id: Some("p1".into()),
+            transcript_path: Some(transcript.display().to_string()),
+            ..Default::default()
+        };
+        agents.apply("t-resume", &stop);
+        assert!(
+            agents.snapshot("t-resume").is_none(),
+            "a hook before register lands nowhere"
+        );
+        let mut initial = agent(PtyAgentState::Starting);
+        initial.terminal_id = "t-resume".into();
+        initial.engine_id = CLAUDE_ENGINE.into();
+        rt.pty_agents.register(PtyLaunchEntry {
+            agent: initial,
+            session: sleeping_pty(dir.path(), "w1"),
+            token: None,
+            remote: None,
+            record: None,
+            nudge_owed: false,
+            mode_held: true,
+            dead_task_ids: HashSet::new(),
+            claude_tasks: Some(tail),
+        });
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&transcript)
+            .unwrap();
+        std::io::Write::write_all(
+            &mut file,
+            include_str!("../../../tests/fixtures/pty_tasks/claude_todo_done.jsonl").as_bytes(),
+        )
+        .unwrap();
+        agents.apply("t-resume", &stop);
+        let after = listed_tasks(agents, Some((3, 3))).await;
+        rt.shutdown().await;
+        assert_eq!(after, Some((3, 3)));
+    }
+
     /// A transcript read that started before a `/clear`'s SessionStart lands after it.
     #[cfg(unix)]
     #[tokio::test]
