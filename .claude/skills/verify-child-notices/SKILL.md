@@ -166,7 +166,7 @@ code. Finding 8 is closed by 6's fix.
 Run this from the repo root:
 
 ```sh
-git diff --stat ad230052d7b44842c25a5e50485f38dd185bb54b -- \
+git diff --stat 8990c2f5f189efd84ccdaab4f0bb2ba6be49af20 -- \
   crates/hyprlayer-core/src/runtime/agent_control/notices.rs \
   crates/hyprlayer-core/src/runtime/agent_control/wake.rs \
   crates/hyprlayer-core/src/runtime/agent_control/spawn.rs \
@@ -330,4 +330,4 @@ action, re-run, and say what you changed.
    forward only after you have read the covered code at the new commit and
    confirmed the models describe it.
 
-Last confirmed against: `ad230052d7b44842c25a5e50485f38dd185bb54b`.
+Last confirmed against: `8990c2f5f189efd84ccdaab4f0bb2ba6be49af20`.
