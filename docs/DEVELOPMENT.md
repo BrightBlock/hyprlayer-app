@@ -11,8 +11,9 @@ Prerequisites: Rust (stable), Node 22+, pnpm 11+, Zig 0.16.0 (pinned in
 pnpm install
 pnpm tauri dev          # run the app (debug)
 
-cargo test --workspace  # rust tests (also regenerates src/lib/bindings.ts); the release gate runs them with cargo nextest
-pnpm typecheck && pnpm lint && pnpm test   # frontend checks
+cargo nextest run -p hyprlayer-e2e                  # the E2E scenarios, the only Rust tests kept
+cargo run -p hyprlayer-app --example export_bindings  # regenerates src/lib/bindings.ts
+pnpm typecheck && pnpm lint                          # frontend checks; lint also rejects unit tests
 pnpm tauri build        # production bundle
 ```
 

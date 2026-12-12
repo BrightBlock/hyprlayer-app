@@ -700,7 +700,8 @@ other animated property still repaints on the main thread each frame.
 - **Endless indicators** also pause while the window is in the background
   (`data-window-blurred`), and hold a static look where the GPU renderer is off
   (`data-still-motion`, set from `src-tauri/src/webkit_env.rs`).
-- **`src/lib/animationPolicy.test.ts` enforces this** for stylesheets and components.
+- **Nothing enforces this.** `src/lib/animationPolicy.test.ts` did until the unit tests went
+  (2026-12-12); with Tauri retired it stays a review rule.
 
 ### Workshop: three-pane shell (2026-10)
 

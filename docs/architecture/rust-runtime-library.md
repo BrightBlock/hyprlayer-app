@@ -769,8 +769,7 @@ for that kind, which is a skip and not a failure.
 `CoreError` and the `Result<T, E = CoreError>` alias are both re-exported at the
 crate root. `CoreError::code()` gives a stable string code and
 `CoreError::remedy()` an optional call-to-action; the desktop shell converts
-both into its IPC error envelope, and `src-tauri/tests/fixtures/compat/v0_7/app-errors.json`
-pins the mapping. A `remedy` of `None` means there is no useful action to offer,
+both into its IPC error envelope. A `remedy` of `None` means there is no useful action to offer,
 not that one was forgotten.
 
 The lifecycle-specific codes: `runtime_in_use`, `runtime_already_started`,
