@@ -1,6 +1,6 @@
 ---
 name: verify-pty-hook-fold
-description: Model-check, with TLA+, how the server folds a hooked PTY agent's (claude or codex) hook signals into its state and its stored row. It shows asking exactly while an ask is open, settles Idle after Stop, Interrupt or a cancelled ask, never reads Working at rest, pastes its first prompt, keeps a new session's data apart from the last one's, and its stored row says what the live agent shows, so a restart resumes the turn it cut, in its own conversation, and an open tab's agent comes back after a server stop or crash, once, in the conversation it was in, while a closed tab's stays down. Use before merging a change to agent_control/pty_agents.rs (apply, fold, fold_turn, asking, settles, unprompt, answered, startup_prompt, note_input, settle, publish, emit, save_entry, next_saved, PtyStore, report_status, read_rollout, read_claude_tasks, thread_started, register, release, server_stopping), codex_remote.rs's thread/started and tokenUsage (notified, replaced_by), store/pty_agents.rs (sync_pty_agent, upsert_pty_agent), resume.rs (restart_skip, relaunch, resume_after_restart, resume_pty, ResumeCause), terminals.rs's seed from the stored row and supersede, close and end_agent, the desktop's PTY Restart (hyprlayer-desktop terminal/view stream.rs relaunch, hands_over, retire; agent.rs follow_agent, reconcile_agent, follow_session; session_extras/pty.rs restart), spawn.rs's first_prompt, prompts.rs's answer_screen, claude_tasks.rs, rollout.rs, the hook side (hook.rs run_hook, report_agent_signal, inject.rs CLAUDE_HOOK_EVENTS and CODEX_HOOK_EVENTS). Also use whenever a PTY agent stays asking, Working at rest, Idle mid-turn, never gets its first prompt, shows another session's reply, tasks or context, or a restart resumes the wrong turn or conversation, leaves an open tab at "[agent exited]", or runs two agents on one conversation.
+description: Model-check, with TLA+, how the server folds a hooked PTY agent's (claude, codex or opencode) hook signals into its state and its stored row. It shows asking exactly while an ask is open, settles Idle after Stop, Interrupt or a cancelled ask, never reads Working at rest, pastes its first prompt, keeps a new session's data apart from the last one's, and its stored row says what the live agent shows, so a restart resumes the turn it cut, in its own conversation, and an open tab's agent comes back after a server stop or crash, once, in the conversation it was in, while a closed tab's stays down. Use before merging a change to agent_control/pty_agents.rs (apply, fold, fold_turn, asking, settles, unprompt, answered, startup_prompt, note_input, settle, publish, emit, save_entry, next_saved, PtyStore, report_status, read_rollout, read_claude_tasks, thread_started, register, release, server_stopping), codex_remote.rs's thread/started and tokenUsage (notified, replaced_by), store/pty_agents.rs (sync_pty_agent, upsert_pty_agent), resume.rs (restart_skip, relaunch, resume_after_restart, resume_pty, ResumeCause), terminals.rs's seed from the stored row and supersede, close and end_agent, the desktop's PTY Restart (hyprlayer-desktop terminal/view stream.rs relaunch, hands_over, retire; agent.rs follow_agent, reconcile_agent, follow_session; session_extras/pty.rs restart), spawn.rs's first_prompt, prompts.rs's answer_screen, claude_tasks.rs, rollout.rs, the hook side (hook.rs run_hook and trim_opencode, report_agent_signal, inject.rs CLAUDE_HOOK_EVENTS and CODEX_HOOK_EVENTS, opencode_plugin.js). Also use whenever a PTY agent stays asking, Working at rest, Idle mid-turn, never gets its first prompt, shows another session's reply, tasks or context, or a restart resumes the wrong turn or conversation, leaves an open tab at "[agent exited]", or runs two agents on one conversation.
 ---
 
 # Verify the PTY hook fold
@@ -8,7 +8,10 @@ description: Model-check, with TLA+, how the server folds a hooked PTY agent's (
 Three TLA+ models, each checked by TLC over every interleaving of its steps, up
 to the bounds in its `.cfg`. They model one server-launched PTY agent, claude
 or codex, whose hooks report to the server over one short connection each
-(`hook.rs` `run_hook`). They check what the server makes of those reports.
+(`hook.rs` `run_hook`). `PtyAskFold` also models opencode, whose hooks come from
+hyprlayer's plugin in the server its TUI runs (`opencode_plugin.js`, loaded
+with `--standalone`): the plugin runs `<ctl> hook opencode` once per event it
+forwards, one at a time, and `trim_opencode` makes each into claude's hook. They check what the server makes of those reports.
 
 - `PtyAskFold.tla` covers the turn and its asks. It models the agent process
   (its startup prompt, session start, turns, tool calls, permission asks,
@@ -41,7 +44,8 @@ Each model runs in several configs, one `.cfg` each:
 | `-codex-embedded` | `PtySessionRow`: codex with no app-server (Windows, or a socket path over `MAX_SOCKET_PATH`), its context from rollout reads (finding 9). |
 | `-codex-decline` | `PtyAskFold`: codex going on with the turn after a declined call. codex 0.174 doesn't (finding 3, expected); this config is the probe for one that does. |
 | `-claude-crash` | `PtySessionRow`: a restart may also be a crash, which loses the writer's queue. |
-| `-claude-async`, `-codex-async` | Hooks folded in any order, and parallel tool calls. That happens when a hook's report outlives `REPORT_BUDGET` (500 ms, hook.rs:20): the hook exits, the agent goes on, and the server may fold it later, behind newer hooks on other connections. |
+| `-opencode` | `PtyAskFold`: opencode 2.5.1 through the plugin, with parallel calls as it runs them. It sends its plugin's ready at boot (`SessionStart`), a session's `SessionStart` with its first prompt, a reply when an ask is allowed (`PostToolUse` naming the ask) and, on a decline, the reply, the call's failure and `Interrupt`. A question is a form, folded as claude's AskUserQuestion. |
+| `-claude-async`, `-codex-async`, `-opencode-async` | Hooks folded in any order, and parallel tool calls. That happens when a hook's report outlives `REPORT_BUDGET` (500 ms, hook.rs:20): the hook exits, the agent goes on, and the server may fold it later, behind newer hooks on other connections. |
 | `-claude-fixed` | `PtySessionRow` with crashes and `Fixed = TRUE`: finding 7's suggested crash-safe turn flag. Every rule passes, so the crash failures are not artifacts of the model. |
 | `PtyReopen` | The code: the resume lock (`Locked`), the tab following its agent's session (`Follows`), a Restart of a named conversation handing the old PTY over (`HandOver`), and idle agents brought back (`IdleStays = FALSE`). |
 | `PtyReopen-main` | Main before findings 12-14 were fixed (`Follows`, `HandOver` FALSE, `IdleStays` TRUE): it fails as the live check did. |
@@ -276,6 +280,19 @@ A tab across a server restart and its Restart (`PtyReopen`; the live check of
     the lock, both run (`PtyReopen-unlocked`). The tab may show
     "[agent exited]" for a moment before it follows the server's relaunch.
 
+An opencode form beside a permission ask (`PtyAskFold-opencode`, run with
+`Parallel = TRUE`):
+
+16. **Was a bug (opencode): a permission ask while a question form was open
+    dropped the form's ask.** `fold`'s `PermissionRequest` arm drops every
+    AskUserQuestion ask when another call asks: claude and Antigravity send
+    nothing when a question closes, so another call asking is the sign it
+    did. opencode says when a form closes (`form.replied`, `form.cancelled`),
+    and runs a question beside other calls, so the form stayed open while the
+    agent read Working once the other call was allowed
+    (`PtyAskFold-opencode.AskingIffAsk`, a 16-state trace). Now the arm keeps
+    the question's ask for opencode, as the model's `Fold` does.
+
 Suggested fixes for what is left. `Fixed = TRUE` in `PtySessionRow-claude-fixed`
 models the one for 7 and passes:
 
@@ -310,6 +327,7 @@ git diff --stat ad230052d7b44842c25a5e50485f38dd185bb54b -- \
   crates/hyprlayer-core/src/runtime/terminals.rs \
   crates/hyprlayer-core/src/store/pty_agents.rs \
   crates/hyprlayer-server/src/hook.rs \
+  crates/hyprlayer-core/src/runtime/agent_control/opencode_plugin.js \
   crates/hyprlayer-desktop/src/features/terminal/view/stream.rs \
   crates/hyprlayer-desktop/src/features/terminal/view/agent.rs \
   crates/hyprlayer-desktop/src/features/session_extras/pty.rs
@@ -340,11 +358,12 @@ it ends the old PTY.
 | `Deliver` | `report_signal` (mod.rs:638) → `apply` (pty_agents.rs:707): `signals` bumps, `startup_prompt` taken and `unprompt` (:727, :1410), `fold` (:1425, arms :1481-1556, asks cleared off an ask :1557), `publish` (:1022, `entry.ask` bumps on entering an ask) |
 | `SettleWake` | `settle` (:1089): stale on a newer signal or a state `settles` rejects; idles on 2 s quiet with claude's input box shown (`ready`), ends on a prompt on screen, gives up after 30 s of output; output under the input box while asking closes the ask (`close_ask`) and the settle goes on (`AnswerShown`) |
 | `StartupPoll` | `first_prompt`'s loop (spawn.rs:1600, :1661, :1689) → `startup_prompt` (pty_agents.rs:692) |
-| `SendFirst` | `first_prompt`: paste at `Idle` (`idle`, spawn.rs:1636), or for codex after a quiet spell while `Starting` (:1675) |
+| `SendFirst` | `first_prompt`: paste at `Idle` (`idle`, spawn.rs:1636), for opencode after a quiet spell too (its plugin's ready can come before the TUI draws, `painted`), or for codex after a quiet spell while `Starting` (:1675) |
 | `SpawnerTrust`, `SpawnerAllow`, `Decline` by the spawner | `answer_screen` (prompts.rs:333) → `choose_on_screen` → `choose_with` (pty_controls.rs:1078, returns once the prompt is gone :1103) |
 | `AnswerLands` | `answered(terminal_id, ask)` (pty_agents.rs:674), with the `ask` `choose_on_screen` captured (prompts.rs:368), then `note_input` (prompts.rs:412-414) |
 | `PersonTrust`, `PersonPrompt`, `PersonAllow`, `Decline`, `Interrupt` | a person's keys: terminals.rs `write` → `note_input` (:271); a spawner's Esc → `note_input` (spawn.rs:1517) |
-| `Boot`, `ToolStart`, `AskQuestion`, `AskPermission`, `ToolEnd`, `TurnEnds`, `IdleNotice` | the agent's hooks (`CLAUDE_HOOK_EVENTS` inject.rs:7, `CODEX_HOOK_EVENTS` :28), each a `<ctl> hook <engine> <Event>` run (hook.rs:53) |
+| `Boot`, `ToolStart`, `AskQuestion`, `AskPermission`, `ToolEnd`, `TurnEnds`, `IdleNotice` | the agent's hooks (`CLAUDE_HOOK_EVENTS` inject.rs:7, `CODEX_HOOK_EVENTS` :28), each a `<ctl> hook <engine> <Event>` run (hook.rs:53); opencode's plugin (`opencode_plugin.js` `report`, one hook at a time) maps `hyprlayer.ready`, `session.created`, `session.execution.*`, `session.tool.*`, `permission.*` and `form.*` through `trim_opencode` |
+| `PersonAllow`, `Decline` for opencode | `permission.replied` / `form.replied` / `form.cancelled`, sent with the ask they answer (`extra.ask`), → a `PostToolUse` naming the ask as its request did; a reply after the run ended (`busy: false`) is dropped |
 
 `PtySessionRow.tla`:
 
@@ -380,9 +399,9 @@ folds it on its own connection.
 
 ## Bounds and what the models leave out
 
-- `PtyAskFold`: 2 turns, tools `{"A", "B"}` (plus AskUserQuestion for claude),
-  each asking at most once a turn, at most 2 hooks in flight, one idle
-  Notification. `PtySessionRow`: 2 sessions, 2 turns, 1 stop or crash, 2
+- `PtyAskFold`: 2 turns, tools `{"A", "B"}` (plus AskUserQuestion for claude
+  and opencode), each asking at most once a turn, at most 2 hooks in flight
+  (3 for opencode, whose decline sends three), one idle Notification. `PtySessionRow`: 2 sessions, 2 turns, 1 stop or crash, 2
   reads or reports and 2 hooks in flight.
 - In order, the agent's next step waits until the server folded its last
   hook. That holds while each report answers within `REPORT_BUDGET`. Beyond
@@ -393,6 +412,10 @@ folds it on its own connection.
   `last_reply_stale`, background tasks (`pending_tasks`, `dead_task_ids`,
   `finished_task_ids`), titles, a person closing the tab (`forget`), and
   several agents at once.
+- Out of `PtyAskFold` for opencode: subagents (the plugin drops their runs and
+  calls, and forwards their asks only while the TUI's run goes on), a
+  background subagent's ask after the run ended (dropped: it never reads
+  asking), and a second root session running beside the one the TUI shows.
 - Out of `PtyAskFold`: `SessionEnd`/`/clear` mid-turn, compaction's
   `SessionStart`, `StopFailure` (folded like `Stop`), the toolless
   `PermissionRequest`, and claude's question asked through its own
