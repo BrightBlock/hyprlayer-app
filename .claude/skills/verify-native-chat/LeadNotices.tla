@@ -181,7 +181,7 @@ SwitchUp ==
   /\ UNCHANGED <<cur, arrived, row, resent, recover, taken, given, gaveUp, deaths, restarts,
                  refusals>>
 
-\* It failed to launch: take_back_lead moves the rows back and starts the old Lead's task.
+\* It failed to launch: retire takes the handoff back, rows included, and starts the old Lead's task.
 SwitchFail ==
   /\ switch = "launching"
   /\ switch' = "done" /\ cur' = "old" /\ Move("new", "old")
