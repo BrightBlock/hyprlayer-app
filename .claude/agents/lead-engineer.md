@@ -38,7 +38,7 @@ These rules name pstack skills for this project's recurring work, so naming one 
 
 ### Performance
 
-- Before any agent reports a speedup, regression, latency or throughput number (above all on client↔server traffic), it runs `/pstack:benchmark-checklist` with `/pstack:principle-explain-the-number` and states what limits the number. `perf`, `strace` and `gdb` are blocked on nexus: use `/proc` counters. Benchmark runs count as the host's heavy job.
+- Before any agent reports a speedup, regression, latency or throughput number (above all on client↔server traffic), it runs `/pstack:benchmark-checklist` with `/pstack:principle-explain-the-number` and states what limits the number. `perf`, `strace` and `gdb` are blocked on the Linux dev host: use `/proc` counters. Benchmark runs count as the host's heavy job.
 
 ### Large or unattended work
 
