@@ -561,8 +561,6 @@ pub struct SpawnTerminal {
     pub cols: u16,
     pub rows: u16,
     pub env: Vec<(String, String)>,
-    /// Removed after `env` is set.
-    pub unset: Vec<String>,
     pub workstream_id: String,
 }
 
@@ -605,9 +603,6 @@ impl PtySession {
         }
         for (k, v) in &cfg.env {
             cmd.env(k, v);
-        }
-        for key in &cfg.unset {
-            cmd.env_remove(key);
         }
         let mut child = pair.slave.spawn_command(cmd).map_err(to_io)?;
         drop(pair.slave);
@@ -917,7 +912,6 @@ mod tests {
             rows: 24,
             env: vec![],
             workstream_id: "test".into(),
-            unset: Vec::new(),
         })
         .expect("spawn pty");
 
@@ -958,7 +952,6 @@ mod tests {
             rows: 50,
             env: vec![],
             workstream_id: "burst".into(),
-            unset: Vec::new(),
         })
         .expect("spawn pty");
 
@@ -1011,7 +1004,6 @@ mod tests {
             rows: 24,
             env: vec![],
             workstream_id: "test-args".into(),
-            unset: Vec::new(),
         })
         .expect("spawn pty");
 
@@ -1058,7 +1050,6 @@ mod tests {
             rows: 24,
             env: vec![],
             workstream_id: "test-clear".into(),
-            unset: Vec::new(),
         })
         .expect("spawn pty");
 
@@ -1102,7 +1093,6 @@ mod tests {
             rows: 24,
             env: vec![],
             workstream_id: "test-clear-attached".into(),
-            unset: Vec::new(),
         })
         .expect("spawn pty");
 
@@ -1152,7 +1142,6 @@ mod tests {
             rows: 50,
             env: vec![],
             workstream_id: "trim".into(),
-            unset: Vec::new(),
         })
         .expect("spawn pty");
 
@@ -1194,7 +1183,6 @@ mod tests {
             rows: 40,
             env: vars,
             workstream_id: "asks".into(),
-            unset: Vec::new(),
         })
         .expect("spawn pty")
     }
@@ -1321,7 +1309,6 @@ mod tests {
             rows: 40,
             env: vec![],
             workstream_id: "quiet".into(),
-            unset: Vec::new(),
         })
         .expect("spawn pty");
         let screen = s.screen();
@@ -1362,7 +1349,6 @@ mod tests {
             rows: 24,
             env: vec![],
             workstream_id: "test-group".into(),
-            unset: Vec::new(),
         })
         .expect("spawn pty");
 
@@ -1417,7 +1403,6 @@ mod tests {
             rows: 24,
             env: vec![],
             workstream_id: "test-jobs".into(),
-            unset: Vec::new(),
         })
         .expect("spawn pty");
         let mut rx = s.subscribe();

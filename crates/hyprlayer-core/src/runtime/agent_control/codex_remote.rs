@@ -171,29 +171,17 @@ mod unix {
                 listen_url(&spec.socket),
             ];
             argv.extend(spec.config);
-            let LoginCommand {
-                program,
-                args,
-                env,
-                unset,
-            } = login_command(
-                &agent_command_line(&spec.command, &argv),
-                &spec.cwd,
-                spec.env,
-            )
-            .await;
+            let LoginCommand { program, args } =
+                login_command(&agent_command_line(&spec.command, &argv));
             let mut cmd = tokio::process::Command::new(program);
             crate::process::appimage::scrub_tokio(&mut cmd);
             cmd.args(args)
                 .current_dir(&spec.cwd)
-                .envs(env)
+                .envs(spec.env.iter().map(|(k, v)| (k, v)))
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
                 .process_group(0);
-            for key in &unset {
-                cmd.env_remove(key);
-            }
             // Only the spawn: a stalled connect must not hold up composer codex starts.
             let mut child = {
                 let _startup = crate::codex::startup_lock().lock().await;

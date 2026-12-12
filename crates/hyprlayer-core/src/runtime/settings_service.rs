@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use hyprlayer_models::RuntimeEvent;
@@ -108,23 +108,11 @@ fn cli_install_candidates() -> &'static [CliCandidate] {
     candidates
 }
 
-async fn package_manager_available(home: &Path, path: &str, manager: &str) -> bool {
-    let LoginCommand {
-        program,
-        args,
-        env,
-        unset,
-    } = login_command(
-        &format!("{manager} --version"),
-        home,
-        vec![("PATH".to_string(), path.to_string())],
-    )
-    .await;
+async fn package_manager_available(path: &std::ffi::OsStr, manager: &str) -> bool {
+    let LoginCommand { program, args } = login_command(&format!("{manager} --version"));
     Exec::new(program)
         .args(args)
-        .cwd(home)
-        .envs(env)
-        .env_remove(unset)
+        .env("PATH", path)
         .timeout(Duration::from_secs(15))
         .run()
         .await
@@ -225,8 +213,6 @@ impl SettingsService<'_> {
 
     pub async fn detect_cli_install_methods(&self) -> Vec<CliInstallMethod> {
         let path = self.runtime.binaries.augmented_path().await;
-        let path = path.to_string_lossy();
-        let home = &self.runtime.environment.home_dir;
 
         let mut methods = Vec::new();
         for c in cli_install_candidates() {
@@ -234,7 +220,7 @@ impl SettingsService<'_> {
                 id: c.id,
                 label: c.label.to_string(),
                 command: c.command.to_string(),
-                available: package_manager_available(home, &path, c.probe).await,
+                available: package_manager_available(&path, c.probe).await,
                 in_terminal: c.in_terminal,
             });
         }
@@ -249,24 +235,11 @@ impl SettingsService<'_> {
             .ok_or(CoreError::CliInstallUnsupported)?;
 
         let path = self.runtime.binaries.augmented_path().await;
-        let home = &self.runtime.environment.home_dir;
-        let LoginCommand {
-            program,
-            args,
-            env,
-            unset,
-        } = login_command(
-            command,
-            home,
-            vec![("PATH".to_string(), path.to_string_lossy().into_owned())],
-        )
-        .await;
+        let LoginCommand { program, args } = login_command(command);
 
         Exec::new(program)
             .args(args)
-            .cwd(home)
-            .envs(env)
-            .env_remove(unset)
+            .env("PATH", path)
             .timeout(Duration::from_secs(300))
             .run()
             .await?;
@@ -300,7 +273,6 @@ impl SettingsService<'_> {
 
     pub async fn install_opencode(&self) -> Result<()> {
         let path = self.runtime.binaries.augmented_path().await;
-        let home = &self.runtime.environment.home_dir;
 
         #[cfg(windows)]
         {
@@ -324,23 +296,11 @@ impl SettingsService<'_> {
         let line = "curl -fsSL https://opencode.ai/v2/install | bash";
         #[cfg(windows)]
         let line = "npm install -g @opencode/cli";
-        let LoginCommand {
-            program,
-            args,
-            env,
-            unset,
-        } = login_command(
-            line,
-            home,
-            vec![("PATH".to_string(), path.to_string_lossy().into_owned())],
-        )
-        .await;
+        let LoginCommand { program, args } = login_command(line);
 
         let result = Exec::new(program)
             .args(args)
-            .cwd(home)
-            .envs(env)
-            .env_remove(unset)
+            .env("PATH", path)
             .timeout(Duration::from_secs(300))
             .run()
             .await;

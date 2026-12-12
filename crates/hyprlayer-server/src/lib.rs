@@ -1274,7 +1274,6 @@ mod tests {
             rows: 24,
             env: vec![],
             workstream_id: "ws".into(),
-            unset: Vec::new(),
         })
         .expect("spawn pty");
         let task = streams::spawn_stream(

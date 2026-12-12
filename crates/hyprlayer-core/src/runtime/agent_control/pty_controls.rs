@@ -1612,7 +1612,6 @@ mod tests {
             rows: 45,
             env: Vec::new(),
             workstream_id: "ws".into(),
-            unset: Vec::new(),
         })
         .unwrap();
         rt.pty_agents.register(PtyLaunchEntry {

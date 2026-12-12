@@ -2342,7 +2342,6 @@ mod tests {
             rows: 24,
             env: Vec::new(),
             workstream_id: ws.id.clone(),
-            unset: Vec::new(),
         })
         .unwrap();
         let initial_ctx = hyprlayer_models::PtyAgentContext {
@@ -2546,7 +2545,6 @@ mod tests {
             rows: 24,
             env: Vec::new(),
             workstream_id: "w1".into(),
-            unset: Vec::new(),
         })
         .unwrap();
         let mut initial = agent(PtyAgentState::Working);
@@ -2637,7 +2635,6 @@ mod tests {
             rows: 24,
             env: Vec::new(),
             workstream_id: "w1".into(),
-            unset: Vec::new(),
         })
         .unwrap();
         let mut initial = agent(PtyAgentState::Working);
@@ -3128,7 +3125,6 @@ mod tests {
             rows: 24,
             env: Vec::new(),
             workstream_id: ws.id.clone(),
-            unset: Vec::new(),
         })
         .unwrap();
         let mut initial = agent(PtyAgentState::Working);
@@ -3302,7 +3298,6 @@ mod tests {
             rows: 24,
             env: Vec::new(),
             workstream_id: ws.into(),
-            unset: Vec::new(),
         })
         .unwrap()
     }
