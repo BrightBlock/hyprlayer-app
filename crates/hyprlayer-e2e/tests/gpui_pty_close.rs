@@ -1,6 +1,8 @@
 //! Closing an attached PTY agent's tab in the GPUI client: a running agent only detaches, and one a
 //! server restart left stopped is closed for good, so its spawner's `message_agent` can't resume it
-//! into the tab a person closed. Against `agent_stub`'s PTY claude. Needs `--features gpui`.
+//! into the tab a person closed. A restart reopens an idle agent's open tab, so the engine has no
+//! command across this one and the reopen fails. Against `agent_stub`'s PTY claude. Needs
+//! `--features gpui`.
 #![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts in a PTY
 
 use std::collections::BTreeMap;
@@ -9,7 +11,9 @@ use std::time::Duration;
 
 use hyprlayer_core::models::PtyAgentState;
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::agent_stub::{appears, install, launch_log, launch_pty, set_engine, PTY_CLAUDE};
+use hyprlayer_e2e::agent_stub::{
+    appears, install, launch_log, launch_pty, set_engine, update_settings, PTY_CLAUDE,
+};
 use hyprlayer_e2e::desktop::{painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
@@ -108,10 +112,19 @@ fn gpui_pty_close() {
         json!({ "closed": closed, "running": running }),
     );
 
-    j.step("after a server restart, the other agent's restored tab shows it stopped");
+    j.step("after a server restart that can't reopen it, the other agent's restored tab shows it stopped");
     // The tab state reaches disk on the io thread.
     std::thread::sleep(Duration::from_secs(1));
     let mut next = None;
+    // An engine with no command can't relaunch, so the reopen fails and leaves the agent stopped.
+    io.handle().block_on(update_settings(&mut j, &client, |s| {
+        let claude = s
+            .multiplexer
+            .engines
+            .iter_mut()
+            .find(|e| e.id == "claude-code");
+        claude.expect("the claude engine").command = String::new();
+    }));
     let mut shell = shell.reopen_after(&io, &sandbox, |_| {
         let stop = io.handle().block_on(server.shutdown(&client));
         assert!(stop.status.success(), "the server stops cleanly");
