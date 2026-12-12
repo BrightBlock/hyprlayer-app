@@ -13,6 +13,8 @@ pub enum Status {
     Pending,
     InProgress,
     Completed,
+    /// opencode's dropped item: drawn struck, with no check.
+    Cancelled,
     /// A status the harness named that the panel draws as pending.
     Other(String),
 }
@@ -23,8 +25,14 @@ impl Status {
             "pending" => Self::Pending,
             "in_progress" => Self::InProgress,
             "completed" => Self::Completed,
+            "cancelled" => Self::Cancelled,
             other => Self::Other(other.to_string()),
         }
+    }
+
+    /// Nothing is left to do for it: it counts as done, on every surface and for every harness.
+    pub fn is_closed(&self) -> bool {
+        matches!(self, Self::Completed | Self::Cancelled)
     }
 
     pub fn as_str(&self) -> &str {
@@ -32,6 +40,7 @@ impl Status {
             Self::Pending => "pending",
             Self::InProgress => "in_progress",
             Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
             Self::Other(raw) => raw,
         }
     }
@@ -60,11 +69,7 @@ impl Tracked {
 
     /// `None` while it tracks no tasks.
     pub fn progress(&self) -> Option<TaskProgress> {
-        let done = self
-            .0
-            .iter()
-            .filter(|(_, t)| t.status == Status::Completed)
-            .count();
+        let done = self.0.iter().filter(|(_, t)| t.status.is_closed()).count();
         let active = (self.0.iter())
             .find(|(_, t)| t.status == Status::InProgress)
             .map(|(_, t)| t.subject.clone());
@@ -140,7 +145,7 @@ pub fn apply(
         "TaskCreate" => {
             let parsed: Option<Map<String, Value>> = serde_json::from_str(input).ok();
             let input = parsed.as_ref();
-            let all_done = tasks.0.iter().all(|(_, t)| t.status == Status::Completed);
+            let all_done = tasks.0.iter().all(|(_, t)| t.status.is_closed());
             if clears && !tasks.0.is_empty() && all_done {
                 tasks.0.clear();
             }
@@ -355,6 +360,40 @@ mod tests {
             None,
         ));
         assert_eq!(progress(&fold), None);
+    }
+
+    /// opencode's todowrite marks a dropped item `cancelled`: nothing is left to do for it.
+    #[test]
+    fn a_cancelled_task_counts_as_closed() {
+        let mut fold = EventFold::default();
+        let todos = r#"{"todos":[{"content":"a","status":"completed"},{"content":"b","status":"cancelled"},{"content":"c","status":"in_progress"}]}"#;
+        fold.apply(&tool_use("t1", "TodoWrite", todos, None));
+        assert_eq!(progress(&fold), Some((2, 3)));
+        let statuses: Vec<&str> = fold
+            .tasks()
+            .entries()
+            .map(|(_, t)| t.status.as_str())
+            .collect();
+        assert_eq!(statuses, ["completed", "cancelled", "in_progress"]);
+    }
+
+    #[test]
+    fn a_new_batch_clears_a_list_left_completed_or_cancelled() {
+        let mut fold = EventFold::default();
+        fold.apply(&tool_use("c1", "TaskCreate", r#"{"subject":"a"}"#, None));
+        fold.apply(&result("c1", "Task #1 created successfully"));
+        fold.apply(&tool_use(
+            "u1",
+            "TaskUpdate",
+            r#"{"taskId":"1","status":"cancelled"}"#,
+            None,
+        ));
+        fold.apply(&tool_use("c2", "TaskCreate", r#"{"subject":"b"}"#, None));
+        assert_eq!(
+            progress(&fold),
+            Some((0, 1)),
+            "a cancelled batch is closed, so a new one clears it"
+        );
     }
 
     #[test]
