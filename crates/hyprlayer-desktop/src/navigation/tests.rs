@@ -1939,3 +1939,49 @@ fn home_opens_the_library_unscoped(cx: &mut gpui::TestAppContext) {
     h.nav.update(vcx, |n, cx| n.open_library_unscoped(cx));
     assert_eq!(scope(vcx), None);
 }
+
+/// A folder project holds no thoughts, so visiting one leaves the Library's scope where it was:
+/// scoping to its `""` would hide every thought Home counts, and alias every other folder project.
+#[gpui::test]
+fn a_folder_project_visit_keeps_the_library_scope(cx: &mut gpui::TestAppContext) {
+    let (proj_a, folder) = ("/tmp/proj-a", "/tmp/notes");
+    let folder_view: ProjectView = serde_json::from_value(json!({
+        "path": folder,
+        "mapped_name": "notes",
+        "thoughts_project": "",
+        "profile": null,
+        "backend_kind": "git",
+        "exists_on_disk": true,
+        "origin_url": null,
+        "source": "folder",
+    }))
+    .expect("project view json");
+    let (h, vcx) = setup_shell(
+        vec![sample_project(proj_a, "proj-a"), folder_view],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        cx,
+    );
+    h.nav.update(vcx, |n, cx| {
+        n.state.library.last_project = Some("proj-a".into());
+        n.go(
+            Route::Project {
+                path: folder.into(),
+                item: None,
+            },
+            cx,
+        );
+    });
+    vcx.run_until_parked();
+    h.nav.update(vcx, |n, cx| n.go(Route::Library, cx));
+    vcx.run_until_parked();
+    let page = h
+        .nav
+        .read_with(vcx, |n, _| n.library.page.clone())
+        .expect("the Library page");
+    assert_eq!(
+        page.read_with(vcx, |p, _| p.search.project.clone()),
+        Some("proj-a".into())
+    );
+}

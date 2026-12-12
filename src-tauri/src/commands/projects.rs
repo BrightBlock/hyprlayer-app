@@ -30,7 +30,7 @@ impl From<core_projects::ProjectView> for Project {
         Self {
             path: v.path,
             mapped_name: v.mapped_name,
-            thoughts_project: v.thoughts_project,
+            thoughts_project: v.thoughts_project.unwrap_or_default(),
             profile: v.profile,
             backend_kind: v.backend_kind,
             exists_on_disk: v.exists_on_disk,
