@@ -52,8 +52,8 @@
 "crates/hyprlayer-desktop/src/features/terminal/kind.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/settings_store.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/features/session/mod.rs" = ["@window"]
-"crates/hyprlayer-desktop/src/features/session/drawer.rs" = []
-"crates/hyprlayer-desktop/src/features/session/subagents.rs" = []
+"crates/hyprlayer-desktop/src/features/session/drawer.rs" = ["gpui_transcript", "gpui_session_followups"]
+"crates/hyprlayer-desktop/src/features/session/subagents.rs" = ["gpui_transcript", "gpui_session_followups"]
 "crates/hyprlayer-desktop/src/features/session/tab.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/features/session/drafts.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/features/session/kept.rs" = ["@window"]
@@ -96,7 +96,8 @@
 "crates/hyprlayer-desktop/src/features/review/*" = ["@editors", "gpui_goal_card", "gpui_session", "gpui_ready_validate", "gpui_review_restore", "gpui_action_starts", "gpui_archive_on_merge"]
 "crates/hyprlayer-desktop/src/features/quick_settings/*" = ["gpui_archive", "gpui_quick_settings", "gpui_settings"]
 "crates/hyprlayer-desktop/src/features/account/*" = ["gpui_account"]
-"crates/hyprlayer-desktop/src/features/open_in/*" = []
+# Every window's navigation builds Open in, which detects editors.
+"crates/hyprlayer-desktop/src/features/open_in/*" = ["@window"]
 # Every window builds the hosts layer; its own scenarios drive it.
 "crates/hyprlayer-desktop/src/features/hosts/*" = ["@window", "gpui_hosts"]
 "crates/hyprlayer-desktop/src/features/system/*" = ["gpui_system"]
@@ -128,7 +129,7 @@
 "crates/hyprlayer-core/src/terminal/frames.rs" = ["gpui_terminal", "shared_terminal_screen", "shared_terminal_size"]
 "crates/hyprlayer-client/src/account.rs" = ["gpui_account"]
 "crates/hyprlayer-client/src/diagnostics.rs" = []
-"crates/hyprlayer-client/src/editors.rs" = []
+"crates/hyprlayer-client/src/editors.rs" = ["@window"]
 "crates/hyprlayer-client/src/update/*" = ["gpui_updates"]
 "crates/hyprlayer-client/src/bin/*" = []
 # hyprlayer-e2e harness. lib, sandbox, server, journey, cli_assets and flows reach nearly every scenario, so
@@ -200,7 +201,7 @@
 "README.md" = []
 "LICENSE" = []
 "changelog.json" = []
-"crates/hyprlayer-core/src/runtime/release_notes.rs" = []
+"crates/hyprlayer-core/src/runtime/release_notes.rs" = ["gpui_whats_new", "gpui_tour"]
 "crates/hyprlayer-core/src/codex/protocol.rs" = ["lead_codex", "gpui_board_lead", "gpui_sign_in_focus"]
 "crates/hyprlayer-core/src/opencode/driver.rs" = ["opencode_key_edited_outside", "opencode_resume", "reload_mid_turn", "failed_start"]
 "crates/hyprlayer-core/src/opencode/translate.rs" = ["opencode_key_edited_outside", "opencode_resume", "reload_mid_turn", "failed_start"]
