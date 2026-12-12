@@ -13,7 +13,7 @@ use tokio::sync::OwnedMutexGuard;
 use tokio::time::Instant;
 
 use super::antigravity;
-use super::notices::Cut;
+use super::notices::{ChildTurn, Cut};
 use super::pty_agents::{asking, PtyAgents, PtySnapshot, ANTIGRAVITY_ENGINE};
 use super::pty_controls::{self, composing};
 use super::resume::{ResumeCause, Resumed};
@@ -28,7 +28,7 @@ use crate::runtime::sessions::{
     MessageSender, SendContext, SessionLineage, StartStageSessionRequest,
 };
 use crate::runtime::terminals::{CloseTerminalRequest, LaunchAgentRequest, PtyLineage};
-use crate::store::{PtyAgentRow, Session, Workstream};
+use crate::store::{now_ms, PtyAgentRow, Session, Workstream};
 use crate::terminal::{engines, text, PtySession, RingReader};
 
 /// A wait's caller may be gone; the request task still runs to its end, so the end is bounded.
@@ -398,7 +398,7 @@ impl AgentControlService<'_> {
             .child_notices
             .awaiting(session_id, identity.caller.id());
         let outcome = self.wait_session_until(session_id, until, timeout_ms).await;
-        awaiting.returned(returned_idle(&outcome));
+        awaiting.returned(returned_idle(&outcome).then(|| ChildTurn::Opened(now_ms())));
         outcome
     }
 
@@ -1151,7 +1151,13 @@ impl AgentControlService<'_> {
             .child_notices
             .awaiting(terminal_id, identity.caller.id());
         let outcome = self.wait_pty_until(first, until, timeout_ms).await;
-        awaiting.returned(returned_idle(&outcome));
+        let pty_agents = &self.runtime.pty_agents;
+        awaiting.returned(
+            returned_idle(&outcome)
+                .then(|| pty_agents.snapshot(terminal_id))
+                .flatten()
+                .map(|now| ChildTurn::Count(now.turn)),
+        );
         outcome
     }
 

@@ -22,8 +22,8 @@ CONSTANTS
   MaxRestarts,  \* server restarts
   Old,          \* TRUE: the code before the fixes, a broken variant (halting stamped now_ms()
                 \* after is_idle, for any caller; take_halt matched by time)
-  GraceTurn     \* TRUE: finding 4's fix, not in the code (a wait's grace covers only the turn
-                \* end it handed)
+  OldGrace      \* TRUE: the code before finding 4's fix, a broken variant (a wait's grace
+                \* covered any turn end, not just the ones it handed)
 
 Turns == 1..MaxTurns
 Kinds == {"interrupt", "message", "kill"}
@@ -65,8 +65,9 @@ Rev(w, t, c) == [k |-> "rev", w |-> w, at |-> clock + 1, t |-> t, c |-> c]
 Exit(t) == [k |-> "exit", w |-> FALSE, at |-> clock + 1, t |-> t, c |-> None]
 
 \* ChildNotices::awaited, asked about the end of turn t: a live wait, or one that returned idle
-\* within WAIT_GRACE. GraceTurn: the grace covers only the turn end the wait handed.
-Awaited(t) == wlive \/ (grace /= 0 /\ (~GraceTurn \/ t <= grace))
+\* within WAIT_GRACE. The grace covers only the turns that opened before the wait returned
+\* (ChildTurn: a session's opening time, a terminal's count). OldGrace: any turn end.
+Awaited(t) == wlive \/ (grace /= 0 /\ (OldGrace \/ t <= grace))
 
 Init ==
   /\ clock = 0 /\ working = FALSE /\ live = TRUE /\ turn = 0 /\ interrupt = "none"
