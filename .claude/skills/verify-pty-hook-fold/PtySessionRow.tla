@@ -208,14 +208,15 @@ TurnEnds ==
   /\ turn' = "idle"
   /\ UNCHANGED <<alive, sess, began, owed, side, turns>> /\ Unchanged_server
 
-\* /clear (claude) or /new (codex): SessionEnd, then claude's SessionStart with the next session's
-\* id. codex owes that hook to the next prompt; its app-server sends thread/started for the new
-\* thread at once, on the remote's own connection, which the TUI doesn't wait on.
+\* /clear (claude): SessionEnd, then SessionStart with the next session's id. /new or /clear
+\* (codex 0.174, seen on a hooked TUI): no hook at all; the next prompt brings the new session's
+\* SessionStart, and its rollout file appears only then. Its app-server sends thread/started for
+\* the new thread at once, on the remote's own connection, which the TUI doesn't wait on.
 NewSession ==
   /\ AgentReady /\ alive /\ began /\ turn = "idle" /\ sess < MaxSess
   /\ IF Claude
      THEN Emit(<<H("SessionEnd", sess), H("SessionStart", sess + 1)>>) /\ UNCHANGED <<owed, side>>
-     ELSE /\ Emit(<<H("SessionEnd", sess)>>)
+     ELSE /\ UNCHANGED pipe
           /\ owed' = TRUE
           /\ IF Remote
              THEN Cardinality(side) < MaxSide /\ side' = side \cup {[k |-> "started", s |-> sess + 1, tag |-> 0]}
