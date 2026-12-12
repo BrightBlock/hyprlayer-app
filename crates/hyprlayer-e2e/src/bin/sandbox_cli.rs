@@ -5,13 +5,16 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use hyprlayer_e2e::windows_cli::{isolate, route, Route, STORE_DIR};
+use hyprlayer_e2e::windows_cli::{config_file, isolate, route, Route, STORE_DIR};
 use serde_json::{json, Value};
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let words: Option<Vec<&str>> = args.iter().map(|arg| arg.to_str()).collect();
-    let checked = match words.as_deref().map_or(Route::Refuse, route) {
+    let checked = match words
+        .as_deref()
+        .map_or(Route::Refuse, |words| route(words, &appdata()))
+    {
         Route::Passthrough => Ok(()),
         Route::Status => {
             println!("{}", status());
@@ -29,8 +32,12 @@ fn main() -> ExitCode {
     std::process::exit(status.code().unwrap_or(1))
 }
 
+fn appdata() -> PathBuf {
+    PathBuf::from(std::env::var_os("APPDATA").expect("sandbox AppData"))
+}
+
 fn config_dir() -> PathBuf {
-    PathBuf::from(std::env::var_os("APPDATA").expect("sandbox AppData")).join("hyprlayer")
+    appdata().join("hyprlayer")
 }
 
 fn status() -> Value {
@@ -59,14 +66,8 @@ fn prepare(args: &[&str]) -> Result<(), String> {
             store.display()
         ));
     }
-    let path = args
-        .iter()
-        .enumerate()
-        .find_map(|(ix, arg)| match arg.strip_prefix("--config-file") {
-            Some("") => args.get(ix + 1).map(PathBuf::from),
-            Some(rest) => rest.strip_prefix('=').map(PathBuf::from),
-            None => None,
-        })
+    let path = config_file(args, &appdata())?
+        .map(PathBuf::from)
         .unwrap_or_else(|| config_dir().join("config.json"));
     let config = match std::fs::read(&path) {
         // The CLI skips its startup checks over a config it can't parse.
