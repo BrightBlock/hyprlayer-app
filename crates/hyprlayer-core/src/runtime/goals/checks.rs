@@ -687,17 +687,11 @@ async fn run_command(
     timeout_secs: u32,
     cancel: &Notify,
 ) -> (GoalCheckResult, bool) {
-    let LoginCommand {
-        program,
-        args,
-        env,
-        unset,
-    } = login_command(&build_block(command), cwd, env.to_vec()).await;
+    let LoginCommand { program, args } = login_command(&build_block(command));
     let exec = Exec::new(program)
         .args(args)
         .cwd(cwd)
-        .envs(env)
-        .env_remove(unset)
+        .envs(env.iter().cloned())
         .timeout(Duration::from_secs(u64::from(timeout_secs)));
     let started = Instant::now();
     let ran = exec.run_bounded(RING_BYTES, cancel).await;

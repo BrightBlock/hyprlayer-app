@@ -31,7 +31,6 @@ pub struct Exec {
     args: Vec<OsString>,
     cwd: Option<PathBuf>,
     env: Vec<(OsString, OsString)>,
-    unset: Vec<OsString>,
     stdin: Option<Vec<u8>>,
     own_process_group: bool,
     timeout: Duration,
@@ -51,7 +50,6 @@ impl Exec {
             args: Vec::new(),
             cwd: None,
             env: Vec::new(),
-            unset: Vec::new(),
             stdin: None,
             own_process_group: false,
             timeout: DEFAULT_TIMEOUT,
@@ -93,29 +91,6 @@ impl Exec {
         self.env
             .extend(vars.into_iter().map(|(k, v)| (k.into(), v.into())));
         self
-    }
-
-    /// Applied after `env`, so a key in both ends up unset.
-    pub fn env_remove<I, K>(mut self, keys: I) -> Self
-    where
-        I: IntoIterator<Item = K>,
-        K: Into<OsString>,
-    {
-        self.unset.extend(keys.into_iter().map(Into::into));
-        self
-    }
-
-    /// Runs with stdout and stderr discarded and waits only for the process itself, so a
-    /// background job it leaves holding them can't stall the wait. `None` on a timeout or a signal.
-    pub async fn status(self) -> Result<Option<i32>> {
-        let mut child = self.command(false).spawn().map_err(CoreError::Io)?;
-        match tokio::time::timeout(self.timeout, child.wait()).await {
-            Ok(status) => Ok(status?.code()),
-            Err(_) => {
-                let _ = child.start_kill();
-                Ok(None)
-            }
-        }
     }
 
     pub fn timeout(mut self, timeout: Duration) -> Self {
@@ -268,17 +243,17 @@ impl Exec {
         out
     }
 
-    fn command(&self, piped: bool) -> tokio::process::Command {
+    /// A bounded run takes no stdin and always leads its own process group, which is what it kills.
+    fn spawn_child(&self, bounded: bool) -> Result<tokio::process::Child> {
         let mut cmd = tokio::process::Command::new(&self.program);
-        let out = || if piped { Stdio::piped() } else { Stdio::null() };
         cmd.args(&self.args)
-            .stdin(if self.stdin.is_some() && piped {
+            .stdin(if self.stdin.is_some() && !bounded {
                 Stdio::piped()
             } else {
                 Stdio::null()
             })
-            .stdout(out())
-            .stderr(out())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
 
         if let Some(cwd) = &self.cwd {
@@ -288,22 +263,11 @@ impl Exec {
         for (k, v) in &self.env {
             cmd.env(k, v);
         }
-        for key in &self.unset {
-            cmd.env_remove(key);
-        }
+
         #[cfg(windows)]
         {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        cmd
-    }
-
-    /// A bounded run takes no stdin and always leads its own process group, which is what it kills.
-    fn spawn_child(&self, bounded: bool) -> Result<tokio::process::Child> {
-        let mut cmd = self.command(true);
-        if bounded {
-            cmd.stdin(Stdio::null());
         }
 
         #[cfg(unix)]

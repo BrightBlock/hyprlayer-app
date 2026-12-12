@@ -246,7 +246,6 @@ impl TerminalService<'_> {
             rows: req.rows,
             env,
             workstream_id: ws.id.clone(),
-            unset: Vec::new(),
         })
         .map_err(|e| io_context("open pty", e))?;
         Ok(self.register(session).await)
@@ -415,7 +414,6 @@ impl TerminalService<'_> {
             rows: req.rows,
             env,
             workstream_id: "onboarding".into(),
-            unset: Vec::new(),
         })
         .map_err(|e| io_context("open pty", e))?;
         Ok(self.register(session).await)
@@ -423,22 +421,16 @@ impl TerminalService<'_> {
 
     pub async fn open_shell(&self, req: OpenShellTerminalRequest) -> Result<TerminalAttachment> {
         ensure_running(self.runtime)?;
-        let cwd = self.home();
-        let LoginCommand {
-            program,
-            args,
-            env,
-            unset,
-        } = login_command(&req.command, &cwd, self.runtime.child_env().await).await;
+        let LoginCommand { program, args } = login_command(&req.command);
+        let env = self.runtime.child_env().await;
         let session = PtySession::spawn(SpawnTerminal {
             shell: program,
             args,
-            cwd,
+            cwd: self.home(),
             cols: req.cols,
             rows: req.rows,
             env,
             workstream_id: "harness".into(),
-            unset,
         })
         .map_err(|e| io_context("open pty", e))?;
         Ok(self.register(session).await)
@@ -454,27 +446,17 @@ impl TerminalService<'_> {
             .workstreams()
             .hold_unarchived(&req.workstream_id)
             .await?;
-        let cwd = PathBuf::from(&ws.worktree_path);
-        let LoginCommand {
-            program,
-            args,
-            env,
-            unset,
-        } = login_command(
-            &agent_command_line(&req.command, &req.args),
-            &cwd,
-            self.runtime.child_env().await,
-        )
-        .await;
+        let env = self.runtime.child_env().await;
+        let LoginCommand { program, args } =
+            login_command(&agent_command_line(&req.command, &req.args));
         let session = PtySession::spawn(SpawnTerminal {
             shell: program,
             args,
-            cwd,
+            cwd: PathBuf::from(&ws.worktree_path),
             cols: req.cols,
             rows: req.rows,
             env,
             workstream_id: ws.id.clone(),
-            unset,
         })
         .map_err(|e| io_context("open agent pty", e))?;
         Ok(self.register(session).await)
@@ -626,22 +608,16 @@ impl TerminalService<'_> {
             argv.extend(Self::pty_tool_args(stage));
         }
 
-        let cwd = PathBuf::from(&ws.worktree_path);
-        let LoginCommand {
-            program,
-            args,
-            env,
-            unset,
-        } = login_command(&agent_command_line(&engine.command, &argv), &cwd, env).await;
+        let LoginCommand { program, args } =
+            login_command(&agent_command_line(&engine.command, &argv));
         let pty = match PtySession::spawn(SpawnTerminal {
             shell: program,
             args,
-            cwd,
+            cwd: PathBuf::from(&ws.worktree_path),
             cols: req.cols,
             rows: req.rows,
             env,
             workstream_id: ws.id.clone(),
-            unset,
         }) {
             Ok(pty) => pty,
             Err(e) => {
@@ -1098,22 +1074,11 @@ impl TerminalService<'_> {
 
     async fn probe_codex(&self, command: &str, args: &[&str], cwd: &Path) -> Option<String> {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        let LoginCommand {
-            program,
-            args,
-            env,
-            unset,
-        } = login_command(
-            &agent_command_line(command, &args),
-            cwd,
-            self.runtime.child_env().await,
-        )
-        .await;
+        let LoginCommand { program, args } = login_command(&agent_command_line(command, &args));
         Exec::new(program)
             .args(args)
             .cwd(cwd)
-            .envs(env)
-            .env_remove(unset)
+            .envs(self.runtime.child_env().await)
             .timeout(VERSION_PROBE_TIMEOUT)
             .run_unchecked()
             .await
@@ -1641,17 +1606,10 @@ fn system_powershell() -> Option<PathBuf> {
         .filter(|path| path.is_file())
 }
 
-/// `line` (sh syntax; PowerShell on Windows) as the user's login shell would run it in `cwd`
-/// with `env`, which a fish, nu, tcsh or pwsh `$SHELL` can't do itself.
-pub(crate) async fn login_command(
-    line: &str,
-    cwd: &Path,
-    env: Vec<(String, String)>,
-) -> LoginCommand {
-    let shell = default_shell();
-    let probe_env = env.clone();
-    let launch = |program: &Path| Exec::new(program).cwd(cwd).envs(probe_env);
-    login_shell::login_command(&shell, line, launch, env).await
+/// `line` (sh syntax; PowerShell on Windows) under the user's login shell, which a fish, csh or
+/// pwsh `$SHELL` can't parse itself.
+pub(crate) fn login_command(line: &str) -> LoginCommand {
+    login_shell::login_command(&default_shell(), line, false)
 }
 
 #[cfg(test)]
@@ -1713,7 +1671,6 @@ mod tests {
             rows: 24,
             env: vec![],
             workstream_id: "ws".into(),
-            unset: Vec::new(),
         })
         .expect("spawn pty");
         registry.insert("t".into(), session.clone()).await;

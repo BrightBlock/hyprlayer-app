@@ -1,5 +1,5 @@
 use std::ffi::{OsStr, OsString};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,7 +8,7 @@ use tokio::sync::broadcast;
 use hyprlayer_models::RuntimeEvent;
 
 use crate::error::{CoreError, Result};
-use crate::process::login_shell::{self, LoginCommand};
+use crate::process::login_shell::LoginCommand;
 use crate::process::Exec;
 use crate::repo_settings::{self, ScriptSettings};
 use crate::scripts::{self, ScriptKind};
@@ -18,7 +18,7 @@ use crate::terminal::{PtySession, RingReader, SpawnTerminal, TerminalChunk};
 use super::agent_control::lead_scripts::{ScriptSandbox, NOTICE_ENV};
 use super::agent_control::AgentIdentity;
 use super::script_registry::{RunPhase, ScriptRegistry, ScriptRuntime};
-use super::terminals::{default_shell, login_command};
+use super::terminals::login_command;
 use super::HyprlayerRuntime;
 
 const SETUP_TIMEOUT_SECS: u64 = 600;
@@ -107,7 +107,6 @@ struct Launch {
     args: Vec<String>,
     cwd: PathBuf,
     env: Vec<(String, String)>,
-    unset: Vec<String>,
     sandbox: Option<ScriptSandbox>,
 }
 
@@ -164,25 +163,17 @@ impl ScriptService<'_> {
         let augmented = self.runtime.binaries.augmented_path().await;
         Ok(match sandbox {
             None => {
-                let cwd = PathBuf::from(&item.worktree_path);
-                let env = script_env(
-                    item,
-                    port,
-                    &augmented,
-                    self.runtime.environment.overlay_env(),
-                );
-                let LoginCommand {
-                    program,
-                    args,
-                    env,
-                    unset,
-                } = login_command(&scripts::build_block(commands), &cwd, env).await;
+                let LoginCommand { program, args } = login_command(&scripts::build_block(commands));
                 Launch {
                     program,
                     args,
-                    cwd,
-                    env,
-                    unset,
+                    cwd: PathBuf::from(&item.worktree_path),
+                    env: script_env(
+                        item,
+                        port,
+                        &augmented,
+                        self.runtime.environment.overlay_env(),
+                    ),
                     sandbox: None,
                 }
             }
@@ -193,28 +184,7 @@ impl ScriptService<'_> {
                     scripts::ENV_WORKTREE
                 ));
                 let text = |value: OsString| value.to_string_lossy().into_owned();
-                let env: Vec<(String, String)> = script_env(item, port, &augmented, Vec::new())
-                    .into_iter()
-                    .chain(
-                        sandbox
-                            .env()
-                            .map(|(key, value)| (key.to_string(), text(value))),
-                    )
-                    .collect();
-                let shell = default_shell();
-                let probe_env = env.clone();
-                let launch = |program: &Path| {
-                    Exec::new(sandbox.codex())
-                        .cwd(sandbox.home())
-                        .envs(probe_env)
-                        .args(sandbox.args(program))
-                };
-                let LoginCommand {
-                    program,
-                    args,
-                    env,
-                    unset,
-                } = login_shell::login_command(&shell, &block, launch, env).await;
+                let LoginCommand { program, args } = login_command(&block);
                 Launch {
                     program: sandbox.codex().to_path_buf(),
                     args: sandbox
@@ -224,8 +194,14 @@ impl ScriptService<'_> {
                         .chain(args)
                         .collect(),
                     cwd: sandbox.home().to_path_buf(),
-                    env,
-                    unset,
+                    env: script_env(item, port, &augmented, Vec::new())
+                        .into_iter()
+                        .chain(
+                            sandbox
+                                .env()
+                                .map(|(key, value)| (key.to_string(), text(value))),
+                        )
+                        .collect(),
                     sandbox: Some(sandbox),
                 }
             }
@@ -268,7 +244,6 @@ impl ScriptService<'_> {
             args,
             cwd,
             env,
-            unset,
             sandbox,
         } = self.launch(&item, kind, &commands, by).await?;
 
@@ -285,7 +260,6 @@ impl ScriptService<'_> {
             rows,
             env,
             workstream_id: item.id.clone(),
-            unset,
         })
         .map_err(|e| io_context("spawn script pty", e))?;
 
@@ -624,7 +598,6 @@ mod tests {
             rows: 24,
             env: vec![],
             workstream_id: "ws-monitor".into(),
-            unset: Vec::new(),
         })
         .expect("spawn pty");
         scripts
