@@ -1547,7 +1547,7 @@ enum Spawned {
     /// The binary did not serve this app. `child` is set while it still runs.
     Failed {
         outcome: Outcome,
-        child: Option<Child>,
+        child: Option<Box<Child>>,
     },
 }
 
@@ -1602,7 +1602,7 @@ async fn spawn_server(
                             remedy,
                         ),
                     },
-                    child: Some(child),
+                    child: Some(Box::new(child)),
                 };
             }
             SpawnWait::ExitedEarly(status) => {
@@ -1641,7 +1641,7 @@ async fn spawn_server(
                         CANNOT_START,
                         "The Hyprlayer server did not start listening in time.",
                     ),
-                    child: Some(child),
+                    child: Some(Box::new(child)),
                 };
             }
         }
