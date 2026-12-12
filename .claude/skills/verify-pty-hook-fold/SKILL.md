@@ -176,10 +176,15 @@ Hooks out of order (`-async`):
    `idle_prompt` Notification after the next prompt idles a running turn
    (:1535). A late `PermissionRequest`, `permission_prompt` Notification or
    `PreToolUse(AskUserQuestion)` after its call's `PostToolUse` leaves an
-   ask nothing ends. A late `Stop` or `PostToolUse` from the old session
-   after `SessionStart` brings back its reply or plan, and a claude hook
-   from the old session starts a transcript read tagged with the new
-   session. Every `-async` rule fails but `RowMatchesLive`: the row
+   ask nothing ends. A late hook from the old session after `SessionStart`
+   used to bring back its reply or plan, and a claude hook from it started a
+   transcript read tagged with the new session; now a hook naming a session
+   the agent has left folds only its turn (`speaks_for`,
+   `without_session_data`), and a read is tagged with the session its hook
+   names. That closes `PtySessionRow-claude-async.SessionDataFresh`.
+   `-codex-async.SessionDataFresh` still fails on a late first
+   `SessionStart`: folded after `/new`'s `thread/started`, it puts the old
+   session back, and nothing tells it from a real new session. Every other `-async` rule fails but `RowMatchesLive`: the row
    follows the live agent whatever order its hooks land in. This needs a
    hook to outlive its 500 ms budget, or parallel tool calls' hooks to race.
 

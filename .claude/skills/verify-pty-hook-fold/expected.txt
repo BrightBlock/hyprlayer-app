@@ -34,7 +34,7 @@ PASS PtyAskFold-codex-decline.FirstPromptLands
 FAIL PtyAskFold-codex-decline.AnsweredNotAsking         # finding 10: no screen or hook says the ask was allowed
 FAIL PtyAskFold-codex-decline.NeverAnswered             # not a rule: must FAIL (the path is reachable)
 PASS PtySessionRow-claude-async.TypeOK
-FAIL PtySessionRow-claude-async.SessionDataFresh        # finding 8
+PASS PtySessionRow-claude-async.SessionDataFresh
 PASS PtySessionRow-claude-async.RowMatchesLive
 FAIL PtySessionRow-claude-async.ResumeMatchesCut        # findings 7, 8
 FAIL PtySessionRow-claude-async.ResumesItsConversation  # findings 7, 8
@@ -66,7 +66,7 @@ PASS PtySessionRow-claude-fixed.ResumeSettles
 FAIL PtySessionRow-claude-fixed.NeverResumed            # not a rule: must FAIL (the path is reachable)
 FAIL PtySessionRow-claude-fixed.NeverReopened           # not a rule: must FAIL (an idle agent comes back)
 PASS PtySessionRow-codex-async.TypeOK
-FAIL PtySessionRow-codex-async.SessionDataFresh         # finding 8
+FAIL PtySessionRow-codex-async.SessionDataFresh         # finding 8: a late first SessionStart after /new's thread/started puts the old session back
 PASS PtySessionRow-codex-async.RowMatchesLive
 FAIL PtySessionRow-codex-async.ResumeMatchesCut         # findings 7, 8
 FAIL PtySessionRow-codex-async.ResumesItsConversation   # findings 7, 8

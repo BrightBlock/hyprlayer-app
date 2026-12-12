@@ -736,7 +736,11 @@ impl PtyAgents {
         if before.title.is_some() && entry.agent.title.is_none() {
             entry.title_tries = 0;
         }
-        entry.reply = whole_reply(entry.reply.take(), &entry.agent, signal);
+        let own = speaks_for(signal, &entry.agent);
+        entry.reply = match own {
+            true => whole_reply(entry.reply.take(), &entry.agent, signal),
+            false => entry.reply.take(),
+        };
         if fold_turn(&mut entry.agent, before.state, signal, now_ms()) {
             entry.turn += 1;
             // Once the resumed agent runs a new turn, a re-run task matching a pre-restart screen
@@ -745,17 +749,13 @@ impl PtyAgents {
         }
         let hook_mode = remote.as_ref().is_none_or(|r| !r.mode_reported());
         fold_status(&mut entry.agent, signal, hook_mode);
-        let rollout = signal
-            .transcript_path
-            .as_ref()
+        let transcript = signal.transcript_path.as_ref().filter(|_| own);
+        let session = signal_session(signal).or(entry.agent.provider_session_id.as_deref());
+        let session = session.map(str::to_string);
+        let rollout = transcript
             .filter(|_| entry.agent.engine_id == "codex" && remote.is_none())
-            .map(|path| {
-                let session = entry.agent.provider_session_id.clone();
-                (entry.rollout.clone(), PathBuf::from(path), session)
-            });
-        let claude_tasks = signal
-            .transcript_path
-            .as_ref()
+            .map(|path| (entry.rollout.clone(), PathBuf::from(path), session.clone()));
+        let claude_tasks = transcript
             .filter(|_| {
                 entry.agent.engine_id == CLAUDE_ENGINE
                     && matches!(
@@ -763,10 +763,7 @@ impl PtyAgents {
                         "UserPromptSubmit" | "PostToolUse" | "Stop" | "StopFailure" | "Interrupt"
                     )
             })
-            .map(|path| {
-                let session = entry.agent.provider_session_id.clone();
-                (entry.claude_tasks.clone(), PathBuf::from(path), session)
-            });
+            .map(|path| (entry.claude_tasks.clone(), PathBuf::from(path), session));
         let tasks_changed = entry.pending_tasks != tasks_before;
         if entry.agent != before {
             self.publish(entry, terminal_id, &before);
@@ -1247,6 +1244,31 @@ fn plan_progress(plan: &[PlanStep]) -> Option<Option<TaskProgress>> {
     (!events.is_empty()).then(|| list.tasks().progress())
 }
 
+/// The session a signal names, if it names one.
+fn signal_session(signal: &AgentSignal) -> Option<&str> {
+    signal.session_id.as_deref().filter(|id| !id.is_empty())
+}
+
+/// Whether a folded signal belongs to the session the agent is in. A hook from before `/clear`
+/// can land after the new `SessionStart`; it names the session it came from.
+fn speaks_for(signal: &AgentSignal, agent: &PtyAgent) -> bool {
+    signal_session(signal).is_none_or(|id| agent.provider_session_id.as_deref() == Some(id))
+}
+
+/// A hook from a session the agent has left still says what the process is doing, but its
+/// reply, plan, background tasks and transcript are that session's.
+fn without_session_data(signal: &AgentSignal) -> AgentSignal {
+    AgentSignal {
+        last_assistant_message: None,
+        plan: None,
+        task_started: None,
+        task_stopped: None,
+        pending_tasks: None,
+        transcript_path: None,
+        ..signal.clone()
+    }
+}
+
 /// Starts the turn clock on a prompt or on entering a turn from rest, keeps it through asks, and
 /// stops it at rest. True when the signal started a turn.
 fn fold_turn(agent: &mut PtyAgent, before: PtyAgentState, signal: &AgentSignal, now: f64) -> bool {
@@ -1487,6 +1509,14 @@ fn fold(
         agent.provider_session_id = None;
         *session_id_captured = false;
     }
+    let foreign;
+    let signal = match speaks_for(signal, agent) {
+        true => signal,
+        false => {
+            foreign = without_session_data(signal);
+            &foreign
+        }
+    };
     if let Some(tasks) = signal.plan.as_deref().and_then(plan_progress) {
         agent.tasks = tasks;
     }
@@ -1834,6 +1864,39 @@ mod tests {
             &dead,
             &mut finished,
             signal,
+        );
+    }
+
+    #[test]
+    fn a_late_hook_from_the_last_session_folds_its_turn_but_none_of_its_data() {
+        let mut claude = agent(PtyAgentState::Working);
+        let (mut asks, mut captured) = (Vec::new(), false);
+        let (mut pending, mut finished) = (Vec::new(), HashSet::new());
+        let late = |event: &str| AgentSignal {
+            event: event.into(),
+            session_id: Some("p0".into()),
+            last_assistant_message: Some("the old session's reply".into()),
+            task_started: Some(AgentTask {
+                id: "b1".into(),
+                label: "sleep 60".into(),
+            }),
+            ..Default::default()
+        };
+        fold(
+            &mut claude,
+            &mut asks,
+            &mut captured,
+            &mut pending,
+            &HashSet::new(),
+            &mut finished,
+            &late("Stop"),
+        );
+        assert_eq!(claude.provider_session_id.as_deref(), Some("p1"));
+        assert_eq!(claude.state, PtyAgentState::Idle, "the turn still folds");
+        assert_eq!(claude.last_reply, None, "session p0's reply shows on p1");
+        assert!(
+            pending.is_empty(),
+            "session p0's background task shows on p1"
         );
     }
 
@@ -3520,6 +3583,101 @@ mod tests {
         let after = listed_progress(agents).map(|(d, t, _)| (d, t));
         rt.shutdown().await;
         assert_eq!(after, None, "session s1's list shows on session s2");
+    }
+
+    /// A hook from before `/clear` that the server folds after the new SessionStart names the
+    /// old session and the old transcript.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_late_hook_from_the_last_session_reads_nothing_into_the_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tasked_agent(dir.path(), "t-late", CLAUDE_ENGINE, None).await;
+        let agents = &rt.pty_agents;
+        let transcript = dir.path().join("old.jsonl");
+        std::fs::write(
+            &transcript,
+            include_str!("../../../tests/fixtures/pty_tasks/claude_todo_in_progress.jsonl"),
+        )
+        .unwrap();
+        agents.apply("t-late", &started("s1"));
+        agents.apply("t-late", &started("s2"));
+        agents.apply(
+            "t-late",
+            &AgentSignal {
+                event: "PostToolUse".into(),
+                tool_name: Some("TodoWrite".into()),
+                session_id: Some("s1".into()),
+                transcript_path: Some(transcript.display().to_string()),
+                ..Default::default()
+            },
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let after = listed_progress(agents).map(|(d, t, _)| (d, t));
+        rt.shutdown().await;
+        assert_eq!(after, None, "session s1's transcript shows on session s2");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_late_codex_plan_from_the_last_session_leaves_the_new_one_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tasked_agent(dir.path(), "t-plan", "codex", None).await;
+        let agents = &rt.pty_agents;
+        agents.apply("t-plan", &started("p2"));
+        agents.apply(
+            "t-plan",
+            &AgentSignal {
+                session_id: Some("p1".into()),
+                ..plan_signal(&[("in_progress", "Inspect"), ("pending", "Fix")])
+            },
+        );
+        assert_eq!(
+            listed_progress(agents),
+            None,
+            "session p1's plan shows on session p2"
+        );
+        agents.apply(
+            "t-plan",
+            &AgentSignal {
+                session_id: Some("p2".into()),
+                ..plan_signal(&[("in_progress", "Ship")])
+            },
+        );
+        assert_eq!(listed_progress(agents), Some((0, 1, Some("Ship".into()))));
+        rt.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_late_codex_hook_from_the_last_session_reads_no_rollout_into_the_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tasked_agent(dir.path(), "t-late-ro", "codex", None).await;
+        let agents = &rt.pty_agents;
+        let rollout = dir.path().join("rollout-p1.jsonl");
+        std::fs::write(
+            &rollout,
+            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":\
+             {\"last_token_usage\":{\"total_tokens\":90000},\"model_context_window\":200000}}}\n",
+        )
+        .unwrap();
+        agents.apply("t-late-ro", &started("p2"));
+        agents.apply(
+            "t-late-ro",
+            &AgentSignal {
+                event: "PostToolUse".into(),
+                session_id: Some("p1".into()),
+                tool_name: Some("Bash".into()),
+                transcript_path: Some(rollout.display().to_string()),
+                ..Default::default()
+            },
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let context = agents.snapshot("t-late-ro").unwrap().agent.status.context;
+        rt.shutdown().await;
+        assert_eq!(
+            context, None,
+            "session p1's token count shows on session p2"
+        );
     }
 
     /// claude keeps its session id on a fresh relaunch (resume.rs: `filter(|_| resume || claude)`),

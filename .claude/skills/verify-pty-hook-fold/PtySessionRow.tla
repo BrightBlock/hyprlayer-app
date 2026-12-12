@@ -108,11 +108,13 @@ Write ==
 (* ---------------- apply and fold, pty_agents.rs:707, :1425 ---------------- *)
 
 \* A claude hook on UserPromptSubmit, PostToolUse or Stop starts a transcript read of its own
-\* transcript_path, tagged with the session the entry is in once folded (:761-787); it lands only
-\* while the entry is still in that session (:1002). An embedded codex's hook starts a rollout
-\* read, tagged the same way (:753-760); one with its app-server starts none.
+\* transcript_path, tagged with the session the hook names (signal_session); it lands only
+\* while the entry is still in that session (read_claude_tasks). An embedded codex's hook starts a
+\* rollout read, tagged the same way; one with its app-server starts none. A hook naming another
+\* session than the entry is in once folded (speaks_for) starts no read.
 Reads(h, p) ==
-  IF Claude
+  IF h.s # p THEN {}
+  ELSE IF Claude
   THEN IF h.ev \in {"UserPromptSubmit", "PostToolUse", "Stop"}
        THEN {[k |-> "read", s |-> h.s, tag |-> p]} ELSE {}
   ELSE IF Remote THEN {}
@@ -129,9 +131,12 @@ Deliver ==
                    [] h.ev \in {"UserPromptSubmit", "PostToolUse"} -> "Working"
                    [] h.ev = "Stop" -> "Idle"
                    [] h.ev = "SessionEnd" -> "Exited"
-           r1 == IF h.ev = "Stop" THEN h.s ELSE IF new THEN 0 ELSE reply
-           \* codex's update_plan rides its PostToolUse (signal.plan, :1477).
-           t1 == IF ~Claude /\ h.ev = "PostToolUse" THEN h.s ELSE IF new THEN 0 ELSE tasks
+           \* A hook from a session the entry has left carries none of its data
+           \* (without_session_data): only its turn folds.
+           own == h.s = p1
+           r1 == IF h.ev = "Stop" /\ own THEN h.s ELSE IF new THEN 0 ELSE reply
+           \* codex's update_plan rides its PostToolUse (signal.plan).
+           t1 == IF ~Claude /\ h.ev = "PostToolUse" /\ own THEN h.s ELSE IF new THEN 0 ELSE tasks
            c1 == IF new THEN 0 ELSE ctx
            rd == Reads(h, p1)
        IN /\ Cardinality(side \cup rd) <= MaxSide
