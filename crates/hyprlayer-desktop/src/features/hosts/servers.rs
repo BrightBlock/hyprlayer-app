@@ -275,7 +275,7 @@ impl ServersPage {
             })).collect::<Vec<_>>(),
             "autostart": {
                 "on": h.autostart_on,
-                "detail": autostart_detail(h.autostart_on, h.autostart.as_ref()),
+                "detail": autostart_detail(h.autostart_on, h.connected_host(cx).as_deref(), h.autostart.as_ref()),
             },
         })
     }
@@ -283,7 +283,7 @@ impl ServersPage {
     fn render_autostart(&self, cx: &mut Context<Self>) -> AnyElement {
         let h = self.hosts.read(cx);
         let on = h.autostart_on;
-        let detail = autostart_detail(on, h.autostart.as_ref());
+        let detail = autostart_detail(on, h.connected_host(cx).as_deref(), h.autostart.as_ref());
         let hosts = self.hosts.clone();
         let flip = click(move |_, cx| hosts.update(cx, |h, cx| h.set_autostart(!on, cx)));
         card(cx)
@@ -756,10 +756,13 @@ impl Render for ServersPage {
 
 const PICK_UP: &str = "and agents that were working pick up where they stopped";
 
-/// What the autostart switch says under its title, for the server connected.
-fn autostart_detail(on: bool, state: Option<&AutostartState>) -> String {
-    let host = state.and_then(|s| s.host.as_deref());
-    match (on, host, state.map(|s| &s.status)) {
+/// What the autostart switch says under its title, for the server connected: `host` is its
+/// host's label, `None` for this machine's. `state` speaks only for the server it was applied to.
+fn autostart_detail(on: bool, host: Option<&str>, state: Option<&AutostartState>) -> String {
+    let status = state
+        .filter(|s| s.host.as_deref() == host)
+        .map(|s| &s.status);
+    match (on, host, status) {
         (false, _, _) => "Your servers start when Hyprlayer opens.".into(),
         (true, None, Some(AutostartStatus::Unavailable(why))) => {
             format!("This machine's server can't start at login: {why}.")
@@ -988,27 +991,53 @@ mod tests {
             status,
         };
         assert_eq!(
-            autostart_detail(false, Some(&state(None, AutostartStatus::On))),
+            autostart_detail(false, None, Some(&state(None, AutostartStatus::On))),
             "Your servers start when Hyprlayer opens."
         );
-        assert!(autostart_detail(true, None)
+        assert!(autostart_detail(true, None, None)
             .starts_with("This machine's server starts when you log in"));
         let why = AutostartStatus::Unavailable("systemd isn't running".into());
         assert_eq!(
-            autostart_detail(true, Some(&state(None, why))),
+            autostart_detail(true, None, Some(&state(None, why.clone()))),
             "This machine's server can't start at login: systemd isn't running."
         );
-        assert!(
-            autostart_detail(true, Some(&state(Some("devbox"), AutostartStatus::On)))
-                .starts_with("devbox's server starts when devbox boots")
-        );
+        assert!(autostart_detail(
+            true,
+            Some("devbox"),
+            Some(&state(Some("devbox"), AutostartStatus::On))
+        )
+        .starts_with("devbox's server starts when devbox boots"));
         let no_linger = AutostartStatus::AtLogin {
             remedy: Some("sudo loginctl enable-linger dev".into()),
         };
         assert_eq!(
-            autostart_detail(true, Some(&state(Some("devbox"), no_linger))),
+            autostart_detail(
+                true,
+                Some("devbox"),
+                Some(&state(Some("devbox"), no_linger))
+            ),
             "devbox's server starts when you log in there. To start it when devbox boots, run \
              `sudo loginctl enable-linger dev` there."
         );
+    }
+
+    /// A debug build never applies, and an apply lands after the switch: the line follows the
+    /// connection, and an earlier server's outcome says nothing about this one.
+    #[test]
+    fn the_autostart_line_names_the_connected_server() {
+        assert!(autostart_detail(true, Some("devbox"), None)
+            .starts_with("devbox's server starts when devbox boots"));
+        let here = AutostartState {
+            host: None,
+            status: AutostartStatus::Unavailable("systemd isn't running".into()),
+        };
+        assert!(autostart_detail(true, Some("devbox"), Some(&here))
+            .starts_with("devbox's server starts when devbox boots"));
+        let there = AutostartState {
+            host: Some("devbox".into()),
+            status: AutostartStatus::On,
+        };
+        assert!(autostart_detail(true, None, Some(&there))
+            .starts_with("This machine's server starts when you log in"));
     }
 }
