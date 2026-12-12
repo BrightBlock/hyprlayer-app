@@ -89,6 +89,8 @@ pub struct HostOptions {
     pub password: Option<&'static str>,
     /// The server at its version-keyed path, as on a provisioned host.
     pub install: bool,
+    /// `e2e`'s login shell, in place of bash: one the image installs, such as `/usr/bin/fish`.
+    pub login_shell: Option<&'static str>,
 }
 
 impl Default for HostOptions {
@@ -98,6 +100,7 @@ impl Default for HostOptions {
             platform: Platform::Native,
             password: None,
             install: true,
+            login_shell: None,
         }
     }
 }
@@ -244,6 +247,9 @@ impl RemoteHost {
             .args(["exec", "--interactive", "--user", "e2e", &host.name, "sh", "-c"])
             .arg("mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat > ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys")
             .stdin_bytes(&public));
+        if let Some(shell) = options.login_shell {
+            docker(&["exec", &host.name, "usermod", "--shell", shell, "e2e"]);
+        }
         if options.install {
             docker(&[
                 "cp",
