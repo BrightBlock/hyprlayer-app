@@ -76,16 +76,6 @@ pub(crate) async fn keep_for_relaunch(
     recover_late_hold(rt, session_id, &nonce).await;
 }
 
-/// Gives `to` what hyprlayer told `from` and it never read, still held until `to` reads it.
-pub(crate) async fn reassign_notices(rt: &HyprlayerRuntime, from: &str, to: &str) {
-    let (db, from_id, to_id) = (rt.db.clone(), from.to_string(), to.to_string());
-    if let Err(e) =
-        blocking(move || db.reassign_held(&from_id, &to_id, &notice_author().client_id)).await
-    {
-        tracing::warn!("session {from}: its held messages did not move to {to}: {e}");
-    }
-}
-
 pub(crate) async fn has_notices(rt: &HyprlayerRuntime, session_id: &str) -> bool {
     let (db, sid) = (rt.db.clone(), session_id.to_string());
     blocking(move || db.held_messages(&sid))
@@ -488,7 +478,7 @@ mod tests {
         keep_for_relaunch(&rt, "lead", "REPORT", notice_author()).await;
         let nonce = rt.db.held_messages("lead").unwrap()[0].nonce.clone();
 
-        reassign_notices(&rt, "lead", "successor").await;
+        rt.db.hand_over_lead("lead", "successor").unwrap();
         assert_eq!(rt.db.held_messages("successor").unwrap().len(), 1);
         release(&rt, "lead", &nonce).await;
 
