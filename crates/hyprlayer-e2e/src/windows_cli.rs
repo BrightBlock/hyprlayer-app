@@ -126,4 +126,3 @@ fn names_the_home(value: &Value) -> bool {
         _ => false,
     }
 }
-

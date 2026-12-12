@@ -388,4 +388,3 @@ fn first_difference(expected: &str, actual: &str) -> Option<(usize, String, Stri
         }
     }
 }
-

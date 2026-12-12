@@ -126,7 +126,6 @@ fn loopback_url(input: &str) -> Option<reqwest::Url> {
     })
 }
 
-
 #[derive(Clone)]
 pub struct Seen {
     pub method: String,
