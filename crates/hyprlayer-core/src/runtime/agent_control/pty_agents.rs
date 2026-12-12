@@ -775,7 +775,8 @@ impl PtyAgents {
             self.read_rollout(terminal_id, tail, path, session);
         }
         if let Some((tail, path, session)) = claude_tasks {
-            self.read_claude_tasks(terminal_id, tail, path, session);
+            let turn_end = matches!(signal.event.as_str(), "Stop" | "StopFailure" | "Interrupt");
+            self.read_claude_tasks(terminal_id, tail, path, session, turn_end);
         }
         let started = signal
             .session_id
@@ -976,12 +977,17 @@ impl PtyAgents {
         tail: Arc<Mutex<ClaudeTaskTail>>,
         path: PathBuf,
         session: Option<String>,
+        turn_end: bool,
     ) {
         let agents = self.clone();
         let id = terminal_id.to_string();
         tokio::task::spawn_blocking(move || {
             let mut tail = lock(&tail);
-            let delta = match tail.read(&path) {
+            let read = match turn_end {
+                true => tail.read_turn_end(&path),
+                false => tail.read(&path),
+            };
+            let delta = match read {
                 Ok(delta) => delta,
                 Err(e) => {
                     tracing::debug!("claude transcript {} unread: {e}", path.display());
