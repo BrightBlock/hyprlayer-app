@@ -1,0 +1,196 @@
+------------------------------ MODULE PtyReopen ------------------------------
+(* One PTY agent's tab across a server stop or crash and the tab's Restart.     *)
+(* The server brings back the agents it stored (resume.rs resume_after_restart, *)
+(* resume_pty under the terminal's resume lock, relaunch); the desktop's Restart *)
+(* launches the conversation again in a new terminal (pty.rs relaunch, stream.rs *)
+(* relaunch), and that launch replaces the stored agent holding the conversation *)
+(* (terminals.rs supersede, under the same lock). A person may /clear, which     *)
+(* moves the agent to a new conversation, or close the tab (terminals.rs close). *)
+(* Each step is one indivisible code step; the hook fold and the row writer are  *)
+(* PtySessionRow's, so here the row follows the live agent at once.              *)
+EXTENDS Integers, FiniteSets
+
+CONSTANTS
+  Locked,       \* supersede and the server's resume take the terminal's resume lock
+  Follows,      \* the tab keeps the session its agent reports (agent.rs follow_session);
+                \* FALSE: as before, the session list_pty_agents gives for a running agent
+                \* (pty.rs resuming), else the one its launch reported
+  HandOver,     \* a Restart resuming a named conversation leaves the old PTY to supersede
+                \* (stream.rs hands_over); FALSE: it closes the old PTY first, as before
+  IdleStays,    \* the restarted server brings back only agents cut off mid-turn, as before
+  MaxRestarts,
+  MaxClicks
+
+Terms == 1..2   \* 1: the tab's first launch; 2: the terminal its Restart opens
+New == 2
+Sess == 1..2    \* /clear moves the agent from conversation 1 to 2
+NoRow == [has |-> FALSE, sess |-> 0, reply |-> 0]
+Row(s, r) == [has |-> TRUE, sess |-> s, reply |-> r]
+
+VARIABLES
+  up,        \* the server runs
+  proc,      \* [Terms -> BOOLEAN]: an agent process runs under the terminal
+  row,       \* [Terms -> row]: the terminal's pty_agents row
+  lock,      \* [Terms -> "free" | "srv"]: the server's resume holds the terminal's lock
+  held,      \* [Terms -> row]: the row that resume read, which its launch upserts
+  pending,   \* terminals the restarted server has yet to bring back
+  cur,       \* the conversation the person last had the agent in
+  replies,   \* [Sess -> 0..2]: each conversation's last reply, from its transcript (0: none)
+  tab,       \* [term, sess, launch]: the tab's terminal (0: none), the session its agent
+             \* reported, and the one its launch reported
+  desk,      \* the Restart in flight: [at |-> "idle" | "launch", sess]
+  closed, restarts, clicks
+
+vars == <<up, proc, row, lock, held, pending, cur, replies, tab, desk, closed, restarts, clicks>>
+
+RowType == [has: BOOLEAN, sess: 0..2, reply: 0..2]
+TypeOK ==
+  /\ up \in BOOLEAN /\ proc \in [Terms -> BOOLEAN] /\ row \in [Terms -> RowType]
+  /\ lock \in [Terms -> {"free", "srv"}] /\ held \in [Terms -> RowType]
+  /\ pending \subseteq Terms /\ cur \in Sess /\ replies \in [Sess -> 0..2]
+  /\ tab.term \in 0..2 /\ tab.sess \in Sess /\ tab.launch \in Sess
+  /\ desk.at \in {"idle", "launch"} /\ closed \in BOOLEAN
+
+Init ==
+  /\ up = TRUE /\ proc = [t \in Terms |-> t = 1]
+  /\ row = [t \in Terms |-> IF t = 1 THEN Row(1, 0) ELSE NoRow]
+  /\ lock = [t \in Terms |-> "free"] /\ held = [t \in Terms |-> NoRow]
+  /\ pending = {} /\ cur = 1 /\ replies = [s \in Sess |-> 0]
+  /\ tab = [term |-> 1, sess |-> 1, launch |-> 1]
+  /\ desk = [at |-> "idle", sess |-> 0]
+  /\ closed = FALSE /\ restarts = 0 /\ clicks = 0
+
+Free(t) == Locked => lock[t] = "free"
+
+(* ---------------- the agent and its person ---------------- *)
+
+\* A turn ends with a reply, in the conversation the agent is in.
+Turn ==
+  /\ up /\ \E t \in Terms:
+       /\ proc[t]
+       /\ replies' = [replies EXCEPT ![row[t].sess] = row[t].sess]
+       /\ row' = [row EXCEPT ![t].reply = row[t].sess]
+  /\ UNCHANGED <<up, proc, lock, held, pending, cur, tab, desk, closed, restarts, clicks>>
+
+\* /clear in the tab: a new conversation with no reply; the tab hears the agent's report.
+Clear ==
+  /\ up /\ ~closed /\ desk.at = "idle" /\ cur = 1
+  /\ \E t \in Terms:
+       /\ proc[t] /\ tab.term = t /\ row[t].sess = 1
+       /\ row' = [row EXCEPT ![t] = Row(2, 0)]
+       /\ tab' = [tab EXCEPT !.sess = 2]
+  /\ cur' = 2
+  /\ UNCHANGED <<up, proc, lock, held, pending, replies, desk, closed, restarts, clicks>>
+
+\* The person closes the tab: terminals.rs close, under the resume lock, kills it and drops its row.
+CloseTab ==
+  /\ up /\ ~closed /\ desk.at = "idle" /\ tab.term # 0 /\ Free(tab.term)
+  /\ proc' = [proc EXCEPT ![tab.term] = FALSE]
+  /\ row' = [row EXCEPT ![tab.term] = NoRow]
+  /\ closed' = TRUE /\ tab' = [tab EXCEPT !.term = 0]
+  /\ UNCHANGED <<up, lock, held, pending, cur, replies, desk, restarts, clicks>>
+
+(* ---------------- the server ---------------- *)
+
+\* A stop or a crash: every agent dies with it, its rows stay (server_stopping, release), and a
+\* Restart's launch in flight fails.
+Down ==
+  /\ up /\ restarts < MaxRestarts
+  /\ up' = FALSE /\ proc' = [t \in Terms |-> FALSE]
+  /\ lock' = [t \in Terms |-> "free"] /\ held' = [t \in Terms |-> NoRow] /\ pending' = {}
+  /\ desk' = [at |-> "idle", sess |-> 0] /\ restarts' = restarts + 1
+  /\ UNCHANGED <<row, cur, replies, tab, closed, clicks>>
+
+\* resume_after_restart reads every stored row once a client is back.
+Up ==
+  /\ ~up /\ up' = TRUE
+  /\ pending' = {t \in Terms : row[t].has}
+  /\ UNCHANGED <<proc, row, lock, held, cur, replies, tab, desk, closed, restarts, clicks>>
+
+\* resume_pty takes the terminal's resume lock and reads its row (stored); a row gone (a closed
+\* tab, a superseded agent) brings back nothing. Before the fix only a turn cut short came back,
+\* and this model's agent is idle when the server stops (PtySessionRow covers the cut turn).
+ServerReads(t) ==
+  /\ up /\ t \in pending /\ Free(t)
+  /\ pending' = pending \ {t}
+  /\ IF row[t].has /\ ~proc[t] /\ ~IdleStays
+     THEN lock' = [lock EXCEPT ![t] = "srv"] /\ held' = [held EXCEPT ![t] = row[t]]
+     ELSE UNCHANGED <<lock, held>>
+  /\ UNCHANGED <<up, proc, row, cur, replies, tab, desk, closed, restarts, clicks>>
+
+\* relaunch: launch_agent under the same id, upserting the row it read, then the lock goes. The
+\* tab showing it follows (agent.rs follow_agent → come_back) and hears its session.
+ServerLaunches(t) ==
+  /\ up /\ lock[t] = "srv"
+  /\ proc' = [proc EXCEPT ![t] = TRUE]
+  /\ row' = [row EXCEPT ![t] = held[t]]
+  /\ lock' = [lock EXCEPT ![t] = "free"] /\ held' = [held EXCEPT ![t] = NoRow]
+  /\ tab' = IF tab.term = t THEN [tab EXCEPT !.sess = held[t].sess] ELSE tab
+  /\ UNCHANGED <<up, pending, cur, replies, desk, closed, restarts, clicks>>
+
+(* ---------------- the desktop's Restart ---------------- *)
+
+\* The person clicks Restart, whatever the tab shows. It resumes the session the tab holds. With
+\* HandOver it closes nothing yet; before, it closed the old PTY first (terminal_close, which
+\* drops the row), under that terminal's resume lock.
+Click ==
+  /\ up /\ ~closed /\ desk.at = "idle" /\ clicks < MaxClicks /\ tab.term # 0
+  /\ LET listed == proc[tab.term]
+         s == IF Follows \/ listed THEN tab.sess ELSE tab.launch
+     IN desk' = [at |-> "launch", sess |-> s]
+  /\ IF HandOver
+     THEN UNCHANGED <<proc, row, tab>>
+     ELSE /\ Free(tab.term)
+          /\ proc' = [proc EXCEPT ![tab.term] = FALSE]
+          /\ row' = [row EXCEPT ![tab.term] = NoRow]
+          /\ tab' = [tab EXCEPT !.term = 0]
+  /\ clicks' = clicks + 1
+  /\ UNCHANGED <<up, lock, held, pending, cur, replies, closed, restarts>>
+
+\* launch_agent resuming desk.sess: supersede takes the lock of the stored agent holding that
+\* conversation, kills it and drops its row, and the new launch takes its reply; then the new
+\* terminal starts, and the tab shows it.
+DeskLaunches ==
+  /\ up /\ desk.at = "launch"
+  /\ LET holders == {t \in Terms : row[t].has /\ row[t].sess = desk.sess}
+         took(t) == IF t = 0 THEN 0 ELSE row[t].reply
+     IN \E t \in IF holders = {} THEN {0} ELSE holders:
+          /\ t # 0 => Free(t)
+          /\ LET gone == IF t = 0 THEN {} ELSE {t}
+             IN /\ proc' = [u \in Terms |-> IF u = New THEN TRUE ELSE IF u \in gone THEN FALSE ELSE proc[u]]
+                /\ row' = [u \in Terms |-> IF u = New THEN Row(desk.sess, took(t))
+                                           ELSE IF u \in gone THEN NoRow ELSE row[u]]
+  /\ tab' = [term |-> New, sess |-> desk.sess, launch |-> desk.sess]
+  /\ desk' = [at |-> "idle", sess |-> 0]
+  /\ UNCHANGED <<up, lock, held, pending, cur, replies, closed, restarts, clicks>>
+
+Next ==
+  \/ Turn \/ Clear \/ CloseTab \/ Down \/ Up \/ Click \/ DeskLaunches
+  \/ \E t \in Terms: ServerReads(t) \/ ServerLaunches(t)
+  \/ UNCHANGED vars
+
+Spec == Init /\ [][Next]_vars
+
+(* ---------------- The rules ---------------- *)
+
+Settled == up /\ pending = {} /\ (\A t \in Terms: lock[t] = "free") /\ desk.at = "idle"
+
+\* Never two agents for the one tab, whatever the server's resume and the tab's Restart do.
+OneAgent == Cardinality({t \in Terms : proc[t]}) <= 1
+
+\* Once the server is back and nothing is in flight, an open tab runs its agent: a server stop or
+\* crash closes no tab.
+OpenTabsComeBack == Settled /\ ~closed => \E t \in Terms: proc[t] /\ tab.term = t
+
+\* A closed tab's agent never comes back.
+ClosedStaysDown == closed => \A t \in Terms: ~proc[t]
+
+\* Every agent that runs is in the conversation the person last had it in.
+ResumesItsConversation == \A t \in Terms: proc[t] => row[t].sess = cur
+
+\* Once settled, a running agent shows its conversation's last reply.
+KeepsItsReply == Settled => \A t \in Terms: proc[t] => row[t].reply = replies[row[t].sess]
+
+\* Not a rule: it must FAIL, which shows an agent runs again after a restart.
+NeverBack == ~(restarts > 0 /\ \E t \in Terms: proc[t])
+================================================================================

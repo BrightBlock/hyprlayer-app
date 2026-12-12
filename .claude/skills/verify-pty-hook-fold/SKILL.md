@@ -1,11 +1,11 @@
 ---
 name: verify-pty-hook-fold
-description: Model-check, with TLA+, how the server folds a hooked PTY agent's (claude or codex) hook signals into its state and its stored row. It shows asking exactly while an ask is open, settles Idle after Stop, Interrupt or a cancelled ask, never reads Working at rest, pastes its first prompt, keeps a new session's data apart from the last one's, and its stored row says what the live agent shows, so a restart resumes the turn it cut, in its own conversation. Use before merging a change to agent_control/pty_agents.rs (apply, fold, fold_turn, asking, settles, unprompt, answered, startup_prompt, note_input, settle, publish, emit, save_entry, next_saved, PtyStore, report_status, read_rollout, read_claude_tasks, thread_started, register, release, server_stopping), codex_remote.rs's thread/started and tokenUsage (notified, replaced_by), store/pty_agents.rs (sync_pty_agent, upsert_pty_agent), resume.rs (restart_skip, relaunch, resume_after_restart), terminals.rs's seed from the stored row, spawn.rs's first_prompt, prompts.rs's answer_screen, claude_tasks.rs, rollout.rs, the hook side (hook.rs run_hook, report_agent_signal, inject.rs CLAUDE_HOOK_EVENTS and CODEX_HOOK_EVENTS). Also use whenever a PTY agent stays asking, Working at rest, Idle mid-turn, never gets its first prompt, shows another session's reply, tasks or context, or a restart resumes the wrong turn or conversation.
+description: Model-check, with TLA+, how the server folds a hooked PTY agent's (claude or codex) hook signals into its state and its stored row. It shows asking exactly while an ask is open, settles Idle after Stop, Interrupt or a cancelled ask, never reads Working at rest, pastes its first prompt, keeps a new session's data apart from the last one's, and its stored row says what the live agent shows, so a restart resumes the turn it cut, in its own conversation, and an open tab's agent comes back after a server stop or crash, once, in the conversation it was in, while a closed tab's stays down. Use before merging a change to agent_control/pty_agents.rs (apply, fold, fold_turn, asking, settles, unprompt, answered, startup_prompt, note_input, settle, publish, emit, save_entry, next_saved, PtyStore, report_status, read_rollout, read_claude_tasks, thread_started, register, release, server_stopping), codex_remote.rs's thread/started and tokenUsage (notified, replaced_by), store/pty_agents.rs (sync_pty_agent, upsert_pty_agent), resume.rs (restart_skip, relaunch, resume_after_restart, resume_pty, ResumeCause), terminals.rs's seed from the stored row and supersede, close and end_agent, the desktop's PTY Restart (hyprlayer-desktop terminal/view stream.rs relaunch, hands_over, retire; agent.rs follow_agent, reconcile_agent, follow_session; session_extras/pty.rs restart), spawn.rs's first_prompt, prompts.rs's answer_screen, claude_tasks.rs, rollout.rs, the hook side (hook.rs run_hook, report_agent_signal, inject.rs CLAUDE_HOOK_EVENTS and CODEX_HOOK_EVENTS). Also use whenever a PTY agent stays asking, Working at rest, Idle mid-turn, never gets its first prompt, shows another session's reply, tasks or context, or a restart resumes the wrong turn or conversation, leaves an open tab at "[agent exited]", or runs two agents on one conversation.
 ---
 
 # Verify the PTY hook fold
 
-Two TLA+ models, each checked by TLC over every interleaving of its steps, up
+Three TLA+ models, each checked by TLC over every interleaving of its steps, up
 to the bounds in its `.cfg`. They model one server-launched PTY agent, claude
 or codex, whose hooks report to the server over one short connection each
 (`hook.rs` `run_hook`). They check what the server makes of those reports.
@@ -24,6 +24,14 @@ or codex, whose hooks report to the server over one short connection each
   (`restart_skip`, `relaunch`, the entry seeded from the row, the owed nudge).
   For codex it models its app-server's `thread/started`, which starts `/new`'s
   session (`thread_started`), and its `tokenUsage` context.
+- `PtyReopen.tla` covers one agent's tab across a server stop or crash and
+  the tab's Restart. It models the server bringing back every stored agent
+  (`resume_after_restart` → `resume_pty` under the terminal's resume lock →
+  `relaunch`), the desktop's Restart launching the conversation again in a
+  new terminal (`stream.rs` `relaunch`), that launch replacing the stored
+  agent holding the conversation (`terminals.rs` `supersede`, under the same
+  lock), `/clear`, and a person closing the tab (`close`). The hook fold and
+  the row writer are `PtySessionRow`'s; here the row follows the agent at once.
 
 Each model runs in several configs, one `.cfg` each:
 
@@ -35,6 +43,10 @@ Each model runs in several configs, one `.cfg` each:
 | `-claude-crash` | `PtySessionRow`: a restart may also be a crash, which loses the writer's queue. |
 | `-claude-async`, `-codex-async` | Hooks folded in any order, and parallel tool calls. That happens when a hook's report outlives `REPORT_BUDGET` (500 ms, hook.rs:20): the hook exits, the agent goes on, and the server may fold it later, behind newer hooks on other connections. |
 | `-claude-fixed` | `PtySessionRow` with crashes and `Fixed = TRUE`: finding 7's suggested crash-safe turn flag. Every rule passes, so the crash failures are not artifacts of the model. |
+| `PtyReopen` | The code: the resume lock (`Locked`), the tab following its agent's session (`Follows`), a Restart of a named conversation handing the old PTY over (`HandOver`), and idle agents brought back (`IdleStays = FALSE`). |
+| `PtyReopen-main` | Main before findings 12-14 were fixed (`Follows`, `HandOver` FALSE, `IdleStays` TRUE): it fails as the live check did. |
+| `PtyReopen-launch-session`, `-close-first`, `-idle-stays` | The code with one of findings 12, 13 or 14 put back. |
+| `PtyReopen-unlocked` | The code without the resume lock: the server's relaunch and the tab's Restart race (finding 15). |
 
 ## The rules
 
@@ -50,8 +62,13 @@ Each model runs in several configs, one `.cfg` each:
 | `PtySessionRow.ResumeMatchesCut` | A restart resumes the agent exactly when the stop or crash cut a turn the server knew was running. | A cut turn stays dead, or a finished one gets a "carry on" nudge. |
 | `PtySessionRow.ResumesItsConversation` | A restart resumes the conversation the agent was last in. | The agent resumes an older conversation than the one it was in. |
 | `PtySessionRow.ResumeSettles` | A resumed agent at rest, its TUI up, doesn't read Starting. | The tab reads "starting" until the person's next prompt, and a spawner's waits never see it ready. |
+| `PtyReopen.OneAgent` | One tab never has two agents running, whatever the server's resume and the tab's Restart do. | Two claudes or codexes write one conversation. |
+| `PtyReopen.OpenTabsComeBack` | Once the server is back and nothing is in flight, an open tab runs its agent. | Every tab reads "[agent exited]" after a server restart. |
+| `PtyReopen.ClosedStaysDown` | A closed tab's agent never comes back. | An agent the person closed runs on unseen. |
+| `PtyReopen.ResumesItsConversation` | Every agent that runs is in the conversation the person last had it in. | A Restart after `/clear` resumes the conversation before it. |
+| `PtyReopen.KeepsItsReply` | Once settled, a running agent shows its conversation's last reply. | A Restart blanks the tab's reply. |
 | `*.TypeOK` | The variables stay in their domains. | None, it only guards the model. |
-| `PtyAskFold.NeverAnswered`, `PtySessionRow.NeverResumed` | Not rules. Each must FAIL, which shows the model reaches an answered ask or a restart resume, so the rules above can't pass for want of one. | A rule that passes because nothing reaches what it checks. |
+| `PtyAskFold.NeverAnswered`, `PtySessionRow.NeverResumed`, `PtySessionRow.NeverReopened`, `PtyReopen.NeverBack` | Not rules. Each must FAIL, which shows the model reaches an answered ask, a restart resume, an idle agent's reopen, or an agent back after a restart, so the rules above can't pass for want of one. | A rule that passes because nothing reaches what it checks. |
 
 "Once every hook has landed" (`Quiescent`) means no hook, read or report in
 flight, no settle armed, no answer landing, and nothing left for
@@ -81,7 +98,8 @@ tmpfs. `OUT=dir` picks the directory: each failing rule's TLC output is in
 `$OUT/<Config>.<Rule>/tlc.out`. `check.sh PtyAskFold` runs one model and skips
 the comparison. The whole check took 89 s with 4 workers and a 4g heap on a 32-core
 Linux box. The largest config, `PtySessionRow-claude-async`, has 7.1 million
-distinct states, and every other config has 2 million or fewer.
+distinct states, and every other config has 2 million or fewer. `PtyReopen`'s
+configs have about a thousand each.
 
 **Read every result with the pstack `/statechart` skill.** Give it the spec
 and the config's `.cfg`. It prints each broken rule as its shortest path in
@@ -215,6 +233,44 @@ A resumed codex sits at Starting (`ResumeSettles`):
     goes `Idle` and nothing is cleared. An embedded codex has no such
     signal: `PtySessionRow-codex-embedded.ResumeSettles`, an expected FAIL.
 
+A tab across a server restart and its Restart (`PtyReopen`; the live check of
+`ad230052d`, failures 1, 3 and 4):
+
+12. **Was a bug (desktop): a Restart after `/clear` and a server restart
+    resumed the conversation before `/clear`.** The tab kept only the session
+    its launch reported, and Restart (`pty.rs` `resuming`) borrowed the
+    agent's newer session only from `list_pty_agents`, which lists live agents.
+    Once the server restart killed it, the stopped agent was listed nowhere,
+    so Restart resumed the launch session, and `supersede` (which matches on
+    the conversation) missed the agent the server had brought back on the
+    newer one: two agents (`PtyReopen-launch-session`). Now the tab follows
+    every session its agent reports (`agent.rs` `follow_session`, from
+    `follow_agent` and `reconcile_agent`) and Restart resumes that one.
+13. **Was a bug (desktop and server): a Restart lost the conversation's reply
+    and tasks.** The desktop closed the old PTY as it launched the new one,
+    and `close` drops the row, so `supersede` found nothing to hand over; and
+    `supersede` dropped what it found anyway. Now a Restart that resumes a
+    named conversation leaves the old PTY in place until the new launch
+    returns (`stream.rs` `hands_over`, `retire`, `launch_replacing`), and
+    `supersede` hands the replaced row's title, reply, tasks and context to
+    the new agent (`terminals.rs` `Superseded`). `PtyReopen-close-first`.
+14. **Was a bug (server): an open tab's idle agent stayed down after a server
+    stop or crash.** `resume_after_restart` brought back only a turn the stop
+    cut (`restart_skip`'s `Skip::Idle`). A stop or crash closes no tab, and
+    only an open tab keeps its row (`end_agent` drops a closed or killed
+    agent's, `release` one that exited), so every idle row is an open tab.
+    Now an idle row comes back as a person's Restart brings it
+    (`ResumeCause::Reopen`): its own conversation, no nudge, no resume
+    counted, with the bar's model, effort and mode. `PtyReopen-idle-stays`,
+    and `PtySessionRow`'s `NeverReopened` FAILs to show the path is reached.
+15. **Guarded: the server's relaunch and the tab's Restart race.** A person
+    may click Restart while the restarted server brings the same agent back.
+    `resume_pty` holds the terminal's resume lock from reading the row to the
+    launch, and `supersede` takes it before replacing the agent, so one waits
+    for the other and the later one replaces the earlier: one agent. Without
+    the lock, both run (`PtyReopen-unlocked`). The tab may show
+    "[agent exited]" for a moment before it follows the server's relaunch.
+
 Suggested fixes for what is left. `Fixed = TRUE` in `PtySessionRow-claude-fixed`
 models the one for 7 and passes:
 
@@ -248,7 +304,10 @@ git diff --stat ad230052d7b44842c25a5e50485f38dd185bb54b -- \
   crates/hyprlayer-core/src/runtime/agent_control/codex_remote.rs \
   crates/hyprlayer-core/src/runtime/terminals.rs \
   crates/hyprlayer-core/src/store/pty_agents.rs \
-  crates/hyprlayer-server/src/hook.rs
+  crates/hyprlayer-server/src/hook.rs \
+  crates/hyprlayer-desktop/src/features/terminal/view/stream.rs \
+  crates/hyprlayer-desktop/src/features/terminal/view/agent.rs \
+  crates/hyprlayer-desktop/src/features/session_extras/pty.rs
 ```
 
 Anything listed means: read the diff against the tables below. These do not
@@ -263,8 +322,11 @@ These do: what any fold arm does to `state` or `asks`; which events
 `first_prompt` pastes; what a `SessionStart` with a new id clears, and when `thread_started`
 sends one; what
 `next_saved`, `save_entry` or `sync_pty_agent` write or keep; whether a read
-or report checks the session; the shutdown order; and what `restart_skip`,
-`relaunch` or the seed in `terminals.rs` take from the row.
+or report checks the session; the shutdown order; what `restart_skip`,
+`relaunch` or the seed in `terminals.rs` take from the row; which rows
+`resume_after_restart` brings back; what `supersede`, `close` or `end_agent`
+drop and under which lock; and which session a tab's Restart resumes and when
+it ends the old PTY.
 
 `PtyAskFold.tla`:
 
@@ -292,6 +354,18 @@ or report checks the session; the shutdown order; and what `restart_skip`,
 | `Down(FALSE)` | a crash: the writer's channel is lost |
 | `Up` | `resume_after_restart` (resume.rs:742) → `restart_skip` (:72) → `relaunch` (:260, `record_pty_resume` :306) → `launch_agent` seeding the entry from the row (terminals.rs:696-732) with `nudge_owed`; a codex with its app-server gets `loaded` in flight (`CodexRemote::resume`) |
 
+`PtyReopen.tla`:
+
+| Model action | Code (at the sync commit) |
+|---|---|
+| `Turn`, `Clear` | a turn's reply and `/clear`'s new session, as `PtySessionRow` folds them; the tab hears `PtyAgentChanged` (`agent.rs` `follow_agent` → `follow_session`) |
+| `CloseTab` | `terminals.rs` `close` → `end_agent(Ended::Closed)`, under the resume lock: kills the PTY, drops the row |
+| `Down` | `shutdown` → `server_stopping`, or a crash: every PTY dies, rows stay |
+| `Up`, `ServerReads(t)` | `resume_after_restart` (resume.rs:755) → `restart_skip` (:72; `None` → Restart, `Skip::Idle` → Reopen) → `resume_pty` (:155) takes the lock and reads the row |
+| `ServerLaunches(t)` | `relaunch` (:262) → `launch_agent` under the same id, then the lock goes; the tab follows (`follow_agent`, `come_back`) |
+| `Click` | the tab's Restart: `pty.rs` `restart` → `stream.rs` `relaunch` (:96), resuming the tab's session; `hands_over` (:90) keeps the old PTY, else `close` first |
+| `DeskLaunches` | `launch_agent` (terminals.rs:465) → `supersede` (:374) under the holder's lock, taking its row; then `launch_replacing` (stream.rs:148) ends the old PTY |
+
 Granularity: an action is one step only where the code makes it one. That
 means one `apply` under the entries lock, one settle wake, one
 `answered`, or one writer op. `answer_screen`'s `choose_with` and its
@@ -308,7 +382,7 @@ folds it on its own connection.
 - In order, the agent's next step waits until the server folded its last
   hook. That holds while each report answers within `REPORT_BUDGET`. Beyond
   that, see `-async`.
-- Out of both: hooks lost outright (a report that never reaches the server
+- Out of `PtyAskFold` and `PtySessionRow`: hooks lost outright (a report that never reaches the server
   outside a restart), the codex app-server and its status, Antigravity's
   screen watcher, held messages and their drain, `owe_prompt` and
   `last_reply_stale`, background tasks (`pending_tasks`, `dead_task_ids`,
@@ -327,6 +401,12 @@ folds it on its own connection.
   until the next save. Also a hook folded between `server_stopping`'s flush
   and the PTY kill, a resumed conversation forked under a new id, and the
   upsert on launch (it keeps the turn and resume count).
+- `PtyReopen`: 2 server restarts, 1 Restart click, 2 conversations (one
+  `/clear`), 2 terminals. The agent is idle when the server stops (a cut turn
+  is `PtySessionRow`'s). Out of it: spawned children (they come back the
+  same way, with their launch mode), a resumed conversation no longer on disk
+  (it starts fresh, as a person's Restart does), rows past `MAX_PTY_RESUMES`
+  or too deep (they stay down), and the desktop's other relaunches.
 - A PASS covers these bounds only.
 
 ## Real bug or modeling error?
@@ -339,9 +419,12 @@ model to make it pass. If a step is impossible in the code, the model is
 wrong: fix the action, re-run, and say what you changed. Examples: the agent
 moves on before the server folded its hook in an in-order config, or a
 minute-long timer fires inside a two-second window. Three such fixes went
-into this model. The ask stays open until the allowed call's `PostToolUse`
+into `PtyAskFold`. The ask stays open until the allowed call's `PostToolUse`
 is sent (`allowed`). The agent waits on its hooks in order (`AgentReady`).
-The `idle_prompt` Notification comes only after the settle ran.
+The `idle_prompt` Notification comes only after the settle ran. In
+`PtySessionRow`, `begun` (the session the rules expect a restart to resume)
+also takes the session claude's first statusLine names before its
+`SessionStart` folds, as `report_status` sets it.
 
 ## When a change is intended
 
@@ -384,6 +467,14 @@ The `idle_prompt` Notification comes only after the settle ran.
      its `begun'`).
    - `PtySessionRow-codex.SessionDataFresh`: `tokenUsage` lands whatever
      its thread (drop `psid = x.s` in `Land`'s `"usage"` arm).
+   - `PtyReopen`: each mutation config is a break of the code config:
+     `-launch-session` (`Follows = FALSE`) fails `OneAgent`,
+     `ResumesItsConversation` and `KeepsItsReply`; `-close-first`
+     (`HandOver = FALSE`) fails `OpenTabsComeBack` and `KeepsItsReply`;
+     `-idle-stays` fails `OpenTabsComeBack`; `-unlocked` fails `OneAgent`.
+   - `PtySessionRow-claude.ResumesItsConversation` still fails with a
+     statusLine landing whatever its session after `begun` took the first
+     statusLine's session (rechecked).
    - The rest fail on the code itself (findings 7, 8 and 9, and 3 under
      `-codex-decline`), and 7 passes under `-claude-fixed`.
 3. Run `check.sh`. Update `expected.txt` only for a rule whose verdict the

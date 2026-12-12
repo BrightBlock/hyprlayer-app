@@ -40,7 +40,7 @@ const EXIT_LINES: usize = 6;
 /// Why a stored agent stays exited after a restart.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Skip {
-    /// It wasn't mid-turn: the tab's Restart, or a message from its spawner, resumes it.
+    /// It wasn't mid-turn, so it comes back with no first turn (`ResumeCause::Reopen`).
     Idle,
     Archived,
     NoConversation,
@@ -137,6 +137,9 @@ pub(crate) enum ResumeCause {
     /// A person's Restart: no first turn, and the restart resume count starts over. With no
     /// conversation to resume, the agent starts fresh.
     User,
+    /// A restart's agent that was idle: a server stop or crash closes no tab, so it comes back
+    /// as a person's Restart would bring it.
+    Reopen,
 }
 
 pub(crate) enum Resumed {
@@ -230,10 +233,9 @@ impl AgentControlService<'_> {
                 &PtyAgentRow {
                     working: true,
                     resumes: 0,
-                    provider_session_id: row
-                        .provider_session_id
-                        .clone()
-                        .or_else(|| matches!(cause, ResumeCause::User).then(String::new)),
+                    provider_session_id: row.provider_session_id.clone().or_else(|| {
+                        matches!(cause, ResumeCause::User | ResumeCause::Reopen).then(String::new)
+                    }),
                     ..row.clone()
                 },
                 archived,
@@ -258,7 +260,7 @@ impl AgentControlService<'_> {
 
     /// Launches a stored agent under its own id; the caller holds its resume lock.
     async fn relaunch(&self, row: PtyAgentRow, cause: ResumeCause) -> Result<Resumed> {
-        let user = matches!(cause, ResumeCause::User);
+        let user = matches!(cause, ResumeCause::User | ResumeCause::Reopen);
         let _slot = match &row.spawned_by {
             Some(parent) => Some(
                 self.admit_child(parent, "the agent that spawned it")
@@ -320,11 +322,19 @@ impl AgentControlService<'_> {
             mode,
         });
         // A child stored before every spawn named its mode.
-        let permission_mode = row.launch.permission_mode.clone().or_else(|| {
+        let launched_mode = row.launch.permission_mode.clone().or_else(|| {
             row.spawned_by
                 .is_some()
                 .then(|| permission_mode_flag(mode).to_string())
         });
+        // The bar's picks since launch, as a tab's Restart keeps them; a child keeps its spawner's mode.
+        let picked = &row.status;
+        let permission_mode = match row.spawned_by {
+            Some(_) => launched_mode,
+            None => picked.permission_mode.clone().or(launched_mode),
+        };
+        let model = picked.model.clone().or_else(|| row.launch.model.clone());
+        let effort = picked.effort.clone().or_else(|| row.launch.effort.clone());
         let (_, launched) = self
             .runtime
             .terminals()
@@ -335,6 +345,8 @@ impl AgentControlService<'_> {
                     session_id,
                     resume,
                     permission_mode,
+                    model,
+                    effort,
                     ..row.launch.clone()
                 },
                 cols,
@@ -382,7 +394,7 @@ impl AgentControlService<'_> {
             ResumeCause::Restart if row.working => Some(nudge_text()),
             ResumeCause::Restart => Some(background_nudge_text(&row.pending_tasks)),
             ResumeCause::Message(text) => Some(text),
-            ResumeCause::User => None,
+            ResumeCause::User | ResumeCause::Reopen => None,
         };
         if let Some(text) = text {
             super::spawn::send_first_prompt(agents, terminal_id, text);
@@ -737,8 +749,9 @@ fn watch_start(runtime: Weak<HyprlayerRuntime>, row: PtyAgentRow, session: Arc<P
     });
 }
 
-/// After a restart: every stored agent cut off mid-turn resumes, once a client's environment is
-/// back so its binaries resolve as they did; the rest stay exited.
+/// After a restart, once a client's environment is back so binaries resolve as they did: every
+/// stored agent comes back, since a closed tab or a killed agent keeps no row. One cut off
+/// mid-turn resumes its turn; an idle one comes back with none.
 pub(crate) async fn resume_after_restart(runtime: &Weak<HyprlayerRuntime>) {
     let Some(rt) = runtime.upgrade() else {
         return;
@@ -751,7 +764,7 @@ pub(crate) async fn resume_after_restart(runtime: &Weak<HyprlayerRuntime>) {
             return;
         }
     };
-    if !rows.iter().any(PtyAgentRow::needs_restart_resume) {
+    if rows.is_empty() {
         return;
     }
     let mut arrived = rt.overlay_arrived.subscribe();
@@ -782,26 +795,30 @@ pub(crate) async fn resume_after_restart(runtime: &Weak<HyprlayerRuntime>) {
                 continue;
             }
         };
-        let skip = restart_skip(&row, archived, max_depth);
-        let outcome = match skip {
-            Some(skip) => Ok(Resumed::Skipped(skip)),
-            None => {
+        let cause = match restart_skip(&row, archived, max_depth) {
+            None => Ok(ResumeCause::Restart),
+            Some(Skip::Idle) => Ok(ResumeCause::Reopen),
+            Some(skip) => Err(skip),
+        };
+        let outcome = match cause {
+            Err(skip) => Ok(Resumed::Skipped(skip)),
+            Ok(cause) => {
                 due += 1;
-                control
-                    .resume_pty(&row.terminal_id, ResumeCause::Restart)
-                    .await
+                control.resume_pty(&row.terminal_id, cause).await
             }
         };
         match outcome {
             Ok(Resumed::Launched) => resumed += 1,
             Ok(Resumed::Live) | Ok(Resumed::Skipped(Skip::Idle)) => {}
+            // Its tab was closed while the server waited for a client.
+            Err(_) if matches!(control.row(&row.terminal_id).await, Ok(None)) => {}
             Ok(Resumed::Skipped(Skip::Archived)) => rt.pty_agents.forget(&row.terminal_id),
             Ok(Resumed::Skipped(skip)) => control.not_resumed(&row, &skip.reason()).await,
             // The try is counted, so a resume that keeps failing runs out like one that keeps dying.
             Err(e) => report_not_resumed(&rt, &row, &format!("its resume failed: {e}"), None).await,
         }
     }
-    tracing::info!("resumed {resumed} of {due} PTY agent(s) the last server stopped mid-turn");
+    tracing::info!("brought back {resumed} of {due} PTY agent(s) the last server left");
 }
 
 #[cfg(test)]
@@ -1135,6 +1152,44 @@ mod tests {
             assert!(argv[1].contains(&format!("--session-id {SID}")), "{argv:?}");
             assert!(!argv[1].contains("--resume"), "{argv:?}");
             assert!(rt.pty_agents.snapshot(&id).is_some());
+            rt.shutdown().await;
+        }
+
+        /// A server shutdown or crash closes no tab: an idle agent comes back in its own
+        /// conversation, on the model its bar picked, owed no turn and counting no resume.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn an_open_tab_comes_back_after_a_server_restart() {
+            let root = tempfile::tempdir().unwrap();
+            let rt = test_runtime(root.path()).await;
+            let id = stored_agent(&rt, root.path()).await;
+            let row = rt.db.pty_agent(&id).unwrap().unwrap();
+            rt.db.delete_pty_agent(&id).unwrap();
+            rt.db
+                .upsert_pty_agent(&PtyAgentRow {
+                    working: false,
+                    launch: PtyLaunchSession {
+                        model: Some("haiku".into()),
+                        ..Default::default()
+                    },
+                    status: hyprlayer_models::PtyAgentStatus {
+                        model: Some("claude-sonnet-5-5".into()),
+                        ..Default::default()
+                    },
+                    ..row
+                })
+                .unwrap();
+            rt.overlay_arrived.send_replace(true);
+            super::super::resume_after_restart(&rt.handle).await;
+            assert!(eventually(|| launches(root.path()).len() == 1).await);
+            let argv = launches(root.path());
+            assert!(argv[0].contains(&format!("--resume {SID}")), "{argv:?}");
+            assert!(argv[0].contains("--model claude-sonnet-5-5"), "{argv:?}");
+            let snapshot = rt.pty_agents.snapshot(&id).expect("back under its own id");
+            assert!(
+                !snapshot.prompt_owed,
+                "an idle agent gets no carry-on nudge"
+            );
+            assert_eq!(rt.db.pty_agent(&id).unwrap().unwrap().resumes, 0);
             rt.shutdown().await;
         }
 

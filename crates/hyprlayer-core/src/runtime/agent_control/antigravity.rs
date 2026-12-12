@@ -2470,7 +2470,7 @@ finally:
             "resumed agent finished its recovery turn cleanly"
         );
 
-        // Restart #2: old pre-restart task-9 was retired, so the now-idle agent stays exited!
+        // Restart #2: old pre-restart task-9 was retired, so the now-idle agent comes back with no nudge.
         rt2.pty_agents.server_stopping();
         let row_after_recovery = rt2.db.pty_agent(&tid).unwrap().unwrap();
         assert!(!row_after_recovery.working);
@@ -2482,18 +2482,26 @@ finally:
         rt2.shutdown().await;
         drop(rt2);
 
+        let submitted = read_jsonl(&log_dir.join("submitted.jsonl")).len();
         let rt3 = open_runtime(root.path(), true).await;
         let _ = rt3.overlay_arrived.send(true);
         resume::resume_after_restart(&rt3.handle).await;
-        assert!(rt3.pty_agents.snapshot(&tid).is_none());
-        let stopped = rt3.agent_control().list_stopped_pty_agents().await.unwrap();
-        assert_eq!(stopped.len(), 1);
-        assert_eq!(stopped[0].terminal_id, tid);
-        assert!(stopped[0]
+        let snap = rt3
+            .pty_agents
+            .snapshot(&tid)
+            .expect("an idle agent's open tab comes back");
+        assert!(snap
+            .agent
             .last_reply
             .as_deref()
             .is_some_and(|r| r.starts_with("reply to:")));
-        assert_eq!(stopped[0].status.context, Some(status_ctx));
+        assert_eq!(snap.agent.status.context, Some(status_ctx));
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(
+            read_jsonl(&log_dir.join("submitted.jsonl")).len(),
+            submitted,
+            "an idle agent is owed no turn"
+        );
         rt3.shutdown().await;
     }
 }
