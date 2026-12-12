@@ -1,0 +1,13 @@
+[package]
+name = "xtask"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The desktop release: preflight, cut, build, sign, notarize and publish (cargo xtask)"
+
+[dependencies]
+anyhow = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"

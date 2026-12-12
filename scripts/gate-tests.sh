@@ -7,7 +7,7 @@ set -euo pipefail
 
 [[ ${HL_GATE_LOCKED:-} == 1 ]] || HL_GATE_LOCKED=1 exec perl "$(dirname "$0")/gate-lock.pl" run bash "$0" "$@"
 cd "$(dirname "$0")/.."
-EXCLUDED=(hyprlayer-app hyprlayer-ui hyprlayer-desktop)
+EXCLUDED=(hyprlayer-app hyprlayer-ui hyprlayer-desktop xtask)
 WORKSPACE=(--workspace "${EXCLUDED[@]/#/--exclude=}")
 if [[ ${1:-} == --dry-run ]]; then
   echo "gate packages (cargo nextest run ${WORKSPACE[*]}):"

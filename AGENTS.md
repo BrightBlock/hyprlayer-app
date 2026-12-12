@@ -19,8 +19,17 @@ run --run-ignored all`, which adds the container tier and the desktop's ssh sign
 needs Docker and cargo-nextest 0.9.145+ (`brew install cargo-nextest`). It tests the server's crates, not Tauri
 (`hyprlayer-app`) or the GPUI crates. `release.sh`, which still publishes Tauri, then runs
 `scripts/gate-tests-tauri.sh`'s Tauri bindings export alone, brings `bindings.ts` back and fails on drift; the GPUI
-release (`scripts/desktop/release.sh`) doesn't.
+release (`cargo xtask release`) doesn't.
 One gate runs per host at a time: `scripts/gate-lock.pl` refuses a second while one holds its lock.
+
+**The desktop release is `cargo xtask`** (`xtask/`, out of the gate and never published): `cargo xtask preflight
+rc` checks everything a release needs in seconds, `cargo xtask release <rc|promote|patch|x.y.z>` cuts, gates,
+builds, signs, notarizes and publishes, `release resume` carries on one that stopped, and `--dry-run` prints
+each command instead of running it. It runs from a plain ssh session: signing uses the release keychain that
+`cargo xtask setup-mac-signing` makes once, never the login keychain. Every signing or personal value (identity,
+notary key, website repo, authors) comes from the environment or `~/.config/hyprlayer-release/release.env`;
+none is written in the repo, and `pnpm lint`'s `check-private.mjs` rejects identities, team ids, key file
+names and personal emails in tracked files. See `docs/RELEASING-desktop.md`.
 
 **Lean testing** (the Mac and the test hosts are shared). Implementers run `scripts/e2e.sh affected`: it runs only
 the E2E and gpui scenarios the branch's own changes reach, per `crates/hyprlayer-e2e/affected.toml`, and any
@@ -113,7 +122,7 @@ regenerate and commit `bindings.ts`. On the frontend,
 `unwrap(commands.yourCommand(...))` from `src/lib/ipc.ts` throws the typed error.
 
 **Server versioning.** Changes under `crates/hyprlayer-{server,core,models,proto}`
-need a server version bump before release (`release.sh` enforces it). Raise
+need a server version bump before release (`release.sh` and `cargo xtask preflight` enforce it). Raise
 `MIN_SERVER_VERSION` only when the app depends on the change;
 `scripts/check-server-compat.mjs` (in `pnpm lint` and `release.sh`) fails when an
 RPC the app calls is missing or different at `server-v<MIN_SERVER_VERSION>`. Its

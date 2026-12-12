@@ -11,6 +11,7 @@ members = [
     "crates/hyprlayer-server",
     "crates/hyprlayer-e2e",
     "crates/ghostty-vt",
+    "xtask",
 ]
 
 [workspace.package]

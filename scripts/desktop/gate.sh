@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The desktop release gate's Rust half: format, clippy and tests for the GPUI client's crates, the packaged
 # build, the GPUI E2E tier, and scripts/gate-tests.sh's server tests, since a desktop release also publishes the
-# server. Tauri stays out. scripts/desktop/release.sh runs it on the Linux test host from macOS.
+# server. Tauri stays out. `cargo xtask gate` runs it on the Linux test host from macOS.
 set -euo pipefail
 
 [[ ${HL_GATE_LOCKED:-} == 1 ]] || HL_GATE_LOCKED=1 exec perl "$(dirname "$0")/../gate-lock.pl" run bash "$0" "$@"

@@ -248,7 +248,7 @@ mod tests {
 
     use super::*;
 
-    /// `scripts/desktop/publish.sh`'s manifest for `version`.
+    /// `cargo xtask release`'s manifest for `version`.
     fn manifest(version: &str) -> serde_json::Value {
         let base = format!("https://github.com/o/r/releases/download/v{version}");
         let asset = |name: String, signature: &str| serde_json::json!({ "signature": signature, "url": format!("{base}/{name}") });

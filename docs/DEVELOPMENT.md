@@ -82,7 +82,7 @@ It is a build without the `packaged` feature, so it never checks for updates and
 never updates the server on its own. The build bakes in the profile through
 `HYPRLAYER_DESKTOP_IDENTIFIER`. Every name comes from
 `packaging/desktop/names.dev.env`, read over the release's `names.env`. macOS
-builds through `scripts/desktop/build-macos.sh --dev`, Linux through
+builds through `cargo xtask build-macos --dev`, Linux through
 `scripts/desktop/compile.sh`, and the versions take the same `+dev.<count>.<sha>`
 stamp as the Tauri dev install (`scripts/desktop/dev-version.sh`).
 `--remote` and `--restart-when-idle` work as they do for the Tauri app. The

@@ -666,9 +666,9 @@ describe("labels", () => {
   });
 
   it("derives a person from an invited address", () => {
-    expect(collaboratorFor("maya.ortiz@brightblock.ai")).toEqual({
+    expect(collaboratorFor("maya.ortiz@example.com")).toEqual({
       name: "maya ortiz",
-      email: "maya.ortiz@brightblock.ai",
+      email: "maya.ortiz@example.com",
       role: "Editor",
     });
     expect(initialsOf("Maya Ortiz")).toBe("MO");

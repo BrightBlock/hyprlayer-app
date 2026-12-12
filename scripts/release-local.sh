@@ -5,15 +5,41 @@ cd "$(dirname "$0")/.."
 
 RELEASES_REPO="BrightBlock/hyprlayer-app"
 TAP_REPO="BrightBlock/homebrew-tap"
-WEBSITE_REPO="jtsiros/hyprlayer.dev"
 WEBSITE_MANIFEST_PATH="public/updates/latest.json"
 WEBSITE_CHANGELOG_PATH="public/updates/changelog.json"
 CASK_PATH="Casks/hyprlayer-desktop.rb"
 SIGNING_KEY_PATH="${TAURI_SIGNING_PRIVATE_KEY_PATH:-$HOME/.tauri/hyprlayer_updater.key}"
-APPLE_SIGNING_IDENTITY="${APPLE_SIGNING_IDENTITY:-Developer ID Application: JON TSIROS (V6KMPZJD7H)}"
-APPLE_API_KEY="${APPLE_API_KEY:-JUMDZ7DQF5}"
-APPLE_API_ISSUER="${APPLE_API_ISSUER:-4724564e-817f-4077-8b88-b4411b7978e9}"
-APPLE_API_KEY_PATH="${APPLE_API_KEY_PATH:-$HOME/.tauri/AuthKey_JUMDZ7DQF5.p8}"
+# The release config `cargo xtask setup-mac-signing` writes (`cargo xtask help` lists the variables): the
+# environment wins over release.env, and nothing personal has a default here.
+RELEASE_CONFIG="${HYPRLAYER_RELEASE_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/hyprlayer-release}"
+RELEASE_KEYCHAIN="${HYPRLAYER_RELEASE_KEYCHAIN:-$HOME/Library/Keychains/hyprlayer-release.keychain-db}"
+if [[ -f "$RELEASE_CONFIG/release.env" ]]; then
+  while IFS='=' read -r key value; do
+    [[ $key =~ ^[A-Z_][A-Z0-9_]*$ && -z ${!key:-} ]] || continue
+    value="${value#\"}"; value="${value%\"}"
+    export "$key=$value"
+  done <"$RELEASE_CONFIG/release.env"
+fi
+if [[ -z ${GH_TOKEN:-} && -f "$RELEASE_CONFIG/gh-token" ]]; then
+  GH_TOKEN="$(<"$RELEASE_CONFIG/gh-token")"
+  export GH_TOKEN
+fi
+if [[ -n ${GH_TOKEN:-} ]]; then
+  # For this run only: git asks gh, which reads GH_TOKEN, never the keychain-backed osxkeychain helper.
+  export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 \
+    GIT_CONFIG_KEY_0=credential.https://github.com.helper GIT_CONFIG_VALUE_0='' \
+    GIT_CONFIG_KEY_1=credential.https://github.com.helper GIT_CONFIG_VALUE_1='!gh auth git-credential'
+fi
+MISSING=()
+for var in APPLE_SIGNING_IDENTITY APPLE_API_KEY APPLE_API_ISSUER HYPRLAYER_WEBSITE_REPO; do
+  [[ -n ${!var:-} ]] || MISSING+=("$var")
+done
+((${#MISSING[@]} == 0)) || { printf '\033[1;31m✗ set %s in %s/release.env or the environment (cargo xtask help)\033[0m\n' "${MISSING[*]}" "$RELEASE_CONFIG" >&2; exit 1; }
+WEBSITE_REPO="$HYPRLAYER_WEBSITE_REPO"
+if [[ -z ${APPLE_API_KEY_PATH:-} ]]; then
+  APPLE_API_KEY_PATH="$RELEASE_CONFIG/AuthKey_$APPLE_API_KEY.p8"
+  [[ -f $APPLE_API_KEY_PATH ]] || APPLE_API_KEY_PATH="$HOME/.tauri/AuthKey_$APPLE_API_KEY.p8"
+fi
 BUILDERS="scripts/builders/run.sh"
 AUR_PKGNAME="hyprlayer-desktop-bin"
 AUR_SERVER_PKGNAME="hyprlayer-server-bin"
@@ -22,12 +48,13 @@ AUR_REPO="ssh://${AUR_SSH}/${AUR_PKGNAME}.git"
 AUR_SERVER_REPO="ssh://${AUR_SSH}/${AUR_SERVER_PKGNAME}.git"
 FORMULA_PATH="Formula/hyprlayer-server.rb"
 LAUNCHD_PLIST="packaging/launchd/ai.brightblock.hyprlayer.server.plist"
-AUR_AUTHOR_NAME="${HYPRLAYER_AUR_AUTHOR_NAME:-Jon Tsiros}"
-AUR_AUTHOR_EMAIL="${HYPRLAYER_AUR_AUTHOR_EMAIL:-jon@brightblock.ai}"
 WIN_OUT="target/windows-release"
 LINUX_OUT="target/linux-release"
-PUSH_AUTHOR_NAME="jtsiros"
-PUSH_AUTHOR_EMAIL="jon@brightblock.ai"
+# The site, tap and AUR commits' author: git's own user.name and user.email unless these are set.
+set_author() {
+  [[ -z ${HYPRLAYER_RELEASE_AUTHOR_NAME:-} ]] || git -C "$1" config user.name "$HYPRLAYER_RELEASE_AUTHOR_NAME"
+  [[ -z ${HYPRLAYER_RELEASE_AUTHOR_EMAIL:-} ]] || git -C "$1" config user.email "$HYPRLAYER_RELEASE_AUTHOR_EMAIL"
+}
 
 ASSUME_YES=0
 INCLUDE_WINDOWS=1
@@ -78,8 +105,31 @@ stop_builders() {
   done
   docker rm -f $left >/dev/null 2>&1 || true
 }
+RELEASE_KEYCHAIN_LISTED=0
+# Tauri's codesign looks only on the search list, so the release keychain goes there for this run alone.
+open_release_keychain() {
+  [[ -f "$RELEASE_KEYCHAIN" && -f "$RELEASE_CONFIG/keychain-password" ]] || return 0
+  security unlock-keychain -p "$(<"$RELEASE_CONFIG/keychain-password")" "$RELEASE_KEYCHAIN"
+  security set-keychain-settings -lut 21600 "$RELEASE_KEYCHAIN"
+  local list
+  list="$(security list-keychains -d user | tr -d ' "')"
+  grep -qxF "$RELEASE_KEYCHAIN" <<<"$list" && return 0
+  # shellcheck disable=SC2086
+  security list-keychains -d user -s "$RELEASE_KEYCHAIN" $list
+  RELEASE_KEYCHAIN_LISTED=1
+}
+close_release_keychain() {
+  ((RELEASE_KEYCHAIN_LISTED)) || return 0
+  local list
+  list="$(security list-keychains -d user | tr -d ' "' | grep -vxF "$RELEASE_KEYCHAIN" || true)"
+  # shellcheck disable=SC2086
+  security list-keychains -d user -s $list
+  security lock-keychain "$RELEASE_KEYCHAIN" || true
+  RELEASE_KEYCHAIN_LISTED=0
+}
 cleanup() {
   stop_builders
+  close_release_keychain
   for d in "${TMPDIRS[@]:-}"; do [[ -n "${d:-}" ]] && rm -rf "$d"; done
 }
 trap cleanup EXIT
@@ -93,7 +143,8 @@ REQUIRED_TOOLS=(gh cargo pnpm shasum node rustup curl git)
 for tool in "${REQUIRED_TOOLS[@]}"; do
   command -v "$tool" >/dev/null || die "missing required tool: $tool"
 done
-gh auth status >/dev/null 2>&1 || die "gh not authenticated — run: gh auth login"
+gh auth status >/dev/null 2>&1 || die "gh not authenticated: put a token in $RELEASE_CONFIG/gh-token (mode 600) or run gh auth login"
+open_release_keychain
 [[ -f "$SIGNING_KEY_PATH" ]] || die "signing key not found at $SIGNING_KEY_PATH (set TAURI_SIGNING_PRIVATE_KEY_PATH)"
 [[ -f "$APPLE_API_KEY_PATH" ]] || die "notarization key not found at $APPLE_API_KEY_PATH (set APPLE_API_KEY_PATH)"
 security find-identity -v -p codesigning 2>/dev/null | grep -qF "$APPLE_SIGNING_IDENTITY" \
@@ -467,8 +518,7 @@ $PLATFORMS
 }
 JSON
 cp changelog.json "$SITE/$WEBSITE_CHANGELOG_PATH"
-git -C "$SITE" config user.name "$PUSH_AUTHOR_NAME"
-git -C "$SITE" config user.email "$PUSH_AUTHOR_EMAIL"
+set_author "$SITE"
 git -C "$SITE" add "$WEBSITE_MANIFEST_PATH" "$WEBSITE_CHANGELOG_PATH"
 if git -C "$SITE" diff --cached --quiet; then
   say "manifest already current — nothing to commit"
@@ -490,8 +540,7 @@ sed -E -e "s|^  version \".*\"|  version \"$VERSION\"|" \
        "$CASK" > "$tmp" && mv "$tmp" "$CASK"
 grep -q "_aarch64.dmg" "$CASK" || die "cask URL is not _aarch64.dmg — fix the cask's url template first"
 grep -qE "^  sha256 \"$DMG_SHA\"\$" "$CASK" || die "cask sha256 did not update as expected"
-git -C "$TAP" config user.name "$PUSH_AUTHOR_NAME"
-git -C "$TAP" config user.email "$PUSH_AUTHOR_EMAIL"
+set_author "$TAP"
 git -C "$TAP" add "$CASK_PATH"
 if git -C "$TAP" diff --cached --quiet; then
   say "cask already at $VERSION — nothing to commit"
@@ -572,8 +621,7 @@ if [[ "$INCLUDE_AUR" == "1" ]]; then
   git -C "$AUR" checkout -q -B master
   cp "$LINUX_OUT/aur/PKGBUILD" "$LINUX_OUT/aur/.SRCINFO" \
      "$LINUX_OUT/aur/hyprlayer-server.service" "$AUR/"
-  git -C "$AUR" config user.name "$AUR_AUTHOR_NAME"
-  git -C "$AUR" config user.email "$AUR_AUTHOR_EMAIL"
+  set_author "$AUR"
   git -C "$AUR" add PKGBUILD .SRCINFO hyprlayer-server.service
   if git -C "$AUR" diff --cached --quiet; then
     say "AUR package already at $VERSION — nothing to commit"
@@ -594,8 +642,7 @@ if [[ "$INCLUDE_AUR" == "1" && "$SHIP_SERVER" == "1" ]]; then
   # The unit is a local source= entry, so it is committed beside the PKGBUILD.
   cp "$LINUX_OUT/aur-server/PKGBUILD" "$LINUX_OUT/aur-server/.SRCINFO" \
      "$LINUX_OUT/aur-server/hyprlayer-server.service" "$AUR_SERVER/"
-  git -C "$AUR_SERVER" config user.name "$AUR_AUTHOR_NAME"
-  git -C "$AUR_SERVER" config user.email "$AUR_AUTHOR_EMAIL"
+  set_author "$AUR_SERVER"
   git -C "$AUR_SERVER" add PKGBUILD .SRCINFO hyprlayer-server.service
   if git -C "$AUR_SERVER" diff --cached --quiet; then
     say "AUR server package already at $SERVER_VERSION — nothing to commit"

@@ -177,7 +177,7 @@ install_gpui() {
   info "target dir: $TARGET_DIR — first run is a cold build, later runs are incremental"
   export CARGO_TARGET_DIR="$TARGET_DIR"
   unset APPLE_SIGNING_IDENTITY APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH
-  scripts/desktop/build-macos.sh --dev --out "$out" | tee "$CACHE_DIR/gpui-build.log"
+  cargo xtask build-macos --dev --out "$out" | tee "$CACHE_DIR/gpui-build.log"
   built="$(sed -n 's/^APP=//p' "$CACHE_DIR/gpui-build.log")"
   version="$(sed -n 's/^VERSION=//p' "$CACHE_DIR/gpui-build.log")"
   [[ -d "$built" ]] || die "expected bundle not found: $built"

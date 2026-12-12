@@ -1,4 +1,3 @@
-# Maintainer: Jon Tsiros <jon@brightblock.ai>
 
 pkgname=hyprlayer-server-bin
 pkgver=@VERSION@
