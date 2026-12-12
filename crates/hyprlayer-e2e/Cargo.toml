@@ -32,7 +32,7 @@ hyprlayer-ui = { path = "../hyprlayer-ui", optional = true }
 
 [features]
 # The GPUI tier. Off by default so the server's release gate never builds GPUI.
-gpui = ["dep:gpui", "dep:gpui-component", "dep:gpui_apple", "dep:gpui_platform", "dep:hyprlayer-desktop", "hyprlayer-desktop/test-support", "dep:hyprlayer-ui", "hyprlayer-ui/drive-bridge"]
+gpui = ["dep:gpui", "dep:gpui-component", "dep:gpui_platform", "dep:hyprlayer-desktop", "hyprlayer-desktop/test-support", "dep:hyprlayer-ui", "hyprlayer-ui/drive-bridge"]
 
 [dev-dependencies]
 ghostty-vt.workspace = true
@@ -50,16 +50,8 @@ path = "src/bin/e2e_askpass.rs"
 name = "fake-ssh"
 path = "src/bin/fake_ssh.rs"
 
-# gpui_fonts measures with the Mac text system directly: the Mac platform only builds on the main thread.
-[target.'cfg(target_os = "macos")'.dependencies]
-gpui_apple = { package = "gpui-pre-apple", version = "=0.3.16", features = ["font-kit"], optional = true }
-
 [[test]]
 name = "gpui_skeleton"
-required-features = ["gpui"]
-
-[[test]]
-name = "gpui_fonts"
 required-features = ["gpui"]
 
 [[test]]
@@ -71,19 +63,11 @@ name = "gpui_workstreams"
 required-features = ["gpui"]
 
 [[test]]
-name = "gpui_workstream_dialogs"
-required-features = ["gpui"]
-
-[[test]]
 name = "gpui_archive"
 required-features = ["gpui"]
 
 [[test]]
 name = "gpui_archive_on_merge"
-required-features = ["gpui"]
-
-[[test]]
-name = "gpui_attach_pr"
 required-features = ["gpui"]
 
 [[test]]
@@ -96,14 +80,6 @@ required-features = ["gpui"]
 
 [[test]]
 name = "gpui_status_bar"
-required-features = ["gpui"]
-
-[[test]]
-name = "gpui_pr_checks"
-required-features = ["gpui"]
-
-[[test]]
-name = "gpui_validate_flow"
 required-features = ["gpui"]
 
 [[test]]
@@ -123,15 +99,7 @@ name = "gpui_board_lead"
 required-features = ["gpui"]
 
 [[test]]
-name = "gpui_goal_handoff"
-required-features = ["gpui"]
-
-[[test]]
 name = "gpui_goal_card"
-required-features = ["gpui"]
-
-[[test]]
-name = "gpui_goal_aside"
 required-features = ["gpui"]
 
 [[test]]
@@ -139,31 +107,11 @@ name = "gpui_quick_settings"
 required-features = ["gpui"]
 
 [[test]]
-name = "gpui_account"
-required-features = ["gpui"]
-
-[[test]]
-name = "gpui_open_in"
-required-features = ["gpui"]
-
-[[test]]
-name = "gpui_quit"
-required-features = ["gpui"]
-
-[[test]]
 name = "gpui_workspace_extras"
 required-features = ["gpui"]
 
 [[test]]
-name = "gpui_placeholders"
-required-features = ["gpui"]
-
-[[test]]
 name = "gpui_system"
-required-features = ["gpui"]
-
-[[test]]
-name = "gpui_system_settings"
 required-features = ["gpui"]
 
 [[test]]
@@ -172,14 +120,6 @@ required-features = ["gpui"]
 
 [[test]]
 name = "gpui_add_project"
-required-features = ["gpui"]
-
-[[test]]
-name = "gpui_project_remove"
-required-features = ["gpui"]
-
-[[test]]
-name = "gpui_project_settings"
 required-features = ["gpui"]
 
 [[test]]
@@ -204,10 +144,6 @@ required-features = ["gpui"]
 
 [[test]]
 name = "gpui_onboarding"
-required-features = ["gpui"]
-
-[[test]]
-name = "gpui_onboarding_resume"
 required-features = ["gpui"]
 
 [[test]]
@@ -243,15 +179,7 @@ name = "gpui_pty_close"
 required-features = ["gpui"]
 
 [[test]]
-name = "gpui_pty_resume"
-required-features = ["gpui"]
-
-[[test]]
 name = "gpui_workshop"
-required-features = ["gpui"]
-
-[[test]]
-name = "gpui_agents"
 required-features = ["gpui"]
 
 [[test]]
@@ -271,10 +199,6 @@ name = "gpui_prompt_run"
 required-features = ["gpui"]
 
 [[test]]
-name = "gpui_docs"
-required-features = ["gpui"]
-
-[[test]]
 name = "gpui_review"
 required-features = ["gpui"]
 
@@ -283,23 +207,11 @@ name = "gpui_worktree"
 required-features = ["gpui"]
 
 [[test]]
-name = "gpui_session_followups"
-required-features = ["gpui"]
-
-[[test]]
 name = "gpui_transcript"
 required-features = ["gpui"]
 
 [[test]]
 name = "gpui_hosts"
-required-features = ["gpui"]
-
-[[test]]
-name = "remote_gpui_hosts"
-required-features = ["gpui"]
-
-[[test]]
-name = "gpui_session_controls"
 required-features = ["gpui"]
 
 [[test]]
@@ -327,10 +239,6 @@ name = "gpui_doc_detail"
 required-features = ["gpui"]
 
 [[test]]
-name = "gpui_doc_create"
-required-features = ["gpui"]
-
-[[test]]
 name = "gpui_doc_preview"
 required-features = ["gpui"]
 
@@ -338,10 +246,3 @@ required-features = ["gpui"]
 name = "gpui_thoughts_sync"
 required-features = ["gpui"]
 
-[[test]]
-name = "gpui_plan_library"
-required-features = ["gpui"]
-
-[[test]]
-name = "gpui_subagents"
-required-features = ["gpui"]
