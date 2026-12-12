@@ -12,6 +12,7 @@ name = "Hyprlayer"
 path = "src/main.rs"
 
 [lib]
+doctest = false
 name = "hyprlayer_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
