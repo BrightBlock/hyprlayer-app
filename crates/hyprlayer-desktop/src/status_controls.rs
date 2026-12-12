@@ -1,6 +1,7 @@
 //! Pure status-bar session control snapshot and menu types shared between the status bar
 //! cluster and terminal-agent controls.
 
+use hyprlayer_core::settings::AppSettings;
 use hyprlayer_core::{Harness, PermissionMode};
 use hyprlayer_ui::brand::Brand;
 use serde_json::{json, Value};
@@ -130,4 +131,22 @@ pub enum Pick {
     Model(String),
     Effort(String),
     Permission(PermissionMode),
+}
+
+/// The status bar's menus, which the composer's `/model`, `/effort` and `/permissions` open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Menu {
+    Context,
+    Permission,
+    Model,
+    Effort,
+}
+
+/// `effectiveHarnessKey`.
+pub fn default_harness(settings: Option<&AppSettings>) -> Harness {
+    match settings.and_then(|s| s.providers.default_harness.as_deref()) {
+        Some("opencode" | "ollama") => Harness::Opencode,
+        Some("codex") => Harness::Codex,
+        _ => Harness::Claude,
+    }
 }

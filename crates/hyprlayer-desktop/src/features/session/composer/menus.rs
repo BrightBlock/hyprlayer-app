@@ -21,7 +21,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use super::super::complete::{self, Command, Suggestion, Trigger, TriggerKind};
 use super::super::tools::base_name;
 use super::{Composer, ComposerEvent};
-use crate::features::statusbar::default_harness;
+use crate::status_controls::default_harness;
 
 const FILE_LIMIT: u32 = 20;
 

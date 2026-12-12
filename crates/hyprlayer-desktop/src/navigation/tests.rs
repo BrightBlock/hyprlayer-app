@@ -26,12 +26,12 @@ use crate::features::session::kept::Kept;
 use crate::features::session::live;
 use crate::features::session::model::{SessionModel, Watch};
 use crate::features::session::store::tests::restored;
-use crate::features::statusbar::Menu;
 use crate::io::Io;
 use crate::query::{fetch, Query};
 use crate::services::Services;
 use crate::settings_store::Settings;
 use crate::state::ClientState;
+use crate::status_controls::Menu;
 use crate::tabs::tree::{AttachedDoc, TabSpec, SESSION};
 use crate::update::Updates;
 

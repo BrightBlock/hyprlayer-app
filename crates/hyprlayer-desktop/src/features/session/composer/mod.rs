@@ -82,7 +82,7 @@ pub enum ComposerEvent {
     /// `handleClearAndResume`: clear with no confirm, then draft `/resume_handoff`.
     ClearAndResume,
     /// `/model`, `/effort`, `/permissions`: the status bar's menu, open.
-    Menu(crate::features::statusbar::Menu),
+    Menu(crate::status_controls::Menu),
     /// `/plan`: the status bar's pick, made.
     Pick(crate::status_controls::Pick),
 }
