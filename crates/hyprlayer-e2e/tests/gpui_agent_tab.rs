@@ -838,8 +838,17 @@ fn gpui_agent_tab() {
         let (blocked, _) = shell.wait(SETTLE, |d| shown_dot(d).0.as_deref() == Some("warn"));
         asked && blocked
     };
+    // The unhooked tail still holds the dismissed prompt's lines after the box redraws, so it reads
+    // blocked until output pushes them out; until then the next ask would be no new blocked edge.
     let close_prompt = |shell: &mut Shell, write: &dyn Fn(&str) -> bool| {
-        write("\x1b") && shell.wait(SETTLE, |d| screen_has(d, "Try \"work\"")).0
+        write("\x1b")
+            && shell.wait(SETTLE, |d| screen_has(d, "Try \"work\"")).0
+            && write("stream\n")
+            && shell
+                .wait(SETTLE, |d| {
+                    screen_has(d, "line 29") && shown_dot(d).0.as_deref() != Some("warn")
+                })
+                .0
     };
     shell.set_active(true);
     let from = notified(&shell.dump()).len();
@@ -903,15 +912,23 @@ fn gpui_agent_tab() {
         && shell
             .wait(SETTLE, |d| shown_dot(d).0.is_some_and(|dot| dot != "warn"))
             .0;
+    // Typing closes the open ask first, so the agent reads working until its turn's Stop.
     let prior = io.handle().block_on(async {
-        (client
-            .list_pty_agents(None)
-            .await
-            .ok()
-            .into_iter()
-            .flatten())
-        .find(|a| a.terminal_id == hooked_pty)
-        .map(|a| format!("{:?}", a.state))
+        let deadline = Instant::now() + SETTLE;
+        loop {
+            let state = (client
+                .list_pty_agents(None)
+                .await
+                .ok()
+                .into_iter()
+                .flatten())
+            .find(|a| a.terminal_id == hooked_pty)
+            .map(|a| a.state);
+            if state == Some(PtyAgentState::Idle) || Instant::now() > deadline {
+                return state.map(|s| format!("{s:?}"));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     });
     shell.set_active(false);
     let from = notified(&shell.dump()).len();
