@@ -118,11 +118,15 @@ fn run_phases(config: &Config, opts: &Options, timer: &mut Timer) -> Result<()> 
     let tagged =
         git::commit_of(root, &format!("refs/tags/v{current}")).as_deref() == Some(head.as_str());
     let version = match (&opts.bump, tagged) {
-        (Some(_), true) => bail!("HEAD is v{current} already: finish it with `cargo xtask release resume`"),
-        (None, false) => bail!("HEAD carries no v{current} tag, so there is nothing to resume: cargo xtask release <bump>"),
+        // A promote cuts from the rc's own commit: fine once that rc is out.
+        (Some(bump), true) if published(config, current)? => cut(config, opts, bump, timer)?,
+        (Some(_), true) => bail!(
+            "v{current} at HEAD was cut but is not published: finish it with `cargo xtask release resume`, or drop it with `cargo xtask release discard`"
+        ),
+        (None, false) => bail!("{}", nothing_to_resume(config, current)),
         (None, true) => {
             timer.begin("preflight");
-            run_preflight(config, Mode::Publish, windows_cached(config, opts, current)?)?;
+            run_preflight(config, opts, Mode::Publish, windows_cached(config, opts, current)?)?;
             current
         }
         (Some(bump), false) => cut(config, opts, bump, timer)?,
@@ -130,8 +134,107 @@ fn run_phases(config: &Config, opts: &Options, timer: &mut Timer) -> Result<()> 
     publish_phases(config, opts, version, timer)
 }
 
+/// Whether `version`'s GitHub release is out. In a dry run, without gh, its tag on origin stands in.
+fn published(config: &Config, version: Version) -> Result<bool> {
+    let repo = Names::load(&config.root)?.get("RELEASES_REPO").to_string();
+    match crate::github::release_assets(&repo, &format!("v{version}")) {
+        Ok(assets) => Ok(assets.is_some()),
+        Err(_) if dry_run() => Ok(git::git(&config.root)
+            .args([
+                "ls-remote",
+                "--exit-code",
+                "--tags",
+                "origin",
+                &format!("refs/tags/v{version}"),
+            ])
+            .status()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Why a resume found nothing at HEAD, and where the unfinished release is if there is one.
+fn nothing_to_resume(config: &Config, current: Version) -> String {
+    let unfinished = files::read(&config.out().join("release-state.json"))
+        .and_then(|t| serde_json::from_str::<State>(&t).ok())
+        .filter(|s| !s.done.contains_key(Phase::Packages.name()));
+    match unfinished {
+        Some(state) => format!(
+            "HEAD is not {}'s commit, where the unfinished release is: `git switch --detach {}`, then resume",
+            state.tag, state.tag
+        ),
+        None => format!("HEAD carries no v{current} tag, so there is nothing to resume: cargo xtask release <bump>"),
+    }
+}
+
+/// Drops a cut that was never pushed: its tags, its commit and the resume state. The changelog entry stays in
+/// the working tree for the next cut.
+pub fn discard(config: &Config) -> Result<()> {
+    let root = &config.root;
+    let current = Version::current(root)?;
+    let tag = format!("v{current}");
+    let head = git::head(root)?;
+    if git::commit_of(root, &format!("refs/tags/{tag}")).as_deref() != Some(head.as_str()) {
+        bail!("HEAD is not tagged {tag}: there is no cut here to drop");
+    }
+    git::git(root)
+        .args(["fetch", "-q", "origin", "main"])
+        .timeout(60)
+        .run_always()?;
+    let pushed = |r: &str| {
+        git::git(root)
+            .args(["ls-remote", "--exit-code", "origin", r])
+            .timeout(30)
+            .status()
+    };
+    if pushed(&format!("refs/tags/{tag}")) {
+        bail!("{tag} is on origin already: finish it with `cargo xtask release resume`");
+    }
+    let server_tag = format!("server-v{}", git::server_version(root)?);
+    let tags: Vec<String> = std::iter::once(tag.clone())
+        .chain(
+            (git::commit_of(root, &format!("refs/tags/{server_tag}")).as_deref()
+                == Some(head.as_str())
+                && !pushed(&format!("refs/tags/{server_tag}")))
+            .then(|| server_tag.clone()),
+        )
+        .collect();
+    git::git(root).args(["tag", "-d"]).args(&tags).run()?;
+    let subject = git::git(root).args(["log", "-1", "--format=%s"]).read()?;
+    if subject == format!("release: {tag}") && !git::is_ancestor(root, "HEAD", "origin/main") {
+        undo_cut_commit(root)?;
+    }
+    if !dry_run() {
+        let _ = std::fs::remove_file(config.out().join("release-state.json"));
+    }
+    ui::ok(format!(
+        "dropped the unpushed cut of {tag} ({}); changelog.json keeps its entry. Now git pull --ff-only and cut again",
+        tags.join(", ")
+    ));
+    Ok(())
+}
+
+/// Takes back the cut's commit, restores the version files and leaves changelog.json as it was in it.
+fn undo_cut_commit(root: &Path) -> Result<()> {
+    git::git(root)
+        .args(["reset", "-q", "--soft", "HEAD~1"])
+        .run()?;
+    git::git(root)
+        .args([
+            "restore",
+            "--staged",
+            "--worktree",
+            "--",
+            "crates/hyprlayer-desktop/Cargo.toml",
+            "Cargo.lock",
+        ])
+        .run()?;
+    git::git(root)
+        .args(["restore", "--staged", "--", "changelog.json"])
+        .run()
+}
+
 /// Runs the preflight; in a dry run a failure is shown and the plan goes on.
-fn run_preflight(config: &Config, mode: Mode, windows_cached: bool) -> Result<()> {
+fn run_preflight(config: &Config, opts: &Options, mode: Mode, windows_cached: bool) -> Result<()> {
     let result = preflight::run(
         config,
         &preflight::Options {
@@ -139,6 +242,8 @@ fn run_preflight(config: &Config, mode: Mode, windows_cached: bool) -> Result<()
             dry_run: dry_run(),
             windows_cached,
             website: env("HYPRLAYER_WEBSITE_REPO"),
+            yes: Some(opts.yes),
+            smoke: opts.smoke,
         },
     );
     match (result, dry_run()) {
@@ -171,6 +276,7 @@ fn cut(config: &Config, opts: &Options, bump: &str, timer: &mut Timer) -> Result
     timer.begin("preflight");
     run_preflight(
         config,
+        opts,
         Mode::Cut {
             bump: Some(bump.into()),
             ungated: opts.ungated,
@@ -218,6 +324,50 @@ fn cut(config: &Config, opts: &Options, bump: &str, timer: &mut Timer) -> Result
     }
 
     timer.begin("cut");
+    let before = git::head(root)?;
+    let tagged = tag_cut(root, new, server).inspect_err(|_| {
+        if !dry_run() {
+            undo_failed_cut(root, &before, new);
+        }
+    });
+    tagged?;
+    if !new.is_rc() {
+        ui::warn("from now on scripts/release.sh and scripts/release-local.sh must not run: they would put a Tauri build in updates/latest.json");
+    }
+    Ok(new)
+}
+
+/// Puts a cut that failed halfway back to where it started, so `release <bump>` can simply run again.
+fn undo_failed_cut(root: &Path, before: &str, new: Version) {
+    let head = git::head(root).unwrap_or_default();
+    let server_tag = git::server_version(root)
+        .map(|v| format!("server-v{v}"))
+        .unwrap_or_default();
+    [format!("v{new}"), server_tag]
+        .iter()
+        .filter(|t| {
+            git::commit_of(root, &format!("refs/tags/{t}")).as_deref() == Some(head.as_str())
+        })
+        .for_each(|t| {
+            let _ = git::git(root).args(["tag", "-d", t]).read();
+        });
+    if head != before {
+        let _ = undo_cut_commit(root);
+    } else {
+        let _ = git::git(root)
+            .args([
+                "restore",
+                "--",
+                "crates/hyprlayer-desktop/Cargo.toml",
+                "Cargo.lock",
+            ])
+            .read();
+    }
+    ui::warn("the cut failed and was undone: fix the cause and run the same command again");
+}
+
+/// The version commit and the tags.
+fn tag_cut(root: &Path, new: Version, server: ServerState) -> Result<()> {
     set_desktop_version(root, new)?;
     let cut_files = [
         "changelog.json",
@@ -251,10 +401,7 @@ fn cut(config: &Config, opts: &Options, bump: &str, timer: &mut Timer) -> Result
             ""
         }
     ));
-    if !new.is_rc() {
-        ui::warn("from now on scripts/release.sh and scripts/release-local.sh must not run: they would put a Tauri build in updates/latest.json");
-    }
-    Ok(new)
+    Ok(())
 }
 
 /// The desktop's version in its Cargo.toml (the [package] line, the first) and in Cargo.lock.
@@ -321,9 +468,18 @@ fn publish_phases(
     let server_version = git::server_version(root)?;
     let server_tag = format!("server-v{server_version}");
     let tag = format!("v{version}");
-    // The cut tagged server-v<X> on the release commit only when that server version is new.
+    // The cut tags server-v<X> on the release commit when that server version is new. A server-v tag that an
+    // earlier release pushed without its GitHub release does not count as shipped: this release ships it.
+    let releases_repo = names.get("RELEASES_REPO").to_string();
     let ship_server = match git::commit_of(root, &format!("refs/tags/{server_tag}")) {
-        Some(at) => Some(at) == git::commit_of(root, &format!("refs/tags/{tag}")),
+        Some(at) if Some(&at) == git::commit_of(root, &format!("refs/tags/{tag}")).as_ref() => true,
+        Some(_) => match crate::github::server_released(&releases_repo, &server_tag) {
+            Ok(released) => !released,
+            Err(_) if dry_run() => false,
+            Err(e) => {
+                return Err(e.context(format!("cannot tell whether {server_tag} was released")))
+            }
+        },
         None if dry_run() => git::server_state(root)? == ServerState::New,
         None => bail!("no {server_tag} tag: cut the release with cargo xtask release <bump>"),
     };
@@ -485,14 +641,19 @@ fn publish_phases(
     Ok(())
 }
 
-/// Runs `body` as `phase` unless the release finished it earlier, and records it once it does.
+/// Runs `body` as `phase` unless the release finished it earlier, and records it once it does. A build is never
+/// skipped from the record: its own `.source` stamp decides, so --rebuild and changed signing take effect.
 fn step(
     tracker: &mut Tracker,
     phase: Phase,
     timer: &mut Timer,
     body: impl FnOnce(&mut Timer) -> Result<()>,
 ) -> Result<()> {
-    if tracker.done(phase) {
+    let build = matches!(
+        phase,
+        Phase::BuildLinux | Phase::BuildWindows | Phase::BuildMacos
+    );
+    if tracker.done(phase) && !build {
         ui::ok(format!("{}: finished earlier", phase.name()));
         return Ok(());
     }
@@ -511,7 +672,7 @@ fn confirm(release: &Release) -> Result<()> {
         release.tag,
         if release.ship_server { "s" } else { "" },
         if release.tag_is_rc() { "rc.json" } else { "latest.json, the cask" },
-        legs::windows_signing().describe()
+        if legs::built_signed(&release.out.join("windows")) { "Authenticode signed" } else { "unsigned" }
     );
     print!("Proceed? [y/N] ");
     std::io::Write::flush(&mut std::io::stdout())?;

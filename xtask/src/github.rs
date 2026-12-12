@@ -76,3 +76,33 @@ pub fn release(
         .args(stale)
         .run()
 }
+
+/// The asset names of `tag`'s release; None when it has no release. Fails when gh cannot tell.
+pub fn release_assets(repo: &str, tag: &str) -> Result<Option<Vec<String>>> {
+    match Cmd::new("gh")
+        .args([
+            "release",
+            "view",
+            tag,
+            "--repo",
+            repo,
+            "--json",
+            "assets",
+            "--jq",
+            ".assets[].name",
+        ])
+        .timeout(30)
+        .read()
+    {
+        Ok(names) => Ok(Some(names.lines().map(str::to_string).collect())),
+        Err(e) if format!("{e:#}").contains("release not found") => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether a server version's release is out, with the checksums remote provisioning reads. A `server-v` tag
+/// alone is not: a release stopped after its push leaves one behind.
+pub fn server_released(repo: &str, server_tag: &str) -> Result<bool> {
+    Ok(release_assets(repo, server_tag)?
+        .is_some_and(|names| names.iter().any(|n| n == "hyprlayer-server-sha256sums.txt")))
+}

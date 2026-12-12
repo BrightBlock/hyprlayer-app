@@ -9,6 +9,11 @@ use crate::ui;
 use anyhow::Result;
 use std::path::Path;
 
+/// Whether the Windows build in `dir` is Authenticode signed, as its `.source` records.
+pub fn built_signed(dir: &Path) -> bool {
+    files::read(&dir.join(".source")).is_some_and(|s| s.contains(" signed by "))
+}
+
 /// Whether `dir` already holds a build of `source`.
 pub fn built(dir: &Path, source: &str) -> bool {
     files::read(&dir.join(".source")).as_deref() == Some(source)
@@ -73,8 +78,10 @@ pub fn leg(
         ui::ok(format!("reusing the {platform} build"));
         return Ok(());
     }
-    std::fs::create_dir_all(out)?;
-    let _ = std::fs::remove_file(out.join(".source"));
+    if !dry_run() {
+        std::fs::create_dir_all(out)?;
+        let _ = std::fs::remove_file(out.join(".source"));
+    }
     let tarball = std::env::temp_dir().join(format!(
         "hyprlayer-src-{platform}-{}.tgz",
         std::process::id()

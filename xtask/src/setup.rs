@@ -67,20 +67,30 @@ pub fn run(config: &Config, opts: &Options) -> Result<()> {
         write_secret(&pw_file, &random_password()?)?;
         ui::ok("wrote a new keychain-password");
     }
-    let password = config.keychain_password()?;
+    let password = match (dry_run(), pw_file.exists()) {
+        (true, false) => String::from("<new keychain-password>"),
+        _ => config.keychain_password()?,
+    };
 
     if kc.exists() && opts.recreate {
+        refuse_foreign_keychain(kc)?;
         Cmd::new("security").arg("delete-keychain").arg(kc).run()?;
     }
     if kc.exists() && !opts.recreate {
         ui::ok(format!("release keychain {} is there", kc.display()));
     } else {
-        let before = keychain::search_list()?;
-        Cmd::new("security")
-            .args(["create-keychain", "-p", &password])
-            .arg(kc)
-            .secret(&password)
-            .run()?;
+        let before = if dry_run() {
+            Vec::new()
+        } else {
+            keychain::search_list()?
+        };
+        if !dry_run() {
+            refuse_foreign_keychain(kc)?;
+        }
+        secure(
+            &["create-keychain", "-p", &password, &kc.to_string_lossy()],
+            &password,
+        )?;
         // Some macOS versions add a new keychain to the search list; a run puts it there only while it runs.
         if !dry_run() && keychain::search_list()? != before {
             keychain::set_search_list(&before)?;
@@ -139,6 +149,28 @@ pub fn run(config: &Config, opts: &Options) -> Result<()> {
     probe(kc, &identity)?;
     ui::ok("headless signing is set up. Check the rest with `cargo xtask preflight`");
     Ok(())
+}
+
+/// `security <args>` with a secret among them, on stdin (`security -i`), so `ps` never shows it.
+fn secure(args: &[&str], secret: &str) -> Result<()> {
+    if dry_run() {
+        let shown: Vec<String> = args
+            .iter()
+            .map(|a| {
+                if *a == secret {
+                    "***".into()
+                } else {
+                    a.to_string()
+                }
+            })
+            .collect();
+        println!(
+            "  \x1b[2mwould run on security -i's stdin: {}\x1b[0m",
+            shown.join(" ")
+        );
+        return Ok(());
+    }
+    keychain::interactive(args, secret)
 }
 
 fn make_private_dir(dir: &Path) -> Result<()> {
@@ -214,20 +246,17 @@ fn import_identity(config: &Config, opts: &Options, kc_password: &str) -> Result
     let kc = &config.keychain;
     let (p12, p12_password, exported) = match &opts.p12 {
         Some(p12) => (p12.clone(), p12_password()?, false),
-        None => (export_login_identity(config)?, random_password()?, true),
+        None => {
+            let (p12, password) = export_login_identity(config)?;
+            (p12, password, true)
+        }
     };
-    // The export's password was made here; a given .p12 keeps its own.
-    let p12_password = if exported {
-        read_export_password(config)?
-    } else {
-        p12_password
-    };
-    let imported = Cmd::new("security")
-        .arg("import")
-        .arg(&p12)
-        .arg("-k")
-        .arg(kc)
-        .args([
+    let imported = secure(
+        &[
+            "import",
+            &p12.to_string_lossy(),
+            "-k",
+            &kc.to_string_lossy(),
             "-f",
             "pkcs12",
             "-P",
@@ -236,27 +265,26 @@ fn import_identity(config: &Config, opts: &Options, kc_password: &str) -> Result
             "/usr/bin/codesign",
             "-T",
             "/usr/bin/security",
-        ])
-        .secret(&p12_password)
-        .run();
+        ],
+        &p12_password,
+    );
     if exported {
         let _ = std::fs::remove_file(&p12);
-        let _ = std::fs::remove_file(config.dir.join(".export-password"));
     }
     imported?;
     ui::ok(format!("imported the identity into {}", kc.display()));
-    Cmd::new("security")
-        .args([
+    secure(
+        &[
             "set-key-partition-list",
             "-S",
             "apple-tool:,apple:,codesign:",
             "-s",
             "-k",
             kc_password,
-        ])
-        .arg(kc)
-        .secret(kc_password)
-        .run_read("")?;
+            &kc.to_string_lossy(),
+        ],
+        kc_password,
+    )?;
     if dry_run() {
         return Ok(opts
             .identity
@@ -288,7 +316,7 @@ fn p12_password() -> Result<String> {
 }
 
 /// The login keychain's one identity, exported read-only to a .p12 in the config dir.
-fn export_login_identity(config: &Config) -> Result<PathBuf> {
+fn export_login_identity(config: &Config) -> Result<(PathBuf, String)> {
     let login = home_login_keychain();
     if !dry_run() {
         let listing = Cmd::new("security")
@@ -304,30 +332,53 @@ fn export_login_identity(config: &Config) -> Result<PathBuf> {
     }
     let p12 = config.dir.join(".export.p12");
     let password = random_password()?;
-    write_secret(&config.dir.join(".export-password"), &password)?;
     ui::say("exporting the login keychain's identity: macOS asks once to allow it");
-    Cmd::new("security")
-        .args(["export", "-k"])
-        .arg(&login)
-        .args(["-t", "identities", "-f", "pkcs12", "-P", &password, "-o"])
-        .arg(&p12)
-        .secret(&password)
-        .run()?;
+    secure(
+        &[
+            "export",
+            "-k",
+            &login.to_string_lossy(),
+            "-t",
+            "identities",
+            "-f",
+            "pkcs12",
+            "-P",
+            &password,
+            "-o",
+            &p12.to_string_lossy(),
+        ],
+        &password,
+    )?;
     if !dry_run() {
         set_mode(&p12, 0o600)?;
     }
-    Ok(p12)
+    Ok((p12, password))
 }
 
-fn read_export_password(config: &Config) -> Result<String> {
-    if dry_run() {
-        return Ok(String::new());
+/// Refuses to make or delete a keychain this setup does not own: the login keychain, the default one, any
+/// keychain on the search list, or one outside the user's own directories.
+fn refuse_foreign_keychain(kc: &Path) -> Result<()> {
+    let name = kc.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    let path = kc.to_string_lossy().to_string();
+    let default = Cmd::new("security")
+        .args(["default-keychain", "-d", "user"])
+        .read()
+        .unwrap_or_default();
+    let listed = keychain::search_list().unwrap_or_default();
+    let home = env("HOME").unwrap_or_default();
+    if name.starts_with("login.keychain")
+        || default.trim().trim_matches('"') == path
+        || listed.contains(&path)
+        || path.starts_with("/Library/")
+        || path.starts_with("/System/")
+        || home.is_empty()
+        || !path.starts_with(&home)
+    {
+        bail!(
+            "{path} is not a keychain of this release's own (the login, default or a listed keychain, or one outside your home): set HYPRLAYER_RELEASE_KEYCHAIN to a new path"
+        );
     }
-    Ok(
-        std::fs::read_to_string(config.dir.join(".export-password"))?
-            .trim()
-            .to_string(),
-    )
+    Ok(())
 }
 
 fn home_login_keychain() -> PathBuf {

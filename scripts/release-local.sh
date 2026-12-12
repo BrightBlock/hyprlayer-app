@@ -14,7 +14,7 @@ SIGNING_KEY_PATH="${TAURI_SIGNING_PRIVATE_KEY_PATH:-$HOME/.tauri/hyprlayer_updat
 RELEASE_CONFIG="${HYPRLAYER_RELEASE_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/hyprlayer-release}"
 RELEASE_KEYCHAIN="${HYPRLAYER_RELEASE_KEYCHAIN:-$HOME/Library/Keychains/hyprlayer-release.keychain-db}"
 if [[ -f "$RELEASE_CONFIG/release.env" ]]; then
-  while IFS='=' read -r key value; do
+  while IFS='=' read -r key value || [[ -n $key ]]; do
     [[ $key =~ ^[A-Z_][A-Z0-9_]*$ && -z ${!key:-} ]] || continue
     value="${value#\"}"; value="${value%\"}"
     export "$key=$value"
@@ -50,6 +50,13 @@ FORMULA_PATH="Formula/hyprlayer-server.rb"
 LAUNCHD_PLIST="packaging/launchd/ai.brightblock.hyprlayer.server.plist"
 WIN_OUT="target/windows-release"
 LINUX_OUT="target/linux-release"
+# The PKGBUILD's `# Maintainer:` line, from config only; the templates carry none.
+add_maintainer() {
+  [[ -n ${HYPRLAYER_AUR_MAINTAINER:-} ]] || return 0
+  local body
+  body="$(<"$1")"
+  printf '# Maintainer: %s\n%s\n' "$HYPRLAYER_AUR_MAINTAINER" "$body" >"$1"
+}
 # The site, tap and AUR commits' author: git's own user.name and user.email unless these are set.
 set_author() {
   [[ -z ${HYPRLAYER_RELEASE_AUTHOR_NAME:-} ]] || git -C "$1" config user.name "$HYPRLAYER_RELEASE_AUTHOR_NAME"
@@ -106,24 +113,35 @@ stop_builders() {
   docker rm -f $left >/dev/null 2>&1 || true
 }
 RELEASE_KEYCHAIN_LISTED=0
+# The user's search list, one keychain per element, so a path with spaces survives.
+search_list() {
+  local line
+  while IFS= read -r line; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line#\"}"
+    printf '%s\n' "${line%\"}"
+  done < <(security list-keychains -d user)
+}
 # Tauri's codesign looks only on the search list, so the release keychain goes there for this run alone.
+# Its password reaches security on stdin (printf is a builtin), never in argv.
 open_release_keychain() {
   [[ -f "$RELEASE_KEYCHAIN" && -f "$RELEASE_CONFIG/keychain-password" ]] || return 0
-  security unlock-keychain -p "$(<"$RELEASE_CONFIG/keychain-password")" "$RELEASE_KEYCHAIN"
+  printf 'unlock-keychain -p "%s" "%s"\n' "$(<"$RELEASE_CONFIG/keychain-password")" "$RELEASE_KEYCHAIN" | security -i >/dev/null \
+    || die "could not unlock $RELEASE_KEYCHAIN with $RELEASE_CONFIG/keychain-password"
   security set-keychain-settings -lut 21600 "$RELEASE_KEYCHAIN"
-  local list
-  list="$(security list-keychains -d user | tr -d ' "')"
-  grep -qxF "$RELEASE_KEYCHAIN" <<<"$list" && return 0
-  # shellcheck disable=SC2086
-  security list-keychains -d user -s "$RELEASE_KEYCHAIN" $list
+  local list=() k
+  while IFS= read -r k; do
+    [[ $k == "$RELEASE_KEYCHAIN" ]] && return 0
+    list+=("$k")
+  done < <(search_list)
+  security list-keychains -d user -s "$RELEASE_KEYCHAIN" "${list[@]}"
   RELEASE_KEYCHAIN_LISTED=1
 }
 close_release_keychain() {
   ((RELEASE_KEYCHAIN_LISTED)) || return 0
-  local list
-  list="$(security list-keychains -d user | tr -d ' "' | grep -vxF "$RELEASE_KEYCHAIN" || true)"
-  # shellcheck disable=SC2086
-  security list-keychains -d user -s $list
+  local list=() k
+  while IFS= read -r k; do [[ $k == "$RELEASE_KEYCHAIN" ]] || list+=("$k"); done < <(search_list)
+  security list-keychains -d user -s "${list[@]}"
   security lock-keychain "$RELEASE_KEYCHAIN" || true
   RELEASE_KEYCHAIN_LISTED=0
 }
@@ -621,6 +639,7 @@ if [[ "$INCLUDE_AUR" == "1" ]]; then
   git -C "$AUR" checkout -q -B master
   cp "$LINUX_OUT/aur/PKGBUILD" "$LINUX_OUT/aur/.SRCINFO" \
      "$LINUX_OUT/aur/hyprlayer-server.service" "$AUR/"
+  add_maintainer "$AUR/PKGBUILD"
   set_author "$AUR"
   git -C "$AUR" add PKGBUILD .SRCINFO hyprlayer-server.service
   if git -C "$AUR" diff --cached --quiet; then
@@ -642,6 +661,7 @@ if [[ "$INCLUDE_AUR" == "1" && "$SHIP_SERVER" == "1" ]]; then
   # The unit is a local source= entry, so it is committed beside the PKGBUILD.
   cp "$LINUX_OUT/aur-server/PKGBUILD" "$LINUX_OUT/aur-server/.SRCINFO" \
      "$LINUX_OUT/aur-server/hyprlayer-server.service" "$AUR_SERVER/"
+  add_maintainer "$AUR_SERVER/PKGBUILD"
   set_author "$AUR_SERVER"
   git -C "$AUR_SERVER" add PKGBUILD .SRCINFO hyprlayer-server.service
   if git -C "$AUR_SERVER" diff --cached --quiet; then

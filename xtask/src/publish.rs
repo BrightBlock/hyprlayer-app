@@ -167,7 +167,12 @@ pub fn updater_key_path() -> PathBuf {
 
 /// The updater key's text: the file at TAURI_SIGNING_PRIVATE_KEY_PATH (default ~/.tauri/hyprlayer_updater.key),
 /// or TAURI_SIGNING_PRIVATE_KEY, which holds the key or a path to it.
+/// The updater key's text, without the newline an editor adds, which the signer rejects.
 fn updater_key() -> Result<String> {
+    updater_key_text().map(|k| k.trim().to_string())
+}
+
+fn updater_key_text() -> Result<String> {
     match (
         env("TAURI_SIGNING_PRIVATE_KEY_PATH"),
         env("TAURI_SIGNING_PRIVATE_KEY"),
@@ -431,22 +436,57 @@ fn commit_push(dir: &Path, message: &str, branch: &str) -> Result<()> {
     Ok(())
 }
 
+/// Pushes the release commit to main and its tags, all or nothing (`--atomic`), after checking main again:
+/// the builds take an hour, and main may have moved meanwhile. Once the commit is on main, only the tags go.
+fn push_release(release: &Release) -> Result<()> {
+    let root = &release.config.root;
+    git::git(root)
+        .args(["fetch", "-q", "origin", "main"])
+        .timeout(120)
+        .run_always()?;
+    let commit = git::commit_of(root, &format!("refs/tags/{}", release.tag))
+        .unwrap_or_else(|| "HEAD".into());
+    let on_main = git::is_ancestor(root, &commit, "origin/main");
+    if !on_main && !git::is_ancestor(root, "origin/main", &commit) {
+        bail!(
+            "main moved since {} was cut, so the release commit cannot be pushed: nothing was pushed. \
+             `cargo xtask release discard` drops the cut (the changelog entry stays); then pull and cut again",
+            release.tag
+        );
+    }
+    let refs: Vec<String> = (!on_main)
+        .then(|| format!("{commit}:refs/heads/main"))
+        .into_iter()
+        .chain(std::iter::once(format!("refs/tags/{}", release.tag)))
+        .chain(
+            release
+                .ship_server
+                .then(|| format!("refs/tags/{}", release.server_tag)),
+        )
+        .collect();
+    git::git(root)
+        .args(["push", "--atomic", "origin"])
+        .args(&refs)
+        .run()
+}
+
 /// Pushes main and the tags, makes the GitHub releases, and checks every asset URL.
 pub fn publish_github(release: &Release) -> Result<()> {
     let root = &release.config.root;
     let repo = release.names.get("RELEASES_REPO");
-    let mut refs = vec!["main".to_string(), format!("refs/tags/{}", release.tag)];
-    if release.ship_server {
-        refs.push(format!("refs/tags/{}", release.server_tag));
-    }
-    git::git(root).args(["push", "origin"]).args(&refs).run()?;
+    push_release(release)?;
 
     let assets = release.assets();
     let notes = release.work.join("release-notes.md");
-    let signed = matches!(
-        crate::legs::windows_signing(),
-        crate::legs::WindowsSigning::Signed { .. }
-    );
+    // What the kept build is, not what this run's variables say: a resume may hold an older build.
+    let signed = if dry_run() {
+        matches!(
+            crate::legs::windows_signing(),
+            crate::legs::WindowsSigning::Signed { .. }
+        )
+    } else {
+        crate::legs::built_signed(&release.out.join("windows"))
+    };
     let body = Cmd::new("node")
         .arg("scripts/desktop/release-notes.mjs")
         .arg(release.version.to_string())

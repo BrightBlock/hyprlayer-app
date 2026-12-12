@@ -33,7 +33,10 @@ cargo xtask [--dry-run] <command>
       publish GitHub, the website and the packages. --ungated: an rc only, records the gate as skipped.
   release resume [--yes] [--smoke] [--rebuild]
       Carries on the release tagged at HEAD from the phase that stopped; finished phases are skipped.
-  preflight [<bump>] [--ungated] [--publish]
+  release discard
+      Drops a cut that was never pushed (its tags and commit), keeping the changelog entry: for when main
+      moved during the release.
+  preflight [<bump>] [--ungated] [--publish] [--smoke]
       Every check a release runs first, in seconds, each failure with its fix. --publish: for the tag at HEAD.
   gate [--force]
       Runs the release gate on HEAD and records the pass for its commit.
@@ -178,9 +181,12 @@ fn run(raw: Vec<String>) -> Result<()> {
         "release" => {
             args.only(&["--ungated", "--yes", "--smoke", "--rebuild"])?;
             args.at_most(2)?;
-            let bump = args
-                .word(1)
-                .context("release needs a bump or a version, or resume (cargo xtask help)")?;
+            let bump = args.word(1).context(
+                "release needs a bump or a version, resume or discard (cargo xtask help)",
+            )?;
+            if bump == "discard" {
+                return release::discard(&config);
+            }
             release::run(
                 &config,
                 &release::Options {
@@ -193,7 +199,7 @@ fn run(raw: Vec<String>) -> Result<()> {
             )
         }
         "preflight" => {
-            args.only(&["--ungated", "--publish"])?;
+            args.only(&["--ungated", "--publish", "--smoke"])?;
             args.at_most(2)?;
             let mode = if args.has("--publish") {
                 preflight::Mode::Publish
@@ -210,6 +216,8 @@ fn run(raw: Vec<String>) -> Result<()> {
                     dry_run: cmd::dry_run(),
                     windows_cached: false,
                     website: None,
+                    yes: None,
+                    smoke: args.has("--smoke"),
                 },
             )
         }
@@ -221,14 +229,15 @@ fn run(raw: Vec<String>) -> Result<()> {
         "retract" => {
             args.only(&["--skip", "--yes", "--fixtures"])?;
             args.at_most(2)?;
-            let version = args
-                .word(1)
-                .context("retract needs the version to retract")?
-                .parse()?;
+            let parse = |v: &str| v.strip_prefix('v').unwrap_or(v).parse::<version::Version>();
+            let version = parse(
+                args.word(1)
+                    .context("retract needs the version to retract")?,
+            )?;
             let skip = args
                 .values("--skip")
                 .iter()
-                .map(|v| v.parse())
+                .map(|v| parse(v))
                 .collect::<Result<Vec<_>>>()?;
             retract::run(
                 &config,

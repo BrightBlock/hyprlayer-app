@@ -130,8 +130,9 @@ pub fn build(config: &Config, opts: &Options, timer: &mut Timer) -> Result<Built
     std::fs::create_dir_all(&opts.out)?;
     let out = opts.out.canonicalize()?;
     let app = out.join(names.get("MAC_APP"));
-    // What a kept stage must have been built from; a dirty tree or a dev build keeps nothing.
-    let key = (!opts.dev && git::dirty(root, &[])?.is_empty()).then(|| {
+    // What a kept stage must have been built from; a dirty tree, a tree that is no git checkout (a `git
+    // archive`, as live-upgrade sends) or a dev build keeps nothing.
+    let key = (!opts.dev && git::dirty(root, &[]).is_ok_and(|d| d.is_empty())).then(|| {
         format!(
             "{version} {} {} {} notarize={}",
             git::tree(root).unwrap_or_default(),
@@ -653,6 +654,9 @@ impl Stage<'_> {
     }
 
     fn clear(&self, names: &[&str]) {
+        if dry_run() {
+            return;
+        }
         names.iter().for_each(|n| {
             let _ = std::fs::remove_file(self.file(n));
         });

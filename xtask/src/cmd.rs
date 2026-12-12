@@ -26,6 +26,7 @@ pub struct Cmd {
     dir: Option<PathBuf>,
     envs: Vec<(String, OsString)>,
     env_removes: Vec<String>,
+    stdin: Option<Vec<u8>>,
     secrets: Vec<String>,
     timeout: Option<Duration>,
 }
@@ -38,6 +39,7 @@ impl Cmd {
             dir: None,
             envs: Vec::new(),
             env_removes: Vec::new(),
+            stdin: None,
             secrets: Vec::new(),
             timeout: None,
         }
@@ -73,6 +75,12 @@ impl Cmd {
     }
 
     /// A value that never appears in a printed command or an error, such as a password argument.
+    /// Bytes for its stdin: the way to hand it a secret without putting it in argv, which `ps` shows.
+    pub fn stdin(mut self, input: impl Into<Vec<u8>>) -> Self {
+        self.stdin = Some(input.into());
+        self
+    }
+
     pub fn secret(mut self, value: impl Into<String>) -> Self {
         self.secrets.push(value.into());
         self
@@ -128,10 +136,19 @@ impl Cmd {
     fn spawn_output(&self, stdout: Stdio, stderr: Stdio) -> Result<std::process::Output> {
         let mut cmd = self.command();
         cmd.stdout(stdout).stderr(stderr);
-        cmd.stdin(Stdio::inherit());
+        cmd.stdin(if self.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::inherit()
+        });
         let mut child = cmd
             .spawn()
             .with_context(|| format!("could not start `{}`", self.display()))?;
+        if let Some(input) = &self.stdin {
+            use std::io::Write;
+            // Dropped at the end of this statement, so the child sees end of input.
+            child.stdin.take().expect("piped stdin").write_all(input)?;
+        }
         let Some(limit) = self.timeout else {
             return child
                 .wait_with_output()
@@ -191,6 +208,28 @@ impl Cmd {
                 self.display(),
                 out.status,
                 self.redact(String::from_utf8_lossy(&out.stderr).trim())
+            );
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+    }
+
+    /// As `read`, but a failure shows the last `lines` lines of stdout and stderr together: a build tool's
+    /// error is often on stdout.
+    pub fn read_tail(&self, lines: usize) -> Result<String> {
+        let out = self.spawn_output(Stdio::piped(), Stdio::piped())?;
+        if !out.status.success() {
+            let both = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let all: Vec<&str> = both.lines().filter(|l| !l.trim().is_empty()).collect();
+            let tail = all[all.len().saturating_sub(lines)..].join("\n");
+            bail!(
+                "`{}` failed ({}); its last lines:\n{}",
+                self.display(),
+                out.status,
+                self.redact(&tail)
             );
         }
         Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())

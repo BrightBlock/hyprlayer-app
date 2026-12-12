@@ -115,7 +115,7 @@ fn home() -> PathBuf {
 }
 
 pub fn env(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|v| !v.is_empty())
+    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
 impl Config {

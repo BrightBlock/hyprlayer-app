@@ -13,6 +13,7 @@ use crate::site;
 use crate::ui;
 use crate::version::Version;
 use anyhow::{bail, Result};
+use std::io::IsTerminal;
 
 #[derive(Clone)]
 pub enum Mode {
@@ -29,6 +30,10 @@ pub struct Options {
     pub windows_cached: bool,
     /// The website repo is checked by the release itself.
     pub website: Option<String>,
+    /// Whether the release was given --yes; None for a preflight run on its own.
+    pub yes: Option<bool>,
+    /// The release runs the smoke tests.
+    pub smoke: bool,
 }
 
 enum Status {
@@ -90,6 +95,20 @@ impl Ctx<'_> {
     fn cut(&self) -> bool {
         matches!(self.opts.mode, Mode::Cut { .. })
     }
+
+    /// The version this release ships: the cut's next one, or the tagged one a publish carries on.
+    fn target(&self) -> Option<Version> {
+        let root = &self.config.root;
+        match &self.opts.mode {
+            Mode::Cut {
+                bump: Some(bump), ..
+            } => git::newest_tag(root)
+                .ok()
+                .and_then(|newest| Version::next(bump, newest).ok()),
+            Mode::Cut { bump: None, .. } => None,
+            Mode::Publish => Version::current(root).ok(),
+        }
+    }
 }
 
 /// Runs every check and prints them; fails when any failed.
@@ -127,6 +146,7 @@ pub fn run(config: &Config, opts: &Options) -> Result<()> {
         check_notary,
         check_updater_key,
         check_windows,
+        check_tools,
     ];
     // The checks after the tree read the tags its fetch brought, and run at once: most wait on the network.
     let results: Vec<Check> = if tree_ok {
@@ -219,16 +239,23 @@ fn check_tree(ctx: &Ctx) -> (Check, bool) {
             "tree",
             format!("dry run of {short} on {branch}{}", if dirty.is_empty() { "" } else { ", with uncommitted changes" }),
         ),
-        (true, _) if branch != "main" => fail("tree", format!("on {branch}"), "releases come from main: git switch main"),
+        (true, Mode::Cut { .. }) if branch != "main" => fail("tree", format!("on {branch}"), "releases come from main: git switch main"),
         (true, Mode::Cut { .. }) if git::rev(root, "origin/main").ok().as_deref() != Some(head.as_str()) => fail(
             "tree",
             "HEAD is not origin/main",
             "git pull --ff-only, or finish the release already cut at HEAD: cargo xtask release resume",
         ),
-        (true, Mode::Publish) if !git::is_ancestor(root, "origin/main", "HEAD") => {
-            fail("tree", "origin/main has commits HEAD lacks", "this release is stale: cut a new one")
+        // Once the release commit is on main, main may move on: the release still finishes.
+        (true, Mode::Publish)
+            if !git::is_ancestor(root, "origin/main", "HEAD") && !git::is_ancestor(root, "HEAD", "origin/main") =>
+        {
+            fail(
+                "tree",
+                "main moved since the cut, and the cut was never pushed",
+                "cargo xtask release discard drops the unpushed cut (the changelog entry stays); then pull and cut again",
+            )
         }
-        _ => pass("tree", format!("clean main at {short}")),
+        _ => pass("tree", format!("clean {branch} at {short}")),
     };
     (check, true)
 }
@@ -247,6 +274,21 @@ fn check_config(ctx: &Ctx) -> Check {
         .into_iter()
         .filter(|v| *v != "GH_TOKEN")
         .collect();
+    let website = ctx
+        .opts
+        .website
+        .clone()
+        .or_else(|| env("HYPRLAYER_WEBSITE_REPO"));
+    if let Some(repo) = website.filter(|r| {
+        r.split('/').filter(|p| !p.trim().is_empty()).count() != 2
+            || r.contains(char::is_whitespace)
+    }) {
+        return fail(
+            "config",
+            format!("HYPRLAYER_WEBSITE_REPO is '{repo}', not owner/name"),
+            "set it to the website repo, as owner/name",
+        );
+    }
     if missing.is_empty() {
         pass(
             "config",
@@ -420,10 +462,18 @@ fn check_server(ctx: &Ctx) -> Check {
             "server",
             format!("hyprlayer-server {version} is new: this release ships it"),
         ),
-        Ok(ServerState::Unchanged) => pass(
-            "server",
-            format!("hyprlayer-server {version} shipped before"),
-        ),
+        Ok(ServerState::Unchanged) => {
+            let repo = ctx.names.get("RELEASES_REPO");
+            match crate::github::server_released(repo, &format!("server-v{version}")) {
+                Ok(true) => pass("server", format!("hyprlayer-server {version} shipped before")),
+                Ok(false) => pass(
+                    "server",
+                    format!("server-v{version} is tagged but was never released: this release ships it"),
+                ),
+                Err(_) if !ctx.real => pass("server", format!("hyprlayer-server {version} is tagged (gh could not say if it was released)")),
+                Err(e) => fail("server", format!("cannot tell whether server-v{version} was released: {e:#}"), "check gh's token (see the gh line)"),
+            }
+        }
     }
 }
 
@@ -725,6 +775,8 @@ fn check_signing(ctx: &Ctx) -> Check {
         Ok(p) => p,
         Err(e) => return fail("signing", format!("{e:#}"), "cargo xtask setup-mac-signing"),
     };
+    let stale = crate::keychain::unlist(keychain).unwrap_or(false);
+    let was_locked = crate::keychain::is_locked(keychain);
     if let Err(e) = crate::keychain::unlock(keychain, &password) {
         return fail(
             "signing",
@@ -732,6 +784,26 @@ fn check_signing(ctx: &Ctx) -> Check {
             "cargo xtask setup-mac-signing --recreate",
         );
     }
+    // The probe leaves the keychain as it found it.
+    let check = probe_signing(keychain, &identity);
+    if was_locked {
+        crate::keychain::lock(keychain);
+    }
+    if stale && matches!(check.status, Status::Pass) {
+        warn(
+            "signing",
+            format!(
+                "{}; an earlier run had left it on the keychain search list, and it is off it now",
+                check.detail
+            ),
+            "nothing: a release never puts it there",
+        )
+    } else {
+        check
+    }
+}
+
+fn probe_signing(keychain: &std::path::Path, identity: &str) -> Check {
     let valid = Cmd::new("security")
         .args(["find-identity", "-v", "-p", "codesigning"])
         .arg(keychain)
@@ -753,7 +825,7 @@ fn check_signing(ctx: &Ctx) -> Check {
         .map_err(anyhow::Error::from)
         .and_then(|_| {
             Cmd::new("codesign")
-                .args(["--force", "--sign", &identity, "--keychain"])
+                .args(["--force", "--sign", identity, "--keychain"])
                 .arg(keychain)
                 .arg("--timestamp=none")
                 .arg(&probe)
@@ -873,8 +945,43 @@ fn check_updater_key(ctx: &Ctx) -> Check {
 }
 
 fn check_windows(ctx: &Ctx) -> Check {
-    if ctx.opts.windows_cached {
-        return skip("windows", "this tree's Windows build is done already");
+    let stable = ctx.target().is_some_and(|v| !v.is_rc());
+    let signing = legs::windows_signing();
+    // Signing is checked first, so a kept build never lets a stable release skip it.
+    match &signing {
+        WindowsSigning::Half(missing) => {
+            return fail(
+                "windows",
+                format!("Windows signing is half configured: {} unset", missing.join(", ")),
+                "set all six or none (docs/RELEASING.md)",
+            )
+        }
+        WindowsSigning::Unsigned if stable && env("HYPRLAYER_ALLOW_UNSIGNED_WINDOWS").as_deref() != Some("1") => {
+            return fail(
+                "windows",
+                "a stable release needs Authenticode signing, and none is configured",
+                "set the six signing variables (docs/RELEASING.md), or HYPRLAYER_ALLOW_UNSIGNED_WINDOWS=1 to ship it unsigned on purpose",
+            )
+        }
+        WindowsSigning::Signed { .. } if ctx.opts.smoke && env("HYPRLAYER_SIGNING_PUBLISHER").is_none() => {
+            return fail(
+                "windows",
+                "the signed smoke test checks the publisher, and HYPRLAYER_SIGNING_PUBLISHER is unset",
+                "set it to the certificate's publisher name (docs/RELEASING.md), or drop --smoke",
+            )
+        }
+        _ => {}
+    }
+    let signed = match signing {
+        WindowsSigning::Signed { .. } => "Authenticode signing is configured",
+        _ if stable => "ships without Authenticode: HYPRLAYER_ALLOW_UNSIGNED_WINDOWS=1",
+        _ => "ships without Authenticode",
+    };
+    if ctx.opts.windows_cached && !ctx.opts.smoke {
+        return pass(
+            "windows",
+            format!("this tree's Windows build is done already; {signed}"),
+        );
     }
     let root = &ctx.config.root;
     if !Cmd::new("scripts/builders/windows/compile-native.sh")
@@ -898,35 +1005,47 @@ fn check_windows(ctx: &Ctx) -> Check {
             format!("{hint}, then re-run"),
         );
     }
-    let stable = !ctx.cut() && Version::current(root).is_ok_and(|v| !v.is_rc());
-    match legs::windows_signing() {
-        WindowsSigning::Half(missing) => fail(
-            "windows",
-            format!(
-                "Windows signing is half configured: {} unset",
-                missing.join(", ")
-            ),
-            "set all six or none (docs/RELEASING.md)",
-        ),
-        WindowsSigning::Signed { .. } => pass(
-            "windows",
-            "the build host answers; Authenticode signing is configured",
-        ),
-        WindowsSigning::Unsigned
-            if stable
-                && ctx.real
-                && env("HYPRLAYER_ALLOW_UNSIGNED_WINDOWS").as_deref() != Some("1") =>
-        {
-            fail(
-                "windows",
-                "the build host answers, but a stable release needs Authenticode signing",
-                "set the six signing variables (docs/RELEASING.md)",
-            )
+    match signing {
+        WindowsSigning::Signed { .. } => {
+            pass("windows", format!("the build host answers; {signed}"))
         }
-        WindowsSigning::Unsigned => warn(
+        _ => warn(
             "windows",
-            "the build host answers; Windows ships without Authenticode",
+            format!("the build host answers; Windows {signed}"),
             "set the six signing variables (docs/RELEASING.md)",
         ),
+    }
+}
+
+/// What a release would otherwise find missing only after an hour of builds.
+fn check_tools(ctx: &Ctx) -> Check {
+    let stable = ctx.target().is_some_and(|v| !v.is_rc());
+    let common = [
+        "git", "gh", "node", "npm", "pnpm", "curl", "tar", "ssh", "docker",
+    ];
+    let mac = [
+        "xcrun", "codesign", "security", "hdiutil", "ditto", "rustup", "cargo", "spctl",
+    ];
+    let missing: Vec<&str> = common
+        .iter()
+        .chain(mac.iter().filter(|_| ctx.mac))
+        .chain(["ruby"].iter().filter(|_| stable))
+        .copied()
+        .filter(|tool| !crate::cmd::have(tool))
+        .collect();
+    let prompt = match ctx.opts.yes {
+        Some(false) if !std::io::stdin().is_terminal() => {
+            Some("stdin is not a terminal, so nobody can answer the confirmation")
+        }
+        _ => None,
+    };
+    match (missing.is_empty(), prompt) {
+        (true, None) => pass("tools", "every tool a release runs is on PATH"),
+        (false, _) => fail(
+            "tools",
+            format!("not on PATH: {}", missing.join(", ")),
+            "install them, or fix PATH for this shell",
+        ),
+        (true, Some(why)) => fail("tools", why, "pass --yes, or run it in a terminal"),
     }
 }

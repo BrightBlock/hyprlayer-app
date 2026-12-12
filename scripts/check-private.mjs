@@ -49,6 +49,25 @@ const secrets = [
   /AuthKey_[A-Z0-9]{6,}\.p8/,
 ];
 
+// A value after its label, as in `APPLE_TEAM_ID=…`, `${APPLE_API_KEY:-…}` or `--issuer …`: the label is
+// matched in any case, the value only in the shape Apple issues it.
+const SEP = `["'\\s:={(-]+`;
+const ID10 = /^(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{10}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const labelled = [
+  [new RegExp(`(?:team[_ -]?id(?:entifier)?|apple[_-]team(?:[_-]id)?|development[_-]team)${SEP}([A-Za-z0-9]{10})\\b`, "gi"), ID10],
+  [new RegExp(`(?:apple[_-]api[_-]key(?:[_-]id)?|key[_-]id|api[_-]key[_-]id)${SEP}([A-Za-z0-9]{10})\\b`, "gi"), ID10],
+  [new RegExp(`(?:apple[_-]api[_-]issuer|issuer(?:[_-]id)?)${SEP}([0-9A-Fa-f-]{36})\\b`, "gi"), UUID],
+];
+const PLACEHOLDER_UUID = /^0{8}-0{4}-0{4}-0{4}-0{12}$/;
+const labelledSecret = (line) =>
+  labelled.some(([re, shape]) =>
+    [...line.matchAll(re)].some(([, value]) => shape.test(value) && !PLACEHOLDER_UUID.test(value)),
+  );
+
+// Key and certificate files never belong in the tree, whatever their contents.
+const SECRET_FILE = /(^|\/)AuthKey_[^/]*$|\.(p8|p12|pfx|cer|mobileprovision|keychain(-db)?)$|(^|\/)hyprlayer_updater\.key$/i;
+
 // An address passes when its domain is reserved for examples or private use, it is a no-reply address, or it
 // is a service's ssh user or a vendor's commit trailer.
 const EMAIL = /[A-Za-z0-9._%+-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})\b/g;
@@ -65,11 +84,13 @@ const allowedEmail = (address, domain) =>
 const VENDORED = /^vendor\//;
 const personal = (file, line) =>
   secrets.some((re) => re.test(line)) ||
+  labelledSecret(line) ||
   (!VENDORED.test(file) && [...line.matchAll(EMAIL)].some(([address, domain]) => !allowedEmail(address, domain)));
 
 const files = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8", maxBuffer: 1 << 28 }).split("\0").filter(Boolean);
 const hits = files.flatMap((file) => {
   if (patterns.some((re) => re.test(file))) return [`${file}: path`];
+  if (SECRET_FILE.test(file)) return [`${file}: a key or certificate file`];
   if (SKIP.has(file) || !existsSync(file)) return [];
   const buf = readFileSync(file);
   if (buf.includes(0)) return [];

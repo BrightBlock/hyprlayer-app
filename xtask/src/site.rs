@@ -123,7 +123,7 @@ pub fn build(site: &Path, cache: &Path) -> Result<()> {
     let stamp = format!("{lock} {node} {}", std::env::consts::OS);
     let log = dir.join("build.log");
     let logged = |cmd: Cmd, what: &str| -> Result<()> {
-        cmd.read().map(drop).map_err(|e| {
+        cmd.read_tail(30).map(drop).map_err(|e| {
             let _ = files::write(&log, &format!("{e:#}"));
             anyhow::anyhow!("{what} failed, so the website was not pushed: {e:#}")
         })

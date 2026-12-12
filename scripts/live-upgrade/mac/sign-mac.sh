@@ -10,15 +10,18 @@ set -euo pipefail
 work="$(cd "$(dirname "$0")/.." && pwd)"
 config="${HYPRLAYER_RELEASE_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/hyprlayer-release}"
 keychain="${HYPRLAYER_RELEASE_KEYCHAIN:-$HOME/Library/Keychains/hyprlayer-release.keychain-db}"
+# release.env's values, unless the environment already sets them.
 if [[ -f $config/release.env ]]; then
-  set -a
-  # shellcheck disable=SC1091
-  . "$config/release.env"
-  set +a
+  while IFS='=' read -r key value || [[ -n $key ]]; do
+    [[ $key =~ ^[A-Z_][A-Z0-9_]*$ && -z ${!key:-} ]] || continue
+    value="${value#\"}"
+    export "$key=${value%\"}"
+  done <"$config/release.env"
 fi
 keychain_args=()
 if [[ -f $keychain && -f $config/keychain-password ]]; then
-  security unlock-keychain -p "$(cat "$config/keychain-password")" "$keychain"
+  # On stdin, so the password never shows in ps.
+  printf 'unlock-keychain -p "%s" "%s"\n' "$(<"$config/keychain-password")" "$keychain" | security -i >/dev/null
   keychain_args=(--keychain "$keychain")
 fi
 identity="${APPLE_SIGNING_IDENTITY:?set APPLE_SIGNING_IDENTITY (cargo xtask help)}"

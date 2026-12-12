@@ -12555,6 +12555,7 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "libc",
  "serde",
  "serde_json",
  "sha2 0.10.9",
