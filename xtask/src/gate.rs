@@ -492,9 +492,14 @@ impl TestHost {
                 let _ = std::fs::remove_file(&list_file);
             })
         };
+        // A dry run only looks: it makes no tree there.
         let home = me
             .ssh(true)
-            .arg(format!("mkdir -p {} && pwd", me.tree))
+            .arg(if dry_run() {
+                String::from("pwd")
+            } else {
+                format!("mkdir -p {} && pwd", me.tree)
+            })
             .timeout(60)
             .read()?;
         let shell_ssh = std::iter::once("ssh".to_string())
