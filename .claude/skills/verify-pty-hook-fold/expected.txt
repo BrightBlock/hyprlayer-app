@@ -59,7 +59,7 @@ FAIL PtySessionRow-codex-async.ResumeMatchesCut         # findings 7, 8
 FAIL PtySessionRow-codex-async.ResumesItsConversation   # findings 7, 8
 FAIL PtySessionRow-codex-async.NeverResumed             # not a rule: must FAIL (the path is reachable)
 PASS PtySessionRow-codex-embedded.TypeOK
-FAIL PtySessionRow-codex-embedded.SessionDataFresh      # finding 9: no SessionStart until the new session's first prompt
+FAIL PtySessionRow-codex-embedded.SessionDataFresh      # finding 9, accepted: codex 0.174 sends no hook at /new; display only
 PASS PtySessionRow-codex-embedded.RowMatchesLive
 PASS PtySessionRow-codex-embedded.ResumeMatchesCut
 PASS PtySessionRow-codex-embedded.ResumesItsConversation

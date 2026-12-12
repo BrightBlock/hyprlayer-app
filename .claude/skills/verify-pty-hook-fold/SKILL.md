@@ -165,7 +165,7 @@ Hooks out of order (`-async`):
 
 No `SessionStart` at `/new` (`-codex-embedded`):
 
-9. **Fixed for codex with its app-server (#417); open, embedded codex: after
+9. **Fixed for codex with its app-server (#417); accepted, embedded codex: after
    `/new` the agent kept the last session's id, reply, task list and
    context until the new session's first prompt.** codex 0.174 fires
    `SessionStart` only with a session's first prompt. The sync commit's
@@ -173,10 +173,16 @@ No `SessionStart` at `/new` (`-codex-embedded`):
    description. Now the app-server's `thread/started` for a thread in place
    of the one the remote follows (`replaced_by`, codex_remote.rs:108, :441)
    starts the session (`thread_started`, pty_agents.rs:801), as the hook
-   would. An embedded codex has no such signal: until the person's next
-   prompt the tab shows the old session's reply, tasks and context (the row
-   matches, so a restart resumes nothing wrong). #417 names the gap.
-   `PtySessionRow-codex-embedded.SessionDataFresh`.
+   would. An embedded codex has no such signal. On a hooked codex 0.174 TUI
+   (all eight hooks trusted, 2026-12-11) `/new` and `/clear` fire no hook
+   at all, not even `SessionEnd`; the new thread's rollout file appears only
+   with the next prompt, whose `SessionStart` carries the new id and heals
+   the agent and its row. Until then the tab shows the old session's reply,
+   tasks and context. The harm is display only: the row matches the live
+   agent, so a restart resumes nothing wrong. Left as is by the Lead's call
+   (a 9-state trace, `PtySessionRow-codex-embedded.SessionDataFresh`, an expected
+   FAIL). The one signal left is the screen: the TUI redraws its header box
+   at `/new`, which a screen watch could read; that is a possible later item.
 
 Suggested fixes for what is left. `Fixed = TRUE` in `PtySessionRow-claude-fixed`
 models the one for 7 and passes:
@@ -186,7 +192,9 @@ models the one for 7 and passes:
 - For 8 the models suggest nothing. It needs an order the hooks don't
   carry: codex's `turn_id`, or a per-token sequence the hook command stamps.
 - For 9 (embedded codex) the models suggest nothing: it needs a signal of
-  `/new` that codex's hooks don't send.
+  `/new` that codex 0.174 doesn't send (no hook, no rollout file until the
+  next prompt). A screen watch for the TUI's redrawn header is the only
+  candidate.
 
 When one of these is fixed in the code, change the model's code-mode action
 to match, run `check.sh`, and change that rule's lines in `expected.txt` to
@@ -279,9 +287,9 @@ folds it on its own connection.
   `SessionStart`, `StopFailure` (folded like `Stop`), the toolless
   `PermissionRequest`, and claude's question asked through its own
   `PermissionRequest` (it reads as a permission ask, still asking).
-- `PtySessionRow` assumes codex sends `SessionEnd` on `/new`, as claude does
-  on `/clear`, and takes the thread the app-server remote follows to be the
-  entry's session. Out of it: a TUI `/resume` that swaps threads (also a
+- `PtySessionRow` sends no codex hook at `/new` (none comes, embedded or
+  with an app-server), and takes the thread the app-server remote follows to
+  be the entry's session. Out of it: a TUI `/resume` that swaps threads (also a
   `thread_started`), and the bar's picks put back on the new thread.
 - Out of `PtySessionRow`: the 15 s throttle of context-only saves
   (`context_only_change`, :1203), which can leave the row's context behind
