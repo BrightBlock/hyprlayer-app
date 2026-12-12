@@ -295,13 +295,11 @@ case $cmd in
     invocations $sel | sed 's/^/cargo /' >&2
     ;;
   containers)
-    # .config/nextest.toml's docker group: the remote_* scenarios (remote_gpui_hosts under gpui), ssh_sign_in
-    # and remote_login_shell.
+    # .config/nextest.toml's docker group: the remote_* scenarios, ssh_sign_in and remote_login_shell.
     q=$(printf ' %q' "$@")
     "$root/scripts/remote-host.sh" run "s=0
-      cargo nextest run -p hyprlayer-e2e -p hyprlayer-client --run-ignored only \
-        -E 'binary_id(hyprlayer-e2e::remote_*) | test(=remote_server_memory) | binary_id(hyprlayer-client::ssh_sign_in) | binary_id(hyprlayer-client::remote_login_shell)'$q || s=1
-      cargo nextest run -p hyprlayer-e2e --features gpui --run-ignored only --test remote_gpui_hosts$q || s=1
+      cargo nextest run -p hyprlayer-e2e --run-ignored only \
+        -E 'binary_id(hyprlayer-e2e::remote_*) | test(=remote_server_memory) | binary_id(hyprlayer-e2e::ssh_sign_in) | binary_id(hyprlayer-e2e::remote_login_shell)'$q || s=1
       exit \$s"
     ;;
   check) load_map && say "$map: ${#globs[@]} paths, all tracked" ;;

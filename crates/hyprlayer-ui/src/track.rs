@@ -18,8 +18,8 @@ use crate::scale::zpx;
 use crate::theme::tokens;
 use crate::type_scale::{Type, Typed};
 
-/// Whether drive-bridge/test tracking is compiled into this build.
-pub const ENABLED: bool = cfg!(any(debug_assertions, feature = "drive-bridge", test));
+/// Whether drive-bridge tracking is compiled into this build.
+pub const ENABLED: bool = cfg!(any(debug_assertions, feature = "drive-bridge"));
 
 /// Runtime bounds for the few production targets a tour step can point at. Inactive frames attach
 /// no canvases and leave the map empty.
