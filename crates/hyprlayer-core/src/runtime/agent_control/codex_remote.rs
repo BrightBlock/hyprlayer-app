@@ -27,8 +27,9 @@ mod unix {
     use super::super::rollout::codex_used_percent;
     use crate::codex::probe::parse_models;
     use crate::error::{CoreError, Result};
+    use crate::process::login_shell::LoginCommand;
     use crate::process::orphan;
-    use crate::runtime::terminals::{agent_command_line, default_shell, login_shell_args};
+    use crate::runtime::terminals::{agent_command_line, login_command};
     use crate::terminal::PtySession;
 
     /// `sun_path` holds 104 bytes on macOS, its NUL included.
@@ -170,11 +171,17 @@ mod unix {
                 listen_url(&spec.socket),
             ];
             argv.extend(spec.config);
-            let mut cmd = tokio::process::Command::new(default_shell());
+            let LoginCommand { program, args, env } = login_command(
+                &agent_command_line(&spec.command, &argv),
+                &spec.cwd,
+                spec.env,
+            )
+            .await;
+            let mut cmd = tokio::process::Command::new(program);
             crate::process::appimage::scrub_tokio(&mut cmd);
-            cmd.args(login_shell_args(&agent_command_line(&spec.command, &argv)))
+            cmd.args(args)
                 .current_dir(&spec.cwd)
-                .envs(spec.env.iter().map(|(k, v)| (k, v)))
+                .envs(env)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())

@@ -9,8 +9,9 @@ use crate::error::{CoreError, Result};
 use crate::hyprcli::{CliUpdateCheck, HyprCli};
 use crate::pr;
 use crate::process::binaries::{BinaryKind, BinaryStatus};
+use crate::process::login_shell::LoginCommand;
 use crate::process::Exec;
-use crate::runtime::terminals::{default_shell, login_shell_args};
+use crate::runtime::terminals::login_command;
 use crate::settings::AppSettings;
 
 use super::HyprlayerRuntime;
@@ -107,10 +108,17 @@ fn cli_install_candidates() -> &'static [CliCandidate] {
     candidates
 }
 
-async fn package_manager_available(shell: &Path, path: &std::ffi::OsStr, manager: &str) -> bool {
-    Exec::new(shell)
-        .args(login_shell_args(&format!("{manager} --version")))
-        .env("PATH", path)
+async fn package_manager_available(home: &Path, path: &str, manager: &str) -> bool {
+    let LoginCommand { program, args, env } = login_command(
+        &format!("{manager} --version"),
+        home,
+        vec![("PATH".to_string(), path.to_string())],
+    )
+    .await;
+    Exec::new(program)
+        .args(args)
+        .cwd(home)
+        .envs(env)
         .timeout(Duration::from_secs(15))
         .run()
         .await
@@ -211,7 +219,8 @@ impl SettingsService<'_> {
 
     pub async fn detect_cli_install_methods(&self) -> Vec<CliInstallMethod> {
         let path = self.runtime.binaries.augmented_path().await;
-        let shell = default_shell();
+        let path = path.to_string_lossy();
+        let home = &self.runtime.environment.home_dir;
 
         let mut methods = Vec::new();
         for c in cli_install_candidates() {
@@ -219,7 +228,7 @@ impl SettingsService<'_> {
                 id: c.id,
                 label: c.label.to_string(),
                 command: c.command.to_string(),
-                available: package_manager_available(&shell, &path, c.probe).await,
+                available: package_manager_available(home, &path, c.probe).await,
                 in_terminal: c.in_terminal,
             });
         }
@@ -234,11 +243,18 @@ impl SettingsService<'_> {
             .ok_or(CoreError::CliInstallUnsupported)?;
 
         let path = self.runtime.binaries.augmented_path().await;
-        let shell = default_shell();
+        let home = &self.runtime.environment.home_dir;
+        let LoginCommand { program, args, env } = login_command(
+            command,
+            home,
+            vec![("PATH".to_string(), path.to_string_lossy().into_owned())],
+        )
+        .await;
 
-        Exec::new(&shell)
-            .args(login_shell_args(command))
-            .env("PATH", path)
+        Exec::new(program)
+            .args(args)
+            .cwd(home)
+            .envs(env)
             .timeout(Duration::from_secs(300))
             .run()
             .await?;
@@ -272,11 +288,11 @@ impl SettingsService<'_> {
 
     pub async fn install_opencode(&self) -> Result<()> {
         let path = self.runtime.binaries.augmented_path().await;
-        let shell = default_shell();
+        let home = &self.runtime.environment.home_dir;
 
         #[cfg(windows)]
         {
-            let has_npm = Exec::new(&shell)
+            let has_npm = Exec::new(crate::runtime::terminals::default_shell())
                 .args([
                     "-NoProfile".to_string(),
                     "-Command".to_string(),
@@ -293,20 +309,20 @@ impl SettingsService<'_> {
         }
 
         #[cfg(not(windows))]
-        let args = vec![
-            "-lc".to_string(),
-            "curl -fsSL https://opencode.ai/v2/install | bash".to_string(),
-        ];
+        let line = "curl -fsSL https://opencode.ai/v2/install | bash";
         #[cfg(windows)]
-        let args = vec![
-            "-NoProfile".to_string(),
-            "-Command".to_string(),
-            "npm install -g @opencode/cli".to_string(),
-        ];
+        let line = "npm install -g @opencode/cli";
+        let LoginCommand { program, args, env } = login_command(
+            line,
+            home,
+            vec![("PATH".to_string(), path.to_string_lossy().into_owned())],
+        )
+        .await;
 
-        let result = Exec::new(&shell)
+        let result = Exec::new(program)
             .args(args)
-            .env("PATH", path)
+            .cwd(home)
+            .envs(env)
             .timeout(Duration::from_secs(300))
             .run()
             .await;

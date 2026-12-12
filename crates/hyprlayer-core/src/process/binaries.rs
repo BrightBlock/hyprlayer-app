@@ -487,8 +487,14 @@ fn well_known_dirs(environment: &crate::env::RuntimeEnvironment) -> Vec<PathBuf>
 #[cfg(unix)]
 async fn capture_login_shell_path(shell: Option<&std::ffi::OsStr>) -> Option<OsString> {
     let shell = shell
-        .map(OsString::from)
+        .map(PathBuf::from)
         .unwrap_or_else(|| "/bin/zsh".into());
+    if !super::login_shell::speaks_sh(&shell) {
+        let env = super::login_shell::login_env(Exec::new(&shell), &shell).await?;
+        return env
+            .into_iter()
+            .find_map(|(key, value)| (key == "PATH").then(|| value.into()));
+    }
     let output = Exec::new(&shell)
         .args(["-lic", r#"printf %s "$PATH""#])
         .timeout(Duration::from_secs(8))

@@ -3,6 +3,7 @@ pub mod binaries;
 pub mod exit;
 #[cfg(windows)]
 pub(crate) mod job;
+pub mod login_shell;
 pub mod orphan;
 
 use std::collections::VecDeque;

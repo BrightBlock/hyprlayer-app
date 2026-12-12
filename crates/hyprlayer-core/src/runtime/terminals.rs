@@ -14,6 +14,7 @@ use crate::claude::driver::permission_mode_flag;
 use crate::error::{CoreError, Result};
 use crate::pipeline::{self, Stage};
 use crate::process::binaries::{parse_semver, BinaryKind};
+use crate::process::login_shell::{self, LoginCommand};
 use crate::process::Exec;
 use crate::settings::Engine;
 use crate::store::{PtyAgentRow, Workstream};
@@ -420,12 +421,13 @@ impl TerminalService<'_> {
 
     pub async fn open_shell(&self, req: OpenShellTerminalRequest) -> Result<TerminalAttachment> {
         ensure_running(self.runtime)?;
-        let args = login_shell_args(&req.command);
-        let env = self.runtime.child_env().await;
+        let cwd = self.home();
+        let LoginCommand { program, args, env } =
+            login_command(&req.command, &cwd, self.runtime.child_env().await).await;
         let session = PtySession::spawn(SpawnTerminal {
-            shell: default_shell(),
+            shell: program,
             args,
-            cwd: self.home(),
+            cwd,
             cols: req.cols,
             rows: req.rows,
             env,
@@ -445,11 +447,17 @@ impl TerminalService<'_> {
             .workstreams()
             .hold_unarchived(&req.workstream_id)
             .await?;
-        let env = self.runtime.child_env().await;
+        let cwd = PathBuf::from(&ws.worktree_path);
+        let LoginCommand { program, args, env } = login_command(
+            &agent_command_line(&req.command, &req.args),
+            &cwd,
+            self.runtime.child_env().await,
+        )
+        .await;
         let session = PtySession::spawn(SpawnTerminal {
-            shell: default_shell(),
-            args: login_shell_args(&agent_command_line(&req.command, &req.args)),
-            cwd: PathBuf::from(&ws.worktree_path),
+            shell: program,
+            args,
+            cwd,
             cols: req.cols,
             rows: req.rows,
             env,
@@ -605,10 +613,13 @@ impl TerminalService<'_> {
             argv.extend(Self::pty_tool_args(stage));
         }
 
+        let cwd = PathBuf::from(&ws.worktree_path);
+        let LoginCommand { program, args, env } =
+            login_command(&agent_command_line(&engine.command, &argv), &cwd, env).await;
         let pty = match PtySession::spawn(SpawnTerminal {
-            shell: default_shell(),
-            args: login_shell_args(&agent_command_line(&engine.command, &argv)),
-            cwd: PathBuf::from(&ws.worktree_path),
+            shell: program,
+            args,
+            cwd,
             cols: req.cols,
             rows: req.rows,
             env,
@@ -1069,10 +1080,16 @@ impl TerminalService<'_> {
 
     async fn probe_codex(&self, command: &str, args: &[&str], cwd: &Path) -> Option<String> {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        Exec::new(default_shell())
-            .args(login_shell_args(&agent_command_line(command, &args)))
+        let LoginCommand { program, args, env } = login_command(
+            &agent_command_line(command, &args),
+            cwd,
+            self.runtime.child_env().await,
+        )
+        .await;
+        Exec::new(program)
+            .args(args)
             .cwd(cwd)
-            .envs(self.runtime.child_env().await)
+            .envs(env)
             .timeout(VERSION_PROBE_TIMEOUT)
             .run_unchecked()
             .await
@@ -1600,19 +1617,16 @@ fn system_powershell() -> Option<PathBuf> {
         .filter(|path| path.is_file())
 }
 
-pub fn login_shell_args(command: &str) -> Vec<String> {
-    #[cfg(not(windows))]
-    {
-        vec!["-lc".to_string(), command.to_string()]
-    }
-    #[cfg(windows)]
-    {
-        vec![
-            "-NoProfile".to_string(),
-            "-Command".to_string(),
-            command.to_string(),
-        ]
-    }
+/// `line` (sh syntax; PowerShell on Windows) as the user's login shell would run it in `cwd`
+/// with `env`, which a fish, nu, tcsh or pwsh `$SHELL` can't do itself.
+pub(crate) async fn login_command(
+    line: &str,
+    cwd: &Path,
+    env: Vec<(String, String)>,
+) -> LoginCommand {
+    let shell = default_shell();
+    let probe = Exec::new(&shell).cwd(cwd).envs(env.iter().cloned());
+    login_shell::login_command(&shell, line, probe, env).await
 }
 
 #[cfg(test)]
@@ -1660,15 +1674,6 @@ mod tests {
     #[test]
     fn resolve_shell_falls_back_to_bin_sh() {
         assert_eq!(resolve_shell(None), PathBuf::from("/bin/sh"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn login_shell_args_wraps_the_command_for_a_login_shell() {
-        assert_eq!(
-            login_shell_args("echo hi"),
-            vec!["-lc".to_string(), "echo hi".to_string()]
-        );
     }
 
     #[cfg(unix)]
