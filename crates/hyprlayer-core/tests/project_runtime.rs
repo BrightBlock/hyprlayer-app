@@ -320,6 +320,7 @@ async fn folder_import_emits_projects_changed() {
         .await
         .unwrap();
     assert_eq!(view.source, ProjectSource::Folder);
+    assert_eq!(view.thoughts_project, None, "a folder has no Library scope");
 
     let saw = wait_for_event(&mut events, |e| matches!(e, RuntimeEvent::ProjectsChanged)).await;
     assert!(saw, "folder import must emit RuntimeEvent::ProjectsChanged");

@@ -904,7 +904,7 @@ impl LibraryPage {
     pub(super) fn project_label(&self, name: &str, cx: &App) -> String {
         self.projects(cx)
             .into_iter()
-            .find(|p| p.thoughts_project == name)
+            .find(|p| p.thoughts_project.as_deref() == Some(name))
             .map_or_else(|| name.to_string(), |p| p.mapped_name)
     }
 
@@ -937,9 +937,15 @@ impl LibraryPage {
             .project
             .as_ref()
             .or(self.memory.last_project.as_ref());
-        from.or_else(|| key.and_then(|k| projects.iter().find(|p| &p.thoughts_project == k)))
-            .or(projects.first())
-            .map(|p| p.path.clone())
+        from.or_else(|| {
+            key.and_then(|k| {
+                projects
+                    .iter()
+                    .find(|p| p.thoughts_project.as_ref() == Some(k))
+            })
+        })
+        .or(projects.first())
+        .map(|p| p.path.clone())
     }
 
     pub(super) fn selected_doc<'a>(&'a self, cx: &'a App) -> Option<&'a DocMeta> {

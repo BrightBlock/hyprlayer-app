@@ -106,12 +106,27 @@ struct ThoughtsTarget<'a> {
 pub struct ProjectView {
     pub path: String,
     pub mapped_name: String,
-    pub thoughts_project: String,
+    /// The Library scope a project's thoughts live under; a folder project has none.
+    #[serde(with = "no_scope_as_empty")]
+    pub thoughts_project: Option<String>,
     pub profile: Option<String>,
     pub backend_kind: String,
     pub exists_on_disk: bool,
     pub origin_url: Option<String>,
     pub source: ProjectSource,
+}
+
+/// Older clients read `thoughts_project` as a string, so "no scope" stays `""` on the wire.
+mod no_scope_as_empty {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(scope: &Option<String>, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(scope.as_deref().unwrap_or_default())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+        Option::<String>::deserialize(d).map(|scope| scope.filter(|s| !s.is_empty()))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -431,13 +446,11 @@ impl ProjectService<'_> {
                     .as_ref()
                     .map(|e| e.backend.kind().as_str().to_string())
                     .unwrap_or_else(|| "git".to_string());
-                let thoughts_project = if r.source.is_git() {
+                let thoughts_project = r.source.is_git().then(|| {
                     eff.as_ref()
                         .and_then(|e| e.mapped_name.clone())
                         .unwrap_or_else(|| r.name.clone())
-                } else {
-                    String::new()
-                };
+                });
                 ProjectView {
                     exists_on_disk: Path::new(&r.path).is_dir(),
                     path: r.path,
@@ -1642,6 +1655,27 @@ impl ProjectService<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_project_has_no_library_scope_on_either_side_of_the_wire() {
+        let folder = ProjectView {
+            path: "/work/notes".into(),
+            mapped_name: "notes".into(),
+            thoughts_project: None,
+            profile: None,
+            backend_kind: "git".into(),
+            exists_on_disk: true,
+            origin_url: None,
+            source: ProjectSource::Folder,
+        };
+        let wire = serde_json::to_value(&folder).unwrap();
+        assert_eq!(wire["thoughts_project"], "", "older clients read a string");
+        let read: ProjectView = serde_json::from_value(wire).unwrap();
+        assert_eq!(
+            read.thoughts_project, None,
+            "an older server's \"\" is no scope"
+        );
+    }
 
     #[test]
     fn browse_lists_a_directory_and_flags_a_git_repo() {
