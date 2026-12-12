@@ -2123,6 +2123,7 @@ mod tests {
     }
 
     /// A Lead that has exited for good, in `child`'s workstream, so a notice to it stays held.
+    #[cfg(unix)]
     async fn exited_lead(rt: &HyprlayerRuntime, child: &str) -> (AgentCaller, String) {
         let ws = rt.pty_agents.snapshot(child).unwrap().agent.workstream_id;
         let workstream = rt.workstreams().find(&ws).await.unwrap();
@@ -2145,6 +2146,7 @@ mod tests {
     }
 
     /// A hooked PTY child waiting on a Bash permission prompt, and the ask its notice relayed.
+    #[cfg(unix)]
     async fn asking_child(rt: &HyprlayerRuntime, root: &std::path::Path) -> (String, RelayedAsk) {
         let child = super::super::launch_stub_claude(rt, root).await;
         for event in ["SessionStart", "UserPromptSubmit", "PermissionRequest"] {
@@ -2157,6 +2159,7 @@ mod tests {
         (child, ask)
     }
 
+    #[cfg(unix)]
     fn pty_signal(event: &str) -> AgentSignal {
         AgentSignal {
             event: event.into(),
