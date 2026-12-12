@@ -106,8 +106,8 @@ Paths are under `crates/hyprlayer-core/src/` unless they name another crate.
 | `Successor`, `Replacement` | `lead_successor` and `lead_replacement`, `store/lead_handoffs.rs:100`, `:65` |
 | `Adoptee`, `Holds` | `archived_lead`, `leads.rs:564`; `lead_holds`, `lead_handoffs.rs:87` |
 | `MessageLead` | `message_lead`, `leads.rs:202` (seat at `:225`), under `lock_lead` (`:459`). `pc = "idle"` stands for the lock. |
-| `Deliver`, resume branch | `deliver_lead` `:351`–`:382`. The relaunch with `resume: true` (`:356`) clears person_stopped (`sessions/service.rs:2205`). |
-| `Deliver`, new-row branch | the takeover source (`:385`), `prepare_start_with` (`:391` → `sessions/service.rs:1637` insert, `:1657` lead) |
+| `Deliver`, resume branch | `deliver_lead` `:351`–`:382`. The relaunch with `resume: true` (`:356`) clears person_stopped (`sessions/service.rs:2235`). |
+| `Deliver`, new-row branch | the takeover source (`:385`), `prepare_start_with` (`:391` → `sessions/service.rs:1667` insert, `:1687` lead) |
 | `MarkPrevStopped` | `hand_over_lead`, `leads.rs:517` (`:520`) |
 | `MoveHoldings` | `leads.rs:523` → `Db::hand_over_lead`, `lead_handoffs.rs:26` (one transaction). `reassign_notices` (`:525`) and `relink` (`:526`) change no modeled state. |
 | `Launched` | `launch_and_converse` Ok at `leads.rs:421`, the stop of `handoff.from` at `:440`, and send_session_message's stop of the replaced row at `:314` |
@@ -116,10 +116,10 @@ Paths are under `crates/hyprlayer-core/src/` unless they name another crate.
 | `PersonSends`, `Redirect` | `send_session_message`, `leads.rs:242`–`:324`: the seat (`:256`), the replaced row marked person-stopped before delivery (`:282`), delivery (`:289`), its stop on either outcome (`:314`). A plain send unarchives the row (`sessions/service.rs:374`). |
 | `Crash`, `RestartWake` | `settle_stale_sessions`, `store/sessions.rs:743`; `check` and `wake_one`, `runtime/sessions/wake.rs:159`, `:207` |
 | `ChangeSetting` | `set_lead_harness`, `leads.rs:136`, or the global harness it falls back to |
-| `PersonStops`, `LeadExits` | `stop_by_person`, `sessions/service.rs:622`; `kill_session`, `hyprlayer-server/src/dispatch.rs:1811` |
-| `Archive` | `set_archived`, `sessions/service.rs:772`, for a person (dispatch) or an agent (MCP `archive_agent`). A starting row is working (`store/sessions.rs:400`) and a running Lead is refused (`:780`). |
+| `PersonStops`, `LeadExits` | `stop_by_person`, `sessions/service.rs:644`; `kill_session`, `hyprlayer-server/src/dispatch.rs:1851` |
+| `Archive` | `set_archived`, `sessions/service.rs:802`, for a person (dispatch) or an agent (MCP `archive_agent`). A starting row is working (`store/sessions.rs:400`) and a running Lead is refused (`:810`). |
 | `LeadSpawns` | `hold_lead_seat`, `leads.rs:468` (`:482`) |
-| `ChildReports` | `Waiter::run`, `runtime/agent_control/wake.rs:952` (lock `:970`, successor `:979`) → `revive_with` `:1364` → `revive_session`, `runtime/agent_control/spawn.rs:532` |
+| `ChildReports` | `Waiter::run`, `runtime/agent_control/wake.rs:952` (lock `:970`, successor `:979`) → `revive_with` `:1364` → `revive_session`, `runtime/agent_control/spawn.rs:533` |
 
 ## Bounds and what it leaves out
 
@@ -140,6 +140,23 @@ Paths are under `crates/hyprlayer-core/src/` unless they name another crate.
 - A crash inside one blocking DB closure (`prepare_start_with`'s inserts,
   `take_back_lead`'s two writes) is not modeled. Each is treated as one step.
 
+## Does a change touch the verified code?
+
+Run this from the repo root and read anything it lists against the table above:
+
+```sh
+git diff --stat ad230052d7b44842c25a5e50485f38dd185bb54b -- \
+  crates/hyprlayer-core/src/runtime/agent_control/leads.rs \
+  crates/hyprlayer-core/src/runtime/agent_control/wake.rs \
+  crates/hyprlayer-core/src/runtime/agent_control/spawn.rs \
+  crates/hyprlayer-core/src/runtime/sessions/service.rs \
+  crates/hyprlayer-core/src/runtime/sessions/wake.rs \
+  crates/hyprlayer-core/src/store/lead_handoffs.rs \
+  crates/hyprlayer-core/src/store/sessions.rs \
+  crates/hyprlayer-server/src/streams.rs \
+  crates/hyprlayer-server/src/dispatch.rs
+```
+
 ## When a change is intended
 
 1. Find the changed function in the table above and change the matching action and
@@ -149,7 +166,7 @@ Paths are under `crates/hyprlayer-core/src/` unless they name another crate.
    move) and watch `check.sh` report it. Then undo the break.
 3. Run `check.sh`. Change `expected.txt` only for the verdicts the change meant to
    move, and say why in the commit.
-4. Move the commit below forward only once the model describes the code at the new
-   commit.
+4. Move the commit in the `git diff` above and the line below forward only once
+   the model describes the code at the new commit.
 
-Last confirmed against: `970fb6d1`.
+Last confirmed against: `ad230052d7b44842c25a5e50485f38dd185bb54b`.

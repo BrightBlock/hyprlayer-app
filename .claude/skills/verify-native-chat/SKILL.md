@@ -34,7 +34,11 @@ the same) and the same rule names, so each rule is checked per provider.
   committing steers at its next step, and settling its own approvals on an
   interrupt (`serverRequest/resolved` after `turn/completed`); and the shared
   relay, actor and desktop, where a codex ask names the call it gates
-  (`tool_use_id`) and is closed by that call's result.
+  (`tool_use_id`) and is closed by that call's result. `CodexTurns-compact.cfg`
+  makes the composer's message `/compact` and `CodexTurns-agentcompact.cfg`
+  the agent's (`Commands`): the driver declines one while it knows of a turn
+  and otherwise sends it as `thread/compact/start`, whose answer names no
+  turn, and codex refuses a steer into the compaction it runs.
 - `OpenCodeTurns.tla` covers one session on the shared OpenCode 2 server
   (`@opencode/cli` 2.4+): `OpenCodeDriver`'s `send_user_turn` (the echo, or,
   mid-turn, the echo held until OpenCode reads the message), `respond_permission`,
@@ -139,7 +143,7 @@ Results at the sync commit, per provider (`expected.txt`):
 | `AskClosesOnAnswer` | PASS | not modeled | not modeled |
 | `ResolvedOnce` | PASS | not modeled | not modeled |
 | `InterruptSafe` | PASS | PASS | PASS |
-| `InterruptHonored` | PASS | PASS | PASS |
+| `InterruptHonored` | PASS | PASS (`-compact`, `-agentcompact`: FAIL, finding 33) | PASS |
 
 In `OpenCodeTurns` a stored echo keeps a message only while OpenCode does not
 hold it parked and unread with nothing on its way to run it: an echo stored at
@@ -174,6 +178,9 @@ a 32-core Linux host with `TLC_WORKERS=12`: `SessionTurns` 23 min, `OpenCodeTurn
 Distinct states in each model's passing run: `SessionTurns` 581.2 M,
 `CodexTurns` 4.62 M, `OpenCodeTurns` 523.4 M (`-stop` 4.95 M, `-death` 1,363),
 `SessionSync` 52.0 M (`-restart` 106.0 M), `RestartWake` 251, `PtyResume` 208.8 k.
+At ad230052d `CodexTurns`'s `-compact` and `-agentcompact` configs were added
+(5.09 M and 5.17 M distinct states, about 23 s each with 4 workers; the main
+config is unchanged at 4.62 M).
 TLC's `-metadir` sits under `$OUT`; the big models write over 16 GB there, so
 point `OUT` at a disk with room (not a quota'd temp dir). `OUT=dir` keeps the logs:
 `$OUT/<Model>.<Rule>/tlc.out` for each FAIL, `$OUT/<Model>.pass/tlc.out` for the
@@ -194,7 +201,7 @@ the turn models' passing rules as not checked. `check.sh` gives the verdict.
 ## Known findings (the baseline in `expected.txt`)
 
 Findings 1 to 5 and 17 are claude's (`SessionTurns`) and the shared models'; 6 to
-11 are codex's; 21 to 26 are OpenCode 2's. Each path was walked step by step against the
+11, 19 and 33 are codex's; 21 to 26 are OpenCode 2's. Each path was walked step by step against the
 code. A provider FAIL counts as confirmed only once it has been reproduced live
 in a debug instance; each says "reproduced live" (by whom, and the evidence) or
 "model only". Findings 2 and 5 are fixed, and each was reproduced live
@@ -569,6 +576,24 @@ When one of these is fixed in the code, change the model to match, run
     Lead with the failed switch, with nothing to send it (5 steps):
     `take_back_lead` now starts a delivery.
 
+33. **Open (model only): `CodexTurns-compact.InterruptHonored`, `-agentcompact`: a stop before codex begins a `/compact` is dropped.**
+    #394 (9af81487) sends a composer's or agent's `/compact` as
+    `thread/compact/start` through `command_turn` (codex/driver.rs:454), which
+    puts its rpc id in `pending_turn_starts` as `turn/start` does. codex
+    answers it with an empty result (`ThreadCompactStartResponse` is `{}` in
+    0.174's generated protocol), so `turn_start_answered`
+    (codex/protocol.rs:215) sets no `requested_turn`, and with no other start
+    and no turn it clears `deferred_interrupt`. Shortest path (4 steps): you
+    send `/compact` while idle (echo, `thread/compact/start`); you press Stop
+    before the answer, and `interrupt` (codex/driver.rs:639), finding
+    `pending_turn_starts` not empty, reserves `deferred_interrupt`; codex
+    accepts the compaction and answers `{}`; the reader reads the answer and
+    drops the stop. A Stop pressed after the answer and before `turn/started`
+    finds neither id nor start and returns Ok, sending nothing. Either way the
+    compaction runs to its end and the session shows working until then. An
+    agent's `/compact` (`message_agent`) loses a stop the same way, in 6 steps.
+    Not reproduced live; codex's `turn/started` for a compaction is assumed.
+
 ## The GPUI client's desktop side
 
 Until G15 two desktops implement the models' desktop steps: the Tauri webview's
@@ -618,7 +643,7 @@ against the models at that commit:
   (`SessionModel::keep_unsent`, model/actions.rs:495), dropping them once both lists are empty, and
   `Desktop`'s quit handler flushes a pending write. A close of either kind
   leaves that copy, as Tauri's `closeShell` leaves the `localStorage` key. As
-  `unsentFromLastLoad`, the session's next tab (`SessionTab::open`, tab.rs:784,
+  `unsentFromLastLoad`, the session's next tab (`SessionTab::open`, tab.rs:800,
   after a close, a relaunch or a failed open) hands the saved sends to `restore`
   (store/restore.rs:127) in `Meta.unsent`, whose `settle_folded` settles each against
   the folded log. That is `ClientRestart`, which `NoLostUserMessage` covers. A
@@ -626,7 +651,7 @@ against the models at that commit:
   switches tabs with one queued, and `gpui_session_followups` quits with one
   queued behind a held turn and sees it sent once after the relaunch.
 - What goes back to the composer (`Effect::Returned`) is put ahead of the
-  draft (`take_returned`, composer/input.rs:154), so a returned message is kept.
+  draft (`take_returned`, composer/input.rs:158), so a returned message is kept.
 - A reopen refolds the whole log and attaches at its end, so nothing held
   survives it; that is a superset of `Reopen`'s replay and `SessionSync`'s rules
   keep. A dropped stream (`stream_lost`, then `resync` on reconnect) keeps the
@@ -647,7 +672,7 @@ against the models at that commit:
 Run this from the repo root (the sync commit):
 
 ```sh
-git diff --stat 9d36afc67ae2ea3f0f98ef9081369675aa1bbe77 -- \
+git diff --stat ad230052d7b44842c25a5e50485f38dd185bb54b -- \
   crates/hyprlayer-core/src/claude/driver.rs \
   crates/hyprlayer-core/src/claude/protocol.rs \
   crates/hyprlayer-core/src/codex/driver.rs \
@@ -679,7 +704,7 @@ git diff --stat 9d36afc67ae2ea3f0f98ef9081369675aa1bbe77 -- \
 and, for the GPUI client, against the same commit:
 
 ```sh
-git diff --stat 9d36afc67ae2ea3f0f98ef9081369675aa1bbe77 -- \
+git diff --stat ad230052d7b44842c25a5e50485f38dd185bb54b -- \
   crates/hyprlayer-desktop/src/features/session/store \
   crates/hyprlayer-desktop/src/features/session/sync.rs \
   crates/hyprlayer-desktop/src/features/session/model \
@@ -714,26 +739,26 @@ ask, or what reports the server's death.
 | `ClientSend` | `sendMessage`/`deliverMessage` (direct: optimistic row and an `unechoed` entry until its echo; `session_not_found` puts it back in the queue), sessionStore.ts:1596/1685; `steerMessage` (chip with a `clientMessageId`), 1778; `handedBackBy`, 572, and `returnUnechoed`, 629 (a live `relaunched` hands back steered chips only); `settleFolded`, 667; the resend of a handed-back chip by `flushQueuedMessage`; server side `SessionService::send`, service.rs:354. GPUI (store/delivery.rs): `send_message`, 206, `deliver_message`, 236 (the optimistic row and `unechoed`; `session_not_found` back to `queued` in `send_failed`, 370), `steer_message`, 314; `handed_back_by`, 15, `hand_back`, 28, and `take_unechoed`, 76 (`returnUnechoed`); `settle_folded`, 153; `flush_queued_message`, 465. A Lead's send to a server with `lead_chat_handoff` records a receipt (`send_receipts`), and `defer_hand_back`, 63, keeps that message out of a hand-back until its reply says whether a successor took it (`SessionModel::sent`, model/actions.rs:426): no successor hands it back then; `handed_over` lets the next send skip the resume. Lead-only, outside the models |
 | `AgentCheck`, `AgentHold` | `SessionService::send` with an agent author (agent_control/wake.rs, `message_agent`) and `send_app_turn` (follow-ups), split at the awaits between `require_live` and `send_user_turn` (the reservation, the archive flag, `held::hold`); each releases the row on Err. `launch_driver` takes no op lock, so a resume can come between. Since #280 a held send first claims its nonce for the driver it found (`SessionRegistry::claim`, registry.rs:72) and sends nothing when that driver was already given it, as `held::send_again` does; that makes `launch_driver`'s register-then-resend one step here, whichever of the two claims first. A codex Lead whose sandbox no longer matches its worktrees is relaunched inside the send (`live_on_current_settings`, service.rs:283), which no model has. After an Ok send whose driver is no longer the registered one, `held::recover_late_hold` settles this send's own row, if unsent: sent again to a relaunched driver (`send_again`), else reported to a sender who can be told, else kept for the next relaunch. In `SessionTurns` claude's driver refuses once its stdout ended, so that branch is unreachable and left out |
 | `ClientAnswer` | `respond_permission`, service.rs:577 → driver.rs:449 (emits `PermissionResolved` only when `pending_permissions` held the id; `answer_question` the same with `QuestionAnswered`); a card is answered once |
-| `AgentAnswer` | `ClaudeDriver::reply_as`, driver.rs:511: a spawner's `answer_prompt`/`answer_question` (agent_control/prompts.rs:318) or the server answering the question that relays a child's ask once the child's is settled (notices.rs:786); it takes the ask only while `pending_permissions` holds it, emits the resolution, then writes, and otherwise writes nothing |
-| `Interrupt` | `SessionService::interrupt`, service.rs:600 → driver.rs:555; `stopSession`, sessionStore.ts:2130; GPUI: `stop_session`, store/controls.rs:139 (`withdrawn`, 168, then `stop_interrupt`, 185), `interrupt_session`, 130 |
+| `AgentAnswer` | `ClaudeDriver::reply_as`, driver.rs:511: a spawner's `answer_prompt`/`answer_question` (agent_control/prompts.rs:318) or the server answering the question that relays a child's ask once the child's is settled (notices.rs:881); it takes the ask only while `pending_permissions` holds it, emits the resolution, then writes, and otherwise writes nothing |
+| `Interrupt` | `SessionService::interrupt`, service.rs:600 → `interrupt_marking`, 606 → `SessionActors::cut`, sessions/mod.rs:292, which sends the actor `Control::Cut` so it calls the driver's interrupt between events (`ActorState::cut`, forwarder.rs:1325; with no actor it calls it at once) → driver.rs:555; `stopSession`, sessionStore.ts:2130; GPUI: `stop_session`, store/controls.rs:139 (`withdrawn`, 168, then `stop_interrupt`, 185), `interrupt_session`, 130 |
 | `ClaudeRead`, `ClaudeAsk`, `ClaudeTakeQueued`, `ClaudeRemoteAnswer`, `ClaudeToolDone`, `ClaudeFinish`, `ClaudeStartQueued`, `ClaudeExit` | claude's own behaviour on stream-json (see the assumptions below); `ClaudeRemoteAnswer` is an answer on claude.ai or from a PermissionRequest hook: a deny writes the cancel and the error result together, an allow writes the cancel and `ClaudeToolDone` writes the result once the tool has run |
 | `DriverRead` | `read_and_wait`, driver.rs:791 (`Init` 816, `CommandLifecycle` → `Inbox::frame` 109, `Result` 833, `CanUseTool` 856, `ControlCancel` 881, `Exited` 980); `control_cancel_request` → `ParsedLine::ControlCancel`, protocol.rs:217, which takes the id out of `pending_permissions` and, when it was there, emits the event the answer path emits (`QuestionAnswered` for an `AskUserQuestion`, else `PermissionResolved` with `withdrawn: true`, and the ask's tool use id joins `withdrawn_tools`); a tool result passes through as `ToolResult`, followed by `PermissionResolved` with the outcome when it is a withdrawn ask's and `withdrawn_outcome` reads one (the model's `outcome`, which `ResolvedOnce` does not count; `gone` is `withdrawn_tools`, cleared by `Result` and the end of stdout); at the end of stdout it sets `Inbox.ended`, 955, and declines every echo still in `Inbox.waiting` before `Exited` |
-| `Relay` | `spawn_relay`, service.rs (its reader stops at `Exited`; its forwarder releases a held message on its `UserMessage`, keeps the ids of `cancelled` lifecycles, sends each event on, after a `TurnDone` sends the held ones among those ids again (`RelayResend`) before reading on, and after a reportable `Exited` calls `registry.remove` then `held::report_undelivered` for the messages whose sender can be told); `ActorState::handle_event`, forwarder.rs:974 (`author_for` 1224, `close_turn` 1300); the desktop's `applyEvent`, sessionStore.ts:486 (`handedBackBy` 518), `reduceEvent`'s `permissionAsk`/`permissionResolved` (`closeAsk`, transcript.ts:1045), `toolResult` (796, `settleAnsweredPrompt` 407), `turnDone` (877, `parkedState` 355), `exited` (891); `handBack`: after the desktop's Stop (`stopped`, set by `stopSession` and cleared by `sendMessage`) a handed-back chip goes to the composer (`"returned"`) instead of the queue. GPUI: `apply_event`, store/dispatch.rs:149 (`handed_back_by`, store/delivery.rs:15, `hand_back`, 28, which returns them as `Effect::Returned` while `SessionEntry.stopped`, store/mod.rs:212, is set by `stop_session` and cleared by `send_message`); `reduce_event`'s arms in hyprlayer-client's transcript.rs: `PermissionAsk` 856, `PermissionResolved` 908 (`close_ask` 1329), `ToolResult` 811 (`settle_answered_prompt` 426), `TurnDone` 937 (`parked_state` 300), `Exited` 957; an open card is counted (`SessionView.open_permissions`, kept by every path that opens or closes one and recounted by `retain_items`/`truncate_items`) instead of scanned, #335 |
+| `Relay` | `spawn_relay`, service.rs (its reader stops at `Exited`; its forwarder releases a held message on its `UserMessage`, keeps the ids of `cancelled` lifecycles, sends each event on, after a `TurnDone` sends the held ones among those ids again (`RelayResend`) before reading on, and after a reportable `Exited` calls `registry.remove` then `held::report_undelivered` for the messages whose sender can be told); `ActorState::handle_event`, forwarder.rs:1007 (`author_for` 1258, `close_turn` 1353); the desktop's `applyEvent`, sessionStore.ts:486 (`handedBackBy` 518), `reduceEvent`'s `permissionAsk`/`permissionResolved` (`closeAsk`, transcript.ts:1045), `toolResult` (796, `settleAnsweredPrompt` 407), `turnDone` (877, `parkedState` 355), `exited` (891); `handBack`: after the desktop's Stop (`stopped`, set by `stopSession` and cleared by `sendMessage`) a handed-back chip goes to the composer (`"returned"`) instead of the queue. GPUI: `apply_event`, store/dispatch.rs:149 (`handed_back_by`, store/delivery.rs:15, `hand_back`, 28, which returns them as `Effect::Returned` while `SessionEntry.stopped`, store/mod.rs:212, is set by `stop_session` and cleared by `send_message`); `reduce_event`'s arms in hyprlayer-client's transcript.rs: `PermissionAsk` 856, `PermissionResolved` 908 (`close_ask` 1329), `ToolResult` 811 (`settle_answered_prompt` 426), `TurnDone` 937 (`parked_state` 300), `Exited` 957; an open card is counted (`SessionView.open_permissions`, kept by every path that opens or closes one and recounted by `retain_items`/`truncate_items`) instead of scanned, #335 |
 | `RelayResend` | `held::send_dropped`, held.rs:204 (unclaims each nonce first) → `send_again`, 229: the driver's claim, `reserve_user_turn` and `send_user_turn` with the held nonce; an Err reports a sender who can be told and drops its row, and keeps one no one would hear about |
-| `ClientReload` | `SessionService::list_turns`, service.rs:1041 (re-sends the stored asks `pending_requests` names; `open_request_ids`), `settleUnwaitedAsks`, transcript.ts:1065; the attach's `turn_started_at` (`Forwarder::turn_started_at`, `StreamResponse::Session`) and `showOpenTurn` in sessionStore.ts, which shows the forwarder's open turn working unless an ask parks the view. GPUI: `restore`, store/restore.rs:127 (`settle_unwaited_asks`, transcript.rs:1372, on the open read's `open_request_ids`; `restored_view`, 312), then `attached`, store/restore.rs:265 → `show_open_turn`, 331 |
+| `ClientReload` | `SessionService::list_turns`, service.rs:1072 (re-sends the stored asks `pending_requests` names; `open_request_ids`), `settleUnwaitedAsks`, transcript.ts:1065; the attach's `turn_started_at` (`Forwarder::turn_started_at`, `StreamResponse::Session`) and `showOpenTurn` in sessionStore.ts, which shows the forwarder's open turn working unless an ask parks the view. GPUI: `restore`, store/restore.rs:127 (`settle_unwaited_asks`, transcript.rs:1372, on the open read's `open_request_ids`; `restored_view`, 312), then `attached`, store/restore.rs:265 → `show_open_turn`, 331 |
 | `ClientRestart` | the desktop window reloading: `restoreSessionIfNeeded` folds the log (`settleUnwaitedAsks` when live, prompts expired when not) and takes the queued, steered and unechoed sends `keepUnsent` wrote to `localStorage` on every `setEntry` that changed them (`unsentFromLastLoad`), then `settleFolded` hands back those an exit or relaunch newer than `heldAfterSeq` dropped. Bounded at one reload (`MaxRestarts`); `CodexTurns` has it too. GPUI: an app relaunch or a tab's close and reopen: `SessionModel::keep_unsent` saves the entry's sends (`unsent`, store/mod.rs:252) to `native-unsent.json` whenever they change, the quit handler flushes them, and the session's next tab (`SessionTab::open`) hands them to `restore`, store/restore.rs:127, in `Meta.unsent`, before its `settle_folded` (see "The GPUI client's desktop side") |
-| `ClientResume` | `ResumeSession` → `launch_driver`, service.rs:2042 (fresh driver and inbox, `Relaunched`, then `held::resend`, held.rs:178: each held message once more, in order, unless the registry's claim says this driver has it; one already resent is reported) |
+| `ClientResume` | `ResumeSession` → `launch_driver`, service.rs:2073 (fresh driver and inbox, `Relaunched`, then `held::resend`, held.rs:178: each held message once more, in order, unless the registry's claim says this driver has it; one already resent is reported) |
 
 `CodexTurns.tla` (the service, relay, actor and desktop rows are as in `SessionTurns`):
 
 | Model action | Code (at the sync commit) |
 |---|---|
-| `SendServer`, `WriteOk` | `CodexDriver::send_user_turn`, codex/driver.rs:386 (`running_turn`, protocol.rs:227: `steer`, 449, with the echo in `steering`, protocol.rs:159; none: echo, the rpc id into `pending_turn_starts`, then `turn/start`), `write`, 759, `write_loop`, 1007 |
-| `ClientAnswer` | `respond_permission`, codex/driver.rs:506 (an id not in `pending_approvals` returns Ok and writes nothing) |
-| `AgentAnswer` | `CodexDriver::reply_as`, codex/driver.rs:559, called as claude's is: takes the approval only while `pending_approvals` holds it |
-| `Interrupt` | `CodexDriver::interrupt`, codex/driver.rs:607 (`active_turn`: sends `turn/interrupt`; none while `requested_turn` is set or `pending_turn_starts` is not empty: reserves `deferred_interrupt`; neither: returns Ok, sends nothing) |
+| `SendServer`, `WriteOk` | `CodexDriver::send_user_turn`, codex/driver.rs:388 (`running_turn`, protocol.rs:227: `steer`, 481, with the echo in `steering`, protocol.rs:159; none: echo, then `start_turn`, 436 → `command_turn`, 454: the rpc id into `pending_turn_starts`, then `turn/start`), `write`, 791, `write_loop`, 1048. A built-in command (`slash::protocol`, 407; `Commands` in the model, `/compact`) is declined at once with `declined_message` while a turn is known, and otherwise echoed and sent through `command_turn` as `thread/compact/start` (`/review` as `review/start`, `/init` as `turn/start` with codex's init prompt) |
+| `ClientAnswer` | `respond_permission`, codex/driver.rs:538 (an id not in `pending_approvals` returns Ok and writes nothing) |
+| `AgentAnswer` | `CodexDriver::reply_as`, codex/driver.rs:591, called as claude's is: takes the approval only while `pending_approvals` holds it |
+| `Interrupt` | `CodexDriver::interrupt`, codex/driver.rs:639 (`active_turn`: sends `turn/interrupt`; none while `requested_turn` is set or `pending_turn_starts` is not empty: reserves `deferred_interrupt`; neither: returns Ok, sends nothing) |
 | `CodexRead`, `CodexBegin`, `CodexAsk`, `CodexOtherTool`, `CodexCommitSteer`, `CodexFinish`, `CodexExit` | codex app-server's own behaviour (see the assumptions below) |
-| `DriverRead` | `read_and_wait`, codex/driver.rs:1032 → `route_incoming`, 1096 → `Translator`: `observe_response`, protocol.rs:250 → `turn_start_answered`, 215, sets `requested_turn` from a `turn/start` response, in line order, and drops its rpc id from `pending_turn_starts` (and `deferred_interrupt` when a refusal leaves no turn and no other start); after each notification, `started_turn_interrupt`, 233, sends the deferred stop once `turn/started` named the turn (`write_line`, driver.rs:1124); `turn/started`, 363; `item_completed`'s `userMessage` releases a steer's echo, 895; a refused steer's task takes it and sends `declined_message`; a failed `turn/start`'s task sends a failed `TurnDone`; `turn/completed`, 377, clears both ids and runs `decline_steers`, 208; `server_request`, 495 (`pending_approvals`); `serverRequest/resolved`, 342 → `settle`, 463 (drops the approval with that rpc id, `PermissionResolved {allow: false}`); `Exited`, driver.rs:1089. A child thread's notifications (`accepts_notification` false) go to `child_notification` and never touch the turn ids |
+| `DriverRead` | `read_and_wait`, codex/driver.rs:1073 → `route_incoming`, 1137 → `Translator`: `observe_response`, protocol.rs:250 → `turn_start_answered`, 215, sets `requested_turn` from a response that names a turn (`thread/compact/start`'s names none), in line order, and drops its rpc id from `pending_turn_starts` (and `deferred_interrupt` when the answer, a refusal or a turnless one, leaves no turn and no other start); after each notification, `started_turn_interrupt`, 233, sends the deferred stop once `turn/started` named the turn (`write_line`, driver.rs:1165); `turn/started`, 363; `item_completed`'s `userMessage` releases a steer's echo, 895; a refused steer's task takes it and sends `declined_message`; a failed `turn/start`'s task sends a failed `TurnDone`; `turn/completed`, 377, clears both ids and runs `decline_steers`, 208; `server_request`, 495 (`pending_approvals`); `serverRequest/resolved`, 342 → `settle`, 463 (drops the approval with that rpc id, `PermissionResolved {allow: false}`); `Exited`, driver.rs:1130. A child thread's notifications (`accepts_notification` false) go to `child_notification` and never touch the turn ids |
 | `Relay` | as `SessionTurns`, with `settleAnsweredPrompt`, transcript.ts:407 (GPUI: `settle_answered_prompt`, transcript.rs:426), deciding a codex card by its `tool_use_id`, the approval's `itemId` (`Translator::gated_call`, protocol.rs:852; a child thread's is scoped by its thread) |
 | `ClientResume` | `thread/resume` in a fresh app-server and driver, then `held::resend` |
 
@@ -744,7 +769,7 @@ ask, or what reports the server's death.
 | `SendServer` | `OpenCodeDriver::send_user_turn`, opencode/driver.rs → `Core::send` (no turn open: the echo goes out and opens it; open, with a client message id: the echo waits in `Turn.undelivered`), then the prompt (`/session/:id/prompt` with the driver's `msg_` id, `delivery: steer`) on the POST queue |
 | `ClientSend` | as `SessionTurns`, plus `steerMessage`: the composer steers OpenCode (`steersInto`, sessionStore.ts; GPUI `steers_into`, store/delivery.rs:199) |
 | `ClientAnswer` | `respond_permission` / `answer_question` → `Core::take_ask` (closes a held ask at once), then the reply under the ask's owner session on the queue |
-| `AgentAnswer` | `OpenCodeDriver::reply_as`, opencode/driver.rs:1264, called as claude's is: only an ask `Core.asks` holds is taken (`take_ask`) and replied to (`reply_permission`, `reply_form`) |
+| `AgentAnswer` | `OpenCodeDriver::reply_as`, opencode/driver.rs:1282, called as claude's is: only an ask `Core.asks` holds is taken (`take_ask`) and replied to (`reply_permission`, `reply_form`) |
 | `Interrupt` | `OpenCodeDriver::interrupt` → `Core::stop`: declines every held ask, marks the stop (`Turn.stopping`, whenever a turn, a run or an undelivered message exists), queues `DELETE /inbox/:id` for every undelivered message (held ones join `stop_cancels`), then `/interrupt?resume=false` for the session and for each subagent that holds an ask |
 | `OcPost` | `spawn_posts` and `send_post`: one queue per driver, each POST once the one before is answered; the first waits for a stop an ended driver of the session still has in flight (`OpenCodeServer::stop_in_flight`). A dead server fails a prompt (`Core::post_failed`: a held echo is handed back, an echoed one's turn fails); `interrupted: false` → `Core::stop_missed`; a failed DELETE → `cancel_failed` |
 | `OcWake`, `OcDeliver`, `OcAsk`, `OcElsewhereReply`, `OcFinish`, `OcDown` | OpenCode's own behaviour (see the assumptions below) |
@@ -764,8 +789,8 @@ ask, or what reports the server's death.
 | `WakerWake` | `wake_and_forget` → `wake_one`, wake.rs:197 (`resume_if_exited_held`; `launch_driver` holds the workstream lock and refuses an archived one, `hold_unarchived`, workstreams.rs:1916, then sets `Running` and deletes the pending wake; `record_restart_wake`, wake.rs:220, store/sessions.rs:1318, before `send_app_turn_held`) |
 | `StoreEcho` | the wake's `UserMessage` through `spawn_relay` to `handle_event` |
 | `ClaudeFinishes` | a `TurnDone` row |
-| `Archive` | `WorkstreamService::archive` → `archive_inner`, workstreams.rs:1898/1946, under `lock_pair` (`stop_for_archive`, 2180: `end_quietly_and_await_exit`, 2198 → service.rs:1108), then the status |
-| `PersonStop` | `kill_session` from a connection with no agent token → `SessionService::stop_by_person`: `set_session_person_stopped`, then the kill (Stop's escalation is `force_stop_session`, which sets no mark) |
+| `Archive` | `WorkstreamService::archive` → `archive_inner`, workstreams.rs:1898/1946, under `lock_pair` (`stop_for_archive`, 2180: `end_quietly_and_await_exit`, 2198 → service.rs:1139), then the status |
+| `PersonStop` | `kill_session` from a connection with no agent token → `SessionService::stop_by_person`: `set_session_person_stopped`, then the kill through the actor (`SessionActors::cut`, as `Interrupt`) (Stop's escalation is `force_stop_session`, which sets no mark) |
 | `StoreExit` | the kill's `Exited` through the relay to the row; a restart before it leaves the row working, so `settle_stale_sessions` queues a wake |
 | `PersonResume` | `ResumeSession` under the op lock → `launch_driver`, which clears the mark after `held::resend`. `wake_one` reads the mark under the same lock (`WakerWake`); a read in `check` alone fails `NoWakeWhenPersonStopped` in 5 steps: restart, you resume, the waker checks, you stop, the waker wakes it |
 
@@ -773,12 +798,12 @@ ask, or what reports the server's death.
 
 | Model action | Code (at the sync commit) |
 |---|---|
-| `Store` | `handle_event`'s persist then fan-out, forwarder.rs:974 (`handle_event_inner`, 1009; the glance it publishes after, #366, carries no seq); `LiveAttachment::deliver`/`try_deliver`/`mark_lagged`, delivery.rs:132/110/121 |
-| `Forward` | `forward_session`, streams.rs:1433 (the `Lagged` arm at 1465 → `attach_after`, forwarder.rs:688, and `register_after`, 743, in one actor turn) |
+| `Store` | `handle_event`'s persist then fan-out, forwarder.rs:1007 (`handle_event_inner`, 1042; the glance it publishes after, #366, carries no seq); `LiveAttachment::deliver`/`try_deliver`/`mark_lagged`, delivery.rs:132/110/121 |
+| `Forward` | `forward_session`, streams.rs:1433 (the `Lagged` arm at 1465 → `attach_after`, forwarder.rs:721, and `register_after`, 776, in one actor turn) |
 | `Receive` | `dispatch`, sessionStore.ts:389 → `route`, transcriptSync.ts:267 (skip, hold, flush via `applyHeld`, sessionStore.ts:461, apply); GPUI: `dispatch`, store/dispatch.rs:18 → `route`, sync.rs:400 (the skip at 405), `apply_held`, store/dispatch.rs:116; the model's drain (`drain_batch`, model/frames.rs:127) folds up to 256 queued frames in one update, each through its own `dispatch`, #229 |
 | `PullRead`, `PullApply` | `pullNow`, sessionStore.ts:1907 → `list_turns`; `mergeEntries`, transcriptSync.ts:352; `trimHeld`, sessionStore.ts:478; GPUI: `pull_now`, store/sync.rs:17 → `pull_once`, 54 (held items first, as TS) → `pull_page`, 90 (pages from the cursor, which every page moves); `merge_entries`, hyprlayer-client's sync.rs:34; `trim_held`, store/dispatch.rs:143 |
 | `End`, `Resume` | the relay ending at `Exited` and dropping its ingress sender; `launch_driver` → `spawn_relay` with `SessionActors::ingress`, which spawns an actor when none runs |
-| `Close`, `Reopen` | the tab's stream ending (its attachment detaches); `attach_from`(cursor) through `SessionActors::known_actor`, which spawns the actor again, replays the log after the cursor and registers the attachment in one actor turn, returning `turn_started_at` from the same turn; `showOpenTurn` applies it before the buffered replay. GPUI: the tab close of a session that was agent-spawned, adopted, or whose origin nothing names, `SessionTabs::close`, tab.rs:108, and the shell drops the tab's `SessionModel` (its `Drop`, model/mod.rs:575, detaches); a close of a session with a known non-agent origin also ends it, which `Close` does not model. Either keeps the session's saved sends. A reopen is a new tab's `SessionTab::build`, 710 (a session no longer listed is looked up among the ended ones and opened the same way, `SessionTab::restore`, 738): the whole log read back from its tail (`read_back`, model/pagination.rs:116, its cursor the tail's end) and folded (`restore`, with the saved sends), then `attach`, model/effects.rs:294, at that cursor; on `Msg::Attached`, model/frames.rs:230, `attached` (store/restore.rs:265) applies `show_open_turn` (331), then the frames `received` (model/effects.rs:496) already holds, then the flush and the deferred sends. A reconnect keeps the entry: `resync`, store/restore.rs:359. A tab the composer starts adopts `StartStageSession`'s stream (`PreOpenedStream`, model/mod.rs:189, #338) with an empty read and every row from seq 0 on the stream: the model's `Init` |
+| `Close`, `Reopen` | the tab's stream ending (its attachment detaches); `attach_from`(cursor) through `SessionActors::known_actor`, which spawns the actor again, replays the log after the cursor and registers the attachment in one actor turn, returning `turn_started_at` from the same turn; `showOpenTurn` applies it before the buffered replay. GPUI: the tab close of a session that was agent-spawned, adopted, or whose origin nothing names, `SessionTabs::close`, tab.rs:108, and the shell drops the tab's `SessionModel` (its `Drop`, model/mod.rs:575, detaches); a close of a session with a known non-agent origin also ends it, which `Close` does not model. Either keeps the session's saved sends. A reopen is a new tab's `SessionTab::build`, 726 (a session no longer listed is looked up among the ended ones and opened the same way, `SessionTab::restore`, 754): the whole log read back from its tail (`read_back`, model/pagination.rs:116, its cursor the tail's end) and folded (`restore`, with the saved sends), then `attach`, model/effects.rs:294, at that cursor; on `Msg::Attached`, model/frames.rs:230, `attached` (store/restore.rs:265) applies `show_open_turn` (331), then the frames `received` (model/effects.rs:496) already holds, then the flush and the deferred sends. A reconnect keeps the entry: `resync`, store/restore.rs:359. A tab the composer starts adopts `StartStageSession`'s stream (`PreOpenedStream`, model/mod.rs:189, #338) with an empty read and every row from seq 0 on the stream: the model's `Init` |
 | `Cut`, `Reconnect` | a server restart: every stream ends without an `Exited` (`Msg::Ended` → `stream_lost`, model/frames.rs:276, store/sync.rs:283); `Notice::Connected` → `SessionModel::liveness`, model/effects.rs:56 (`list_active_sessions`) → `Msg::Reattach` → `resync`, store/restore.rs:359, which attaches a live session after a catch-up read and reads a dead one's log, leaving it detached (`read_landed`'s `Refresh`, `restored_view`). TS: `reattachSessions`, sessionStore.ts |
 | `Revise` | `RuntimeEvent::SessionRevised` → `revised`, store/sync.rs:319: another device's rows raise `remote_rev` (the strip); this desktop's own and unattributed ones (`attributed`, sync.rs:378, is `None`: the server's, or an agent's, whose `ClientRef::is_agent` it drops) are `own`, which a detached tab pulls (`SyncInput::Remote`, sync.rs) |
 | `Follow` | a working `SessionRevised` or a non-terminal `SessionLifecycle` → `SessionModel::follow`, model/frames.rs:47 (single-flight on `following`) → `list_active_sessions` → `Msg::Followed` → `store::follow`, store/restore.rs:351, which runs `resync`'s live branch for a tab still `Link::Detached` |
@@ -829,7 +854,8 @@ attachment together).
   `stopSession` withdraws queued chips first and accepts the rest by design).
 - `CodexTurns`: one composer message, one agent message, one ask id, two
   app-server processes (one exit and one resume), one interrupt, one other
-  tool result. `OpenCodeTurns`: one composer and one agent message, one ask
+  tool result; `CodexTurns-compact.cfg` and `-agentcompact.cfg` the same with
+  the composer's or the agent's message a `/compact`. `OpenCodeTurns`: one composer and one agent message, one ask
   id, one interrupt, one lost event, one server death, one run a subagent's
   result starts, one failed run; a driver exits only when that death is
   reported, and there is no resume. `OpenCodeTurns-stop.cfg` checks the same
@@ -850,6 +876,12 @@ attachment together).
   may or may not complete their items. The self-settled approval and its
   `serverRequest/resolved` after `turn/completed` are confirmed against
   codex 0.171 (the interrogate workstream's probes p1, p4, p8a).
+  `thread/compact/start` is answered with an empty result
+  (`ThreadCompactStartResponse`, `{}`, in codex 0.174's `app-server
+  generate-ts`) and runs a turn that takes no steer (`NonSteerableTurnKind`
+  `compact`); that it sends `turn/started` and is refused while a turn runs,
+  as `turn/start` is, is assumed (the ignored smoke
+  `compact_and_review_run_as_codex_commands` sees its `TurnDone`).
 - Assumptions about OpenCode 2 (2.4.1): a prompt admitted into an idle
   session starts its run as it is admitted (a stop sent right after the
   prompt's answer found the run 5 of 5 times); one admitted mid-run with
@@ -870,11 +902,15 @@ attachment together).
   `turn/completed` after it ends the turn as `CodexFinish` does),
   `requestUserInput` questions, child threads, MCP elicitations (declined)
   and MCP tool approvals (asked like any approval, but outside the model),
-  rewind, collaboration mode, a refused steer while live
-  (the end-of-turn decline stands for both).
+  rewind, collaboration mode, a refused steer into a plain turn while live
+  (the end-of-turn decline stands for both), and `/review` (`review/start`,
+  whose answer names its turn, and which takes no steer) and `/init` (a
+  plain `turn/start`).
 - Left out of `OpenCodeTurns`: forms as their own kind (an ask like a
   permission), slash commands (`/command`, whose inbox item OpenCode names
-  itself; the driver adopts the next unknown user item), the composer's
+  itself; the driver adopts the next unknown user item), `/compact` (posted
+  to `/session/:id/compact` under the message's id and admitted as a prompt
+  is, which the model takes it to be), the composer's
   `cancel_queued_message`, compaction, a subagent's text and tools (its asks
   are `OcAsk`s), the read-back's reads as separate requests, a turn longer
   than the 50 messages it reads, a lost `session.created`, the kill path
@@ -1000,6 +1036,15 @@ wrong: fix the action, re-run, and say what you changed.
    - `CodexTurns.NoLostAgentMessage`: `Relay` never fills `resendDue`
      (`send_dropped` gone), a 14-step path where codex ends the turn
      without committing the agent's steer.
+   - `NoLostAgentMessage`, on `CodexTurns.cfg` with `Commands = {c1, a1}`:
+     `SendServer` declines a command sent mid-turn without the
+     `declined_message` event: 12 steps, the agent's `/compact` reaches a
+     driver that knows of the composer's turn and is never resent.
+   - `CodexTurns-compact.NoLostAgentMessage`: a refused steer's task takes
+     the echo without sending `declined_message`, so the agent's message
+     steered into the composer's compaction (`NonSteerableTurnKind`) is
+     never resent: 14 steps.
+   - `CodexTurns-compact.InterruptHonored` fails as the code is (finding 33).
    - `OpenCodeTurns-stop.NoLostUserMessage`: a run's end steers nothing again
      (`again` and `giveUp` empty, the driver before finding 21): 8 steps.
    - Findings 23, 29 and 30 were found on `OpenCodeTurns` (the main config,
@@ -1026,5 +1071,5 @@ wrong: fix the action, re-run, and say what you changed.
    confirmed the models describe it. The Rust commit moves the same way, for
    the GPUI client's files.
 
-Last confirmed against: `9d36afc67ae2ea3f0f98ef9081369675aa1bbe77`, the Tauri and server side and the GPUI
+Last confirmed against: `ad230052d7b44842c25a5e50485f38dd185bb54b`, the Tauri and server side and the GPUI
 client's desktop side alike.

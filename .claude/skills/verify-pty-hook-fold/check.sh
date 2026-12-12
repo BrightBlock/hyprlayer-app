@@ -68,7 +68,9 @@ echo "logs: $out"
 if [ $# -gt 0 ]; then
   exit 0
 fi
-if sed 's/[[:space:]]*#.*//' "$here/expected.txt" | diff -u - "$got"; then
+# The config glob's order follows the host's locale, so both sides are compared sorted.
+LC_ALL=C sort "$got" > "$got.sorted"
+if sed 's/[[:space:]]*#.*//' "$here/expected.txt" | LC_ALL=C sort | diff -u - "$got.sorted"; then
   echo "matches expected.txt"
 else
   echo "differs from expected.txt"
