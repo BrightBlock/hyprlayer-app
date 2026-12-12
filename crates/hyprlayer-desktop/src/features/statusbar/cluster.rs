@@ -47,14 +47,7 @@ use crate::navigation::SettingsSection as Section;
 use crate::navigation::{Navigation, Route};
 use crate::query::Query;
 use crate::services::Services;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Menu {
-    Context,
-    Permission,
-    Model,
-    Effort,
-}
+use crate::status_controls::Menu;
 
 /// The cluster's open menu, its open "More models" folds, and the catalogs it reads.
 #[derive(Default)]

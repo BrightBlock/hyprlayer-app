@@ -25,8 +25,8 @@ use crate::features::session::store::{is_busy, SessionEntry};
 const LOCKED: &str =
     "Locked to this session's provider. Start a new agent to use a different provider";
 
+use crate::status_controls::{default_harness, NOT_INSTALLED, NO_MODELS};
 pub use crate::status_controls::{Choice, ContextUse, Controls, Group, Item, Permission, Pick};
-use crate::status_controls::{NOT_INSTALLED, NO_MODELS};
 pub use crate::tabs::tree::Picks;
 
 /// What the tab knows of its session: its row while listed and its entry once read.
@@ -94,15 +94,6 @@ pub fn permission_items() -> Vec<(PermissionMode, Item)> {
             (m, Item { danger, ..item })
         })
         .collect()
-}
-
-/// `effectiveHarnessKey`.
-pub(crate) fn default_harness(settings: Option<&AppSettings>) -> Harness {
-    match settings.and_then(|s| s.providers.default_harness.as_deref()) {
-        Some("opencode" | "ollama") => Harness::Opencode,
-        Some("codex") => Harness::Codex,
-        _ => Harness::Claude,
-    }
 }
 
 /// `modelProvider`.

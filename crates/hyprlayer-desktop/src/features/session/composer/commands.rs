@@ -7,7 +7,7 @@ use hyprlayer_models::PermissionMode;
 
 use super::super::complete::{self, Typed};
 use super::{Composer, ComposerEvent};
-use crate::features::statusbar::Menu;
+use crate::status_controls::Menu;
 use crate::status_controls::Pick;
 
 impl Composer {
