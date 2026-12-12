@@ -489,23 +489,10 @@ async fn capture_login_shell_path(shell: Option<&std::ffi::OsStr>) -> Option<OsS
     let shell = shell
         .map(PathBuf::from)
         .unwrap_or_else(|| "/bin/zsh".into());
-    if !super::login_shell::speaks_sh(&shell) {
-        let env = super::login_shell::login_env(Exec::new(&shell), &shell).await?;
-        return env
-            .into_iter()
-            .find_map(|(key, value)| (key == "PATH").then(|| value.into()));
-    }
-    let output = Exec::new(&shell)
-        .args(["-lic", r#"printf %s "$PATH""#])
-        .timeout(Duration::from_secs(8))
-        .run_unchecked()
+    super::login_shell::login_env(|program: &Path| Exec::new(program), None, &shell, true)
         .await
-        .ok()?;
-    if output.exit_code == Some(0) && !output.stdout.trim().is_empty() {
-        Some(OsString::from(output.stdout.trim().to_string()))
-    } else {
-        None
-    }
+        .map(|env| env.path.into())
+        .filter(|path: &OsString| !path.is_empty())
 }
 
 async fn probe_version(path: &PathBuf) -> Option<String> {
@@ -766,5 +753,50 @@ mod tests {
             .set_override(BinaryKind::Claude, Some(fake.clone()))
             .await;
         assert_eq!(resolver.resolve(BinaryKind::Claude).await, Some(fake));
+    }
+
+    /// fish adds this entry only inside `status is-interactive`, which main's `fish -lic` read.
+    /// `fish` here is a wrapper that pins HOME to a temp dir.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_path_capture_reads_a_non_sh_shells_interactive_config() {
+        use std::os::unix::fs::PermissionsExt;
+        let real = std::env::var_os("HOME")
+            .map(|home| PathBuf::from(home).join(".cache/pr432/shells/fish-dl/fish"))
+            .filter(|fish| fish.is_file())
+            .or_else(|| which::which("fish").ok());
+        let Some(real) = real else {
+            eprintln!("skipped: no fish here");
+            return;
+        };
+        let home = tempfile::tempdir().unwrap();
+        let only = home.path().join("onlyint");
+        let conf = home.path().join(".config/fish");
+        std::fs::create_dir_all(&only).unwrap();
+        std::fs::create_dir_all(&conf).unwrap();
+        std::fs::write(
+            conf.join("config.fish"),
+            "if status is-interactive\n  fish_add_path -g $HOME/onlyint\nend\n",
+        )
+        .unwrap();
+        let wrapper = home.path().join("fish");
+        std::fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\nHOME='{h}' XDG_CONFIG_HOME='{h}/.config' XDG_DATA_HOME='{h}/.local/share' exec '{r}' \"$@\"\n",
+                h = home.path().display(),
+                r = real.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let captured = capture_login_shell_path(Some(wrapper.as_os_str()))
+            .await
+            .expect("a PATH");
+        assert!(
+            env::split_paths(&captured).any(|dir| dir == only),
+            "{captured:?}"
+        );
     }
 }

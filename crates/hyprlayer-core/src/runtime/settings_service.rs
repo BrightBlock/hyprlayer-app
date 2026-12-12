@@ -109,7 +109,12 @@ fn cli_install_candidates() -> &'static [CliCandidate] {
 }
 
 async fn package_manager_available(home: &Path, path: &str, manager: &str) -> bool {
-    let LoginCommand { program, args, env } = login_command(
+    let LoginCommand {
+        program,
+        args,
+        env,
+        unset,
+    } = login_command(
         &format!("{manager} --version"),
         home,
         vec![("PATH".to_string(), path.to_string())],
@@ -119,6 +124,7 @@ async fn package_manager_available(home: &Path, path: &str, manager: &str) -> bo
         .args(args)
         .cwd(home)
         .envs(env)
+        .env_remove(unset)
         .timeout(Duration::from_secs(15))
         .run()
         .await
@@ -244,7 +250,12 @@ impl SettingsService<'_> {
 
         let path = self.runtime.binaries.augmented_path().await;
         let home = &self.runtime.environment.home_dir;
-        let LoginCommand { program, args, env } = login_command(
+        let LoginCommand {
+            program,
+            args,
+            env,
+            unset,
+        } = login_command(
             command,
             home,
             vec![("PATH".to_string(), path.to_string_lossy().into_owned())],
@@ -255,6 +266,7 @@ impl SettingsService<'_> {
             .args(args)
             .cwd(home)
             .envs(env)
+            .env_remove(unset)
             .timeout(Duration::from_secs(300))
             .run()
             .await?;
@@ -312,7 +324,12 @@ impl SettingsService<'_> {
         let line = "curl -fsSL https://opencode.ai/v2/install | bash";
         #[cfg(windows)]
         let line = "npm install -g @opencode/cli";
-        let LoginCommand { program, args, env } = login_command(
+        let LoginCommand {
+            program,
+            args,
+            env,
+            unset,
+        } = login_command(
             line,
             home,
             vec![("PATH".to_string(), path.to_string_lossy().into_owned())],
@@ -323,6 +340,7 @@ impl SettingsService<'_> {
             .args(args)
             .cwd(home)
             .envs(env)
+            .env_remove(unset)
             .timeout(Duration::from_secs(300))
             .run()
             .await;
