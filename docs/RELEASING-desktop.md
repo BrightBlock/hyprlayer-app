@@ -103,12 +103,15 @@ To see a draft without cutting anything:
 cargo xtask --dry-run changelog-entry 9.9.9 --since v0.9.4   # add --promote to condense rc entries
 ```
 
-Then it runs `cargo xtask lint` (the private-names check and `check-server-compat`) and the gate (`cargo xtask gate` runs it alone), `scripts/desktop/gate.sh`: `cargo fmt --check`,
-clippy and nextest for `hyprlayer-client`, `hyprlayer-ui` and `hyprlayer-desktop`, a `packaged` build check,
-the GPUI E2E scenarios, and `scripts/gate-tests.sh`, the server's Rust tests (server, core, client, E2E and
-the container tier, so it needs Docker; Tauri stays out). One gate runs per host at a time: a second one
-exits at once with the running gate's pid; re-run it once that gate finishes. On the Mac the gate runs on the Linux test host (`GATE_HOST=local` runs it
-here). A pass is recorded per commit in `~/.cache/hyprlayer-release/gate/<sha>`, so a re-run or a resume
+Then it runs `cargo xtask lint` (no unit tests, the private-names check and `check-server-compat`) and the
+gate (`cargo xtask gate` runs it alone): `cargo fmt --check`, clippy for `hyprlayer-client`, `hyprlayer-ui`
+and `hyprlayer-desktop`, one `cargo nextest run` of hyprlayer-e2e's scenarios with the container tier and the
+desktop's ssh sign-in (so it needs Docker), a `packaged` build check, and the GPUI E2E scenarios. Tauri stays
+out. One gate runs per host at a time, Tauri's `scripts/gate-lock.pl` included: a second one exits at once
+with the running gate's pid; re-run it once that gate finishes. On the Mac the gate runs on the Linux test
+host (`GATE_HOST=local` runs it here): xtask checks that host's gate lock is free, copies the tree there with
+rsync (git's tracked and unignored files, pruning the rest but the host's own builds) and runs `cargo xtask
+gate --here` over an ssh connection of its own, with keepalives. A pass is recorded per commit in `~/.cache/hyprlayer-release/gate/<sha>`, so a re-run or a resume
 never runs the gate twice on the same code; the cut's own commit (changelog, version, lock) counts as its
 parent's. `--ungated` cuts a release candidate without the gate and records it as ungated, which the
 preflight refuses for a stable release; promoting an ungated candidate runs the gate first. Nothing else

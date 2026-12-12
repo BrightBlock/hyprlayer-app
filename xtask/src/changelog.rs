@@ -78,22 +78,21 @@ struct Changelog {
 
 impl Changelog {
     fn load(root: &Path, version: &str) -> Result<Self> {
-        #[derive(serde::Deserialize, Default)]
-        struct File {
-            #[serde(default)]
-            versions: Vec<Entry>,
-            #[serde(flatten)]
-            rest: IndexMap<String, Value>,
-        }
         let file = root.join("changelog.json");
-        let parsed: File = match std::fs::read_to_string(&file) {
+        // One map, so `versions` keeps its place among the other top-level keys when the file is written back.
+        let mut json: IndexMap<String, Value> = match std::fs::read_to_string(&file) {
             Ok(text) => serde_json::from_str(&text).context("parsing changelog.json")?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => File::default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => IndexMap::new(),
             Err(e) => return Err(e).context("reading changelog.json"),
         };
-        let mut json = parsed.rest;
-        json.insert("versions".into(), Value::Null);
-        let versions = parsed.versions;
+        let versions: Vec<Entry> = match json.get_mut("versions") {
+            Some(v) => serde_json::from_value(std::mem::take(v))
+                .context("changelog.json's versions is not a list of entries")?,
+            None => {
+                json.insert("versions".into(), Value::Null);
+                Vec::new()
+            }
+        };
         let (existing, others) = match versions.first() {
             Some(first) if field(first, "version").as_str() == Some(version) => {
                 (Some(first.clone()), versions[1..].to_vec())

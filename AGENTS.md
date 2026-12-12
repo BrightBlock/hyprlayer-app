@@ -18,10 +18,12 @@ it. The release gate, `scripts/release.sh`, runs the E2E scenarios as one `cargo
 run -p hyprlayer-e2e --run-ignored all`, which adds the container tier and the desktop's ssh sign-in. On macOS that Rust half,
 `scripts/gate-tests.sh`, runs on the Linux test host; `GATE_HOST=local` runs it here, which
 needs Docker and cargo-nextest 0.9.145+ (`brew install cargo-nextest`). It leaves out the GPUI scenarios, which
-`scripts/desktop/gate.sh` runs. `release.sh`, which still publishes Tauri, then runs
+the GPUI release's gate (`cargo xtask gate`, the same run plus the GPUI crates and scenarios) adds. `release.sh`,
+which still publishes Tauri, then runs
 `scripts/gate-tests-tauri.sh`'s Tauri bindings export alone, brings `bindings.ts` back and fails on drift; the GPUI
 release (`cargo xtask release`) doesn't.
-One gate runs per host at a time: `scripts/gate-lock.pl` refuses a second while one holds its lock.
+One gate runs per host at a time: `scripts/gate-lock.pl` and `cargo xtask gate` take the same lock and refuse a
+second while one holds it.
 
 **The desktop release is `cargo xtask`** (`xtask/`, out of the gate and never published): `cargo xtask preflight
 rc` checks everything a release needs in seconds, `cargo xtask release <rc|promote|patch|x.y.z>` cuts, gates,

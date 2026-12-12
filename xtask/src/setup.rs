@@ -97,6 +97,8 @@ pub fn run(config: &Config, opts: &Options) -> Result<()> {
         }
         ui::ok(format!("made {}", kc.display()));
     }
+    // Locked again when setup ends, however it ends.
+    let _relock = (!dry_run()).then(|| keychain::relock_after(config));
     if !dry_run() {
         keychain::unlock(kc, &password)?;
     }
@@ -357,18 +359,32 @@ fn export_login_identity(config: &Config) -> Result<(PathBuf, String)> {
 
 /// Refuses to make or delete a keychain this setup does not own: the login keychain, the default one, any
 /// keychain on the search list, or one outside the user's own directories.
+///
+/// Compared as canonical paths, so a symlink to the login keychain is the login keychain: `security
+/// delete-keychain` through a link deletes its target.
 fn refuse_foreign_keychain(kc: &Path) -> Result<()> {
-    let name = kc.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    let path = kc.to_string_lossy().to_string();
+    let real = canonical(kc);
+    let name = real
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let path = real.to_string_lossy().to_string();
     let default = Cmd::new("security")
         .args(["default-keychain", "-d", "user"])
         .read()
         .unwrap_or_default();
-    let listed = keychain::search_list().unwrap_or_default();
-    let home = env("HOME").unwrap_or_default();
+    let listed: Vec<PathBuf> = keychain::search_list()
+        .unwrap_or_default()
+        .iter()
+        .map(|k| canonical(Path::new(k)))
+        .collect();
+    let home = canonical(Path::new(&env("HOME").unwrap_or_default()))
+        .to_string_lossy()
+        .to_string();
     if name.starts_with("login.keychain")
-        || default.trim().trim_matches('"') == path
-        || listed.contains(&path)
+        || real == canonical(Path::new(default.trim().trim_matches('"')))
+        || real == canonical(&home_login_keychain())
+        || listed.contains(&real)
         || path.starts_with("/Library/")
         || path.starts_with("/System/")
         || home.is_empty()
@@ -379,6 +395,19 @@ fn refuse_foreign_keychain(kc: &Path) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// `path` with every symlink resolved; for a path not there yet, its parent's, with its own name.
+fn canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| {
+        match (
+            path.parent().and_then(|p| std::fs::canonicalize(p).ok()),
+            path.file_name(),
+        ) {
+            (Some(dir), Some(name)) => dir.join(name),
+            _ => path.to_path_buf(),
+        }
+    })
 }
 
 fn home_login_keychain() -> PathBuf {

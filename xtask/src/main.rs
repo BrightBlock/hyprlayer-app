@@ -24,6 +24,7 @@ mod setup;
 mod site;
 mod smoke;
 mod ui;
+mod unit_tests;
 mod version;
 mod windows;
 mod zig;
@@ -46,8 +47,9 @@ cargo xtask [--dry-run] <command>
       moved during the release.
   preflight [<bump>] [--ungated] [--publish] [--smoke]
       Every check a release runs first, in seconds, each failure with its fix. --publish: for the tag at HEAD.
-  gate [--force]
-      Runs the release gate on HEAD and records the pass for its commit.
+  gate [--force] [--here]
+      Runs the release gate on HEAD (from macOS on the Linux test host) and records the pass for its commit.
+      --here: only runs the gate in this tree, recording nothing; what the test host runs.
   retract <version> [--skip <version>]... [--yes] [--fixtures <dir>]
       Takes a published release off its update manifest, back to the one before (docs/RELEASING-desktop.md).
   build-macos [--features <list>] [--out <dir>] [--adhoc] [--no-notarize] [--dev]
@@ -66,7 +68,7 @@ cargo xtask [--dry-run] <command>
       (from ~/.config/hyprlayer-dev/hosts.env), then check-server-compat.
   check-server-compat [--root <repo>]
       Fails when the app calls an RPC that MIN_SERVER_VERSION's server lacks or has with another signature.
-  changelog-entry <version> --since <tag> [--promote] [--headless]
+  changelog-entry <version> --since <tag> [--promote] [--headless] [--root <repo>]
       Checks changelog.json's entry for a release, drafting a blank one with `claude -p` (the cut runs it);
       with --dry-run it prints a draft and writes nothing.
   release-notes <version> [--windows-signed] [asset]...
@@ -274,8 +276,9 @@ fn run(raw: Vec<String>) -> Result<()> {
             )
         }
         "changelog-entry" => {
-            args.only(&["--since", "--promote", "--headless"])?;
+            args.only(&["--since", "--promote", "--headless", "--root"])?;
             args.at_most(2)?;
+            let root = args.value("--root").map(PathBuf::from).unwrap_or(root);
             let version = args.word(1).context("changelog-entry needs the version")?;
             let since = args
                 .value("--since")
@@ -324,9 +327,12 @@ fn run(raw: Vec<String>) -> Result<()> {
             })
         }
         "gate" => {
-            args.only(&["--force"])?;
+            args.only(&["--force", "--here"])?;
             args.at_most(1)?;
-            gate::run(&config, args.has("--force"))
+            match args.has("--here") {
+                true => gate::here(&root),
+                false => gate::run(&config, args.has("--force")),
+            }
         }
         "retract" => {
             args.only(&["--skip", "--yes", "--fixtures"])?;

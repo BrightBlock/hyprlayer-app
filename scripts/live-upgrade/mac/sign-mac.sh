@@ -23,6 +23,11 @@ if [[ -f $keychain && -f $config/keychain-password ]]; then
   # On stdin, so the password never shows in ps.
   printf 'unlock-keychain -p "%s" "%s"\n' "$(<"$config/keychain-password")" "$keychain" | security -i >/dev/null
   keychain_args=(--keychain "$keychain")
+  # Locked again however this ends; bash runs the EXIT trap on INT, TERM and HUP too.
+  trap 'security lock-keychain "$keychain" 2>/dev/null || true' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
 fi
 identity="${APPLE_SIGNING_IDENTITY:?set APPLE_SIGNING_IDENTITY (cargo xtask help)}"
 api_key="${APPLE_API_KEY:?set APPLE_API_KEY (cargo xtask help)}"

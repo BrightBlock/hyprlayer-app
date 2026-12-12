@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The release gate's Rust half: one cargo nextest run of hyprlayer-e2e's local and container tiers, the only tests the
-# repo keeps (scripts/check-no-unit-tests.mjs). The GPUI scenarios stay out: scripts/desktop/gate.sh runs them after this
-# (ADR-0013). release.sh runs it on the Linux test host from macOS (GATE_HOST=local runs it here).
+# repo keeps (`cargo xtask lint`). The GPUI scenarios stay out (ADR-0013). Tauri's release.sh runs it on the Linux test
+# host from macOS (GATE_HOST=local runs it here); the GPUI release's gate is `cargo xtask gate`, whose GATE_FILTER and
+# expected ignored tests (xtask/src/gate.rs) must stay the same as these.
 # --dry-run takes the host's gate lock, prints the package set and stops.
 set -euo pipefail
 
@@ -32,7 +33,6 @@ if [[ -z "$NEXTEST_HAVE" ]] || ! printf '%s\n%s\n' "$NEXTEST_MIN" "$NEXTEST_HAVE
 fi
 step() { local start=$SECONDS; "$@"; echo "  ⏱ $*: $((SECONDS - start))s"; }
 # Copied out of target/debug: the test build relinks that one with the workspace's features.
-# scripts/desktop/gate.sh runs the GPUI E2E tier against this copy too.
 step cargo build -p hyprlayer-server
 # Absolute: a relative CARGO_TARGET_DIR would break once the E2E tests run the server from their sandboxes.
 TARGET="$(cd "${CARGO_TARGET_DIR:-target}" && pwd)"

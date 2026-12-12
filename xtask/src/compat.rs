@@ -255,6 +255,16 @@ fn app_calls(root: &Path, table: &Table) -> (BTreeMap<String, String>, Vec<(Stri
     (calls, gated)
 }
 
+/// `x.y.z`, with an optional `-pre` or `+build` after it.
+fn semver_like(v: &str) -> bool {
+    let core = v.split(['-', '+']).next().unwrap_or_default();
+    let parts: Vec<&str> = core.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+}
+
 /// The success line, or every failure.
 pub fn check(root: &Path) -> Result<String, Failures> {
     let names = |src: &str, feature: &str| src.contains(&format!("\"{feature}\""));
@@ -270,6 +280,24 @@ pub fn check(root: &Path) -> Result<String, Failures> {
         .flatten()
         .map(|c| c[1].to_string())
         .ok_or_else(|| vec![vec![format!("no MIN_SERVER_VERSION in {MIN_FILE}")]])?;
+    // The versions name tags as server-v<version>, so a `v` of their own, or any other spelling, would compare
+    // against a tag that is never there.
+    if let Some((what, v)) = [
+        ("MIN_SERVER_VERSION", &min_version),
+        (SERVER_TOML, &server_version),
+    ]
+    .into_iter()
+    .find(|(_, v)| !semver_like(v))
+    {
+        return Err(vec![vec![format!(
+            "{what} reads {v}, which is not a version like 0.9.2: write it without a `v`."
+        )]]);
+    }
+    if let Some(missing) = APP_ROOTS.iter().find(|d| !root.join(d).is_dir()) {
+        return Err(vec![vec![format!(
+            "no {missing}: the app's sources moved, so APP_ROOTS in xtask/src/compat.rs must follow them."
+        )]]);
+    }
     if cmp_version(&min_version, &server_version) == Ordering::Greater {
         return Err(vec![vec![
             format!("MIN_SERVER_VERSION {min_version} is above the server crate's version {server_version}."),

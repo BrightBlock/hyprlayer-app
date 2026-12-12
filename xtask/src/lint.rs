@@ -27,14 +27,17 @@ enum Pattern {
 }
 
 impl Pattern {
+    /// `pattern` is JavaScript's flavor, matched case-insensitively.
     fn new(pattern: &str) -> Result<Self> {
-        Regex::new(pattern).map(Self::Fast).or_else(|_| {
-            fancy_regex::Regex::new(pattern)
-                .map(Self::Fancy)
-                .with_context(|| {
-                    format!("hosts.env holds a pattern that does not compile: {pattern}")
-                })
-        })
+        Regex::new(&format!("(?i){}", ascii_classes(pattern, false)))
+            .map(Self::Fast)
+            .or_else(|_| {
+                fancy_regex::Regex::new(&format!("(?i){}", ascii_classes(pattern, true)))
+                    .map(Self::Fancy)
+                    .with_context(|| {
+                        format!("hosts.env holds a pattern that does not compile: {pattern}")
+                    })
+            })
     }
 
     fn is_match(&self, text: &str) -> bool {
@@ -78,11 +81,17 @@ fn hosts_env_path() -> PathBuf {
         })
 }
 
-/// `HL_*` values from hosts.env, the environment winning.
-fn hosts_env(path: &Path) -> HashMap<String, String> {
+/// `HL_*` values from hosts.env, the environment winning. A file that is there but cannot be read fails, since
+/// passing without its patterns would pass what they exist to catch; a stray non-UTF-8 byte is replaced, as
+/// JavaScript's reader did.
+fn hosts_env(path: &Path) -> Result<HashMap<String, String>> {
     let line = re(r"^(HL_[A-Z0-9_]+)=(.*)$");
-    std::fs::read_to_string(path)
-        .unwrap_or_default()
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => bail!("cannot read {}: {e}", path.display()),
+    };
+    Ok(String::from_utf8_lossy(&bytes)
         .split('\n')
         .filter_map(|l| line.captures(l))
         .map(|c| {
@@ -93,7 +102,70 @@ fn hosts_env(path: &Path) -> HashMap<String, String> {
                 .unwrap_or_else(|| c[2].trim().to_string());
             (key, value)
         })
-        .collect()
+        .collect())
+}
+
+/// A JavaScript pattern's `\w`, `\d`, `\b` and their negations made ASCII, as they are in JavaScript; Rust's are
+/// Unicode, so `é` would end a word and `٣` be a digit. `fancy` spells them for fancy-regex, which takes no
+/// `(?-u)`: classes, and `\b` as lookarounds.
+fn ascii_classes(pattern: &str, fancy: bool) -> String {
+    const WORD: &str = "A-Za-z0-9_";
+    let mut out = String::with_capacity(pattern.len());
+    let mut chars = pattern.chars();
+    let mut in_class = false;
+    while let Some(c) = chars.next() {
+        match (c, in_class) {
+            ('\\', _) => {
+                let e = chars.next();
+                let ascii = match (e, in_class, fancy) {
+                    (Some(e @ ('w' | 'W' | 'd' | 'D' | 'b' | 'B')), false, false) => {
+                        Some(format!("(?-u:\\{e})"))
+                    }
+                    (Some('w'), false, true) => Some(format!("[{WORD}]")),
+                    (Some('W'), false, true) => Some(format!("[^{WORD}]")),
+                    (Some('d'), false, true) => Some("[0-9]".into()),
+                    (Some('D'), false, true) => Some("[^0-9]".into()),
+                    (Some('b'), false, true) => Some(format!(
+                        "(?:(?<![{WORD}])(?=[{WORD}])|(?<=[{WORD}])(?![{WORD}]))"
+                    )),
+                    (Some('B'), false, true) => Some(format!(
+                        "(?:(?<=[{WORD}])(?=[{WORD}])|(?<![{WORD}])(?![{WORD}]))"
+                    )),
+                    (Some('w'), true, _) => Some(WORD.into()),
+                    (Some('d'), true, _) => Some("0-9".into()),
+                    (Some('W'), true, false) => Some("[:^word:]".into()),
+                    (Some('D'), true, false) => Some("[:^digit:]".into()),
+                    _ => None,
+                };
+                match (ascii, e) {
+                    (Some(a), _) => out.push_str(&a),
+                    (None, Some(e)) => {
+                        out.push('\\');
+                        out.push(e);
+                    }
+                    (None, None) => out.push('\\'),
+                }
+            }
+            ('[', false) => {
+                in_class = true;
+                out.push('[');
+                // A `]` or `^]` right after the opening is a literal, not the class's end.
+                let rest = chars.as_str();
+                let lead = match () {
+                    _ if rest.starts_with("^]") => 2,
+                    _ if rest.starts_with(']') || rest.starts_with('^') => 1,
+                    _ => 0,
+                };
+                (0..lead).for_each(|_| out.extend(chars.next()));
+            }
+            (']', true) => {
+                in_class = false;
+                out.push(']');
+            }
+            (c, _) => out.push(c),
+        }
+    }
+    out
 }
 
 /// A label's pattern, its value captured, and the shape that value must have to count.
@@ -136,13 +208,13 @@ impl Rules {
         });
         let users = values("_USER").into_iter().map(|u| {
             let e = regex::escape(&u);
-            format!(r"(?:^|[^\w.-]){e}@|/(home|Users)/{e}(?-u:\b)|Users\\+{e}(?-u:\b)|-(home|Users)-{e}-")
+            format!(r"(?:^|[^A-Za-z0-9_.-]){e}@|/(home|Users)/{e}(?-u:\b)|Users\\+{e}(?-u:\b)|-(home|Users)-{e}-")
         });
         let generic = [
             r"\.ts\.net(?-u:\b)".to_string(),
             // Default macOS hostnames embed the owner's name.
-            r"(?-u:\b)\w+(-|'s )macbook(-(pro|air))?(?-u:\b)".into(),
-            r"(?:^|[^\d.])100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}(?:$|[^\d.])"
+            r"(?-u:\b)[A-Za-z0-9_]+(-|'s )macbook(-(pro|air))?(?-u:\b)".into(),
+            r"(?:^|[^0-9.])100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}(?:$|[^0-9.])"
                 .into(),
         ];
         let private: Vec<Pattern> = generic
@@ -154,7 +226,7 @@ impl Rules {
                     .filter(|p| !p.is_empty())
                     .cloned(),
             )
-            .map(|p| Pattern::new(&format!("(?i){p}")))
+            .map(|p| Pattern::new(&p))
             .collect::<Result<_>>()?;
         // A value after its label, as in `APPLE_TEAM_ID=…`, `${APPLE_API_KEY:-…}` or `--issuer …`: the label
         // is matched in any case, the value only in the shape Apple issues it.
@@ -240,7 +312,7 @@ impl Rules {
             || self.not_an_address.is_match(domain)
             || self.no_reply.is_match(address)
             || self.ssh_user.is_match(address)
-            || ALLOWED_EMAIL.contains(&address.trim_start_matches('-'))
+            || ALLOWED_EMAIL.contains(&address.strip_prefix('-').unwrap_or(address))
     }
 
     fn personal(&self, file: &str, line: &str) -> bool {
@@ -290,7 +362,7 @@ impl Rules {
 /// The private-names check over every tracked file.
 pub fn private(root: &Path) -> Result<()> {
     let env_path = hosts_env_path();
-    let rules = Rules::new(&hosts_env(&env_path))?;
+    let rules = Rules::new(&hosts_env(&env_path)?)?;
     let listed = std::process::Command::new("git")
         .args(["ls-files", "-z"])
         .current_dir(root)
@@ -319,8 +391,9 @@ pub fn private(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Every lint: the private names, then the server compat check.
+/// Every lint: no unit tests, the private names, then the server compat check.
 pub fn run(root: &Path) -> Result<()> {
+    crate::unit_tests::check(root)?;
     private(root)?;
     crate::compat::require(root)
 }

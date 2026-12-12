@@ -113,6 +113,7 @@ stop_builders() {
   docker rm -f $left >/dev/null 2>&1 || true
 }
 RELEASE_KEYCHAIN_LISTED=0
+RELEASE_KEYCHAIN_OPENED=0
 # The user's search list, one keychain per element, so a path with spaces survives.
 search_list() {
   local line
@@ -128,6 +129,7 @@ open_release_keychain() {
   [[ -f "$RELEASE_KEYCHAIN" && -f "$RELEASE_CONFIG/keychain-password" ]] || return 0
   printf 'unlock-keychain -p "%s" "%s"\n' "$(<"$RELEASE_CONFIG/keychain-password")" "$RELEASE_KEYCHAIN" | security -i >/dev/null \
     || die "could not unlock $RELEASE_KEYCHAIN with $RELEASE_CONFIG/keychain-password"
+  RELEASE_KEYCHAIN_OPENED=1
   security set-keychain-settings -lut 21600 "$RELEASE_KEYCHAIN"
   local list=() k
   while IFS= read -r k; do
@@ -137,13 +139,18 @@ open_release_keychain() {
   security list-keychains -d user -s "$RELEASE_KEYCHAIN" "${list[@]}"
   RELEASE_KEYCHAIN_LISTED=1
 }
+# Unlisted only if this run listed it; locked whenever this run unlocked it, listed before or not.
 close_release_keychain() {
-  ((RELEASE_KEYCHAIN_LISTED)) || return 0
-  local list=() k
-  while IFS= read -r k; do [[ $k == "$RELEASE_KEYCHAIN" ]] || list+=("$k"); done < <(search_list)
-  security list-keychains -d user -s "${list[@]}"
-  security lock-keychain "$RELEASE_KEYCHAIN" || true
-  RELEASE_KEYCHAIN_LISTED=0
+  if ((RELEASE_KEYCHAIN_LISTED)); then
+    local list=() k
+    while IFS= read -r k; do [[ $k == "$RELEASE_KEYCHAIN" ]] || list+=("$k"); done < <(search_list)
+    security list-keychains -d user -s "${list[@]}"
+    RELEASE_KEYCHAIN_LISTED=0
+  fi
+  if ((RELEASE_KEYCHAIN_OPENED)); then
+    security lock-keychain "$RELEASE_KEYCHAIN" || true
+    RELEASE_KEYCHAIN_OPENED=0
+  fi
 }
 cleanup() {
   stop_builders
@@ -151,6 +158,10 @@ cleanup() {
   for d in "${TMPDIRS[@]:-}"; do [[ -n "${d:-}" ]] && rm -rf "$d"; done
 }
 trap cleanup EXIT
+# Exits that run the EXIT trap, so a signal also locks the keychain and stops the builders.
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 REQUIRED_TOOLS=(gh cargo pnpm shasum node rustup curl git)
 [[ "$INCLUDE_LINUX" == "1" || "$INCLUDE_WINDOWS" == "1" ]] && REQUIRED_TOOLS+=(docker)

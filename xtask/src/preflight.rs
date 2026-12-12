@@ -550,17 +550,15 @@ fn check_gate(ctx: &Ctx) -> Check {
                 );
             }
             let probe = if gate::remote() {
-                Cmd::new("scripts/remote-host.sh")
-                    .arg("gate-probe")
-                    .dir(root)
-                    .timeout(30)
-                    .read()
+                gate::TestHost::from_env().and_then(|host| host.probe(root))
             } else {
-                Cmd::new("perl")
-                    .args(["scripts/gate-lock.pl", "probe"])
-                    .dir(root)
-                    .timeout(10)
-                    .read()
+                match gate::local_free() {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(anyhow::anyhow!(
+                        "another release gate is running on this host"
+                    )),
+                    Err(e) => Err(e),
+                }
             };
             match probe {
                 Ok(_) => pass(
@@ -776,7 +774,8 @@ fn check_signing(ctx: &Ctx) -> Check {
         Err(e) => return fail("signing", format!("{e:#}"), "cargo xtask setup-mac-signing"),
     };
     let stale = crate::keychain::unlist(keychain).unwrap_or(false);
-    let was_locked = crate::keychain::is_locked(keychain);
+    // Locked again however the check ends, a signal included, unless a run that signs has it open.
+    let _relock = crate::keychain::relock_after(ctx.config);
     if let Err(e) = crate::keychain::unlock(keychain, &password) {
         return fail(
             "signing",
@@ -784,11 +783,7 @@ fn check_signing(ctx: &Ctx) -> Check {
             "cargo xtask setup-mac-signing --recreate",
         );
     }
-    // The probe leaves the keychain as it found it.
     let check = probe_signing(keychain, &identity);
-    if was_locked {
-        crate::keychain::lock(keychain);
-    }
     if stale && matches!(check.status, Status::Pass) {
         warn(
             "signing",

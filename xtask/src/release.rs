@@ -67,6 +67,10 @@ struct State {
     commit: String,
     /// Finished phases and their seconds.
     done: BTreeMap<String, u64>,
+    /// Each asset the GitHub phase uploaded, by file name, with its SHA-256: what the website and the
+    /// packages that follow must describe.
+    #[serde(default)]
+    published: BTreeMap<String, String>,
 }
 
 struct Tracker {
@@ -83,7 +87,7 @@ impl Tracker {
             .unwrap_or_else(|| State {
                 tag: tag.into(),
                 commit: commit.into(),
-                done: BTreeMap::new(),
+                ..State::default()
             });
         Self { path, state }
     }
@@ -94,11 +98,48 @@ impl Tracker {
 
     fn finish(&mut self, phase: Phase, secs: u64) -> Result<()> {
         self.state.done.insert(phase.name().into(), secs);
+        self.save()
+    }
+
+    fn save(&self) -> Result<()> {
         if dry_run() {
             return Ok(());
         }
         files::write(&self.path, &serde_json::to_string_pretty(&self.state)?)
     }
+
+    /// Once the GitHub release is up, the builds it serves are the release: a rebuild would leave the website's
+    /// signatures and the packages' checksums describing bytes GitHub does not serve.
+    fn frozen(&self) -> bool {
+        self.done(Phase::GitHub)
+    }
+}
+
+/// `files`' SHA-256s by file name.
+fn fingerprint(files: &[PathBuf]) -> Result<BTreeMap<String, String>> {
+    files
+        .iter()
+        .map(|f| {
+            Ok((
+                f.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                files::sha256(f)?,
+            ))
+        })
+        .collect()
+}
+
+/// Fails when a frozen release's `leg` would be rebuilt: its kept build is not `source`.
+fn refuse_rebuild(tag: &str, leg: &str, dir: &Path, source: &str) -> Result<()> {
+    if legs::built(dir, source) {
+        return Ok(());
+    }
+    bail!(
+        "{tag} is on GitHub already, and this run would rebuild its {leg} build, which would publish a website and packages for other bytes than GitHub serves.\n  kept build: {}\n  this run:   {source}\n  Resume with the same variables the release was built with (the Windows signing, APPLE_SIGNING_IDENTITY), or retract it and release a new version",
+        files::read(&dir.join(".source")).unwrap_or_else(|| "none".into())
+    )
 }
 
 pub fn run(config: &Config, opts: &Options) -> Result<()> {
@@ -137,7 +178,10 @@ fn run_phases(config: &Config, opts: &Options, timer: &mut Timer) -> Result<()> 
             run_preflight(config, opts, Mode::Publish, windows_cached(config, opts, current)?)?;
             current
         }
-        (Some(bump), false) => cut(config, opts, bump, timer)?,
+        (Some(bump), false) => {
+            refuse_orphan_tag(config, current)?;
+            cut(config, opts, bump, timer)?
+        }
     };
     publish_phases(config, opts, version, timer)
 }
@@ -158,6 +202,28 @@ fn published(config: &Config, version: Version) -> Result<bool> {
             .status()),
         Err(e) => Err(e),
     }
+}
+
+/// Fails when `current`'s tag reached origin without its GitHub release (the push went through, then the release
+/// failed) and main has moved on since: a new cut would leave that tag public with no release behind it.
+fn refuse_orphan_tag(config: &Config, current: Version) -> Result<()> {
+    let tag = format!("v{current}");
+    let pushed = git::git(&config.root)
+        .args([
+            "ls-remote",
+            "--exit-code",
+            "--tags",
+            "origin",
+            &format!("refs/tags/{tag}"),
+        ])
+        .timeout(60)
+        .status();
+    if pushed && !published(config, current)? {
+        bail!(
+            "{tag} is on origin but has no GitHub release: finish it first: `git switch --detach {tag}`, then `cargo xtask release resume`. Cutting the next one would leave {tag} public with nothing behind it"
+        );
+    }
+    Ok(())
 }
 
 /// Why a resume found nothing at HEAD, and where the unfinished release is if there is one.
@@ -361,13 +427,20 @@ fn undo_failed_cut(root: &Path, before: &str, new: Version) {
     if head != before {
         let _ = undo_cut_commit(root);
     } else {
+        // `git add` staged the cut before the commit failed: the version goes from the index and the tree, and the
+        // changelog entry only from the index, so the next run reuses it.
         let _ = git::git(root)
             .args([
                 "restore",
+                "--staged",
+                "--worktree",
                 "--",
                 "crates/hyprlayer-desktop/Cargo.toml",
                 "Cargo.lock",
             ])
+            .read();
+        let _ = git::git(root)
+            .args(["restore", "--staged", "--", "changelog.json"])
             .read();
     }
     ui::warn("the cut failed and was undone: fix the cause and run the same command again");
@@ -535,6 +608,20 @@ fn publish_phases(
 
     let source = source_key(config, version)?;
     let signing = legs::windows_signing();
+    let windows_source = format!("{source} {}", signing.describe());
+    let mac_source = format!(
+        "{source} {}, notarized",
+        env("APPLE_SIGNING_IDENTITY").unwrap_or_default()
+    );
+    if tracker.frozen() {
+        if opts.rebuild {
+            bail!("{tag} is on GitHub already: --rebuild would publish a website and packages for other bytes than GitHub serves. Drop --rebuild");
+        }
+        // In a dry run too: it only reads the kept builds' stamps.
+        refuse_rebuild(&tag, "Linux", &out.join("linux"), &source)?;
+        refuse_rebuild(&tag, "Windows", &out.join("windows"), &windows_source)?;
+        refuse_rebuild(&tag, "macOS", &out.join("macos"), &mac_source)?;
+    }
     let t = &mut tracker;
     step(t, Phase::BuildLinux, timer, |_| {
         legs::leg(
@@ -551,17 +638,13 @@ fn publish_phases(
             root,
             "windows",
             &out.join("windows"),
-            &format!("{source} {}", signing.describe()),
+            &windows_source,
             "packaged",
             opts.rebuild,
         )
     })?;
     step(t, Phase::BuildMacos, timer, |timer| {
         let mac_out = out.join("macos");
-        let mac_source = format!(
-            "{source} {}, notarized",
-            env("APPLE_SIGNING_IDENTITY").unwrap_or_default()
-        );
         if !opts.rebuild && legs::built(&mac_out, &mac_source) {
             ui::ok("reusing the macOS build");
             return Ok(());
@@ -628,6 +711,29 @@ fn publish_phases(
     step(t, Phase::GitHub, timer, |_| {
         publish::publish_github(&release)
     })?;
+    if !dry_run() {
+        let assets = release.assets();
+        let now = fingerprint(&assets)?;
+        match t.state.published.is_empty() {
+            // Recorded once, right after the upload.
+            true => {
+                t.state.published = now;
+                t.save()?;
+            }
+            false if t.state.published != now => {
+                let changed: Vec<&str> = now
+                    .iter()
+                    .filter(|(name, sha)| t.state.published.get(*name) != Some(*sha))
+                    .map(|(name, _)| name.as_str())
+                    .collect();
+                bail!(
+                    "{tag}'s assets changed since GitHub got them ({}): the website and packages would describe other bytes. Put the uploaded files back, or retract it and release a new version",
+                    changed.join(", ")
+                );
+            }
+            false => {}
+        }
+    }
     step(t, Phase::SiteDeploy, timer, |_| {
         publish::deploy_site(&release, site_changed)
     })?;

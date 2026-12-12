@@ -9,7 +9,7 @@ use crate::cmd::Cmd;
 use crate::config::Config;
 use crate::ui;
 use anyhow::{bail, Result};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The user's keychain search list.
 pub fn search_list() -> Result<Vec<String>> {
@@ -59,13 +59,6 @@ pub fn unlock(path: &Path, password: &str) -> Result<()> {
         .map(drop)
 }
 
-pub fn is_locked(path: &Path) -> bool {
-    !Cmd::new("security")
-        .arg("show-keychain-info")
-        .arg(path)
-        .status()
-}
-
 pub fn lock(path: &Path) {
     let _ = Cmd::new("security").arg("lock-keychain").arg(path).read();
 }
@@ -82,9 +75,56 @@ pub fn unlist(path: &Path) -> Result<bool> {
     Ok(true)
 }
 
-/// The release keychain, unlocked while this lives.
+/// The release keychain, unlocked while this lives. It holds the in-use lock too, so a preflight or setup run
+/// meanwhile leaves the keychain unlocked for it.
 pub struct Keychain {
     _locks: OnExit,
+    _in_use: Option<std::fs::File>,
+}
+
+fn in_use_path(config: &Config) -> PathBuf {
+    config.cache.join("release-keychain.in-use")
+}
+
+/// Takes the in-use lock: shared, so a run holding it only tells the others it signs.
+#[cfg(unix)]
+fn hold_in_use(path: &Path, exclusive: bool) -> Option<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    std::fs::create_dir_all(path.parent()?).ok()?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .ok()?;
+    let how = if exclusive {
+        libc::LOCK_EX
+    } else {
+        libc::LOCK_SH
+    } | libc::LOCK_NB;
+    // SAFETY: flock(2) on a descriptor this File owns; closing it releases the lock.
+    (unsafe { libc::flock(file.as_raw_fd(), how) } == 0).then_some(file)
+}
+
+#[cfg(not(unix))]
+fn hold_in_use(_path: &Path, _exclusive: bool) -> Option<std::fs::File> {
+    None
+}
+
+/// Whether a release, build or signing run has the keychain open now.
+fn in_use(path: &Path) -> bool {
+    cfg!(unix) && hold_in_use(path, true).is_none()
+}
+
+/// Locks the release keychain when the returned step drops or a signal stops the process, unless a run that
+/// signs has it open then. For a check or a setup that unlocks it: whatever state it found, a keychain no run
+/// is using stays locked, including one a killed run left unlocked.
+pub fn relock_after(config: &Config) -> OnExit {
+    let (keychain, marker) = (config.keychain.clone(), in_use_path(config));
+    on_exit("the release keychain is locked again", move || {
+        if !in_use(&marker) {
+            lock(&keychain);
+        }
+    })
 }
 
 impl Keychain {
@@ -102,11 +142,15 @@ impl Keychain {
                 path.display()
             ));
         }
+        let in_use = hold_in_use(&in_use_path(config), false);
         let locks = {
             let path = path.clone();
             on_exit("the release keychain is locked again", move || lock(&path))
         };
         unlock(&path, &config.keychain_password()?)?;
-        Ok(Self { _locks: locks })
+        Ok(Self {
+            _locks: locks,
+            _in_use: in_use,
+        })
     }
 }
