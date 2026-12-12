@@ -444,9 +444,14 @@ fn push_release(release: &Release) -> Result<()> {
         .args(["fetch", "-q", "origin", "main"])
         .timeout(120)
         .run_always()?;
-    let commit = git::commit_of(root, &format!("refs/tags/{}", release.tag))
-        .unwrap_or_else(|| "HEAD".into());
-    let on_main = git::is_ancestor(root, &commit, "origin/main");
+    // A dry run has no release commit yet: it would be HEAD, off main.
+    let (commit, on_main) = match git::commit_of(root, &format!("refs/tags/{}", release.tag)) {
+        Some(commit) => {
+            let on_main = git::is_ancestor(root, &commit, "origin/main");
+            (commit, on_main)
+        }
+        None => ("HEAD".to_string(), false),
+    };
     if !on_main && !git::is_ancestor(root, "origin/main", &commit) {
         bail!(
             "main moved since {} was cut, so the release commit cannot be pushed: nothing was pushed. \

@@ -53,7 +53,7 @@ impl Phase {
             Phase::BuildMacos => "macOS build, signing, notarization",
             Phase::UpdaterSignatures => "updater signatures",
             Phase::Smoke => "smoke tests",
-            Phase::Website => "website build",
+            Phase::Website => "website manifest",
             Phase::GitHub => "push and GitHub releases",
             Phase::SiteDeploy => "website deploy",
             Phase::Packages => "Homebrew and AUR",
@@ -105,10 +105,18 @@ pub fn run(config: &Config, opts: &Options) -> Result<()> {
     let mut timer = Timer::default();
     let result = run_phases(config, opts, &mut timer);
     timer.summary(result.is_err());
-    if result.is_err() && !dry_run() {
+    if result.is_err() && !dry_run() && resumable(config) {
         eprintln!("  Re-run with `cargo xtask release resume`: finished phases are reused, nothing is rebuilt or re-uploaded.");
     }
     result
+}
+
+/// Whether HEAD carries the tag of the version it sets: a cut that went through, so resume has work to do.
+/// A cut that failed undoes itself, and `release <bump>` is then the command to run again.
+fn resumable(config: &Config) -> bool {
+    Version::current(&config.root).is_ok_and(|v| {
+        git::commit_of(&config.root, &format!("refs/tags/v{v}")) == git::head(&config.root).ok()
+    })
 }
 
 fn run_phases(config: &Config, opts: &Options, timer: &mut Timer) -> Result<()> {
