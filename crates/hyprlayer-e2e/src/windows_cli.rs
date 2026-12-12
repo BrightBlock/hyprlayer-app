@@ -2,6 +2,8 @@
 //! asks Known Folders for the user profile, ignoring `USERPROFILE`, so a command can write the
 //! real `~/.claude`, `~/.codex` and `~/.agents`. Only commands listed here reach it.
 
+use std::path::{Component, Path};
+
 use serde_json::{json, Value};
 
 /// Where a Windows sandbox seeds the agent bundle, under the CLI's config dir. Not the CLI's own
@@ -22,24 +24,33 @@ pub enum Route {
     Refuse,
 }
 
-pub fn route(args: &[&str]) -> Route {
+/// `appdata` is the sandbox's `APPDATA`, the only place a `--config-file` may name.
+pub fn route(args: &[&str], appdata: &Path) -> Route {
     // The CLI expands `~` through Known Folders too.
     let tilde = args.iter().any(|arg| {
         let value = arg.split_once('=').map_or(*arg, |(_, value)| value);
         value.starts_with('~')
     });
-    let has = |flag: &str| args.iter().any(|arg| arg.split('=').next() == Some(flag));
+    let has = |flags: &[&str]| {
+        args.iter().any(|arg| {
+            arg.split('=')
+                .next()
+                .is_some_and(|flag| flags.contains(&flag))
+        })
+    };
     match args {
         _ if tilde => Route::Refuse,
+        // `prepare` rewrites the config it names, so it must be the sandbox's.
+        _ if config_file(args, appdata).is_err() => Route::Refuse,
         ["--version" | "-V" | "--help" | "-h", ..] | ["self-update", "--check"] => {
             Route::Passthrough
         }
         ["ai", "status", "--json"] => Route::Status,
         // Without these the CLI prompts, offering a thoughts repo in the real profile.
-        ["thoughts", "init", ..] if !has("--yes") => Route::Refuse,
+        ["thoughts", "init", ..] if !has(&["--yes", "-y"]) => Route::Refuse,
         // Switching a profile to git defaults its thoughts repo to the real `~/thoughts`.
-        ["thoughts", "init", ..] if has("--backend") => Route::Refuse,
-        ["thoughts", "profile", "create", ..] if !has("--repo") => Route::Refuse,
+        ["thoughts", "init", ..] if has(&["--backend"]) => Route::Refuse,
+        ["thoughts", "profile", "create", ..] if !has(&["--repo"]) => Route::Refuse,
         ["ai", "versions", ..]
         | ["storage", "info", ..]
         | ["thoughts", "init" | "uninit" | "sync" | "status" | "config" | "profile", ..] => {
@@ -47,6 +58,35 @@ pub fn route(args: &[&str]) -> Route {
         }
         _ => Route::Refuse,
     }
+}
+
+/// The `--config-file` given, if any: `Err` unless it is one absolute path inside `appdata`.
+pub fn config_file<'a>(args: &[&'a str], appdata: &Path) -> Result<Option<&'a Path>, String> {
+    let given: Vec<Option<&str>> = args
+        .iter()
+        .enumerate()
+        .filter_map(|(ix, arg)| match arg.strip_prefix("--config-file") {
+            Some("") => Some(args.get(ix + 1).copied()),
+            Some(rest) => rest.strip_prefix('=').map(Some),
+            None => None,
+        })
+        .collect();
+    match *given.as_slice() {
+        [] => Ok(None),
+        [Some(file)] if inside(Path::new(file), appdata) => Ok(Some(Path::new(file))),
+        [Some(file)] => Err(format!(
+            "--config-file {file} is outside the sandbox's {}",
+            appdata.display()
+        )),
+        [None] => Err("--config-file names no file".into()),
+        _ => Err("--config-file is given more than once".into()),
+    }
+}
+
+fn inside(file: &Path, dir: &Path) -> bool {
+    file.is_absolute()
+        && file.starts_with(dir)
+        && !file.components().any(|part| part == Component::ParentDir)
 }
 
 /// The CLI config under which its startup checks leave the real profile alone: agent setup backed
@@ -89,8 +129,21 @@ fn names_the_home(value: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{isolate, route, Route};
+    use std::path::{Path, PathBuf};
+
+    use super::{config_file, isolate, route, Route};
     use serde_json::json;
+
+    fn appdata() -> PathBuf {
+        std::env::temp_dir()
+            .join("sandbox")
+            .join("AppData")
+            .join("Roaming")
+    }
+
+    fn text(path: &Path) -> &str {
+        path.to_str().expect("a UTF-8 temp dir")
+    }
 
     #[test]
     fn only_listed_commands_reach_the_cli() {
@@ -106,6 +159,22 @@ mod tests {
             (
                 &["thoughts", "init", "--yes", "--directory", "x"],
                 Route::Forward,
+            ),
+            (
+                &["thoughts", "init", "-y", "--directory", "x"],
+                Route::Forward,
+            ),
+            (
+                &[
+                    "thoughts",
+                    "init",
+                    "-y",
+                    "--directory",
+                    "x",
+                    "--backend",
+                    "git",
+                ],
+                Route::Refuse,
             ),
             (&["thoughts", "sync", "-m", "note"], Route::Forward),
             (
@@ -137,8 +206,54 @@ mod tests {
             (&[], Route::Refuse),
         ];
         for (args, expected) in cases {
-            assert_eq!(&route(args), expected, "{args:?}");
+            assert_eq!(&route(args, &appdata()), expected, "{args:?}");
         }
+    }
+
+    #[test]
+    fn only_a_config_file_in_the_sandboxs_appdata_reaches_the_cli() {
+        let appdata = appdata();
+        let ours = appdata.join("hyprlayer").join("config.json");
+        let real = std::env::temp_dir()
+            .join("real")
+            .join("AppData")
+            .join("Roaming")
+            .join("hyprlayer")
+            .join("config.json");
+        let escaped = appdata
+            .join("..")
+            .join("..")
+            .join("real")
+            .join("config.json");
+        let joined = format!("--config-file={}", text(&ours));
+        let init = |extra: &[&str]| {
+            let args: Vec<&str> = ["thoughts", "init", "--yes", "--directory", "x"]
+                .iter()
+                .chain(extra)
+                .copied()
+                .collect();
+            route(&args, &appdata)
+        };
+
+        assert_eq!(init(&["--config-file", text(&ours)]), Route::Forward);
+        assert_eq!(init(&[&joined]), Route::Forward);
+        assert_eq!(init(&["--config-file", text(&real)]), Route::Refuse);
+        assert_eq!(init(&["--config-file", text(&escaped)]), Route::Refuse);
+        assert_eq!(init(&["--config-file", "config.json"]), Route::Refuse);
+        assert_eq!(init(&["--config-file"]), Route::Refuse);
+        assert_eq!(
+            init(&["--config-file", text(&ours), "--config-file", text(&real)]),
+            Route::Refuse
+        );
+        assert_eq!(
+            route(&["--version", "--config-file", text(&real)], &appdata),
+            Route::Refuse
+        );
+        assert_eq!(
+            config_file(&["thoughts", "sync", &joined], &appdata),
+            Ok(Some(ours.as_path()))
+        );
+        assert_eq!(config_file(&["thoughts", "sync"], &appdata), Ok(None));
     }
 
     #[test]
