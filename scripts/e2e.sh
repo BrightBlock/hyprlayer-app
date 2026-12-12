@@ -228,8 +228,7 @@ run() {
 
 # As journey.rs compares them: JSON values, key order aside (gpui's preserve_order reorders keys).
 same_json() {
-  node -e 'const read = (p) => JSON.parse(require("fs").readFileSync(p, "utf8"));
-    process.exit(require("util").isDeepStrictEqual(read(process.argv[1]), read(process.argv[2])) ? 0 : 1)' "$1" "$2"
+  python3 -c 'import json, sys; read = lambda p: json.load(open(p)); sys.exit(read(sys.argv[1]) != read(sys.argv[2]))' "$1" "$2"
 }
 
 # full on the Linux test host: every invocation there (Linux's gpui leg included), and the gpui one here, at once.
@@ -239,8 +238,7 @@ remote_full() {
   shift
   lines=$(invocations full)
   say "remote: $(tr '\n' ';' <<<"$lines")"
-  # node_modules isn't synced: shared_terminal_screen renders with @xterm/headless.
-  cmd="pnpm install --frozen-lockfile --silent || exit 1; s=0"
+  cmd="s=0"
   while IFS= read -r line; do cmd+="; cargo $line$(printf ' %q' "$@") || s=1"; done <<<"$lines"
   "$nd" run "$cmd; exit \$s" >"$root/target/e2e-remote.log" 2>&1 &
   r=$!

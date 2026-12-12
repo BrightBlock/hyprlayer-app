@@ -279,7 +279,7 @@ fn binary() -> &'static Path {
             assert!(
                 path.is_file(),
                 "HYPRLAYER_E2E_SERVER_BIN={} is missing; run \
-                 `node scripts/build-server-sidecar.mjs --debug` or unset it",
+                 `cargo build -p hyprlayer-server` and point it at target/debug/hyprlayer-server, or unset it",
                 path.display()
             );
             return path;
