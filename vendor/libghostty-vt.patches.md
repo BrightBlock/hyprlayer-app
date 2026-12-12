@@ -255,7 +255,9 @@ option to leave these queries unanswered.
 verification:
 
 ```sh
-cargo test -p ghostty-vt --lib kitty_keyboard_and_xtversion_queries_go_unanswered
+# Ghostty's own tests for both queries, against Zig's bundled musl (see 0010):
+(cd vendor/libghostty-vt && zig build test-lib-vt -Dtarget=x86_64-linux-musl -Dtest-filter='xtversion')
+(cd vendor/libghostty-vt && zig build test-lib-vt -Dtarget=x86_64-linux-musl -Dtest-filter='kitty_keyboard_query')
 ```
 
 ## 0010 count rows pushed into history, and expose the cursor shape
@@ -299,7 +301,8 @@ passes the checks below using them.
 verification:
 
 ```sh
-cargo test -p ghostty-vt --lib the_history_counter_counts_scrolled_rows_past_pruning
+# The frame client's history matches the server's screen as output scrolls past pruning:
+cargo nextest run -p hyprlayer-e2e -E 'binary_id(hyprlayer-e2e::shared_terminal_screen)'
 # Ghostty's own tests for the new data kinds. A native x86_64-linux-gnu test
 # build fails to link against a glibc whose crt1.o carries .sframe sections, so
 # this runs against Zig's bundled musl:

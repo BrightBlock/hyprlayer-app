@@ -138,7 +138,7 @@ state:
   (`{"version": 4}` is enough) keeps that path unreached.
 
 So an assertion of the form "nothing outside the supplied paths changed" is an
-assertion about core's own writes. `tests/headless_runtime.rs` scopes it that
+assertion about core's own writes, and a scenario that makes one scopes it that
 way and says so at the call site.
 
 ### The profile lock
