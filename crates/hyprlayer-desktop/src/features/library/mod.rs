@@ -402,16 +402,21 @@ impl Navigation {
         let arrival = match opener {
             Some(p) => {
                 let name = p.thoughts_project.clone();
-                let saved = memory.by_project.get(&name).cloned().unwrap_or_default();
-                let doc = memory.doc_by_project.get(&name).cloned();
+                let saved = name.as_ref().and_then(|n| memory.by_project.get(n));
+                let doc = name.as_ref().and_then(|n| memory.doc_by_project.get(n));
                 let search = Search {
-                    project: Some(name),
-                    ..saved
+                    project: name,
+                    ..saved.cloned().unwrap_or_default()
                 };
+                let doc = doc.cloned();
                 (search, from, doc)
             }
             None => {
-                let known = |n: &&String| projects.iter().any(|p| &p.thoughts_project == *n);
+                let known = |n: &&String| {
+                    projects
+                        .iter()
+                        .any(|p| p.thoughts_project.as_ref() == Some(*n))
+                };
                 let search = memory.last_search.clone().unwrap_or_else(|| Search {
                     project: memory.last_project.as_ref().filter(known).cloned(),
                     ..Search::default()
@@ -507,7 +512,7 @@ impl Navigation {
             .route
             .project_path()
             .and_then(|path| self.project(path, cx))
-            .map(|p| p.thoughts_project);
+            .and_then(|p| p.thoughts_project);
         if visited.is_some() && visited != self.state.library.last_project {
             self.state.library.last_project = visited;
             self.save();

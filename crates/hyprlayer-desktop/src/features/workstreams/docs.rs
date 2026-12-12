@@ -462,7 +462,9 @@ pub fn open(composer: Entity<Composer>, place: &TabPlace, window: &mut Window, c
     let nav = cx.global::<ShellServices>().nav.upgrade();
     let (project, target) = nav.map_or((None, None), |nav| {
         let n = nav.read(cx);
-        let project = n.project(&place.project, cx).map(|p| p.thoughts_project);
+        let project = n
+            .project(&place.project, cx)
+            .and_then(|p| p.thoughts_project);
         let target = n
             .state
             .tabs
