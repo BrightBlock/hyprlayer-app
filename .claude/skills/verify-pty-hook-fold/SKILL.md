@@ -43,6 +43,7 @@ Each model runs in several configs, one `.cfg` each:
 | `PtyAskFold.AskingIffAsk` | Once every hook has landed, the agent shows asking exactly while one of its calls has an ask open. | A spawner, the Lead or the person waits on an ask that isn't there, or misses one that is. |
 | `PtyAskFold.IdleAfterStop` | At its input box with no turn running, it reads Idle, never Working or asking. | The agent looks busy forever; waits time out and nothing pastes into it. |
 | `PtyAskFold.BusyWhileTurn` | While a turn runs it never reads Idle. | Something pastes into, or reports done, an agent mid-turn. |
+| `PtyAskFold.AnsweredNotAsking` | Once a call's ask was allowed and the call runs on, with nothing left to fold, it doesn't read asking. | A person allows a long command and the tab, the Lead and every wait still see the agent asking until the command ends. |
 | `PtyAskFold.FirstPromptLands` | A launch's first prompt (a spawn's task, a restart nudge) is pasted once the agent is at its input box. | A spawned agent never gets its task. |
 | `PtySessionRow.SessionDataFresh` | Once everything in flight has landed, its session id, last reply, task list and context all come from the session it is in. | The tab shows the last conversation's reply, tasks or context after `/clear`. |
 | `PtySessionRow.RowMatchesLive` | Once the writer is idle too, the stored row says what the live agent shows. | A restart, or the stopped-agents list, shows what the agent no longer shows. |
@@ -163,6 +164,21 @@ Hooks out of order (`-async`):
    follows the live agent whatever order its hooks land in. This needs a
    hook to outlive its 500 ms budget, or parallel tool calls' hooks to race.
 
+An allowed ask (`AnsweredNotAsking`):
+
+10. **Was a bug (claude); open for codex: an allowed permission left the
+    agent asking until the call's `PostToolUse`.** No hook reports an
+    answered permission, so a long call (a 40 s `sleep`) read
+    `AwaitingPermission` while claude showed "Running…". The person's Enter
+    armed the settle, which waits for 2 s of quiet and gives up after 30 s of
+    output, so it never saw the call run. Now output under claude's input box
+    while an ask is open closes the ask (`settle`, pty_agents.rs:1103,
+    `close_ask`, the hand-back `answered` uses). A codex has no screen to
+    read and no hook between `PermissionRequest` and `PostToolUse`, so it
+    still reads asking: `PtyAskFold-codex.AnsweredNotAsking`,
+    `-codex-decline.AnsweredNotAsking`. Its app-server sees the approval
+    request and could report its answer.
+
 No `SessionStart` at `/new` (`-codex-embedded`):
 
 9. **Fixed for codex with its app-server (#417); open, embedded codex: after
@@ -232,7 +248,7 @@ or report checks the session; the shutdown order; and what `restart_skip`,
 | Model action | Code (at the sync commit) |
 |---|---|
 | `Deliver` | `report_signal` (mod.rs:638) → `apply` (pty_agents.rs:707): `signals` bumps, `startup_prompt` taken and `unprompt` (:727, :1410), `fold` (:1425, arms :1481-1556, asks cleared off an ask :1557), `publish` (:1022, `entry.ask` bumps on entering an ask) |
-| `SettleWake` | `settle` (:1089): stale on a newer signal or a state `settles` (:1417) rejects; idles on 2 s quiet with claude's input box shown (`ready`), ends on a prompt on screen, gives up after 30 s of output |
+| `SettleWake` | `settle` (:1089): stale on a newer signal or a state `settles` rejects; idles on 2 s quiet with claude's input box shown (`ready`), ends on a prompt on screen, gives up after 30 s of output; output under the input box while asking closes the ask (`close_ask`) and the settle goes on (`AnswerShown`) |
 | `StartupPoll` | `first_prompt`'s loop (spawn.rs:1600, :1661, :1689) → `startup_prompt` (pty_agents.rs:692) |
 | `SendFirst` | `first_prompt`: paste at `Idle` (`idle`, spawn.rs:1636), or for codex after a quiet spell while `Starting` (:1675) |
 | `SpawnerTrust`, `SpawnerAllow`, `Decline` by the spawner | `answer_screen` (prompts.rs:333) → `choose_on_screen` → `choose_with` (pty_controls.rs:1078, returns once the prompt is gone :1103) |
@@ -318,6 +334,8 @@ The `idle_prompt` Notification comes only after the settle ran.
      (`e \in {"Stop"}`).
    - `PtyAskFold-claude.BusyWhileTurn`: the settle skips claude's screen
      check (`Boxed == TRUE`).
+   - `PtyAskFold-claude.AnsweredNotAsking`: the settle reads no answered
+     ask off the screen (`AnswerShown == FALSE`), as before finding 10's fix.
    - `PtyAskFold-codex.FirstPromptLands`: codex pastes only at `Idle` (drop
      the `Starting` branch of `CanPaste`).
    - `PtySessionRow-claude.ResumeMatchesCut`: shutdown without the flush

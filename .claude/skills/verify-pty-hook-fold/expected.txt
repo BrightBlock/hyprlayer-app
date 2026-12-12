@@ -3,30 +3,35 @@ FAIL PtyAskFold-claude-async.AskingIffAsk               # finding 8: hooks folde
 FAIL PtyAskFold-claude-async.IdleAfterStop              # finding 8
 FAIL PtyAskFold-claude-async.BusyWhileTurn              # finding 8: a late idle_prompt idles a running turn
 FAIL PtyAskFold-claude-async.FirstPromptLands           # finding 8
+FAIL PtyAskFold-claude-async.AnsweredNotAsking          # finding 8
 FAIL PtyAskFold-claude-async.NeverAnswered              # not a rule: must FAIL (the path is reachable)
 PASS PtyAskFold-claude.TypeOK
 PASS PtyAskFold-claude.AskingIffAsk
 PASS PtyAskFold-claude.IdleAfterStop
 PASS PtyAskFold-claude.BusyWhileTurn
 PASS PtyAskFold-claude.FirstPromptLands
+PASS PtyAskFold-claude.AnsweredNotAsking
 FAIL PtyAskFold-claude.NeverAnswered                    # not a rule: must FAIL (the path is reachable)
 PASS PtyAskFold-codex-async.TypeOK
 FAIL PtyAskFold-codex-async.AskingIffAsk                # finding 8
 FAIL PtyAskFold-codex-async.IdleAfterStop               # finding 8
 FAIL PtyAskFold-codex-async.BusyWhileTurn               # finding 8
 FAIL PtyAskFold-codex-async.FirstPromptLands            # finding 8
+FAIL PtyAskFold-codex-async.AnsweredNotAsking           # findings 8, 10
 FAIL PtyAskFold-codex-async.NeverAnswered               # not a rule: must FAIL (the path is reachable)
 PASS PtyAskFold-codex.TypeOK
 PASS PtyAskFold-codex.AskingIffAsk
 PASS PtyAskFold-codex.IdleAfterStop
 PASS PtyAskFold-codex.BusyWhileTurn
 PASS PtyAskFold-codex.FirstPromptLands
+FAIL PtyAskFold-codex.AnsweredNotAsking                 # finding 10: no screen or hook says the ask was allowed
 FAIL PtyAskFold-codex.NeverAnswered                     # not a rule: must FAIL (the path is reachable)
 PASS PtyAskFold-codex-decline.TypeOK
 FAIL PtyAskFold-codex-decline.AskingIffAsk              # finding 3, expected: codex 0.174 interrupts the turn on a decline
 PASS PtyAskFold-codex-decline.IdleAfterStop
 PASS PtyAskFold-codex-decline.BusyWhileTurn
 PASS PtyAskFold-codex-decline.FirstPromptLands
+FAIL PtyAskFold-codex-decline.AnsweredNotAsking         # finding 10: no screen or hook says the ask was allowed
 FAIL PtyAskFold-codex-decline.NeverAnswered             # not a rule: must FAIL (the path is reachable)
 PASS PtySessionRow-claude-async.TypeOK
 FAIL PtySessionRow-claude-async.SessionDataFresh        # finding 8

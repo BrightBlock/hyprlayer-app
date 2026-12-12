@@ -680,12 +680,7 @@ impl PtyAgents {
             return;
         }
         let before = entry.agent.clone();
-        if std::mem::take(&mut entry.startup_prompt) {
-            unprompt(&mut entry.agent);
-        } else {
-            entry.asks.clear();
-            entry.agent.state = PtyAgentState::Working;
-        }
+        close_ask(entry);
         self.publish(entry, terminal_id, &before);
     }
 
@@ -1085,7 +1080,8 @@ impl PtyAgents {
     }
 
     /// 2 s of no output and no signal since the last input → idle, once claude's screen shows its
-    /// input box; gives up after 30 s of output.
+    /// input box; output under that box with an ask open is the allowed call running, since no hook
+    /// reports an answered permission. Gives up after 30 s of output.
     async fn settle(&self, mut reader: RingReader, terminal_id: &str) {
         loop {
             let quiet = tokio::time::timeout(SETTLE_QUIET, reader.skip()).await;
@@ -1104,7 +1100,13 @@ impl PtyAgents {
                 .as_ref()
                 .is_none_or(|screen| screen.rows().is_some_and(|rows| ready(&rows)));
             match quiet {
-                Ok(true) if !stale && arm.at.elapsed() < SETTLE_GIVE_UP => continue,
+                Ok(true) if !stale && arm.at.elapsed() < SETTLE_GIVE_UP => {
+                    if boxed && asking(entry.agent.state) {
+                        close_ask(entry);
+                        self.emit(entry);
+                    }
+                    continue;
+                }
                 Err(_) if !stale && boxed => {
                     entry.agent.state = PtyAgentState::Idle;
                     entry.asks.clear();
@@ -1404,6 +1406,17 @@ pub(super) fn asking(state: PtyAgentState) -> bool {
         state,
         PtyAgentState::AwaitingPermission | PtyAgentState::AwaitingQuestion
     )
+}
+
+/// The ask on screen was answered: a startup prompt goes back to `Starting`, for `SessionStart`
+/// to idle it, and any other leaves the turn running.
+fn close_ask(entry: &mut Entry) {
+    if std::mem::take(&mut entry.startup_prompt) {
+        unprompt(&mut entry.agent);
+    } else {
+        entry.asks.clear();
+        entry.agent.state = PtyAgentState::Working;
+    }
 }
 
 /// A settle may have idled it since.
@@ -2597,6 +2610,136 @@ mod tests {
             PtyAgentState::Idle,
             "an agent at its input box after the startup prompt reads idle, so its first prompt pastes"
         );
+        rt.shutdown().await;
+    }
+
+    /// A claude over a PTY that shows a permission prompt until a line is typed, then `after`.
+    #[cfg(unix)]
+    async fn prompted_claude(
+        dir: &std::path::Path,
+        terminal_id: &str,
+        after: &str,
+    ) -> Arc<crate::runtime::HyprlayerRuntime> {
+        let rt = super::super::test_runtime(dir).await;
+        let rule = "─".repeat(40);
+        let script = format!(
+            "printf 'Bash command\\r\\n  sleep 40\\r\\nDo you want to proceed?\\r\\n\
+             ❯ 1. Yes\\r\\n  2. No\\r\\nEsc to cancel\\r\\n'; read x; printf '\\033[2J'; \
+             box() {{ printf '\\033[3;1H{rule}\\r\\n❯ \\r\\n{rule}\\r\\n'; }}; {after}"
+        );
+        let pty = crate::terminal::PtySession::spawn(crate::terminal::SpawnTerminal {
+            shell: PathBuf::from("/bin/sh"),
+            args: vec!["-c".into(), script],
+            cwd: dir.to_path_buf(),
+            cols: 80,
+            rows: 24,
+            env: Vec::new(),
+            workstream_id: "w1".into(),
+        })
+        .unwrap();
+        let mut initial = agent(PtyAgentState::Working);
+        initial.terminal_id = terminal_id.into();
+        rt.pty_agents.register(PtyLaunchEntry {
+            agent: initial,
+            session: pty,
+            token: None,
+            remote: None,
+            record: None,
+            nudge_owed: false,
+            mode_held: true,
+            dead_task_ids: HashSet::new(),
+            claude_tasks: None,
+        });
+        rt.pty_agents.apply(
+            terminal_id,
+            &hook("PreToolUse", Some("Bash"), Some("sleep 40")),
+        );
+        rt.pty_agents.apply(
+            terminal_id,
+            &hook("PermissionRequest", Some("Bash"), Some("sleep 40")),
+        );
+        rt
+    }
+
+    /// Presses Enter on the prompt, as a person does, and waits up to `within` for `want`.
+    #[cfg(unix)]
+    async fn answer_and_wait(
+        rt: &crate::runtime::HyprlayerRuntime,
+        terminal_id: &str,
+        want: PtyAgentState,
+        within: Duration,
+    ) -> PtyAgentState {
+        let session = rt.pty_agents.snapshot(terminal_id).unwrap().session;
+        let shown = Instant::now() + Duration::from_secs(5);
+        while !session
+            .screen()
+            .rows()
+            .is_some_and(|rows| rows.iter().any(|r| r.contains("Esc to cancel")))
+            && Instant::now() < shown
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        session.write_input(b"\r").unwrap();
+        rt.pty_agents.note_input(terminal_id);
+        let deadline = Instant::now() + within;
+        loop {
+            let now = state_of(&rt.pty_agents, terminal_id);
+            if now == want || Instant::now() >= deadline {
+                return now;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_allowed_call_running_under_the_input_box_reads_working() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = prompted_claude(
+            dir.path(),
+            "t-allowed",
+            "i=0; while [ $i -lt 100 ]; do printf '\\033[1;1H* Running %d' $i; box; \
+             i=$((i+1)); sleep 0.1; done",
+        )
+        .await;
+        assert_eq!(
+            state_of(&rt.pty_agents, "t-allowed"),
+            PtyAgentState::AwaitingPermission
+        );
+        let now = answer_and_wait(
+            &rt,
+            "t-allowed",
+            PtyAgentState::Working,
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(
+            now,
+            PtyAgentState::Working,
+            "the prompt closed and the call runs, though its PostToolUse is 40 s away"
+        );
+        assert!(rt.pty_agents.snapshot("t-allowed").unwrap().asks.is_empty());
+        rt.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_declined_call_back_at_the_input_box_reads_idle() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = prompted_claude(
+            dir.path(),
+            "t-declined",
+            "printf '\\033[1;1HInterrupted'; box; sleep 30",
+        )
+        .await;
+        let now = answer_and_wait(
+            &rt,
+            "t-declined",
+            PtyAgentState::Idle,
+            Duration::from_secs(6),
+        )
+        .await;
+        assert_eq!(now, PtyAgentState::Idle);
         rt.shutdown().await;
     }
 
