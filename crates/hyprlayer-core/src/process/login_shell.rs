@@ -31,31 +31,70 @@ pub fn speaks_sh(shell: &Path) -> bool {
     sh(shell) || std::fs::canonicalize(shell).is_ok_and(|target| sh(&target))
 }
 
+/// fish reserves builtin names, so a profile can't redefine `exec`.
+const FISH_EXEC: &str = "exec /bin/sh -c $argv[1]";
+
+/// A pwsh profile can shadow `exec` and even `Microsoft.PowerShell.Core\Switch-Process` with a
+/// function or alias, so the cmdlet comes from `GetCmdlet`. .NET starts with SIGPIPE ignored and
+/// exec passes that on, which sh can't undo, so perl resets it first wherever there is a perl.
+const PWSH_EXEC: &str = concat!(
+    "$exec = $ExecutionContext.InvokeCommand.GetCmdlet('Microsoft.PowerShell.Core\\Switch-Process'); ",
+    "$sh = '/bin/sh', '-c', $args[0]; ",
+    "if ($ExecutionContext.InvokeCommand.GetCommand('perl', 'Application')) { ",
+    "$sh = @('perl', '-e', '$SIG{PIPE} = \"DEFAULT\"; exec @ARGV or die \"$ARGV[0]: $!\\n\"', '--') + $sh }; ",
+    "& $exec -WithCommand $sh",
+);
+
+/// csh and tcsh run under `-f`, reading their startup files in the shell's own order on one
+/// line: csh expands aliases a line at a time, so an rc's `alias exec` can't reach the `exec`.
+/// `"$argv[1]:q"` keeps an empty line a word. `-c` never sets `prompt` and an rc's `$<` would eat
+/// commands fed on stdin, so the interactive run sets `prompt` itself, and reads the login files
+/// too, as `bash -lic` does. A line skips `.login`, as `csh -c` always has.
+const CSH_SYSTEM_RC: &str = "if (-r /etc/csh.cshrc) source /etc/csh.cshrc; ";
+const CSH_SYSTEM_LOGIN: &str = "if (-r /etc/csh.login) source /etc/csh.login; ";
+/// tcsh reads `.tcshrc` if there is one, else `.cshrc`; BSD csh only `.cshrc`.
+const CSH_USER_RC: &str = "if ($?tcsh && -r ~/.tcshrc) source ~/.tcshrc; \
+    if (! ($?tcsh && -r ~/.tcshrc) && -r ~/.cshrc) source ~/.cshrc; ";
+const CSH_USER_LOGIN: &str = "if (-r ~/.login) source ~/.login; ";
+const CSH_EXEC: &str = "exec /bin/sh -c \"$argv[1]:q\"";
+
+fn csh_exec(interactive: bool) -> String {
+    if interactive {
+        [
+            "set prompt = '%# '; ",
+            CSH_SYSTEM_RC,
+            CSH_SYSTEM_LOGIN,
+            CSH_USER_RC,
+            CSH_USER_LOGIN,
+            CSH_EXEC,
+        ]
+        .concat()
+    } else {
+        [CSH_SYSTEM_RC, CSH_USER_RC, CSH_EXEC].concat()
+    }
+}
+
 /// The arguments that make a non-sh `shell` read its login profile (and with `interactive`, its
 /// interactive config), then exec sh on `line`. `None` for a shell whose way of passing an
-/// argument to `-c` is unknown. csh takes `-l` only as its sole flag, so it reads its rc files
-/// but not `.login`; pwsh takes `-Login` only first, and `-CommandWithArgs` from 7.4.
+/// argument to `-c` is unknown. pwsh takes `-Login` only first, and `-CommandWithArgs` from 7.4.
 fn exec_sh_args(shell: &Path, line: &str, interactive: bool) -> Option<Vec<String>> {
-    let (flags, interactive_flag, exec): (&[&str], &str, [&str; 2]) = match family(shell) {
-        "fish" => (&["-l"], "-i", ["-c", "exec /bin/sh -c $argv[1]"]),
-        "csh" | "tcsh" => (&[], "-i", ["-c", "exec /bin/sh -c $argv[1]:q"]),
-        "pwsh" => (
-            &["-Login", "-NoLogo"],
-            "-Interactive",
-            ["-CommandWithArgs", "exec /bin/sh -c $args[0]"],
-        ),
-        _ => return None,
-    };
-    Some(
-        flags
-            .iter()
-            .copied()
-            .chain(interactive.then_some(interactive_flag))
-            .chain(exec)
-            .chain([line])
+    let args: Vec<String> = match family(shell) {
+        "fish" => ["-l"]
+            .into_iter()
+            .chain(interactive.then_some("-i"))
+            .chain(["-c", FISH_EXEC])
             .map(str::to_string)
             .collect(),
-    )
+        "csh" | "tcsh" => vec!["-f".into(), "-c".into(), csh_exec(interactive)],
+        "pwsh" => ["-Login", "-NoLogo"]
+            .into_iter()
+            .chain(interactive.then_some("-Interactive"))
+            .chain(["-CommandWithArgs", PWSH_EXEC])
+            .map(str::to_string)
+            .collect(),
+        _ => return None,
+    };
+    Some(args.into_iter().chain([line.to_string()]).collect())
 }
 
 /// A sh command line, run under the user's login profile.
@@ -158,7 +197,22 @@ mod tests {
         );
         assert_eq!(
             cmd("/bin/tcsh", false),
-            run("/bin/tcsh", &["-c", "exec /bin/sh -c $argv[1]:q", line])
+            run(
+                "/bin/tcsh",
+                &[
+                    "-f",
+                    "-c",
+                    &[CSH_SYSTEM_RC, CSH_USER_RC, CSH_EXEC].concat(),
+                    line
+                ]
+            )
+        );
+        let interactive = cmd("/bin/csh", true).args;
+        assert!(
+            interactive[2].starts_with("set prompt = '%# '; ")
+                && interactive[2].ends_with(CSH_EXEC)
+                && interactive[2].contains("source ~/.login"),
+            "{interactive:?}"
         );
         assert_eq!(
             cmd("/usr/local/bin/pwsh-preview", true),
@@ -169,7 +223,7 @@ mod tests {
                     "-NoLogo",
                     "-Interactive",
                     "-CommandWithArgs",
-                    "exec /bin/sh -c $args[0]",
+                    PWSH_EXEC,
                     line
                 ]
             )
