@@ -126,16 +126,26 @@ Deliver ==
 
 \* settle, :1089: 2 s with no output and no signal since the last input idles it, once
 \* claude's screen shows its input box (codex has no screen, so any quiet will do); a prompt
-\* on screen ends it; 30 s of output gives up.
+\* on screen ends it; 30 s of output gives up. Output under claude's input box while an ask is
+\* open is the answered call running (close_ask, as answered() does), and the settle goes on.
 Quiet == phase \in {"trust", "boot", "prompt"} \/ open # {}
 Boxed == IF Claude THEN phase = "prompt" /\ open = {} ELSE TRUE
+AnswerShown == settle = "armed" /\ Claude /\ Asking(state) /\ ~Quiet /\ open = {}
 SettleWake ==
   /\ settle # "off"
-  /\ settle' = "off"
-  /\ IF settle = "armed" /\ Settles(state) /\ Quiet /\ Boxed
-     THEN state' = "Idle" /\ asks' = {}
-     ELSE UNCHANGED <<state, asks>>
-  /\ UNCHANGED <<phase, started, running, open, asked, allowed, askGen, startup, pipe, first, answering,
+  /\ \/ /\ ~AnswerShown
+        /\ settle' = "off"
+        /\ IF settle = "armed" /\ Settles(state) /\ Quiet /\ Boxed
+           THEN state' = "Idle" /\ asks' = {}
+           ELSE UNCHANGED <<state, asks>>
+        /\ UNCHANGED startup
+     \/ /\ AnswerShown
+        /\ state' = IF ~startup THEN "Working"
+                    ELSE IF state = "AwaitingPermission" THEN "Starting" ELSE state
+        /\ asks' = IF startup THEN asks ELSE {}
+        /\ startup' = FALSE
+        /\ UNCHANGED settle
+  /\ UNCHANGED <<phase, started, running, open, asked, allowed, askGen, pipe, first, answering,
                  turns, idleNoted>>
 
 \* first_prompt's loop, spawn.rs:1649-1691: startup_prompt(covered) each poll, :692.
@@ -372,6 +382,12 @@ IdleAfterStop ==
 \* While a turn runs it never reads Idle.
 BusyWhileTurn ==
   Quiescent /\ phase = "turn" => MidTurn(state)
+
+\* Once a call's ask was allowed and the call runs on, with nothing left to fold, it doesn't
+\* read asking, though its PostToolUse comes only when the call ends.
+AnsweredNotAsking ==
+  pipe = <<>> /\ settle = "off" /\ answering = -1 /\ phase = "turn" /\ open = {} /\ allowed # {}
+    => ~Asking(state)
 
 \* A launch's first prompt is pasted once the agent is at its input box.
 FirstPromptLands ==
