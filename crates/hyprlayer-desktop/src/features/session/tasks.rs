@@ -36,10 +36,14 @@ pub(crate) fn apply(
     task_list::apply(tasks, name, input, ok_result(result), tool_use_id, clears);
 }
 
-/// `planTasksFromItems`; a subagent's TodoWrite is its own list, so it is left out.
-pub fn plan_tasks(items: &[TranscriptItem]) -> Vec<Task> {
+/// `planTasksFromItems`; a subagent's TodoWrite is its own list, so it is left out. A TaskCreate
+/// whose result failed, or whose turn ended without one, made no task, as core's fold reads it.
+pub fn plan_tasks(items: &[TranscriptItem], working: bool) -> Vec<Task> {
+    let last_end = items
+        .iter()
+        .rposition(|i| matches!(i.kind, ItemKind::Interrupted | ItemKind::Exit { .. }));
     let mut tasks = Tracked::default();
-    for item in items {
+    for (at, item) in items.iter().enumerate() {
         if let ItemKind::Tool {
             tool_use_id,
             name,
@@ -49,7 +53,10 @@ pub fn plan_tasks(items: &[TranscriptItem]) -> Vec<Task> {
             ..
         } = &item.kind
         {
-            if !task_list::is_subagent_todo(name, parent_id.as_deref()) {
+            let turn_over = !working || last_end.is_some_and(|end| at < end);
+            let made_nothing =
+                name == "TaskCreate" && result.as_ref().map_or(turn_over, |r| r.is_error);
+            if !made_nothing && !task_list::is_subagent_todo(name, parent_id.as_deref()) {
                 apply(&mut tasks, name, input, result.as_ref(), tool_use_id, true);
             }
         }
@@ -82,7 +89,7 @@ pub fn dump(session: &Entity<SessionModel>, cx: &App) -> Value {
     let tasks = session
         .read(cx)
         .entry()
-        .map(|e| plan_tasks(&e.view.items))
+        .map(|e| plan_tasks(&e.view.items, store::is_working(&e.view)))
         .unwrap_or_default();
     json!({
         "tasks": tasks.iter().map(|t| json!({ "id": t.id, "subject": t.subject, "status": t.status.as_str() })).collect::<Vec<_>>(),
@@ -121,11 +128,11 @@ fn glyph(status: &Status, working: bool, cx: &App) -> AnyElement {
 /// it gives it room: open, it grows to fill; folded, it keeps its header's height.
 pub fn tasks_panel(session: &Entity<SessionModel>, cx: &App) -> Option<AnyElement> {
     let entry = session.read(cx).entry()?;
-    let tasks = plan_tasks(&entry.view.items);
+    let working = store::is_working(&entry.view);
+    let tasks = plan_tasks(&entry.view.items, working);
     if tasks.is_empty() {
         return None;
     }
-    let working = store::is_working(&entry.view);
     let open = !collapsed(cx);
     let t = tokens(cx);
     let active = tasks.iter().any(|t| t.status == Status::InProgress);
@@ -233,4 +240,59 @@ pub fn tasks_panel(session: &Entity<SessionModel>, cx: &App) -> Option<AnyElemen
         .child(tracked("tasks:header", header))
         .when_some(list, |el, list| el.child(list));
     Some(tracked("tasks:panel", panel).into_any_element())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hyprlayer_client::session::transcript::ToolResult;
+
+    fn create(id: &str, subject: &str, result: Option<(&str, bool)>) -> TranscriptItem {
+        TranscriptItem {
+            id: format!("i-{id}"),
+            seq: None,
+            kind: ItemKind::Tool {
+                tool_use_id: id.into(),
+                name: "TaskCreate".into(),
+                input: format!(r#"{{"subject":"{subject}"}}"#),
+                result: result.map(|(content, is_error)| ToolResult {
+                    content: content.into(),
+                    is_error,
+                }),
+                parent_id: None,
+                skill_body: None,
+            },
+        }
+    }
+
+    fn subjects(items: &[TranscriptItem], working: bool) -> Vec<String> {
+        plan_tasks(items, working)
+            .into_iter()
+            .map(|t| t.subject)
+            .collect()
+    }
+
+    #[test]
+    fn a_task_create_that_failed_or_lost_its_turn_shows_no_task() {
+        let made = create("c1", "a", Some(("Task #1 created successfully", false)));
+        let failed = create("c2", "b", Some(("[Request interrupted by user]", true)));
+        let running = create("c3", "c", None);
+        assert_eq!(subjects(&[made.clone(), failed.clone()], false), ["a"]);
+        assert_eq!(
+            subjects(&[made.clone(), running.clone()], true),
+            ["a", "c"],
+            "a create still running counts"
+        );
+        assert_eq!(subjects(&[made.clone(), running.clone()], false), ["a"]);
+        let interrupted = TranscriptItem {
+            id: "i-int".into(),
+            seq: None,
+            kind: ItemKind::Interrupted,
+        };
+        assert_eq!(
+            subjects(&[made, running, interrupted], true),
+            ["a"],
+            "an earlier turn's create that never answered"
+        );
+    }
 }
