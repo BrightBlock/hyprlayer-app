@@ -604,7 +604,73 @@ impl Render for TerminalView {
 mod tests {
     use super::*;
     use gpui::{point, px, size, AppContext as _, Modifiers, MouseMoveEvent, TestAppContext};
+    use hyprlayer_core::models::RuntimeEvent;
     use hyprlayer_ui::theme;
+
+    fn moved(terminal: &str, session: Option<&str>) -> RuntimeEvent {
+        RuntimeEvent::PtyAgentChanged {
+            terminal_id: terminal.into(),
+            workstream_id: "w".into(),
+            engine_id: "claude-code".into(),
+            state: hyprlayer_models::PtyAgentState::Idle,
+            provider_session_id: session.map(str::to_string),
+            activity: None,
+            last_reply: None,
+            title: None,
+            status: Default::default(),
+        }
+    }
+
+    /// After `/clear` and a server restart nothing lists the stopped agent, so a Restart resumed
+    /// the conversation the tab launched; the tab now keeps the one its agent moved to.
+    #[gpui::test]
+    fn an_agent_tab_keeps_the_session_its_agent_moved_to(cx: &mut TestAppContext) {
+        let _dir = crate::test_support::TempDir::new("hl-terminal-session-test");
+        let config =
+            crate::config::Config::new("test".into(), _dir.app_paths(), None).expect("config");
+        let io = Io::start();
+        let look =
+            crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::install(look.mode, look.tokens, cx);
+        });
+        let (view, vcx) = cx.add_window_view(|window, cx| {
+            let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
+            TerminalView::new(
+                Kind::Agent {
+                    workstream: "w".into(),
+                    engine: "claude-code".into(),
+                },
+                Some("t1".into()),
+                None,
+                connection,
+                io,
+                window,
+                cx,
+            )
+        });
+        let session = |vcx: &mut gpui::VisualTestContext| {
+            view.read_with(vcx, |v, _| v.agent().and_then(|a| a.session))
+        };
+        view.update(vcx, |v, cx| {
+            v.session = Some("opened".into());
+            v.follow_agent(&moved("t1", Some("after-clear")), cx);
+        });
+        assert_eq!(session(vcx).as_deref(), Some("after-clear"));
+        view.update(vcx, |v, cx| v.follow_agent(&moved("t2", Some("other")), cx));
+        assert_eq!(
+            session(vcx).as_deref(),
+            Some("after-clear"),
+            "another tab's agent"
+        );
+        view.update(vcx, |v, cx| v.follow_agent(&moved("t1", None), cx));
+        assert_eq!(
+            session(vcx).as_deref(),
+            Some("after-clear"),
+            "a report naming none"
+        );
+    }
 
     #[gpui::test]
     fn hover_cell_cache_invalidates_on_scroll_follow_output_and_clear(cx: &mut TestAppContext) {
