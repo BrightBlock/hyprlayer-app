@@ -315,12 +315,6 @@ pub struct Discover {
     shown_rev: u64,
     owners_scroll: UniformListScrollHandle,
     repos_scroll: UniformListScrollHandle,
-    #[cfg(test)]
-    now_override: Option<f64>,
-    #[cfg(test)]
-    listing_computes: u64,
-    #[cfg(test)]
-    built_repo_rows: Cell<usize>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -403,21 +397,11 @@ impl Discover {
             shown_rev: 0,
             owners_scroll: UniformListScrollHandle::new(),
             repos_scroll: UniformListScrollHandle::new(),
-            #[cfg(test)]
-            now_override: None,
-            #[cfg(test)]
-            listing_computes: 0,
-            #[cfg(test)]
-            built_repo_rows: Cell::new(0),
             _subscriptions: subscriptions,
         }
     }
 
     fn clock_ms(&self) -> f64 {
-        #[cfg(test)]
-        if let Some(now) = self.now_override {
-            return now;
-        }
         now_ms()
     }
 
@@ -453,10 +437,6 @@ impl Discover {
         self.shown_filter = filter;
         self.shown_minute = minute;
         self.shown_rev = self.listing_rev;
-        #[cfg(test)]
-        {
-            self.listing_computes += 1;
-        }
         shown
     }
 
@@ -709,9 +689,6 @@ impl Discover {
                         let Body::Rows { repos } = &listing.body else {
                             return Vec::new();
                         };
-                        #[cfg(test)]
-                        this.built_repo_rows
-                            .set(this.built_repo_rows.get() + range.len());
                         range
                             .filter_map(|ix| repos.get(ix))
                             .map(|r| div().pb(zpx(2.0)).child(this.repo_row(r, t, cx)))
@@ -956,203 +933,4 @@ fn signed_out(t: Tokens) -> AnyElement {
         .text_center()
         .child(StyledText::new(text).with_runs(runs))
         .into_any_element()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::{point, px, size, TestAppContext};
-
-    use hyprlayer_ui::theme;
-    use hyprlayer_ui::track::Tracker;
-
-    #[test]
-    fn only_a_recent_list_with_repositories_is_served_without_a_read() {
-        let listed = [GithubRepo {
-            name_with_owner: "e2e/aurora".into(),
-            description: None,
-            url: "https://github.com/e2e/aurora".into(),
-            pushed_at: None,
-            private: false,
-        }];
-        assert!(fresh(Some(&listed), Some(0.0), STALE_MS - 1.0));
-        assert!(!fresh(Some(&listed), Some(0.0), STALE_MS));
-        assert!(!fresh(Some(&[]), Some(0.0), 1.0));
-        assert!(!fresh(None, None, 1.0));
-    }
-
-    fn many_repos(n: usize) -> Vec<GithubRepo> {
-        (0..n)
-            .map(|i| GithubRepo {
-                name_with_owner: format!("org-{}/repo-{i:03}", i % 5),
-                description: Some(format!("Repository number {i}")),
-                url: format!("https://github.com/org-{}/repo-{i:03}", i % 5),
-                pushed_at: Some("2026-01-15T12:00:00Z".into()),
-                private: i % 3 == 0,
-            })
-            .collect()
-    }
-
-    struct EmptyRoot;
-    impl Render for EmptyRoot {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-        }
-    }
-
-    fn setup_discover(
-        repos: Vec<GithubRepo>,
-        cx: &mut TestAppContext,
-    ) -> (
-        crate::test_support::TempDir,
-        Entity<Discover>,
-        &mut gpui::VisualTestContext,
-    ) {
-        let dir = crate::test_support::TempDir::new("hl-discover-test");
-        let paths = dir.app_paths();
-        let config = crate::config::Config::new("test".into(), paths, None).expect("config");
-        let io = Io::start();
-        let look =
-            crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            theme::install(look.mode, look.tokens, cx);
-        });
-        let (_, vcx) = cx.add_window_view(|_, _| EmptyRoot);
-        let view = vcx.update(|window, cx| {
-            let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
-            let recents = cx.new(|cx| {
-                let mut r = Recents::new(connection.clone(), io.clone(), cx);
-                r.repos = Some(repos);
-                r.synced = Some(now_ms());
-                r
-            });
-            let bootstrap = cx.new(|cx| {
-                Query::new(
-                    (),
-                    &[],
-                    crate::query::fetch(
-                        |c: std::sync::Arc<hyprlayer_client::client::RpcClient>, ()| async move {
-                            c.get_bootstrap().await
-                        },
-                    ),
-                    connection,
-                    io,
-                    cx,
-                )
-            });
-            cx.new(|cx| Discover::new(WeakEntity::new_invalid(), recents, bootstrap, window, cx))
-        });
-        (dir, view, vcx)
-    }
-
-    #[gpui::test]
-    fn hovering_does_not_recompute_listing(cx: &mut TestAppContext) {
-        let (_dir, view, cx) = setup_discover(many_repos(500), cx);
-        let draw = |cx: &mut gpui::VisualTestContext, view: &Entity<Discover>| {
-            cx.update(|_, cx| Tracker::clear(cx));
-            cx.draw(point(px(0.), px(0.)), size(px(900.), px(600.)), |_, _| {
-                div().size_full().flex().child(view.clone())
-            });
-        };
-
-        // Pin the clock inside a single minute so the test never flakes across a boundary.
-        let base_ms = 1_750_000_020_000.0;
-        view.update(cx, |v, cx| {
-            v.now_override = Some(base_ms);
-            v.recents.update(cx, |r, _| r.synced = Some(base_ms));
-        });
-
-        draw(cx, &view);
-        assert_eq!(view.read_with(cx, |v, _| v.listing_computes), 1);
-        assert_eq!(
-            view.read_with(cx, |v, _| v.dump()["sync"].as_str().map(str::to_string)),
-            Some("Synced just now".to_string())
-        );
-
-        // Simulate hovering across rows within the same minute: listing must stay memoized.
-        for name in [Some("org-0/repo-000"), Some("org-1/repo-001"), None] {
-            view.update(cx, |v, cx| {
-                v.hovered = name.map(str::to_string);
-                cx.notify();
-            });
-            draw(cx, &view);
-            assert_eq!(
-                view.read_with(cx, |v, _| v.listing_computes),
-                1,
-                "hovering {name:?} must not recompute Listing"
-            );
-        }
-
-        // Advancing into the next minute invalidates the memo and refreshes relative ages.
-        view.update(cx, |v, cx| {
-            v.now_override = Some(base_ms + 60_000.0);
-            cx.notify();
-        });
-        draw(cx, &view);
-        assert_eq!(view.read_with(cx, |v, _| v.listing_computes), 2);
-        assert_eq!(
-            view.read_with(cx, |v, _| v.dump()["sync"].as_str().map(str::to_string)),
-            Some("Synced 1m ago".to_string())
-        );
-
-        // Changing the filter invalidates and recomputes once.
-        cx.update(|window, cx| {
-            let filter = view.read(cx).filter.clone();
-            filter.update(cx, |input, cx| {
-                input.set_value("repo-042", window, cx);
-            });
-        });
-        draw(cx, &view);
-        assert_eq!(view.read_with(cx, |v, _| v.listing_computes), 3);
-    }
-
-    #[gpui::test]
-    fn virtualizes_five_hundred_repos_to_visible_rows_only(cx: &mut TestAppContext) {
-        let (_dir, view, cx) = setup_discover(many_repos(500), cx);
-        cx.update(|_, cx| Tracker::clear(cx));
-        view.update(cx, |v, _| v.built_repo_rows.set(0));
-        cx.draw(point(px(0.), px(0.)), size(px(900.), px(600.)), |_, _| {
-            div().size_full().flex().child(view.clone())
-        });
-
-        let built = view.read_with(cx, |v, _| v.built_repo_rows.get());
-        assert!(
-            built > 0 && built < 25,
-            "expected only visible rows to be built for 500 repos, got {built}"
-        );
-        let dumped_len = view.read_with(cx, |v, _| {
-            v.dump()["body"]["repos"]
-                .as_array()
-                .map(Vec::len)
-                .unwrap_or(0)
-        });
-        assert_eq!(dumped_len, 500, "dump() must still enumerate all 500 repos");
-
-        cx.update(|_, cx| {
-            assert!(Tracker::find(cx, "discover:repo:org-0/repo-000").is_some());
-            assert!(Tracker::find(cx, "discover:repo:org-4/repo-499").is_none());
-        });
-
-        // Scrolling to the bottom brings the 500th row into view and drops the first.
-        view.update(cx, |v, cx| {
-            v.built_repo_rows.set(0);
-            v.repos_scroll.scroll_to_item(499, ScrollStrategy::Bottom);
-            cx.notify();
-        });
-        cx.update(|_, cx| Tracker::clear(cx));
-        cx.draw(point(px(0.), px(0.)), size(px(900.), px(600.)), |_, _| {
-            div().size_full().flex().child(view.clone())
-        });
-
-        let built_after = view.read_with(cx, |v, _| v.built_repo_rows.get());
-        assert!(
-            built_after > 0 && built_after < 25,
-            "expected only visible rows after scroll, got {built_after}"
-        );
-        cx.update(|_, cx| {
-            assert!(Tracker::find(cx, "discover:repo:org-4/repo-499").is_some());
-            assert!(Tracker::find(cx, "discover:repo:org-0/repo-000").is_none());
-        });
-    }
 }

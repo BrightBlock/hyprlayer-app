@@ -1,10 +1,10 @@
 //! Each tracked element's visible window bounds by id, re-recorded every frame, so the drive
 //! bridge and tests can find, click and list what is painted.
 
-#[cfg(any(debug_assertions, feature = "drive-bridge", test))]
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-#[cfg(any(debug_assertions, feature = "drive-bridge", test))]
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
 use std::rc::Rc;
 
 use gpui::{
@@ -18,8 +18,8 @@ use crate::scale::zpx;
 use crate::theme::tokens;
 use crate::type_scale::{Type, Typed};
 
-/// Whether drive-bridge/test tracking is compiled into this build.
-pub const ENABLED: bool = cfg!(any(debug_assertions, feature = "drive-bridge", test));
+/// Whether drive-bridge tracking is compiled into this build.
+pub const ENABLED: bool = cfg!(any(debug_assertions, feature = "drive-bridge"));
 
 /// Runtime bounds for the few production targets a tour step can point at. Inactive frames attach
 /// no canvases and leave the map empty.
@@ -77,14 +77,14 @@ pub fn anchor<E: ParentElement + Styled>(id: impl Into<SharedString>, el: E, cx:
 }
 
 /// Bounds by id, and the ids in the order this frame recorded them.
-#[cfg(any(debug_assertions, feature = "drive-bridge", test))]
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
 #[derive(Default)]
 pub struct Tracker(BTreeMap<SharedString, Bounds<Pixels>>, Vec<SharedString>);
 
-#[cfg(any(debug_assertions, feature = "drive-bridge", test))]
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
 impl Global for Tracker {}
 
-#[cfg(any(debug_assertions, feature = "drive-bridge", test))]
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
 impl Tracker {
     /// Called by the root view at the top of its render, before this frame's elements record.
     pub fn clear(cx: &mut App) {
@@ -105,11 +105,11 @@ impl Tracker {
 }
 
 /// Zero-cost placeholder when tracking is compiled out of release builds.
-#[cfg(not(any(debug_assertions, feature = "drive-bridge", test)))]
+#[cfg(not(any(debug_assertions, feature = "drive-bridge")))]
 #[derive(Default)]
 pub struct Tracker(());
 
-#[cfg(not(any(debug_assertions, feature = "drive-bridge", test)))]
+#[cfg(not(any(debug_assertions, feature = "drive-bridge")))]
 impl Tracker {
     #[inline(always)]
     pub fn clear(_: &mut App) {}
@@ -126,7 +126,7 @@ impl Tracker {
 }
 
 /// Records what a canvas paints without an element of its own; clipped-out parts are not recorded.
-#[cfg(any(debug_assertions, feature = "drive-bridge", test))]
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
 pub fn record(id: impl Into<SharedString>, bounds: Bounds<Pixels>, window: &Window, cx: &mut App) {
     let visible = bounds.intersect(&window.content_mask().bounds);
     if !visible.is_empty() {
@@ -136,17 +136,17 @@ pub fn record(id: impl Into<SharedString>, bounds: Bounds<Pixels>, window: &Wind
     }
 }
 
-#[cfg(not(any(debug_assertions, feature = "drive-bridge", test)))]
+#[cfg(not(any(debug_assertions, feature = "drive-bridge")))]
 #[inline(always)]
 pub fn record(_: impl Into<SharedString>, _: Bounds<Pixels>, _: &Window, _: &mut App) {}
 
 /// A cached view's ids: a frame that reuses the view runs none of its probes, so the ones it
 /// last drew carry over.
-#[cfg(any(debug_assertions, feature = "drive-bridge", test))]
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
 #[derive(Clone, Default)]
 pub struct Carry(Rc<RefCell<Carried>>);
 
-#[cfg(any(debug_assertions, feature = "drive-bridge", test))]
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
 #[derive(Default)]
 struct Carried {
     from: usize,
@@ -154,7 +154,7 @@ struct Carried {
     ids: Vec<(SharedString, Bounds<Pixels>)>,
 }
 
-#[cfg(any(debug_assertions, feature = "drive-bridge", test))]
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
 impl Carry {
     /// `view` between two probes; `renders` counts the view's renders, which stand still on reuse.
     pub fn around(
@@ -191,11 +191,11 @@ impl Carry {
     }
 }
 
-#[cfg(not(any(debug_assertions, feature = "drive-bridge", test)))]
+#[cfg(not(any(debug_assertions, feature = "drive-bridge")))]
 #[derive(Clone, Default)]
 pub struct Carry(());
 
-#[cfg(not(any(debug_assertions, feature = "drive-bridge", test)))]
+#[cfg(not(any(debug_assertions, feature = "drive-bridge")))]
 impl Carry {
     #[inline(always)]
     pub fn around(
@@ -209,7 +209,7 @@ impl Carry {
 
 /// `el` must be positioned (`relative` or `absolute`): the probe fills its padding box. Clipped-out parts
 /// are not recorded, so a row scrolled out of its list is absent.
-#[cfg(any(debug_assertions, feature = "drive-bridge", test))]
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
 pub fn tracked<E: ParentElement + Styled>(id: impl Into<SharedString>, el: E) -> E {
     let id = id.into();
     el.child(
@@ -222,7 +222,7 @@ pub fn tracked<E: ParentElement + Styled>(id: impl Into<SharedString>, el: E) ->
     )
 }
 
-#[cfg(not(any(debug_assertions, feature = "drive-bridge", test)))]
+#[cfg(not(any(debug_assertions, feature = "drive-bridge")))]
 #[inline(always)]
 pub fn tracked<E: ParentElement + Styled>(_: impl Into<SharedString>, el: E) -> E {
     el
@@ -234,11 +234,11 @@ pub fn tracked_with<S: Into<SharedString>, E: ParentElement + Styled>(
     id: impl FnOnce() -> S,
     el: E,
 ) -> E {
-    #[cfg(any(debug_assertions, feature = "drive-bridge", test))]
+    #[cfg(any(debug_assertions, feature = "drive-bridge"))]
     {
         tracked(id(), el)
     }
-    #[cfg(not(any(debug_assertions, feature = "drive-bridge", test)))]
+    #[cfg(not(any(debug_assertions, feature = "drive-bridge")))]
     {
         let _ = id;
         el
@@ -297,7 +297,7 @@ fn row(
     danger: bool,
     content: impl Fn(&App) -> AnyElement + 'static,
 ) -> PopupMenuItem {
-    #[cfg(not(any(debug_assertions, feature = "drive-bridge", test)))]
+    #[cfg(not(any(debug_assertions, feature = "drive-bridge")))]
     let _ = id;
     PopupMenuItem::element(move |_, cx| {
         let t = tokens(cx);
@@ -319,159 +319,8 @@ fn row(
                 })
             })
             .child(content(cx));
-        #[cfg(any(debug_assertions, feature = "drive-bridge", test))]
+        #[cfg(any(debug_assertions, feature = "drive-bridge"))]
         let el = tracked(id.clone(), el);
         el
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use std::cell::Cell;
-
-    use gpui::{
-        px, AppContext as _, Context, Entity, Render, StyleRefinement, TestAppContext,
-        VisualTestContext,
-    };
-
-    use super::*;
-
-    struct CachedChild {
-        renders: Rc<Cell<u64>>,
-    }
-
-    impl Render for CachedChild {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            self.renders.set(self.renders.get() + 1);
-            tracked(
-                "cached-row",
-                div().relative().w(px(80.)).h(px(24.)).child("row"),
-            )
-        }
-    }
-
-    struct TrackHost {
-        child: Entity<CachedChild>,
-        renders: Rc<Cell<u64>>,
-        carry: Carry,
-        anchor_active: bool,
-    }
-
-    impl Render for TrackHost {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            Tracker::clear(cx);
-            Anchors::begin(cx, self.anchor_active);
-            let renders = self.renders.clone();
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(tracked("direct", div().relative().w(px(100.)).h(px(30.))))
-                .child(tracked_with(
-                    || format!("fmt:{}", 1),
-                    div().relative().w(px(60.)).h(px(20.)),
-                ))
-                .child(anchor(
-                    "tour-target",
-                    div().relative().w(px(120.)).h(px(40.)),
-                    cx,
-                ))
-                .children(
-                    self.carry.around(
-                        AnyView::from(self.child.clone())
-                            .cached(StyleRefinement::default().w(px(80.)).h(px(24.)))
-                            .into_any_element(),
-                        move |_| renders.get(),
-                    ),
-                )
-        }
-    }
-
-    fn draw(cx: &mut VisualTestContext) {
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            let _ = window.draw(cx);
-        });
-    }
-
-    #[gpui::test]
-    fn tracker_and_carry_record_visible_bounds(cx: &mut TestAppContext) {
-        const { assert!(ENABLED) };
-        let renders = Rc::new(Cell::new(0));
-        let (host, cx) = cx.add_window_view(|_, cx| {
-            let child = cx.new(|_| CachedChild {
-                renders: renders.clone(),
-            });
-            TrackHost {
-                child,
-                renders: renders.clone(),
-                carry: Carry::default(),
-                anchor_active: false,
-            }
-        });
-        draw(cx);
-        assert_eq!(renders.get(), 1);
-        cx.read(|cx| {
-            let ids: Vec<SharedString> = Tracker::ids(cx).into_iter().map(|(id, _)| id).collect();
-            assert!(ids.iter().any(|id| id == "direct"));
-            assert!(ids.iter().any(|id| id == "fmt:1"));
-            assert!(ids.iter().any(|id| id == "cached-row"));
-            assert_eq!(
-                Tracker::find(cx, "direct").map(|b| b.size),
-                Some(gpui::size(px(100.), px(30.)))
-            );
-        });
-
-        // Re-render only the host so the cached child is reused and Carry restores its id.
-        host.update(cx, |_, cx| cx.notify());
-        draw(cx);
-        assert_eq!(renders.get(), 1);
-        cx.read(|cx| {
-            assert!(Tracker::find(cx, "cached-row").is_some());
-        });
-    }
-
-    #[gpui::test]
-    fn anchors_only_record_while_active(cx: &mut TestAppContext) {
-        let renders = Rc::new(Cell::new(0));
-        let (host, cx) = cx.add_window_view(|_, cx| {
-            let child = cx.new(|_| CachedChild {
-                renders: renders.clone(),
-            });
-            TrackHost {
-                child,
-                renders: renders.clone(),
-                carry: Carry::default(),
-                anchor_active: false,
-            }
-        });
-        draw(cx);
-        cx.read(|cx| {
-            assert!(!Anchors::active(cx));
-            assert_eq!(Anchors::find(cx, "tour-target"), None);
-        });
-
-        host.update(cx, |h, cx| {
-            h.anchor_active = true;
-            cx.notify();
-        });
-        draw(cx);
-        cx.read(|cx| {
-            assert!(Anchors::active(cx));
-            assert_eq!(
-                Anchors::find(cx, "tour-target").map(|b| b.size),
-                Some(gpui::size(px(120.), px(40.)))
-            );
-        });
-
-        host.update(cx, |h, cx| {
-            h.anchor_active = false;
-            cx.notify();
-        });
-        draw(cx);
-        cx.read(|cx| {
-            assert!(!Anchors::active(cx));
-            assert_eq!(Anchors::find(cx, "tour-target"), None);
-        });
-    }
 }

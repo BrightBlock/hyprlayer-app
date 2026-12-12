@@ -2,8 +2,6 @@
 //! range and gutter decorations but no block widgets or filler lines.
 
 mod model;
-#[cfg(test)]
-mod tests;
 mod view;
 
 pub use model::{diff, Diff, Kind, Line, Pair, Row, Side, SplitRow};

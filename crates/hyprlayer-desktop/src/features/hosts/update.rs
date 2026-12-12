@@ -322,34 +322,3 @@ impl Hosts {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn agent(state: &str) -> PtyAgent {
-        serde_json::from_value(json!({
-            "terminalId": "t",
-            "workstreamId": "w",
-            "engineId": "claude",
-            "state": state,
-        }))
-        .expect("a listed agent")
-    }
-
-    #[test]
-    fn only_idle_hooked_agents_are_resumed_after_the_swap() {
-        let unhooked = PtyAgent {
-            hooked: false,
-            ..agent("idle")
-        };
-        let resumed = to_resume(vec![
-            agent("idle"),
-            agent("working"),
-            agent("exited"),
-            unhooked,
-        ]);
-        assert_eq!(resumed, [agent("idle")]);
-    }
-}

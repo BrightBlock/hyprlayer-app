@@ -591,31 +591,3 @@ impl Resolved {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn binary(kind: BinaryKind, state: BinaryState) -> BinaryStatus {
-        BinaryStatus {
-            kind,
-            name: String::new(),
-            path: None,
-            version: None,
-            state,
-            optional: true,
-            overridden: false,
-        }
-    }
-
-    #[test]
-    fn an_empty_group_is_not_installed_only_when_its_binary_is_missing() {
-        let binaries = [
-            binary(BinaryKind::Codex, BinaryState::Missing),
-            binary(BinaryKind::OpenCode, BinaryState::Ok),
-        ];
-        assert_eq!(empty_note(BinaryKind::Codex, &binaries), "Not installed");
-        assert_eq!(empty_note(BinaryKind::OpenCode, &binaries), "No models");
-        assert_eq!(empty_note(BinaryKind::Codex, &[]), "No models");
-    }
-}

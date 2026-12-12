@@ -41,10 +41,6 @@ pub struct HostsLayer {
     focus: FocusHandle,
     /// The layer that owned the keys last frame.
     top: Option<Top>,
-    #[cfg(test)]
-    secret_creations: usize,
-    #[cfg(test)]
-    focus_syncs: usize,
 }
 
 /// The highest layer shown, which Escape and focus belong to.
@@ -69,10 +65,6 @@ impl HostsLayer {
             secret: None,
             focus: cx.focus_handle(),
             top: None,
-            #[cfg(test)]
-            secret_creations: 0,
-            #[cfg(test)]
-            focus_syncs: 0,
         };
         this.sync_hosts(window, cx);
         this
@@ -110,10 +102,6 @@ impl HostsLayer {
                         input,
                         _sub: sub,
                     });
-                    #[cfg(test)]
-                    {
-                        self.secret_creations += 1;
-                    }
                 }
             }
             _ => {
@@ -139,10 +127,6 @@ impl HostsLayer {
                 None => window.blur(cx),
             }
             self.top = top;
-            #[cfg(test)]
-            {
-                self.focus_syncs += 1;
-            }
         }
     }
 
@@ -946,102 +930,5 @@ impl Render for HostsLayer {
         )
         .with_priority(30)
         .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use gpui::{px, size, TestAppContext};
-
-    use hyprlayer_ui::theme;
-
-    use super::*;
-    use crate::connection::Connection;
-    use crate::io::Io;
-
-    fn hosts(cx: &mut TestAppContext) -> (crate::test_support::TempDir, Entity<Hosts>) {
-        cx.executor().allow_parking();
-        let dir = crate::test_support::TempDir::new("hl-hosts-layer-test");
-        let config =
-            crate::config::Config::new("test".into(), dir.app_paths(), None).expect("config");
-        let io = Io::start();
-        let look =
-            crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
-        let hosts = cx.update(|cx| {
-            gpui_component::init(cx);
-            theme::install(look.mode, look.tokens, cx);
-            let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
-            cx.new(|cx| Hosts::new(connection, io.clone(), cx))
-        });
-        (dir, hosts)
-    }
-
-    fn secret_prompt() -> SshPrompt {
-        SshPrompt {
-            id: "prompt-1".into(),
-            host: hyprlayer_client::hosts::Host {
-                destination: "dev@box".into(),
-                label: String::new(),
-            },
-            message: "Password:".into(),
-            kind: SshPromptKind::Secret,
-            key_type: None,
-            fingerprint: None,
-            key_host: None,
-            retry: false,
-        }
-    }
-
-    #[gpui::test]
-    fn depth_counts_each_open_hosts_modal(cx: &mut TestAppContext) {
-        let (_dir, hosts) = hosts(cx);
-        let (layer, vcx) =
-            cx.add_window_view(|window, cx| HostsLayer::new(hosts.clone(), window, cx));
-        let depth = |vcx: &mut gpui::VisualTestContext| layer.read_with(vcx, |l, cx| l.depth(cx));
-        assert_eq!(depth(vcx), 0);
-        let steps: [fn(&mut Hosts); 3] = [
-            |h| h.dialog_open = true,
-            |h| h.confirm = Some(Confirm::Update),
-            |h| h.prompts.push(secret_prompt()),
-        ];
-        for (n, step) in steps.into_iter().enumerate() {
-            vcx.update(|_, cx| hosts.update(cx, |h, _| step(h)));
-            assert_eq!(depth(vcx), n + 1);
-        }
-    }
-
-    #[gpui::test]
-    fn secret_prompt_input_and_focus_sync_run_in_observer_not_render(cx: &mut TestAppContext) {
-        let (_dir, hosts) = hosts(cx);
-        let (layer, vcx) =
-            cx.add_window_view(|window, cx| HostsLayer::new(hosts.clone(), window, cx));
-
-        let viewport = size(px(800.), px(600.));
-        vcx.simulate_resize(viewport);
-        vcx.run_until_parked();
-        let syncs_before = layer.read_with(vcx, |l, _| l.focus_syncs);
-        for _ in 0..3 {
-            vcx.refresh().unwrap();
-        }
-        assert_eq!(layer.read_with(vcx, |l, _| l.secret_creations), 0);
-        assert_eq!(layer.read_with(vcx, |l, _| l.focus_syncs), syncs_before);
-
-        // Delivering a secret SSH prompt creates the InputState and syncs focus via the observer.
-        vcx.update(|_, cx| {
-            hosts.update(cx, |h, cx| {
-                h.prompts.push(secret_prompt());
-                cx.notify();
-            });
-        });
-        assert_eq!(layer.read_with(vcx, |l, _| l.secret_creations), 1);
-        assert_eq!(layer.read_with(vcx, |l, _| l.focus_syncs), syncs_before + 1);
-        assert!(layer.read_with(vcx, |l, _| l.secret.is_some()));
-
-        // Repeated renders must not recreate the secret input or re-run focus transitions.
-        for _ in 0..5 {
-            vcx.refresh().unwrap();
-        }
-        assert_eq!(layer.read_with(vcx, |l, _| l.secret_creations), 1);
-        assert_eq!(layer.read_with(vcx, |l, _| l.focus_syncs), syncs_before + 1);
     }
 }

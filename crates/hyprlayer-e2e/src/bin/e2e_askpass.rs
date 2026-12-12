@@ -1,4 +1,4 @@
-//! The desktop's askpass face for the GPUI tier: ssh runs it as `SSH_ASKPASS`.
+//! The desktop's askpass face for the E2E tier: ssh runs it as `SSH_ASKPASS`.
 
 fn main() {
     match hyprlayer_client::ssh::askpass_helper() {

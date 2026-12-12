@@ -542,33 +542,3 @@ fn background_running(items: &[TranscriptItem]) -> bool {
     });
     !tasks.open.is_empty()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn picked(tokens: Option<u32>, window: Option<u32>) -> Picked {
-        Picked {
-            activity: Activity::Working,
-            session_id: "s1".into(),
-            line: String::new(),
-            tokens,
-            window,
-            since: None,
-            queued: 0,
-        }
-    }
-
-    #[test]
-    fn the_meter_needs_a_window_the_harness_reported() {
-        assert_eq!(meter(&picked(Some(55_129), None)), None);
-        assert_eq!(meter(&picked(Some(55_129), Some(0))), None);
-        assert_eq!(
-            meter(&picked(Some(50_000), Some(200_000))),
-            Some(Meter {
-                tokens: 50_000,
-                fraction: 0.25
-            })
-        );
-    }
-}

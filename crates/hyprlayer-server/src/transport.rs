@@ -287,26 +287,3 @@ impl<W: AsyncWrite + Unpin> FrameWriter<W> {
         self.write_bytes(&bytes).await
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_spliced_event_line_is_the_one_serde_writes() {
-        for event in [
-            RuntimeEvent::BinariesChanged,
-            RuntimeEvent::WorktreeChanged {
-                workstream_id: "ws \"quoted\"\n".into(),
-            },
-        ] {
-            let json = serde_json::to_string(&event).unwrap();
-            let seq = 18_446_744_073_709_551_615;
-            let control = Control::Event {
-                event,
-                seq: Some(seq),
-            };
-            assert_eq!(encode_event(&json, seq), encode_control(&control).unwrap());
-        }
-    }
-}

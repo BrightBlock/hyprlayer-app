@@ -272,36 +272,3 @@ fn profile(reach: &Reach) -> String {
     let named: toml::Table = [(PROFILE.to_string(), rules.into())].into_iter().collect();
     toml::Table::from_iter([("permissions".to_string(), named.into())]).to_string()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn each_reason_names_its_own_remedy() {
-        let detail = || "x".to_string();
-        let cases = [
-            (Unconfined::NoCodex, "Install codex"),
-            (Unconfined::Windows, "Windows has no sandbox"),
-            (
-                Unconfined::NoBubblewrap { detail: detail() },
-                "Install bubblewrap",
-            ),
-            (
-                Unconfined::DoesNotConfine { detail: detail() },
-                "update codex",
-            ),
-            (
-                Unconfined::Failed { detail: detail() },
-                "Fix what the error names",
-            ),
-        ];
-        for (why, remedy) in cases {
-            let said = why.remedy();
-            assert!(said.contains(remedy), "{why}: {said}");
-            assert!(said.contains("ask the user"), "{why}: {said}");
-            let codex = matches!(why, Unconfined::NoCodex | Unconfined::DoesNotConfine { .. });
-            assert_eq!(said.contains("codex"), codex, "{why}: {said}");
-        }
-    }
-}

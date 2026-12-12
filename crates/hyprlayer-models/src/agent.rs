@@ -122,34 +122,3 @@ impl Stage {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn harness_round_trips_through_its_wire_string() {
-        for harness in [Harness::Claude, Harness::Opencode, Harness::Codex] {
-            assert_eq!(Harness::parse(harness.as_str()), harness);
-        }
-        assert_eq!(Harness::parse("something-else"), Harness::Claude);
-    }
-
-    #[test]
-    fn stage_round_trips_and_falls_back_to_general() {
-        for stage in [
-            Stage::Research,
-            Stage::Plan,
-            Stage::Implement,
-            Stage::Validate,
-            Stage::Commit,
-            Stage::Ship,
-            Stage::Revise,
-            Stage::General,
-        ] {
-            assert_eq!(Stage::parse(stage.as_str()), stage);
-        }
-        assert_eq!(Stage::try_parse("nope"), None);
-        assert_eq!(Stage::parse("nope"), Stage::General);
-    }
-}

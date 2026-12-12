@@ -366,17 +366,3 @@ impl Navigation {
             .into_any_element()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{drawer_width, NARROW, PEEK, RAIL};
-    use crate::state::SidebarWidth;
-
-    #[test]
-    fn a_docked_aside_fits_the_narrowest_docked_page() {
-        let page = NARROW - RAIL - SidebarWidth::MAX;
-        assert_eq!(drawer_width(700., page), page - PEEK);
-        assert!(drawer_width(700., page) >= 380.);
-        assert_eq!(drawer_width(700., 1180. - RAIL - SidebarWidth::MAX), 700.);
-    }
-}

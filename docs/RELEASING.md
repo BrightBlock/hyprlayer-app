@@ -87,14 +87,14 @@ missing, or another gate already runs on the host (`scripts/gate-lock.pl`). It b
 `hyprlayer-server` into `target/gate/`, points the E2E scenarios at it through `HYPRLAYER_E2E_SERVER_BIN`, and
 checks that its nextest filter admits exactly the five expected ignored tests (the
 container tier, the desktop's ssh sign-in and the opt-in `pr_lifecycle`). One
-`cargo nextest run --workspace --profile gate --run-ignored all`, without Tauri
-(`hyprlayer-app`) and the GPUI crates, then runs every Rust test in its own process: the local E2E scenarios in `crates/hyprlayer-e2e`, that
+`cargo nextest run -p hyprlayer-e2e --profile gate --run-ignored all`, without the GPUI scenarios, then runs each
+scenario in its own process: the local E2E scenarios in `crates/hyprlayer-e2e`, that
 crate's container tier (a Linux host in Docker reached over real SSH, capped by the
 `docker` test group in `.config/nextest.toml`) and the desktop's ssh sign-in
 scenario. A standalone `cargo check` of the two library crates (see "Library target
 checks") follows. `scripts/gate-tests-tauri.sh` then stages the sidecar and runs only the
-Tauri crate's `typescript_bindings_export`, whose `src/lib/bindings.ts` comes back from the
-test host. `pnpm typecheck`, `pnpm lint` and `pnpm test` follow, the release stops if
+Tauri crate's `export_bindings` example, whose `src/lib/bindings.ts` comes back from the
+test host. `pnpm typecheck` and `pnpm lint` follow, the release stops if
 `bindings.ts` drifted, and each step prints
 its duration. A failing E2E scenario leaves its artifact in `target/e2e/<scenario>/`,
 and the run's JUnit report is `target/nextest/gate/junit.xml`. A test killed by the
@@ -416,9 +416,8 @@ cargo check -p hyprlayer-models -p hyprlayer-core --target x86_64-pc-windows-msv
 
 This is not redundant with the bundle build that follows it, though it looks it.
 `hyprlayer-app` depends on core with `features = ["specta"]`, and cargo unifies
-features across a workspace build — so `cargo test --workspace`, the gate's
-`cargo nextest run --workspace` and `tauri build` only ever compile core *with*
-specta. A headless embedder gets neither the app nor that feature, and this is the
+features across a workspace build — so `cargo clippy --workspace`, the gate's
+E2E build and `tauri build` only ever compile core *with* specta. A headless embedder gets neither the app nor that feature, and this is the
 only check that compiles core the way they will.
 
 It runs in `release.sh`'s gate (the Mac) and at the start of both container legs:

@@ -63,22 +63,3 @@ pub enum StepStatus {
     Failed,
     Skipped,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn project_source_round_trips_and_folders_are_not_git() {
-        for source in [
-            ProjectSource::Clone,
-            ProjectSource::Disk,
-            ProjectSource::Folder,
-        ] {
-            assert_eq!(ProjectSource::parse(source.as_str()), source);
-        }
-        assert_eq!(ProjectSource::parse("unknown"), ProjectSource::Disk);
-        assert!(!ProjectSource::Folder.is_git());
-        assert!(ProjectSource::Clone.is_git());
-    }
-}

@@ -109,10 +109,6 @@ pub struct DockView {
     tabs_scroll: ScrollHandle,
     /// (left, right) clipped, as last drawn.
     tabs_overflow: (bool, bool),
-    #[cfg(test)]
-    view_creations: usize,
-    #[cfg(test)]
-    focus_requests: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -237,10 +233,6 @@ impl DockView {
             menu: Menu::Closed(None),
             tabs_scroll: ScrollHandle::new(),
             tabs_overflow: (false, false),
-            #[cfg(test)]
-            view_creations: 0,
-            #[cfg(test)]
-            focus_requests: 0,
             _subscriptions: subscriptions,
         };
         this.sync_views_for(&initial_ws, initial_position, window, cx);
@@ -728,10 +720,6 @@ impl DockView {
         if let Some(view) = target {
             let focus = view.focus_handle(cx);
             window.defer(cx, move |window, cx| focus.focus(window, cx));
-            #[cfg(test)]
-            {
-                self.focus_requests += 1;
-            }
         }
     }
 
@@ -758,10 +746,6 @@ impl DockView {
             }
         });
         self.shells.insert(n, (view.clone(), life));
-        #[cfg(test)]
-        {
-            self.view_creations += 1;
-        }
         view
     }
 
@@ -779,10 +763,6 @@ impl DockView {
         let (connection, io) = (self.connection.clone(), self.io.clone());
         let view = cx.new(|cx| TerminalView::new(output, None, None, connection, io, window, cx));
         self.outputs.insert(kind, (text, view.clone()));
-        #[cfg(test)]
-        {
-            self.view_creations += 1;
-        }
         view
     }
 
@@ -1741,286 +1721,5 @@ impl Render for DockView {
                 .children(resize),
         )
         .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use gpui::{px, size, TestAppContext};
-
-    use hyprlayer_ui::theme;
-
-    use super::*;
-    use crate::connection::Connection;
-    use crate::io::Io;
-
-    #[gpui::test]
-    fn shell_and_output_views_and_focus_run_outside_render(cx: &mut TestAppContext) {
-        let _dir = crate::test_support::TempDir::new("hl-scripts-dock-test");
-        let paths = _dir.app_paths();
-        let config = crate::config::Config::new("test".into(), paths, None).expect("config");
-        let io = Io::start();
-        let look =
-            crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
-
-        let (connection, scripts, shell_focus) = cx.update(|cx| {
-            gpui_component::init(cx);
-            theme::install(look.mode, look.tokens, cx);
-            let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
-            let shell_focus = cx.focus_handle();
-            let scripts = cx.new(|cx| {
-                Scripts::new(
-                    Dock::default(),
-                    WeakEntity::new_invalid(),
-                    shell_focus.clone(),
-                    connection.clone(),
-                    io.clone(),
-                    cx,
-                )
-            });
-            (connection, scripts, shell_focus)
-        });
-
-        let (view, vcx) = cx.add_window_view(|window, cx| {
-            let ws = WsDock {
-                shown: crate::state::scripts::Shown::Open,
-                ..Default::default()
-            };
-            DockView::new(
-                "ws-1".into(),
-                "/tmp/proj".into(),
-                scripts.downgrade(),
-                WeakEntity::new_invalid(),
-                shell_focus,
-                connection,
-                io,
-                ws,
-                Position::Bottom,
-                window,
-                cx,
-            )
-        });
-
-        // Open the dock in Scripts state and add a shell tab via event handler.
-        vcx.update(|window, cx| {
-            scripts.update(cx, |s, cx| {
-                s.dock.ws_mut("ws-1").shown = crate::state::scripts::Shown::Open;
-                cx.notify();
-            });
-            view.update(cx, |v, cx| v.add_shell(window, cx));
-        });
-        let after_shell_views = view.read_with(vcx, |v, _| v.view_creations);
-        let after_shell_focus = view.read_with(vcx, |v, _| v.focus_requests);
-        assert!(after_shell_views >= 1);
-        assert_eq!(after_shell_focus, 1);
-
-        // Seeding setup output while on a Shell tab must not eagerly create an off-body output view.
-        vcx.update(|_, cx| {
-            let setup_q = view.read(cx).setup_output.clone();
-            setup_q.update(cx, |q, cx| q.seed(Some("setup ok\n".into()), cx));
-        });
-        assert_eq!(
-            view.read_with(vcx, |v, _| v.view_creations),
-            after_shell_views
-        );
-
-        // Selecting the Setup tab creates its output TerminalView outside render.
-        vcx.update(|window, cx| {
-            view.update(cx, |v, cx| v.select(DockTab::Setup, window, cx));
-        });
-        let views_before_render = view.read_with(vcx, |v, _| v.view_creations);
-        let focus_before_render = view.read_with(vcx, |v, _| v.focus_requests);
-        assert_eq!(views_before_render, after_shell_views + 1);
-
-        // Repeated renders must not create any TerminalView or request focus.
-        let viewport = size(px(800.), px(400.));
-        vcx.simulate_resize(viewport);
-        for _ in 0..5 {
-            vcx.refresh().unwrap();
-        }
-        assert_eq!(
-            view.read_with(vcx, |v, _| v.view_creations),
-            views_before_render,
-            "rendering DockView must not create shell or output TerminalView entities"
-        );
-        assert_eq!(
-            view.read_with(vcx, |v, _| v.focus_requests),
-            focus_before_render,
-            "rendering DockView must not schedule focus calls"
-        );
-    }
-
-    #[gpui::test]
-    fn scripts_toggle_maximize_and_run_or_stop_do_not_double_lease_scripts(
-        cx: &mut TestAppContext,
-    ) {
-        let _dir = crate::test_support::TempDir::new("hl-scripts-toggle-test");
-        let paths = _dir.app_paths();
-        let config = crate::config::Config::new("test".into(), paths, None).expect("config");
-        let io = Io::start();
-        let look =
-            crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
-
-        let scripts = cx.update(|cx| {
-            gpui_component::init(cx);
-            theme::install(look.mode, look.tokens, cx);
-            let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
-            let shell_focus = cx.focus_handle();
-            cx.new(|cx| {
-                Scripts::new(
-                    Dock::default(),
-                    WeakEntity::new_invalid(),
-                    shell_focus,
-                    connection,
-                    io,
-                    cx,
-                )
-            })
-        });
-
-        let (_, vcx) = cx.add_window_view(|_, _| gpui::Empty);
-
-        // Real entry point: Scripts::toggle from closed -> open -> closed -> open.
-        vcx.update(|window, cx| {
-            scripts.update(cx, |s, cx| s.toggle("ws-1", "/tmp/proj", window, cx));
-        });
-        assert!(scripts.read_with(vcx, |s, _| s.dock.ws("ws-1").open()));
-        let view = scripts
-            .read_with(vcx, |s, _| s.views.get("ws-1").cloned())
-            .expect("toggle must create DockView");
-        assert!(
-            view.read_with(vcx, |v, _| v.view_creations >= 1 && v.focus_requests == 1),
-            "opening dock via Scripts::toggle must create shell view and focus it without double lease"
-        );
-
-        // Real entry point: close then toggle_maximized unfolds/opens without double lease.
-        vcx.update(|window, cx| {
-            scripts.update(cx, |s, cx| s.toggle("ws-1", "/tmp/proj", window, cx));
-            scripts.update(cx, |s, cx| {
-                s.toggle_maximized("ws-1", "/tmp/proj", window, cx)
-            });
-        });
-        assert!(scripts.read_with(vcx, |s, _| s.dock.ws("ws-1").open()));
-
-        // Real entry point: run_or_stop with settings already loaded launches Run without double lease.
-        vcx.update(|window, cx| {
-            let settings_q = view.read(cx).settings.clone();
-            settings_q.update(cx, |q, cx| {
-                q.seed(
-                    ScriptSettings {
-                        setup: String::new(),
-                        run: "echo hi".into(),
-                        archive: String::new(),
-                    },
-                    cx,
-                );
-            });
-            scripts.update(cx, |s, cx| s.run_or_stop("ws-1", "/tmp/proj", window, cx));
-        });
-        assert!(
-            view.read_with(vcx, |v, _| v.run.is_some()),
-            "Scripts::run_or_stop with loaded settings must launch Run view without double lease"
-        );
-    }
-
-    #[gpui::test]
-    fn dock_settings_invalidates_on_worktree_change_focus_and_reopen(cx: &mut TestAppContext) {
-        use crate::connection::{Focused, Notice};
-        use hyprlayer_core::models::RuntimeEvent;
-
-        let _dir = crate::test_support::TempDir::new("hl-scripts-refresh-test");
-        let paths = _dir.app_paths();
-        let config = crate::config::Config::new("test".into(), paths, None).expect("config");
-        let io = Io::start();
-        let look =
-            crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
-
-        let (connection, scripts, shell_focus) = cx.update(|cx| {
-            gpui_component::init(cx);
-            theme::install(look.mode, look.tokens, cx);
-            let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
-            let shell_focus = cx.focus_handle();
-            let scripts = cx.new(|cx| {
-                Scripts::new(
-                    Dock::default(),
-                    WeakEntity::new_invalid(),
-                    shell_focus.clone(),
-                    connection.clone(),
-                    io.clone(),
-                    cx,
-                )
-            });
-            (connection, scripts, shell_focus)
-        });
-
-        let (view, vcx) = cx.add_window_view(|window, cx| {
-            let ws = WsDock {
-                shown: crate::state::scripts::Shown::Open,
-                ..Default::default()
-            };
-            DockView::new(
-                "ws-1".into(),
-                "/tmp/proj".into(),
-                scripts.downgrade(),
-                WeakEntity::new_invalid(),
-                shell_focus,
-                connection.clone(),
-                io,
-                ws,
-                Position::Bottom,
-                window,
-                cx,
-            )
-        });
-
-        let settings_q = view.read_with(vcx, |v, _| v.settings.clone());
-
-        // 1. WorktreeChanged (e.g. another client's set_scripts writing .hyprlayer/settings.toml)
-        //    must invalidate the cached settings query.
-        vcx.update(|_, cx| {
-            settings_q.update(cx, |q, cx| q.seed(ScriptSettings::default(), cx));
-        });
-        assert!(settings_q.read_with(vcx, |q, _| q.settled()));
-        vcx.update(|_, cx| {
-            connection.update(cx, |_, cx| {
-                cx.emit(Notice::Runtime(Arc::new(RuntimeEvent::WorktreeChanged {
-                    workstream_id: "ws-main".into(),
-                })));
-            });
-        });
-        assert!(
-            !settings_q.read_with(vcx, |q, _| q.settled()),
-            "WorktreeChanged must invalidate dock script settings"
-        );
-
-        // 2. Window focus must invalidate the cached settings query.
-        vcx.update(|_, cx| {
-            settings_q.update(cx, |q, cx| q.seed(ScriptSettings::default(), cx));
-        });
-        assert!(settings_q.read_with(vcx, |q, _| q.settled()));
-        vcx.update(|_, cx| {
-            connection.update(cx, |_, cx| cx.emit(Focused));
-        });
-        assert!(
-            !settings_q.read_with(vcx, |q, _| q.settled()),
-            "window focus must invalidate dock script settings"
-        );
-
-        // 3. Reopening the dock must refresh cached settings.
-        vcx.update(|_, cx| {
-            settings_q.update(cx, |q, cx| q.seed(ScriptSettings::default(), cx));
-        });
-        assert!(settings_q.read_with(vcx, |q, _| q.settled()));
-        vcx.update(|window, cx| {
-            let ws = WsDock {
-                shown: crate::state::scripts::Shown::Open,
-                ..Default::default()
-            };
-            view.update(cx, |v, cx| v.shown(&ws, Position::Bottom, window, cx));
-        });
-        assert!(
-            !settings_q.read_with(vcx, |q, _| q.settled()),
-            "opening the dock must refresh cached script settings"
-        );
     }
 }

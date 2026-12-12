@@ -602,8 +602,8 @@ When one of these is fixed in the code, change the model to match, run
     which `turn/started` and `turn/completed` clear; `interrupt` and
     `turn_start_answered` count it as a start (`turn_starting`), so the stop
     waits and goes out on the compaction's `turn/started`. A refused start
-    still drops it. `a_stop_during_a_compactions_start_interrupts_it_once_started`
-    (codex/driver.rs) drives both stops and the refusal.
+    still drops it. The model covers both stops and the refusal; no automated
+    test drives them in codex/driver.rs.
 
 ## The GPUI client's desktop side
 
@@ -891,8 +891,8 @@ attachment together).
   (`ThreadCompactStartResponse`, `{}`, in codex 0.174's `app-server
   generate-ts`) and runs a turn that takes no steer (`NonSteerableTurnKind`
   `compact`); that it sends `turn/started` and is refused while a turn runs,
-  as `turn/start` is, is assumed (the ignored smoke
-  `compact_and_review_run_as_codex_commands` sees its `TurnDone`).
+  as `turn/start` is, is assumed (no smoke runs a compaction: the codex driver
+  smoke runs one no-tool turn).
 - Assumptions about OpenCode 2 (2.4.1): a prompt admitted into an idle
   session starts its run as it is admitted (a stop sent right after the
   prompt's answer found the run 5 of 5 times); one admitted mid-run with
@@ -937,8 +937,7 @@ attachment together).
   claude crashing during a wake.
 - `SessionSync`'s actor lifetime: one end and resume, one close and reopen.
   The per-author revision state the snapshot keeps (`rev_by_author`,
-  `foreign_floor`) is not in any model; `session_runtime`'s
-  `ended_sessions_leave_no_actors_and_keep_who_sent_what` checks it.
+  `foreign_floor`) is not in any model, and no automated test checks it.
 - Left out of `SessionSync`: rewinds and epochs, unpersisted partial text and
   `drop`, the sync state's `rev` arithmetic behind the "behind" strip
   (`ClientsConverge` accepts held items as "the strip shows" without checking

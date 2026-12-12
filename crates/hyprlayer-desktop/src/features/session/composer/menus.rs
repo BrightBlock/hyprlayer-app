@@ -339,20 +339,6 @@ impl Composer {
         }));
     }
 
-    #[cfg(test)]
-    pub(super) fn set_files_for_test(
-        &mut self,
-        query: &str,
-        files: Vec<String>,
-        cx: &mut Context<Self>,
-    ) {
-        self._file_search = None;
-        self.menu.files_for = Some(query.to_string());
-        self.menu.files = files;
-        self.menu.loading = false;
-        cx.notify();
-    }
-
     pub(super) fn step_menu(&mut self, delta: isize, cx: &mut Context<Self>) {
         let n = self.menu(cx).map_or(0, |(_, r)| r.len());
         if n == 0 {

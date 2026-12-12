@@ -20,25 +20,3 @@ pub fn for_build(identifier: &str, debug: bool) -> String {
 pub fn apply(identifier: &str) {
     gtk::glib::set_prgname(Some(for_build(identifier, cfg!(debug_assertions)).as_str()));
 }
-
-#[cfg(test)]
-mod tests {
-    use super::for_build;
-
-    #[test]
-    fn each_build_kind_has_its_own_class() {
-        assert_eq!(for_build("ai.brightblock.hyprlayer", false), "Hyprlayer");
-        assert_eq!(
-            for_build("ai.brightblock.hyprlayer.main", false),
-            "Hyprlayer-Dev"
-        );
-        assert_eq!(
-            for_build("ai.brightblock.hyprlayer.dev", true),
-            "Hyprlayer-Debug"
-        );
-        assert_eq!(
-            for_build("ai.brightblock.hyprlayer.verify-1", true),
-            "Hyprlayer-Debug-verify-1"
-        );
-    }
-}

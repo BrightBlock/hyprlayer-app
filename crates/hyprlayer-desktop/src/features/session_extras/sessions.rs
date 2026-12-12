@@ -166,22 +166,6 @@ pub struct AgentSessions {
     current_list: ListState,
     current_keys: RefCell<Vec<String>>,
     archived_scroll: UniformListScrollHandle,
-    #[cfg(test)]
-    built_current: Rc<Cell<usize>>,
-    #[cfg(test)]
-    built_archived: Rc<Cell<usize>>,
-    #[cfg(test)]
-    current_list_height: Rc<Cell<Pixels>>,
-    #[cfg(test)]
-    test_current: Option<Vec<Current>>,
-    #[cfg(test)]
-    test_archived: Option<Vec<Archived>>,
-    #[cfg(test)]
-    placeholder_updates: usize,
-    #[cfg(test)]
-    last_placeholder: Option<&'static str>,
-    #[cfg(test)]
-    follow_calls: usize,
     _filter: Option<Subscription>,
     _follow: Vec<Subscription>,
 }
@@ -215,22 +199,6 @@ impl AgentSessions {
             current_list: ListState::new(0, ListAlignment::Top, gpui::px(200.)),
             current_keys: RefCell::new(Vec::new()),
             archived_scroll: UniformListScrollHandle::new(),
-            #[cfg(test)]
-            built_current: Rc::default(),
-            #[cfg(test)]
-            built_archived: Rc::default(),
-            #[cfg(test)]
-            current_list_height: Rc::new(Cell::new(gpui::px(-1.))),
-            #[cfg(test)]
-            test_current: None,
-            #[cfg(test)]
-            test_archived: None,
-            #[cfg(test)]
-            placeholder_updates: 0,
-            #[cfg(test)]
-            last_placeholder: None,
-            #[cfg(test)]
-            follow_calls: 0,
             _filter: None,
             _follow: follow,
         }
@@ -238,10 +206,6 @@ impl AgentSessions {
 
     /// The list is one workstream's; switching or leaving closes it.
     fn follow(&mut self, workstream: Option<&str>, cx: &mut Context<Self>) {
-        #[cfg(test)]
-        {
-            self.follow_calls += 1;
-        }
         if self.workstream.as_deref() == workstream {
             return;
         }
@@ -356,11 +320,6 @@ impl AgentSessions {
         if let Some(filter) = &self.filter {
             let placeholder = Self::placeholder_for(self.view);
             filter.update(cx, |f, cx| f.set_placeholder(placeholder, window, cx));
-            #[cfg(test)]
-            {
-                self.placeholder_updates += 1;
-                self.last_placeholder = Some(placeholder);
-            }
         }
     }
 
@@ -408,10 +367,6 @@ impl AgentSessions {
     }
 
     fn current(&self, cx: &App) -> Vec<Current> {
-        #[cfg(test)]
-        if let Some(rows) = &self.test_current {
-            return rows.clone();
-        }
         let Some((ws, nav)) = self.workstream.as_deref().zip(self.nav.upgrade()) else {
             return Vec::new();
         };
@@ -467,10 +422,6 @@ impl AgentSessions {
 
     /// A tab still archived here shows even when the server never heard of its archive.
     fn archived(&self, cx: &App) -> Vec<Archived> {
-        #[cfg(test)]
-        if let Some(rows) = &self.test_archived {
-            return rows.clone();
-        }
         let Some((ws, nav)) = self.workstream.as_deref().zip(self.nav.upgrade()) else {
             return Vec::new();
         };
@@ -714,11 +665,6 @@ impl AgentSessions {
         }
         let placeholder = Self::placeholder_for(self.view);
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-        #[cfg(test)]
-        {
-            self.placeholder_updates += 1;
-            self.last_placeholder = Some(placeholder);
-        }
         self._filter = Some(cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.cursor = None;
@@ -1081,8 +1027,6 @@ impl AgentSessions {
             .fold(gpui::px(0.), |acc, row| acc + row_min_height(row, rem));
         let cursor = self.cursor.clone();
         let row_me = me.clone();
-        #[cfg(test)]
-        let built = self.built_current.clone();
         // `ListSizingBehavior::Infer` only measures up to `2 * overdraw` on its first frame, which
         // undershoots `max_h` on tall viewports and grows on frame 2. Fix the height at `max_h`
         // once the rows are guaranteed to overflow, and let short lists size directly.
@@ -1092,8 +1036,6 @@ impl AgentSessions {
                 let Some(row) = visible.get(ix) else {
                     return div().into_any_element();
                 };
-                #[cfg(test)]
-                built.set(built.get() + 1);
                 render_current_row(row, cursor.as_deref(), &row_me, cx)
             })
             .w_full()
@@ -1105,11 +1047,11 @@ impl AgentSessions {
                 .w_full()
                 .max_h(max_h)
                 .overflow_y_scroll()
-                .children(visible.iter().map(|row| {
-                    #[cfg(test)]
-                    built.set(built.get() + 1);
-                    render_current_row(row, cursor.as_deref(), &row_me, cx)
-                }))
+                .children(
+                    visible
+                        .iter()
+                        .map(|row| render_current_row(row, cursor.as_deref(), &row_me, cx)),
+                )
                 .into_any_element()
         };
         let keys = me.clone();
@@ -1128,18 +1070,6 @@ impl AgentSessions {
                 }
             })
             .child(rows);
-        #[cfg(test)]
-        let container = {
-            let height = self.current_list_height.clone();
-            container.child(
-                canvas(
-                    move |bounds, _, _| height.set(bounds.size.height),
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            )
-        };
         container.into_any_element()
     }
 
@@ -1164,8 +1094,6 @@ impl AgentSessions {
         let count = visible.len();
         let visible = Rc::new(visible);
         let row_me = me.clone();
-        #[cfg(test)]
-        let built = self.built_archived.clone();
         let max_h = window.viewport_size().height - zpx(CHROME).to_pixels(window.rem_size());
         // Taffy sizes the panel's column from its items' flex bases, which ignore `max_h`: as the
         // panel's own child, the list's basis (every row) stretched the panel to the window.
@@ -1175,8 +1103,6 @@ impl AgentSessions {
             count,
             move |range: Range<usize>, _window, cx| {
                 let t = tokens(cx);
-                #[cfg(test)]
-                built.set(built.get() + range.len());
                 range
                     .filter_map(|ix| visible.get(ix))
                     .map(|row| {
@@ -1411,375 +1337,4 @@ pub fn dump(cx: &App) -> Value {
         fields.insert("cursor".into(), cursor.clone().into());
     }
     dump
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::{point, px, size, Pixels, Render, TestAppContext};
-
-    use hyprlayer_core::{Harness, Stage};
-    use hyprlayer_ui::theme;
-    use hyprlayer_ui::track::Tracker;
-
-    struct EmptyRoot;
-    impl Render for EmptyRoot {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-        }
-    }
-
-    struct PanelHost(Entity<AgentSessions>);
-    impl Render for PanelHost {
-        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let body = self.0.update(cx, |s, cx| s.panel(window, cx));
-            // `items_start` keeps the panel at its intrinsic height, matching the popover shell.
-            div().size_full().flex().items_start().child(body)
-        }
-    }
-
-    fn make_current(n: usize) -> Vec<Current> {
-        (0..n)
-            .map(|i| Current::Session {
-                session: Session {
-                    id: format!("sess-{i:03}"),
-                    workstream_id: "ws-1".into(),
-                    stage: Stage::Implement,
-                    harness: Harness::Claude,
-                    provider_session_id: None,
-                    cwd: "/tmp".into(),
-                    state: SessionState::Completed,
-                    model: Some("claude-sonnet".into()),
-                    cost_usd: None,
-                    started_at: 1_760_000_000_000.0 - (i as f64) * 60_000.0,
-                    ended_at: None,
-                    exit_summary: None,
-                    title: Some(format!("Session {i}")),
-                    preview: None,
-                    archived_at: None,
-                    working: false,
-                    last_active_at: None,
-                    goal: None,
-                    origin: Default::default(),
-                    parent_session_id: None,
-                    effort: None,
-                    requested_permission_mode: None,
-                    permission_mode: None,
-                    lead: false,
-                },
-                title: format!("Session {i}"),
-                live: i < 3,
-                local: i == 0,
-            })
-            .collect()
-    }
-
-    fn make_archived(n: usize) -> Vec<Archived> {
-        (0..n)
-            .map(|i| Archived {
-                key: format!("arch-{i:03}"),
-                title: format!("Archived {i}"),
-                model: "claude-sonnet".into(),
-                status: Status::Done,
-                archived_at: Some(1_760_000_000_000.0 - (i as f64) * 60_000.0),
-                session: Some(format!("arch-{i:03}")),
-                tab: None,
-            })
-            .collect()
-    }
-
-    fn setup_sessions(
-        current: usize,
-        archived: usize,
-        cx: &mut TestAppContext,
-    ) -> (
-        crate::test_support::TempDir,
-        Entity<AgentSessions>,
-        Entity<PanelHost>,
-        &mut gpui::VisualTestContext,
-    ) {
-        let dir = crate::test_support::TempDir::new("hl-sessions-test");
-        let paths = dir.app_paths();
-        let config = crate::config::Config::new("test".into(), paths, None).expect("config");
-        let io = Io::start();
-        let look =
-            crate::appearance::look(crate::appearance::ThemeMode::Dark, theme::Mode::Dark, None);
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            theme::install(look.mode, look.tokens, cx);
-        });
-        let (_, cx) = cx.add_window_view(|_, _| EmptyRoot);
-        let (entity, host) = cx.update(|window, cx| {
-            let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
-            let s = cx.new(|cx| {
-                let mut s = AgentSessions::new(connection, io, WeakEntity::new_invalid(), cx);
-                s.test_current = Some(make_current(current));
-                s.test_archived = Some(make_archived(archived));
-                s.ensure_filter(window, cx);
-                s
-            });
-            let host = cx.new(|_| PanelHost(s.clone()));
-            (s, host)
-        });
-        (dir, entity, host, cx)
-    }
-
-    #[gpui::test]
-    fn active_and_archived_sessions_virtualize_500_rows(cx: &mut TestAppContext) {
-        let (_dir, entity, host, cx) = setup_sessions(500, 500, cx);
-        cx.simulate_resize(size(px(500.), px(700.)));
-
-        // Active sessions (ListState)
-        cx.update(|_, cx| Tracker::clear(cx));
-        entity.update(cx, |s, _| s.built_current.set(0));
-        cx.draw(point(px(0.), px(0.)), size(px(500.), px(700.)), |_, _| {
-            div().size_full().flex().child(host.clone())
-        });
-        let built_cur = entity.read_with(cx, |s, _| s.built_current.get());
-        assert!(
-            built_cur > 0 && built_cur < 60,
-            "expected only visible + overdraw rows for 500 active sessions, got {built_cur}"
-        );
-        cx.update(|_, cx| {
-            assert!(Tracker::find(cx, "sessions:sess-000").is_some());
-            assert!(Tracker::find(cx, "sessions:sess-499").is_none());
-        });
-
-        // Archived sessions (uniform_list)
-        entity.update(cx, |s, _| {
-            s.view = View::Archived;
-            s.built_archived.set(0);
-        });
-        cx.update(|_, cx| Tracker::clear(cx));
-        cx.draw(point(px(0.), px(0.)), size(px(500.), px(700.)), |_, _| {
-            div().size_full().flex().child(host.clone())
-        });
-        let built_arch = entity.read_with(cx, |s, _| s.built_archived.get());
-        assert!(
-            built_arch > 0 && built_arch < 30,
-            "expected only visible rows for 500 archived sessions, got {built_arch}"
-        );
-        cx.update(|_, cx| {
-            assert!(Tracker::find(cx, "archived:arch-000").is_some());
-            assert!(Tracker::find(cx, "archived:arch-499").is_none());
-        });
-    }
-
-    #[gpui::test]
-    fn tall_viewport_first_frame_fills_max_h(cx: &mut TestAppContext) {
-        let (_dir, entity, host, cx) = setup_sessions(200, 0, cx);
-        let viewport = size(px(500.), px(1500.));
-        cx.simulate_resize(viewport);
-        let expected_max_h = cx.update(|window, _| {
-            window.viewport_size().height - zpx(CHROME).to_pixels(window.rem_size())
-        });
-
-        entity.update(cx, |s, _| s.built_current.set(0));
-        cx.draw(point(px(0.), px(0.)), viewport, |_, _| {
-            div().size_full().flex().child(host.clone())
-        });
-        let frame1_h = entity.read_with(cx, |s, _| s.current_list_height.get());
-        let built = entity.read_with(cx, |s, _| s.built_current.get());
-        assert!(
-            (frame1_h - expected_max_h).abs() <= px(0.5),
-            "first frame height {frame1_h:?} should equal max_h {expected_max_h:?}"
-        );
-        assert!(
-            built > 0 && built < 60,
-            "expected virtualized row count at 1500px viewport, got {built}"
-        );
-
-        // Second frame stays at the same height (no jump).
-        cx.draw(point(px(0.), px(0.)), viewport, |_, _| {
-            div().size_full().flex().child(host.clone())
-        });
-        let frame2_h = entity.read_with(cx, |s, _| s.current_list_height.get());
-        assert!(
-            (frame2_h - expected_max_h).abs() <= px(0.5),
-            "second frame height {frame2_h:?} should remain {expected_max_h:?}"
-        );
-    }
-
-    #[gpui::test]
-    fn reopening_popover_resets_scroll_to_top(cx: &mut TestAppContext) {
-        let (_dir, entity, host, cx) = setup_sessions(200, 200, cx);
-        let viewport = size(px(500.), px(700.));
-        cx.simulate_resize(viewport);
-
-        // Open, render, and scroll active sessions down to row 100.
-        cx.update(|window, cx| {
-            entity.update(cx, |s, cx| s.set_open(true, View::Current, window, cx));
-        });
-        cx.draw(point(px(0.), px(0.)), viewport, |_, _| {
-            div().size_full().flex().child(host.clone())
-        });
-        entity.update(cx, |s, _| {
-            s.current_list.scroll_to(ListOffset {
-                item_ix: 100,
-                offset_in_item: px(0.),
-            });
-        });
-        cx.update(|_, cx| Tracker::clear(cx));
-        cx.draw(point(px(0.), px(0.)), viewport, |_, _| {
-            div().size_full().flex().child(host.clone())
-        });
-        cx.update(|_, cx| {
-            assert!(Tracker::find(cx, "sessions:sess-100").is_some());
-            assert!(Tracker::find(cx, "sessions:sess-000").is_none());
-        });
-
-        // Also scroll archived sessions down to row 150.
-        entity.update(cx, |s, _| {
-            s.view = View::Archived;
-            s.archived_scroll
-                .scroll_to_item(150, gpui::ScrollStrategy::Top);
-        });
-        cx.update(|_, cx| Tracker::clear(cx));
-        cx.draw(point(px(0.), px(0.)), viewport, |_, _| {
-            div().size_full().flex().child(host.clone())
-        });
-        cx.update(|_, cx| {
-            assert!(Tracker::find(cx, "archived:arch-150").is_some());
-            assert!(Tracker::find(cx, "archived:arch-000").is_none());
-        });
-
-        // Closing and reopening resets both lists to the top.
-        cx.update(|window, cx| {
-            entity.update(cx, |s, cx| s.set_open(false, View::Current, window, cx));
-            entity.update(cx, |s, cx| s.set_open(true, View::Current, window, cx));
-        });
-        cx.update(|_, cx| Tracker::clear(cx));
-        cx.draw(point(px(0.), px(0.)), viewport, |_, _| {
-            div().size_full().flex().child(host.clone())
-        });
-        assert_eq!(
-            entity.read_with(cx, |s, _| s.current_list.logical_scroll_top().item_ix),
-            0
-        );
-        cx.update(|_, cx| {
-            assert!(Tracker::find(cx, "sessions:sess-000").is_some());
-            assert!(Tracker::find(cx, "sessions:sess-100").is_none());
-        });
-
-        entity.update(cx, |s, _| s.view = View::Archived);
-        cx.update(|_, cx| Tracker::clear(cx));
-        cx.draw(point(px(0.), px(0.)), viewport, |_, _| {
-            div().size_full().flex().child(host.clone())
-        });
-        cx.update(|_, cx| {
-            assert!(Tracker::find(cx, "archived:arch-000").is_some());
-            assert!(Tracker::find(cx, "archived:arch-150").is_none());
-        });
-    }
-
-    #[gpui::test]
-    fn panel_render_never_resets_placeholder_or_creates_filter(cx: &mut TestAppContext) {
-        let (_dir, entity, host, cx) = setup_sessions(5, 5, cx);
-        let viewport = size(px(500.), px(700.));
-        cx.simulate_resize(viewport);
-
-        cx.update(|window, cx| {
-            entity.update(cx, |s, cx| s.set_open(true, View::Current, window, cx));
-        });
-        let initial_filter =
-            entity.read_with(cx, |s, _| s.filter.clone().expect("filter made on open"));
-        let updates_after_open = entity.read_with(cx, |s, _| s.placeholder_updates);
-        assert_eq!(updates_after_open, 1);
-
-        // Repeated renders in the same view must not call `set_placeholder` or recreate `filter`.
-        for _ in 0..5 {
-            cx.draw(point(px(0.), px(0.)), viewport, |_, _| {
-                div().size_full().flex().child(host.clone())
-            });
-        }
-        assert_eq!(
-            entity.read_with(cx, |s, _| s.placeholder_updates),
-            1,
-            "rendering the sessions panel must not update placeholder on every frame"
-        );
-        assert_eq!(
-            entity.read_with(cx, |s, _| s.filter.clone()),
-            Some(initial_filter.clone()),
-        );
-
-        // Switching views updates the placeholder once, then repeated renders leave it untouched.
-        cx.update(|window, cx| {
-            entity.update(cx, |s, cx| s.set_view(View::Archived, window, cx));
-        });
-        assert_eq!(entity.read_with(cx, |s, _| s.placeholder_updates), 2);
-        for _ in 0..5 {
-            cx.draw(point(px(0.), px(0.)), viewport, |_, _| {
-                div().size_full().flex().child(host.clone())
-            });
-        }
-        assert_eq!(entity.read_with(cx, |s, _| s.placeholder_updates), 2);
-        assert_eq!(entity.read_with(cx, |s, _| s.follow_calls), 0);
-    }
-
-    #[gpui::test]
-    fn closing_from_archived_and_reopening_restores_current_placeholder(cx: &mut TestAppContext) {
-        let (_dir, entity, host, cx) = setup_sessions(5, 5, cx);
-        let viewport = size(px(500.), px(700.));
-        cx.simulate_resize(viewport);
-
-        // Open on Current -> switch to Archived -> close with View::Current (as Popover dismiss does)
-        // -> reopen on Current: placeholder must revert to Current, not stay stale on Archived.
-        cx.update(|window, cx| {
-            entity.update(cx, |s, cx| s.set_open(true, View::Current, window, cx));
-            entity.update(cx, |s, cx| s.set_view(View::Archived, window, cx));
-        });
-        assert_eq!(
-            entity.read_with(cx, |s, _| s.last_placeholder),
-            Some(AgentSessions::placeholder_for(View::Archived))
-        );
-
-        cx.update(|window, cx| {
-            entity.update(cx, |s, cx| s.set_open(false, View::Current, window, cx));
-            entity.update(cx, |s, cx| s.set_open(true, View::Current, window, cx));
-        });
-        assert_eq!(
-            entity.read_with(cx, |s, _| s.last_placeholder),
-            Some(AgentSessions::placeholder_for(View::Current)),
-            "B6: reopening after dismissing from Archived must restore Current placeholder"
-        );
-
-        let updates_after_reopen = entity.read_with(cx, |s, _| s.placeholder_updates);
-        for _ in 0..3 {
-            cx.draw(point(px(0.), px(0.)), viewport, |_, _| {
-                div().size_full().flex().child(host.clone())
-            });
-        }
-        assert_eq!(
-            entity.read_with(cx, |s, _| s.placeholder_updates),
-            updates_after_reopen
-        );
-    }
-
-    /// Anchored, the panel gets the window as its room; it still ends at its last row.
-    #[gpui::test]
-    fn archived_view_ends_at_its_list_when_anchored(cx: &mut TestAppContext) {
-        let (_dir, entity, host, cx) = setup_sessions(0, 500, cx);
-        let viewport = size(px(500.), px(900.));
-        cx.simulate_resize(viewport);
-        entity.update(cx, |s, _| s.view = View::Archived);
-        cx.update(|_, cx| Tracker::clear(cx));
-        cx.draw(point(px(0.), px(0.)), viewport, |_, _| {
-            div().size_full().child(
-                gpui::anchored()
-                    .position(point(px(10.), px(100.)))
-                    .child(host.clone()),
-            )
-        });
-        cx.update(|_, cx| {
-            let panel = Tracker::find(cx, "sessions-popover").expect("panel");
-            let last = (0..500)
-                .filter_map(|i| Tracker::find(cx, &format!("archived:arch-{i:03}")))
-                .map(|row| row.bottom())
-                .fold(px(0.), Pixels::max);
-            assert!(
-                panel.bottom() - last < px(42.),
-                "the panel ends within a row of its list: {panel:?}, last row ends at {last:?}"
-            );
-        });
-    }
 }

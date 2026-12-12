@@ -209,11 +209,12 @@
             "afterQuiet": true,
             "newStops": 0,
             "states": [
+              "working",
               "idle"
             ],
             "within4s": true
           },
-          "guard": "the typed deny settles to idle after the quiet window, within 4 s, with no Stop",
+          "guard": "the typed deny closes the prompt, reads working while the box redraws, and settles to idle after the quiet window, within 4 s, with no Stop",
           "ok": true
         }
       ],

@@ -6,18 +6,18 @@
 |---|---|
 | `cargo fmt --all` | Format the Rust workspace — **run before every push** |
 | `cargo clippy --workspace --all-targets` | Must be warning-free |
-| `cargo test` | Rust tests, including E2E scenarios; regenerates `src/lib/bindings.ts` |
-| `cargo nextest run --workspace` | The same tests, one process each, in parallel; optional locally, required by the release gate |
-| `pnpm typecheck` / `pnpm lint` / `pnpm test` | tsc, ESLint (enforces import boundaries), Vitest |
+| `cargo nextest run -p hyprlayer-e2e` | The E2E scenarios, one process each, in parallel; the only Rust tests the repo keeps |
+| `cargo run -p hyprlayer-app --example export_bindings` | Regenerates `src/lib/bindings.ts` |
+| `pnpm typecheck` / `pnpm lint` | tsc; ESLint (enforces import boundaries) and the repo's checks, `check-no-unit-tests.mjs` among them |
 | `pnpm build` | typecheck + vite build |
 
-Run all of these before pushing. There is no CI (releases are built locally), so
+Run the compile gate (fmt, clippy, typecheck, lint) before pushing. There is no CI (releases are built locally), so
 unformatted code or a drifted `bindings.ts` stays in the tree until someone trips on
-it. The release gate, `scripts/release.sh`, runs the Rust tests as one `cargo nextest
-run --run-ignored all`, which adds the container tier and the desktop's ssh sign-in. On macOS that Rust half,
+it. The release gate, `scripts/release.sh`, runs the E2E scenarios as one `cargo nextest
+run -p hyprlayer-e2e --run-ignored all`, which adds the container tier and the desktop's ssh sign-in. On macOS that Rust half,
 `scripts/gate-tests.sh`, runs on the Linux test host; `GATE_HOST=local` runs it here, which
-needs Docker and cargo-nextest 0.9.145+ (`brew install cargo-nextest`). It tests the server's crates, not Tauri
-(`hyprlayer-app`) or the GPUI crates. `release.sh`, which still publishes Tauri, then runs
+needs Docker and cargo-nextest 0.9.145+ (`brew install cargo-nextest`). It leaves out the GPUI scenarios, which
+`scripts/desktop/gate.sh` runs. `release.sh`, which still publishes Tauri, then runs
 `scripts/gate-tests-tauri.sh`'s Tauri bindings export alone, brings `bindings.ts` back and fails on drift; the GPUI
 release (`scripts/desktop/release.sh`) doesn't.
 One gate runs per host at a time: `scripts/gate-lock.pl` refuses a second while one holds its lock.
@@ -51,7 +51,7 @@ A `-v` bind mount names a path on that host, so `scripts/remote-host.sh sync` co
 tracked and unignored files plus `dist/`, pruning the rest except the host's own `target/`, `src-tauri/binaries/` and
 `node_modules/`.
 `scripts/remote-host.sh win-clippy [args]` runs Windows clippy (cargo-xwin) there.
-`scripts/smoke.sh codex|opencode [test filter]` runs core's real-CLI driver smokes there (`SMOKE_HOST=local` runs them
+`scripts/smoke.sh claude|codex|opencode [test filter]` runs hyprlayer-e2e's real-CLI driver smokes there (`SMOKE_HOST=local` runs them
 here). The test host's codex login is a free plan, so `HYPRLAYER_CODEX_MODEL` defaults to one it allows.
 
 TLA+ runs only when its skill's trigger files are touched, and each `verify-*/check.sh` runs TLC on the Linux test host
@@ -108,8 +108,8 @@ command table in `crates/hyprlayer-server/src/rpc.rs` and implement it in
 `crates/hyprlayer-server/src/dispatch.rs`. Then add a thin `#[tauri::command]` in
 `src-tauri/src/commands/` that calls `state.client()?.<command>(…)` and returns
 `CmdResult<T>`, and list it in `collect_commands![]` in `src-tauri/src/lib.rs` — miss
-that and it never reaches the bindings. Run `cargo test` (or `cargo nextest run`) to
-regenerate and commit `bindings.ts`. On the frontend,
+that and it never reaches the bindings. Run `cargo run -p hyprlayer-app --example export_bindings` to
+regenerate `bindings.ts`, and commit it. On the frontend,
 `unwrap(commands.yourCommand(...))` from `src/lib/ipc.ts` throws the typed error.
 
 **Server versioning.** Changes under `crates/hyprlayer-{server,core,models,proto}`
@@ -130,24 +130,25 @@ append-only, applied by `PRAGMA user_version`. Add a step; never edit a shipped 
 `src/lib/queries.ts`. One-shot imperative calls (PTY attach, resize) call
 `commands.*` directly. Client state is zustand, in the feature that owns it.
 
-**Tests.** End-to-end first. `crates/hyprlayer-e2e` runs the real `hyprlayer-server`
+**Tests.** Automated proof is the needed E2E scenarios, the live verify skills that drive the app
+(`verify-hyprlayer`) and the TLA+ models (`.claude/skills/verify-*`); there are no unit or crate tests, and
+`pnpm lint` fails on any `#[test]`, `cfg(test)`, `tests/` dir outside `crates/hyprlayer-e2e`, or `*.test.ts(x)`.
+A fix's proof is a scenario that fails without it, a TLA+ rule, or a live verify-hyprlayer check. A scenario
+is needed when it is a user-facing surface's one smoke or guards a bug that shipped; add one only on those
+terms. `crates/hyprlayer-e2e` runs the real `hyprlayer-server`
 in a sandboxed profile (needs `git` and a released hyprlayer CLI: each sandbox is seeded
 from that release's agent bundle in `target/e2e/cli-assets/`, fetched once per CLI version;
-`shared_terminal_screen` also needs `node` and a `pnpm install`, since it renders frames in
-`@xterm/headless`). Each
+nothing in the E2E or GPUI build and test path runs `node`). Each
 scenario writes `target/e2e/<scenario>/` and compares its `report.json` with
 `crates/hyprlayer-e2e/golden/`: `HYPRLAYER_E2E_BLESS=1` rewrites a golden (review the
 diff like code), `HYPRLAYER_E2E_KEEP=1` keeps the sandbox, and `HYPRLAYER_E2E_SERVER_BIN`
 runs a prebuilt server instead of building one per test process (once per run under
 nextest; the gate points it at the sidecar build). The `--ignored` container
 tier runs a Linux host in Docker over the same `ssh … relay` the desktop uses; the
-desktop's own ssh sign-in (askpass prompts, shared connections) is
-`crates/hyprlayer-client/tests/ssh_sign_in.rs`, driven by that crate's `hyprlayer-askpass` helper bin.
+desktop's own ssh sign-in (askpass prompts, shared connections) is `ssh_sign_in`, driven by the e2e crate's
+`e2e-askpass` helper bin.
 Under nextest a container test outside the `docker` test group in `.config/nextest.toml`
 panics: that group caps how many share the Docker VM.
-Isolated tests sit beside their code (`mod tests`, `*.test.tsx`) and in
-`crates/hyprlayer-core/tests/`, which need the feature flag:
-`cargo test -p hyprlayer-core --features test-support <name>`.
 
 **Running it.** `pnpm tauri dev`. This can trigger the installed release app's
 auto-updater, so a fresh mtime on the release binary is not evidence your change
@@ -257,7 +258,7 @@ automatically: **read the relevant ADR before changing its area.**
 
 | ADR | Read before touching | The rule in one line |
 |---|---|---|
-| 0001 | workspace layout, `bindings.ts`, CLI config types | Bindings are generated by `cargo test` and committed; CLI config types are re-declared in `core/src/config/types.rs`, not imported |
+| 0001 | workspace layout, `bindings.ts`, CLI config types | Bindings are generated (now by the `export_bindings` example) and committed; CLI config types are re-declared in `core/src/config/types.rs`, not imported |
 | 0002 | anything that reads or writes the CLI's `config.json` | The CLI is its only writer; the app reads, watches, and mutates through CLI commands (two named exceptions) |
 | 0003 | frontend imports, registration seams | Imports point downward only; the foundation reaches features through seams wired in `main.tsx` |
 | 0004 | closed-vocabulary enums, naming | Vocabulary enums live in Rust with serde + specta; commands are `domain_verb`, PTY commands `pty_*` |

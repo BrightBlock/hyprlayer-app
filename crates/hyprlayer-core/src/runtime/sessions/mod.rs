@@ -36,13 +36,6 @@ pub use service::{
     StartedStageSession,
 };
 
-#[cfg(any(test, feature = "test-support"))]
-pub use followup::run_codex_followup_for_test;
-#[cfg(any(test, feature = "test-support"))]
-pub use goal_loop::supersedes_checks;
-#[cfg(any(test, feature = "test-support"))]
-pub use goal_loop::{interrupt_then_kill, watch_iteration, Escalation, IterationEnd, Watch};
-
 pub(crate) struct SessionActors {
     db: Arc<Db>,
     events: broadcast::Sender<RuntimeEvent>,
@@ -326,20 +319,6 @@ impl SessionActors {
         let handles = self.handles.lock().await;
         handles.get(session_id)?.rev_state(caller).await.ok()
     }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn actor_count(&self) -> usize {
-        self.handles.lock().await.len()
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn attachment_count(&self, session_id: &str) -> usize {
-        let handles = self.handles.lock().await;
-        match handles.get(session_id) {
-            Some(handle) => handle.attachment_count().await,
-            None => 0,
-        }
-    }
 }
 
 /// Under the registry lock, so no call can reach an actor between its consent and its removal.
@@ -357,152 +336,4 @@ async fn retire_idle(
             handles.remove(&session_id);
         }
     }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub struct SessionRuntimeHandle {
-    actors: Arc<SessionActors>,
-    events: broadcast::Sender<RuntimeEvent>,
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl SessionRuntimeHandle {
-    pub fn new(db: Arc<Db>) -> Self {
-        let (events, _) = broadcast::channel(64);
-        Self {
-            actors: Arc::new(SessionActors::new(db, events.clone(), None)),
-            events,
-        }
-    }
-
-    /// A fresh receiver on the runtime events broadcast; subscribe before the
-    /// actions whose `SessionRevised`/`SessionReset` you want to observe.
-    pub fn subscribe_events(&self) -> broadcast::Receiver<RuntimeEvent> {
-        self.events.subscribe()
-    }
-
-    pub fn glance(&self, session_id: &str) -> Option<SessionGlance> {
-        self.actors.glance(session_id)
-    }
-
-    pub async fn reserve_user_turn(
-        &self,
-        session_id: &str,
-        client_message_id: String,
-        base_rev: Option<u64>,
-        author: Option<ClientRef>,
-    ) -> Result<()> {
-        self.actors
-            .reserve_user_turn(session_id, client_message_id, base_rev, author, false)
-            .await
-    }
-
-    pub async fn release_user_turn(&self, session_id: &str, client_message_id: String) {
-        self.actors
-            .release_user_turn(session_id, client_message_id)
-            .await
-    }
-
-    pub async fn list_turns(
-        &self,
-        session_id: &str,
-        cursor: LogCursor,
-        limit: u32,
-        caller: Option<String>,
-    ) -> Result<SessionTurns> {
-        self.actors
-            .list_turns(session_id, cursor, limit, caller, Vec::new())
-            .await
-    }
-
-    pub async fn rev_state(
-        &self,
-        session_id: &str,
-        caller: Option<String>,
-    ) -> Option<ActorRevState> {
-        self.actors.rev_state(session_id, caller).await
-    }
-
-    pub async fn ingress(&self, session_id: &str) -> mpsc::Sender<SessionEvent> {
-        self.actors.ingress(session_id).await
-    }
-
-    pub async fn attach(
-        &self,
-        session_id: &str,
-        echo_user_messages: bool,
-    ) -> Result<SessionAttachment> {
-        self.actors.attach(session_id, echo_user_messages).await
-    }
-
-    pub async fn watch(&self, session_id: &str) -> goal_loop::Watch {
-        goal_loop::Watch::attach(self.actors.clone(), session_id)
-            .await
-            .expect("the session's actor is running")
-    }
-
-    pub async fn attachment_count(&self, session_id: &str) -> usize {
-        self.actors.attachment_count(session_id).await
-    }
-
-    pub async fn actor_count(&self) -> usize {
-        self.actors.actor_count().await
-    }
-
-    pub async fn log_after(
-        &self,
-        session_id: &str,
-        caller_epoch: u64,
-        after_seq: Option<i64>,
-    ) -> Result<Vec<SessionLogEntry>> {
-        self.actors
-            .log_after(session_id, caller_epoch, after_seq)
-            .await
-    }
-
-    pub async fn attach_after(
-        &self,
-        session_id: &str,
-        caller_epoch: u64,
-        after_seq: Option<i64>,
-        echo_user_messages: bool,
-    ) -> Result<SessionAttachment> {
-        self.actors
-            .attach_after(session_id, caller_epoch, after_seq, echo_user_messages)
-            .await
-    }
-
-    pub async fn rewind(
-        &self,
-        session_id: &str,
-        cutoff: i64,
-        live: Option<(Arc<dyn AgentDriver>, usize)>,
-    ) -> Result<SessionRewind> {
-        let outcome = self.actors.rewind(session_id, cutoff, live).await?;
-        Ok(SessionRewind {
-            live_rewound: outcome.live_rewound,
-            epoch: outcome.epoch,
-            restart_seq: outcome.restart_seq,
-            removed: outcome.removed,
-        })
-    }
-
-    pub async fn restore_after_failed_relaunch(
-        &self,
-        session_id: &str,
-        cutoff: i64,
-        removed: Vec<crate::store::StoredEvent>,
-    ) -> Result<()> {
-        self.actors
-            .restore_after_failed_relaunch(session_id, cutoff, removed)
-            .await
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub struct SessionRewind {
-    pub live_rewound: bool,
-    pub epoch: u64,
-    pub restart_seq: i64,
-    pub removed: Vec<crate::store::StoredEvent>,
 }

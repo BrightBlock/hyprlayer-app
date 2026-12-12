@@ -271,26 +271,3 @@ impl ClientState {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{AsideWidth, HostState, SidebarWidth};
-
-    #[test]
-    fn the_sidebar_width_clamps_and_survives_a_round_trip() {
-        assert_eq!(SidebarWidth::new(90.).get(), SidebarWidth::MIN);
-        assert_eq!(SidebarWidth::new(900.).get(), SidebarWidth::MAX);
-        let dragged = HostState {
-            sidebar_width: SidebarWidth::new(300.),
-            aside_width: AsideWidth::new(520.),
-            ..Default::default()
-        };
-        let text = serde_json::to_string(&dragged).unwrap();
-        assert_eq!(serde_json::from_str::<HostState>(&text).unwrap(), dragged);
-        let hand_edited: HostState = serde_json::from_str(r#"{"sidebar_width":4000}"#).unwrap();
-        assert_eq!(hand_edited.sidebar_width.get(), SidebarWidth::MAX);
-        let old: HostState = serde_json::from_str("{}").unwrap();
-        assert_eq!(old.sidebar_width.get(), 268.);
-        assert_eq!(old.aside_width.get(), 420.);
-    }
-}

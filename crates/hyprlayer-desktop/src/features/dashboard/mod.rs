@@ -126,8 +126,6 @@ pub struct Dashboard {
     _nav: Subscription,
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
-    #[cfg(test)]
-    model_syncs: usize,
 }
 
 use crate::format::now_ms;
@@ -214,16 +212,9 @@ impl Dashboard {
             _nav,
             _tick: None,
             _subscriptions: subscriptions,
-            #[cfg(test)]
-            model_syncs: 0,
         };
         this.sync_tick(true, cx);
         this
-    }
-
-    #[cfg(test)]
-    pub(crate) fn model_sync_count(&self) -> usize {
-        self.model_syncs
     }
 
     fn sync_tick(&mut self, on_home: bool, cx: &mut Context<Self>) {
@@ -264,10 +255,6 @@ impl Dashboard {
     }
 
     fn sync_models(&mut self, models: Vec<Entity<SessionModel>>, cx: &mut Context<Self>) {
-        #[cfg(test)]
-        {
-            self.model_syncs += 1;
-        }
         let ids: HashSet<EntityId> = models.iter().map(|m| m.entity_id()).collect();
         self.models.retain(|id, _| ids.contains(id));
         for model in models {

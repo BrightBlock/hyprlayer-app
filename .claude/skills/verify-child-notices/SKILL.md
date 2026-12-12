@@ -138,10 +138,10 @@ code. Finding 8 is closed by 6's fix.
    a question: the child is gone after a restart, so `asks_over` says so.
    `ChildRelays.cfg` passes with a restart. Outside the model, a spawner
    relaying from history an ask its child, resumed, raises again stays open
-   as long as that ask does, which `RelayClosesWithAsk` allows. The test
-   `a_relay_raised_from_history_after_a_restart_is_withdrawn` drives it in
-   the code: no relay or settle in memory, the child not live, and the
-   Lead's `relay:child` question is withdrawn as "exited".
+   as long as that ask does, which `RelayClosesWithAsk` allows. No automated
+   test drives it in the code; a live verify-hyprlayer check does: with no
+   relay or settle in memory and the child not live, the Lead's
+   `relay:child` question is withdrawn as "exited".
 9. **The waiter's settle and the worker's `withdraw_dead_relays` both told the
    spawner one ask ended.** The waiter took the relay, the spawner relayed the
    ask to the user, the worker found the question with no live relay and

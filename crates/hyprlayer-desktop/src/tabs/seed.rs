@@ -570,33 +570,3 @@ impl Navigation {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// After `/clear` the server titles the new conversation; the tab that held the old title
-    /// takes the new one, while an action's tab keeps its own.
-    #[test]
-    fn a_pty_tab_takes_its_agents_title_for_each_conversation() {
-        let mut agent: PtyAgent = serde_json::from_value(serde_json::json!({
-            "terminalId": "t1",
-            "workstreamId": "w",
-            "engineId": "claude-code",
-            "state": "idle",
-            "title": "Fix the build",
-        }))
-        .expect("a listed agent");
-        let held = pty_tab(agent.clone());
-        assert!(held.title_locked);
-        assert!(!takes_pty_title(&held, "t1", "Fix the build"));
-        assert!(takes_pty_title(&held, "t1", "Write the docs"));
-        assert!(!takes_pty_title(&held, "t2", "Write the docs"));
-        agent.title = None;
-        let action = TabSpec {
-            action: Some(Stage::Validate),
-            ..pty_tab(agent)
-        };
-        assert!(!takes_pty_title(&action, "t1", "Write the docs"));
-    }
-}

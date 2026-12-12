@@ -279,7 +279,7 @@ fn binary() -> &'static Path {
             assert!(
                 path.is_file(),
                 "HYPRLAYER_E2E_SERVER_BIN={} is missing; run \
-                 `node scripts/build-server-sidecar.mjs --debug` or unset it",
+                 `cargo build -p hyprlayer-server` and point it at target/debug/hyprlayer-server, or unset it",
                 path.display()
             );
             return path;
@@ -291,17 +291,15 @@ fn binary() -> &'static Path {
     })
 }
 
-/// `target/<profile>/hyprlayer-server`, built from the current tree.
+/// `hyprlayer-server` built from the current tree, in the running test's profile, at the path cargo
+/// reports for it.
 fn build() -> PathBuf {
-    let exe = std::env::current_exe().expect("locate the test executable");
-    let profile = exe
-        .parent()
-        .and_then(Path::parent)
-        .expect("target/<profile>/deps/<test>");
+    let (_, profile) = crate::journey::target_and_profile();
     let mut cargo = std::process::Command::new(env!("CARGO"));
     cargo.args([
         "build",
         "--quiet",
+        "--message-format=json-render-diagnostics",
         "--package",
         "hyprlayer-server",
         "--bin",
@@ -310,9 +308,17 @@ fn build() -> PathBuf {
     if profile.file_name() == Some(OsStr::new("release")) {
         cargo.arg("--release");
     }
-    let status = cargo.status().expect("run cargo build");
-    assert!(status.success(), "building hyprlayer-server failed");
-    profile.join(format!("hyprlayer-server{}", std::env::consts::EXE_SUFFIX))
+    let out = cargo
+        .stderr(Stdio::inherit())
+        .output()
+        .expect("run cargo build");
+    assert!(out.status.success(), "building hyprlayer-server failed");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|msg| msg["target"]["name"] == "hyprlayer-server")
+        .find_map(|msg| msg["executable"].as_str().map(PathBuf::from))
+        .expect("cargo names the hyprlayer-server executable")
 }
 
 /// One build per nextest run, copied to a path no build writes: every cargo build,
@@ -337,24 +343,4 @@ fn run_copy(run: &str) -> PathBuf {
         std::fs::write(&marker, run).expect("record the run");
     }
     copy
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reap_kills_what_names_the_sandbox_and_what_runs_under_it() {
-        let root = format!("/tmp/hl-e2e-reap-test-{}/", std::process::id());
-        let parent = std::process::Command::new("sh")
-            .args(["-c", "sleep 600 & wait", &root])
-            .spawn()
-            .expect("spawn a stand-in harness");
-        let roots = vec![root];
-        std::thread::sleep(Duration::from_millis(300));
-        let doomed = survivors(&roots);
-        assert!(doomed.len() >= 2, "the shell and its sleep: {doomed:?}");
-        assert!(reap(&roots, doomed).is_empty());
-        drop(parent);
-    }
 }

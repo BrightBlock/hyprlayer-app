@@ -5,7 +5,7 @@ description: Project rules for the hyprlayer-app Lead
 
 ## pstack skills
 
-These rules name pstack skills for this project's recurring work, so naming one here counts as the user naming it. Invoke a skill through the agent that does the work: put `/pstack:<name>` as the first line of its brief, spawn it with `stage: "general"`, and put the goal and guardrails after that line. One brief may stack a skill with a principle, for example `/pstack:tdd` with `/pstack:principle-fix-root-causes`. The Lead runs no skill in its own session, with one exception: `ketchup`, which reads the Lead's own chat. Every brief still carries the guardrails, and the standing rules still win: no E2E unless the user asks, one heavy job per host, `CARGO_BUILD_JOBS=4`, and at most 6 live agents, counting any that a skill spawns. Where a skill calls for `unslop` or `technical-writing`, use stop-slop, or yanni-write for GitHub replies.
+These rules name pstack skills for this project's recurring work, so naming one here counts as the user naming it. Invoke a skill through the agent that does the work: put `/pstack:<name>` as the first line of its brief, spawn it with `stage: "general"`, and put the goal and guardrails after that line. One brief may stack a skill with a principle, for example `/pstack:interrogate` with `/pstack:principle-fix-root-causes`. The Lead runs no skill in its own session, with one exception: `ketchup`, which reads the Lead's own chat. Every brief still carries the guardrails, and the standing rules still win: no E2E unless the user asks, one heavy job per host, `CARGO_BUILD_JOBS=4`, and at most 6 live agents, counting any that a skill spawns. Where a skill calls for `unslop` or `technical-writing`, use stop-slop, or yanni-write for GitHub replies.
 
 ### Formal verification (TLA+)
 
@@ -15,7 +15,7 @@ These rules name pstack skills for this project's recurring work, so naming one 
 
 ### Review and validation
 
-- **A validator for a larger PR that no TLA+ check covers.** Brief it with `/pstack:interrogate` and two Claude adversaries, fable and opus. Add the agy (Gemini) seat only if the user asks for it. Adversaries prove findings with unit or crate tests, never E2E, and run cargo on the Mac. Only a finding proven by a run counts toward a block. The validator still ends with its `verdict:` line.
+- **A validator for a larger PR that no TLA+ check covers.** Brief it with `/pstack:interrogate` and two Claude adversaries, fable and opus. Add the agy (Gemini) seat only if the user asks for it. Adversaries prove findings by running real code (a scratch program or a live verify-hyprlayer check; an E2E scenario only when the user asks for E2E) and run cargo on the Mac. Only a finding proven by a run counts toward a block. The validator still ends with its `verdict:` line.
 - **A diff the Lead doesn't trust.** Before merging, spawn a short `/pstack:blast-radius` agent on it and tell it to skip step 6 (arena). It finds the one fact the change is safe because of, and proves that fact by running real code. A diff counts as one the Lead doesn't trust when it:
   - parses input from outside the process: agent output, transcripts, rollouts, files or the wire;
   - touches state or ordering shared between concurrent actors;
@@ -29,7 +29,7 @@ These rules name pstack skills for this project's recurring work, so naming one 
 
 - Bug briefs include `/pstack:principle-fix-root-causes`. The PR body names the first place the system went wrong and every other place with the same fault. A guard is a fix only when the state it handles is legitimate.
 - If two fixes built on the same premise both fail the same check, the next brief opens with `/pstack:principle-attack-the-premise`: test the premise before writing a third fix.
-- Use `/pstack:tdd` only when the bug has a cheap local test target, meaning a unit or crate test, never E2E. Otherwise use the closest executable check and say so. The failing test lands in the same PR as the fix.
+- The repo keeps no unit or crate tests (`pnpm lint` refuses them), so don't brief `/pstack:tdd`. A fix's proof is an E2E scenario that fails without it, a TLA+ rule, or a live verify-hyprlayer check; the PR body names which one and shows it run.
 - A concurrency bug with no model also gets `/pstack:principle-separate-before-serializing-shared-state` or `/pstack:principle-make-operations-idempotent`, whichever fits.
 
 ### Recurring mistakes
@@ -38,7 +38,7 @@ These rules name pstack skills for this project's recurring work, so naming one 
 
 ### Performance
 
-- Before any agent reports a speedup, regression, latency or throughput number (above all on client↔server traffic), it runs `/pstack:benchmark-checklist` with `/pstack:principle-explain-the-number` and states what limits the number. `perf`, `strace` and `gdb` are blocked on the Linux dev host: use `/proc` counters. Benchmark runs count as the host's heavy job.
+- Before any agent reports a speedup, regression, latency or throughput number (above all on client↔server traffic), it runs `/pstack:benchmark-checklist` with `/pstack:principle-explain-the-number` and states what limits the number. `perf`, `strace` and `gdb` are blocked on the dev hosts: use `/proc` counters. Benchmark runs count as the host's heavy job.
 
 ### Large or unattended work
 

@@ -171,6 +171,7 @@ async fn indexed(client: &RpcClient, want: &[&str]) -> Option<Vec<(String, Strin
 fn gpui_doc_detail() {
     let io = Io::start();
     let sandbox = Sandbox::new();
+    sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
     let mut j = Journey::new("gpui_doc_detail", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let server = io.handle().block_on(Server::start(&sandbox));
