@@ -309,6 +309,7 @@ hyprlayer_proto::commands! {
     LeadMemory: lead_memory(request: LeadMemoryRequest) -> serde_json::Value;
     CommitWorkstream: commit_workstream(workstream_id: String, message: String, paths: Vec<String>) -> String;
     SetLeadRemoteControl: set_lead_remote_control(project_path: String, enabled: bool) -> LeadView;
+    RestartLead: restart_lead(project_path: String) -> bool;
     ListLeadQueue: list_lead_queue(project_path: String) -> Vec<LeadQueueItem>;
     AddLeadQueueItem: add_lead_queue_item(project_path: String, title: String, summary: String) -> LeadQueueItem;
     StartLeadQueueItem: start_lead_queue_item(project_path: String, id: String, workstream_id: String) -> LeadQueueItem;
