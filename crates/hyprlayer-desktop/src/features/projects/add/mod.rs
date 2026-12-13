@@ -360,6 +360,10 @@ impl Form {
         self.status() == Some(RepoPathStatus::Bare)
     }
 
+    fn is_missing(&self) -> bool {
+        self.status() == Some(RepoPathStatus::Missing)
+    }
+
     fn as_folder(&self) -> bool {
         self.needs_init() && !self.set_up_git
     }
@@ -431,6 +435,7 @@ impl Form {
                         || self.as_folder()
                         || !self.init_branch.trim().is_empty())
                     && !self.is_bare()
+                    && !self.is_missing()
             }
         }
     }
@@ -552,6 +557,8 @@ impl Form {
                 "This is a bare repository. Choose a normal working copy instead.",
                 true,
             ))
+        } else if self.is_missing() {
+            Some(("No folder at this path.", true))
         } else {
             None
         }

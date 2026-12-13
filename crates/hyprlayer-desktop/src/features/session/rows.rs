@@ -1257,6 +1257,19 @@ fn wake_report(report: &str, wake: &str) -> Incoming {
     }
 }
 
+/// A spawned agent's prompt less the server's closing note on how to reach its spawner, which
+/// the header's name and Open agent link already show the person.
+fn without_spawner_note(body: &str) -> String {
+    let note = format!(
+        "\n\n{}",
+        hyprlayer_core::runtime::agent_control::spawn::SPAWNER_NOTE
+    );
+    body.rfind(&note)
+        .map_or(body, |at| &body[..at])
+        .trim_end()
+        .to_string()
+}
+
 /// `parseIncomingMessage`.
 fn parse_incoming(text: &str) -> Option<Incoming> {
     if !text.contains("[from ") {
@@ -1292,7 +1305,7 @@ fn parse_incoming(text: &str) -> Option<Incoming> {
     Some(Incoming {
         kind: IncomingKind::Agent,
         title: agent[1].to_string(),
-        body,
+        body: without_spawner_note(&body),
         ids: vec![agent[2].to_string()],
         links: vec![IncomingLink::Agent {
             label: "Open agent".into(),

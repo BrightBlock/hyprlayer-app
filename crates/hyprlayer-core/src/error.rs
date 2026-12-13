@@ -558,6 +558,20 @@ fn fmt_pr_not_found(
 }
 
 impl CoreError {
+    /// The envelope's message. `Display` keeps gh's own words, which the PR watcher matches on.
+    pub fn message(&self) -> String {
+        match self {
+            CoreError::Exec {
+                program,
+                stderr_tail,
+                ..
+            } if program.contains("gh") && crate::repos::is_github_auth_failure(stderr_tail) => {
+                "GitHub CLI isn't signed in.".into()
+            }
+            other => other.to_string(),
+        }
+    }
+
     pub fn remedy(&self) -> Option<String> {
         match self {
             CoreError::ConfigMissing { .. } => Some(

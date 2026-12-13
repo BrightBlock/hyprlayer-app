@@ -54,6 +54,10 @@ pub struct Group {
 pub const NO_MODELS: &str = "No models";
 /// `Group::empty` for a harness whose binary isn't there.
 pub const NOT_INSTALLED: &str = "Not installed";
+/// `Group::empty` for a harness whose models the person picks, with none picked yet.
+pub const NONE_PICKED: &str = "None picked in Settings › Harnesses";
+/// `Group::empty` for a harness that lists its own models and listed none.
+pub const NONE_LISTED: &str = "None listed. See Settings › Harnesses";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Choice {

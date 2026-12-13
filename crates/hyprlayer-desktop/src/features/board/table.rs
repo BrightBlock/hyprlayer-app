@@ -305,8 +305,16 @@ fn selected_index<'a>(
         .or(first)
 }
 
+/// What an empty cell shows, so a column with nothing to report reads as none rather than missing.
+fn blank(t: &Tokens) -> Div {
+    mono(div()).text_color(t.ink_dim.opacity(0.5)).child("—")
+}
+
 fn tasks_cell(tasks: Option<&TaskProgress>, p: Palette, t: &Tokens) -> Div {
-    cell(width::TASKS).children(tasks.map(|tasks| {
+    let Some(tasks) = tasks else {
+        return cell(width::TASKS).child(blank(t));
+    };
+    cell(width::TASKS).child({
         let bar = if whole_segments(tasks) {
             segments(tasks.done.min(tasks.total), tasks.total, p.ok, p)
         } else {
@@ -322,18 +330,22 @@ fn tasks_cell(tasks: Option<&TaskProgress>, p: Palette, t: &Tokens) -> Div {
                     .text_color(t.ink)
                     .child(tasks_text(tasks)),
             )
-    }))
+    })
 }
 
-fn context_cell(key: &str, context: Option<ContextUse>, p: Palette) -> Div {
-    cell(width::CONTEXT).children(context.map(|context| {
+/// Only a context the harness reported; none shows the blank (see `RowAgent::context`).
+fn context_cell(key: &str, context: Option<ContextUse>, p: Palette, t: &Tokens) -> Div {
+    let Some(context) = context else {
+        return cell(width::CONTEXT).child(blank(t));
+    };
+    cell(width::CONTEXT).child(
         div()
             .id(SharedString::from(format!("table-context:{key}")))
             .flex_none()
             .w(zpx(CONTEXT_METER_W))
             .tooltip(tip(context_tip(context)))
-            .child(meter(context.percent as f32, None, Fill::Gradient, p).w_full())
-    }))
+            .child(meter(context.percent as f32, None, Fill::Gradient, p).w_full()),
+    )
 }
 
 /// The vendor's mark, named in full by its tooltip; the harness's name when it has no mark.
@@ -515,6 +527,7 @@ impl BoardView {
                         .child(
                             mono(cell(width::TIME))
                                 .text_color(if asking { t.warn } else { t.ink_2 })
+                                .when(time.is_none(), |el| el.child(blank(&t)))
                                 .children(time),
                         )
                         .child(
@@ -527,13 +540,19 @@ impl BoardView {
                             el.child(tasks_cell(agent.and_then(|a| a.tasks.as_ref()), meters, &t))
                         })
                         .when(columns.context, |el| {
-                            el.child(context_cell(&r.key, agent.and_then(|a| a.context), meters))
+                            el.child(context_cell(
+                                &r.key,
+                                agent.and_then(|a| a.context),
+                                meters,
+                                &t,
+                            ))
                         })
                         .child(harness_cell(r, &t))
                         .child(
                             mono(now_cell())
                                 .text_color(t.ink_dim)
-                                .child(r.now().unwrap_or_default().to_string()),
+                                .when_some(r.now(), |el, now| el.child(now.to_string()))
+                                .when(r.now().is_none(), |el| el.child(blank(&t))),
                         ),
                 )
             }));

@@ -63,8 +63,19 @@ const SLOW_NOW: Duration = Duration::from_secs(30);
 /// Tailwind's `lg:`, in zoomed CSS pixels of the window's content.
 const WIDE: f32 = 1024.0;
 const MAC: bool = cfg!(target_os = "macos");
-/// `PIN_SLOTS`: (left, top) fractions of the page.
-const PIN_SLOTS: [(f32, f32); 3] = [(0.57, 0.26), (0.27, 0.50), (0.66, 0.47)];
+/// Where each pin sits: the band above the search or the one under the pills, and (left, top)
+/// fractions of that band, so a pin never lands on the search, the pills or the no-docs note.
+const PIN_SLOTS: [(Band, f32, f32); 3] = [
+    (Band::Upper, 0.57, 0.5),
+    (Band::Lower, 0.22, 0.35),
+    (Band::Lower, 0.68, 0.7),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Band {
+    Upper,
+    Lower,
+}
 /// `PANEL_SCRIM`'s stops: (position, surface opacity).
 const SCRIM: [(f32, f32); 8] = [
     (0.0, 0.0),
@@ -557,7 +568,7 @@ impl Dashboard {
             .pt(zpx(28.0))
             .pb(zpx(24.0))
             .child(self.header(home, t))
-            .child(spacer(16.0, 1.0))
+            .child(self.band(spacer(16.0, 1.0), Band::Upper, &home.pins, t))
             .when_some(home.pills.as_ref(), |el, pills| {
                 el.child(
                     div()
@@ -584,7 +595,7 @@ impl Dashboard {
                         }),
                 )
             })
-            .child(spacer(24.0, 1.5))
+            .child(self.band(spacer(24.0, 1.5), Band::Lower, &home.pins, t))
             .when_some(home.panels.as_ref(), |el, panels| {
                 el.child(self.panels(panels, t, zoom))
             });
@@ -598,9 +609,6 @@ impl Dashboard {
             .child(self.knowledge.clone())
             .when(home.scrim, |el| {
                 el.child(tracked("dashboard:scrim", scrim(t)))
-            })
-            .when(self.wide && !home.pins.is_empty(), |el| {
-                el.child(self.pins(&home.pins, t))
             })
             .when_some(centred, |el, search| {
                 el.child(
@@ -693,52 +701,58 @@ impl Dashboard {
 
     /// Below the content: its actions, search, pills and panels block the mouse, as their
     /// `pointer-events-auto` does over Tauri's pins.
-    fn pins(&self, pins: &[Pin], t: Tokens) -> Div {
-        let pins = pins.iter().zip(PIN_SLOTS).map(|(pin, (left, top))| {
-            let key = format!("dashboard:pin:{}", pin.id);
-            let border = pin
-                .border
-                .map_or(t.edge, |tone| color(tone, &t).opacity(0.3));
-            let open = open_workstream(
-                pin.project_path.clone(),
-                pin.id.clone(),
-                pin.session_id.clone(),
-            );
-            let button = div()
-                .id(SharedString::from(key.clone()))
-                .block_mouse_except_scroll()
-                .relative()
-                .flex()
-                .items_center()
-                .gap(zpx(6.0))
-                .rounded_full()
-                .border_1()
-                .border_color(border)
-                .bg(t.panel.opacity(0.7))
-                .px(zpx(10.0))
-                .py(zpx(4.0))
-                .typed(Type::UiSm)
-                .text_color(t.ink_dim)
-                .cursor_pointer()
-                .hover(move |s| s.text_color(t.ink))
-                .child(dot(
-                    format!("{key}:dot"),
-                    6.0,
-                    color(pin.tone, &t),
-                    pin.pulse && !self.still,
-                ))
-                .child(div().max_w(zpx(240.0)).truncate().child(pin.label.clone()));
-            // `-translate-y-1/2`: a zero-height row centres the pin on its slot's line.
-            div()
-                .absolute()
-                .left(relative(left))
-                .top(relative(top))
-                .h(zpx(0.0))
-                .flex()
-                .items_center()
-                .child(tracked(key, on_click(button, &self.nav, open)))
-        });
-        div().absolute().inset_0().children(pins)
+    fn band(&self, spacer: Div, band: Band, pins: &[Pin], t: Tokens) -> Div {
+        let pins = pins
+            .iter()
+            .zip(PIN_SLOTS)
+            .filter(|(_, (b, ..))| self.wide && *b == band)
+            .map(|(pin, (_, left, top))| self.pin(pin, left, top, t));
+        spacer.relative().children(pins)
+    }
+
+    fn pin(&self, pin: &Pin, left: f32, top: f32, t: Tokens) -> Div {
+        let key = format!("dashboard:pin:{}", pin.id);
+        let border = pin
+            .border
+            .map_or(t.edge, |tone| color(tone, &t).opacity(0.3));
+        let open = open_workstream(
+            pin.project_path.clone(),
+            pin.id.clone(),
+            pin.session_id.clone(),
+        );
+        let button = div()
+            .id(SharedString::from(key.clone()))
+            .block_mouse_except_scroll()
+            .relative()
+            .flex()
+            .items_center()
+            .gap(zpx(6.0))
+            .rounded_full()
+            .border_1()
+            .border_color(border)
+            .bg(t.panel.opacity(0.7))
+            .px(zpx(10.0))
+            .py(zpx(4.0))
+            .typed(Type::UiSm)
+            .text_color(t.ink_dim)
+            .cursor_pointer()
+            .hover(move |s| s.text_color(t.ink))
+            .child(dot(
+                format!("{key}:dot"),
+                6.0,
+                color(pin.tone, &t),
+                pin.pulse && !self.still,
+            ))
+            .child(div().max_w(zpx(240.0)).truncate().child(pin.label.clone()));
+        // `-translate-y-1/2`: a zero-height row centres the pin on its slot's line.
+        div()
+            .absolute()
+            .left(relative(left))
+            .top(relative(top))
+            .h(zpx(0.0))
+            .flex()
+            .items_center()
+            .child(tracked(key, on_click(button, &self.nav, open)))
     }
 
     fn panels(&self, panels: &Panels, t: Tokens, zoom: f32) -> Div {

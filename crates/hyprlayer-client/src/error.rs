@@ -70,7 +70,7 @@ impl From<CoreError> for AppError {
     fn from(err: CoreError) -> Self {
         Self {
             code: err.code().to_string(),
-            message: err.to_string(),
+            message: err.message(),
             remedy: err.remedy(),
             stale_transcript: None,
         }

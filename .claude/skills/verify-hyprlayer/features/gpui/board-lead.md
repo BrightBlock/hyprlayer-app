@@ -16,7 +16,7 @@ EOF
 - **Drive.** `click projects:<path>`, then `board-view-triage|board|table`.
   - Columns are `column:planning|implementing|waiting|review|merged`. A card is `card:<id>`, and its fold is `card-fold:<id>` with `card-child:<id>` below it.
   - `board-new` opens the create dialog.
-- **Pass.** `state.shell.board.view`. `state.shell.board.columns.<col>` lists the workstream ids. `branches` reads "N branches active". `board-page` shows once the project has an active workstream.
+- **Pass.** `state.shell.board.view`. `state.shell.board.columns.<col>` lists the workstream ids. `branches` reads "N branches active", counting distinct branches, so two workstreams on main read "1 branch active". `board-page` shows once the project has an active workstream.
 - **Visual.** Columns line up with no card overflowing its column. A busy column dot has its ring.
 - **Reach.** here. A card's PR summary needs `gh`. A child workstream needs a `create_workstream` through MCP with a parent.
 
