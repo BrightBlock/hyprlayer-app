@@ -1,6 +1,6 @@
 ---
 name: verify-child-notices
-description: Model-check, with TLA+, how a spawned session child's notices come into existence for its spawner. A child's "finished its turn" notice must reach the spawner once, never for a turn the spawner cut short. A question the spawner relayed to the user (source `relay:<child>`) must close when the child's ask ends, and an ask its child exits or is cut with costs the spawner one notice. Use before merging a change to notices.rs (ChildNotices and its halt/take_halt/drop_halt, watch/unwatch, awaiting/awaited/returned/WAIT_GRACE/ChildTurn, relay/take_relay/settle_relay/claim_ends/put_back/forget and its ends; spawn_worker, on_child_event, on_event, resync, notice_asks, notice_turn_end, cut_asks, ask_end, settle_relays, settled, tell_settled, withdraw_relayed_questions, relay_questions, asks_over, withdraw_dead_relays, halting, cut, withdraw_relays, answering), wake.rs's notify_spawner_guarded, caller_ready, deliver, relaying or relayed, spawn.rs's send_message interrupt path, wait_session or the PTY kill and interrupt, dispatch.rs's interrupt_session, kill_session or withdraw_session_relays, sessions' interrupt_marking/kill_marking/SessionActors::cut, or the forwarder's Control::Cut, ActorState::cut, close_turn or announce_revision (closed_turn). Also use whenever a spawner never hears a child's turn end, hears one twice, hears both "exited before its ask was answered" and "finished its turn" for one kill, or a relayed question stays open after the child's ask is gone.
+description: Model-check, with TLA+, how a spawned session child's notices come into existence for its spawner. A child's "finished its turn" notice must reach the spawner once, never for a turn the spawner cut short. A question the spawner relayed to the user (source `relay:<child>`) must close when the child's ask ends, and an ask its child exits or is cut with costs the spawner one notice. Use before merging a change to notices.rs (ChildNotices and its halt/take_halt/drop_halt, watch/unwatch, awaiting/awaited/returned/WAIT_GRACE/ChildTurn, relay/take_relay/settle_relay/claim_ends/put_back/end_told/forget and its ends; spawn_worker, on_child_event, on_event, resync, notice_asks, notice_turn_end, cut_asks, ask_end, settle_relays, settled, tell_settled, withdraw_relayed_questions, relay_questions, asks_over, withdraw_dead_relays, halting, cut, withdraw_relays, answering), wake.rs's notify_spawner_guarded, caller_ready, deliver, relaying or relayed, spawn.rs's send_message interrupt path, wait_session or the PTY kill and interrupt, dispatch.rs's interrupt_session, kill_session or withdraw_session_relays, sessions' interrupt_marking/kill_marking/SessionActors::cut, or the forwarder's Control::Cut, ActorState::cut, close_turn or announce_revision (closed_turn). Also use whenever a spawner never hears a child's turn end, hears one twice, hears both "exited before its ask was answered" and "finished its turn" for one kill, or a relayed question stays open after the child's ask is gone.
 ---
 
 # Verify child notices
@@ -36,7 +36,9 @@ instead of seconds.
   exit, lag and restart. It also models the end of a turn that closes with the
   ask still open, from the child exiting, a kill or another agent's interrupt:
   `notice_turn_end`'s `cut_asks` and `claim_ends`, against the `ends` mark
-  every `settle_relay` spends.
+  every `settle_relay` spends. Another agent's interrupt is two steps: the
+  harness's withdrawal of the ask (a row of its own, `withdrawn: true` on
+  `PermissionResolved` or `QuestionAnswered`), then the close of its turn.
 
 The configs:
 
@@ -50,6 +52,8 @@ The configs:
 | `ChildRelays-old.cfg` | `Old = TRUE`, the code before findings 6 and 7 were fixed. A broken variant: `RelayClosesWithAsk` fails. |
 | `ChildRelays-settle.cfg` | `OldSettle = TRUE`, the code before findings 9 and 10 were fixed. A broken variant: `NoticeOnce` and `NoEarlyWithdraw` fail. |
 | `ChildRelays-end.cfg` | `OldEnd = TRUE`, the code before finding 11 was fixed. A broken variant: `EndNoticeOnce` fails. |
+| `ChildRelays-withdrawn.cfg` | `OldWithdrawn = TRUE`, the code before finding 12 was fixed. A broken variant: `EndNoticeOnce` fails. |
+| `ChildRelays-refused.cfg` | `OldRefused = TRUE`, the code before finding 13 was fixed. A broken variant: `NoticeOnce` and `EndNoticeOnce` fail. |
 
 ## The rules
 
@@ -87,8 +91,8 @@ with `TLC_WORKERS` threads (default a quarter of the cores, at least 2) and a `T
 `PASS`/`FAIL` per rule, compares the list with `expected.txt` and exits non-zero when they differ. TLC's deadlock
 check is on, so `Done` marks the real end states. The whole check took about 20 s with 6 workers on an 18-core Mac.
 `ChildTurnEnds-waits` and `-grace` have about 1.8 million distinct states each, `ChildTurnEnds-old` 480,000,
-`ChildTurnEnds` 173,000, and `ChildRelays`, its `-old` and `-settle` run 492,000, 301,000 and 610,000 (the
-largest clean run of each config; a failing rule's run stops early). `OUT=dir` keeps the logs: each
+`ChildTurnEnds` 173,000, and `ChildRelays` 863,000, `-end` 1.2 million, `-old` 540,000, `-withdrawn` 1.45 million
+and `-refused` 940,000 (the largest clean run of each config; a failing rule's run stops early). `OUT=dir` keeps the logs: each
 failing rule's TLC output is in `$OUT/<Model>.<Rule>/tlc.out`.
 
 **Read failures with the pstack `/statechart` skill.** Run it after `check.sh`
@@ -104,8 +108,9 @@ verdict from `check.sh`.
 ## Findings
 
 Findings 1–8 come from the first version of these models, 9 and 10 from
-splitting the waiter's settle into its take and its tell, and 11 from
-modeling the turn end of a close that leaves an ask open. All are fixed in
+splitting the waiter's settle into its take and its tell, 11 from
+modeling the turn end of a close that leaves an ask open, and 12 and 13 from
+splitting an interrupt's withdrawal from the close of its turn. All are fixed in
 the code. Finding 8 is closed by 6's fix.
 
 1. **A halt mark set after its turn ended swallowed the next real turn end.**
@@ -194,6 +199,46 @@ the code. Finding 8 is closed by 6's fix.
     `settled` reads the
     ask's end from the log (`ask_end`): an Exited after it is the child
     gone, a TurnDone a cut, and a withdrawal waits for its turn's close.
+12. **Another agent's interrupt of a claude or opencode ask cost its spawner
+    two notices.** The log read the withdrawal as an answer. Claude cancels an
+    open `AskUserQuestion` with `control_cancel_request`, and the driver logged
+    that as `QuestionAnswered` with no author, the row a person's answer makes.
+    A permission's cancel was logged withdrawn, but claude then writes the
+    tool's rejection ("The user doesn't want to proceed…") before its
+    `result`, and the deny outcome the driver logs after the withdrawal read
+    as an answer too. Seen live on claude 2.1.345, for both kinds:
+    `control_cancel_request`, the rejected `tool_result`, then
+    `result: error_during_execution`. Opencode's stop closed both of its asks
+    as answered (`PermissionResolved` with `withdrawn: false`, or
+    `QuestionAnswered`). `ask_end` read each as answered, so the settle said
+    "was answered in its own tab", `cut_asks` found no ask, and the turn end
+    sent its reply too. TLC's shortest path on `-withdrawn`: the child asks,
+    the ask's notice reaches the spawner, another agent interrupts, the child
+    exits, the settle reads the withdrawal as answered, the close sends
+    "finished its turn", and both reach the spawner. Fixed:
+    `QuestionAnswered` carries `withdrawn` (serde default, left out when
+    false). Claude's cancel of a question and opencode's stop (`withdrawal`)
+    set it, and `ask_end` reads it as it reads a withdrawn permission. A
+    withdrawn question whose tool then runs (answered over Remote Control)
+    gets a second `QuestionAnswered` with its outcome, as a permission does
+    (`withdrawn_settle`); a rejected one gets none. `ask_end` keeps a
+    withdrawn ask withdrawn through a deny outcome: an interrupt writes the
+    rejection a deny over Remote Control does, so only a run proves an
+    answer, and a Remote Control deny of a child's permission is told at its
+    turn's close as a stop, in one notice. Codex has no such gap: its
+    `serverRequest/resolved` comes after `turn/completed`, so the `TurnDone`
+    has already closed the ask.
+13. **A spawner whose answer was refused after an interrupt was told again
+    when the turn closed.** The first run with 12's split found it, and it
+    held for withdrawn permissions before 12: another agent interrupts while
+    the spawner's relay question is open, the user answers it, the spawner's
+    answer comes back `PromptAnswered` ("already answered or withdrawn"), and
+    `answering` put the relay back with no mark, so the close's `claim_ends`
+    told the end once more. Fixed: on `PromptAnswered`, `end_told` takes the
+    ask's relay and marks its end. Taking the relay matters as well: the next
+    run found that a spent relay left in `relayed` kept
+    `withdraw_dead_relays` from closing a later relay question
+    (`RelayClosesWithAsk`).
 
 ## Does a change touch the verified code?
 

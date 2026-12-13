@@ -501,6 +501,7 @@ impl Translator {
                 self.pending_questions.remove(&request_id);
                 SessionEvent::QuestionAnswered {
                     request_id,
+                    withdrawn: false,
                     by: None,
                 }
             })

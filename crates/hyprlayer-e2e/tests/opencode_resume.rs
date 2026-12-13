@@ -327,7 +327,7 @@ async fn opencode_resume() {
                 json!({ "kind": "permissionResolved", "requestId": "subagent", "allow": true, "withdrawn": false, "by": null }),
                 json!({ "kind": "questionAnswered", "requestId": "question", "by": null }),
                 json!({ "kind": "permissionResolved", "requestId": "permission", "allow": true, "withdrawn": false, "by": null }),
-                json!({ "kind": "permissionResolved", "requestId": "cancelled", "allow": false, "withdrawn": false, "by": null }),
+                json!({ "kind": "permissionResolved", "requestId": "cancelled", "allow": false, "withdrawn": true, "by": null }),
             ],
         json!({ "closed": closed }),
     );
