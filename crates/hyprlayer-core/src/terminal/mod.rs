@@ -6,7 +6,7 @@ pub mod text;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -61,6 +61,8 @@ type Size = (u16, u16);
 /// same bytes.
 struct OutputRing {
     inner: StdMutex<RingInner>,
+    /// Absolute offset already fed to `screen`; updated by the one coalescer thread after `feed`.
+    fed: AtomicU64,
     tail_tx: watch::Sender<u64>,
     screen: Arc<Screen>,
 }
@@ -92,6 +94,7 @@ impl OutputRing {
                 sizes: VecDeque::from([(0, size)]),
                 exited: None,
             }),
+            fed: AtomicU64::new(0),
             tail_tx,
             screen,
         }
@@ -115,8 +118,10 @@ impl OutputRing {
             }
             tail
         };
-        // Outside the lock, before the wakeup: one thread pushes, so order holds and a woken reader sees it.
+        // Outside the lock, before `fed` and the wakeup: one thread pushes, so order holds and
+        // `advance` never moves a reader's cursor past bytes `screen` hasn't seen yet.
         self.screen.feed(flush);
+        self.fed.store(tail, Ordering::Release);
         self.tail_tx.send_replace(tail);
     }
 
@@ -156,16 +161,20 @@ impl OutputRing {
         self.tail_tx.send_replace(tail);
     }
 
-    // `next_event` without copying: `true` when output moved the cursor, `false` once exited.
+    // `next_event` without copying: `true` when output has reached `screen` past `cursor`, `false` once exited.
     fn advance(&self, cursor: &mut u64) -> Option<bool> {
         let inner = self.inner.lock().unwrap();
+        let fed = self.fed.load(Ordering::Acquire);
         *cursor = (*cursor).max(inner.head);
-        let tail = inner.tail();
-        if *cursor < tail {
-            *cursor = tail;
+        if *cursor < fed {
+            *cursor = fed;
             return Some(true);
         }
-        inner.exited.map(|_| false)
+        if *cursor == inner.tail() {
+            inner.exited.map(|_| false)
+        } else {
+            None
+        }
     }
 
     // One lock for cursor and wakeup, so nothing lands between snapshot and stream.
