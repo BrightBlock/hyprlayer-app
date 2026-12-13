@@ -11,7 +11,7 @@ use crate::runtime::ports::ProviderHttpRequest;
 
 use super::HyprlayerRuntime;
 
-const CHANGELOG_URL: &str = "https://brightblock.ai/hyprlayer/updates/changelog.json";
+const CHANGELOG_URL: &str = "https://www.hyprlayer.dev/updates/changelog.json";
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 
