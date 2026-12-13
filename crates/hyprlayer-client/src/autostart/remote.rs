@@ -9,16 +9,24 @@
 
 use hyprlayer_server::APP_IDENTIFIER;
 
-use super::{render_launchd_plist, render_systemd_unit, sh_quote, Status};
+use super::{render_launchd_plist, render_systemd_unit, sh_quote, Status, LAUNCHD_EXIT};
 use crate::hosts::Host;
 use crate::ssh::{RemoteScript, Ssh};
 use crate::supervisor;
 
-const LAUNCHER: &str = "#!/bin/sh\n\
-    # Written by Hyprlayer. It starts the server version named in target, which Hyprlayer\n\
-    # rewrites at each server update. Turn it off in Hyprlayer's Settings, Servers.\n\
-    r=\"$HOME/.hyprlayer/server\"\n\
-    exec \"$r/$(cat \"$r/autostart/target\")/hyprlayer-server\" serve\n";
+/// systemd gets the server in the shell's place; launchd gets the shell's mapped exit.
+fn launcher() -> String {
+    format!(
+        "#!/bin/sh\n\
+         # Written by Hyprlayer. It starts the server version named in target, which Hyprlayer\n\
+         # rewrites at each server update. Turn it off in Hyprlayer's Settings, Servers.\n\
+         r=\"$HOME/.hyprlayer/server\"\n\
+         b=\"$r/$(cat \"$r/autostart/target\")/hyprlayer-server\"\n\
+         [ \"$(uname -s)\" = Darwin ] || exec \"$b\" serve\n\
+         \"$b\" serve\n\
+         {LAUNCHD_EXIT}"
+    )
+}
 
 const MARK: &str = "@autostart";
 
@@ -52,6 +60,8 @@ pub fn script(on: bool, running: Option<&str>) -> String {
     if !on {
         return format!(
             "r=\"$HOME/.hyprlayer/server\"; n='{n}'; {unit_dir}; \
+             if [ \"$(uname -s)\" = Darwin ]; then for d in gui user; do \
+             launchctl bootout \"$d/$(id -u)/$n\" >/dev/null 2>&1; done; fi; \
              rm -f \"$HOME/Library/LaunchAgents/$n.plist\" \"$u/default.target.wants/$n.service\" \"$u/$n.service\"; \
              command -v systemctl >/dev/null 2>&1 && systemctl --user daemon-reload >/dev/null 2>&1; \
              rm -rf \"$r/autostart\"; echo '{MARK} off'"
@@ -96,7 +106,7 @@ pub fn script(on: bool, running: Option<&str>) -> String {
          if [ -e \"/var/lib/systemd/linger/$(id -un)\" ] || loginctl enable-linger >/dev/null 2>&1; \
          then echo '{MARK} boot'; else echo \"{MARK} login $(id -un)\"; fi;; \
          esac",
-        launcher = sh_quote(LAUNCHER),
+        launcher = sh_quote(&launcher()),
         plist = sh_quote(&plist),
         unit = sh_quote(&unit),
     )
