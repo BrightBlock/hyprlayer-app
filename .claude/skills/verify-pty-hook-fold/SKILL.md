@@ -349,7 +349,9 @@ The GPUI feature map's spot check of `2d32b3520` (`PtyReopen`):
     (`--session-id <new>`). Tauri's tab keeps it (`ptyAgent.sessionId`). Now
     the tab keeps every session its agent reports (`TabSpec.session`, written
     by `agent.rs` `follow_session`) and a reopened view starts from it.
-    `PtyReopen-tab-forgets` fails `ResumesItsConversation`.
+    `PtyReopen-tab-forgets` fails `ResumesItsConversation`, and `OneAgent`
+    too: a fresh Restart while the server still brings the old agent back
+    replaces nothing.
 19. **Was a bug (server): after a server restart, an opencode agent came back
     in a fresh conversation with no reply.** The server's relaunch resumed
     only a conversation `session_exists` found on disk, and it finds none for
@@ -361,7 +363,9 @@ The GPUI feature map's spot check of `2d32b3520` (`PtyReopen`):
     same check looked for codex rollouts under `~/.codex` whatever
     `CODEX_HOME` said; it reads the runtime's `codex_home` now. A claude whose
     transcript is gone still starts fresh with no reply, as it should.
-    `PtyReopen-unseen-fresh` fails `ResumesItsConversation`.
+    `PtyReopen-unseen-fresh` fails `ResumesItsConversation`, and `OneAgent`
+    too: the fresh relaunch moved the agent to a new id, so a Restart already
+    in flight on the old one found no holder to supersede.
 20. **Was a bug (server): a Restart resuming a conversation no row holds
     showed no reply.** An agent that exits on its own drops its row
     (`release`), so a later Restart's launch had nothing to take the reply
@@ -597,8 +601,10 @@ also takes the session claude's first statusLine names before its
      its thread (drop `psid = x.s` in `Land`'s `"usage"` arm).
    - `PtyReopen`: each mutation config is a break of the code config:
      `-launch-session` (`Follows = FALSE`) fails `OneAgent`,
-     `ResumesItsConversation` and `KeepsItsReply`; `-close-first`
-     (`HandOver = FALSE`) fails `OpenTabsComeBack` and `KeepsItsReply`;
+     `ClosedStaysDown` and `ResumesItsConversation`; `-close-first`
+     (`HandOver = FALSE`) fails `OpenTabsComeBack`. Both passed
+     `KeepsItsReply` once a launch no row holds read its transcript's reply
+     (finding 20);
      `-idle-stays` fails `OpenTabsComeBack`; `-unlocked` fails `OneAgent`;
      `-tab-forgets` and `-unseen-fresh` fail `ResumesItsConversation`;
      `-no-transcript` fails `KeepsItsReply`.
