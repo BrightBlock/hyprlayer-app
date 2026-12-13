@@ -92,6 +92,10 @@ enum Msg {
         title: String,
         error: UiError,
     },
+    /// A matching-build server dropped the connection during `attach` (e.g., mid-restart).
+    TransientDrop {
+        generation: u64,
+    },
     Event(u64, RuntimeEvent),
     Missed(u64),
     Ended(u64),
@@ -117,6 +121,8 @@ pub struct Connection {
     pacer_gen: u64,
     /// Next index in `RECONNECT_DELAYS`; only advances once a failed attempt schedules the next retry.
     pacer_step: usize,
+    /// Consecutive transient drops during `attach` from `Connecting`, so launch can't spin forever.
+    transient_drops: u32,
     terminal: TerminalTheme,
     transcript_sync: bool,
     connects: u64,
@@ -148,6 +154,7 @@ impl Connection {
             pacer: None,
             pacer_gen: 0,
             pacer_step: 0,
+            transient_drops: 0,
             terminal,
             transcript_sync: false,
             connects: 0,
@@ -261,37 +268,56 @@ impl Connection {
             } else {
                 config.ssh.batch()
             };
-            let outcome =
-                supervisor::connect(&config.target, &paths.config, &paths.data, &paths.log, &ssh)
-                    .await;
-            let failed = match outcome {
-                Outcome::Connected { client, outdated } => {
-                    match attach(&client, &config, terminal).await {
-                        Ok(transcript_sync) => {
-                            // Before the relay starts, so its `Ended` can't overtake the attach.
-                            let _ = tx.send(Msg::Attached {
-                                generation,
-                                client: client.clone(),
-                                outdated,
-                                transcript_sync,
-                            });
-                            relay(&tx, generation, &client);
-                            return;
+            let mut retries = 0u32;
+            let msg = loop {
+                let outcome = supervisor::connect(
+                    &config.target,
+                    &paths.config,
+                    &paths.data,
+                    &paths.log,
+                    &ssh,
+                )
+                .await;
+                match outcome {
+                    Outcome::Connected { client, outdated } => {
+                        match attach(&client, &config, terminal, outdated).await {
+                            Ok(transcript_sync) => {
+                                // Before the relay starts, so its `Ended` can't overtake the attach.
+                                let _ = tx.send(Msg::Attached {
+                                    generation,
+                                    client: client.clone(),
+                                    outdated,
+                                    transcript_sync,
+                                });
+                                relay(&tx, generation, &client);
+                                return;
+                            }
+                            Err(AttachError::Disconnected) if retries < 2 => {
+                                retries += 1;
+                                tokio::time::sleep(Duration::from_millis(200)).await;
+                            }
+                            Err(AttachError::Disconnected) => {
+                                break Msg::TransientDrop { generation };
+                            }
+                            Err(AttachError::Incompatible(error)) => {
+                                break Msg::Failed {
+                                    generation,
+                                    title: "Can't use this server".into(),
+                                    error,
+                                };
+                            }
                         }
-                        Err(error) => Msg::Failed {
+                    }
+                    Outcome::Blocked { title, error } => {
+                        break Msg::Failed {
                             generation,
-                            title: "Can't use this server".into(),
-                            error,
-                        },
+                            title,
+                            error: error.into(),
+                        };
                     }
                 }
-                Outcome::Blocked { title, error } => Msg::Failed {
-                    generation,
-                    title,
-                    error: error.into(),
-                },
             };
-            let _ = tx.send(failed);
+            let _ = tx.send(msg);
         });
     }
 
@@ -345,6 +371,7 @@ impl Connection {
                 self.halted = None;
                 self.stop_pacer();
                 self.pacer_step = 0;
+                self.transient_drops = 0;
                 self.client = Some(client);
                 self.transcript_sync = transcript_sync;
                 self.connects += 1;
@@ -358,6 +385,7 @@ impl Connection {
                 error,
             } if generation == self.generation => {
                 self.attempting = false;
+                self.transient_drops = 0;
                 let halt = Halt::for_code(&error.code);
                 let launch_sign_in = error.code == "remote_sign_in_required"
                     && matches!(self.status, Status::Connecting)
@@ -388,6 +416,31 @@ impl Connection {
                     (false, false) => false,
                 };
                 if !immediate && self.halted.is_none() {
+                    self.schedule_pacer();
+                }
+                cx.notify();
+            }
+            Msg::TransientDrop { generation } if generation == self.generation => {
+                self.attempting = false;
+                if matches!(self.status, Status::Connecting) {
+                    self.transient_drops = self.transient_drops.saturating_add(1);
+                    if self.transient_drops >= 5 {
+                        self.status = Status::Blocked {
+                            title: "Hyprlayer cannot start".into(),
+                            error: UiError {
+                                code: "server_unavailable".into(),
+                                message: "The Hyprlayer server stopped while connecting.".into(),
+                                remedy: Some(
+                                    "Hyprlayer will keep retrying, or choose Relaunch.".into(),
+                                ),
+                            },
+                        };
+                    }
+                }
+                if std::mem::take(&mut self.retry_queued) {
+                    self.retry(cx);
+                } else if self.halted.is_none() {
+                    self.pacer_step = 0;
                     self.schedule_pacer();
                 }
                 cx.notify();
@@ -475,12 +528,19 @@ fn relay(tx: &UnboundedSender<Msg>, generation: u64, client: &Arc<RpcClient>) {
     });
 }
 
+enum AttachError {
+    /// A matching-build server closed the connection during attach (e.g., shutting down to restart).
+    Disconnected,
+    Incompatible(UiError),
+}
+
 /// What `attach_client` does in the Tauri shell, on launch and on every reconnect.
 async fn attach(
     client: &RpcClient,
     config: &Config,
     terminal: TerminalTheme,
-) -> Result<bool, UiError> {
+    outdated: bool,
+) -> Result<bool, AttachError> {
     let overlay = env_overlay(&config.target, terminal.dark);
     log::info!(
         "sending the server {}",
@@ -502,14 +562,21 @@ async fn attach(
             capabilities,
         ),
     );
-    // The handshake passed but the first request did not: a build this app cannot talk to.
+    // A drop on the first request from a matching build means the server exited mid-attach (for
+    // example during a restart); only a mismatched/outdated build is reported as incompatible.
     if let Err(e) = root {
         if e.code == "server_disconnected" {
-            return Err(supervisor::incompatible_server_error(match &config.target {
-                Target::LocalProfile(data) => data,
-                Target::Own | Target::Remote(_) => &config.paths.data,
-            })
-            .into());
+            if !outdated {
+                log::warn!("the server disconnected during attach; retrying");
+                return Err(AttachError::Disconnected);
+            }
+            return Err(AttachError::Incompatible(
+                supervisor::incompatible_server_error(match &config.target {
+                    Target::LocalProfile(data) => data,
+                    Target::Own | Target::Remote(_) => &config.paths.data,
+                })
+                .into(),
+            ));
         }
         log::warn!("could not fetch the worktree root: {}", e.message);
     }

@@ -1104,7 +1104,8 @@ impl Dashboard {
                     .child(
                         div()
                             .flex_none()
-                            .w(zpx(32.0))
+                            .min_w(zpx(32.0))
+                            .whitespace_nowrap()
                             .text_right()
                             .typed(Type::Meta)
                             .text_color(t.ink_dim)

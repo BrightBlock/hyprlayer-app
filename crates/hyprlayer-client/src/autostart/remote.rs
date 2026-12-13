@@ -61,7 +61,9 @@ pub fn script(on: bool, running: Option<&str>) -> String {
         return format!(
             "r=\"$HOME/.hyprlayer/server\"; n='{n}'; {unit_dir}; \
              if [ \"$(uname -s)\" = Darwin ]; then for d in gui user; do \
-             launchctl bootout \"$d/$(id -u)/$n\" >/dev/null 2>&1; done; fi; \
+             launchctl bootout \"$d/$(id -u)/$n\" >/dev/null 2>&1; done; \
+             elif command -v systemctl >/dev/null 2>&1; then \
+             systemctl --user disable --now \"$n.service\" >/dev/null 2>&1; fi; \
              rm -f \"$HOME/Library/LaunchAgents/$n.plist\" \"$u/default.target.wants/$n.service\" \"$u/$n.service\"; \
              command -v systemctl >/dev/null 2>&1 && systemctl --user daemon-reload >/dev/null 2>&1; \
              rm -rf \"$r/autostart\"; echo '{MARK} off'"
@@ -131,8 +133,8 @@ pub fn parse(stdout: &str) -> Status {
     }
 }
 
-/// Installs or removes `host`'s service to match `on`, pointed at `running`. Never starts or
-/// stops the host's server.
+/// Installs or removes `host`'s service to match `on`, pointed at `running`. Installing never
+/// starts a server; removing stops the service's running server (matching local autostart).
 pub async fn apply(host: &Host, ssh: &Ssh, on: bool, running: Option<&str>) -> Status {
     let running = running.filter(|v| crate::provision::shell_safe(v));
     match supervisor::ssh_capture(host, &RemoteScript::sh(&script(on, running)), ssh).await {

@@ -822,7 +822,9 @@ pub fn local_servers(hosts: &Entity<Hosts>, cx: &App) -> Option<AnyElement> {
                         .truncate()
                         .typed(Type::Body)
                         .text_color(t.ink)
-                        .child(server.name.clone()),
+                        .child(domain::local_profile_label(std::path::Path::new(
+                            &server.data_dir,
+                        ))),
                 )
                 .child(
                     div()
