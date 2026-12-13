@@ -31,9 +31,10 @@ use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
 use serde_json::{json, Value};
 
 use self::model::{
-    agent_meta, agent_rows, claude_models, dirty, duplicate_agent, folder_list, is_draft,
-    is_managed, new_agent, overlay_for, saved_library, short_description, stages_for_phase,
-    system_folder_of, AgentRow, Draft, EditorTab, Folders, ModelOption, Working, NEW_AGENT_PATH,
+    agent_meta, agent_rows, claude_models, dirty, duplicate_agent, folder_list, is_complete,
+    is_draft, is_managed, new_agent, overlay_for, saved_library, short_description,
+    stages_for_phase, system_folder_of, AgentRow, Draft, EditorTab, Folders, ModelOption, Working,
+    NEW_AGENT_PATH,
 };
 pub use self::model::{is_system, visible_agents, AgentTab};
 use self::parts::{context_menu, folder_color, ComboEvent, FolderCombo};
@@ -447,7 +448,7 @@ impl AgentLibrary {
         };
         if self.saving
             || is_managed(&now.agent)
-            || now.agent.name.trim().is_empty()
+            || !is_complete(&now.agent)
             || !self.is_dirty(&now, &base, &library)
         {
             return;

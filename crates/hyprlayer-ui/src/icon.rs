@@ -117,6 +117,8 @@ pub enum Key {
     Sidebar,
     Skill,
     Star,
+    /// A pinned item's star, filled.
+    Pinned,
     Stop,
     Tasks,
     Terminal,
@@ -262,6 +264,7 @@ const HAMMER: &[u8] = include_bytes!("../assets/icons/hammer.svg");
 const KEYBOARD: &[u8] = include_bytes!("../assets/icons/keyboard.svg");
 /// `Icon.tsx`'s `FILLED`: stop is a solid square.
 const SQUARE_FILLED: &[u8] = include_bytes!("../assets/icons/square-filled.svg");
+const STAR_FILLED: &[u8] = include_bytes!("../assets/icons/star-filled.svg");
 const CIRCLE_FILLED: &[u8] = include_bytes!("../assets/icons/circle-filled.svg");
 const WRENCH: &[u8] = include_bytes!("../assets/icons/wrench.svg");
 const LAYOUT_GRID: &[u8] = include_bytes!("../assets/icons/layout-grid.svg");
@@ -400,6 +403,7 @@ impl Key {
             Self::Sidebar => IconName::PanelLeft,
             Self::Skill => return Source::Data(SPARKLE),
             Self::Star => IconName::Star,
+            Self::Pinned => return Source::Data(STAR_FILLED),
             Self::Stop => return Source::Data(SQUARE_FILLED),
             Self::Tasks => return Source::Data(LIST_CHECKS),
             Self::Terminal => return Source::Data(TERMINAL),

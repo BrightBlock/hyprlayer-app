@@ -363,7 +363,7 @@ impl LibraryPage {
                         div()
                             .typed(Type::Meta)
                             .text_color(t.ink_4)
-                            .child(c.projects.len().to_string()),
+                            .child(c.total.to_string()),
                     )
                 })
                 .child(
@@ -438,8 +438,8 @@ impl LibraryPage {
                 let badge = pinned.then(|| {
                     div()
                         .flex_none()
-                        .text_color(t.ink_4)
-                        .child(icon(Key::Star, Size::Xs))
+                        .text_color(t.ink_dim)
+                        .child(icon(Key::Pinned, Size::Xs))
                         .into_any_element()
                 });
                 tracked(
@@ -486,7 +486,10 @@ impl LibraryPage {
                     "library-all-projects",
                     false,
                     icon(Key::More, Size::Sm).into_any_element(),
-                    format!("All {} projects", all.len()),
+                    match all.len() {
+                        1 => "1 project".to_string(),
+                        n => format!("All {n} projects"),
+                    },
                     None,
                     Some(icon(Key::ChevronRight, Size::Xs).into_any_element()),
                     t,
@@ -592,7 +595,7 @@ impl LibraryPage {
                             this.toggle_pin(&name, cx);
                             cx.stop_propagation();
                         }))
-                        .child(icon(Key::Star, Size::Xs))
+                        .child(icon(if pinned { Key::Pinned } else { Key::Star }, Size::Xs))
                 });
                 tracked(
                     id.clone(),

@@ -685,6 +685,18 @@ impl LibraryPage {
     }
 
     /// Changes the search, re-keys the reads, and remembers it as `useLibraryScope` does.
+    /// The no-match state's way out: search text and filters go, the box and scope stay.
+    pub fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.tag_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.update(cx, |s| {
+            s.q.clear();
+            s.filters = Default::default();
+        });
+    }
+
     pub fn update(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Search)) {
         self.apply_search(false, cx, change);
     }
@@ -994,7 +1006,7 @@ impl LibraryPage {
                 .collect();
             json!({
                 "title": self.search.library_box().label,
-                "subtitle": super::list::subtitle(r),
+                "subtitle": super::list::subtitle(r, self.search.narrowed()),
                 "total": r.total,
                 "projects": r.projects,
                 "unread": r.unread,

@@ -607,7 +607,10 @@ impl DocDetail {
         let written = (field == Field::Author)
             .then(|| self.written_by(cx))
             .flatten();
+        // An input's `overflow_hidden` drops its minimum height to zero, so without `flex_none`
+        // the rows shrink inside the scrolling rail and the last ones fall out of reach.
         div()
+            .flex_none()
             .flex()
             .flex_col()
             .child(

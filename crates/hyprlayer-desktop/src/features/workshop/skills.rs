@@ -230,11 +230,16 @@ pub fn token_line(s: &SkillFile) -> String {
     )
 }
 
+/// A skill's files: SKILL.md and what it bundles.
+pub fn file_count(s: &SkillFile) -> usize {
+    s.assets.len() + 1
+}
+
 pub fn skill_meta(s: &SkillFile) -> String {
     format!(
         "SKILL.md {} · {} · /{}",
         format_bytes(s.bytes),
-        plural(s.assets.len(), "file"),
+        plural(file_count(s), "file"),
         s.slash_name
     )
 }

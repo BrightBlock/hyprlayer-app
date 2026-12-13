@@ -379,12 +379,16 @@ pub fn list_agents(
 
 pub fn render_agent(original: &str, agent: &AgentFile) -> Result<String> {
     let current = parse_agent(Path::new(&agent.path), &agent.source, original);
+    let written = crate::docs::frontmatter::parse(original).fm.extra;
     let mut patch = FmPatch::default();
+    // Claude Code skips an agent file whose frontmatter lacks `name` or
+    // `description`, so a key parse_agent filled from the file stem is written.
     for (key, was, now) in [
         (KEY_NAME, &current.name, &agent.name),
         (KEY_DESCRIPTION, &current.description, &agent.description),
     ] {
-        if was != now {
+        let missing = written.get(key).is_none_or(|v| v.trim().is_empty());
+        if was != now || (missing && !now.is_empty()) {
             patch.set.push((key.into(), FmValue::Str(now.clone())));
         }
     }

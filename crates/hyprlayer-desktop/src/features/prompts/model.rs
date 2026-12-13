@@ -573,21 +573,12 @@ fn too_large() -> UiError {
     AppError::from(CoreError::PromptsFileTooLarge).into()
 }
 
-/// `write_prompt_export`'s rule: keep `.hlprompts`, add it when there is no extension, refuse
-/// any other.
-pub fn export_path(path: &Path) -> Result<PathBuf, UiError> {
-    let ext = format!(".{PROMPTS_FILE_EXT}");
-    if path.to_string_lossy().ends_with(&ext) {
-        Ok(path.to_path_buf())
-    } else if path.extension().is_some() {
-        Err(AppError::from(CoreError::PromptsFileInvalid {
-            detail: format!("Prompt exports must use the .{PROMPTS_FILE_EXT} extension."),
-        })
-        .into())
-    } else {
-        let mut out = path.as_os_str().to_owned();
-        out.push(&ext);
-        Ok(PathBuf::from(out))
+/// The picked path as typed when it has an extension (import reads the contents, not the name),
+/// else with `.hlprompts` added.
+pub fn export_path(path: &Path) -> PathBuf {
+    match path.extension() {
+        Some(_) => path.to_path_buf(),
+        None => path.with_extension(PROMPTS_FILE_EXT),
     }
 }
 
@@ -596,7 +587,7 @@ pub fn write_export(path: &Path, contents: &str) -> Result<PathBuf, UiError> {
     if contents.len() as u64 > MAX_PROMPTS_FILE_BYTES {
         return Err(too_large());
     }
-    let path = export_path(path)?;
+    let path = export_path(path);
     std::fs::write(&path, contents.as_bytes())
         .map_err(|e| AppError::internal(format!("write {}: {e}", path.display())))?;
     Ok(path)
