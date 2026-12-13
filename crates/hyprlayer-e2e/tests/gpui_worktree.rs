@@ -266,7 +266,7 @@ fn gpui_worktree() {
     j.guard(
         "the tab is titled by the file, badged working, and paints every row a fresh diff gives",
         opened
-            && active(&d).1 == "edit.rs"
+            && active(&d).1 == "edit.rs · diff"
             && tab["badge"] == json!("working")
             && tab["view"]["mode"] == json!("unified")
             && painted_rows(&tab) == unified,
