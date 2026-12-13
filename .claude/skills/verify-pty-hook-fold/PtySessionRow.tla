@@ -7,7 +7,8 @@
 (* restart resume. Each datum is tagged with the session it came from (0: none). *)
 (* A codex with its app-server (Remote) learns of /new's thread from thread/started *)
 (* (codex_remote.rs notified → thread_started) and its context from tokenUsage.    *)
-(* An embedded one's resume is seen up once its composer shows (watch_resumed_codex). *)
+(* A codex launch, and an embedded one's resume, is seen up once its composer shows    *)
+(* (watch_codex_tui).                                                                 *)
 EXTENDS Integers, Sequences, FiniteSets
 
 CONSTANTS
@@ -60,12 +61,16 @@ TypeOK ==
   /\ nudge \in BOOLEAN /\ saved \in RecType /\ row \in RecType
   /\ verdict \in {"none", "resumed", "reopened", "skipped"}
 
+\* codex (0.174) fires no hook before its first prompt, so a launch's server watches its screen
+\* for the composer (terminals.rs → watch_codex_tui → tui_up).
+Launched(s) == IF ~Claude THEN {[k |-> "shown", s |-> s, tag |-> 0]} ELSE {}
+
 Init ==
   /\ alive = TRUE /\ sess = 1 /\ began = FALSE /\ turn = "idle" /\ owed = FALSE
   /\ up = TRUE /\ live = TRUE /\ st = "Starting"
   /\ psid = 0 /\ reply = 0 /\ tasks = 0 /\ ctx = 0 /\ nudge = FALSE
   /\ saved = Rec(FALSE, 0, 0, 0, 0) /\ row = Rec(FALSE, 0, 0, 0, 0) /\ resumes = 0
-  /\ pipe = <<>> /\ side = {} /\ queue = <<>>
+  /\ pipe = <<>> /\ side = Launched(1) /\ queue = <<>>
   /\ cutSess = 0 /\ begun = 0 /\ lastSess = 0 /\ resumedSess = 0 /\ verdict = "none" /\ turns = 0 /\ restarts = 0
 
 AgentReady == Async \/ pipe = <<>>
@@ -174,8 +179,8 @@ Land ==
             \* loaded_resume): thread_started with the session it holds, so no clear.
             [] x.k = "loaded" /\ psid = x.s ->
                  Save(IF st \in {"Starting", "Exited"} THEN "Idle" ELSE st, psid, reply, tasks, ctx)
-            \* An embedded codex's resume, once its composer shows past any prompt over it
-            \* (pty_agents.rs watch_resumed_codex → tui_up): Starting goes Idle, nothing else.
+            \* A codex launch or an embedded one's resume, once its composer shows past any prompt
+            \* over it (pty_agents.rs watch_codex_tui → tui_up): Starting goes Idle, nothing else.
             [] x.k = "shown" ->
                  Save(IF st = "Starting" THEN "Idle" ELSE st, psid, reply, tasks, ctx)
             [] OTHER -> UNCHANGED <<st, psid, reply, tasks, ctx, nudge, saved, queue>>
@@ -290,7 +295,7 @@ Down(graceful) ==
 \* (record_pty_resume), launches `--resume <row's session>`, and terminals.rs:696-732 seeds the
 \* entry from the row with the nudge owed. A codex with its app-server follows the thread it
 \* resumes (CodexRemote::resume), and learns when the TUI has loaded it; an embedded one's
-\* server watches its screen for the composer (terminals.rs → watch_resumed_codex).
+\* server watches its screen for the composer (terminals.rs → watch_codex_tui).
 Resumed == IF Remote THEN "loaded" ELSE "shown"
 Up ==
   /\ ~up
@@ -312,7 +317,7 @@ Up ==
           /\ nudge' = FALSE /\ saved' = row /\ UNCHANGED resumes
           /\ verdict' = "reopened" /\ resumedSess' = row.psid /\ begun' = 0
           /\ side' = IF ~Claude /\ row.psid # 0
-                     THEN {[k |-> Resumed, s |-> row.psid, tag |-> 0]} ELSE {}
+                     THEN {[k |-> Resumed, s |-> row.psid, tag |-> 0]} ELSE Launched(sess')
      ELSE /\ verdict' = "skipped"
           /\ UNCHANGED <<live, alive, sess, began, turn, owed, st, psid, reply, tasks, ctx, nudge, saved,
                          resumes, resumedSess, begun, side>>
@@ -355,6 +360,11 @@ ResumesItsConversation ==
 ResumeSettles ==
   Quiescent /\ live /\ verdict \in {"resumed", "reopened"} /\ resumedSess # 0 /\ turn = "idle"
     /\ (Claude => began) => st # "Starting"
+
+\* A launch at rest whose TUI is up (claude sent SessionStart; codex drew its composer) doesn't
+\* read Starting: codex fires no hook until its first prompt.
+LaunchSettles ==
+  Quiescent /\ live /\ turn = "idle" /\ (Claude => began) => st # "Starting"
 
 \* Not a rule: it must FAIL, which shows a restart resume is reachable, so the two rules above
 \* do not pass for want of one.

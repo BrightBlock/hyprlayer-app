@@ -732,12 +732,12 @@ impl PtyAgents {
         self.publish(entry, terminal_id, &before);
     }
 
-    /// A resumed embedded codex fires no hook before a prompt, so its composer on screen is the
-    /// TUI up: `Starting` goes `Idle`.
-    pub(crate) fn watch_resumed_codex(self: &Arc<Self>, terminal_id: &str) {
+    /// codex (0.174) fires no hook before a session's first prompt, at launch or on an embedded
+    /// resume, so its composer on screen is the TUI up: `Starting` goes `Idle`.
+    pub(crate) fn watch_codex_tui(self: &Arc<Self>, terminal_id: &str) {
         let Some(screen) = lock(&self.entries)
             .get(terminal_id)
-            .and_then(|e| e.codex_screen.clone())
+            .map(|e| e.session.screen())
         else {
             return;
         };
@@ -755,15 +755,17 @@ impl PtyAgents {
         });
     }
 
+    /// The composer shows, so no startup prompt is over it any more either.
     fn tui_up(self: &Arc<Self>, terminal_id: &str) {
         let mut entries = lock(&self.entries);
-        let Some(entry) = entries
-            .get_mut(terminal_id)
-            .filter(|e| e.agent.state == PtyAgentState::Starting)
-        else {
+        let Some(entry) = entries.get_mut(terminal_id).filter(|e| {
+            e.agent.state == PtyAgentState::Starting
+                || (e.startup_prompt && e.agent.state == PtyAgentState::AwaitingPermission)
+        }) else {
             return;
         };
         let before = entry.agent.clone();
+        entry.startup_prompt = false;
         entry.agent.state = PtyAgentState::Idle;
         self.publish(entry, terminal_id, &before);
     }
