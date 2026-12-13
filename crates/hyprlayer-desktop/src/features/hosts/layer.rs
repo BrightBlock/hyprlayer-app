@@ -159,7 +159,7 @@ impl HostsLayer {
         let remote = link.as_ref().and_then(|l| l.host.clone());
         let where_ = link
             .as_ref()
-            .and_then(|l| l.name())
+            .and_then(|l| l.dialog_name())
             .unwrap_or_else(|| "This machine".into());
         let lost = state == Some(LinkState::Lost);
         let error = link.as_ref().and_then(|l| {
@@ -478,12 +478,7 @@ impl HostsLayer {
                         .map(|h| host_name(h).to_string())
                         .unwrap_or_else(|| active.clone()),
                     None => match &file.local_profile {
-                        Some(dir) => hosts
-                            .local_servers
-                            .iter()
-                            .find(|s| &s.data_dir == dir)
-                            .map(|s| s.name.clone())
-                            .unwrap_or_else(|| "another server on this machine".into()),
+                        Some(dir) => domain::local_profile_label(std::path::Path::new(dir)),
                         None => "this machine".into(),
                     },
                 };

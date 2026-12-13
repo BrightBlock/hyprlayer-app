@@ -47,6 +47,7 @@ const MORE_FOOTERS: [&str; 2] = [
 /// The most rows a footer wraps onto: 2.1.345's `/effort` footer takes three at 34 columns.
 const FOOTER_ROWS: usize = 3;
 const MODEL_TITLE: &str = "Select model";
+const EFFORT_TITLE: &str = "Effort";
 const SWITCH_DIALOG: &str = "Switch model?";
 const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
@@ -183,9 +184,7 @@ impl PtyControlService<'_> {
             drive.slide_to(effort).await?;
             drive
                 .key_soon(
-                    |rows| {
-                        effort_slider(rows).and_then(|s| s.selected()).as_deref() == Some(effort)
-                    },
+                    |rows| effort_slider(rows).is_some_and(|s| s.selected() == effort),
                     SESSION_ONLY,
                 )
                 .await?;
@@ -540,27 +539,34 @@ impl Drive {
 
     /// ←/→ one level a press, each read back before the next.
     async fn slide_to(&self, effort: &str) -> Result<()> {
-        let at = |rows: &[String]| effort_slider(rows).and_then(|s| s.selected_index());
         let on = |rows: &[String]| effort_slider(rows).is_some();
+        let at = |rows: &[String]| effort_slider(rows).map(|s| s.selected().to_string());
         let closed = || failed("claude's /effort picker closed");
-        let slider = self.settled_some(effort_slider).await?.ok_or_else(closed)?;
-        let target = slider
-            .levels
-            .iter()
-            .position(|(level, _)| level == effort)
-            .ok_or_else(|| failed(format!("this model has no {effort} effort")))?;
-        let mut now = self.settled_some(at).await?.ok_or_else(closed)?;
-        for _ in 0..slider.levels.len() {
-            if now == target {
+        let missing = || failed(format!("this model has no {effort} effort"));
+        let target = effort_rank(effort).ok_or_else(missing)?;
+        let mut direction: Option<&[u8]> = None;
+        for _ in 0..EFFORT_LEVELS.len() {
+            let slider = self.settled_some(effort_slider).await?.ok_or_else(closed)?;
+            if !slider.may_have(effort) {
+                return Err(missing());
+            }
+            let now = slider.selected();
+            if now == effort {
                 return Ok(());
             }
-            let key = if now > target { LEFT } else { RIGHT };
+            let rank = effort_rank(now).ok_or_else(closed)?;
+            let key = if rank > target { LEFT } else { RIGHT };
+            // Crossing the target means this model skips it (compact form shows one level at a time).
+            if direction.is_some_and(|prev| prev != key) || !slider.can_step(key) {
+                return Err(missing());
+            }
+            direction = Some(key);
             match self.press(key, on, at).await? {
-                Some(moved) if moved != now => now = moved,
+                Some(moved) if moved != now => {}
                 _ => break,
             }
         }
-        if now == target {
+        if self.settled_some(at).await?.as_deref() == Some(effort) {
             return Ok(());
         }
         Err(failed(format!(
@@ -795,25 +801,55 @@ fn row_model(label: &str, hint: &str) -> String {
 }
 
 #[derive(PartialEq)]
-struct EffortSlider {
-    /// Each level with its column on the labels row.
-    levels: Vec<(String, usize)>,
-    /// The `▲` column on the row above.
-    marker: Option<usize>,
+enum EffortSlider {
+    /// Wide slider: each level with its column on the labels row, and `▲` on the row above.
+    Wide {
+        levels: Vec<(String, usize)>,
+        marker: usize,
+    },
+    /// Narrow terminal (~34 cols): `‹ medium ›`, with `‹`/`›` omitted at the ends.
+    Compact {
+        level: String,
+        can_left: bool,
+        can_right: bool,
+    },
 }
 
 impl EffortSlider {
-    fn selected_index(&self) -> Option<usize> {
-        let marker = self.marker?;
-        (0..self.levels.len()).min_by_key(|&i| {
-            let (level, col) = &self.levels[i];
-            (col + level.len() / 2).abs_diff(marker)
-        })
+    fn selected(&self) -> &str {
+        match self {
+            Self::Wide { levels, marker } => (0..levels.len())
+                .min_by_key(|&i| {
+                    let (level, col) = &levels[i];
+                    (col + level.len() / 2).abs_diff(*marker)
+                })
+                .map(|i| levels[i].0.as_str())
+                .unwrap_or(""),
+            Self::Compact { level, .. } => level.as_str(),
+        }
     }
 
-    fn selected(&self) -> Option<String> {
-        Some(self.levels[self.selected_index()?].0.clone())
+    fn may_have(&self, effort: &str) -> bool {
+        match self {
+            Self::Wide { levels, .. } => levels.iter().any(|(level, _)| level == effort),
+            Self::Compact { .. } => true,
+        }
     }
+
+    fn can_step(&self, key: &[u8]) -> bool {
+        match self {
+            Self::Wide { .. } => true,
+            Self::Compact {
+                can_left,
+                can_right,
+                ..
+            } => (key == LEFT && *can_left) || (key == RIGHT && *can_right),
+        }
+    }
+}
+
+fn effort_rank(level: &str) -> Option<usize> {
+    EFFORT_LEVELS.iter().position(|&l| l == level)
 }
 
 fn effort_slider(rows: &[String]) -> Option<EffortSlider> {
@@ -821,15 +857,48 @@ fn effort_slider(rows: &[String]) -> Option<EffortSlider> {
         return None;
     }
     let footer = session_footer(rows)?;
-    let (at, levels) = rows[..footer]
+    wide_effort(&rows[..footer]).or_else(|| compact_effort(&rows[..footer]))
+}
+
+fn wide_effort(rows: &[String]) -> Option<EffortSlider> {
+    let (at, levels) = rows
         .iter()
         .enumerate()
         .rev()
         .find_map(|(i, row)| level_row(row).map(|levels| (i, levels)))?;
     let marker = at
         .checked_sub(1)
-        .and_then(|i| rows[i].chars().position(|c| c == '▲'));
-    Some(EffortSlider { levels, marker })
+        .and_then(|i| rows[i].chars().position(|c| c == '▲'))?;
+    Some(EffortSlider::Wide { levels, marker })
+}
+
+fn compact_effort(rows: &[String]) -> Option<EffortSlider> {
+    let top = rows.iter().rposition(|r| r.trim() == EFFORT_TITLE)? + 1;
+    rows[top..].iter().find_map(|row| compact_level_row(row))
+}
+
+/// `‹ medium ›`, or `low ›` / `‹ max` at the ends.
+fn compact_level_row(row: &str) -> Option<EffortSlider> {
+    let trimmed = row.trim();
+    let (rest, can_left) = match trimmed.strip_prefix('‹') {
+        Some(rest) => (rest, true),
+        None => (trimmed, false),
+    };
+    let (rest, can_right) = match rest.strip_suffix('›') {
+        Some(rest) => (rest, true),
+        None => (rest, false),
+    };
+    if !can_left && !can_right {
+        return None;
+    }
+    let level = rest.trim();
+    EFFORT_LEVELS
+        .contains(&level)
+        .then(|| EffortSlider::Compact {
+            level: level.to_string(),
+            can_left,
+            can_right,
+        })
 }
 
 /// `low     medium     high     xhigh      max      Tab to toggle`: the levels before "Tab", which

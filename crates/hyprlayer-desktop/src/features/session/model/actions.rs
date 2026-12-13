@@ -405,6 +405,7 @@ impl SessionModel {
             .is_some_and(|e| store::is_working(&e.view))
         {
             self.worked_at = Some(Instant::now());
+            self.clear_error(cx);
         }
         self.settle_acks();
         self.keep_unsent(cx);

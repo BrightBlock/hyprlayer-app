@@ -431,12 +431,20 @@ paint_dialog() {
 paint_effort() {
   cls
   printf '   Effort\n\n'
-  printf "%$(eff_col $eidx)s▲\n" ''
-  printf '          low     medium     high     xhigh      max      Tab to toggle\n\n'
-  if [ -n "$v330" ]; then
-    wrap '  ←/→ to adjust · s to use this session only · Enter to save · Esc' 'to cancel'
+  if [ -n "$v330" ] && [ -n "$narrow" ]; then
+    l=""; r=""
+    [ $eidx -gt 0 ] && l="‹ "
+    [ $eidx -lt 4 ] && r=" ›"
+    printf '            %s%s%s\n\n' "$l" "$(eff_level $eidx)" "$r"
+    printf '  ←/→ to adjust · s to use this\n  session only · enter to save ·\n  esc to cancel\n'
   else
-    wrap '   ←/→ to adjust · Enter to confirm · s for this session only · Esc' 'to cancel'
+    printf "%$(eff_col $eidx)s▲\n" ''
+    printf '          low     medium     high     xhigh      max      Tab to toggle\n\n'
+    if [ -n "$v330" ]; then
+      wrap '  ←/→ to adjust · s to use this session only · Enter to save · Esc' 'to cancel'
+    else
+      wrap '   ←/→ to adjust · Enter to confirm · s for this session only · Esc' 'to cancel'
+    fi
   fi
 }
 hex() { printf '%s' "$1" | od -An -tx1 | tr -d ' \n'; }

@@ -5,14 +5,10 @@ use gpui::{
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
-use gpui_component::input::{
-    Input as BaseInput, InputState as BaseInputState, Textarea as BaseTextarea,
-    TextareaState as BaseTextareaState,
-};
 use serde_json::{json, Value};
 
 use crate::icon::{icon, Key, Size};
-use crate::input::{Input, InputEvent, InputState, MoveDown, MoveUp};
+use crate::input::{Input, InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState};
 use crate::scale::zpx;
 use crate::theme::tokens;
 use crate::track::tracked;
@@ -144,9 +140,9 @@ pub fn meta_input(state: &Entity<InputState>, window: &Window, cx: &App) -> Inpu
 }
 
 /// `TextInput`: `text-body` on `panel-2` inside an `edge` border, 3px round (workshop/library style).
-pub fn text_input(state: &Entity<BaseInputState>, cx: &App) -> BaseInput {
+pub fn text_input(state: &Entity<InputState>, cx: &App) -> Input {
     let t = tokens(cx);
-    BaseInput::new(state)
+    Input::new(state)
         .typed(Type::Body)
         .bg(t.panel_2)
         .border_color(t.edge)
@@ -154,9 +150,9 @@ pub fn text_input(state: &Entity<BaseInputState>, cx: &App) -> BaseInput {
 }
 
 /// A `<textarea>` on `panel-2` in `token`.
-pub fn text_area(state: &Entity<BaseTextareaState>, token: Type, cx: &App) -> BaseTextarea {
+pub fn text_area(state: &Entity<TextareaState>, token: Type, cx: &App) -> Textarea {
     let t = tokens(cx);
-    BaseTextarea::new(state)
+    Textarea::new(state)
         .typed(token)
         .bg(t.panel_2)
         .border_color(t.edge)

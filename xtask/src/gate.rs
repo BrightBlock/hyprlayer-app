@@ -217,20 +217,25 @@ pub fn here(root: &Path) -> Result<()> {
         );
     }
 
-    step(cargo(&["fmt", "--all", "--check"]))?;
-    step(cargo(&[
-        "clippy",
-        "-p",
-        "hyprlayer-client",
-        "-p",
-        "hyprlayer-ui",
-        "-p",
-        "hyprlayer-desktop",
-        "--all-targets",
-        "--",
-        "-D",
-        "warnings",
-    ]))?;
+    // Every check and tier runs whatever the others did, so one attempt shows every failure: only the builds
+    // the tiers need stop it.
+    let checks = [
+        cargo(&["fmt", "--all", "--check"]),
+        cargo(&[
+            "clippy",
+            "-p",
+            "hyprlayer-client",
+            "-p",
+            "hyprlayer-ui",
+            "-p",
+            "hyprlayer-desktop",
+            "--all-targets",
+            "--",
+            "-D",
+            "warnings",
+        ]),
+    ];
+    let failed_checks = failures(checks);
     // Copied out of target/debug: the test build relinks that one with the workspace's features. The GPUI tier
     // runs against this copy too. Absolute: the E2E tests run the server from their sandboxes.
     step(cargo(&["build", "-p", "hyprlayer-server"]))?;
@@ -246,8 +251,9 @@ pub fn here(root: &Path) -> Result<()> {
         std::fs::copy(target.join("debug/hyprlayer-server"), &tmp)?;
         std::fs::rename(&tmp, &server)?;
     }
+    // --no-fail-fast whatever the profile: a tier stopped at its first failure hides the rest until the next run.
     let nextest = |extra: &[&str]| {
-        cargo(&["nextest", "run", "-p", "hyprlayer-e2e"])
+        cargo(&["nextest", "run", "-p", "hyprlayer-e2e", "--no-fail-fast"])
             .args(extra)
             .env("HYPRLAYER_E2E_SERVER_BIN", &server)
     };
@@ -277,30 +283,49 @@ pub fn here(root: &Path) -> Result<()> {
             );
         }
     }
-    step(nextest(&gate))?;
-    // Specta-less: the app enables it, embedders don't.
-    step(cargo(&[
-        "check",
-        "-p",
-        "hyprlayer-models",
-        "-p",
-        "hyprlayer-core",
-        "-p",
-        "hyprlayer-proto",
-    ]))?;
-    step(cargo(&[
-        "check",
-        "-p",
-        "hyprlayer-desktop",
-        "--features",
-        "packaged",
-    ]))?;
-    step(nextest(&[
-        "--features",
-        "gpui",
-        "-E",
-        "binary_id(hyprlayer-e2e::gpui_*)",
-    ]))
+    let tiers = [
+        nextest(&gate),
+        // Specta-less: the app enables it, embedders don't.
+        cargo(&[
+            "check",
+            "-p",
+            "hyprlayer-models",
+            "-p",
+            "hyprlayer-core",
+            "-p",
+            "hyprlayer-proto",
+        ]),
+        cargo(&["check", "-p", "hyprlayer-desktop", "--features", "packaged"]),
+        nextest(&[
+            "--features",
+            "gpui",
+            "-E",
+            "binary_id(hyprlayer-e2e::gpui_*)",
+        ]),
+    ];
+    let failed: Vec<String> = failed_checks.into_iter().chain(failures(tiers)).collect();
+    if !failed.is_empty() {
+        bail!(
+            "{} gate step(s) failed (each one's failing tests are listed in its summary above):\n  {}",
+            failed.len(),
+            failed.join("\n  ")
+        );
+    }
+    Ok(())
+}
+
+/// Runs every one of `steps`, and names those that failed.
+fn failures(steps: impl IntoIterator<Item = Cmd>) -> Vec<String> {
+    steps
+        .into_iter()
+        .filter_map(|cmd| {
+            let what = cmd.display();
+            step(cmd).err().map(|e| {
+                ui::fail(format!("{e:#}"));
+                what
+            })
+        })
+        .collect()
 }
 
 /// One release gate per host: two at once share the host's Docker, caches and binaries, and one's build can

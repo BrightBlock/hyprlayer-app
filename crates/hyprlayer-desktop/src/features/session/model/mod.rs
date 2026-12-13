@@ -137,6 +137,8 @@ pub enum SessionNotice {
     },
     /// A send, resume or relaunch the composer made failed; the composer shows it.
     Failed(UiError),
+    /// An earlier session failure cleared once the session attached or started a turn.
+    ErrorCleared,
 }
 
 impl EventEmitter<SessionNotice> for SessionModel {}
