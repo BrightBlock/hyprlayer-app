@@ -687,14 +687,30 @@ fn check_gh(ctx: &Ctx) -> Check {
         .collect();
     if !denied.is_empty() {
         let list: Vec<&str> = denied.iter().map(|s| s.as_str()).collect();
-        return fail(
-            "gh",
-            format!("{login} ({source}) cannot push to {}", list.join(", ")),
-            format!(
-                "put a token for an account that can in {}/gh-token",
-                ctx.config.dir.display()
+        let token_file = ctx.config.dir.join("gh-token");
+        let overridden = std::fs::read_to_string(&token_file)
+            .is_ok_and(|file| env("GH_TOKEN").is_some_and(|set| set != file.trim()));
+        return match overridden {
+            true => fail(
+                "gh",
+                format!(
+                    "{login} (GH_TOKEN from this shell, which wins over gh-token) cannot push to {}",
+                    list.join(", ")
+                ),
+                format!(
+                    "run without it to use {}: env -u GH_TOKEN cargo xtask …",
+                    token_file.display()
+                ),
             ),
-        );
+            false => fail(
+                "gh",
+                format!("{login} ({source}) cannot push to {}", list.join(", ")),
+                format!(
+                    "put a token for an account that can in {}",
+                    token_file.display()
+                ),
+            ),
+        };
     }
     if cfg!(target_os = "macos") && source != "GH_TOKEN" && env("SSH_CONNECTION").is_some() {
         return warn(
