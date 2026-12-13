@@ -60,6 +60,6 @@ const errors = [...(client.errors ?? [])];
 if (warm?.errors?.length) errors.push(...warm.errors.map((e) => `warm: ${e}`));
 writeFileSync(
   join(dir, "report.json"),
-  JSON.stringify({ client: client.client ?? "tauri", scenario: client.scenario, errors, metrics, proof: client.proof, limiters, processes: settled?.procs ?? [] }, null, 2),
+  JSON.stringify({ client: client.client ?? "gpui", scenario: client.scenario, errors, metrics, proof: client.proof, limiters, processes: settled?.procs ?? [] }, null, 2),
 );
 console.log(`${dir}: ${Object.keys(metrics).length} metrics, ${errors.length} errors`);

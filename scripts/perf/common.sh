@@ -7,10 +7,10 @@ set -euo pipefail
 PERF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$PERF_DIR/../.." && pwd)"
 TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
-OUT="${PERF_OUT:-$TARGET/perf}/${PERF_CLIENT:-tauri}"
+OUT="${PERF_OUT:-$TARGET/perf}/gpui"
 SERVER_BIN="${HYPRLAYER_E2E_SERVER_BIN:-$TARGET/release/hyprlayer-server}"
 FIXTURE_BIN="${PERF_FIXTURE_BIN:-$TARGET/release/perf_fixture}"
-APP_BIN="${PERF_APP:-$TARGET/release/$([ "${PERF_CLIENT:-tauri}" = gpui ] && echo hyprlayer-native || echo Hyprlayer)}"
+APP_BIN="${PERF_APP:-$TARGET/release/hyprlayer-native}"
 IDENTIFIER="ai.brightblock.hyprlayer.perf"
 RUNS="${PERF_RUNS:-7}"
 SCENARIO="${PERF_SCENARIO:-$PERF_DIR/scenarios/baseline.json}"
@@ -24,32 +24,10 @@ log() { printf '[perf] %s\n' "$*" >&2; }
 
 now_ns() { python3 -c 'import time; print(time.time_ns())'; }
 
-# The profile dirs the perf identifier uses; wiped so every run's cold launch starts clean.
-profile_dirs() {
-  if [ "$(uname)" = Darwin ]; then
-    printf '%s\n' "$HOME/Library/Application Support/$IDENTIFIER" "$HOME/Library/Logs/$IDENTIFIER" \
-      "$HOME/Library/Caches/$IDENTIFIER" "$HOME/Library/WebKit/$IDENTIFIER" \
-      "$HOME/Library/HTTPStorages/$IDENTIFIER" "$HOME/Library/Saved Application State/$IDENTIFIER.savedState"
-  else
-    printf '%s\n' "$HOME/.config/$IDENTIFIER" "$HOME/.local/share/$IDENTIFIER" "$HOME/.cache/$IDENTIFIER"
-  fi
-}
-
-config_dir() {
-  if [ "$(uname)" = Darwin ]; then echo "$HOME/Library/Application Support/$IDENTIFIER"; else echo "$HOME/.config/$IDENTIFIER"; fi
-}
-
 reset_profile() {
-  if [ "${PERF_CLIENT:-tauri}" = gpui ]; then
-    GPUI_PROFILE="$TARGET/perf/gpui-profile"
-    rm -rf "$GPUI_PROFILE"
-    mkdir -p "$GPUI_PROFILE"
-    return 0
-  fi
-  local d
-  while IFS= read -r d; do rm -rf "$d"; done < <(profile_dirs)
-  mkdir -p "$(config_dir)"
-  printf '{"hosts":[],"active":null,"localProfile":"%s"}\n' "$1" >"$(config_dir)/hosts.json"
+  GPUI_PROFILE="$TARGET/perf/gpui-profile"
+  rm -rf "$GPUI_PROFILE"
+  mkdir -p "$GPUI_PROFILE"
 }
 
 # The harness library writes beside `<exe>/../../..`, so the fixture runs from a copy whose
@@ -103,31 +81,24 @@ watch_phases() {
   done
 }
 
-webkit_pids() { pgrep -f 'com.apple.WebKit' 2>/dev/null | tr '\n' ',' || true; }
-
 # $1 run dir, $2 scenario, $3 report path, $4 fixture json
 launch_app() {
   local dir="$1" scenario="$2" report="$3" fx="$4"
-  APP_ARGS=""
-  [ "${PERF_CLIENT:-tauri}" = gpui ] && APP_ARGS="--identifier $IDENTIFIER --profile-dir $GPUI_PROFILE --attach $(fixture_field "$fx" appData)"
+  local app_args="--identifier $IDENTIFIER --profile-dir $GPUI_PROFILE --attach $(fixture_field "$fx" appData)"
   rm -rf "$dir"/phase-* "$dir"/ack-* "$report"
-  local exclude=""
-  [ "$(uname)" = Darwin ] && exclude="$(webkit_pids)"
   # T0 is read in the process that execs the app, so interpreter start-up is not counted.
   HYPRLAYER_PERF_SCENARIO="$scenario" HYPRLAYER_PERF_REPORT="$report" HYPRLAYER_PERF_PHASE_DIR="$dir" \
     HYPRLAYER_PERF_BIGFILE="$(fixture_field "$fx" bigFile)" HYPRLAYER_PERF_TERMINALS="$(fixture_field "$fx" terminals)" \
     python3 -c '
 import os, sys, time
 os.environ["HYPRLAYER_PERF_T0_NS"] = str(time.time_ns())
-os.execv(sys.argv[1], sys.argv[1:])' "$APP_BIN" $APP_ARGS >"$dir/app.log" 2>&1 &
+os.execv(sys.argv[1], sys.argv[1:])' "$APP_BIN" $app_args >"$dir/app.log" 2>&1 &
   APP_PID=$!
-  if [ "${PERF_CLIENT:-tauri}" = gpui ]; then
-    HYPRLAYER_PERF_SCENARIO="$scenario" HYPRLAYER_PERF_REPORT="$report" HYPRLAYER_PERF_PHASE_DIR="$dir" \
-      HYPRLAYER_PERF_BIGFILE="$(fixture_field "$fx" bigFile)" HYPRLAYER_PERF_TERMINALS="$(fixture_field "$fx" terminals)" \
-      PERF_DATA_DIR="$GPUI_PROFILE/data" PERF_FIXTURE="$fx" PERF_APP_PID="$APP_PID" node "$PERF_DIR/gpui-driver.mjs" >"$dir/driver.log" 2>&1 &
-    DRIVER_PID=$!
-  fi
-  watch_phases "$dir" "$exclude" &
+  HYPRLAYER_PERF_SCENARIO="$scenario" HYPRLAYER_PERF_REPORT="$report" HYPRLAYER_PERF_PHASE_DIR="$dir" \
+    HYPRLAYER_PERF_BIGFILE="$(fixture_field "$fx" bigFile)" HYPRLAYER_PERF_TERMINALS="$(fixture_field "$fx" terminals)" \
+    PERF_DATA_DIR="$GPUI_PROFILE/data" PERF_FIXTURE="$fx" PERF_APP_PID="$APP_PID" node "$PERF_DIR/gpui-driver.mjs" >"$dir/driver.log" 2>&1 &
+  DRIVER_PID=$!
+  watch_phases "$dir" "" &
   WATCHER_PID=$!
   post_launch "$dir"
 }

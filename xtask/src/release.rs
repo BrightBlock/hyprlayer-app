@@ -428,9 +428,6 @@ fn cut(config: &Config, opts: &Options, bump: &str, timer: &mut Timer) -> Result
         }
     });
     tagged?;
-    if !new.is_rc() {
-        ui::warn("from now on scripts/release.sh and scripts/release-local.sh must not run: they would put a Tauri build in updates/latest.json");
-    }
     Ok(new)
 }
 

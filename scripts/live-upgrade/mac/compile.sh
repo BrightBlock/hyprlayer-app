@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# On the Mac: compile.sh <tauri|gpui> <variant> <version> <gpui features>. Builds ../src into ../unsigned/<variant>.
+# On the Mac: compile.sh gpui <variant> <version> <gpui features>. Builds ../src into ../unsigned/<variant>.
 set -euo pipefail
 
 kind=$1 variant=$2 version=$3 features=$4
+[[ $kind == gpui ]] || { echo "only GPUI variants build from source; fetch released Tauri binaries with stage.sh fetch-release" >&2; exit 2; }
 work="$(cd "$(dirname "$0")/.." && pwd)"
 out="$work/unsigned/$variant"
 export CARGO_TARGET_DIR="$work/target" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-8}"
@@ -10,17 +11,9 @@ cd "$work/src"
 rm -rf "$out"
 mkdir -p "$out"
 
-if [[ $kind == tauri ]]; then
-  . scripts/zig.sh
-  hl_zig "$PWD"
-  pnpm install --frozen-lockfile
-  pnpm tauri build --target aarch64-apple-darwin --bundles app
-  ditto "$CARGO_TARGET_DIR/aarch64-apple-darwin/release/bundle/macos/Hyprlayer.app" "$out/Hyprlayer.app"
-else
-  cargo xtask build-macos --features "$features" --adhoc --out "$out/build"
-  ditto "$out/build/Hyprlayer.app" "$out/Hyprlayer.app"
-  rm -rf "$out/build"
-fi
+cargo xtask build-macos --features "$features" --adhoc --out "$out/build"
+ditto "$out/build/Hyprlayer.app" "$out/Hyprlayer.app"
+rm -rf "$out/build"
 # Under the system bash 3.2, render.sh quotes every plist value, and codesign then leaves the binary ad hoc.
 if grep -q '<string>"' "$out/Hyprlayer.app/Contents/Info.plist"; then echo "Info.plist has quoted values; build with bash 5" >&2; exit 1; fi
 built="$(defaults read "$out/Hyprlayer.app/Contents/Info.plist" CFBundleShortVersionString)"

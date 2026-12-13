@@ -36,17 +36,6 @@ impl Platform {
     }
 }
 
-/// The pnpm version package.json pins, which the shared builder image installs for the Tauri build.
-fn pnpm_version(root: &Path) -> Result<String> {
-    let text = std::fs::read_to_string(root.join("package.json"))?;
-    let json: serde_json::Value = serde_json::from_str(&text)?;
-    json["packageManager"]
-        .as_str()
-        .and_then(|p| p.split_once('@'))
-        .map(|(_, v)| v.to_string())
-        .context("package.json's packageManager is not pnpm@<version>")
-}
-
 fn docker_platform() -> Result<String> {
     if let Some(p) = env("HYPRLAYER_BUILDER_PLATFORM") {
         return Ok(p);
@@ -110,16 +99,12 @@ pub fn desktop(
         .nth(1)
         .unwrap_or_default()
         .to_string();
-    let pnpm = pnpm_version(root)?;
     let docker = docker_platform()?;
     let image = format!("hyprlayer-builder/{}", platform.name());
-    ui::say(format!(
-        "preparing {image} (rust {rust}, pnpm {pnpm}, {docker})"
-    ));
+    ui::say(format!("preparing {image} (rust {rust}, {docker})"));
     Cmd::new("docker")
         .args(["build", "--quiet", "--platform", &docker])
         .args(["--build-arg", &format!("RUST_VERSION={rust}")])
-        .args(["--build-arg", &format!("PNPM_VERSION={pnpm}")])
         .args(["--tag", &image])
         .arg(root.join("scripts/builders").join(platform.name()))
         .run_quiet()?;
@@ -174,7 +159,6 @@ pub fn desktop(
                 .args(["--volume", &volume(&out, "/out")])
                 .args(["--volume", &cache("target", "/target")])
                 .args(["--volume", &cache("cargo", "/usr/local/cargo/registry")])
-                .args(["--volume", &cache("pnpm", "/pnpm-store")])
                 .args(["--volume", &cache("cache", "/root/.cache")])
                 .args([
                     "--entrypoint",

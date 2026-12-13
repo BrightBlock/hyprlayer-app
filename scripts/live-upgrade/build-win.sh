@@ -15,14 +15,7 @@ for variant; do
   mkdir -p "$out"
   commit="$("$LIVE_DIR/source.sh" "$variant")"
   say "$variant $version: building the Windows installer from $commit"
-  if [[ $(live_kind "$variant") == tauri ]]; then
-    tgz="$(mktemp --suffix=.tgz)"
-    git archive --format=tar.gz -o "$tgz" "$commit"
-    scripts/builders/run.sh windows "$tgz" "$out"
-    rm -f "$tgz"
-  else
-    scripts/desktop/build-windows.sh --ref "$commit" --features "$LIVE_GPUI_FEATURES" --out "$out"
-  fi
+  scripts/desktop/build-windows.sh --ref "$commit" --features "$LIVE_GPUI_FEATURES" --out "$out"
   setup=("$out"/*-setup.exe)
   [[ -f ${setup[0]} ]] || die "$variant: no setup exe in $out"
   say "$variant: minisigning on the Mac"

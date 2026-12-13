@@ -80,7 +80,7 @@ where
 }
 
 /// A deliberate orphan, exactly like the desktop's own local spawn
-/// (`src-tauri/src/supervisor.rs::spawn_detached`): the server must outlive
+/// (`hyprlayer_client::supervisor::spawn_detached`): the server must outlive
 /// this relay, which itself dies with the SSH connection that started it.
 /// Returns the child, for its exit status, and where this spawn's stderr
 /// starts in the shared stderr file.

@@ -3,7 +3,7 @@
 //   patch-source.mjs <path> <version> <endpoint-or-empty> <server-version-or-empty>
 import { readFileSync } from "node:fs";
 
-const [path, version, endpoint, server] = process.argv.slice(2);
+const [path, version, _endpoint, server] = process.argv.slice(2);
 const input = readFileSync(0, "utf8");
 
 const json = (edit) => {
@@ -18,17 +18,6 @@ const must = (pattern, replacement, text = input) => {
 };
 
 const patched = {
-  "src-tauri/tauri.conf.json": () =>
-    json((conf) => {
-      conf.version = version;
-      // The updater archive and its signature are made after Developer ID signing.
-      conf.bundle.createUpdaterArtifacts = false;
-      if (endpoint) {
-        conf.plugins.updater.endpoints = [endpoint];
-        conf.plugins.updater.dangerousInsecureTransportProtocol = true;
-      }
-    }),
-  "package.json": () => json((pkg) => (pkg.version = version)),
   "crates/hyprlayer-desktop/Cargo.toml": () => must(/^version = ".*"$/m, `version = "${version}"`),
   "crates/hyprlayer-server/Cargo.toml": () => must(/^version = ".*"$/m, `version = "${server}"`),
   "Cargo.lock": () => {

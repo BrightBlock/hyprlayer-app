@@ -18,21 +18,17 @@ fi
 CACHE_DIR="${HYPRLAYER_DEV_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/hyprlayer-dev}"
 SRC_DIR="$CACHE_DIR/src"
 TARGET_DIR="$CACHE_DIR/target"
-STAMP="$CACHE_DIR/installed"
 APPDIR="${HYPRLAYER_DEV_APPDIR:-$HOME/Applications}"
 APP_ID="ai.brightblock.hyprlayer.main"
-APP_NAME="Hyprlayer Dev"
-
-APP_BUNDLE="$APPDIR/$APP_NAME.app"
 DATA_DIR="$HOME/Library/Application Support/$APP_ID"
 
-# --gpui: the GPUI desktop on the same profile, its names from packaging/desktop/names.dev.env at
-# the built commit. The manifest names the bundle it installed, so --uninstall needs no checkout.
-GPUI_STAMP="$CACHE_DIR/installed-gpui"
-GPUI_MANIFEST="$CACHE_DIR/installed-gpui.paths"
+# Names come from packaging/desktop/names.dev.env at the built commit. The manifest names the
+# bundle it installed, so --uninstall needs no checkout.
+STAMP="$CACHE_DIR/installed-gpui"
+MANIFEST="$CACHE_DIR/installed-gpui.paths"
+APP_BUNDLE="$(head -n1 "$MANIFEST" 2>/dev/null || true)"
 
 REF="origin/main"
-GPUI=0
 FORCE=0
 FETCH=1
 UNINSTALL=0
@@ -49,8 +45,6 @@ usage() {
   printf '%s\n' \
     'dev-install-macos.sh - build and install "Hyprlayer Dev" from origin/main' \
     '' \
-    '  --gpui                the GPUI desktop ("Hyprlayer Dev GPUI.app") instead of the' \
-    '                        Tauri app, on the same profile; with --uninstall, remove that one' \
     '  --force               rebuild even if the ref has not moved' \
     '  --ref <ref>           track something else (a branch, tag, SHA)' \
     '  --no-fetch            use what is already fetched (offline)' \
@@ -65,7 +59,7 @@ usage() {
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --gpui)      GPUI=1; shift ;;
+    --gpui)      shift ;;  # accepted as a no-op; the GPUI desktop is the only client
     --force)     FORCE=1; shift ;;
     --no-fetch)  FETCH=0; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
@@ -78,33 +72,20 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ $GPUI -eq 1 ]]; then
-  STAMP="$GPUI_STAMP"
-  APP_BUNDLE="$(head -n1 "$GPUI_MANIFEST" 2>/dev/null || true)"
-fi
-
-if [[ $UNINSTALL -eq 1 && $GPUI -eq 1 ]]; then
-  step "Removing the GPUI dev install"
-  if [[ -n "$APP_BUNDLE" ]]; then rm -rf "$APP_BUNDLE"; info "removed $APP_BUNDLE"; fi
-  rm -fv "$GPUI_MANIFEST" "$STAMP"
-  info "Kept (delete by hand if you want a clean slate; the Tauri dev install shares them):"
-  info "  build cache  $CACHE_DIR"
-  info "  app data     $DATA_DIR"
-  exit 0
-fi
-
 if [[ $UNINSTALL -eq 1 ]]; then
-  step "Removing $APP_NAME"
-  rm -rfv "$APP_BUNDLE" "$STAMP"
+  step "Removing the dev install"
+  if [[ -n "$APP_BUNDLE" && -e "$APP_BUNDLE" ]]; then
+    rm -rf "$APP_BUNDLE"
+    info "removed $APP_BUNDLE"
+  fi
+  rm -fv "$MANIFEST" "$STAMP" "$CACHE_DIR/installed"
   info "Kept (delete by hand if you want a clean slate):"
   info "  build cache  $CACHE_DIR"
   info "  app data     $DATA_DIR"
   exit 0
 fi
 
-TOOLS=(git cargo pnpm node)
-[[ $GPUI -eq 0 ]] || TOOLS=(git cargo rustc rustup)
-for tool in "${TOOLS[@]}"; do
+for tool in git cargo rustc rustup; do
   command -v "$tool" >/dev/null || die "missing required tool: $tool"
 done
 
@@ -164,7 +145,7 @@ install_remotes() {
   done
 }
 
-install_gpui() {
+install_desktop() {
   [[ -f packaging/desktop/names.dev.env && -f scripts/desktop/dev-version.sh ]] \
     || die "$SHORT predates the GPUI dev install (no packaging/desktop/names.dev.env)"
   . packaging/desktop/names.env
@@ -194,22 +175,22 @@ install_gpui() {
   rm -rf "$APP_BUNDLE"
   mv "$stage" "$APP_BUNDLE"
   touch "$APP_BUNDLE"
-  printf '%s\n' "$APP_BUNDLE" >"$GPUI_MANIFEST"
+  printf '%s\n' "$APP_BUNDLE" >"$MANIFEST"
   printf '%s\n' "$SHA" >"$STAMP"
 
   step "Installed $PRODUCT_NAME $version"
   info "commit    $SHORT — $SUBJECT"
   info "path      $APP_BUNDLE"
   info "launch    open -a \"$PRODUCT_NAME\"   (or \"$PRODUCT_NAME\" in Spotlight)"
-  info "data      $DATA_DIR  (the Tauri dev install's profile, separate from the released app)"
+  info "data      $DATA_DIR  (separate from the released app)"
   if [[ -n "$REPO" ]]; then
-    info "refresh   $REPO/scripts/dev-install-macos.sh --gpui"
+    info "refresh   $REPO/scripts/dev-install-macos.sh"
   else
-    info "refresh   $BOOTSTRAP --gpui"
+    info "refresh   $BOOTSTRAP"
   fi
 }
 
-if [[ $FORCE -eq 0 && -d "$APP_BUNDLE" && -f "$STAMP" ]] && grep -qx "$SHA" "$STAMP"; then
+if [[ $FORCE -eq 0 && -n "$APP_BUNDLE" && -d "$APP_BUNDLE" && -f "$STAMP" ]] && grep -qx "$SHA" "$STAMP"; then
   step "Already on $REF ($SHORT — $SUBJECT)"
   info "Nothing to build. Use --force to rebuild anyway."
   restart_when_idle
@@ -227,128 +208,6 @@ cd "$SRC_DIR"
 . scripts/zig.sh
 hl_zig "$PWD"
 
-if [[ $GPUI -eq 1 ]]; then
-  install_gpui
-  restart_when_idle
-  install_remotes
-  exit 0
-fi
-
-# package.json only bumps in the release commit, so a build off untagged main would
-# report the *previous* release and the updater would offer an upgrade to the one it
-# already contains. Take the newest tag instead, and keep the sha as build metadata
-# (`+`, not `-`) so semver reads it as equal to that release rather than older. The
-# commit count before the sha is what lets the app order two dev builds.
-VERSION="$(node -p 'require("./package.json").version')"
-LATEST_TAG="$(git -C "$SRC_DIR" tag --list 'v[0-9]*' --sort=-v:refname | head -1)"
-if [[ -n "$LATEST_TAG" ]]; then
-  VERSION="$(printf '%s\n%s\n' "$VERSION" "${LATEST_TAG#v}" | sort -V | tail -1)"
-fi
-if [[ $VERSION_SUFFIX -eq 1 ]]; then
-  BUILD_VERSION="$VERSION+dev.$COMMITS.$SHORT"
-else
-  BUILD_VERSION="$VERSION"
-fi
-
-OVERLAY="src-tauri/tauri.devinstall.conf.json"
-APP_NAME="$APP_NAME" APP_ID="$APP_ID" BUILD_VERSION="$BUILD_VERSION" \
-  node -e '
-    const fs = require("fs");
-    const read = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
-    let windows = read("src-tauri/tauri.conf.json").app?.windows;
-    if (fs.existsSync("src-tauri/tauri.macos.conf.json")) {
-      const override = read("src-tauri/tauri.macos.conf.json").app?.windows;
-      if (Array.isArray(override) && override.length) windows = override;
-    }
-    if (!Array.isArray(windows) || !windows.length) {
-      throw new Error("no app.windows found for macos");
-    }
-    const w = windows[0];
-    if (w.titleBarStyle !== "Overlay") {
-      throw new Error("expected titleBarStyle:Overlay — did the window config move?");
-    }
-    fs.writeFileSync("src-tauri/tauri.devinstall.conf.json", JSON.stringify({
-      $schema: "https://schema.tauri.app/config/2",
-      productName: process.env.APP_NAME,
-      identifier: process.env.APP_ID,
-      version: process.env.BUILD_VERSION,
-      app: { windows: [{ ...w, title: process.env.APP_NAME }, ...windows.slice(1)] },
-      bundle: { createUpdaterArtifacts: false },
-    }, null, 2) + "\n");
-
-    // The app reports the workspace version; without this a dev build claims to
-    // be the release it descends from.
-    const manifest = fs.readFileSync("Cargo.toml", "utf8");
-    // Exactly one, not at least one: `replace` without /g rewrites the *first*
-    // match, so a second `version = "..."` at column 0 — a future dependency
-    // block, say — would silently send this to the wrong line.
-    const hits = manifest.match(/^version = ".*"$/gm) ?? [];
-    if (hits.length !== 1) {
-      throw new Error(
-        `expected exactly one workspace version line in Cargo.toml, found ${hits.length}`,
-      );
-    }
-    fs.writeFileSync(
-      "Cargo.toml",
-      manifest.replace(/^version = ".*"$/m, `version = "${process.env.BUILD_VERSION}"`),
-    );
-
-    // The server is versioned apart from the app, and its version keys the remote
-    // install directory: without the same +dev suffix it collides with the release.
-    const serverToml = "crates/hyprlayer-server/Cargo.toml";
-    const server = fs.readFileSync(serverToml, "utf8");
-    const serverHits = server.match(/^version = ".*"$/gm) ?? [];
-    if (serverHits.length !== 1) {
-      throw new Error("expected exactly one version line in " + serverToml + ", found " + serverHits.length);
-    }
-    const plus = process.env.BUILD_VERSION.indexOf("+");
-    const suffix = plus === -1 ? "" : process.env.BUILD_VERSION.slice(plus);
-    fs.writeFileSync(
-      serverToml,
-      server.replace(/^version = "([^"+]*)[^"]*"$/m, (_, base) => "version = \"" + base + suffix + "\""),
-    );
-  '
-
-step "pnpm install (frozen lockfile)"
-pnpm install --frozen-lockfile
-
-step "Building $APP_NAME $BUILD_VERSION (release profile, .app bundle)"
-info "target dir: $TARGET_DIR — first run is a cold build, later runs are incremental"
-export CARGO_TARGET_DIR="$TARGET_DIR"
-unset APPLE_SIGNING_IDENTITY APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD \
-      APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH \
-      APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
-
-pnpm tauri build --bundles app --config "$OVERLAY"
-
-BUILT_APP="$TARGET_DIR/release/bundle/macos/$APP_NAME.app"
-[[ -d "$BUILT_APP" ]] || die "expected bundle not found: $BUILT_APP"
-
-step "Installing to $APPDIR"
-if pgrep -f "$APP_BUNDLE/Contents/MacOS/" >/dev/null 2>&1; then
-  warn "$APP_NAME is running — quit it and rerun for a clean swap"
-fi
-
-mkdir -p "$APPDIR"
-STAGE="$APPDIR/.$APP_NAME.app.new"
-rm -rf "$STAGE"
-ditto "$BUILT_APP" "$STAGE"
-rm -rf "$APP_BUNDLE"
-mv "$STAGE" "$APP_BUNDLE"
-touch "$APP_BUNDLE"
-
-printf '%s\n' "$SHA" > "$STAMP"
-
-step "Installed $APP_NAME $BUILD_VERSION"
-info "commit    $SHORT — $SUBJECT"
-info "path      $APP_BUNDLE"
-info "launch    open -a \"$APP_NAME\"   (or \"$APP_NAME\" in Spotlight)"
-info "data      $DATA_DIR  (separate from the released app)"
-if [[ -n "$REPO" ]]; then
-  info "refresh   $REPO/scripts/dev-install-macos.sh"
-else
-  info "refresh   $BOOTSTRAP"
-fi
-
+install_desktop
 restart_when_idle
 install_remotes

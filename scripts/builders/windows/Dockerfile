@@ -5,8 +5,6 @@ ARG RUST_VERSION=1.100.1
 FROM rust:${RUST_VERSION}-slim-trixie
 
 ARG LLVM_VERSION=19
-ARG NODE_VERSION=24.21.0
-ARG PNPM_VERSION=12.26.0
 ARG CARGO_XWIN_VERSION=0.23.1
 ARG JSIGN_VERSION=7.6
 
@@ -21,14 +19,6 @@ ENV PATH=/usr/lib/llvm-$LLVM_VERSION/bin:$PATH
 RUN curl -fsSL -o /opt/jsign.jar \
       "https://github.com/ebourg/jsign/releases/download/$JSIGN_VERSION/jsign-$JSIGN_VERSION.jar" \
  && echo "6cf58aa080e7ff82656f320cff8d4a3bff30408df8766806dcba3740dd839fa5  /opt/jsign.jar" | sha256sum -c -
-
-RUN arch="$(dpkg --print-architecture | sed 's/amd64/x64/')" \
- && file="node-v$NODE_VERSION-linux-$arch.tar.xz" \
- && curl -fsSLO "https://nodejs.org/dist/v$NODE_VERSION/$file" \
- && curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt" | grep " $file\$" | sha256sum -c - \
- && tar -xJf "$file" -C /usr/local --strip-components=1 --no-same-owner \
- && rm "$file" \
- && npm install -g "pnpm@$PNPM_VERSION"
 
 RUN file="cargo-xwin-v$CARGO_XWIN_VERSION.$(uname -m)-unknown-linux-musl.tar.gz" \
  && base="https://github.com/rust-cross/cargo-xwin/releases/download/v$CARGO_XWIN_VERSION" \
@@ -58,6 +48,5 @@ RUN arch="$(uname -m)" \
  && rm "$file"
 ENV PATH=/opt/zig:$PATH
 
-COPY build.sh /usr/local/bin/hyprlayer-build
 COPY package-desktop.sh /usr/local/bin/hyprlayer-package-desktop
-ENTRYPOINT ["bash", "/usr/local/bin/hyprlayer-build"]
+ENTRYPOINT ["bash", "/usr/local/bin/hyprlayer-package-desktop"]

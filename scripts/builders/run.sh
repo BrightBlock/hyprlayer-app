@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Builds one platform's release artifacts in its container, with --server-only just
-# the Linux hyprlayer-server, or with --desktop the GPUI desktop's packages (Windows compiles those on the
-# Windows build host, scripts/builders/windows/compile-native.sh). The GPUI release runs its own port of the
-# --desktop path (`cargo xtask build`); Tauri's release-local.sh and stage-server-binary.sh run this one:
+# Builds one platform's desktop release artifacts in its container, or with --server-only just
+# the Linux hyprlayer-server (Windows compiles on the Windows build host,
+# scripts/builders/windows/compile-native.sh). The desktop release runs its own port of the
+# --desktop path (`cargo xtask build`); stage-server-binary.sh and build-windows.sh run this one:
 #   scripts/builders/run.sh <windows|linux> <source.tgz> <out-dir> [--server-only|--desktop]
 # Containers run on the Docker host's own architecture (HYPRLAYER_BUILDER_PLATFORM overrides).
 set -euo pipefail
@@ -13,7 +13,7 @@ USAGE="usage: run.sh <windows|linux> <source.tgz> <out-dir> [--server-only|--des
 PLATFORM="${1:?$USAGE}"
 SRC_TGZ="${2:?$USAGE}"
 OUT="${3:?$USAGE}"
-MODE="${4:-}"
+MODE="${4:---desktop}"
 
 [[ "$PLATFORM" == "windows" || "$PLATFORM" == "linux" ]] || { echo "$USAGE" >&2; exit 1; }
 [[ -z "$MODE" || "$MODE" == "--server-only" || "$MODE" == "--desktop" ]] || { echo "$USAGE" >&2; exit 1; }
@@ -24,13 +24,9 @@ DOCKER_BIN=/Applications/Docker.app/Contents/Resources/bin
 [[ "$(uname -s)" != Darwin || ! -d $DOCKER_BIN ]] || PATH="$DOCKER_BIN:$PATH"
 docker info >/dev/null 2>&1 || { echo "Docker is not running" >&2; exit 1; }
 
-# The Mac's toolchain, so all three legs compile with the same rustc and pnpm.
+# The host's rustc, so all three legs compile with the same toolchain.
 RUST_VERSION="$(rustc -V | awk '{print $2}')"
-# Read without node, so a server or desktop leg runs on a host with none.
-PNPM_VERSION="$(sed -n 's/^ *"packageManager": *"pnpm@\([^"]*\)".*/\1/p' package.json)"
-[[ -n $PNPM_VERSION ]] || { echo "package.json's packageManager is not pnpm@<version>" >&2; exit 1; }
 IMAGE="hyprlayer-builder/$PLATFORM"
-# release-local.sh's cleanup removes containers by this label, so only its own.
 RUN_LABEL="hyprlayer-builder.run=${HYPRLAYER_BUILDER_RUN:-run-$$}"
 case "$(docker info --format '{{.Architecture}}')" in
   aarch64 | arm64) HOST_PLATFORM=linux/arm64 ;;
@@ -38,9 +34,9 @@ case "$(docker info --format '{{.Architecture}}')" in
 esac
 BUILDER_PLATFORM="${HYPRLAYER_BUILDER_PLATFORM:-$HOST_PLATFORM}"
 
-echo "==> Preparing $IMAGE (rust $RUST_VERSION, pnpm $PNPM_VERSION, $BUILDER_PLATFORM)"
+echo "==> Preparing $IMAGE (rust $RUST_VERSION, $BUILDER_PLATFORM)"
 docker build --quiet --platform "$BUILDER_PLATFORM" \
-  --build-arg "RUST_VERSION=$RUST_VERSION" --build-arg "PNPM_VERSION=$PNPM_VERSION" \
+  --build-arg "RUST_VERSION=$RUST_VERSION" \
   --tag "$IMAGE" "scripts/builders/$PLATFORM" >/dev/null
 
 IN="$(mktemp -d)"
@@ -51,13 +47,11 @@ OUT="$(cd "$OUT" && pwd)"
 
 # Both legs build at the host's own architecture (on the Mac, arm64 cross-compiling),
 # so neither needs Rosetta or QEMU. Named volumes, not bind mounts: a cargo target dir
-# on a macOS file share is slow, and these stay warm across releases. The cache volume
-# keeps tauri-bundler from re-downloading its NSIS plugin on every run. The entrypoint's
+# on a macOS file share is slow, and these stay warm across releases. The entrypoint's
 # bash ignores signals as PID 1, so --init with TINI_KILL_PROCESS_GROUP signals its whole group.
 case "$MODE" in
   --server-only) RUN=(--entrypoint bash "$IMAGE" /usr/local/bin/hyprlayer-build-server) ;;
   --desktop) RUN=(--entrypoint bash "$IMAGE" /usr/local/bin/hyprlayer-build-desktop) ;;
-  *) RUN=("$IMAGE") ;;
 esac
 CONTAINER=(docker run --rm --init --env TINI_KILL_PROCESS_GROUP=1 --label "$RUN_LABEL" --platform "$BUILDER_PLATFORM")
 # The Windows desktop is compiled natively on the Windows build host into $STAGE, so gpui's shaders come from
@@ -77,7 +71,6 @@ else
     --volume "$OUT:/out" \
     --volume "hyprlayer-builder-$PLATFORM-target:/target" \
     --volume "hyprlayer-builder-$PLATFORM-cargo:/usr/local/cargo/registry" \
-    --volume "hyprlayer-builder-$PLATFORM-pnpm:/pnpm-store" \
     --volume "hyprlayer-builder-$PLATFORM-cache:/root/.cache" \
     "${RUN[@]}"
 fi
@@ -93,11 +86,7 @@ if [[ -n $STAGE ]]; then
 fi
 
 if [[ "$PLATFORM" == "linux" && "$MODE" != "--server-only" ]]; then
-  if [[ "$MODE" == "--desktop" ]]; then
-    AUR_DIRS=($(cd "$OUT" && ls -d aur/*))
-  else
-    AUR_DIRS=(aur aur-server)
-  fi
+  AUR_DIRS=($(cd "$OUT" && ls -d aur/*))
   echo "==> Rendering .SRCINFO with Arch's makepkg"
   docker build --quiet --platform linux/amd64 --tag hyprlayer-builder/aur scripts/builders/aur >/dev/null
   docker run --rm --init --label "$RUN_LABEL" --platform linux/amd64 --volume "$OUT:/out" hyprlayer-builder/aur \

@@ -44,8 +44,8 @@ scripts/desktop/render.sh packaging/desktop/linux/nfpm.yaml VERSION="$VERSION" >
 echo deb > "$STAGE/install-source.deb"
 echo rpm > "$STAGE/install-source.rpm"
 mkdir "$STAGE/icons"
-cp src-tauri/icons/32x32.png src-tauri/icons/128x128.png "$STAGE/icons/"
-cp src-tauri/icons/128x128@2x.png "$STAGE/icons/256x256.png"
+cp packaging/desktop/icons/32x32.png packaging/desktop/icons/128x128.png "$STAGE/icons/"
+cp packaging/desktop/icons/128x128@2x.png "$STAGE/icons/256x256.png"
 
 DEB="$(scripts/desktop/version.sh asset deb "$VERSION")"
 RPM="$(scripts/desktop/version.sh asset rpm "$VERSION")"

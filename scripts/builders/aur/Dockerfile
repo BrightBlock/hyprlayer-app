@@ -1,7 +1,6 @@
-# Renders .SRCINFO beside the PKGBUILD in each dir it is given (default: the
-# Tauri app's two under /out) with Arch's own makepkg; Debian's 6.0.2 fails on
-# these PKGBUILDs. amd64 only, but a two-second bash step, so emulation speed
-# does not matter.
+# Renders .SRCINFO beside the PKGBUILD in each dir it is given with Arch's own
+# makepkg; Debian's 6.0.2 fails on these PKGBUILDs. amd64 only, but a two-second
+# bash step, so emulation speed does not matter.
 FROM archlinux:base
 
 # makepkg refuses to run as root.

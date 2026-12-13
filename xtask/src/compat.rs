@@ -15,7 +15,6 @@ const PROTO: &str = "crates/hyprlayer-proto/src/lib.rs";
 const SERVER_TOML: &str = "crates/hyprlayer-server/Cargo.toml";
 const MIN_FILE: &str = "crates/hyprlayer-client/src/server_version.rs";
 const APP_ROOTS: &[&str] = &[
-    "src-tauri/src",
     "crates/hyprlayer-client/src",
     "crates/hyprlayer-desktop/src",
     "crates/hyprlayer-ui/src",
