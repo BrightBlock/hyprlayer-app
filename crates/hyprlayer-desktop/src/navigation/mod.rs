@@ -58,7 +58,7 @@ use crate::features::session_extras;
 use crate::features::settings::reauth::Reauth;
 use crate::features::settings::{Section, SettingsPage};
 use crate::features::system::System;
-use crate::features::terminal::{AgentState, Detected, TerminalView};
+use crate::features::terminal::{AgentState, Detected, Lifecycle, RestartAsked, TerminalView};
 use crate::io::Io;
 use crate::keymap::*;
 use crate::query::{fetch, Query};
@@ -1624,11 +1624,35 @@ impl Navigation {
                 cx.notify();
             })
             .detach();
+            cx.subscribe(&terminal, |this, _, _: &Lifecycle, cx| {
+                this.tab_activity_rev += 1;
+                cx.notify();
+            })
+            .detach();
+            let (ws, tab) = key.clone();
+            cx.subscribe(&terminal, move |this, _, _: &RestartAsked, cx| {
+                let controls = (this.state.tabs.get(&ws))
+                    .and_then(|tabs| tabs.tabs.iter().find(|t| t.id == tab))
+                    .and_then(|t| {
+                        crate::features::session_extras::pty::tab_controls(this, &ws, t, cx)
+                    });
+                if let Some(f) = controls {
+                    crate::features::session_extras::pty::restart(&f, cx);
+                }
+            })
+            .detach();
         }
         self.views.insert(key, view.clone());
         self.tabs_rev += 1;
         self.tab_activity_rev += 1;
         view
+    }
+
+    /// The tab's open view shows its process ended.
+    pub(crate) fn tab_exited(&self, workstream: &str, tab: u32, cx: &App) -> bool {
+        (self.views.get(&(workstream.to_string(), tab)))
+            .and_then(|v| v.clone().downcast::<TerminalView>().ok())
+            .is_some_and(|v| v.read(cx).exited().is_some())
     }
 
     /// An unhooked agent tab's state, as its open view reads it from the output.

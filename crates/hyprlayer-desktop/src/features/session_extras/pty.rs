@@ -97,7 +97,16 @@ impl Focused {
 
 pub fn focused(nav: &Navigation, cx: &App) -> Option<Focused> {
     let (ws, tabs) = nav.current_tabs()?;
-    let tab = tabs.active_tab()?;
+    tab_controls(nav, ws, tabs.active_tab()?, cx)
+}
+
+/// `focused`'s answer for one terminal tab, shown or not.
+pub fn tab_controls(
+    nav: &Navigation,
+    ws: &str,
+    tab: &crate::tabs::tree::Tab,
+    cx: &App,
+) -> Option<Focused> {
     if tab.spec.kind != crate::features::terminal::TERMINAL {
         return None;
     }

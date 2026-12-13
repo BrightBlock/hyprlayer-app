@@ -53,7 +53,7 @@ The settings travel camelCase (`agentControl`, `binaryOverrides`). A new engine 
 - **Drive.** `{"op":"quit"}`, relaunch with the same `--profile-dir`, then `click workstreams:<id>`.
 - **Pass.**
   - A running agent: the tab keeps its key and `view.terminalId`, `view.attaches` is 1, and `view.screen` shows the agent.
-  - An ended agent: `view.error` is `terminal <T> has ended`. Its tab's saved spec (`<profile>/config/native-client-state.json`) keeps `"session":"<sid>"`, and `click status:restart` resumes it: `argv` has `--resume <sid>`, given the transcript the Restart drive's step 4 makes, and the new row's `lastReply` is the transcript's last reply.
+  - An ended agent: `view.exited` is set, `view.error` is `null`, the view paints `terminal-ended` ("The agent exited.") with `terminal-restart`, and the tab's dot is `ended` (a ring). Its tab's saved spec (`<profile>/config/native-client-state.json`) keeps `"session":"<sid>"`, and `click status:restart` resumes it: `argv` has `--resume <sid>`, given the transcript the Restart drive's step 4 makes, and the new row's `lastReply` is the transcript's last reply. `click terminal-restart` does the same.
   - A shell tab whose PTY ended opens a fresh shell.
 - **Reach.** here.
 

@@ -147,6 +147,11 @@ impl gpui::EventEmitter<Lifecycle> for TerminalView {}
 /// An unhooked agent's detected state changed, so its tab's dot repaints.
 pub struct Detected;
 
+/// The ended agent's Restart was pressed.
+pub struct RestartAsked;
+
+impl gpui::EventEmitter<RestartAsked> for TerminalView {}
+
 impl gpui::EventEmitter<Detected> for TerminalView {}
 
 /// An agent tab's launch, for the status bar's relaunch and bypass toggle.
@@ -547,6 +552,37 @@ impl Render for TerminalView {
                 .text_color(t.bad)
                 .child(error)
         });
+        let ended = (self.exited.is_some() && watches(&self.kind)).then(|| {
+            tracked(
+                "terminal-ended",
+                div()
+                    .absolute()
+                    .bottom(zpx(8.0))
+                    .left(zpx(12.0))
+                    .right(zpx(12.0))
+                    .flex()
+                    .items_center()
+                    .gap(zpx(10.0))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .typed(Type::Ui)
+                            .text_color(t.ink_dim)
+                            .child("The agent exited."),
+                    )
+                    .child(tracked(
+                        "terminal-restart",
+                        hyprlayer_ui::button::button(
+                            "terminal-restart",
+                            "Restart",
+                            hyprlayer_ui::button::Variant::Subtle,
+                            cx,
+                        )
+                        .occlude()
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(RestartAsked))),
+                    )),
+            )
+        });
         tracked(
             "terminal",
             div()
@@ -590,6 +626,7 @@ impl Render for TerminalView {
                 )
                 .children(take)
                 .children(status)
+                .children(ended)
                 .when(drops, |el| {
                     el.child(hyprlayer_ui::drop::zone(
                         Key::File,
