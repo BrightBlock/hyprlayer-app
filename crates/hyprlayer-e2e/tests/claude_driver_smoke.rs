@@ -29,6 +29,7 @@ async fn drives_a_real_no_tool_turn_to_completion() {
         auto_compact_window: None,
         agent: None,
         append_system_prompt: None,
+        fresh_system_prompt: false,
         env: std::env::vars().collect(),
         claude_config_dir: dirs::home_dir().map(|h| h.join(".claude")),
         mcp_config: None,

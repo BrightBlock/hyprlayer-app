@@ -41,6 +41,9 @@ pub struct SpawnConfig {
     pub auto_compact_window: Option<u32>,
     pub agent: Option<crate::pipeline::SessionAgent>,
     pub append_system_prompt: Option<String>,
+    /// Renders the system prompt fresh on every request, for a prompt the app may change between
+    /// launches: claude otherwise resends the one it recorded on the conversation's first request.
+    pub fresh_system_prompt: bool,
     pub env: Vec<(String, String)>,
     pub claude_config_dir: Option<PathBuf>,
     /// `--mcp-config` JSON; variadic, which is safe here because `-p` stream-json takes no positional.
@@ -56,6 +59,8 @@ pub struct SpawnConfig {
 const AGENTS_FILE_MIN: [u64; 3] = [2, 1, 281];
 /// The first claude that takes `--autocompact`.
 const AUTOCOMPACT_FLAG_MIN: [u64; 3] = [2, 1, 221];
+/// The first claude that takes `--system-prompt-snapshot`.
+const SYSTEM_PROMPT_SNAPSHOT_FLAG_MIN: [u64; 3] = [2, 1, 267];
 /// Leaves room under cmd.exe's cap for the other args and batch quoting.
 const INLINE_AGENTS_MAX: usize = 4096;
 
@@ -273,6 +278,13 @@ impl ClaudeDriver {
                 Some(_) => cmd.args(["--agents", &defs]),
             }
             .args(["--agent", agent.name]);
+        }
+        if config.fresh_system_prompt
+            && config
+                .claude_version
+                .is_none_or(|v| v >= SYSTEM_PROMPT_SNAPSHOT_FLAG_MIN)
+        {
+            cmd.args(["--system-prompt-snapshot", "off"]);
         }
         if let Some(prompt) = &config.append_system_prompt {
             cmd.arg("--append-system-prompt-file").arg(launch_file(

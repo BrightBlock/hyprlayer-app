@@ -394,6 +394,7 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE pty_agents ADD COLUMN pending_tasks TEXT NOT NULL DEFAULT '[]';
     ",
     "ALTER TABLE pty_agents ADD COLUMN tasks TEXT;",
+    "ALTER TABLE sessions ADD COLUMN instructions_hash TEXT;",
 ];
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {

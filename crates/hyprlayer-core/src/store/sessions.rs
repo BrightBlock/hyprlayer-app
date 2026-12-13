@@ -690,6 +690,30 @@ impl Db {
         })
     }
 
+    /// The hash of the instructions the harness's own conversation last took in, for one that
+    /// keeps them across a resume.
+    pub fn session_instructions_hash(&self, id: &str) -> Result<Option<String>> {
+        self.with(|conn| {
+            conn.query_row(
+                "SELECT instructions_hash FROM sessions WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(Option::flatten)
+        })
+    }
+
+    pub fn set_session_instructions_hash(&self, id: &str, hash: &str) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE sessions SET instructions_hash = ?2 WHERE id = ?1",
+                params![id, hash],
+            )?;
+            Ok(())
+        })
+    }
+
     pub fn set_session_lineage(
         &self,
         id: &str,
