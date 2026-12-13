@@ -31,6 +31,16 @@ impl UiError {
     }
 }
 
+impl UiError {
+    /// The message and its remedy as one line, for a surface with room for only one.
+    pub fn line(&self) -> String {
+        match &self.remedy {
+            Some(remedy) => format!("{} {remedy}", self.message),
+            None => self.message.clone(),
+        }
+    }
+}
+
 impl From<AppError> for UiError {
     fn from(e: AppError) -> Self {
         Self {
