@@ -83,9 +83,9 @@ impl RemoveProject {
         }
     }
 
-    /// `isUserDirectory`: only a clone was made by the app.
+    /// `isUserDirectory`: only a clone was made by the app. Shown once the box is checked.
     fn warning(&self) -> Option<&'static str> {
-        self.can_delete().then_some(match self.project.source {
+        self.deletes().then_some(match self.project.source {
             ProjectSource::Clone => "Permanent.",
             _ => "Your own directory. Can't be undone.",
         })
@@ -364,7 +364,7 @@ impl Render for RemoveProject {
         let this = cx.weak_entity();
         let name = self.project.mapped_name.clone();
         let lede = StyledText::new(format!(
-            "{name} will be removed from the sidebar. Its workstreams stop showing in hyprlayer."
+            "{name} will be removed from the sidebar. Its workstreams stop showing in Hyprlayer."
         ))
         .with_highlights([(
             0..name.len(),
@@ -399,7 +399,7 @@ impl Render for RemoveProject {
                     .typed(Type::Ui)
                     .text_color(t.ink_dim)
                     .child(
-                        "This project's directory is already gone from disk. Only the hyprlayer \
+                        "This project's directory is already gone from disk. Only the Hyprlayer \
                          entry remains to remove.",
                     ),
             )

@@ -33,6 +33,7 @@ use hyprlayer_ui::track::{
 };
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
+use crate::connection::Status;
 use crate::features::dashboard::{self, fleet::Activity};
 use crate::features::session::tab::SessionTab;
 use crate::features::workstreams;
@@ -505,6 +506,12 @@ impl Sidebar {
         let t = tokens(cx);
         let nav = self.nav.clone();
         let projects = self.projects(cx).map(<[_]>::to_vec);
+        // Until the first list arrives, which waits on the server.
+        let waiting = match self.services.connection.read(cx).status() {
+            Status::Connecting => "Connecting to the server…",
+            Status::Lost { .. } | Status::Blocked { .. } => "Not connected to the server.",
+            Status::Connected { .. } => "Loading…",
+        };
         let all = self
             .services
             .workstreams
@@ -562,7 +569,7 @@ impl Sidebar {
                 .pt(zpx(8.0))
                 .flex()
                 .flex_col()
-                .child(self.empty(t, "Loading…", Type::Ui))
+                .child(self.empty(t, waiting, Type::Ui))
                 .into_any_element(),
             Some(p) if p.is_empty() && self.props.setup_required => div()
                 .id("projects-rows")

@@ -1379,18 +1379,21 @@ fn header(identity: &AgentIdentity, label: &str) -> String {
     format!("[from agent \"{label}\" · {}]", identity.caller.id())
 }
 
+/// How the note after a spawned agent's prompt begins. It is for the agent: a desktop hides it.
+pub const SPAWNER_NOTE: &str = "Your spawner is ";
+
 /// Claude's own `SendMessage` reaches only the sessions its CLI tracks, never a hyprlayer agent.
 fn spawner_note(identity: &AgentIdentity, label: &str) -> String {
     let id = identity.caller.id();
     match identity.caller {
         AgentCaller::Session { .. } => format!(
-            "Your spawner is {label} (session {id}). Your final reply is your report. To message it \
+            "{SPAWNER_NOTE}{label} (session {id}). Your final reply is your report. To message it \
              mid-task, use mcp__hyprlayer__message_agent with session_id {id}, not SendMessage. \
              hyprlayer refuses the message if that session runs in a higher permission mode than \
              yours."
         ),
         AgentCaller::Terminal { .. } => format!(
-            "Your spawner is {label} (terminal {id}). Your final reply is your report. The agents a \
+            "{SPAWNER_NOTE}{label} (terminal {id}). Your final reply is your report. The agents a \
              terminal agent spawns can't message it, and SendMessage can't reach it."
         ),
     }

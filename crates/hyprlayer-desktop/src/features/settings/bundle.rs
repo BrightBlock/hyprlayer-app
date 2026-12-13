@@ -728,22 +728,15 @@ impl HyprlayerCard {
                 }
             },
             _ => {
-                let broken: Vec<&str> = status
-                    .map(|s| {
-                        s.platforms
-                            .iter()
-                            .filter(|p| !p.installed)
-                            .map(|p| if p.name.is_empty() { &p.id } else { &p.name })
-                            .filter(|n| !n.is_empty())
-                            .map(String::as_str)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let who = if broken.is_empty() {
-                    "Claude Code and Codex".to_string()
-                } else {
-                    broken.join(" and ")
-                };
+                let why = status.map_or_else(
+                    || "Couldn't read the Claude Code and Codex agent links.".to_string(),
+                    |s| {
+                        format!(
+                            "{} Repair reinstalls them.",
+                            crate::format::unlinked_agents(s)
+                        )
+                    },
+                );
                 div()
                     .flex()
                     .flex_wrap()
@@ -762,9 +755,10 @@ impl HyprlayerCard {
                     )
                     .child(
                         div()
+                            .w_full()
                             .typed(Type::Ui)
                             .text_color(t.ink_2)
-                            .child(format!("{who} agent links were not fully installed.")),
+                            .child(why),
                     )
                     .into_any_element()
             }

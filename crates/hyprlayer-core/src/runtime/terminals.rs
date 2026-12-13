@@ -829,6 +829,9 @@ impl TerminalService<'_> {
                 .pty_agents
                 .watch_codex_tui(&terminal_id, composer_idles);
         }
+        if hooked && engine.id == "claude-code" {
+            self.runtime.pty_agents.watch_claude_startup(&terminal_id);
+        }
         #[cfg(unix)]
         if let Some(remote) = remote {
             // It may have died before the entry existed to hear of it.

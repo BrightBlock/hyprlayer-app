@@ -954,12 +954,29 @@ impl Onboarding {
                     )
                     .into_any_element()
             }
-            (Some(status), _) => card(t)
+            (Some(Ok(s)), _) => card(t)
+                .gap(zpx(12.0))
+                .child(
+                    tracked(
+                        "setup-agents-unlinked",
+                        div()
+                            .relative()
+                            .typed(Type::Body)
+                            .text_color(t.ink_dim)
+                            .child(format!(
+                                "{} Repair setup reinstalls the links.",
+                                crate::format::unlinked_agents(s)
+                            )),
+                    ),
+                )
+                .child(div().flex().child(repair(true, "Repair setup", cx)))
+                .into_any_element(),
+            (Some(Err(e)), _) => card(t)
                 .gap(zpx(12.0))
                 .child(div().typed(Type::Body).text_color(t.ink_dim).child(
-                    "Automatic setup did not finish. Repair the shared installation to link Hyprlayer's agents into both Claude Code and Codex.",
+                    "Hyprlayer couldn't read the agent links. Repair the shared installation to link Hyprlayer's agents into both Claude Code and Codex.",
                 ))
-                .children(status.as_ref().err().map(|e| error_note(e, None, t)))
+                .child(error_note(e, None, t))
                 .child(div().flex().child(repair(true, "Repair setup", cx)))
                 .into_any_element(),
         };

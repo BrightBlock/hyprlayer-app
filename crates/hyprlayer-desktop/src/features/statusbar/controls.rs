@@ -25,7 +25,7 @@ use crate::features::session::store::{is_busy, SessionEntry};
 const LOCKED: &str =
     "Locked to this session's provider. Start a new agent to use a different provider";
 
-use crate::status_controls::{default_harness, NOT_INSTALLED, NO_MODELS};
+use crate::status_controls::{default_harness, NONE_LISTED, NONE_PICKED, NOT_INSTALLED, NO_MODELS};
 pub use crate::status_controls::{Choice, ContextUse, Controls, Group, Item, Permission, Pick};
 pub use crate::tabs::tree::Picks;
 
@@ -302,7 +302,10 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
                 })
                 .collect(),
             more: Vec::new(),
-            empty: empty_note(BinaryKind::Codex, sources.binaries),
+            empty: match empty_note(BinaryKind::Codex, sources.binaries) {
+                NO_MODELS if codex_selected.is_empty() => NONE_LISTED,
+                note => note,
+            },
         }),
         Some(Group {
             key: "opencode",
@@ -315,7 +318,10 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
                 })
                 .collect(),
             more: Vec::new(),
-            empty: empty_note(BinaryKind::OpenCode, sources.binaries),
+            empty: match empty_note(BinaryKind::OpenCode, sources.binaries) {
+                NO_MODELS if oc_selected.is_empty() => NONE_PICKED,
+                note => note,
+            },
         }),
         (!ollama.is_empty()).then(|| Group {
             key: "ollama",

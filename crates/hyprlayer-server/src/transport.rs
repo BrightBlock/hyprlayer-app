@@ -129,9 +129,10 @@ pub fn parse_control(line: &str) -> io::Result<Control> {
     serde_json::from_str(line).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
-/// The error reply to a request `parse_control` rejected, when the line still
-/// names its id; `None` for a frame too broken to answer.
-pub fn reject_undecodable(line: &str) -> Option<(String, Control)> {
+/// The error reply to a request `parse_control` rejected with `error`, when the line still
+/// names its id; `None` for a frame too broken to answer. A command this build doesn't have is
+/// version skew; one it has, with arguments it can't decode, is a bad request.
+pub fn reject_undecodable(line: &str, error: &io::Error) -> Option<(String, Control)> {
     let value: serde_json::Value = serde_json::from_str(line).ok()?;
     let (kind, envelope) = value.as_object()?.iter().next()?;
     let id = envelope.get("id")?.as_u64()?;
@@ -140,7 +141,12 @@ pub fn reject_undecodable(line: &str) -> Option<(String, Control)> {
         Some(tagged) => tagged.keys().next()?.clone(),
         None => body.as_str()?.to_string(),
     };
-    let error = WireError::unsupported_command();
+    let detail = error.to_string();
+    let error = if detail.starts_with("unknown variant") {
+        WireError::unsupported_command()
+    } else {
+        WireError::invalid_request(&command, strip_position(&detail))
+    };
     let reply = match kind.as_str() {
         "request" => Control::Response {
             id,
@@ -153,6 +159,11 @@ pub fn reject_undecodable(line: &str) -> Option<(String, Control)> {
         _ => return None,
     };
     Some((command, reply))
+}
+
+/// serde_json's message less its ` at line 1 column 312`, which means nothing to a person.
+fn strip_position(detail: &str) -> &str {
+    detail.rfind(" at line ").map_or(detail, |at| &detail[..at])
 }
 
 /// The envelope kind and id of a control line this build cannot decode, so the

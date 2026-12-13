@@ -109,6 +109,12 @@ fn rows(state: &Entity<TextareaState>, cx: &App) -> usize {
 pub fn editor(id: String, state: &Entity<TextareaState>, cx: &App) -> Div {
     let t = tokens(cx);
     let rows = rows(state, cx);
+    // An empty script numbers no lines, so its placeholder never reads as saved content.
+    let numbered = if state.read(cx).value().is_empty() {
+        0
+    } else {
+        rows
+    };
     let gutter = div()
         .flex_none()
         .min_w(zpx(36.0))
@@ -122,11 +128,11 @@ pub fn editor(id: String, state: &Entity<TextareaState>, cx: &App) -> Div {
         .flex()
         .flex_col()
         .items_end()
-        .children((1..=rows).map(|n| div().h(zpx(LINE_PX)).child(n.to_string())));
+        .children((1..=numbered).map(|n| div().h(zpx(LINE_PX)).child(n.to_string())));
     // The editor insets its text by Medium's 10/8 itself: with these 2, Tauri's `px-3 py-2`.
     let field = Textarea::new(state)
         .appearance(false)
-        .placeholder_alpha(0.5)
+        .placeholder_alpha(0.35)
         .bordered(false)
         .px(zpx(2.0))
         .typed(Type::Meta)

@@ -16,7 +16,7 @@ use hyprlayer_ui::card::row;
 use hyprlayer_ui::dot::dot;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
-use hyprlayer_ui::popover::{self, Layer, Place};
+
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::switch::switch;
 use hyprlayer_ui::theme::tokens;
@@ -288,7 +288,7 @@ impl ServersPage {
             .into_any_element()
     }
 
-    fn render_info(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_info(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let toggle = div()
             .id("servers-info")
@@ -307,36 +307,6 @@ impl ServersPage {
                 cx.notify();
             }))
             .child(icon(Key::Info, IconSize::Sm));
-        let p = |s: &'static str| div().child(s);
-        let entity = cx.entity().downgrade();
-        let dismiss = move |_: &mut Window, cx: &mut App| {
-            let _ = entity.update(cx, |this, cx| {
-                this.info_open = false;
-                cx.notify();
-            });
-        };
-        let panel = tracked(
-            "servers-info-popover",
-            div()
-                .id("servers-info-popover")
-                .w(zpx(320.0))
-                .p(zpx(12.0))
-                .flex()
-                .flex_col()
-                .gap(zpx(8.0))
-                .rounded(zpx(5.0))
-                .border_1()
-                .border_color(t.edge)
-                .bg(t.panel)
-                .shadow_md()
-                .occlude()
-                .typed(Type::Ui)
-                .text_color(t.ink_dim)
-                .child(p("This machine's server is found automatically."))
-                .child(p("Hyprlayer runs `ssh <destination>` with your SSH config and agent, so keys, ports and jump hosts come from ~/.ssh/config. It stores only the destination and label."))
-                .child(p("When ssh needs a password or a new host's key trusted, Hyprlayer asks here and stores neither. One connection per host is shared for 10 minutes after its last use, unless your config sets its own ControlPath."))
-                .child(p("If the host has no Hyprlayer server, Test offers to install one.")),
-        );
         div()
             .relative()
             .on_action(cx.listener(|this, _: &Dismiss, _, cx| {
@@ -347,20 +317,6 @@ impl ServersPage {
                 cx.notify();
             }))
             .child(tracked("servers-info", toggle))
-            .when(self.info_open, |el| {
-                el.child(popover::backdrop(
-                    Layer::Page,
-                    "servers-info:backdrop",
-                    dismiss,
-                    window,
-                ))
-                .child(popover::float(
-                    Layer::Page,
-                    Place::BelowEnd,
-                    zpx(4.0),
-                    panel,
-                ))
-            })
             .into_any_element()
     }
 
@@ -618,7 +574,7 @@ impl ServersPage {
 }
 
 impl Render for ServersPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let h = self.hosts.read(cx);
         let link = h.link(cx);
@@ -630,6 +586,8 @@ impl Render for ServersPage {
             .filter(|r| !(r.is_connected && r.state == RowState::Ok))
             .filter_map(|r| r.host.clone())
             .collect();
+        // Test all probes remote hosts; this machine alone has nothing for it to test.
+        let any_remote = rows.iter().any(|r| r.host.is_some());
         let save_error = h.save_error.clone();
         let add_problem = self.add_problem(cx);
         let add_invalid = add_problem.is_some();
@@ -644,8 +602,9 @@ impl Render for ServersPage {
                     .px(zpx(16.0))
                     .pt(zpx(16.0))
                     .child(text(Type::Title, t.ink, "Add a Hyprlayer server"))
-                    .child(self.render_info(window, cx)),
+                    .child(self.render_info(cx)),
             )
+            .when(self.info_open, |el| el.child(info_panel(cx)))
             .child(
                 div()
                     .px(zpx(16.0))
@@ -715,19 +674,21 @@ impl Render for ServersPage {
                     .px(zpx(16.0))
                     .py(zpx(12.0))
                     .child(label("Your servers", cx))
-                    .child(
-                        Button::new("servers-test-all", "Test all", Variant::Ghost)
-                            .small(true)
-                            .enabled(!probing && !testable.is_empty())
-                            .busy(testing_all)
-                            .render(
-                                Some(Box::new(move |_, _, cx| {
-                                    let testable = testable.clone();
-                                    hosts.update(cx, |h, cx| h.test_all(testable, cx))
-                                })),
-                                cx,
-                            ),
-                    ),
+                    .when(any_remote, |el| {
+                        el.child(
+                            Button::new("servers-test-all", "Test all", Variant::Ghost)
+                                .small(true)
+                                .enabled(!probing && !testable.is_empty())
+                                .busy(testing_all)
+                                .render(
+                                    Some(Box::new(move |_, _, cx| {
+                                        let testable = testable.clone();
+                                        hosts.update(cx, |h, cx| h.test_all(testable, cx))
+                                    })),
+                                    cx,
+                                ),
+                        )
+                    }),
             )
             .children(items);
         tracked(
@@ -938,4 +899,32 @@ pub fn summary(
                 ),
         )
         .into_any_element()
+}
+
+/// The add card's help, opened by its info button: inline, so it never covers the page below.
+fn info_panel(cx: &App) -> gpui::Stateful<gpui::Div> {
+    let t = tokens(cx);
+    let p = |s: &'static str| div().child(s);
+    tracked(
+        "servers-info-popover",
+        div()
+            .id("servers-info-popover")
+            .relative()
+            .mx(zpx(16.0))
+            .mb(zpx(16.0))
+            .p(zpx(12.0))
+            .flex()
+            .flex_col()
+            .gap(zpx(8.0))
+            .rounded(zpx(5.0))
+            .border_1()
+            .border_color(t.edge)
+            .bg(t.panel_2)
+            .typed(Type::Ui)
+            .text_color(t.ink_dim)
+            .child(p("This machine's server is found automatically."))
+            .child(p("Hyprlayer runs `ssh <destination>` with your SSH config and agent, so keys, ports and jump hosts come from ~/.ssh/config. It stores only the destination and label."))
+            .child(p("When ssh needs a password or a new host's key trusted, Hyprlayer asks here and stores neither. One connection per host is shared for 10 minutes after its last use, unless your config sets its own ControlPath."))
+            .child(p("If the host has no Hyprlayer server, Test offers to install one.")),
+    )
 }

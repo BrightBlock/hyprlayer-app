@@ -20,7 +20,7 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::error::AppError;
 use hyprlayer_client::session::transcript::ItemKind;
 use hyprlayer_core::models::{RuntimeEvent, UiRequest};
-use hyprlayer_models::{HostStats, LeadView};
+use hyprlayer_models::{Harness, HostStats, LeadView};
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
@@ -855,7 +855,10 @@ impl LeadDockView {
             .pl(zpx(24.0))
             .child(title)
             .children((expanded && started).then(|| self.restart_button(cx)))
-            .child(self.remote_control(lead, prefix, cx))
+            .when(
+                lead.harness == Harness::Claude || lead.remote_control,
+                |el| el.child(self.remote_control(lead, prefix, cx)),
+            )
             .children(chevron);
         let header_id = if expanded {
             "lead-dock-panel-header"

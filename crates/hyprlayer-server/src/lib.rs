@@ -875,7 +875,7 @@ async fn read_requests<R: AsyncRead + Unpin>(
             // Never fatal: one unreadable frame must not end the sessions this
             // connection carries.
             Err(e) => {
-                let reply = match reject_undecodable(&line) {
+                let reply = match reject_undecodable(&line, &e) {
                     Some((command, reply)) => {
                         tracing::warn!(
                             "conn {conn}: refused {command}: this build cannot decode it"

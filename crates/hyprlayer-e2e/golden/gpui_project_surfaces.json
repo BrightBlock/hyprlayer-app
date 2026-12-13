@@ -87,9 +87,14 @@
         {
           "evidence": {
             "ask": "E2E_KEEP",
-            "toast": "The Lead Engineer is off."
+            "error": {
+              "code": "lead_disabled",
+              "message": "The Lead Engineer is off.",
+              "remedy": "Turn on Start a Lead on every project in Settings → Lead Engineer."
+            },
+            "toast": null
           },
-          "guard": "with the Lead off, the send fails and the draft stays",
+          "guard": "with the Lead off, the send fails in the ask bar with its remedy, and the draft stays",
           "ok": true
         }
       ],

@@ -328,3 +328,38 @@ pub fn newest_session<'a>(
             },
         )
 }
+
+/// Why `hyprlayer ai status` reports the agents not installed: which harness folders lack the
+/// links, and where the agents they should point at live.
+pub fn unlinked_agents(status: &hyprlayer_core::hyprcli::AiStatus) -> String {
+    let unlinked: Vec<String> = status
+        .platforms
+        .iter()
+        .filter(|p| !p.installed)
+        .map(|p| {
+            let name = if p.name.is_empty() { &p.id } else { &p.name };
+            match &p.location {
+                Some(at) => format!("{name} ({at})"),
+                None => name.clone(),
+            }
+        })
+        .collect();
+    let who = match unlinked.as_slice() {
+        [] => "Claude Code and Codex".to_string(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    let target = status
+        .location
+        .as_deref()
+        .map_or_else(String::new, |l| format!(" in {l}"));
+    let (verb, path) = if unlinked.len() == 1 {
+        ("isn't", "that path")
+    } else {
+        ("aren't", "those paths")
+    };
+    format!(
+        "{who} {verb} linked to Hyprlayer's agents{target}. A link or file already at {path} \
+         is in the way."
+    )
+}

@@ -86,6 +86,32 @@ fn stop_server_command(app_data_dir: &Path) -> String {
     }
 }
 
+/// For a server that took the connection and never answered. It still holds the profile's lock,
+/// so no spawn gets past it: the person ends it through what started it.
+async fn unresponsive_step(app_data_dir: &Path) -> String {
+    let pid = client::server_pid(app_data_dir).await;
+    let dir = app_data_dir.to_path_buf();
+    let restart = tokio::task::spawn_blocking(move || {
+        pid.and_then(|pid| autostart::restart_service_command(&dir, pid))
+    })
+    .await
+    .ok()
+    .flatten();
+    match (restart, pid) {
+        (Some(restart), _) => format!("Restart it with `{restart}`."),
+        (None, Some(pid)) => format!("End it with `kill -9 {pid}`."),
+        (None, None) if cfg!(windows) => "End hyprlayer-server.exe in Task Manager.".into(),
+        (None, None) => format!(
+            "End the hyprlayer-server process that serves `{}`.",
+            app_data_dir.display()
+        ),
+    }
+}
+
+fn unresponsive(error: &ConnectError) -> bool {
+    matches!(error, ConnectError::Io(e) if e.kind() == std::io::ErrorKind::TimedOut)
+}
+
 fn step_aside_failed(app_data_dir: &Path) -> Outcome {
     blocked_on_running_server(
         "The running Hyprlayer server wouldn't step aside for this app.",
@@ -328,6 +354,28 @@ async fn connect_local_profile(data_dir: &Path, name: &str) -> Outcome {
         // Not flagged outdated: this app does not restart another profile's server.
         Ok(client) => return Outcome::connected(client),
         Err(ConnectError::Refused(e)) => AppError::from(e),
+        Err(e) if unresponsive(&e) => AppError::server_unavailable_with(
+            "That profile's Hyprlayer server isn't responding.",
+            format!(
+                "{} Or choose Use this machine.",
+                unresponsive_step(data_dir).await
+            ),
+        ),
+        Err(ConnectError::Io(e))
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            AppError::server_unavailable_with(
+                "That profile's Hyprlayer server isn't running.",
+                format!(
+                    "This app doesn't start another profile's server. Open the Hyprlayer that \
+                     uses `{}`, or choose Use this machine.",
+                    data_dir.display()
+                ),
+            )
+        }
         Err(e) => AppError::server_unavailable(format!(
             "Could not reach the Hyprlayer server for {name}: {e}"
         )),
@@ -453,6 +501,18 @@ pub async fn connect_or_spawn(
         }
         Err(ConnectError::Refused(e)) => {
             return Outcome::blocked(CANNOT_START, detail_for(&AppError::from(e)));
+        }
+        Err(e) if unresponsive(&e) => {
+            return Outcome::Blocked {
+                title: CANNOT_START.to_string(),
+                error: AppError::server_unavailable_with(
+                    "The Hyprlayer server on this machine isn't responding.",
+                    format!(
+                        "{} Hyprlayer reconnects on its own.",
+                        unresponsive_step(app_data_dir).await
+                    ),
+                ),
+            };
         }
         // ENOENT / ECONNREFUSED — no server listening. Fall through to spawn.
         // Any other IO error (permissions, a non-server listener already on
@@ -1521,6 +1581,7 @@ async fn wait_for_spawn(child: &mut Child, app_data_dir: &Path) -> SpawnWait {
         match client::connect(app_data_dir).await {
             Ok(client) => return SpawnWait::Connected(client),
             Err(ConnectError::Refused(e)) => return SpawnWait::Refused(e),
+            Err(e) if unresponsive(&e) => return SpawnWait::TimedOut(e.to_string()),
             Err(e) => last_error = e.to_string(),
         }
         tokio::time::sleep(CONNECT_RETRY_DELAY).await;

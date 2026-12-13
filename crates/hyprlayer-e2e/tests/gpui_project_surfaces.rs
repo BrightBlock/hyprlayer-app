@@ -250,12 +250,22 @@ fn gpui_project_surfaces() {
     let disabled = lead_off(&io, &mut j, &client);
     ask(&mut shell, "E2E_KEEP");
     let (failed, d) = shell.wait(SETTLE, |d| {
-        lead(d)["sending"] == json!(false) && d["shell"]["toast"]["bad"] == json!(true)
+        lead(d)["sending"] == json!(false) && lead(d)["error"].is_object()
     });
+    let error = &lead(&d)["error"];
     j.guard(
-        "with the Lead off, the send fails and the draft stays",
-        disabled && failed && lead(&d)["ask"] == json!("E2E_KEEP"),
-        json!({ "ask": lead(&d)["ask"], "toast": d["shell"]["toast"]["message"] }),
+        "with the Lead off, the send fails in the ask bar with its remedy, and the draft stays",
+        disabled
+            && failed
+            && lead(&d)["ask"] == json!("E2E_KEEP")
+            && error["code"] == json!("lead_disabled")
+            && error["remedy"].is_string()
+            && d["shell"]["toast"]["bad"] != json!(true),
+        json!({
+            "ask": lead(&d)["ask"],
+            "error": error,
+            "toast": d["shell"]["toast"]["message"],
+        }),
     );
     j.step("project.open on a plain folder imports it without git, and create works in place");
     let folder = sandbox.home.join("notes");

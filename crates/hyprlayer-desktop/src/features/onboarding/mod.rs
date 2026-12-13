@@ -106,6 +106,8 @@ pub struct Onboarding {
     step: Step,
     name: Entity<InputState>,
     prefilled: bool,
+    /// The server's OS login, the name used when the CLI config names no thoughts user.
+    login: Option<String>,
     cli: Cli,
     agents: Agents,
     thoughts: Thoughts,
@@ -221,6 +223,7 @@ impl Onboarding {
             step: Step::Name,
             name,
             prefilled: false,
+            login: None,
             cli: Cli::default(),
             agents: Agents {
                 status: None,
@@ -236,7 +239,8 @@ impl Onboarding {
             |c| async move { c.default_username().await },
             |this: &mut Self, result, cx| {
                 if let Ok(user) = result {
-                    this.prefill(user, cx);
+                    this.login = Some(user);
+                    this.prefill(cx);
                 }
             },
             cx,
@@ -247,8 +251,23 @@ impl Onboarding {
         this
     }
 
-    /// Prefilled once, and only into an empty field.
-    fn prefill(&mut self, user: String, cx: &mut Context<Self>) {
+    /// The thoughts user the CLI config already names, once bootstrap has read it.
+    fn configured_user(&self, cx: &gpui::App) -> Option<Option<String>> {
+        self.bootstrap.read(cx).last().map(|b| match &b.config {
+            ConfigSummary::Ready { user, .. } if !user.is_empty() => Some(user.clone()),
+            _ => None,
+        })
+    }
+
+    /// Prefilled once, and only into an empty field: the configured thoughts user, else the
+    /// OS login. Waits for bootstrap so the login never stands in for a configured name.
+    fn prefill(&mut self, cx: &mut Context<Self>) {
+        let Some(configured) = self.configured_user(cx) else {
+            return;
+        };
+        let Some(user) = configured.or_else(|| self.login.clone()) else {
+            return;
+        };
         if self.prefilled || user.is_empty() {
             return;
         }
@@ -329,6 +348,7 @@ impl Onboarding {
 
     /// Starts the reads the current step shows, once.
     fn sync(&mut self, cx: &mut Context<Self>) {
+        self.prefill(cx);
         let ready = self.bootstrap.read(cx).last().is_some();
         if self.step == Step::Cli && ready && !self.cli_ok(cx) && !self.cli.asked {
             self.cli.asked = true;

@@ -5,6 +5,14 @@ FAIL PtyAskFold-claude-async.BusyWhileTurn              # finding 8: a late idle
 FAIL PtyAskFold-claude-async.FirstPromptLands           # finding 8
 FAIL PtyAskFold-claude-async.AnsweredNotAsking          # finding 8
 FAIL PtyAskFold-claude-async.NeverAnswered              # not a rule: must FAIL (the path is reachable)
+PASS PtyAskFold-claude-trust.TypeOK
+PASS PtyAskFold-claude-trust.AskingIffAsk
+PASS PtyAskFold-claude-trust.IdleAfterStop
+PASS PtyAskFold-claude-trust.BusyWhileTurn
+PASS PtyAskFold-claude-trust.FirstPromptLands
+PASS PtyAskFold-claude-trust.AnsweredNotAsking
+FAIL PtyAskFold-claude-trust.NeverAnswered              # not a rule: must FAIL (the path is reachable)
+PASS PtyAskFold-claude-trust.StartupDialogAsks          # finding 22
 PASS PtyAskFold-claude.TypeOK
 PASS PtyAskFold-claude.AskingIffAsk
 PASS PtyAskFold-claude.IdleAfterStop

@@ -526,7 +526,7 @@ async fn attach(
             );
             on
         }
-        Err(e) if e.code == "unsupported_command" => false,
+        Err(e) if matches!(e.code.as_str(), "unsupported_command" | "invalid_request") => false,
         Err(e) => {
             log::warn!("announcing this client failed: {}", e.message);
             false

@@ -99,7 +99,7 @@ pub(super) async fn read_open(
             Err(e)
                 if matches!(
                     e.code.as_str(),
-                    "unsupported_command" | "unreadable_request"
+                    "unsupported_command" | "invalid_request" | "unreadable_request"
                 ) =>
             {
                 return Ok((read_whole(client, id, synced).await?, true));

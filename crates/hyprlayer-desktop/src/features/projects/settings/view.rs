@@ -53,7 +53,7 @@ const ROWS: [Row; 3] = [
         trigger: "Runs each time you press ▶. The previous process is stopped first.",
         icon: Key::Run,
         tone: Tone::Accent,
-        pill: "On ▶",
+        pill: "On press",
         pill_icon: Some(Key::Run),
         placeholder: "# start the dev server for this agent\nnpm run dev -- --port $HL_PORT",
     },
@@ -286,6 +286,18 @@ impl ProjectSettings {
                             .child(d.project.path.clone())
                     })),
             ))
+            .child(row_button(
+                "psettings-close".into(),
+                Key::Close,
+                Size::Sm,
+                false,
+                false,
+                self.on(|this, window, cx| {
+                    this.flush(cx);
+                    window.close_dialog(cx);
+                }),
+                cx,
+            ))
     }
 
     /// Settings' nav rows: the selected one carries the spine on the accent wash.
@@ -363,11 +375,22 @@ impl ProjectSettings {
             }),
             cx,
         );
-        let remote = self.lead_view(cx).map(|l| l.remote_control);
+        let lead = self.lead_view(cx);
+        let remote = lead.map(|l| l.remote_control);
+        // Remote Control is Claude Code's; another harness has none to turn on.
+        let lead_harness = lead.map(|l| l.harness);
+        let remote_copy = match lead_harness {
+            Some(h) if h != Harness::Claude => format!(
+                "Needs the Claude Code harness. This Lead runs on {}.",
+                harness_label(h)
+            ),
+            _ => "Reach this Lead from the Claude app.".into(),
+        };
+        let unsupported = lead_harness.is_some_and(|h| h != Harness::Claude);
         let switch = hyprlayer_ui::switch::switch(
             "psettings-lead:remote",
             remote.unwrap_or(false),
-            remote.is_none() || saving,
+            remote.is_none() || saving || (unsupported && remote != Some(true)),
             self.on(move |this, window, cx| {
                 this.set_remote_control(!remote.unwrap_or(false), window, cx)
             }),
@@ -420,7 +443,7 @@ impl ProjectSettings {
                     .into_any_element(),
                     hyprlayer_ui::card::row(
                         "Remote Control",
-                        Some("Reach this Lead from the Claude app."),
+                        Some(remote_copy.as_str()),
                         switch,
                         cx,
                     )

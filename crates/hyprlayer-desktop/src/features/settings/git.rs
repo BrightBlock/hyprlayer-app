@@ -11,6 +11,7 @@ use gpui::{
 };
 use gpui_component::input::InputEvent;
 use hyprlayer_client::client::RpcClient;
+use hyprlayer_core::branch_prefix::builtin_prefixes;
 use hyprlayer_core::settings::{AppSettings, GitSettings, DEFAULT_BRANCH_PREFIX};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::scale::zpx;
@@ -163,7 +164,14 @@ impl Git {
         }
         let value = view.git.prefixes.clone().unwrap_or_default();
         self.types.update(cx, |t, cx| {
-            t.follow(value, clean, !idle, "Built-in types", cx)
+            t.follow(
+                value,
+                clean,
+                !idle,
+                "Built-in types",
+                &builtin_prefixes(),
+                cx,
+            )
         });
     }
 

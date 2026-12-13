@@ -15,7 +15,9 @@ use tokio::sync::broadcast;
 use super::claude_tasks::ClaudeTaskTail;
 use super::codex_remote::CodexRemote;
 use super::links::AgentLinks;
-use super::pty_controls::{codex_dialog, codex_open_elsewhere, codex_ready, footer_mode, ready};
+use super::pty_controls::{
+    codex_dialog, codex_open_elsewhere, codex_ready, covered, folder_trust, footer_mode, ready,
+};
 use super::rollout::RolloutTail;
 use super::TokenGuard;
 use crate::codex::protocol::plan_events;
@@ -858,8 +860,46 @@ impl PtyAgents {
         });
     }
 
-    /// Before codex's first hook, while it comes up or idles at its composer: whether a startup
-    /// prompt shows. `None` once a hook came, it exited, or the entry went.
+    /// claude draws its folder-trust prompt before its `SessionStart` hook, so a launch with no
+    /// first prompt read `Starting` under it. Until that first hook, a choice over its input box
+    /// is a prompt for the person. A first prompt on its way reads the screen itself and answers
+    /// its own worktree's trust, so the watch steps aside while one is owed.
+    pub(crate) fn watch_claude_startup(self: &Arc<Self>, terminal_id: &str) {
+        let Some((screen, input)) = lock(&self.entries)
+            .get(terminal_id)
+            .map(|e| (e.session.screen(), e.input.clone()))
+        else {
+            return;
+        };
+        let agents = self.clone();
+        let id = terminal_id.to_string();
+        tokio::spawn(async move {
+            let deadline = Instant::now() + COMPOSER_WAIT;
+            while let Some(prompting) = agents.before_first_turn(&id) {
+                if !prompting && Instant::now() >= deadline {
+                    break;
+                }
+                let ours = agents.prompt_owed(&id) || input.try_lock().is_err();
+                if !ours {
+                    let showing = screen
+                        .rows()
+                        .is_some_and(|rows| covered(&rows) || folder_trust(&rows).is_some());
+                    agents.startup_prompt(&id, showing);
+                }
+                tokio::time::sleep(COMPOSER_POLL).await;
+            }
+        });
+    }
+
+    fn prompt_owed(&self, terminal_id: &str) -> bool {
+        lock(&self.entries)
+            .get(terminal_id)
+            .and_then(|e| e.prompt_owed_until)
+            .is_some_and(|until| Instant::now() < until)
+    }
+
+    /// Before the agent's first hook, while it comes up or (codex) idles at its composer: whether
+    /// a startup prompt shows. `None` once a hook came, it exited, or the entry went.
     fn before_first_turn(&self, terminal_id: &str) -> Option<bool> {
         lock(&self.entries)
             .get(terminal_id)

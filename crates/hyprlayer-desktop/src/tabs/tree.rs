@@ -97,10 +97,12 @@ impl Picks {
 }
 
 impl TabSpec {
+    /// A new chat tab: its title is a placeholder until the server titles the session it starts.
     pub fn agent(title: impl Into<String>) -> Self {
         Self {
             kind: SESSION.into(),
             title: title.into(),
+            untitled: true,
             ..Default::default()
         }
     }

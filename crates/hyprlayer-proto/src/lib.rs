@@ -215,6 +215,17 @@ impl WireError {
         }
     }
 
+    /// A command this server knows, sent with arguments it can't decode: a missing or mistyped
+    /// field. `detail` is the decoder's own line, which names the field.
+    pub fn invalid_request(command: &str, detail: &str) -> Self {
+        Self {
+            code: "invalid_request".into(),
+            message: format!("The server couldn't read the {command} request: {detail}."),
+            remedy: None,
+            stale_transcript: None,
+        }
+    }
+
     pub fn unreadable_response() -> Self {
         Self {
             code: "unreadable_response".into(),

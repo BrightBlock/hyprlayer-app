@@ -1154,13 +1154,16 @@ impl WorkstreamService<'_> {
         .await
     }
 
+    /// A missing gh, a remote gh doesn't know or a gh that isn't signed in is an error, never an
+    /// empty list: the attach dialog says why rather than "no PRs".
     pub async fn list_open_prs(&self, id: &str, query: &str) -> Result<Vec<PrSummary>> {
         ensure_running(self.runtime)?;
         let item = self.find(id).await?;
-        let Ok(gh) = self.runtime.binaries.require(BinaryKind::Gh).await else {
-            return Ok(Vec::new());
-        };
-        match pr::list_open_prs(
+        if item.is_folder() {
+            return Err(CoreError::WorkstreamFolderNoGit);
+        }
+        let gh = self.runtime.binaries.require(BinaryKind::Gh).await?;
+        pr::list_open_prs(
             &gh,
             pr_dir(&item),
             query,
@@ -1168,35 +1171,25 @@ impl WorkstreamService<'_> {
             &self.runtime.child_env().await,
         )
         .await
-        {
-            Ok(prs) => Ok(prs),
-            Err(e) => {
-                tracing::debug!("gh pr list unavailable for {}: {e}", item.project_path);
-                Ok(Vec::new())
-            }
-        }
+        .inspect_err(|e| tracing::debug!("gh pr list failed for {}: {e}", item.project_path))
     }
 
+    /// `None` only when gh answers that the PR doesn't exist; see `list_open_prs`.
     pub async fn preview_pr(&self, id: &str, pr_number: u32) -> Result<Option<PrSummary>> {
         ensure_running(self.runtime)?;
         let item = self.find(id).await?;
-        let Ok(gh) = self.runtime.binaries.require(BinaryKind::Gh).await else {
-            return Ok(None);
-        };
-        match pr::pr_summary(
+        if item.is_folder() {
+            return Err(CoreError::WorkstreamFolderNoGit);
+        }
+        let gh = self.runtime.binaries.require(BinaryKind::Gh).await?;
+        pr::pr_summary(
             &gh,
             pr_dir(&item),
             &pr_number.to_string(),
             &self.runtime.child_env().await,
         )
         .await
-        {
-            Ok(summary) => Ok(summary),
-            Err(e) => {
-                tracing::debug!("gh pr preview unavailable for #{pr_number}: {e}");
-                Ok(None)
-            }
-        }
+        .inspect_err(|e| tracing::debug!("gh pr preview failed for #{pr_number}: {e}"))
     }
 
     pub async fn attach_pr(&self, id: &str, pr_number: u32) -> Result<Option<PrStatus>> {
