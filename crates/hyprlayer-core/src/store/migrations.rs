@@ -394,6 +394,12 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE pty_agents ADD COLUMN pending_tasks TEXT NOT NULL DEFAULT '[]';
     ",
     "ALTER TABLE pty_agents ADD COLUMN tasks TEXT;",
+    "
+    ALTER TABLE workstreams ADD COLUMN lead INTEGER NOT NULL DEFAULT 0;
+    UPDATE workstreams SET lead = 1
+     WHERE worktree_mode = 'inplace' AND title = 'Lead Engineer'
+       AND id IN (SELECT workstream_id FROM sessions WHERE origin = 'lead');
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {

@@ -68,6 +68,8 @@ pub struct CreateWorkstreamRequest {
     pub branch: Option<String>,
     pub branch_prefix: Option<String>,
     pub parent_workstream_id: Option<String>,
+    /// Only the Lead seat sets it, for the project's Lead's own in-place workstream.
+    pub lead: bool,
 }
 
 struct ClaudeName {
@@ -1422,6 +1424,7 @@ impl WorkstreamService<'_> {
             worktree_path: project_path.clone(),
             project_path,
             worktree_mode: WorktreeMode::Folder,
+            lead: false,
         };
         let db = self.runtime.db.clone();
         let item = blocking(move || db.insert_workstream(new_item)).await?;
@@ -1519,6 +1522,7 @@ impl WorkstreamService<'_> {
             branch: None,
             branch_prefix: None,
             parent_workstream_id: Some(identity.workstream_id.clone()),
+            lead: false,
         };
         let claude = ClaudeName {
             name,
@@ -1608,6 +1612,7 @@ impl WorkstreamService<'_> {
             branch,
             branch_prefix: branch_prefix_req,
             parent_workstream_id,
+            lead,
         } = req;
         let title = title.trim().to_string();
         if title.is_empty() {
@@ -1673,7 +1678,7 @@ impl WorkstreamService<'_> {
             let pp = project_path.clone();
             let db = self.runtime.db.clone();
             let active = blocking(move || db.list_workstreams(&pp, false)).await?;
-            if active.iter().any(|w| w.is_inplace()) {
+            if active.iter().any(|w| w.is_inplace() && w.lead == lead) {
                 return Err(CoreError::InplaceWorkstreamExists);
             }
         }
@@ -1846,6 +1851,7 @@ impl WorkstreamService<'_> {
             worktree_path: created.path.clone(),
             base_branch: created.base_branch.clone(),
             worktree_mode: mode,
+            lead: lead && inplace,
         };
         let db = self.runtime.db.clone();
         let worktree_left = new_item.worktree_path.clone();
@@ -2299,7 +2305,7 @@ impl WorkstreamService<'_> {
             if item.is_inplace() {
                 let (db, pp) = (self.runtime.db.clone(), item.project_path.clone());
                 let active = blocking(move || db.list_workstreams(&pp, false)).await?;
-                if active.iter().any(|w| w.is_inplace()) {
+                if active.iter().any(|w| w.is_inplace() && w.lead == item.lead) {
                     return Err(CoreError::InplaceWorkstreamExists);
                 }
             }
