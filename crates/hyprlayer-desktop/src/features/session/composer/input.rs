@@ -294,7 +294,7 @@ impl Composer {
                     done(this, resolved, window, cx);
                 }
                 Err(e) => {
-                    this.error = Some(e.message);
+                    this.error = Some(crate::error::UiError::from(e).line());
                     cx.notify();
                 }
             });
@@ -389,7 +389,7 @@ impl Composer {
                             std::rc::Rc::new(std::cell::RefCell::new(Some(stream))),
                         ));
                     }
-                    Err(e) => this.error = Some(e.message),
+                    Err(e) => this.error = Some(crate::error::UiError::from(e).line()),
                 }
                 cx.notify();
             });

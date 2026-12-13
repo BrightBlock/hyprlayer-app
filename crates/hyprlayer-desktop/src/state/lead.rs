@@ -1,5 +1,5 @@
-//! What the Lead dock keeps per host, as `uiStore.ts` persists it: which projects' docks are
-//! expanded, and the Lead panel's width beside the expanded dock's chat.
+//! What the Lead dock keeps per host: which projects' docks are expanded (this launch only), and
+//! the Lead panel's width beside the expanded dock's chat.
 
 use std::collections::BTreeSet;
 
@@ -14,6 +14,8 @@ const WIDTH_DEFAULT: f32 = 300.0;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Dock {
+    /// Not kept across launches: an expanded dock covers the board, so each launch opens on it.
+    #[serde(skip)]
     pub expanded: BTreeSet<String>,
     pub width: f32,
 }

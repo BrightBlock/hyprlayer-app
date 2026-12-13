@@ -161,7 +161,7 @@ impl Search {
         library_box(self.boxed.as_deref().unwrap_or("all"))
     }
 
-    fn text(&self) -> Option<String> {
+    pub fn text(&self) -> Option<String> {
         (self.q.chars().count() >= MIN_TEXT).then(|| self.q.clone())
     }
 

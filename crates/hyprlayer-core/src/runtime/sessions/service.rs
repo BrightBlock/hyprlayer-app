@@ -1443,13 +1443,22 @@ impl SessionService<'_> {
             detail: detail.to_string(),
         };
         let status = self.runtime.binaries.status(BinaryKind::Codex).await;
-        let verified = status
-            .version
-            .as_deref()
-            .and_then(parse_semver)
-            .is_some_and(|version| version >= inject::CODEX_LEAD_MIN);
-        if !verified {
-            return Err(refused("codex 0.174.0 is the oldest verified for a Lead"));
+        let [major, minor, patch] = inject::CODEX_LEAD_MIN;
+        let floor = format!("{major}.{minor}.{patch}");
+        match (status.path.as_deref(), status.version.as_deref()) {
+            (None, _) => return Err(refused("codex is not installed")),
+            (Some(path), None) => {
+                return Err(refused(&format!(
+                    "codex at {path} did not report its version, so it can't be checked against {floor}"
+                )))
+            }
+            (Some(_), Some(found)) => {
+                if parse_semver(found).is_none_or(|version| version < inject::CODEX_LEAD_MIN) {
+                    return Err(refused(&format!(
+                        "codex {found} is older than {floor}, the oldest verified for a Lead"
+                    )));
+                }
+            }
         }
         let endpoint = endpoint.ok_or_else(|| refused("agent control is not available"))?;
         let control = self.runtime.agent_control();

@@ -180,11 +180,16 @@ impl Composer {
     ) -> Self {
         let draft_key = drafts::key(&connection.read(cx).target().name(), draft);
         let draft = drafts.read(cx).get(&draft_key).to_string();
+        let lead = workstream.lead;
         let input = cx.new(|cx| {
-            TextareaState::new(window, cx)
+            let state = TextareaState::new(window, cx)
                 .auto_grow(1, 10)
                 .submit_on_enter(true)
-                .default_value(draft.clone())
+                .default_value(draft.clone());
+            match lead {
+                true => state.placeholder("Ask the Lead to start, check or land work…"),
+                false => state,
+            }
         });
         let drawer = cx.new(|cx| Drawer::new(workstream.worktree_path.clone(), cx));
         let activity_bar = cx.new(|_| ActivityBarView::default());

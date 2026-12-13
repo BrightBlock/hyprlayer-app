@@ -534,8 +534,14 @@ impl Navigation {
             cx,
         );
         // A project import changes the config (Bootstrap); its Lead lists before any session runs.
+        // The Lead's harness is a setting, so a Settings change re-reads it.
         let leads = list(
-            &[Topic::Workstreams, Topic::ActiveSessions, Topic::Bootstrap],
+            &[
+                Topic::Workstreams,
+                Topic::ActiveSessions,
+                Topic::Bootstrap,
+                Topic::Settings,
+            ],
             fetch(|c: Arc<RpcClient>, ()| async move { c.list_leads().await }),
             &connection,
             &io,
@@ -1685,7 +1691,12 @@ impl Navigation {
 
     pub fn fail(&mut self, error: &UiError, cx: &mut Context<Self>) {
         log::warn!("{}: {}", error.code, error.message);
-        self.show_toast(Toast::new(error.message.clone(), Tone::Bad), cx);
+        let toast = Toast::new(error.message.clone(), Tone::Bad);
+        let toast = match &error.remedy {
+            Some(remedy) => toast.body(remedy.clone()),
+            None => toast,
+        };
+        self.show_toast(toast, cx);
     }
 
     pub fn note(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {

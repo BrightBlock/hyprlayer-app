@@ -18,8 +18,8 @@ use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::model::{
-    extra_skills, extra_tools, has_unknown_memory_scope, insert_var, is_all_projects, is_managed,
-    is_system, is_unsaved, mcp_enabled, mcp_tools, model_label, new_rule, prompt_stats,
+    extra_skills, extra_tools, has_unknown_memory_scope, insert_var, is_all_projects, is_complete,
+    is_managed, is_system, is_unsaved, mcp_enabled, mcp_tools, model_label, new_rule, prompt_stats,
     read_only_tools, set_mcp, set_skill, set_tool, short_description, skill_enabled, skill_summary,
     skill_tokens_k, skills_restricted, sync_skill_rules, tool_enabled, tool_summary, EditorTab,
     Working, AGENT_TOOLS, BYPASS, EFFORTS, HARNESSES, INHERIT_MODEL, MEMORY_SCOPES,
@@ -213,7 +213,7 @@ impl AgentLibrary {
         .filter(|(on, ..)| *on)
         .map(|(_, label, tone)| badge(label, tone, cx))
         .collect();
-        let can_save = dirty && !agent.name.trim().is_empty() && !self.saving;
+        let can_save = dirty && is_complete(agent) && !self.saving;
         let more = (!managed).then(|| {
             tracked(
                 "agent-more",
@@ -426,7 +426,10 @@ impl AgentLibrary {
             .child(form_row(
                 "Description",
                 description,
-                Some("Claude reads this to decide when to use the agent.".into_any_element()),
+                Some(
+                    "Required. Claude reads this to decide when to use the agent."
+                        .into_any_element(),
+                ),
                 cx,
             ))
             .into_any_element();

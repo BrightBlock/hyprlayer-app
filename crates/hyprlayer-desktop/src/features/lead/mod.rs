@@ -32,6 +32,8 @@ use crate::navigation::Navigation;
 pub struct LeadAsk {
     pub input: Entity<InputState>,
     pub sending: bool,
+    /// The last send's failure, shown over the kept draft until the next edit or send.
+    pub error: Option<crate::error::UiError>,
     dock: WeakEntity<LeadDockView>,
     project: String,
     _input: Subscription,
@@ -53,13 +55,17 @@ impl LeadAsk {
                 window,
                 |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::PressEnter { .. } => this.submit(window, cx),
-                    InputEvent::Change => cx.notify(),
+                    InputEvent::Change => {
+                        this.error = None;
+                        cx.notify()
+                    }
                     _ => {}
                 },
             );
         Self {
             input,
             sending: false,
+            error: None,
             dock,
             project,
             _input: typed,
@@ -76,6 +82,7 @@ impl LeadAsk {
             return;
         }
         self.sending = true;
+        self.error = None;
         cx.notify();
         let (dock, project, ask) = (self.dock.clone(), self.project.clone(), cx.weak_entity());
         // Deferred: with no client, `call` answers at once and updates this entity.
@@ -100,7 +107,23 @@ impl gpui::Render for LeadAsk {
         .when(!sending && !empty, |el| {
             el.on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
         });
-        div()
+        let error = self.error.as_ref().map(|e| {
+            let dismiss: hyprlayer_ui::button::OnClick = Box::new(cx.listener(|this, _, _, cx| {
+                this.error = None;
+                cx.notify();
+            }));
+            div()
+                .pt(zpx(6.0))
+                .pr(zpx(10.0))
+                .pl(zpx(4.0))
+                .child(crate::error::error_note_raw(
+                    "lead-ask-error",
+                    e,
+                    Some(dismiss),
+                    cx,
+                ))
+        });
+        let row = div()
             .flex()
             .items_center()
             .gap(zpx(10.0))
@@ -122,7 +145,8 @@ impl gpui::Render for LeadAsk {
                             .px(zpx(0.0)),
                     ),
             )
-            .child(tracked("lead-ask-send", send))
+            .child(tracked("lead-ask-send", send));
+        div().flex().flex_col().children(error).child(row)
     }
 }
 
@@ -176,24 +200,23 @@ impl LeadDockView {
                         cx.emit(crate::navigation::NavEvent::LeadMessaged(path.clone()))
                     });
                 }
-                let _ = ask.update(cx, |a, cx| {
+                let shown = ask.update(cx, |a, cx| {
                     a.sending = false;
-                    if sent {
-                        a.input.update(cx, |i, cx| i.set_value("", window, cx));
+                    match &result {
+                        Ok(_) => a.input.update(cx, |i, cx| i.set_value("", window, cx)),
+                        Err(e) => a.error = Some(e.clone()),
                     }
                     cx.notify();
                 });
-                match result {
-                    Ok(_) => {
-                        let ws = this.lead_for(&path, cx).and_then(|l| l.workstream_id);
-                        this.dock.clear_note(ws.as_deref());
-                        this.dock.expand_on_send = Some(path);
-                        this.sync_lead_state(window, cx);
-                        cx.notify();
-                    }
-                    Err(e) => {
-                        let _ = this.nav.update(cx, |n, cx| n.fail(&e, cx));
-                    }
+                if let (Err(e), Err(_)) = (&result, shown) {
+                    let _ = this.nav.update(cx, |n, cx| n.fail(e, cx));
+                }
+                if sent {
+                    let ws = this.lead_for(&path, cx).and_then(|l| l.workstream_id);
+                    this.dock.clear_note(ws.as_deref());
+                    this.dock.expand_on_send = Some(path);
+                    this.sync_lead_state(window, cx);
+                    cx.notify();
                 }
             },
             window,
@@ -243,6 +266,7 @@ impl LeadDockView {
         json!({
             "ask": ask.map(|a| a.input.read(cx).value().to_string()),
             "sending": ask.is_some_and(|a| a.sending),
+            "error": ask.and_then(|a| a.error.as_ref()).map(|e| json!({ "code": e.code, "message": e.message, "remedy": e.remedy })),
             "workstream": lead.workstream_id,
             "session": lead.session_id,
             "driving": lead.driving,
