@@ -8,7 +8,7 @@ Synced with main at #472.
 |---|---|---|
 | [shell.md](shell.md) | 18 | The connection card and blocked dialog, the title bar, routes, drawers, toasts, tabs and splits, search, quick settings, Open in, quit, Full Disk Access, notifications, account, updates, the tour, the setup wizard, appearance and zoom, the window |
 | [projects.md](projects.md) | 13 | Home, first run, Discover, the graph, Add project, sidebar menus, project settings, the server menu and dialogs, Settings → Servers, Start servers at login, archived worktrees |
-| [terminal.md](terminal.md) | 12 | PTY agent tabs, the unhooked detector, Restart, restore after a client or server restart, opencode and codex tracking, the PTY tasks glance, terminal view, scripts dock, web preview, file editor, diff tab |
+| [terminal.md](terminal.md) | 11 | PTY agent tabs, the unhooked detector, Restart, restore after a client or server restart, opencode and codex tracking, the PTY tasks glance, terminal view, scripts dock, file editor, diff tab |
 | [board-lead.md](board-lead.md) | 17 | The board and its table, workstream create, rename, archive and attach PR, the Lead dock and panel, Restart Lead, rule pickup, the Lead's own workstream, the Lead card, child notices |
 | [session.md](session.md) | 19 | Native chat: the transcript, the asks, the queue and steer, the composer and `/` menu, attachments, history, activity, handoff, the tasks panel, chips, badges, status bar controls, the model menu wheel |
 | [changes-review.md](changes-review.md) | 14 | The Changes aside, stage and discard, commits, memory, fetch and update, the PR card and checks, commit, ship, the review workspace, comments, the ready card |
@@ -17,7 +17,7 @@ Synced with main at #472.
 | [settings.md](settings.md) | 17 | Every Settings page, the Workshop shell, the agents and skills libraries |
 | [host-restart.md](host-restart.md) | 1 (3 paths) | Server restart by the host OS's service manager: systemd here, launchd on the Mac, Windows on the test host |
 
-That makes 134 features. With the reach notes below, the sweep drives 134 here: every feature at least partly. The parts that can't be reached here are reported as not checked.
+That makes 133 features. With the reach notes below, the sweep drives 133 here: every feature at least partly. The parts that can't be reached here are reported as not checked.
 
 ## Visual checklist
 Every feature's pass condition includes this list, read from a capture at 1x and at 2x ([Captures](#captures-at-1x-and-2x)). A feature's **Visual** line names only what's specific to it; this list applies everywhere. A failure here is a product finding, like a functional one.
