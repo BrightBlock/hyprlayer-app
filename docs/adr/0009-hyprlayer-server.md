@@ -21,7 +21,9 @@ newer one, and a device streaming a session hears none of its commits) · amende
 (the unit and crate tests this record names as guards are deleted, `hyprlayer-core`'s
 `test-support` feature with them: the E2E scenarios in `crates/hyprlayer-e2e/tests`, the
 verify skills and the TLA+ models are the only automated proof; the dated entries below keep
-the test names they shipped with)
+the test names they shipped with) · amended 2026-12 (Tauri removed: `hyprlayer-desktop` is the sole
+desktop client, linking `hyprlayer-client` directly rather than wrapping it in `src-tauri`; the
+server process, wire protocol, versioning, and compatibility gate still hold)
 
 ## Decision
 

@@ -1,6 +1,6 @@
 # GPUI feature map (`hyprlayer-native`)
 
-One file per area. Each `##` is a feature, with a drive path, a functional pass condition, a visual note and a reach. Launch, the drive bridge and `container.sh` are in [SKILL.md](../../SKILL.md#the-gpui-client-hyprlayer-native). The Tauri map, [../README.md](../README.md), is for the Tauri app only. Don't use it for GPUI.
+One file per area. Each `##` is a feature, with a drive path, a functional pass condition, a visual note and a reach. Launch, the drive bridge and `container.sh` are in [SKILL.md](../../SKILL.md#the-gpui-client-hyprlayer-native).
 
 Synced with main at #472.
 

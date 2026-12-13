@@ -1,6 +1,6 @@
 ---
 name: verify-native-chat
-description: Model-check the native chat (composer) session protocol in TLA+ per provider (claude, codex app-server, OpenCode): messages reaching the harness exactly once, asks clearing, turns ending, interrupts, restart wakes, and a desktop converging on the event log. Use before merging a change to the desktop's session store, Tauri's src/features/session (sessionStore.ts's dispatch, applyEvent, handedBackBy, deliverMessage, steerMessage, stopSession, pullNow; transcriptSync.ts's route, mergeEntries; transcript.ts's asks) or GPUI's hyprlayer-desktop/src/features/session (store/: dispatch.rs's dispatch, apply_event; delivery.rs's hand_back, deliver_message, steer_message; restore.rs's attached, restore, resync; controls.rs's stop_session; sync.rs's pull_page, revised; mod.rs's unsent; sync.rs's route; model/; tab.rs's SessionTabs::close and SessionTab::build; kept.rs), and hyprlayer-client's session/transcript.rs, sync.rs (merge_entries); to claude/driver.rs (Inbox, send_user_turn, write_loop, read_and_wait) or claude/protocol.rs's control lines; codex/driver.rs or codex/protocol.rs's Translator (active_turn, requested_turn, steering, pending_approvals); opencode/driver.rs (Core's send/take/stop/resync, spawn_posts, read_back) or opencode/runtime.rs (spawn_sse, watch_exit); runtime/sessions/ service.rs (send, launch_driver, spawn_relay, list_turns), forwarder.rs, held.rs, delivery.rs, wake.rs; store/sessions.rs's settle_stale_sessions; WorkstreamService::archive; or forward_session; and whenever a message is lost or sent twice, an ask won't clear, a session stays working, or a restart wakes one it should not.
+description: Model-check the native chat (composer) session protocol in TLA+ per provider (claude, codex app-server, OpenCode): messages reaching the harness exactly once, asks clearing, turns ending, interrupts, restart wakes, and a desktop converging on the event log. Use before merging a change to the desktop's session store in hyprlayer-desktop/src/features/session (store/: dispatch.rs's dispatch, apply_event; delivery.rs's hand_back, deliver_message, steer_message; restore.rs's attached, restore, resync; controls.rs's stop_session; sync.rs's pull_page, revised; mod.rs's unsent; sync.rs's route; model/; tab.rs's SessionTabs::close and SessionTab::build; kept.rs), and hyprlayer-client's session/transcript.rs, sync.rs (merge_entries); to claude/driver.rs (Inbox, send_user_turn, write_loop, read_and_wait) or claude/protocol.rs's control lines; codex/driver.rs or codex/protocol.rs's Translator (active_turn, requested_turn, steering, pending_approvals); opencode/driver.rs (Core's send/take/stop/resync, spawn_posts, read_back) or opencode/runtime.rs (spawn_sse, watch_exit); runtime/sessions/ service.rs (send, launch_driver, spawn_relay, list_turns), forwarder.rs, held.rs, delivery.rs, wake.rs; store/sessions.rs's settle_stale_sessions; WorkstreamService::archive; or forward_session; and whenever a message is lost or sent twice, an ask won't clear, a session stays working, or a restart wakes one it should not.
 ---
 
 # Verify the native chat
@@ -18,8 +18,8 @@ the same) and the same rule names, so each rule is checked per provider.
   `lifecycle`, held echoes), `write_loop` and `read_and_wait`; the claude
   process (its stdin, its queue of messages sent mid-turn, its asks, its
   exit, and the `control_cancel_request` and tool result it writes when it
-  settles an ask itself); `spawn_relay` and the forwarder actor; and one
-  desktop's session store, `sessionStore.ts` or the GPUI client's `store/`
+  settles an ask itself); `spawn_relay` and the forwarder actor; and the
+  desktop's session store in `crates/hyprlayer-desktop/src/features/session/store/`
   (direct sends, steered chips, the hand-back on
   exit, asks closed by an answer or by their tool's result, reloads, resume).
 - `CodexTurns.tla` covers one codex app-server session: `CodexDriver`'s
@@ -740,15 +740,6 @@ git diff --stat ad230052d7b44842c25a5e50485f38dd185bb54b -- \
   crates/hyprlayer-core/src/runtime/agent_control/leads.rs \
   crates/hyprlayer-core/src/runtime/agent_control/prompts.rs \
   crates/hyprlayer-server/src/streams.rs \
-  src/features/session/sessionStore.ts \
-  src/features/session/transcriptSync.ts \
-  src/features/session/transcript.ts
-```
-
-and, for the GPUI client, against the same commit:
-
-```sh
-git diff --stat ad230052d7b44842c25a5e50485f38dd185bb54b -- \
   crates/hyprlayer-desktop/src/features/session/store \
   crates/hyprlayer-desktop/src/features/session/sync.rs \
   crates/hyprlayer-desktop/src/features/session/model \

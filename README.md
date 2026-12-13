@@ -46,21 +46,21 @@ yay -S hyprlayer-desktop-bin    # or: paru -S hyprlayer-desktop-bin
 
 ### Debian and Ubuntu (x86_64)
 
-Download `Hyprlayer_<version>_amd64.deb` from the latest release, then:
+Download `hyprlayer-desktop_<version>_amd64.deb` from the latest release, then:
 
 ```sh
-sudo apt install ./Hyprlayer_<version>_amd64.deb
+sudo apt install ./hyprlayer-desktop_<version>_amd64.deb
 ```
 
 Use `apt` rather than `dpkg -i` so the dependencies resolve.
 
 ### Fedora, RHEL, and openSUSE (x86_64)
 
-Download `Hyprlayer-<version>-1.x86_64.rpm` from the latest release, then:
+Download `hyprlayer-desktop-<version>.x86_64.rpm` from the latest release, then:
 
 ```sh
-sudo dnf install ./Hyprlayer-<version>-1.x86_64.rpm      # Fedora, RHEL
-sudo zypper install ./Hyprlayer-<version>-1.x86_64.rpm   # openSUSE
+sudo dnf install ./hyprlayer-desktop-<version>.x86_64.rpm      # Fedora, RHEL
+sudo zypper install ./hyprlayer-desktop-<version>.x86_64.rpm   # openSUSE
 ```
 
 The Linux packages need a recent glibc: Ubuntu 24.04, Debian 13, Fedora 40, or

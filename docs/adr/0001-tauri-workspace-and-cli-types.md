@@ -5,7 +5,9 @@ releases are built locally by design; named the real gates instead) · amended 2
 ("thin shell" now describes the target architecture ADR-0008 enforces, not the pre-refactor
 tree) · amended 2026-10-08 (the pre-release flow runs its Rust tests with `cargo nextest`) · amended
 2026-12-12 (no unit or crate tests: an example regenerates the bindings, and the E2E scenarios are
-the only Rust tests)
+the only Rust tests) · amended 2026-12 (Tauri removed: `src-tauri/`, `src/`, `specta`, and
+`bindings.ts` are deleted; the GPUI desktop per ADR-0013 is the sole client; re-declaring CLI
+config types in `hyprlayer-core` and keeping E2E scenarios as the only Rust tests still hold)
 
 ## Decision
 

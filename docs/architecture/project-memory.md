@@ -388,8 +388,6 @@ B.
 | Codex sandbox and approval per permission mode | `crates/hyprlayer-core/src/codex/protocol.rs` |
 | Managed settings path per OS | `crates/hyprlayer-core/src/env.rs` |
 | `ListProjectMemory`, `SaveProjectMemoryFile` | `crates/hyprlayer-server/src/rpc.rs`, `crates/hyprlayer-server/src/dispatch.rs` |
-| The two Tauri commands | `src-tauri/src/commands/workstreams.rs` |
-| `useProjectMemory`, `useSaveProjectMemoryFile` | `src/lib/queries.ts` |
-| The memory view | `src/features/workstreams/ChangesPanel.tsx` |
-| Edit mode and drafts | `src/features/session/DocPreviewTab.tsx` |
+| The memory view | `crates/hyprlayer-desktop/src/features/changes/` |
+| Edit mode and drafts | `crates/hyprlayer-desktop/src/features/library/` |
 | The three diagrams | `docs/architecture/diagrams/src/gen_memory.py` |

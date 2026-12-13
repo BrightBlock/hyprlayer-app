@@ -14,7 +14,10 @@ amended 2026-10 (the Library's mail shell; see "Library: mail shell") ·
 amended 2026-10-06 (`Dialog` gains `4xl`; the Agents editor's `Segmented` moved onto `SegmentedControl`; macOS traffic lights follow app zoom; `Popover` hover cards) ·
 amended 2026-10-08 (keyboard focus is a soft fill, never a ring; see "Focus") ·
 amended 2026-10-16 (no native alerts, and `useConfirm`; see "Native alerts") ·
-amended 2026-11-12 (a PTY tab has only the status bar; its Restart ends the session controls)
+amended 2026-11-12 (a PTY tab has only the status bar; its Restart ends the session controls) ·
+amended 2026-12 (Tauri removed: Tailwind/CSS and `src/components/ui.tsx` details are history;
+semantic rules — row tiers, hover, `Dialog` sizes, type tokens, icon keys, motion — still hold as
+`hyprlayer-ui` primitives per ADR-0013)
 
 ## Decision
 

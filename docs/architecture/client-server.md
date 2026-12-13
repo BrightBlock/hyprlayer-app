@@ -41,7 +41,7 @@ The sequence below is the map for Parts 3 to 7; each part walks one of its bands
 
 ### Deciding which server
 
-`setup()` (`src-tauri/src/lib.rs`) reads `hosts.json` before it connects
+Startup (`crates/hyprlayer-desktop/src/connection.rs`) reads `hosts.json` before it connects
 anything. That file is the one decision that has to be made locally, because
 there is no server to ask which server to reach. It lives in `app_config_dir`
 rather than in `settings.json` — the desktop is its only reader and its only
@@ -102,7 +102,7 @@ wire-affecting change.
 
 ### What a fresh connection is told
 
-`attach_client` (`src-tauri/src/lib.rs`) runs on launch and again after every
+Connection setup (`crates/hyprlayer-desktop/src/connection.rs`) runs on launch and again after every
 reconnect:
 
 - **`SetEnvOverlay`** — `SSH_AUTH_SOCK`, `DISPLAY`, `TERM`, `LANG` and every
@@ -125,8 +125,8 @@ reconnect:
 - **`WorktreeRoot`** — read once, to register the asset-protocol scope. This
   one does *not* repeat on reconnect: it derives from the host, and an unchanged
   host has an unchanged root.
-- **The event bridge** — `runtime_events::spawn` takes the client's one-shot
-  event receiver and maps each `RuntimeEvent` onto its Tauri event. One bridge
+- **The event bridge** — `crates/hyprlayer-desktop/src/events.rs` takes the client's one-shot
+  event receiver and maps each `RuntimeEvent` to query invalidation topics and desktop notifications. One bridge
   per client, retiring with it.
 
 Window focus feeds `set_foreground`, which drives the PR watcher's cadence. It
@@ -151,8 +151,7 @@ this client cannot talk to. That becomes `Failed` with
 
 ### Two planes on one connection
 
-`hyprlayer-proto` is serde-only — no Tokio, no Tauri, nothing that reaches
-TypeScript. It defines a frame as a one-byte tag plus a body
+`hyprlayer-proto` is serde-only — no Tokio, no desktop framework. It defines a frame as a one-byte tag plus a body
 (`crates/hyprlayer-proto/src/frame.rs`):
 
 | Tag | Body | Carries |
@@ -231,13 +230,9 @@ None of the three kills a PTY or a harness process. That is the whole point.
 
 `listWorkstreams`, from click to render:
 
-1. **Webview.** `commands.listWorkstreams(projectPath, includeArchived)` from
-   the generated `src/lib/bindings.ts`, wrapped in `unwrap()`
-   (`src/lib/ipc.ts`), which throws the typed `AppError` on the error arm. Most
-   callers reach it through a react-query hook in `src/lib/queries.ts`.
-2. **Shell.** The `#[tauri::command]` body takes `state.client()?` — the live
-   `RpcClient`, or a clone of the stored failure — and calls the generated
-   `client.list_workstreams(...)`, mapping `WireError` into `AppError`.
+1. **Desktop.** A `Query<K, T>` entity or view in `crates/hyprlayer-desktop` takes the live
+   `RpcClient` from `Connection` and calls `client.list_workstreams(...)`, mapping `WireError`
+   into `AppError`.
 3. **Client transport.** `RpcClient::call` allocates a request id, parks a
    `oneshot` sender in `pending`, encodes `Request { id, body }` as a control
    frame and queues it on the outbound channel. The writer task owns the socket.
@@ -262,10 +257,10 @@ in their dispatch arm.
 
 ### Opening one
 
-`terminalOpen(workstreamId, cols, rows, onEvent)` carries a Tauri `Channel`. The
-shell turns it into `terminal_open_stream`, gets back
-`(terminal_id, stream_id, EventStream<TerminalEvent>)`, and starts a pump that
-forwards the stream into the channel.
+The GPUI terminal view calls `terminal_open_stream`, gets back
+`(terminal_id, stream_id, EventStream<TerminalEvent>)`, and feeds the stream
+into `FrameScreen` (`crates/hyprlayer-client/src/terminal/frame_screen.rs`) and
+the GPUI terminal grid (`crates/hyprlayer-ui/src/terminal/`).
 
 Server side, `prepare_stream`'s `TerminalOpen` arm calls
 `runtime.terminals().open(...)`, which looks the workstream up in SQLite, builds
@@ -296,12 +291,12 @@ starts, raised by `clear_scrollback`, which must not move `head` because an
 attached reader may still be below it), and `flush_ends` (at most one mark per
 KiB, so a trim always lands `head` on a flush end).
 
-### Out to the webview
+### Out to the desktop
 
 Each attached client gets its own cursor, not its own copy:
 
 1. **`RingReader`** — a cursor plus a `watch::Receiver`. `next_event` drains
-   everything from the cursor to the tail under the lock, then base64-encodes
+   everything from the cursor to the tail under the lock, then encodes
    *outside* it, so a slow reader never stalls the encoder. A cursor that has
    fallen below `head` resumes at `head` and the reader sees a gap.
 2. **`spawn_forward`** (a Tokio task) hands each event to an `mpsc(256)` and
@@ -311,8 +306,8 @@ Each attached client gets its own cursor, not its own copy:
 4. **The connection's `mpsc(1024)`** and its single writer task put it on the
    socket.
 5. **Client.** `read_loop` splits frames by stream id into a per-stream
-   unbounded channel; the pump forwards to the Tauri `Channel`; xterm.js writes
-   it.
+   unbounded channel; the terminal stream task feeds `ghostty-vt` / `FrameScreen`
+   and notifies the GPUI grid.
 
 ### Typing back
 
@@ -426,8 +421,8 @@ one still waiting; only claude can.
 ## Part 5b — Transcript sync
 
 Several desktops can view one session. The client side lives in
-`src/features/session/transcriptSync.ts` (pure rules) and `syncStore.ts` (timers,
-watch set).
+`crates/hyprlayer-desktop/src/features/session/` (`store/`, `sync.rs`, `model/`)
+over `crates/hyprlayer-client/src/session/`.
 
 - **Revisions.** `sessions.rev` advances in the same transaction as each committed
   `userMessage`, `assistantText`, `toolResult` or `rewound` row; `reset_rev` is the
@@ -485,8 +480,8 @@ that announced it, whatever that connection watches (ADR-0011).
 once, and keeps the connection. A session event dropped on a full queue is
 recovered by the next `watch_sessions` reply, which carries the same state.
 
-On the client, `runtime_events::map` turns each variant into its Tauri event,
-and the frontend bridge invalidates the matching react-query keys.
+On the client, `events::topics_for` (`crates/hyprlayer-desktop/src/events.rs`) maps
+each `RuntimeEvent` variant to the query topics it invalidates.
 `ProjectsChanged` maps to nothing on purpose — commands already invalidate
 project queries through their own result path.
 
@@ -504,8 +499,8 @@ The event stream ends only when the connection does, so the bridge task's exit
 - Then emits `serverDisconnected`, in that order, so a listener that queries
   `connectionStatus` on the event already sees the new state.
 
-The frontend retries at 1s, 2s, 5s, 15s and then every 30s indefinitely, plus
-immediately on window focus, single-flight (`src/features/hosts/reconnect.ts`).
+The desktop retries at 1s, 2s, 5s, 15s and then every 30s indefinitely, plus
+immediately on window focus, single-flight (`crates/hyprlayer-desktop/src/connection.rs`).
 It stops only on success — which invalidates every query, since the server may
 have restarted with different state — or on `protocol_version_mismatch`, which
 no amount of retrying resolves.
@@ -615,13 +610,13 @@ precision so lines from two machines interleave:
 
 | Process | File | Written by |
 |---|---|---|
-| Desktop, Rust and webview | `<app_log_dir>/<Product>.log`, 5 MiB × 5 | `src-tauri/src/logging.rs`; the webview through `src/lib/log.ts` |
+| Desktop | `<app_log_dir>/hyprlayer-native.log`, 5 MiB × 5 | `crates/hyprlayer-desktop/src/logging.rs` |
 | Server | `hyprlayer-server.<date>.log`, 7 days | `crates/hyprlayer-server/src/logging.rs` |
 | Relay | `hyprlayer-relay.<date>.log`, 7 days | the same |
 | Server stderr | `hyprlayer-stderr.log` | panics that outrun the hook, and the startup line the supervisor reads back |
 
-`<app_log_dir>` is Tauri's rule for the profile: `~/Library/Logs/<identifier>` on
-macOS, `<local data>/<identifier>/logs` elsewhere. A local server logs beside the
+`<app_log_dir>` matches existing profile directories (`~/Library/Logs/<identifier>` on
+macOS, `<local data>/<identifier>/logs` elsewhere). A local server logs beside the
 desktop; a remote host's server logs under its own home, and `hyprlayer-server
 logs` prints the tails there, running or not.
 
@@ -649,14 +644,12 @@ name.
 | `RpcClient`, `read_loop`, `EventStream` | `crates/hyprlayer-server/src/client.rs` |
 | Find / spawn / evict, SSH failure classification | `crates/hyprlayer-client/src/supervisor.rs` |
 | Version-keyed remote install | `crates/hyprlayer-client/src/provision.rs` |
-| Connection state, `Lost` vs `Failed` | `src-tauri/src/state.rs` |
-| Runtime event → Tauri event | `src-tauri/src/runtime_events.rs` |
+| Connection state, reconnect loop, `Lost` vs `Failed` | `crates/hyprlayer-desktop/src/connection.rs` |
+| Runtime event → query invalidation | `crates/hyprlayer-desktop/src/events.rs` |
 | The host list and which one is active | `crates/hyprlayer-client/src/hosts.rs` |
-| Reconnect loop | `src/features/hosts/reconnect.ts` |
 | PTY threads and the output ring | `crates/hyprlayer-core/src/terminal/mod.rs` |
 | Terminal service and registry | `crates/hyprlayer-core/src/runtime/terminals.rs` |
 | Session actor, persist and fan-out | `crates/hyprlayer-core/src/runtime/sessions/` |
 | Server log files, stderr file, `logs` subcommand | `crates/hyprlayer-server/src/logging.rs` |
-| Desktop log file and panic hook | `src-tauri/src/logging.rs` |
-| Diagnostics report, Reveal Logs | `src-tauri/src/commands/diagnostics.rs` |
-| Webview logging and global error handlers | `src/lib/log.ts` |
+| Desktop log file and panic hook | `crates/hyprlayer-desktop/src/logging.rs` |
+| Diagnostics report, Reveal Logs | `crates/hyprlayer-desktop/src/features/system/diagnostics.rs` |

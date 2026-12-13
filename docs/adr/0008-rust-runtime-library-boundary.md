@@ -16,7 +16,10 @@ thirds stand) · amended 2026-09-18 (the macOS Keychain carve-out and
 amended 2026-09-19 (the `commands/harnesses.rs` OpenCode config divergence is retired) ·
 amended 2026-10-06 (the Cloud sign-in loopback is a shell carve-out; `ProviderHttp`
 form-POSTs too) · amended 2026-10-07 (the release gate runs its Rust tests with
-`cargo nextest`; it still catches bindings drift)
+`cargo nextest`; it still catches bindings drift) · amended 2026-12 (Tauri removed: `src-tauri`,
+`specta`, and `bindings.ts` are deleted; the desktop shell is now `hyprlayer-client →
+hyprlayer-ui → hyprlayer-desktop` per ADR-0013; core hermeticity, `HyprlayerRuntime`, and the
+`hyprlayer-models → hyprlayer-core` boundary still hold)
 
 ## Decision
 

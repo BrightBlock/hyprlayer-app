@@ -1,6 +1,8 @@
 # ADR 0011: The server holds the Hyprlayer Cloud session; the desktop runs the browser leg
 
-**Status:** proposed · 2026-10-06
+**Status:** proposed · 2026-10-06 · amended 2026-12 (Tauri removed: the desktop loopback and browser
+launch run from `crates/hyprlayer-desktop/src/features/account/` instead of
+`src-tauri/src/commands/account.rs`; server session ownership and pool rules still hold)
 
 ## Decision
 

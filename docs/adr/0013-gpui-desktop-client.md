@@ -1,6 +1,8 @@
 # ADR 0013: The desktop client is GPUI
 
-**Status:** proposed · 2026-11-28 (G4 of `thoughts/shared/plans/2026-11-27-gpui-desktop-client.md`; accepted at G14)
+**Status:** accepted · 2026-12 (originally proposed 2026-11-28; cutover complete and the Tauri app
+removed — `hyprlayer-desktop` is now the sole desktop client and `cargo xtask gate` is the release
+gate)
 
 ## Decision
 

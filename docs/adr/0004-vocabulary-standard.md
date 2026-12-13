@@ -1,6 +1,6 @@
 # ADR 0004: Vocabulary standard — typed enums and naming glossary
 
-**Status:** accepted · 2026-07-05 · amended 2026-10 (DocKind is DocType/DocStatus/DocScope, `crates/hyprlayer-core/src/docs/vocab.rs`)
+**Status:** accepted · 2026-07-05 · amended 2026-10 (DocKind is DocType/DocStatus/DocScope, `crates/hyprlayer-core/src/docs/vocab.rs`) · amended 2026-12 (Tauri removed: `specta` and `src/lib/bindings.ts` are deleted; closed-vocabulary enums in `hyprlayer-models` / `hyprlayer-core`, the naming glossary, and `domain_verb` / `pty_*` RPC names still hold for GPUI)
 
 ## Decision
 

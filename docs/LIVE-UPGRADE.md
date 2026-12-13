@@ -18,17 +18,14 @@ loopback server on the driving machine, reached through ssh reverse tunnels.
 
 ## Test versions
 
-A line no real release uses, set in `lib.sh`: 0.9.94 for the bridge, 0.10.90-rc.1, 0.10.90-rc.2 and
-0.10.90 for GPUI. `source.sh` makes each as a throwaway commit that changes the version and gives it its
-own `changelog.json` entry, without which an app shows no release notes. The 0.9.3
-build is tag `v0.9.3` with its updater endpoint moved to staging, because a shipped build can't be
-redirected; the updater plugin and its swap code are the released ones.
+A line no real release uses, set in `lib.sh`: 0.10.90-rc.1, 0.10.90-rc.2 and
+0.10.90 for GPUI, upgrading from released Tauri `v0.9.3`/`v0.9.4` binaries fetched from GitHub Releases
+(`stage.sh fetch-release v094`). `source.sh` makes each GPUI variant as a throwaway commit that changes
+the version and gives it its own `changelog.json` entry, without which an app shows no release notes.
 
 | Variable | Default | Set it when |
 | --- | --- | --- |
-| `HL_LIVE_BRIDGE_REF` | `origin/main` | building 0.9.4 from the bridge branch |
-| `HL_LIVE_BRIDGE_VERSION` | `0.9.94` | the candidate carries its real version |
-| `HL_LIVE_BRIDGE_OVERRIDE` | `0` | `1` once the bridge reads `HYPRLAYER_UPDATE_BASE`; `0` moves its compiled endpoint |
+| `HL_LIVE_BRIDGE_VERSION` | `0.9.4` | released Tauri bridge version fetched by `stage.sh fetch-release` |
 | `HL_LIVE_GPUI_REF` | `origin/main` | building the GPUI variants from another ref |
 | `HL_LIVE_GPUI_FEATURES` | `packaged,drive-bridge` | `packaged` once the client reads `HYPRLAYER_UPDATE_BASE` without `drive-bridge` |
 
@@ -60,11 +57,12 @@ Authenticode is expected to be missing on Windows for now; the checks note it.
 
 ```sh
 cd scripts/live-upgrade
-./build-mac.sh v093 v094 rc1 rc2 stable     # on the Mac over ssh, unsigned
+./stage.sh fetch-release v094             # fetch released Tauri 0.9.4 dmg/tarball/setup from GitHub Releases
+./build-mac.sh rc1 rc2 stable             # on the Mac over ssh, unsigned
 # On the Mac, with the login keychain unlocked (a Terminal there, or ssh after `security unlock-keychain`):
 #   bash ~/.cache/hl-run/live-upgrade/harness/sign-mac.sh
-./stage.sh fetch-mac v093 v094 rc1 rc2 stable
-./build-win.sh v093 v094 rc1 rc2 stable     # in containers here; minisigned on the Mac
+./stage.sh fetch-mac rc1 rc2 stable
+./build-win.sh rc1 rc2 stable             # compiled on Windows, packed in container; minisigned on the Mac
 ./stage.sh serve
 ```
 

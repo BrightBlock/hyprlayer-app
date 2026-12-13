@@ -19,10 +19,6 @@ cargo xtask release resume          # carry on a release that stopped, from the 
 `cargo xtask help` lists every command and every variable it reads. The one-time setup of the Mac is
 [Release configuration](#release-configuration).
 
-**After the first desktop stable, never run `scripts/release.sh` or `scripts/release-local.sh`.** They
-would publish a Tauri build to `updates/latest.json`. `scripts/release.sh` refuses once a `v*` tag at or
-above 0.10.0 exists, and `release-local.sh` only publishes a tag `release.sh` made.
-
 ## Versions and channels
 
 The desktop crate has its own version line, apart from the workspace's, starting at `0.10.0-rc.1`.
@@ -103,11 +99,11 @@ To see a draft without cutting anything:
 cargo xtask --dry-run changelog-entry 9.9.9 --since v0.9.4   # add --promote to condense rc entries
 ```
 
-Then it runs `cargo xtask lint` (no unit tests, the private-names check and `check-server-compat`) and the
+Then it runs `cargo xtask lint` (no unit tests, the private-names check, `affected.toml`, and `check-server-compat`) and the
 gate (`cargo xtask gate` runs it alone): `cargo fmt --check`, clippy for `hyprlayer-client`, `hyprlayer-ui`
 and `hyprlayer-desktop`, one `cargo nextest run` of hyprlayer-e2e's scenarios with the container tier and the
-desktop's ssh sign-in (so it needs Docker), a `packaged` build check, and the GPUI E2E scenarios. Tauri stays
-out. One gate runs per host at a time, Tauri's `scripts/gate-lock.pl` included: a second one exits at once
+desktop's ssh sign-in (so it needs Docker), a `packaged` build check, and the GPUI E2E scenarios. One gate runs
+per host at a time (`scripts/gate-lock.pl` shares the same lock): a second one exits at once
 with the running gate's pid; re-run it once that gate finishes. On the Mac the gate runs on the Linux test
 host (`GATE_HOST=local` runs it here): xtask checks that host's gate lock is free, copies the tree there with
 rsync (git's tracked and unignored files, pruning the rest but the host's own builds) and runs `cargo xtask
@@ -181,8 +177,7 @@ release, its gate and its lint (`cargo xtask lint`) are Rust and shell.
 xtask drives everything outside the containers and the Windows hosts itself: the builder images, the
 containers, the ssh and scp to the Windows hosts, the checksums. The scripts inside the images
 (`scripts/builders/<platform>/`), the PowerShell halves on Windows (`compile-native.ps1`, `windows-host.ps1`)
-and the smoke test's in-container `smoke-linux-host.sh` stay as they are. `scripts/builders/run.sh`,
-`compile-native.sh` and `smoke/windows.sh` remain for Tauri's release. The Windows ssh connections never share
+and the smoke test's in-container `smoke-linux-host.sh` stay as they are. The Windows ssh connections never share
 a ControlMaster, whose keepalives would come from another ssh. Whatever stops a run, a failure or SIGHUP,
 SIGINT or SIGTERM, it removes its containers (they carry a `hyprlayer-builder.run` label), kills its build
 on the Windows build host, deletes its temporary files, puts back the Windows test host's install, and locks

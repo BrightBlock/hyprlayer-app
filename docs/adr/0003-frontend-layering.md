@@ -1,6 +1,8 @@
 # ADR 0003: Frontend layering — routes are wiring, features are content
 
-**Status:** accepted · 2026-07-05
+**Status:** superseded · 2026-12 (Tauri removed: the React/TypeScript frontend in `src/` and ESLint
+import-boundary checks are deleted; one-way crate layering for GPUI now lives in ADR-0013:
+`hyprlayer-client → hyprlayer-ui → hyprlayer-desktop`) · originally accepted 2026-07-05
 
 ## Decision
 
