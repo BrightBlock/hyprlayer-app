@@ -4,7 +4,7 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, AnyElement, App, Div, Entity, HighlightStyle, Hsla, ParentElement as _, SharedString,
-    Styled as _, StyledText,
+    Styled as _, StyledText, TextRun,
 };
 use gpui_component::spinner::Spinner;
 use gpui_component::{FocusableExt as _, Sizable as _};
@@ -47,27 +47,40 @@ pub fn error_note(id: &str, error: &UiError, cx: &App) -> AnyElement {
     crate::error::error_note_raw(id.to_string(), error, None, cx)
 }
 
-/// `Remedy`: a backticked command reads as code, to paste into a terminal.
+/// `Remedy`: a backticked command reads as code, to paste into a terminal. One paragraph, so
+/// a long line wraps at the dialog's edge.
 pub fn remedy(text: &str, cx: &App) -> Div {
     let t = tokens(cx);
     // Odd parts sat between backticks.
-    let parts = text
+    let parts: Vec<(&str, bool)> = text
         .split('`')
         .enumerate()
         .filter(|(_, part)| !part.is_empty())
-        .map(|(i, part)| match i % 2 {
-            1 => div()
-                .typed(Type::Meta)
-                .text_color(t.ink)
-                .child(part.to_string()),
-            _ => div().child(part.to_string()),
-        });
+        .map(|(i, part)| (part, i % 2 == 1))
+        .collect();
+    let runs = parts
+        .iter()
+        .map(|(part, code)| {
+            let (token, color) = match code {
+                true => (Type::Meta, t.ink),
+                false => (Type::Body, t.ink_dim),
+            };
+            TextRun {
+                len: part.len(),
+                font: gpui::font(token.spec().family),
+                color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            }
+        })
+        .collect();
+    let text: String = parts.iter().map(|(part, _)| *part).collect();
     div()
-        .flex()
-        .flex_wrap()
+        .min_w_0()
         .typed(Type::Body)
         .text_color(t.ink_dim)
-        .children(parts)
+        .child(StyledText::new(text).with_runs(runs))
 }
 
 pub fn label(text: &str, cx: &App) -> Div {

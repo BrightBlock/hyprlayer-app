@@ -54,28 +54,69 @@ static CONNECT_FAILURES: RepeatGate = RepeatGate::new(Duration::from_secs(600));
 const CANNOT_START: &str = "Hyprlayer cannot start";
 const ALREADY_RUNNING: &str = "Hyprlayer is already running";
 
-/// The remedy for a mismatch this app update itself cannot resolve (plan
-/// Phase 4 §5 — do not paraphrase, a prior draft's wording here was wrong).
-const STOP_THE_SERVER_REMEDY: &str = "Stop the running Hyprlayer server (`hyprlayer-server stop`, \
-     or `systemctl --user stop hyprlayer-server`) and reopen the app.";
+/// The remedy for a server this app cannot stop itself: the profile's service, if one starts
+/// it, else the server's own `stop` against this profile's data dir. Task Scheduler's `/End`
+/// ends only the launcher, so on Windows the server's `stop` follows it.
+fn stop_the_server_remedy(app_data_dir: &Path) -> String {
+    let stop = stop_server_command(app_data_dir);
+    let steps = match autostart::stop_service_command(app_data_dir) {
+        Some(service) if cfg!(windows) => format!("`{service}`, then `{stop}`"),
+        Some(service) => format!("`{service}`"),
+        None => format!("`{stop}`"),
+    };
+    format!("Stop the running Hyprlayer server ({steps}) and reopen the app.")
+}
 
-fn step_aside_failed() -> Outcome {
+/// `hyprlayer-server stop` as this machine's shell runs it: the binary by its path, and the
+/// data dir when it is not the server's default.
+fn stop_server_command(app_data_dir: &Path) -> String {
+    let bin = own_server().path.display().to_string();
+    let default_dir = dirs::data_dir().map(|d| d.join(hyprlayer_server::APP_IDENTIFIER));
+    let data =
+        (default_dir.as_deref() != Some(app_data_dir)).then(|| app_data_dir.display().to_string());
+    match (cfg!(windows), data) {
+        (true, None) => format!("\"{bin}\" stop"),
+        (true, Some(data)) => format!("set \"HYPRLAYER_APP_DATA_DIR={data}\" && \"{bin}\" stop"),
+        (false, None) => format!("{} stop", autostart::sh_quote(&bin)),
+        (false, Some(data)) => format!(
+            "HYPRLAYER_APP_DATA_DIR={} {} stop",
+            autostart::sh_quote(&data),
+            autostart::sh_quote(&bin)
+        ),
+    }
+}
+
+fn step_aside_failed(app_data_dir: &Path) -> Outcome {
+    blocked_on_running_server(
+        "The running Hyprlayer server wouldn't step aside for this app.",
+        app_data_dir,
+    )
+}
+
+fn server_did_not_stop(app_data_dir: &Path) -> Outcome {
+    blocked_on_running_server(
+        "The running Hyprlayer server agreed to stop but is still running.",
+        app_data_dir,
+    )
+}
+
+fn blocked_on_running_server(message: &str, app_data_dir: &Path) -> Outcome {
     Outcome::Blocked {
         title: CANNOT_START.to_string(),
-        error: AppError::server_unavailable_with(
-            "The running Hyprlayer server wouldn't step aside for this app.",
-            STOP_THE_SERVER_REMEDY,
-        ),
+        error: AppError::server_unavailable_with(message, stop_the_server_remedy(app_data_dir)),
     }
 }
 
 /// For a server that accepted the handshake and then dropped the first
 /// request: same protocol version, different build.
-pub fn incompatible_server_error() -> AppError {
+pub fn incompatible_server_error(app_data_dir: &Path) -> AppError {
     let remedy = if cfg!(debug_assertions) {
-        "Rebuild it with `cargo build -p hyprlayer-server`, stop it with `hyprlayer-server stop`, and reopen the app."
+        format!(
+            "Rebuild it with `cargo build -p hyprlayer-server`, stop it with `{}`, and reopen the app.",
+            stop_server_command(app_data_dir)
+        )
     } else {
-        STOP_THE_SERVER_REMEDY
+        stop_the_server_remedy(app_data_dir)
     };
     AppError::server_unavailable_with(
         "The Hyprlayer server on this machine is a build this app can't use.",
@@ -1753,13 +1794,13 @@ async fn replace_own_server(
     if let Err(e) = client.request_shutdown().await {
         log::warn!("the running server would not step aside: {}", e.message);
         restore_local_swap(app_data_dir, previous);
-        return step_aside_failed();
+        return step_aside_failed(app_data_dir);
     }
     drop(client);
     if !wait_for_socket_gone(&socket_path, CONNECT_RETRIES, CONNECT_RETRY_DELAY).await {
         log::error!("the old server did not stop");
         restore_local_swap(app_data_dir, previous);
-        return Outcome::blocked(CANNOT_START, STOP_THE_SERVER_REMEDY);
+        return server_did_not_stop(app_data_dir);
     }
     spawn_and_connect(app_config_dir, app_data_dir, app_log_dir).await
 }
@@ -1779,13 +1820,13 @@ async fn evict_and_respawn(
     if let Err(e) = request_shutdown_of_refusing_server(&socket_path).await {
         log::warn!("the running server would not step aside: {e}");
         restore_local_swap(app_data_dir, previous);
-        return step_aside_failed();
+        return step_aside_failed(app_data_dir);
     }
 
     if !wait_for_socket_gone(&socket_path, CONNECT_RETRIES, CONNECT_RETRY_DELAY).await {
         log::error!("the old server did not stop");
         restore_local_swap(app_data_dir, previous);
-        return Outcome::blocked(CANNOT_START, STOP_THE_SERVER_REMEDY);
+        return server_did_not_stop(app_data_dir);
     }
 
     spawn_and_connect(app_config_dir, app_data_dir, app_log_dir).await

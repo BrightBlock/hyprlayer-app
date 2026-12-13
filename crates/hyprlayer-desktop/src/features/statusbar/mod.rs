@@ -469,6 +469,8 @@ impl Navigation {
                                     "recovery-title",
                                     div()
                                         .relative()
+                                        .flex_1()
+                                        .min_w_0()
                                         .typed(Type::Body)
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(t.ink)

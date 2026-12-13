@@ -24,6 +24,8 @@ use crate::paths::AppPaths;
 
 const DIR: &str = "server-autostart";
 const TARGET: &str = "target";
+/// The service name `install` registered, so a remedy names the unit that exists.
+const NAME: &str = "name";
 /// In the app's config dir: the person turned autostart off.
 const OFF: &str = "server-autostart-off";
 const LAUNCHER: &str = if cfg!(windows) { "start.cmd" } else { "start" };
@@ -71,6 +73,21 @@ pub fn launcher(app_data_dir: &Path) -> PathBuf {
 /// A launcher is installed: the service, if the platform has one, runs it.
 pub fn installed(app_data_dir: &Path) -> bool {
     launcher(app_data_dir).is_file()
+}
+
+/// The command that stops this profile's server through the service that starts it, when one
+/// is installed.
+pub fn stop_service_command(app_data_dir: &Path) -> Option<String> {
+    if !installed(app_data_dir) {
+        return None;
+    }
+    let name = std::fs::read_to_string(dir(app_data_dir).join(NAME)).ok()?;
+    let name = name.trim();
+    (!name.is_empty()).then(|| match Manager::this_platform() {
+        Manager::Systemd => format!("systemctl --user stop {name}.service"),
+        Manager::Launchd => format!("launchctl bootout gui/$(id -u)/{name}"),
+        Manager::TaskScheduler => format!("schtasks /End /TN {name}"),
+    })
 }
 
 /// The binary an installed launcher runs.
@@ -353,6 +370,18 @@ pub enum Manager {
     TaskScheduler,
 }
 
+impl Manager {
+    pub const fn this_platform() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::Launchd
+        } else if cfg!(windows) {
+            Self::TaskScheduler
+        } else {
+            Self::Systemd
+        }
+    }
+}
+
 /// What a command run for the service manager returned: `Err` carries why it couldn't run
 /// or what it said when it failed.
 pub type Run = fn(&str, &[&str]) -> Result<(), String>;
@@ -437,15 +466,11 @@ impl Autostart {
         if cfg!(debug_assertions) || std::env::var_os(DISABLE_ENV).is_some() {
             return None;
         }
-        let (manager, definitions) = if cfg!(target_os = "macos") {
-            (
-                Manager::Launchd,
-                dirs::home_dir()?.join("Library/LaunchAgents"),
-            )
-        } else if cfg!(windows) {
-            (Manager::TaskScheduler, PathBuf::new())
-        } else {
-            (Manager::Systemd, dirs::config_dir()?.join("systemd/user"))
+        let manager = Manager::this_platform();
+        let definitions = match manager {
+            Manager::Launchd => dirs::home_dir()?.join("Library/LaunchAgents"),
+            Manager::TaskScheduler => PathBuf::new(),
+            Manager::Systemd => dirs::config_dir()?.join("systemd/user"),
         };
         Some(Self {
             manager,
@@ -508,7 +533,10 @@ impl Autostart {
                     .map_err(|e| e.to_string())
             }
             Manager::TaskScheduler => self.install_task(&name, &paths.data, launcher),
-        }
+        }?;
+        write_if_changed(&dir(&paths.data).join(NAME), &name)
+            .map(drop)
+            .map_err(|e| e.to_string())
     }
 
     fn task_exists(&self, name: &str) -> bool {
