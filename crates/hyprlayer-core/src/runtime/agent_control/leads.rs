@@ -41,7 +41,7 @@ impl AgentControlService<'_> {
 
     async fn lead_view(&self, project_path: String) -> Result<LeadView> {
         let active = self.active_workstreams(&project_path).await?;
-        let main = active.iter().find(|w| w.is_inplace()).map(|w| w.id.clone());
+        let main = active.iter().find(|w| w.lead).map(|w| w.id.clone());
         let db = self.runtime.db.clone();
         let path = project_path.clone();
         let links = blocking(move || db.lead_links(&path)).await?;
@@ -257,7 +257,7 @@ impl AgentControlService<'_> {
             let sitting = self
                 .sitting_lead(&main.id)
                 .await?
-                .filter(|_| settings.enabled && main.is_inplace());
+                .filter(|_| settings.enabled && main.lead);
             let replaced = sitting.as_ref().is_some_and(|lead| lead.id != session_id);
             let switching = sitting.as_ref().is_some_and(|lead| {
                 lead.id == session_id && lead.harness != settings.harness(&main.project_path)
@@ -480,7 +480,7 @@ impl AgentControlService<'_> {
             .active_workstreams(project_path)
             .await?
             .into_iter()
-            .find(Workstream::is_inplace)
+            .find(|w| w.lead)
             .ok_or_else(no_lead)?;
         let lead = self.sitting_lead(&main.id).await?.ok_or_else(no_lead)?;
         let sessions = self.runtime.sessions();
@@ -625,9 +625,10 @@ impl AgentControlService<'_> {
         Ok((rows, replaced))
     }
 
+    /// The Lead's own in-place workstream, made for it when it has none: never a user's.
     async fn main_workstream(&self, project_path: &str) -> Result<Workstream> {
         let active = self.active_workstreams(project_path).await?;
-        if let Some(main) = active.into_iter().find(Workstream::is_inplace) {
+        if let Some(main) = active.into_iter().find(|w| w.lead) {
             return Ok(main);
         }
         let checkout = project_path.to_string();
@@ -647,6 +648,7 @@ impl AgentControlService<'_> {
                 branch: Some(branch),
                 branch_prefix: None,
                 parent_workstream_id: None,
+                lead: true,
             })
             .await?;
         Ok(created.item)

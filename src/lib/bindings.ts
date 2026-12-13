@@ -2716,6 +2716,8 @@ export type Workstream = {
 	archivedAt: number | null,
 	/**  The workstream whose agent created this one; the app's own creates have none. */
 	parentWorkstreamId?: string | null,
+	/**  The project's Lead sits here: only the Lead seat makes one, never a user's create. */
+	lead?: boolean,
 };
 
 export type WorkstreamArchiving = {

@@ -30,6 +30,20 @@ pub fn set_search_list(list: &[String]) -> Result<()> {
         .map(drop)
 }
 
+/// Puts the search list back to `before` when the returned step drops or a signal stops the process, if it
+/// changed meanwhile.
+pub fn restore_search_list_after(before: Vec<String>) -> OnExit {
+    on_exit("the keychain search list is as it was", move || {
+        if search_list().is_ok_and(|now| now != before) {
+            if let Err(e) = set_search_list(&before) {
+                ui::warn(format!(
+                    "could not put the keychain search list back: {e:#}"
+                ));
+            }
+        }
+    })
+}
+
 /// One `security` command whose arguments include `secret`, run through `security -i` on stdin.
 pub fn interactive(args: &[&str], secret: &str) -> Result<()> {
     let quoted: Result<Vec<String>> = args

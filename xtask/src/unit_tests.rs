@@ -244,30 +244,14 @@ fn rust_failures(src: &str) -> Vec<(usize, String)> {
     found
 }
 
-/// Each `[section]` of a Cargo.toml, by header, with the body under it.
-fn toml_sections(src: &str) -> Vec<(String, String)> {
-    static HEADER: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^(\[\[?[^\]\n]+\]\]?)[ \t]*$"));
-    let heads: Vec<_> = HEADER.captures_iter(src).collect();
-    heads
-        .iter()
-        .enumerate()
-        .map(|(i, c)| {
-            let whole = c.get(0).expect("the whole match");
-            let end = heads
-                .get(i + 1)
-                .map_or(src.len(), |n| n.get(0).expect("the whole match").start());
-            (c[1].trim().to_string(), src[whole.end()..end].to_string())
-        })
-        .collect()
-}
+/// The target tables a Cargo.toml can set `harness` in.
+const TARGETS: [&str; 5] = ["lib", "bin", "example", "test", "bench"];
 
 fn manifest_failures(file: &str, src: &str, tracked: &HashSet<&str>) -> Vec<&'static str> {
-    static TARGET: LazyLock<Regex> = LazyLock::new(|| re(r"^\[\[(test|bench)\]\]$"));
-    // A trailing comment is still doctest = false.
-    static NO_DOCTEST: LazyLock<Regex> =
-        LazyLock::new(|| re(r"(?m)^\s*doctest\s*=\s*false\s*(?:#.*)?$"));
-    static HARNESS: LazyLock<Regex> = LazyLock::new(|| re(r"(?-u:\b)harness\s*="));
-    let sections = toml_sections(src);
+    // Parsed, so a header's spelling (`[[ test ]]`, a trailing comment, CRLF) never hides a target.
+    let Ok(manifest) = src.parse::<toml::Table>() else {
+        return vec!["a Cargo.toml that does not parse"];
+    };
     let e2e = file == E2E_MANIFEST;
     let dir = Path::new(file).parent().map_or(String::new(), |d| {
         let d = d.to_string_lossy();
@@ -277,19 +261,35 @@ fn manifest_failures(file: &str, src: &str, tracked: &HashSet<&str>) -> Vec<&'st
             format!("{d}/")
         }
     });
-    let lib = sections.iter().find(|(h, _)| h == "[lib]");
+    let lib = manifest.get("lib").and_then(toml::Value::as_table);
     let has_lib = lib.is_some() || tracked.contains(format!("{dir}src/lib.rs").as_str());
+    let targets = |key: &str| -> Vec<&toml::Table> {
+        match manifest.get(key) {
+            Some(toml::Value::Array(items)) => {
+                items.iter().filter_map(toml::Value::as_table).collect()
+            }
+            Some(toml::Value::Table(table)) => vec![table],
+            _ => Vec::new(),
+        }
+    };
     [
         (
-            !e2e && sections.iter().any(|(h, _)| TARGET.is_match(h)),
+            !e2e && ["test", "bench"].iter().any(|k| manifest.contains_key(*k)),
             "a [[test]] or [[bench]] target",
         ),
         (
-            has_lib && !lib.is_some_and(|(_, body)| NO_DOCTEST.is_match(body)),
+            has_lib
+                && lib
+                    .and_then(|l| l.get("doctest"))
+                    .and_then(toml::Value::as_bool)
+                    != Some(false),
             "a lib without doctest = false",
         ),
         (
-            !e2e && sections.iter().any(|(_, body)| HARNESS.is_match(body)),
+            !e2e && TARGETS
+                .iter()
+                .flat_map(|k| targets(k))
+                .any(|t| t.contains_key("harness")),
             "a test harness setting",
         ),
     ]

@@ -184,15 +184,20 @@ pub fn smoke_check() -> Result<()> {
     if !reachable(&host) {
         bail!("{host} unreachable over SSH: start it, or set HYPRLAYER_WIN_TEST_HOST");
     }
-    let running = ssh_quick(&host)
+    let listed = ssh_quick(&host)
         .arg(r#"tasklist /NH | findstr /I /B /L "Hyprlayer.exe hyprlayer-server.exe""#)
         .timeout(60)
-        .read();
-    match running {
-        Ok(_) => bail!("Hyprlayer or its server is running on {host}: quit both there first"),
-        // findstr exits 1 when nothing matched.
-        Err(e) if e.to_string().contains("exit status: 1") => Ok(()),
-        Err(e) => bail!("could not list processes on {host}: {e:#}"),
+        .output()
+        .with_context(|| format!("could not list processes on {host}"))?;
+    match listed.status.code() {
+        Some(0) => bail!("Hyprlayer or its server is running on {host}: quit both there first"),
+        // findstr exits 1 when nothing matched; ssh's own failures are 255, a missing command's 127.
+        Some(1) => Ok(()),
+        _ => bail!(
+            "could not list processes on {host} ({}): {}",
+            listed.status,
+            String::from_utf8_lossy(&listed.stderr).trim()
+        ),
     }
 }
 
@@ -250,16 +255,8 @@ pub fn smoke(
     ssh(&host)
         .arg(format!("if not exist {remote} mkdir {remote}"))
         .run()?;
-    scp()
-        .arg(root.join("scripts/builders/smoke/windows-host.ps1"))
-        .arg(format!("{host}:{remote_scp}/windows-host.ps1"))
-        .run()?;
-    scp()
-        .arg(setup)
-        .arg(format!("{host}:{remote_scp}/setup.exe"))
-        .run()?;
-
-    // Until backup succeeds only the uploads are ours; a backup a failed run left behind is not.
+    // Before the first upload, so one that fails halfway leaves nothing. Until backup succeeds only the uploads
+    // are ours; a backup a failed run left behind is not.
     let uploads = {
         let host = host.clone();
         on_exit("the smoke test's uploads are removed", move || {
@@ -271,6 +268,14 @@ pub fn smoke(
                 .run();
         })
     };
+    scp()
+        .arg(root.join("scripts/builders/smoke/windows-host.ps1"))
+        .arg(format!("{host}:{remote_scp}/windows-host.ps1"))
+        .run()?;
+    scp()
+        .arg(setup)
+        .arg(format!("{host}:{remote_scp}/setup.exe"))
+        .run()?;
     phase("backup")?;
     uploads.cancel();
     let identifier = Names::load(root)?.get("IDENTIFIER").to_string();

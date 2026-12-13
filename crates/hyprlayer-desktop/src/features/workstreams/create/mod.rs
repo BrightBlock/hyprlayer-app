@@ -574,7 +574,7 @@ impl CreateWorkstream {
                 .last()
                 .map(|all| {
                     all.iter()
-                        .filter(|w| w.item.project_path == self.project)
+                        .filter(|w| w.item.project_path == self.project && !w.item.lead)
                         .map(|w| w.item.clone())
                         .collect()
                 })
@@ -612,6 +612,7 @@ impl CreateWorkstream {
             .find(|v| {
                 v.item.project_path == self.project
                     && v.item.worktree_mode == WorktreeMode::Inplace
+                    && !v.item.lead
                     && v.item.branch == current
             })
             .cloned()
