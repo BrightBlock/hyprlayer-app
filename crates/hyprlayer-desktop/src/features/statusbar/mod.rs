@@ -18,7 +18,9 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use crate::connection::Status;
+use crate::error::UiError;
 use crate::navigation::Navigation;
+use hyprlayer_client::hosts::Target;
 
 mod cluster;
 mod controls;
@@ -448,12 +450,14 @@ impl Navigation {
         // An update's drop toasts nothing; a server that never came back is an outage.
         if let (false, Status::Lost { error }) = (planned, c.status()) {
             let attempting = c.attempting();
-            let body = error
-                .as_ref()
-                .map(|e| e.message.clone())
-                .unwrap_or_else(|| {
-                    "Sessions and terminals keep running on it. Reconnecting…".into()
-                });
+            let (body, remedy) = lost_copy(c.target(), error.as_ref());
+            let own = matches!(c.target(), Target::Own);
+            let retry = match (own, attempting) {
+                (true, true) => "Starting…",
+                (true, false) => "Start it now",
+                (false, true) => "Reconnecting…",
+                (false, false) => "Retry now",
+            };
             return Some(
                 tracked(
                     "recovery",
@@ -485,26 +489,21 @@ impl Navigation {
                                 .text_color(t.ink_dim)
                                 .child(body),
                         ))
+                        .when_some(remedy, |card, remedy| {
+                            card.child(tracked(
+                                "recovery-remedy",
+                                crate::features::hosts::widgets::remedy(&remedy, cx).relative(),
+                            ))
+                        })
                         .child(
                             div().flex().child(tracked(
                                 "recovery-retry",
-                                button(
-                                    "recovery-retry",
-                                    if attempting {
-                                        "Reconnecting…"
-                                    } else {
-                                        "Retry now"
-                                    },
-                                    Variant::Subtle,
-                                    cx,
-                                )
-                                // Unoccluded, a click on Retry also lands on what sits beneath it.
-                                .occlude()
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
+                                button("recovery-retry", retry, Variant::Subtle, cx)
+                                    // Unoccluded, a click on Retry also lands on what sits beneath it.
+                                    .occlude()
+                                    .on_click(cx.listener(|this, _, _, cx| {
                                         this.connection.update(cx, |c, cx| c.connect(cx))
-                                    },
-                                )),
+                                    })),
                             )),
                         ),
                 )
@@ -517,5 +516,33 @@ impl Navigation {
     pub fn status_dump(&self, cx: &App) -> Value {
         let (label, tone) = self.server_label(cx);
         json!({ "label": label, "tone": format!("{tone:?}").to_lowercase(), "popover": self.status_open })
+    }
+}
+
+/// What a dropped link says about the server it reached, and what the person can do. A link to
+/// this machine's server is a socket, so it drops only when that server ends; the client then
+/// starts one. Over ssh only the link may have gone, and the host's server keeps running.
+fn lost_copy(target: &Target, error: Option<&UiError>) -> (String, Option<String>) {
+    match (error, target) {
+        (Some(e), _) => (e.message.clone(), e.remedy.clone()),
+        (None, Target::Own) => (
+            "The server on this machine stopped. Hyprlayer is starting it again.".into(),
+            None,
+        ),
+        (None, Target::LocalProfile(dir)) => (
+            "That profile's server stopped, and this app doesn't start another profile's server."
+                .into(),
+            Some(format!(
+                "Start it from the Hyprlayer that uses `{}`.",
+                dir.display()
+            )),
+        ),
+        (None, Target::Remote(_)) => (
+            format!(
+                "The link to {} dropped. Its sessions and terminals keep running there. Reconnecting…",
+                target.name()
+            ),
+            None,
+        ),
     }
 }
