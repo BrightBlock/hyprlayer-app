@@ -73,6 +73,7 @@ impl Navigation {
         if let Some(tab) = bound {
             tab.spec.key = Some(session.to_string());
             tab.spec.title = title.to_string();
+            tab.spec.untitled = false;
         }
         // The rebuilt tab opens its model once the row is listed.
         self.sessions.update(cx, |q, cx| q.invalidate(cx));
