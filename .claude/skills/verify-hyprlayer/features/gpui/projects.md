@@ -1,0 +1,110 @@
+# Home, projects, servers and archive (GPUI)
+
+Every capture here gets [the visual checklist](README.md#visual-checklist).
+
+**Seeding (socket mode).** `H` is `HHOME` from `<run>/run.env`.
+```bash
+$C sh $R 'git init -q -b main demo && cd demo && git config user.email e@x && git config user.name e && echo "# demo" > README.md && git add . && git commit -qm init'
+$C rpc $R import_project "{\"path\":\"$H/demo\",\"branch\":null,\"directory_name\":null,\"thoughts_dir\":null,\"profile\":null,\"bootstrap_user\":null}"
+$C rpc $R create_workstream "{\"project_path\":\"$H/demo\",\"title\":\"Change\",\"base\":null,\"mode\":\"isolated\",\"branch\":null,\"branch_prefix\":null}"   # item.id, item.worktreePath
+```
+A folder project is `import_local_folder '{"path":"<dir>","directoryName":null}'`.
+
+**Never click `hosts-switch`, `hosts-use-local` or `hosts-relaunch` on a container run.** A relaunch drops `--attach` (`config.rs:88`), and the relaunched client spawns a server on this machine. <!-- src: crates/hyprlayer-desktop/src/config.rs:88 -->
+
+## Home dashboard
+- **Drive.** `click rail-home`.
+  - Hero search: `dashboard:hero-search` opens search.
+  - Pills: `dashboard:pill:documents`, and `dashboard:open-library`, open the Library unscoped (#441).
+  - Activity: `dashboard:view-all` opens the archive, `dashboard:live:<ws>` and `dashboard:recent:<ws>` open a workstream, and `dashboard:pin:<ws>` (only in a wide window) opens a pin.
+  - `dashboard:setup` shows while thoughts aren't set up.
+- **Pass.** `state.shell.dashboard.home` has `pills`, `panels` and `pins`, and is non-null only on Home.
+  - Each click: search sets `state.shell.overlay.kind` to `search`, the archive sets it to `archive`, and the Library sets `state.shell.library` non-null with no project scope.
+- **Visual.** Glass panels, with the Live list capped at 170 px. Stat pills don't wrap mid-number.
+- **Reach.** here.
+
+## First run
+- **Drive.** A profile with no projects: `firstrun:open`, `:clone`, `:connect`, `:finish-setup`.
+- **Pass.** `state.shell.dashboard.firstRun` is set. `:open` sets `state.shell.addProject.mode` to `disk`, `:clone` sets it to `clone`, and `:connect` shows the Servers page.
+- **Reach.** here.
+
+## Discover
+- **Drive.** `click dashboard:discover`, then type in the focused `discover:filter`. Then `discover:owner:<login>`, `discover:repo:<owner/name>:clone`, `discover:refresh`.
+- **Pass.** `state.shell.dashboard.discover`, and `.recents` (`fetches`, `fetching`, `repos`). With no `gh`, `discover:empty` shows and `recents.repos` is `null`.
+- **Visual.** Size X4, 600 px tall. The refresh spins while it fetches.
+- **Reach.** The empty state is here; a list needs `gh` (GitHub).
+
+## Knowledge graph
+- **Drive.** `hover`, `click`, `drag` and `scroll` on `graph:node:<docId>`.
+- **Pass.** `state.shell.dashboard.graph` (`nodes`, `edges`, `hovered`, `dragged`, `view`, `opened`). A click opens the doc in the Library.
+- **Reach.** here, with thoughts docs ([library.md](library.md)).
+
+## Add project
+- **Drive.** Open it with `projects-add`, `dashboard:add-repo` or `key ctrl-o`. Then pick a mode: `add-mode-disk|clone|create`.
+  - Disk: type into `add-path`, `add-next`, then the thoughts step (`add-profile`, `add-folder`), then `add-submit`.
+  - Socket mode: Browse opens the native picker, but its answer names a path on this machine, not in the container, so type the path instead. In ssh mode Browse opens the server folder picker (`browse`, `browse:<entry>`, `browse-up`, `browse-choose`; size Lg).
+- **Pass.** `state.shell.addProject` (`phase`, `mode`, `path`, `primary`, `pending`, `error`), then `state.lists.projects` has the path. Create streams its steps as `add-step:<step>`.
+- **Visual.** Size Md, with a spinner on each running step. `add-error` must carry a message you can act on.
+- **Reach.** Disk is here. Clone, create and the GitHub options need `gh`.
+
+## Sidebar rows and menus
+- **Drive.**
+  - Rows: `projects:<path>`, `projects-toggle:<path>`, `workstreams:<id>`, `pins:<id>`. `projects-new:<path>` is invisible until hovered, so `hover projects:<path>` first.
+  - Menus: `right_click projects:<path>` or `workstreams:<id>`, then `menu:open|new-workstream|project-settings|remove-project|pin|archive`.
+- **Pass.** `state.shell.route` follows the click. A pin adds `pins:<id>`.
+- **Visual.** The context menu floats over the sidebar, clear of the rail.
+- **Reach.** here.
+
+## Remove project
+- **Drive.** `menu:remove-project`, optionally `remove-project-delete-files`, then `remove-project-confirm` or `-cancel`.
+- **Pass.** `state.shell.removeProject` (`deleteFiles`, `pending`, `error`), then the path leaves `state.lists.projects`.
+- **Visual.** Size Md, with a spinner on the confirm while pending.
+- **Reach.** here.
+
+## Project settings
+- **Drive.** `{"op":"project-settings","path":"<p>"}` or `menu:project-settings`, then `psettings-nav:lead|files|branches|scripts|health`.
+  - Lead: `psettings-lead:harness`, `:remote`, `:open-rules`, `:rules-file`.
+  - Files: type in `psettings-pattern-input`, then `psettings-pattern-add` and `psettings-pattern-remove:<n>`.
+  - Scripts: `psettings-script:<kind>`. Health: `psettings-run-checks`.
+- **Pass.** `state.shell.projectSettings` (`section`, `files.patterns`, `scripts.status`, `health.runs`, `lead.harness`).
+- **Visual.** Size X4, with a "Saving…" spinner.
+- **Reach.** here. A real backend's health checks need `shared`.
+
+## Server status menu
+- **Drive.** `click status`, which opens `status-popover` while connected. The menu holds `server-menu:<rowKey>`, `server-menu-update` and `server-menu-manage`.
+- **Pass.** `state.hosts.model.menu`. A row sets `confirm.kind` to `switch`; cancel it with `confirm-cancel`.
+- **Visual.** A 306 px popover above the status bar.
+- **Reach.** here, up to the confirm. Never confirm a switch.
+
+## Server dialog, confirms and ssh prompts
+- **Drive.** The dialog opens on its own while blocked ([shell.md](shell.md#connection-card-and-blocked-dialog)).
+  - Host rows: `host-row:<dest>`, `host-test:<dest>`, `host-more:<dest>`, then `host-menu-edit|remove`.
+  - Add a host: `hosts-add`, then `hosts-add-label|destination|confirm`.
+- **Pass.** `state.hosts.model` (`dialog`, `blocking`, `confirm`, `install`, `checks`, `testing`, `prompts`) and `state.hosts.layer.list`.
+- **Visual.** The dialog is size X2, a confirm is size Md, and an ssh prompt is size Sm.
+- **Reach.** Lost and blocked are here. Install, update, ssh sign-in and the prompts need `remote-host`. `--attach` never offers an update.
+
+## Settings → Servers
+- **Drive.** `quick-settings`, then `quick-settings:link:servers`, or `settings-nav:servers`.
+  - Header: `servers-info` opens `servers-info-popover`. `servers-add-destination` and `servers-add-label` take the new server, and `servers-add` adds it. `servers-test-all` tests every row.
+  - Each row has `server-install|retry|update|default|edit|remove:<key>`. Editing shows `server-edit-destination|label`, `server-save` and `server-cancel`.
+- **Pass.** `state.shell.settings.page` (`rows[].{key, state, detail, actions}`, `draft`, `addError`, `editing`).
+- **Visual.** The info popover is 320 px wide, and Esc closes it. A row spins while it tests.
+- **Reach.** here. A real destination needs `remote-host`.
+
+## Start servers at login (switch)
+- **Drive.** `click servers-autostart`.
+- **Pass.**
+  - `state.shell.settings.page.autostart.on` flips, and `<run>/client/config/server-autostart-off` exists exactly when it is off.
+  - The `detail` text: off reads "Your servers start when Hyprlayer opens." On reads "This machine's server starts when you log in, …", or "<label>'s server starts when <label> boots, …" over ssh (#439).
+- **Reach.** here, from a debug build, which installs nothing. Under `--attach` the detail claims this machine's server starts at login, but nothing is installed. The install and the restart are [host-restart.md](host-restart.md).
+
+## Archived worktrees
+- **Drive.** Seed with `create_workstream`, then `archive_workstream`. Open it with `quick-settings:link:archived` or `dashboard:view-all`.
+  - Filter: `archive-merged`.
+  - Each row: `archive-restore:<id>`, `archive-keep:<id>`, `archive-delete:<id>`, then `archive-delete-confirm`.
+  - All merged: `archive-purge`, then `archive-purge-confirm`.
+  - If the old path is taken, a restore asks `restore-target-submit` (size Lg).
+- **Pass.** `state.shell.overlay` is `{kind:"archive", rows[].{id, status, kept, exists}, purge, purged, error}`. A restore opens the workstream. Read it back with `list_archived_workstreams`.
+- **Visual.** A 440 px popover at the gear. Each row and the purge show a spinner, and the confirms are size Md.
+- **Reach.** here. A "merged" status needs a PR (`gh`).

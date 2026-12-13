@@ -233,6 +233,14 @@ impl ChildNotices {
         locked(&self.settled).remove(ask);
     }
 
+    /// The spawner learned `ask` ended from its own refused answer: its relay is spent, and the
+    /// close of a turn that withdrew it has nothing left to tell.
+    fn end_told(&self, ask: RelayedAsk) {
+        let mut relayed = locked(&self.relayed);
+        relayed.remove(&ask);
+        locked(&self.ends).insert(ask);
+    }
+
     /// The spawner tried to answer the child and was told it already was.
     fn read_settles(&self, child: &str) {
         locked(&self.settled).retain(|ask| ask.child() != child);
@@ -642,7 +650,18 @@ fn ask_end(log: &[SessionLogEntry], wanted: &str) -> AskEnd {
                 request_id,
                 withdrawn: true,
                 ..
+            }
+            | SessionEvent::QuestionAnswered {
+                request_id,
+                withdrawn: true,
+                ..
             } if request_id == wanted => Ok(AskEnd::Withdrawn),
+            // An interrupt writes the rejection a deny elsewhere does, so only a run proves one.
+            SessionEvent::PermissionResolved {
+                request_id,
+                allow: false,
+                ..
+            } if request_id == wanted && matches!(end, AskEnd::Withdrawn) => Ok(end),
             SessionEvent::PermissionResolved { request_id, .. }
             | SessionEvent::QuestionAnswered { request_id, .. }
                 if request_id == wanted =>
@@ -1207,6 +1226,7 @@ impl AgentControlService<'_> {
             }
             if matches!(e, CoreError::PromptAnswered { .. }) {
                 notices.read_settles(ask.child());
+                notices.end_told(ask);
             }
         }
         answered

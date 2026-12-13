@@ -146,7 +146,7 @@ AgentAnswer(r) ==
                  older, doneOwed, stopCancels, woken, posted, stopTargets, svcVars, vLive, streaming, vOpen,
                  clicked, sends, chip, stopped, ruleVars>>
 
-\* interrupt: every held ask closes as declined; a cancel for each undelivered message, then the
+\* interrupt: every held ask closes withdrawn; a cancel for each undelivered message, then the
 \* stop, go out in order behind what is queued. The stop stays asked until a run's end, or the
 \* stop finding none, settles it, with or without a turn open.
 Interrupt ==
