@@ -18,7 +18,7 @@ mod unix {
     use hyprlayer_models::{PtyAgentContext, PtyAgentStatus};
     use serde_json::{json, Value};
     use tokio::io::{AsyncBufReadExt, BufReader};
-    use tokio::sync::{mpsc, oneshot, OwnedMutexGuard};
+    use tokio::sync::{mpsc, oneshot, watch, OwnedMutexGuard};
     use tokio::time::Instant;
     use tokio_tungstenite::client_async;
     use tokio_tungstenite::tungstenite::Message;
@@ -83,6 +83,8 @@ mod unix {
         /// Leads the app-server's process group: the wrapper and the native binary both.
         pid: u32,
         stopped: AtomicBool,
+        /// True once the app-server's process has exited, and with it its thread's writer lock.
+        exited: watch::Receiver<bool>,
         agents: Weak<PtyAgents>,
         outbox: mpsc::UnboundedSender<Message>,
         seq: AtomicU64,
@@ -217,6 +219,7 @@ mod unix {
                     return Err(e);
                 }
             };
+            let (exit_tx, exited) = watch::channel(false);
             let (mut sink, mut stream) = ws.split();
             let (outbox, mut queue) = mpsc::unbounded_channel::<Message>();
             tokio::spawn(async move {
@@ -232,6 +235,7 @@ mod unix {
                 pid_file: spec.pid_file,
                 pid,
                 stopped: AtomicBool::new(false),
+                exited,
                 agents: Arc::downgrade(agents),
                 outbox,
                 seq: AtomicU64::new(1),
@@ -259,6 +263,7 @@ mod unix {
             let recorded = remote.pid_file.clone();
             tokio::spawn(async move {
                 let status = child.wait().await;
+                exit_tx.send_replace(true);
                 // Only once it has exited: a record of one still running lets the next server reap it.
                 orphan::clear(&recorded);
                 if let Some(remote) = watcher.upgrade() {
@@ -304,6 +309,20 @@ mod unix {
 
         pub(crate) fn running(&self) -> bool {
             orphan::alive(self.pid)
+        }
+
+        pub(crate) fn has_exited(&self) -> bool {
+            *self.exited.borrow()
+        }
+
+        /// Returns once the process has exited; `stop` sees that it does.
+        pub(crate) async fn wait_exited(&self) {
+            let _ = self.exited.clone().wait_for(|exited| *exited).await;
+        }
+
+        /// The thread the TUI follows, as far as the app-server has said.
+        pub(crate) fn thread_id(&self) -> Option<String> {
+            self.lock().thread.clone()
         }
 
         pub(crate) fn kill_now(&self) {
@@ -361,7 +380,7 @@ mod unix {
         }
 
         /// Waits for the TUI to load the thread, so our resume never preempts its `-m`/effort.
-        fn subscribe(self: &Arc<Self>) {
+        pub(crate) fn subscribe(self: &Arc<Self>) {
             {
                 let mut state = self.lock();
                 if state.subscribing || state.subscribed || state.thread.is_none() {
@@ -1008,6 +1027,22 @@ impl CodexRemote {
 
     pub(crate) fn kill_now(&self) {
         match *self {}
+    }
+
+    pub(crate) fn has_exited(&self) -> bool {
+        match *self {}
+    }
+
+    pub(crate) async fn wait_exited(&self) {
+        match *self {}
+    }
+
+    pub(crate) fn thread_id(&self) -> Option<String> {
+        match *self {}
+    }
+
+    pub(crate) fn subscribe(self: &std::sync::Arc<Self>) {
+        match **self {}
     }
 
     pub(crate) fn adopt_thread(self: &std::sync::Arc<Self>, _thread: &str) {
