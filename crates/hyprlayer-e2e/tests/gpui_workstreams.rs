@@ -567,6 +567,10 @@ fn gpui_workstreams() {
         json!({ "glided": between >= 2, "landed": landed, "redraws": asked }),
     );
     // `scrollBy` during a smooth scroll steps on from that scroll's target, not from where it is.
+    // A glide steps by the clock and the drive's frames come at once, so the left glide has not
+    // moved when the right click lands: it starts mid-strip, where the right chevron already shows.
+    settle(&mut shell);
+    let centred = shell.click(left);
     let d = settle(&mut shell);
     let (start, max) = (
         strip(&d, "x").unwrap_or_default(),
@@ -584,7 +588,12 @@ fn gpui_workstreams() {
     let expected = (headed - step).max(-max);
     j.guard(
         "a right click while the left glide runs lands one step back from that glide's target",
-        back && both && forth && (midway - headed).abs() > 0.5 && (landed - expected).abs() < 0.5,
+        centred
+            && back
+            && both
+            && forth
+            && (midway - headed).abs() > 0.5
+            && (landed - expected).abs() < 0.5,
         json!({
             "midGlide": (midway - headed).abs() > 0.5,
             "landedOnTarget": (landed - expected).abs() < 0.5,

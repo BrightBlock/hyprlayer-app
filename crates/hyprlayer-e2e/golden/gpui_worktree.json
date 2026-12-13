@@ -74,7 +74,7 @@
           "evidence": {
             "painted": 4,
             "rows": 4,
-            "title": "edit.rs"
+            "title": "edit.rs · diff"
           },
           "guard": "the tab is titled by the file, badged working, and paints every row a fresh diff gives",
           "ok": true
