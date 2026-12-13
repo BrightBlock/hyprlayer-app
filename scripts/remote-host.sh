@@ -38,11 +38,13 @@ case "$cmd" in
   env) printf 'export DOCKER_HOST=ssh://%s:22 PATH=%q:$PATH\n' "$DEST" "$SHIM" ;;
   sync) sync_tree ;;
   ssh) on_host "$@" ;;
-  # <cmd> runs in the synced tree with cargo and the mise.toml Zig on PATH.
+  # <cmd> runs in the synced tree with cargo and the mise.toml Zig on PATH (scripts/zig.sh's hl_toolchain, so a
+  # session without mise on PATH still finds them), under bash whatever the login shell: base64, which every shell
+  # passes through unchanged.
   run)
     src=$(sync_tree | tail -1)
-    zig=$(sed -n 's/^zig = "\(.*\)"/\1/p' "$ROOT/mise.toml")
-    on_host "cd $src && export PATH=\$HOME/.cargo/bin:\$(mise where zig@$zig):\$PATH && $*"
+    script=$(printf 'cd %q || exit 1\n. scripts/zig.sh && hl_toolchain "$PWD" || exit 1\n%s\n' "$src" "$*" | base64 | tr -d '\n')
+    on_host "bash -c \"\$(echo $script | base64 -d)\""
     ;;
   # Copies <path> (relative to the synced tree) back to <dest> on this machine; more args go to rsync.
   fetch) rsync -a -e "$SHIM/ssh -p 22" "${@:3}" "$DEST:$SRC/$1" "$2" ;;

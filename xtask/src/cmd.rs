@@ -125,6 +125,7 @@ impl Cmd {
     }
 
     fn spawn_output(&self, stdout: Stdio, stderr: Stdio) -> Result<std::process::Output> {
+        use std::io::{Read, Write};
         let mut cmd = self.command();
         cmd.stdout(stdout).stderr(stderr);
         cmd.stdin(if self.stdin.is_some() {
@@ -135,18 +136,15 @@ impl Cmd {
         let mut child = cmd
             .spawn()
             .with_context(|| format!("could not start `{}`", self.display()))?;
-        if let Some(input) = &self.stdin {
-            use std::io::Write;
-            // Dropped at the end of this statement, so the child sees end of input.
-            child.stdin.take().expect("piped stdin").write_all(input)?;
-        }
-        let Some(limit) = self.timeout else {
-            return child
-                .wait_with_output()
-                .with_context(|| format!("`{}` did not finish", self.display()));
-        };
-        // Readers on their own threads, so a full pipe never stalls the wait below.
-        let drain = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        // The input, stdout and stderr each on a thread of their own while the wait below runs, so neither a full
+        // pipe nor a child that stops reading stalls it, and the timeout holds. The writer's pipe closes when it
+        // is done, so the child sees end of input.
+        let writer = self
+            .stdin
+            .clone()
+            .zip(child.stdin.take())
+            .map(|(input, mut pipe)| std::thread::spawn(move || pipe.write_all(&input)));
+        let drain = |pipe: Option<Box<dyn Read + Send>>| {
             std::thread::spawn(move || {
                 let mut buf = Vec::new();
                 if let Some(mut pipe) = pipe {
@@ -159,35 +157,53 @@ impl Cmd {
             child
                 .stdout
                 .take()
-                .map(|p| Box::new(p) as Box<dyn std::io::Read + Send>),
+                .map(|p| Box::new(p) as Box<dyn Read + Send>),
         );
         let err = drain(
             child
                 .stderr
                 .take()
-                .map(|p| Box::new(p) as Box<dyn std::io::Read + Send>),
+                .map(|p| Box::new(p) as Box<dyn Read + Send>),
         );
-        let deadline = Instant::now() + limit;
-        let status = loop {
-            if let Some(status) = child.try_wait()? {
-                break status;
+        let status = match self.timeout {
+            None => child
+                .wait()
+                .with_context(|| format!("`{}` did not finish", self.display()))?,
+            Some(limit) => {
+                let deadline = Instant::now() + limit;
+                loop {
+                    if let Some(status) = child.try_wait()? {
+                        break status;
+                    }
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        bail!(
+                            "`{}` gave no answer in {}s",
+                            self.display(),
+                            limit.as_secs()
+                        );
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
             }
-            if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                bail!(
-                    "`{}` gave no answer in {}s",
-                    self.display(),
-                    limit.as_secs()
-                );
-            }
-            std::thread::sleep(Duration::from_millis(50));
         };
-        Ok(std::process::Output {
+        let output = std::process::Output {
             status,
             stdout: out.join().unwrap_or_default(),
             stderr: err.join().unwrap_or_default(),
-        })
+        };
+        // A child that failed before reading all its input says why in its status and stderr, which the caller
+        // reports; the broken pipe is only the echo of that. One that succeeded without reading it all is a fault.
+        match writer.map(|w| w.join()) {
+            Some(Ok(Err(e))) if output.status.success() => Err(e).with_context(|| {
+                format!(
+                    "`{}` exited 0 without reading all its input",
+                    self.display()
+                )
+            }),
+            _ => Ok(output),
+        }
     }
 
     /// Runs it and returns its stdout, trimmed; fails naming the command and its stderr.

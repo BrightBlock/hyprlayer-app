@@ -226,9 +226,17 @@ run() {
   return $status
 }
 
-# As journey.rs compares them: JSON values, key order aside (gpui's preserve_order reorders keys).
+# As journey.rs compares them: JSON values, key order aside (gpui's preserve_order reorders keys). Each scalar
+# carries its type, as serde_json's Value does: Python alone holds true == 1 and 1 == 1.0.
 same_json() {
-  python3 -c 'import json, sys; read = lambda p: json.load(open(p)); sys.exit(read(sys.argv[1]) != read(sys.argv[2]))' "$1" "$2"
+  python3 -c '
+import json, sys
+def typed(v):
+    if isinstance(v, dict): return {k: typed(x) for k, x in v.items()}
+    if isinstance(v, list): return [typed(x) for x in v]
+    return (type(v).__name__, v)
+read = lambda p: typed(json.load(open(p)))
+sys.exit(read(sys.argv[1]) != read(sys.argv[2]))' "$1" "$2"
 }
 
 # full on the Linux test host: every invocation there (Linux's gpui leg included), and the gpui one here, at once.
