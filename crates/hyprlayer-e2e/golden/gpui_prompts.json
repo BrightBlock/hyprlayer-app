@@ -142,24 +142,17 @@
                 "checked": true,
                 "name": "Review module"
               }
-            ],
-            "open": true,
-            "toast": {
-              "bad": true,
-              "message": "Prompt exports must use the .hlprompts extension.",
-              "shown": 2,
-              "title": "Export failed"
-            }
+            ]
           },
-          "guard": "the dialog lists the custom prompt only, and refuses another extension without writing",
+          "guard": "the dialog lists the custom prompt only, and a path with its own extension keeps it",
           "ok": true
         },
         {
           "evidence": {
             "toast": {
               "bad": false,
-              "message": "Exported 1 prompt → all.hlprompts.",
-              "shown": 3,
+              "message": "Exported 1 prompt → all.json.",
+              "shown": 2,
               "title": "Prompts exported"
             }
           },
@@ -206,7 +199,7 @@
             "toast": {
               "bad": false,
               "message": "Imported 1 prompt from shared.hlprompts.",
-              "shown": 4,
+              "shown": 3,
               "title": "Prompts imported"
             }
           },

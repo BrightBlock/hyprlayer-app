@@ -19,7 +19,7 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::error::AppError;
 use hyprlayer_client::hosts::Target;
 use hyprlayer_core::CoreError;
-use hyprlayer_ui::button::{web_button, Look as ButtonLook, Scale};
+use hyprlayer_ui::button::{web_button, web_button_state, Look as ButtonLook, Scale};
 use hyprlayer_ui::editor::Look;
 use hyprlayer_ui::icon::{icon, spinner, Key, Size};
 use hyprlayer_ui::note::{dismissible, error_note};
@@ -512,7 +512,6 @@ impl DocDetail {
         prefix: &str,
         cx: &mut Context<Self>,
     ) -> (Option<AnyElement>, AnyElement, AnyElement) {
-        let t = tokens(cx);
         let editor = self.editor.read(cx);
         let (dirty, saving, status) = (editor.is_dirty(), editor.saving(), editor.status());
         let edit_id: SharedString = format!("{prefix}-edit").into();
@@ -540,21 +539,18 @@ impl DocDetail {
             ));
         let save = tracked(
             save_id.clone(),
-            web_button(save_id, "Save", ButtonLook::Primary, Scale::Sm, cx)
-                .when(saving, |b| b.child(spinner(Size::Xs, t.accent_ink)))
-                // `disabled:opacity-50` fades the button as one layer; gpui fades each paint, so the
-                // label would sit on the faded fill. Opaque blends over the panel match it.
-                .when(!dirty || saving, |b| {
-                    let fade = |c: gpui::Hsla| t.panel.blend(c.opacity(0.5));
-                    let fill = fade(t.accent);
-                    b.bg(fill)
-                        .border_color(fill)
-                        .text_color(fade(t.accent_ink))
-                        .cursor_default()
-                })
-                .when(dirty && !saving, |b| {
-                    b.on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))
-                }),
+            web_button_state(
+                save_id,
+                "Save",
+                ButtonLook::Primary,
+                Scale::Sm,
+                saving,
+                !dirty,
+                cx,
+            )
+            .when(dirty && !saving, |b| {
+                b.on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))
+            }),
         );
         let status = status.map(|s| {
             tracked_with(|| format!("{prefix}-status"), save_status(s, cx)).into_any_element()

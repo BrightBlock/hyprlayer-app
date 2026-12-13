@@ -29,9 +29,9 @@ use serde_json::{json, Value};
 
 use super::widgets::spinner;
 use super::{
-    call_in, file_rows, frontmatter_value, location, preapproved_tools, short_sha, skill_body,
-    skill_folder, skill_scope, source_label, target_badge, token_line, Place, Refresh, SkillTab,
-    MAX_SKILL_ASSETS,
+    call_in, file_count, file_rows, frontmatter_value, location, preapproved_tools, short_sha,
+    skill_body, skill_folder, skill_scope, source_label, target_badge, token_line, Place, Refresh,
+    SkillTab, MAX_SKILL_ASSETS,
 };
 use crate::error::UiError;
 use crate::features::agents::AgentTab;
@@ -1090,7 +1090,7 @@ impl SkillDetail {
                         "Bundled",
                         format!(
                             "{} · {}",
-                            plural(s.assets.len() + 1, "file"),
+                            plural(file_count(s), "file"),
                             format_bytes(bytes)
                         ),
                         false,
@@ -1228,7 +1228,7 @@ impl Render for SkillDetail {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let header = self.render_header(window, cx);
-        let files_count = self.skill.assets.len() + 1;
+        let files_count = file_count(&self.skill);
         let tabs = vec![
             strip_tab(
                 "skill-tab:instructions",

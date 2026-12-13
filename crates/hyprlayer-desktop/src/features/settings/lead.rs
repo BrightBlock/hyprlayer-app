@@ -27,6 +27,7 @@ use crate::catalog;
 use crate::features::lead::harness::{
     effective_harness, parse_lead_harness, LEAD_HARNESSES, SWITCH_NOTE,
 };
+use crate::navigation::toast::{Toast, Tone};
 use crate::query::Query;
 
 const MODES: [(PermissionMode, &str); 6] = [
@@ -52,6 +53,8 @@ const LIVE: &str = "lead:max-live-children";
 struct RuleDraft {
     title: Entity<InputState>,
     text: Entity<InputState>,
+    /// Set when the draft opens; its first paint scrolls it into view, then clears it.
+    reveal: std::rc::Rc<std::cell::Cell<bool>>,
     _changes: [Subscription; 2],
 }
 
@@ -200,6 +203,7 @@ impl Lead {
         self.draft = Some(RuleDraft {
             title,
             text,
+            reveal: std::rc::Rc::new(std::cell::Cell::new(true)),
             _changes: changes,
         });
         cx.notify();
@@ -221,6 +225,41 @@ impl Lead {
         self.adding = Some(rule.id.clone());
         self.lead(move |l| l.rules.push(rule.clone()), cx);
         cx.notify();
+    }
+
+    /// Removes the rule, with an Undo that puts it back in its place.
+    fn remove_rule(&mut self, id: &str, cx: &mut Context<Self>) {
+        let found = self.ctx.settings.read(cx).view().and_then(|a| {
+            let rules = &a.agent_control.lead.as_ref()?.rules;
+            rules
+                .iter()
+                .position(|r| r.id == id)
+                .map(|at| (at, rules[at].clone()))
+        });
+        let Some((at, rule)) = found else {
+            return;
+        };
+        let gone = rule.id.clone();
+        self.lead(move |l| l.rules.retain(|r| r.id != gone), cx);
+        let (this, nav) = (self.this.clone(), self.ctx.nav.clone());
+        let title = format!("Removed the rule “{}”", rule.title);
+        let toast = Toast::new(title, Tone::Ok)
+            .action("Undo", move |_, cx| {
+                let rule = rule.clone();
+                let _ = this.update(cx, |this, cx| {
+                    this.lead(
+                        move |l| {
+                            if !l.rules.iter().any(|r| r.id == rule.id) {
+                                l.rules.insert(at.min(l.rules.len()), rule.clone());
+                            }
+                        },
+                        cx,
+                    )
+                });
+                let _ = nav.update(cx, |n, cx| n.hide_toast(cx));
+            })
+            .timed();
+        let _ = self.ctx.nav.update(cx, |n, cx| n.show_toast(toast, cx));
     }
 
     /// The model choices for `harness`, and the effort tiers of the model in `value`.
@@ -486,9 +525,7 @@ impl Lead {
                         false,
                         click(move |_, cx| {
                             let id = drop_id.clone();
-                            let _ = drop.update(cx, |this, cx| {
-                                this.lead(move |l| l.rules.retain(|r| r.id != id), cx)
-                            });
+                            let _ = drop.update(cx, |this, cx| this.remove_rule(&id, cx));
                         }),
                         cx,
                     )
@@ -502,11 +539,33 @@ impl Lead {
         let (title, text) = draft.values(cx);
         let ready = !title.is_empty() && !text.is_empty() && self.adding.is_none();
         let (cancel, add) = (self.this.clone(), self.this.clone());
+        let (reveal, scroll) = (draft.reveal.clone(), self.ctx.scroll.clone());
+        let into_view = gpui::canvas(
+            move |bounds, window, _| {
+                if !reveal.replace(false) {
+                    return;
+                }
+                let view = scroll.bounds();
+                let below =
+                    bounds.bottom() - view.bottom() + zpx(24.0).to_pixels(window.rem_size());
+                if below > gpui::px(0.0) {
+                    let offset = scroll.offset();
+                    let y = (offset.y - below).max(-scroll.max_offset().y);
+                    scroll.set_offset(gpui::point(offset.x, y));
+                    window.refresh();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
         div()
+            .relative()
             .flex()
             .flex_col()
             .gap(zpx(8.0))
             .py(zpx(14.0))
+            .child(into_view)
             .child(tracked(
                 "settings:agent-control:rules:draft:title",
                 div().relative().child(ui::input(&draft.title, window, cx)),

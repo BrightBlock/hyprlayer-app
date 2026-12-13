@@ -79,7 +79,7 @@ impl Composer {
                         name: CLIPBOARD_IMAGE.into(),
                         kind: AttachmentKind::Image,
                     }),
-                    Ok(Err(e)) => this.error = Some(e.message),
+                    Ok(Err(e)) => this.error = Some(crate::error::UiError::from(e).line()),
                     Err(_) => {}
                 }
                 cx.notify();
@@ -127,7 +127,7 @@ impl Composer {
                             name,
                             kind: AttachmentKind::Image,
                         }),
-                        Err(e) => this.error = Some(e.message),
+                        Err(e) => this.error = Some(crate::error::UiError::from(e).line()),
                     }
                     cx.notify();
                 },

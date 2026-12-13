@@ -230,7 +230,9 @@ fn gpui_skills() {
     let (footed, d2) = shell.wait(SETTLE, |d| {
         footer(d)["chip"] == chip.kind() && footer(d)["checking"] == false
     });
-    let control = painted(&d2, "bundle-refresh") || painted(&d2, "bundle-update");
+    let control = ["bundle-refresh", "bundle-update", "bundle-repair"]
+        .iter()
+        .any(|id| painted(&d2, id));
     j.guard(
         "the section opens on All with nothing selected, and the footer is agent_bundle_status's chip",
         opened
