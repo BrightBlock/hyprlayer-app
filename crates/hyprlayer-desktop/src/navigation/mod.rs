@@ -1502,6 +1502,10 @@ impl Navigation {
             return;
         }
         let engine = self.new_tab_engine(cx);
+        // A session's title can list before its tab is bound to it.
+        let bound = changes
+            .iter()
+            .any(|(_, c)| matches!(c, Change::Update(u) if u.key.is_some()));
         for (place, change) in changes {
             let Some(tabs) = self.state.tabs.get_mut(&place.workstream) else {
                 continue;
@@ -1571,6 +1575,9 @@ impl Navigation {
             }
         }
         self.tabs_rev += 1;
+        if bound {
+            self.adopt_session_titles(cx);
+        }
         self.save();
     }
 

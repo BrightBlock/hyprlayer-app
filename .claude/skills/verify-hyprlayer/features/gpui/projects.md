@@ -86,7 +86,7 @@ A folder project is `import_local_folder '{"path":"<dir>","directoryName":null}'
 
 ## Settings → Servers
 - **Drive.** `quick-settings`, then `quick-settings:link:servers`, or `settings-nav:servers`.
-  - Header: `servers-info` opens `servers-info-popover`. `servers-add-destination` and `servers-add-label` take the new server, and `servers-add` adds it. `servers-test-all` tests every row.
+  - Header: `servers-info` toggles `servers-info-popover`, a panel inside the add card that covers nothing. `servers-add-destination` and `servers-add-label` take the new server, and `servers-add` adds it. `servers-test-all` tests every row; it shows only once a remote server is listed.
   - Each row has `server-install|retry|update|default|edit|remove:<key>`. Editing shows `server-edit-destination|label`, `server-save` and `server-cancel`.
 - **Pass.** `state.shell.settings.page` (`rows[].{key, state, detail, actions}`, `draft`, `addError`, `editing`).
 - **Visual.** The info popover is 320 px wide, and Esc closes it. A row spins while it tests.

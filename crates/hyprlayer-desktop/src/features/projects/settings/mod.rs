@@ -569,11 +569,15 @@ impl ProjectSettings {
             Some(PrefixSource::Global) => "Your global types",
             _ => "Built-in types",
         };
+        let fallback = read
+            .filter(|r| r.source != PrefixSource::Repo)
+            .map(|r| r.prefixes.clone())
+            .unwrap_or_default();
         let reseed = matches!(types.save, Save::Idle);
         let disabled = types.save.pending();
-        types
-            .editor
-            .update(cx, |e, cx| e.follow(value, reseed, disabled, inherited, cx));
+        types.editor.update(cx, |e, cx| {
+            e.follow(value, reseed, disabled, inherited, &fallback, cx)
+        });
         cx.notify();
     }
 

@@ -43,6 +43,14 @@ enum Lookup {
 enum Loaded<T> {
     Loading,
     Ready(T),
+    /// gh couldn't answer: not installed, not signed in, or no GitHub remote.
+    Failed(UiError),
+}
+
+impl<T> Loaded<T> {
+    fn of(result: Result<T, UiError>) -> Self {
+        result.map_or_else(Self::Failed, Self::Ready)
+    }
 }
 
 /// `useAttachPr`'s mutation: one attach at a time, its error kept until dismissed or retried.
@@ -225,7 +233,7 @@ impl AttachPr {
                     move |this, result, cx| {
                         if let Lookup::Number { number: n, found } = &mut this.lookup {
                             if *n == number {
-                                *found = Loaded::Ready(result.ok().flatten());
+                                *found = Loaded::of(result);
                                 cx.notify();
                             }
                         }
@@ -241,7 +249,7 @@ impl AttachPr {
                     move |this, result, cx| {
                         if let Lookup::Search { query, found } = &mut this.lookup {
                             if *query == asked {
-                                *found = Loaded::Ready(result.unwrap_or_default());
+                                *found = Loaded::of(result);
                                 cx.notify();
                             }
                         }
@@ -362,6 +370,14 @@ impl AttachPr {
                 ..
             } => spinner(cx),
             Lookup::Number {
+                found: Loaded::Failed(e),
+                ..
+            }
+            | Lookup::Search {
+                found: Loaded::Failed(e),
+                ..
+            } => lookup_failed(e, cx),
+            Lookup::Number {
                 found: Loaded::Ready(Some(pr)),
                 ..
             } => self.pr_row(pr, cx),
@@ -446,6 +462,30 @@ fn note(id: &'static str, text: SharedString, cx: &App) -> AnyElement {
             .typed(Type::Body)
             .text_color(tokens(cx).ink_dim)
             .child(text),
+    )
+    .into_any_element()
+}
+
+/// Why gh couldn't look: its message, then what to do about it.
+fn lookup_failed(e: &UiError, cx: &App) -> AnyElement {
+    let t = tokens(cx);
+    tracked(
+        "attach-pr-lookup-error",
+        div()
+            .relative()
+            .py(zpx(16.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(zpx(4.0))
+            .text_center()
+            .typed(Type::Body)
+            .child(div().text_color(t.ink).child(e.message.clone()))
+            .children(
+                e.remedy
+                    .clone()
+                    .map(|r| div().typed(Type::Ui).text_color(t.ink_dim).child(r)),
+            ),
     )
     .into_any_element()
 }

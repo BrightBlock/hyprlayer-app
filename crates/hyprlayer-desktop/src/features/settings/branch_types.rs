@@ -206,6 +206,8 @@ pub struct BranchTypes {
     adding: Option<Inputs>,
     disabled: bool,
     inherited: SharedString,
+    /// The types the scope gets while it sets none, shown read-only.
+    fallback: Vec<Row>,
 }
 
 impl EventEmitter<Commit> for BranchTypes {}
@@ -221,6 +223,7 @@ impl BranchTypes {
             adding: None,
             disabled: false,
             inherited: "Built-in types".into(),
+            fallback: Vec::new(),
         }
     }
 
@@ -231,6 +234,7 @@ impl BranchTypes {
         reseed: bool,
         disabled: bool,
         inherited: &str,
+        fallback: &[BranchPrefix],
         cx: &mut Context<Self>,
     ) {
         if reseed && self.last_sent.as_ref() != Some(&value) {
@@ -240,6 +244,7 @@ impl BranchTypes {
         }
         self.disabled = disabled;
         self.inherited = SharedString::from(inherited.to_string());
+        self.fallback = fallback.iter().map(Row::from).collect();
         cx.notify();
     }
 
@@ -502,6 +507,50 @@ impl BranchTypes {
                 .child(message)
         };
         tracked(id, el.pl(zpx(4.0)))
+    }
+
+    /// An inherited type: the same columns, dimmed, with no controls.
+    fn render_fallback(&self, i: usize, row: &Row, cx: &App) -> Div {
+        let t = tokens(cx);
+        let settings = self.settings();
+        let cell = |w: Option<f32>| {
+            div()
+                .px(zpx(10.0))
+                .when(!settings, |el| el.py(zpx(4.0)))
+                .truncate()
+                .text_color(t.ink_dim)
+                .map(|el| match w {
+                    Some(w) => el.w(zpx(w)).flex_none(),
+                    None => el.flex_1().min_w_0(),
+                })
+        };
+        tracked(
+            self.key(format!("inherited:{i}")),
+            div()
+                .relative()
+                .flex()
+                .items_center()
+                .gap(zpx(8.0))
+                .child(
+                    cell(Some(LABEL_W))
+                        .typed(Type::Body)
+                        .child(row.label.clone()),
+                )
+                .child(
+                    cell(Some(PREFIX_W))
+                        .typed(Type::Meta)
+                        .child(row.prefix.clone()),
+                )
+                .child(
+                    cell(None)
+                        .typed(Type::Body)
+                        .child(if row.keywords.is_empty() {
+                            "—".to_string()
+                        } else {
+                            row.keywords.clone()
+                        }),
+                ),
+        )
     }
 
     fn render_row(&self, i: usize, row: &Row, error: &RowError, window: &Window, cx: &App) -> Div {
@@ -804,16 +853,25 @@ impl Render for BranchTypes {
                 .text_color(t.ink_dim)
                 .child(text)
         };
-        let rows = self
-            .rows
-            .iter()
-            .enumerate()
-            .map(|(i, row)| self.render_row(i, row, &errors[i], window, cx))
-            .chain(
-                self.adding
-                    .as_ref()
-                    .map(|a| self.render_adding(a, window, cx)),
-            );
+        let rows: Vec<Div> = if empty {
+            self.fallback
+                .iter()
+                .enumerate()
+                .map(|(i, row)| self.render_fallback(i, row, cx))
+                .collect()
+        } else {
+            self.rows
+                .iter()
+                .enumerate()
+                .map(|(i, row)| self.render_row(i, row, &errors[i], window, cx))
+                .chain(
+                    self.adding
+                        .as_ref()
+                        .map(|a| self.render_adding(a, window, cx)),
+                )
+                .collect()
+        };
+        let table = !rows.is_empty();
         div()
             .flex()
             .flex_col()
@@ -842,7 +900,7 @@ impl Render for BranchTypes {
                         .when(!settings, |el| el.mt(zpx(6.0)).max_w(zpx(576.0))),
                 )
             })
-            .when(!empty, |el| {
+            .when(table, |el| {
                 el.child(
                     div()
                         .when(!settings, |el| el.mb(zpx(4.0)).px(zpx(10.0)))

@@ -324,7 +324,7 @@ pub fn wire_error(e: CoreError) -> WireError {
     }
     WireError {
         code: e.code().to_string(),
-        message: e.to_string(),
+        message: e.message(),
         remedy: e.remedy(),
         stale_transcript: match &e {
             CoreError::StaleTranscript {

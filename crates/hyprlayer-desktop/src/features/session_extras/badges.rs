@@ -7,7 +7,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _,
 };
 use hyprlayer_core::models::ClientRef;
-use hyprlayer_models::{SessionOrigin, Stage};
+use hyprlayer_models::{Session, SessionOrigin, Stage};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
@@ -33,24 +33,41 @@ fn shown(nav: &Navigation, workstream: &str, pane: u32) -> Option<(String, u32)>
         .map(|key| (key, id))
 }
 
-/// "an agent" when the parent is another workstream's.
-fn spawned_by(workstream: &str, session: &str, cx: &App) -> Option<String> {
+/// The spawner's name: a session in this workstream, the project's Lead, or any listed session
+/// in another workstream; "an agent" only when none of them holds it.
+fn spawned_by(nav: &Navigation, workstream: &str, session: &str, cx: &App) -> Option<String> {
     let sessions = sessions::listed(workstream, cx)?;
     let me = sessions.iter().find(|s| s.id == session)?;
     (me.origin == SessionOrigin::Agent).then(|| {
-        sessions
-            .iter()
-            .find(|s| Some(&s.id) == me.parent_session_id.as_ref())
-            .map_or_else(
-                || "an agent".to_string(),
-                |p| {
-                    p.title
-                        .clone()
-                        .or_else(|| p.preview.clone())
-                        .unwrap_or_else(|| stage(p.stage).into())
-                },
-            )
+        let parent = me.parent_session_id.as_deref();
+        let here = || {
+            sessions
+                .iter()
+                .find(|s| Some(s.id.as_str()) == parent)
+                .map(name)
+        };
+        let lead = || {
+            (nav.leads.read(cx).last()?.iter())
+                .any(|l| l.session_id.as_deref() == parent)
+                .then(|| "Lead Engineer".to_string())
+        };
+        let elsewhere = || {
+            (nav.sessions.read(cx).last()?.iter())
+                .find(|a| Some(a.session.id.as_str()) == parent)
+                .map(|a| name(&a.session))
+        };
+        parent
+            .and_then(|_| here().or_else(lead).or_else(elsewhere))
+            .unwrap_or_else(|| "an agent".to_string())
     })
+}
+
+fn name(session: &Session) -> String {
+    session
+        .title
+        .clone()
+        .or_else(|| session.preview.clone())
+        .unwrap_or_else(|| stage(session.stage).into())
 }
 
 fn stage(stage: Stage) -> &'static str {
@@ -180,7 +197,8 @@ pub fn badges(nav: &Navigation, workstream: &str, pane: u32, cx: &App) -> Vec<An
     let Some((session, tab)) = shown(nav, workstream, pane) else {
         return Vec::new();
     };
-    let spawned = spawned_by(workstream, &session, cx).map(|name| spawned_badge(pane, name, t));
+    let spawned =
+        spawned_by(nav, workstream, &session, cx).map(|name| spawned_badge(pane, name, t));
     let presence = viewers(nav, workstream, tab, cx).map(|v| presence_badge(pane, &v, t));
     spawned.into_iter().chain(presence).collect()
 }
@@ -194,7 +212,7 @@ pub fn dump(nav: &Navigation, cx: &App) -> Value {
     let shown = shown(nav, workstream, pane);
     json!({
         "pane": pane,
-        "spawnedBy": shown.as_ref().and_then(|(s, _)| spawned_by(workstream, s, cx)),
+        "spawnedBy": shown.as_ref().and_then(|(s, _)| spawned_by(nav, workstream, s, cx)),
         "presence": shown.and_then(|(_, tab)| viewers(nav, workstream, tab, cx)).map(|v| v.len()),
     })
 }

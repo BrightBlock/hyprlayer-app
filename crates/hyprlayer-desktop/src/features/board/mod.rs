@@ -175,7 +175,9 @@ impl BoardFrame {
             .all
             .iter()
             .filter(|w| w.item.worktree_mode != WorktreeMode::Folder)
-            .count();
+            .map(|w| w.item.branch.as_str())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
         let noun = if branches == 1 { "branch" } else { "branches" };
         (!self.folder).then(|| format!("{branches} {noun} active"))
     }

@@ -64,12 +64,13 @@ impl DiffKey {
         format!("{at}:{}", self.path)
     }
 
-    /// `openDiff`'s title.
+    /// `openDiff`'s title, named apart from the file's own tab.
     pub fn spec(&self) -> TabSpec {
         let name = basename(&self.path);
         let title = match &self.at {
             At::Commit(sha) => format!("{name} @ {}", short_sha(sha)),
-            _ => name.to_string(),
+            At::Working => format!("{name} · diff"),
+            At::Staged => format!("{name} · staged diff"),
         };
         TabSpec::keyed(super::DIFF, self.key(), title)
     }
