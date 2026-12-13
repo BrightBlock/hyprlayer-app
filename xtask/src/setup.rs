@@ -5,6 +5,7 @@
 //! The login keychain is only read (one export, when no --p12 is given), and no existing keychain or
 //! certificate is changed or deleted: --recreate deletes the release keychain alone.
 
+use crate::cleanup;
 use crate::cmd::{dry_run, Cmd};
 use crate::config::{env, Config};
 use crate::keychain;
@@ -72,6 +73,8 @@ pub fn run(config: &Config, opts: &Options) -> Result<()> {
         _ => config.keychain_password()?,
     };
 
+    // Locked again when setup ends, however it ends: registered before the keychain is made or unlocked.
+    let _relock = (!dry_run()).then(|| keychain::relock_after(config));
     if kc.exists() && opts.recreate {
         refuse_foreign_keychain(kc)?;
         Cmd::new("security").arg("delete-keychain").arg(kc).run()?;
@@ -87,18 +90,16 @@ pub fn run(config: &Config, opts: &Options) -> Result<()> {
         if !dry_run() {
             refuse_foreign_keychain(kc)?;
         }
+        // Some macOS versions add a new keychain to the search list; it goes back as it was once the keychain is
+        // made, or when a failure or a signal stops the setup first.
+        let restore = (!dry_run()).then(|| keychain::restore_search_list_after(before));
         secure(
             &["create-keychain", "-p", &password, &kc.to_string_lossy()],
             &password,
         )?;
-        // Some macOS versions add a new keychain to the search list; a run puts it there only while it runs.
-        if !dry_run() && keychain::search_list()? != before {
-            keychain::set_search_list(&before)?;
-        }
+        drop(restore);
         ui::ok(format!("made {}", kc.display()));
     }
-    // Locked again when setup ends, however it ends.
-    let _relock = (!dry_run()).then(|| keychain::relock_after(config));
     if !dry_run() {
         keychain::unlock(kc, &password)?;
     }
@@ -113,6 +114,7 @@ pub fn run(config: &Config, opts: &Options) -> Result<()> {
 
     if !dry_run() && !has_intermediate(kc) {
         let cer = dir.join("DeveloperIDG2CA.cer");
+        let _removes = remove_after(&cer);
         Cmd::new("curl")
             .args(["-fsSL", "--max-time", "60", "-o"])
             .arg(&cer)
@@ -124,7 +126,6 @@ pub fn run(config: &Config, opts: &Options) -> Result<()> {
             .arg("-k")
             .arg(kc)
             .read()?;
-        let _ = std::fs::remove_file(&cer);
         ui::ok(format!("added {G2_NAME} (G2)"));
     }
 
@@ -246,12 +247,10 @@ fn find_identity(kc: &Path, wanted: Option<&str>) -> Result<Option<String>> {
 
 fn import_identity(config: &Config, opts: &Options, kc_password: &str) -> Result<String> {
     let kc = &config.keychain;
-    let (p12, p12_password, exported) = match &opts.p12 {
-        Some(p12) => (p12.clone(), p12_password()?, false),
-        None => {
-            let (p12, password) = export_login_identity(config)?;
-            (p12, password, true)
-        }
+    // The export is a private key on disk: removed once imported, or when a failure or a signal stops this.
+    let (p12, p12_password, export_removed) = match &opts.p12 {
+        Some(p12) => (p12.clone(), p12_password()?, None),
+        None => export_login_identity(config)?,
     };
     let imported = secure(
         &[
@@ -270,9 +269,7 @@ fn import_identity(config: &Config, opts: &Options, kc_password: &str) -> Result
         ],
         &p12_password,
     );
-    if exported {
-        let _ = std::fs::remove_file(&p12);
-    }
+    drop(export_removed);
     imported?;
     ui::ok(format!("imported the identity into {}", kc.display()));
     secure(
@@ -308,17 +305,30 @@ fn p12_password() -> Result<String> {
         bail!("set HYPRLAYER_P12_PASSWORD to the .p12's password, or run this on a terminal");
     }
     eprint!("The .p12's password: ");
+    // Registered first: a Ctrl-C at the prompt must not leave the terminal without echo.
+    let echo = cleanup::on_exit("the terminal echoes again", || {
+        let _ = Cmd::new("stty").arg("echo").status();
+    });
     let _ = Cmd::new("stty").arg("-echo").status();
     let mut line = String::new();
     let read = std::io::stdin().read_line(&mut line);
-    let _ = Cmd::new("stty").arg("echo").status();
+    drop(echo);
     eprintln!();
     read?;
     Ok(line.trim_end_matches(['\r', '\n']).to_string())
 }
 
-/// The login keychain's one identity, exported read-only to a .p12 in the config dir.
-fn export_login_identity(config: &Config) -> Result<(PathBuf, String)> {
+/// Removes `file` when the returned step drops or a signal stops the process.
+fn remove_after(file: &Path) -> cleanup::OnExit {
+    let file = file.to_path_buf();
+    cleanup::on_exit(format!("{} is removed", file.display()), move || {
+        let _ = std::fs::remove_file(&file);
+    })
+}
+
+/// The login keychain's one identity, exported read-only to a .p12 in the config dir, with the step that removes
+/// it, registered before the export writes it.
+fn export_login_identity(config: &Config) -> Result<(PathBuf, String, Option<cleanup::OnExit>)> {
     let login = home_login_keychain();
     if !dry_run() {
         let listing = Cmd::new("security")
@@ -333,6 +343,7 @@ fn export_login_identity(config: &Config) -> Result<(PathBuf, String)> {
         }
     }
     let p12 = config.dir.join(".export.p12");
+    let removed = (!dry_run()).then(|| remove_after(&p12));
     let password = random_password()?;
     ui::say("exporting the login keychain's identity: macOS asks once to allow it");
     secure(
@@ -354,7 +365,7 @@ fn export_login_identity(config: &Config) -> Result<(PathBuf, String)> {
     if !dry_run() {
         set_mode(&p12, 0o600)?;
     }
-    Ok((p12, password))
+    Ok((p12, password, removed))
 }
 
 /// Refuses to make or delete a keychain this setup does not own: the login keychain, the default one, any
@@ -511,6 +522,7 @@ fn probe(kc: &Path, identity: &str) -> Result<()> {
         return Ok(());
     }
     let probe = std::env::temp_dir().join(format!("hl-sign-probe-{}", std::process::id()));
+    let _removes = remove_after(&probe);
     std::fs::copy("/usr/bin/true", &probe)?;
     let signed = Cmd::new("codesign")
         .args([
@@ -530,7 +542,6 @@ fn probe(kc: &Path, identity: &str) -> Result<()> {
                 .arg(&probe)
                 .read()
         });
-    let _ = std::fs::remove_file(&probe);
     signed.map(drop).context(
         "codesign could not use the release keychain, or reach Apple's timestamp server",
     )?;

@@ -1,32 +1,53 @@
 //! Undo steps a run must take however it ends: locking the release keychain, removing its build containers,
 //! stopping its build on the Windows host. Each runs once, when its `OnExit` drops (a step that finished or
-//! failed) or, on SIGHUP, SIGINT or SIGTERM, before the process exits.
+//! failed) or, on SIGHUP, SIGINT or SIGTERM, before the process exits. A step a drop began when the signal came
+//! finishes first; a second signal ends the process at once.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 
 type Hook = Box<dyn FnOnce() + Send>;
 
-/// The pending steps, oldest first, each with what it says once done.
-static HOOKS: Mutex<Vec<(u64, String, Hook)>> = Mutex::new(Vec::new());
+#[derive(Default)]
+struct Pending {
+    /// The steps not yet begun, oldest first, each with what it says once done.
+    hooks: Vec<(u64, String, Hook)>,
+    /// Steps a drop has taken and not finished: a signal's cleanup waits for them before it runs the rest.
+    running: usize,
+}
+
+static PENDING: Mutex<Pending> = Mutex::new(Pending {
+    hooks: Vec::new(),
+    running: 0,
+});
+static FINISHED: Condvar = Condvar::new();
 static NEXT: AtomicU64 = AtomicU64::new(0);
 /// Set once a signal's cleanup has begun: the process ends there, with the signal's exit code.
 static STOPPING: AtomicBool = AtomicBool::new(false);
-/// The thread that runs that cleanup, the one thread that still starts commands then.
+/// The thread that runs that cleanup.
 static CLEANER: std::sync::OnceLock<std::thread::ThreadId> = std::sync::OnceLock::new();
 
-/// Waits for the end a signal began, if one did, unless this is the thread running its cleanup. A signal
-/// reaches the children too, so the step they were in fails at once; without this its error would print, the
-/// next step start, or the process exit, before the cleanup finished. Called before each command starts and
-/// before the process ends.
+thread_local! {
+    /// How many steps this thread is inside: a step a drop began goes on starting its commands after a signal.
+    static IN_STEP: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Waits for the end a signal began, if one did, unless this thread runs cleanup steps: the cleaner, or a drop
+/// in the middle of its step. A signal reaches the children too, so the step they were in fails at once;
+/// without this its error would print, the next step start, or the process exit, before the cleanup finished.
+/// Called before each command starts and before the process ends.
 pub fn yield_to_signal() {
-    while STOPPING.load(Ordering::SeqCst) && CLEANER.get() != Some(&std::thread::current().id()) {
+    while STOPPING.load(Ordering::SeqCst)
+        && CLEANER.get() != Some(&std::thread::current().id())
+        && IN_STEP.get() == 0
+    {
         std::thread::park();
     }
 }
 
-fn hooks() -> std::sync::MutexGuard<'static, Vec<(u64, String, Hook)>> {
-    HOOKS.lock().unwrap_or_else(|e| e.into_inner())
+fn pending() -> std::sync::MutexGuard<'static, Pending> {
+    PENDING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Runs its step when dropped, unless a signal ran it first.
@@ -37,46 +58,68 @@ pub struct OnExit(u64);
 pub fn on_exit(done: impl Into<String>, step: impl FnOnce() + Send + 'static) -> OnExit {
     signals::install();
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    hooks().push((id, done.into(), Box::new(step)));
+    pending().hooks.push((id, done.into(), Box::new(step)));
     OnExit(id)
 }
 
+/// Runs `step` as one in flight: a signal's cleanup does not end the process until it returns.
+fn run_counted(step: Hook) {
+    IN_STEP.set(IN_STEP.get() + 1);
+    step();
+    IN_STEP.set(IN_STEP.get() - 1);
+    pending().running -= 1;
+    FINISHED.notify_all();
+}
+
 impl OnExit {
-    fn take(&self) -> Option<Hook> {
-        let mut hooks = hooks();
-        hooks
+    /// Takes the step out, counted as running when `running`.
+    fn take(&self, running: bool) -> Option<Hook> {
+        let mut pending = pending();
+        let step = pending
+            .hooks
             .iter()
             .position(|(id, ..)| *id == self.0)
-            .map(|i| hooks.remove(i).2)
+            .map(|i| pending.hooks.remove(i).2);
+        if step.is_some() && running {
+            pending.running += 1;
+        }
+        step
     }
 
     /// Drops the step without running it: what it would undo is now meant to stay.
     pub fn cancel(self) {
-        drop(self.take());
+        drop(self.take(false));
         std::mem::forget(self);
     }
 }
 
 impl Drop for OnExit {
     fn drop(&mut self) {
-        if let Some(step) = self.take() {
-            step();
+        // Once a signal's cleanup began, it runs what is left, newest first, rather than this thread beside it.
+        yield_to_signal();
+        if let Some(step) = self.take(true) {
+            run_counted(step);
         }
     }
 }
 
-/// Runs every pending step, newest first, and returns what each says.
+/// Runs every pending step, newest first, once the steps already running have finished, and returns what each
+/// says.
 #[cfg(unix)]
 fn run_all() -> Vec<String> {
-    let pending = std::mem::take(&mut *hooks());
-    pending
-        .into_iter()
-        .rev()
-        .map(|(_, done, step)| {
-            step();
-            done
-        })
-        .collect()
+    let mut done = Vec::new();
+    loop {
+        let mut pending = pending();
+        while pending.running > 0 {
+            pending = FINISHED.wait(pending).unwrap_or_else(|e| e.into_inner());
+        }
+        let Some((_, said, step)) = pending.hooks.pop() else {
+            return done;
+        };
+        drop(pending);
+        step();
+        done.push(said);
+    }
 }
 
 #[cfg(unix)]
@@ -112,6 +155,17 @@ mod signals {
                 let mut byte = [0u8; 1];
                 if reader.read_exact(&mut byte).is_ok() {
                     super::STOPPING.store(true, Ordering::SeqCst);
+                    // A second signal ends the process at once, the cleanup unfinished.
+                    std::thread::spawn(move || {
+                        let mut again = [0u8; 1];
+                        if reader.read_exact(&mut again).is_ok() {
+                            crate::ui::fail(format!(
+                                "stopped by a second signal {}: the cleanup did not finish",
+                                again[0]
+                            ));
+                            std::process::exit(128 + i32::from(again[0]));
+                        }
+                    });
                     let done = super::run_all();
                     crate::ui::fail(match done.is_empty() {
                         true => format!("stopped by signal {}", byte[0]),

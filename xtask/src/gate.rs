@@ -169,9 +169,24 @@ fn version_parts(v: &str) -> Vec<u64> {
     v.split('.').map(|p| p.parse().unwrap_or(0)).collect()
 }
 
-/// Runs the gate in this tree, holding the host's gate lock.
+/// Runs the gate in this tree, holding the host's gate lock. A dry run takes no lock and writes no holder, so it
+/// never stands in a running gate's way or names itself in its lock file.
 pub fn here(root: &Path) -> Result<()> {
-    let _lock = GateLock::take()?;
+    let _lock = match dry_run() {
+        true => {
+            if !GateLock::free()? {
+                ui::warn(
+                    "another release gate is running on this host: a real run would stop here",
+                );
+            }
+            println!(
+                "  \x1b[2mwould take the release-gate lock {}\x1b[0m",
+                lock_path().display()
+            );
+            None
+        }
+        false => Some(GateLock::take()?),
+    };
     crate::zig::setup(root)?;
     let cargo = |args: &[&str]| Cmd::new("cargo").args(args).dir(root);
     // The container E2E tier reaches a Linux host over real ssh, the path remote users take: Docker is checked
@@ -294,7 +309,6 @@ pub fn here(root: &Path) -> Result<()> {
 /// Tauri's release takes, so the two exclude each other. Released when this drops or the process ends.
 struct GateLock(#[allow(dead_code)] std::fs::File);
 
-#[cfg(unix)]
 fn lock_path() -> PathBuf {
     env("XDG_CACHE_HOME")
         .map(PathBuf::from)

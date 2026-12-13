@@ -144,23 +144,32 @@ fn refuse_rebuild(tag: &str, leg: &str, dir: &Path, source: &str) -> Result<()> 
 
 pub fn run(config: &Config, opts: &Options) -> Result<()> {
     let mut timer = Timer::default();
-    let result = run_phases(config, opts, &mut timer);
+    let mut cut_done = false;
+    let result = run_phases(config, opts, &mut timer, &mut cut_done);
     timer.summary(result.is_err());
-    if result.is_err() && !dry_run() && resumable(config) {
+    if result.is_err() && !dry_run() && cut_done && resumable(config) {
         eprintln!("  Re-run with `cargo xtask release resume`: finished phases are reused, nothing is rebuilt or re-uploaded.");
     }
     result
 }
 
 /// Whether HEAD carries the tag of the version it sets: a cut that went through, so resume has work to do.
-/// A cut that failed undoes itself, and `release <bump>` is then the command to run again.
+/// A cut that failed undoes itself, and `release <bump>` is then the command to run again; a run that stopped
+/// before its cut (a promote's preflight on the rc's tagged commit) leaves an earlier release's tag at HEAD,
+/// which says nothing about this one.
 fn resumable(config: &Config) -> bool {
     Version::current(&config.root).is_ok_and(|v| {
         git::commit_of(&config.root, &format!("refs/tags/v{v}")) == git::head(&config.root).ok()
     })
 }
 
-fn run_phases(config: &Config, opts: &Options, timer: &mut Timer) -> Result<()> {
+/// `cut_done` is set once the release to publish is cut: from there a failed run is resumed.
+fn run_phases(
+    config: &Config,
+    opts: &Options,
+    timer: &mut Timer,
+    cut_done: &mut bool,
+) -> Result<()> {
     let root = &config.root;
     let current = Version::current(root)?;
     let head = git::head(root)?;
@@ -183,14 +192,29 @@ fn run_phases(config: &Config, opts: &Options, timer: &mut Timer) -> Result<()> 
             cut(config, opts, bump, timer)?
         }
     };
+    *cut_done = true;
     publish_phases(config, opts, version, timer)
 }
 
-/// Whether `version`'s GitHub release is out. In a dry run, without gh, its tag on origin stands in.
+/// Whether `version`'s GitHub release is out: it holds every asset a publish uploads, and the server release
+/// when the cut tagged a new server on the same commit. A release a publish stopped in the middle of is not.
+/// In a dry run, without gh, its tag on origin stands in.
 fn published(config: &Config, version: Version) -> Result<bool> {
-    let repo = Names::load(&config.root)?.get("RELEASES_REPO").to_string();
-    match crate::github::release_assets(&repo, &format!("v{version}")) {
-        Ok(assets) => Ok(assets.is_some()),
+    let root = &config.root;
+    let names = Names::load(root)?;
+    let repo = names.get("RELEASES_REPO").to_string();
+    let tag = format!("v{version}");
+    match crate::github::release_assets(&repo, &tag) {
+        Ok(live) => {
+            let live = live.unwrap_or_default();
+            let whole = publish::asset_names(version, names.get("ASSET_PREFIX"))
+                .iter()
+                .all(|name| live.contains(name));
+            let server_tag = format!("server-v{}", git::server_version(root)?);
+            let server_here = git::commit_of(root, &format!("refs/tags/{server_tag}"))
+                .is_some_and(|at| Some(at) == git::commit_of(root, &format!("refs/tags/{tag}")));
+            Ok(whole && (!server_here || crate::github::server_released(&repo, &server_tag)?))
+        }
         Err(_) if dry_run() => Ok(git::git(&config.root)
             .args([
                 "ls-remote",
@@ -400,7 +424,7 @@ fn cut(config: &Config, opts: &Options, bump: &str, timer: &mut Timer) -> Result
     let before = git::head(root)?;
     let tagged = tag_cut(root, new, server).inspect_err(|_| {
         if !dry_run() {
-            undo_failed_cut(root, &before, new);
+            undo_failed_cut(root, &before, new, server);
         }
     });
     tagged?;
@@ -410,19 +434,23 @@ fn cut(config: &Config, opts: &Options, bump: &str, timer: &mut Timer) -> Result
     Ok(new)
 }
 
-/// Puts a cut that failed halfway back to where it started, so `release <bump>` can simply run again.
-fn undo_failed_cut(root: &Path, before: &str, new: Version) {
+/// Puts a cut that failed halfway back to where it started, so `release <bump>` can simply run again. The
+/// server-v tag goes only when this cut made it: the server was new, so no such tag was there before, and the
+/// tag is on the commit this cut made. One already there, as a shipped server's on the rc a promote cuts
+/// from, stays.
+fn undo_failed_cut(root: &Path, before: &str, new: Version, server: ServerState) {
     let head = git::head(root).unwrap_or_default();
-    let server_tag = git::server_version(root)
-        .map(|v| format!("server-v{v}"))
-        .unwrap_or_default();
-    [format!("v{new}"), server_tag]
-        .iter()
+    let server_tag = (server == ServerState::New && head != before)
+        .then(|| git::server_version(root).ok())
+        .flatten()
+        .map(|v| format!("server-v{v}"));
+    std::iter::once(format!("v{new}"))
+        .chain(server_tag)
         .filter(|t| {
             git::commit_of(root, &format!("refs/tags/{t}")).as_deref() == Some(head.as_str())
         })
         .for_each(|t| {
-            let _ = git::git(root).args(["tag", "-d", t]).read();
+            let _ = git::git(root).args(["tag", "-d", &t]).read();
         });
     if head != before {
         let _ = undo_cut_commit(root);
@@ -649,6 +677,10 @@ fn publish_phases(
             ui::ok("reusing the macOS build");
             return Ok(());
         }
+        // A rebuild that stops halfway must not leave the old build's stamp on what it replaced.
+        if !dry_run() {
+            let _ = std::fs::remove_file(mac_out.join(".source"));
+        }
         let built = macos::build(
             config,
             &macos::Options {
@@ -658,6 +690,7 @@ fn publish_phases(
                 notarize: true,
                 dev: false,
                 version: Some(version),
+                rebuild: opts.rebuild,
             },
             timer,
         )?;
@@ -708,14 +741,23 @@ fn publish_phases(
     if !opts.yes && !dry_run() && !t.done(Phase::GitHub) {
         confirm(&release)?;
     }
-    step(t, Phase::GitHub, timer, |_| {
-        publish::publish_github(&release)
-    })?;
+    if t.done(Phase::GitHub) {
+        ui::ok(format!("{}: finished earlier", Phase::GitHub.name()));
+    } else {
+        timer.begin(Phase::GitHub.name());
+        publish::publish_github(&release)?;
+        // Saved with the phase's mark, in one write: a run stopped between the two would leave a GitHub phase
+        // done with nothing to hold the assets to.
+        if !dry_run() {
+            t.state.published = fingerprint(&release.assets())?;
+        }
+        let secs = timer.end().map_or(0, |(_, s)| s);
+        t.finish(Phase::GitHub, secs)?;
+    }
     if !dry_run() {
-        let assets = release.assets();
-        let now = fingerprint(&assets)?;
+        let now = fingerprint(&release.assets())?;
         match t.state.published.is_empty() {
-            // Recorded once, right after the upload.
+            // A state from before the two were saved together.
             true => {
                 t.state.published = now;
                 t.save()?;

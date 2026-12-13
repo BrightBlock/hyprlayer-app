@@ -103,16 +103,10 @@ impl Release {
 
     /// The published release assets, signatures included.
     pub fn assets(&self) -> Vec<PathBuf> {
-        let mut assets = vec![
-            self.dmg(),
-            self.tarball(),
-            self.setup(),
-            self.deb(),
-            self.rpm(),
-        ];
-        assets.push(sig(&self.tarball()));
-        assets.push(sig(&self.setup()));
-        assets
+        desktop_assets(self.version, self.names.get("ASSET_PREFIX"))
+            .into_iter()
+            .map(|(dir, name)| self.out.join(dir).join(name))
+            .collect()
     }
 
     /// Fails unless every build left its files, and the AUR PKGBUILDs are for this deb.
@@ -146,6 +140,34 @@ impl Release {
             Ok(())
         })
     }
+}
+
+/// The desktop release's assets, each with the build dir it comes from: the five packages, then the updater
+/// signatures of the two the updaters fetch.
+fn desktop_assets(version: Version, prefix: &str) -> Vec<(&'static str, String)> {
+    const PACKAGES: [(&str, Asset, bool); 5] = [
+        ("macos", Asset::Dmg, false),
+        ("macos", Asset::AppTarball, true),
+        ("windows", Asset::Setup, true),
+        ("linux", Asset::Deb, false),
+        ("linux", Asset::Rpm, false),
+    ];
+    let packages = PACKAGES
+        .iter()
+        .map(|(dir, kind, _)| (*dir, version.asset(*kind, prefix)));
+    let sigs = PACKAGES
+        .iter()
+        .filter(|(.., signed)| *signed)
+        .map(|(dir, kind, _)| (*dir, format!("{}.sig", version.asset(*kind, prefix))));
+    packages.chain(sigs).collect()
+}
+
+/// The file names a published release of `version` holds.
+pub fn asset_names(version: Version, prefix: &str) -> Vec<String> {
+    desktop_assets(version, prefix)
+        .into_iter()
+        .map(|(_, name)| name)
+        .collect()
 }
 
 fn sig(file: &Path) -> PathBuf {

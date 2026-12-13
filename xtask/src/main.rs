@@ -475,6 +475,7 @@ fn build_macos(config: &Config, args: &Args) -> Result<()> {
             notarize: !dev && !args.has("--no-notarize"),
             dev,
             version: None,
+            rebuild: false,
         },
         &mut timer,
     );
