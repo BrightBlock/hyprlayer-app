@@ -136,6 +136,11 @@ pub fn take_changes(cx: &mut App) -> Vec<(TabPlace, Change)> {
     std::mem::take(&mut cx.default_global::<Changes>().queued)
 }
 
+pub fn is_registered(kind: &str, cx: &App) -> bool {
+    cx.try_global::<Registry>()
+        .is_some_and(|r| r.0.contains_key(kind))
+}
+
 pub fn get(kind: &str, cx: &App) -> Option<Rc<dyn TabKind>> {
     cx.try_global::<Registry>()?.0.get(kind).cloned()
 }

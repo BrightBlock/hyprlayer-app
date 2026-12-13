@@ -693,17 +693,17 @@ impl WsTabs {
         }
     }
 
-    fn drop_retired(&mut self) {
-        let retired: Vec<u32> = (self.tabs.iter())
-            .filter(|t| RETIRED.contains(&t.spec.kind.as_str()))
+    fn drop_unknown(&mut self, known: &impl Fn(&str) -> bool) {
+        self.archived.retain(|a| known(&a.spec.kind));
+        let unknown: Vec<u32> = (self.tabs.iter())
+            .filter(|t| !known(&t.spec.kind))
             .map(|t| t.id)
             .collect();
-        // `close` keeps the last tab, so a layout of only retired tabs needs a fresh one first.
-        if !retired.is_empty() && retired.len() == self.tabs.len() {
-            let title = self.new_agent_title();
-            self.append(TabSpec::agent(title));
+        // `close` keeps the last tab, so a layout of only unknown tabs needs a fresh one first.
+        if !unknown.is_empty() && unknown.len() == self.tabs.len() {
+            self.append(TabSpec::agent("Agent"));
         }
-        retired.into_iter().for_each(|id| {
+        unknown.into_iter().for_each(|id| {
             self.close(id);
         });
     }
@@ -736,9 +736,7 @@ impl WsTabs {
     }
 }
 
-/// Kinds that used to open as tabs. A saved layout may still hold one, and nothing builds it now.
-const RETIRED: [&str; 2] = ["plan", "review"];
-
-pub fn drop_retired(tabs: &mut BTreeMap<String, WsTabs>) {
-    tabs.values_mut().for_each(WsTabs::drop_retired);
+/// Drops saved open and archived tabs whose kind is not registered in this build.
+pub fn drop_unknown(tabs: &mut BTreeMap<String, WsTabs>, known: impl Fn(&str) -> bool) {
+    tabs.values_mut().for_each(|ws| ws.drop_unknown(&known));
 }

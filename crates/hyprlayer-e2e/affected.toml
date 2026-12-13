@@ -74,10 +74,8 @@
 "crates/hyprlayer-desktop/src/features/session/*" = ["@workstream_page", "gpui_lead_ask", "gpui_board_lead"]
 # every action in the CLI (Commit, Ship, Fix CI, prompts, Implement, Validate) runs through action.rs
 "crates/hyprlayer-desktop/src/features/terminal/*" = ["gpui_agent_tab", "gpui_terminal", "gpui_worktree", "gpui_pty_close", "gpui_action_starts", "gpui_pr_status"]
-"crates/hyprlayer-desktop/src/features/web/mod.rs" = ["@window"]
 # the composer, status bar and tab strip extras; `state.extras` dumps in every window
 "crates/hyprlayer-desktop/src/features/session_extras/*" = ["@window"]
-"crates/hyprlayer-desktop/src/features/web/*" = ["gpui_workstreams", "gpui_workspace_extras"]
 # every workstream page mounts the dock, and the status bar its button
 "crates/hyprlayer-desktop/src/features/scripts/*" = ["@window"]
 "crates/hyprlayer-desktop/src/features/plan/*" = ["gpui_agent_tab", "gpui_goal_start", "gpui_plan", "gpui_ready_validate", "gpui_session", "gpui_action_starts"]
