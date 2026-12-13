@@ -39,14 +39,13 @@ const MAX_ROUTE: usize = 48;
 /// and renames Enter's action to "save". The second is `/effort`'s before 2.1.330. The leading
 /// space keeps a note like `Set model to opus for this session only` from reading as one.
 const SESSION_HINTS: [&str; 2] = [" s to use this session only", " s for this session only"];
-/// The `/model` picker's footer while "More models" is highlighted, folded and unfolded; 2.1.345
-/// lowercases it.
-const MORE_FOOTERS: [&str; 4] = [
+/// The `/model` picker's footer while "More models" is highlighted, folded and unfolded.
+const MORE_FOOTERS: [&str; 2] = [
     "Enter to expand · Esc to cancel",
-    "enter to expand · esc to cancel",
     "Enter to collapse · Esc to cancel",
-    "enter to collapse · esc to cancel",
 ];
+/// The most rows a footer wraps onto: 2.1.345's `/effort` footer takes three at 34 columns.
+const FOOTER_ROWS: usize = 3;
 const MODEL_TITLE: &str = "Select model";
 const SWITCH_DIALOG: &str = "Switch model?";
 const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -833,7 +832,8 @@ fn effort_slider(rows: &[String]) -> Option<EffortSlider> {
     Some(EffortSlider { levels, marker })
 }
 
-/// `low     medium     high     xhigh      max      Tab to toggle`: the levels before "Tab".
+/// `low     medium     high     xhigh      max      Tab to toggle`: the levels before "Tab", which
+/// 2.1.345 lowercases.
 fn level_row(row: &str) -> Option<Vec<(String, usize)>> {
     let chars: Vec<char> = row.chars().collect();
     let mut levels = Vec::new();
@@ -848,7 +848,7 @@ fn level_row(row: &str) -> Option<Vec<(String, usize)>> {
             i += 1;
         }
         let word: String = chars[start..i].iter().collect();
-        if word == "Tab" {
+        if word.eq_ignore_ascii_case("tab") {
             break;
         }
         if !EFFORT_LEVELS.contains(&word.as_str()) {
@@ -1141,9 +1141,22 @@ fn answered_elsewhere() -> CoreError {
     }
 }
 
+/// A prompt's or picker's key hints, on its footer: the last non-blank rows, so a reply quoting
+/// them above the input box doesn't count.
 pub(super) fn covered(rows: &[String]) -> bool {
-    rows.iter().any(|r| r.contains("Enter to confirm"))
-        || rfind_wrapped(rows, "Esc to cancel").is_some()
+    let footer = footer_rows(rows);
+    ["Enter to confirm", "Esc to cancel"]
+        .iter()
+        .any(|hint| rfind_wrapped(footer, hint).is_some())
+}
+
+/// The rows from the last `FOOTER_ROWS` non-blank one down.
+fn footer_rows(rows: &[String]) -> &[String] {
+    let start = (rows.iter().enumerate().rev())
+        .filter(|(_, r)| !r.trim().is_empty())
+        .nth(FOOTER_ROWS - 1)
+        .map_or(0, |(at, _)| at);
+    &rows[start..]
 }
 
 fn is_rule(row: &str) -> bool {
@@ -1220,16 +1233,18 @@ fn session_footer(rows: &[String]) -> Option<usize> {
         .max()
 }
 
-/// The newest row `text` starts on; a narrow terminal wraps a footer at words onto up to three rows,
-/// indenting the rest.
+/// The newest row `text` starts on, in any case: 2.1.345 lowercases its key hints ("esc to
+/// cancel"), 2.1.326 capitalizes them. A narrow terminal wraps a footer at words onto up to three
+/// rows, indenting the rest.
 fn rfind_wrapped(rows: &[String], text: &str) -> Option<usize> {
+    let text = text.to_lowercase();
     (0..rows.len()).rev().find(|&i| {
-        let mut joined = rows[i].trim_end().to_string();
-        joined.contains(text)
+        let mut joined = rows[i].trim_end().to_lowercase();
+        joined.contains(&text)
             || rows[i + 1..].iter().take(2).any(|next| {
                 joined.push(' ');
-                joined.push_str(next.trim());
-                joined.contains(text)
+                joined.push_str(&next.trim().to_lowercase());
+                joined.contains(&text)
             })
     })
 }
