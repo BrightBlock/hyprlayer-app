@@ -1,0 +1,40 @@
+ ▐▛███▛█   Claude Code v2.1.345
+▝▜██████▀  Opus 5.5 · Claude Ultra
+ ▝▝   ▝▝   ~/demo
+
+
+❯ /model
+  ⎿  Kept model as Opus 5.5 (default)
+
+❯ /effort
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Effort
+
+                             Faster                             Smarter
+                             ──────────▲───────────────────────────────      Ultracode  off
+                             low     medium     high     xhigh      max      tab to toggle
+
+                                            The default effort for this model
+
+
+  ←/→ to adjust · s to use this session only · enter to save · esc to cancel
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
