@@ -60,6 +60,7 @@ PASS PtySessionRow-claude-async.RowMatchesLive
 FAIL PtySessionRow-claude-async.ResumeMatchesCut        # findings 7, 8
 FAIL PtySessionRow-claude-async.ResumesItsConversation  # findings 7, 8
 PASS PtySessionRow-claude-async.ResumeSettles
+PASS PtySessionRow-claude-async.LaunchSettles
 FAIL PtySessionRow-claude-async.NeverResumed            # not a rule: must FAIL (the path is reachable)
 FAIL PtySessionRow-claude-async.NeverReopened           # not a rule: must FAIL (an idle agent comes back)
 PASS PtySessionRow-claude.TypeOK
@@ -68,6 +69,7 @@ PASS PtySessionRow-claude.RowMatchesLive
 PASS PtySessionRow-claude.ResumeMatchesCut
 PASS PtySessionRow-claude.ResumesItsConversation
 PASS PtySessionRow-claude.ResumeSettles
+PASS PtySessionRow-claude.LaunchSettles
 FAIL PtySessionRow-claude.NeverResumed                  # not a rule: must FAIL (the path is reachable)
 FAIL PtySessionRow-claude.NeverReopened                 # not a rule: must FAIL (an idle agent comes back)
 PASS PtySessionRow-claude-crash.TypeOK
@@ -76,6 +78,7 @@ PASS PtySessionRow-claude-crash.RowMatchesLive
 FAIL PtySessionRow-claude-crash.ResumeMatchesCut        # finding 7: a crash loses the writer's queue
 FAIL PtySessionRow-claude-crash.ResumesItsConversation  # finding 7
 PASS PtySessionRow-claude-crash.ResumeSettles
+PASS PtySessionRow-claude-crash.LaunchSettles
 FAIL PtySessionRow-claude-crash.NeverResumed            # not a rule: must FAIL (the path is reachable)
 FAIL PtySessionRow-claude-crash.NeverReopened           # not a rule: must FAIL (an idle agent comes back)
 PASS PtySessionRow-claude-fixed.TypeOK
@@ -84,6 +87,7 @@ PASS PtySessionRow-claude-fixed.RowMatchesLive
 PASS PtySessionRow-claude-fixed.ResumeMatchesCut
 PASS PtySessionRow-claude-fixed.ResumesItsConversation
 PASS PtySessionRow-claude-fixed.ResumeSettles
+PASS PtySessionRow-claude-fixed.LaunchSettles
 FAIL PtySessionRow-claude-fixed.NeverResumed            # not a rule: must FAIL (the path is reachable)
 FAIL PtySessionRow-claude-fixed.NeverReopened           # not a rule: must FAIL (an idle agent comes back)
 PASS PtySessionRow-codex-async.TypeOK
@@ -92,6 +96,7 @@ PASS PtySessionRow-codex-async.RowMatchesLive
 FAIL PtySessionRow-codex-async.ResumeMatchesCut         # findings 7, 8
 FAIL PtySessionRow-codex-async.ResumesItsConversation   # findings 7, 8
 PASS PtySessionRow-codex-async.ResumeSettles
+PASS PtySessionRow-codex-async.LaunchSettles
 FAIL PtySessionRow-codex-async.NeverResumed             # not a rule: must FAIL (the path is reachable)
 FAIL PtySessionRow-codex-async.NeverReopened            # not a rule: must FAIL (an idle agent comes back)
 PASS PtySessionRow-codex-embedded.TypeOK
@@ -100,6 +105,7 @@ PASS PtySessionRow-codex-embedded.RowMatchesLive
 PASS PtySessionRow-codex-embedded.ResumeMatchesCut
 PASS PtySessionRow-codex-embedded.ResumesItsConversation
 PASS PtySessionRow-codex-embedded.ResumeSettles
+PASS PtySessionRow-codex-embedded.LaunchSettles
 FAIL PtySessionRow-codex-embedded.NeverResumed          # not a rule: must FAIL (the path is reachable)
 FAIL PtySessionRow-codex-embedded.NeverReopened         # not a rule: must FAIL (an idle agent comes back)
 PASS PtySessionRow-codex.TypeOK
@@ -108,6 +114,7 @@ PASS PtySessionRow-codex.RowMatchesLive
 PASS PtySessionRow-codex.ResumeMatchesCut
 PASS PtySessionRow-codex.ResumesItsConversation
 PASS PtySessionRow-codex.ResumeSettles
+PASS PtySessionRow-codex.LaunchSettles
 FAIL PtySessionRow-codex.NeverResumed                   # not a rule: must FAIL (the path is reachable)
 FAIL PtySessionRow-codex.NeverReopened                  # not a rule: must FAIL (an idle agent comes back)
 PASS PtyReopen.TypeOK

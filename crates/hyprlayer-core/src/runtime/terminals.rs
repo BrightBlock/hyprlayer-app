@@ -796,8 +796,9 @@ impl TerminalService<'_> {
                 .await;
             spawn::send_first_prompt(self.runtime.pty_agents.clone(), &terminal_id, text);
         }
-        if hooked_codex && remote.is_none() && session.resume {
-            self.runtime.pty_agents.watch_resumed_codex(&terminal_id);
+        // A resume with its app-server learns its thread loaded instead (CodexRemote::resume).
+        if hooked_codex && !(remote.is_some() && session.resume) {
+            self.runtime.pty_agents.watch_codex_tui(&terminal_id);
         }
         #[cfg(unix)]
         if let Some(remote) = remote {

@@ -381,11 +381,17 @@ impl Navigation {
         sync.update(cx, |s, cx| s.follow(path, cx));
     }
 
-    /// `toggleLibraryNav` with no `from`: the last search, else the last project visited.
+    /// `toggleLibraryNav` with no `from`: the last search, else the last project visited; from a
+    /// folder project, which has no scope of its own, that search across all projects.
     /// `openProjectDocs` with one: that project's own last search, scoped to it.
     pub fn arrive_library(&mut self, from: Option<String>, cx: &mut Context<Self>) {
         let memory = &self.state.library;
         let projects = self.projects(cx).map(<[_]>::to_vec).unwrap_or_default();
+        let on_folder = self
+            .route
+            .project_path()
+            .and_then(|path| projects.iter().find(|p| p.path == path))
+            .is_some_and(|p| p.thoughts_project.is_none());
         let opener = from
             .as_ref()
             .and_then(|path| projects.iter().find(|p| &p.path == path));
@@ -411,6 +417,10 @@ impl Navigation {
                     project: memory.last_project.as_ref().filter(known).cloned(),
                     ..Search::default()
                 });
+                let search = Search {
+                    project: search.project.filter(|_| !on_folder),
+                    ..search
+                };
                 (search, None, memory.last_doc.clone())
             }
         };

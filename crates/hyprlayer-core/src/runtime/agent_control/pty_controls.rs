@@ -864,15 +864,15 @@ pub(super) fn ready(rows: &[String]) -> bool {
     !covered(rows) && input_line(rows).is_some()
 }
 
-/// codex's composer: a `›` row under a rule. An approval or any other dialog takes the whole
-/// bottom pane, its rules too, and a past prompt's `›` row in the transcript sits under none.
+/// codex's composer: the lowest `›` row, unless it is a dialog's numbered choice. An approval or
+/// any other dialog replaces the composer, and its choices sit below every past prompt. codex
+/// (0.174) rules the composer off only when the terminal leaves its background unknown; given
+/// one, as a desktop's theme answers, it shades the box instead.
 pub(super) fn codex_ready(rows: &[String]) -> bool {
-    rows.windows(2).any(|w| {
-        is_rule(&w[0])
-            && w[1]
-                .strip_prefix('›')
-                .is_some_and(|rest| !rest.trim_start().starts_with(|c: char| c.is_ascii_digit()))
-    })
+    rows.iter()
+        .rev()
+        .find_map(|row| row.strip_prefix('›'))
+        .is_some_and(|rest| !rest.trim_start().starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// `ready` for a box a multi-line paste may have grown: a `❯` line under a rule, nothing over it.
