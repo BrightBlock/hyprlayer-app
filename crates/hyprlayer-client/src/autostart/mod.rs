@@ -1,5 +1,6 @@
 //! Starts this machine's server when the person logs in, through the platform's own service
-//! manager: a systemd user unit on Linux, a LaunchAgent on macOS, the `Run` key on Windows.
+//! manager: a systemd user unit on Linux, a LaunchAgent on macOS, a Task Scheduler task on
+//! Windows.
 //!
 //! The service never runs a binary of its own choosing. It runs a launcher in the app's data
 //! directory, `<app data dir>/server-autostart/start` (`start.cmd` on Windows), which runs the
@@ -11,7 +12,10 @@
 //! The service restarts only a server that died on a signal (`Restart=on-abnormal`, launchd's
 //! `Crashed`). A swap stops the server cleanly, so the service never starts one mid-swap, and
 //! a start that loses the profile lock to the desktop's own (`runtime_in_use`, exit 1) is not
-//! retried.
+//! retried. Task Scheduler restarts a task only when it fails to launch, never on its exit
+//! code, so on Windows `start.cmd` restarts the server itself. A kill there also ends it with
+//! exit 1, so the launcher tells a lost lock apart by the `runtime_in_use` line the server
+//! writes to stderr.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -23,9 +27,16 @@ const TARGET: &str = "target";
 /// In the app's config dir: the person turned autostart off.
 const OFF: &str = "server-autostart-off";
 const LAUNCHER: &str = if cfg!(windows) { "start.cmd" } else { "start" };
-/// What the Windows definition last wrote to the registry, so it is rewritten only on change.
+/// The task definition last registered, as `schtasks /XML` reads it, so it is registered
+/// again only on change.
+const TASK_XML: &str = "task.xml";
+/// An older install's marker for its `Run` value, removed once the task replaces it.
 const RUN_WRITTEN: &str = "run";
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+/// In the log dir: what the server the Windows launcher started last wrote to stderr.
+const LAUNCHER_STDERR: &str = "autostart-stderr.log";
+/// How long the Windows launcher waits before it starts a crashed server again.
+const RESTART_SECS: u32 = 60;
 
 pub mod remote;
 
@@ -86,21 +97,22 @@ pub fn point(app_data_dir: &Path, bin: &Path) -> std::io::Result<bool> {
     Ok(true)
 }
 
-fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
     let part = path.with_extension("part");
-    std::fs::write(&part, text)?;
+    std::fs::write(&part, bytes)?;
     std::fs::rename(part, path)
 }
 
-/// Writes `text` at `path` unless it already holds it. Returns whether it wrote.
-fn write_if_changed(path: &Path, text: &str) -> std::io::Result<bool> {
-    if std::fs::read_to_string(path).is_ok_and(|held| held == text) {
+/// Writes `bytes` at `path` unless it already holds them. Returns whether it wrote.
+fn write_if_changed(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<bool> {
+    let bytes = bytes.as_ref();
+    if std::fs::read(path).is_ok_and(|held| held == bytes) {
         return Ok(false);
     }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    write_atomic(path, text)?;
+    write_atomic(path, bytes)?;
     Ok(true)
 }
 
@@ -132,7 +144,9 @@ pub fn render_sh_launcher(paths: &AppPaths, target_file: &Path) -> Result<String
     ))
 }
 
-/// The Windows launcher, run hidden through `conhost --headless`.
+/// The Windows launcher, run hidden through `conhost --headless`. It starts the server named
+/// in `target` again `RESTART_SECS` after any end but a clean stop (exit 0) or a lost profile
+/// lock (exit 1 with `runtime_in_use` on stderr), reading `target` afresh each time.
 pub fn render_cmd_launcher(paths: &AppPaths, target_file: &Path) -> Result<String, String> {
     let env = env_pairs(paths)?
         .into_iter()
@@ -141,10 +155,20 @@ pub fn render_cmd_launcher(paths: &AppPaths, target_file: &Path) -> Result<Strin
     Ok(format!(
         "@echo off\r\n\
          rem Written by Hyprlayer. It starts the server named in target, which Hyprlayer\r\n\
-         rem rewrites at each server update. Turn it off in Settings, Servers.\r\n\
-         {env}set /p bin=<\"{target}\"\r\n\
-         \"%bin%\" serve\r\n",
+         rem rewrites at each server update, and starts it again after a crash.\r\n\
+         rem Turn it off in Settings, Servers.\r\n\
+         {env}if not exist \"{log}\" mkdir \"{log}\"\r\n\
+         :start\r\n\
+         set /p bin=<\"{target}\"\r\n\
+         \"%bin%\" serve 2>\"{stderr}\"\r\n\
+         set code=%errorlevel%\r\n\
+         if \"%code%\"==\"0\" exit /b 0\r\n\
+         if \"%code%\"==\"1\" findstr /b /l /c:\"runtime_in_use\" \"{stderr}\" >nul && exit /b 0\r\n\
+         timeout /t {RESTART_SECS} /nobreak >nul\r\n\
+         goto start\r\n",
         target = plain(target_file)?,
+        log = plain(&paths.log)?,
+        stderr = plain(&paths.log.join(LAUNCHER_STDERR))?,
     ))
 }
 
@@ -240,15 +264,60 @@ pub fn render_launchd_plist(label: &str, program: &[&str], sessions: &[&str]) ->
     )
 }
 
-/// The `Run` value: `conhost --headless` runs the console launcher with no window.
-pub fn render_windows_run(system_root: &Path, launcher: &Path) -> Result<String, String> {
+/// A Task Scheduler task that runs the launcher when `user` (a SID) logs in, as that
+/// user, unelevated, and only while they are logged in, so registering it needs no admin
+/// rights. `conhost --headless` runs the console launcher with no window. Task Scheduler's own
+/// restart covers only a launch that fails; the launcher restarts a crashed server. Priority 5
+/// is a normal process: the default, 7, would start the server below normal.
+pub fn render_scheduled_task(
+    user: &str,
+    system_root: &Path,
+    launcher: &Path,
+) -> Result<String, String> {
+    if user.contains(['\n', '\r']) {
+        return Err("a task can't run as a user with a line break in its name".into());
+    }
     let system32 = system_root.join("System32");
-    Ok(format!(
-        "\"{}\" --headless \"{}\" /d /c \"{}\"",
-        plain(&system32.join("conhost.exe"))?,
+    let arguments = format!(
+        "--headless \"{}\" /d /c \"{}\"",
         plain(&system32.join("cmd.exe"))?,
         plain(launcher)?,
+    );
+    Ok(format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n\
+         <!-- Written by Hyprlayer. Turn it off in Settings, Servers. -->\r\n\
+         <Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n  \
+         <RegistrationInfo>\r\n    \
+         <Description>Hyprlayer server, started at login</Description>\r\n  \
+         </RegistrationInfo>\r\n  \
+         <Triggers>\r\n    <LogonTrigger>\r\n      <UserId>{user}</UserId>\r\n    </LogonTrigger>\r\n  </Triggers>\r\n  \
+         <Principals>\r\n    <Principal id=\"Author\">\r\n      <UserId>{user}</UserId>\r\n      \
+         <LogonType>InteractiveToken</LogonType>\r\n      <RunLevel>LeastPrivilege</RunLevel>\r\n    \
+         </Principal>\r\n  </Principals>\r\n  \
+         <Settings>\r\n    \
+         <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n    \
+         <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n    \
+         <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n    \
+         <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\r\n    \
+         <Priority>5</Priority>\r\n    \
+         <RestartOnFailure>\r\n      <Interval>PT1M</Interval>\r\n      <Count>3</Count>\r\n    </RestartOnFailure>\r\n  \
+         </Settings>\r\n  \
+         <Actions Context=\"Author\">\r\n    <Exec>\r\n      \
+         <Command>{conhost}</Command>\r\n      <Arguments>{arguments}</Arguments>\r\n    \
+         </Exec>\r\n  </Actions>\r\n\
+         </Task>\r\n",
+        user = xml_escape(user),
+        conhost = xml_escape(plain(&system32.join("conhost.exe"))?),
+        arguments = xml_escape(&arguments),
     ))
+}
+
+/// The file `schtasks /XML` reads: UTF-16LE with its byte order mark, as the XML declares.
+fn utf16_file(text: &str) -> Vec<u8> {
+    std::iter::once(0xFEFF)
+        .chain(text.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect()
 }
 
 /// The name a profile's service goes by. The default profile's is its identifier's. A
@@ -281,7 +350,7 @@ fn dir_hash(dir: &Path) -> String {
 pub enum Manager {
     Systemd,
     Launchd,
-    WindowsRun,
+    TaskScheduler,
 }
 
 /// What a command run for the service manager returned: `Err` carries why it couldn't run
@@ -289,10 +358,13 @@ pub enum Manager {
 pub type Run = fn(&str, &[&str]) -> Result<(), String>;
 
 fn run_command(program: &str, args: &[&str]) -> Result<(), String> {
+    command_output(program, args).map(drop)
+}
+
+/// What the command wrote to stdout, or why it failed.
+fn command_output(program: &str, args: &[&str]) -> Result<String, String> {
     let mut cmd = std::process::Command::new(program);
-    cmd.args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null());
+    cmd.args(args).stdin(std::process::Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
@@ -301,7 +373,7 @@ fn run_command(program: &str, args: &[&str]) -> Result<(), String> {
     }
     let out = cmd.output().map_err(|e| format!("{program}: {e}"))?;
     match out.status.success() {
-        true => Ok(()),
+        true => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
         false => Err(format!(
             "{program} {} failed ({}): {}",
             args.join(" "),
@@ -309,6 +381,19 @@ fn run_command(program: &str, args: &[&str]) -> Result<(), String> {
             String::from_utf8_lossy(&out.stderr).trim()
         )),
     }
+}
+
+/// This process's user's SID, for the task's `UserId`. `%USERDOMAIN%\%USERNAME%` would not
+/// do: under sshd a local account's `USERDOMAIN` is `WORKGROUP`, which names no account.
+fn windows_user_sid() -> Result<String, String> {
+    let csv = command_output("whoami", &["/user", "/fo", "csv", "/nh"])?;
+    csv.trim()
+        .rsplit(',')
+        .next()
+        .map(|field| field.trim_matches('"'))
+        .filter(|sid| sid.starts_with("S-1-"))
+        .map(str::to_string)
+        .ok_or_else(|| format!("whoami gave no SID: {}", csv.trim()))
 }
 
 fn system_root() -> PathBuf {
@@ -358,7 +443,7 @@ impl Autostart {
                 dirs::home_dir()?.join("Library/LaunchAgents"),
             )
         } else if cfg!(windows) {
-            (Manager::WindowsRun, PathBuf::new())
+            (Manager::TaskScheduler, PathBuf::new())
         } else {
             (Manager::Systemd, dirs::config_dir()?.join("systemd/user"))
         };
@@ -399,7 +484,7 @@ impl Autostart {
         let launcher = launcher(&paths.data);
         let target_file = dir(&paths.data).join(TARGET);
         let script = match self.manager {
-            Manager::WindowsRun => render_cmd_launcher(paths, &target_file)?,
+            Manager::TaskScheduler => render_cmd_launcher(paths, &target_file)?,
             _ => render_sh_launcher(paths, &target_file)?,
         };
         write_if_changed(&launcher, &script).map_err(|e| e.to_string())?;
@@ -422,21 +507,39 @@ impl Autostart {
                     .map(drop)
                     .map_err(|e| e.to_string())
             }
-            Manager::WindowsRun => {
-                let value = render_windows_run(&self.system_root, Path::new(launcher))?;
-                let written = dir(&paths.data).join(RUN_WRITTEN);
-                if std::fs::read_to_string(&written).is_ok_and(|w| w == value) {
-                    return Ok(());
-                }
-                (self.run)(
-                    "reg",
-                    &[
-                        "add", RUN_KEY, "/v", &name, "/t", "REG_SZ", "/d", &value, "/f",
-                    ],
-                )?;
-                std::fs::write(written, value).map_err(|e| e.to_string())
-            }
+            Manager::TaskScheduler => self.install_task(&name, &paths.data, launcher),
         }
+    }
+
+    fn task_exists(&self, name: &str) -> bool {
+        (self.run)("schtasks", &["/Query", "/TN", name]).is_ok()
+    }
+
+    /// Registers the task when its definition changed or it is gone, then takes away the
+    /// `Run` value an older install wrote, so the server isn't started twice at login.
+    fn install_task(&self, name: &str, app_data_dir: &Path, launcher: &str) -> Result<(), String> {
+        let user = windows_user_sid()?;
+        let xml = render_scheduled_task(&user, &self.system_root, Path::new(launcher))?;
+        let xml_file = dir(app_data_dir).join(TASK_XML);
+        let changed = write_if_changed(&xml_file, utf16_file(&xml)).map_err(|e| e.to_string())?;
+        if changed || !self.task_exists(name) {
+            let xml_path = plain(&xml_file)?;
+            (self.run)(
+                "schtasks",
+                &["/Create", "/TN", name, "/XML", xml_path, "/F"],
+            )
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(&xml_file);
+            })?;
+        }
+        let run_written = dir(app_data_dir).join(RUN_WRITTEN);
+        if run_written.exists() {
+            if let Err(e) = (self.run)("reg", &["delete", RUN_KEY, "/v", name, "/f"]) {
+                log::warn!("could not remove the old Run value {name}: {e}");
+            }
+            std::fs::remove_file(run_written).map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     fn unit_path(&self, name: &str) -> PathBuf {
@@ -483,7 +586,10 @@ impl Autostart {
                     _ => {}
                 }
             }
-            Manager::WindowsRun => {
+            Manager::TaskScheduler => {
+                if self.task_exists(&name) {
+                    (self.run)("schtasks", &["/Delete", "/TN", &name, "/F"])?;
+                }
                 if dir(app_data_dir).join(RUN_WRITTEN).exists() {
                     (self.run)("reg", &["delete", RUN_KEY, "/v", &name, "/f"])?;
                 }
