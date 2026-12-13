@@ -173,7 +173,7 @@ impl SignIn {
     pub(crate) fn env(&self) -> [(&'static str, OsString); 4] {
         [
             ("SSH_ASKPASS", self.broker.helper.clone().into()),
-            // Even with a terminal attached, as under `tauri dev`.
+            // Even with a terminal attached, as under `cargo run`.
             ("SSH_ASKPASS_REQUIRE", "force".into()),
             (SOCKET_ENV, self.broker.socket.clone().into()),
             (TOKEN_ENV, self.token.clone().into()),

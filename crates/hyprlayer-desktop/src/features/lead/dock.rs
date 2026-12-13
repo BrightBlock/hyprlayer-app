@@ -143,7 +143,7 @@ pub struct LeadDockView {
     pub(super) nav: WeakEntity<Navigation>,
     pub(super) services: Services,
     pub(super) leads: Entity<Query<(), Vec<LeadView>>>,
-    /// Its right dock sits at the Lead panel's foot, as Tauri's aside holds it.
+    /// Sits docked at the Lead panel's foot.
     scripts: Entity<Scripts>,
     pub(crate) dock: LeadDock,
     pub(super) lead_queue: Option<(String, LeadQueue, Subscription)>,

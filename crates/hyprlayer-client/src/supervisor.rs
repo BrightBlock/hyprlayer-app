@@ -1180,8 +1180,8 @@ fn read_runtime_fatal(app_data_dir: &Path, since: SystemTime) -> Option<AppError
 }
 
 /// Resolves the sibling `hyprlayer-server` binary next to this executable.
-/// Every install shape puts it there: cargo/`tauri dev` target dirs, the
-/// bundled sidecar, `/usr/bin` from the packages, and the dev-install scripts.
+/// Every install shape puts it there: cargo target dirs, the
+/// bundled app, `/usr/bin` from the packages, and the dev-install scripts.
 fn server_binary() -> PathBuf {
     std::env::current_exe()
         .ok()
@@ -1785,8 +1785,8 @@ async fn spawn_server(
 
 /// Dev builds spawn the sibling binary whatever its vintage, so say so when it
 /// is older than the newest source it is built from — the usual cause of a dead
-/// client after startup. Compared against sources, not the app binary: `tauri
-/// dev` rebuilds the app far more often than the server, so a current server
+/// client after startup. Compared against sources, not the app binary: debug
+/// builds rebuild the desktop far more often than the server, so a current server
 /// "predates" the app on almost every launch.
 #[cfg(debug_assertions)]
 fn warn_if_server_predates_sources(bin: &Path) {

@@ -1,4 +1,4 @@
-//! Tauri's session extras around a chat and its tab strip: the pinned prompts, the sessions
+//! Session extras around a chat and its tab strip: pinned prompts, the sessions
 //! popover, the tab badges and a PTY agent's controls. Each view mounts with one line; their
 //! state lives in the `Extras` global.
 

@@ -611,7 +611,7 @@ impl Render for TerminalView {
                         this.dropped(dropped.paths().to_vec(), cx)
                     }))
                 })
-                // Tauri's xterm host: `absolute inset-2` in the pane.
+                // Inset the terminal grid by 8px inside the pane.
                 .child(
                     div()
                         .absolute()

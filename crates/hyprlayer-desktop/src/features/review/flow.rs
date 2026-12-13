@@ -320,7 +320,7 @@ pub async fn start_validate(
         ));
     };
     // The session lives on in the server; this client never reads its stream.
-    // A failed launch is recorded in the session, whose tab shows it, as Tauri's does.
+    // A failed launch is recorded in the session so its tab displays it.
     if let Err(e) = c.launch_and_converse(session.id.clone()).await {
         log::warn!(
             "validate session {} failed to launch: {}",

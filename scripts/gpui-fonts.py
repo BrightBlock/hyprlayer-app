@@ -2,11 +2,11 @@
 # requires-python = ">=3.11"
 # dependencies = ["fonttools==4.60.1", "brotli==1.1.0", "uharfbuzz==0.51.1"]
 # ///
-"""Builds the GPUI client's embedded fonts from the upstream TTFs behind Tauri's @fontsource files.
+"""Builds the GPUI client's embedded fonts from upstream fontsource TTFs.
 
 GPUI loads neither woff2 nor variable axes, so each face the type scale uses becomes a static TTF.
 GPUI has no letter spacing, so tracked tokens get a face with the tracking baked into its advances.
-Every face is shaped against Tauri's own woff2 and the build fails on any difference.
+Every face is shaped against the reference woff2 and the build fails on any difference.
   uv run scripts/gpui-fonts.py [--check]
 """
 
@@ -72,7 +72,7 @@ SHA256 = {
 
 STYLE = {400: "Regular", 500: "Medium", 600: "SemiBold", 700: "Bold"}
 
-# Tauri's main.tsx loads Inter's wght slice (opsz pinned at 14), JetBrains Mono 400/500/600 and
+# Loads Inter's wght slice (opsz pinned at 14), JetBrains Mono 400/500/600 and
 # Instrument Serif 400 regular and italic. Tracking is per mille of an em, from index.css.
 # Inter and JetBrains Mono load no italic, so WebKit slants the upright: an italic face of a
 # `-normal` stem is that upright, slanted the same (`slant`).
@@ -141,7 +141,7 @@ def layout_features(font: TTFont) -> set[str]:
     return {r.FeatureTag for t in ("GSUB", "GPOS") if t in font for r in font[t].table.FeatureList.FeatureRecord}
 
 
-def tauri_features(stem: str) -> set[str]:
+def reference_features(stem: str) -> set[str]:
     return set().union(*(layout_features(TTFont(FONTSOURCE / f"{stem.format(s=s)}.woff2")) for s in SUBSETS))
 
 
@@ -300,7 +300,7 @@ def main() -> None:
         version = TTFont(io.BytesIO(sources[key]))["name"].getDebugName(5)
         if not version.startswith(SOURCES[key][2]):
             sys.exit(f"{key}: upstream version {version!r} is not {SOURCES[key][2]!r}")
-        face = build_face(sources[key], weight, tauri_features(stem), tracking)
+        face = build_face(sources[key], weight, reference_features(stem), tracking)
         if italic and stem.endswith("-normal"):
             slant(face)
         set_names(face, family, weight, italic, version)

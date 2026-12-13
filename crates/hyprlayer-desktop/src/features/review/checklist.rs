@@ -322,7 +322,7 @@ pub fn render(body: &Body, cx: &mut Context<LifecycleSteps>) -> Vec<AnyElement> 
     .collect()
 }
 
-/// "Changed since your review", each file's name in the code font as Tauri's `font-mono`.
+/// "Changed since your review", rendering each file name in the monospace code font.
 fn changed_list(
     changed: &[(ChangedFile, Btn<Act>)],
     cx: &mut Context<LifecycleSteps>,

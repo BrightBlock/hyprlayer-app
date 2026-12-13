@@ -53,7 +53,7 @@ impl Transcript {
             .into_any_element()
     }
 
-    /// Plain text in the transcript's one selection, at `ty` (Tauri's `whitespace-pre-wrap` runs).
+    /// Plain text in the transcript's selection, preserving whitespace and wrapping.
     pub(super) fn plain(&self, key: &str, ty: Type, cx: &App) -> AnyElement {
         let Some(state) = self.store.get(key) else {
             return div().into_any_element();

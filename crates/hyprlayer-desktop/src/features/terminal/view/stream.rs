@@ -43,7 +43,7 @@ pub(super) enum Msg {
     Failed(u64, String),
 }
 
-/// What each of Tauri's terminals writes when its program ends; a script's also hides the cursor.
+/// Exit message written when a terminal's program ends; scripts also hide the cursor.
 fn exit_notice(kind: &Kind) -> &'static [u8] {
     match kind {
         Kind::Agent { .. } | Kind::Attach { .. } => b"\r\n\x1b[2m[agent exited]\x1b[0m\r\n",
@@ -132,7 +132,7 @@ impl TerminalView {
         }
     }
 
-    /// A launch whose tab isn't shown starts at `DEFAULT_GRID`, as Tauri's does; its first fit resizes it.
+    /// A launch whose tab isn't shown starts at `DEFAULT_GRID`; its first fit resizes it.
     pub(in crate::features::terminal) fn start_unseen(&mut self, cx: &mut Context<Self>) {
         if !self.started && self.fit.is_none() {
             self.fit = Some((120, 32));

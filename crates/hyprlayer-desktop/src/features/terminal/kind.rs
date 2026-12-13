@@ -91,7 +91,7 @@ pub fn is_agent_tab(spec: &TabSpec) -> bool {
     spec.kind == TERMINAL && what(spec).is_some_and(|w| w.starts_with("agent:") || w == "attach")
 }
 
-/// The glyph's engine: the tab's own, else the PTY agent it watches. Tauri reads `isTerminalShell`
+/// The glyph's engine: the tab's own, else the PTY agent it watches.
 /// first, so a shell or script tab keeps the terminal icon whatever PTY its key names.
 pub fn glyph_engine(spec: &TabSpec, agent: Option<&PtyAgent>) -> Option<String> {
     tab_engine(spec).map(str::to_string).or_else(|| {

@@ -1,4 +1,4 @@
-//! Follows the Omarchy desktop theme as the Tauri shell does: the same 2 s poll and key, with the
+//! Follows the Omarchy desktop theme via a 2 s poll on `theme.name` and `colors.toml`, with the
 //! palette applied as `src/lib/theme.ts` and `index.css` apply it.
 
 use std::collections::HashMap;

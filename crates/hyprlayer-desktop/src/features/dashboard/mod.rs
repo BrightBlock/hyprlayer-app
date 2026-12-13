@@ -51,7 +51,7 @@ use crate::query::{fetch, Query};
 use crate::settings_store::Settings;
 
 const GRAPH_DOC_LIMIT: u32 = 200;
-/// A failed read with nothing before it is empty, as Tauri's `data ?? []` once `isLoading` ends.
+/// A failed read with no prior data renders as empty once loading ends.
 static NO_DOCS: QueryResult = QueryResult {
     total: 0,
     items: Vec::new(),
@@ -700,7 +700,7 @@ impl Dashboard {
     }
 
     /// Below the content: its actions, search, pills and panels block the mouse, as their
-    /// `pointer-events-auto` does over Tauri's pins.
+    /// receives pointer events over the graph pins.
     fn band(&self, spacer: Div, band: Band, pins: &[Pin], t: Tokens) -> Div {
         let pins = pins
             .iter()

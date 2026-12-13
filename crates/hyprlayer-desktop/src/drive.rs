@@ -724,7 +724,7 @@ async fn run(program: &str, args: &[String]) -> Value {
     }
 }
 
-/// Every token, and each weight and feature the sweep pairs with one; a Tauri page renders the same rows.
+/// Every type token, and each weight and feature exercised in the specimen view.
 const SPECIMEN: [(Type, Option<f32>, bool, &str); 21] = [
     (Type::Display, None, false, "Your name"),
     (Type::H1, None, false, "Good afternoon, Jt"),
@@ -748,7 +748,7 @@ const SPECIMEN: [(Type, Option<f32>, bool, &str); 21] = [
         Type::Body,
         Some(600.0),
         false,
-        "Embed the Tauri fonts in the GPUI client",
+        "Embed the static fonts in the GPUI client",
     ),
     (Type::Body, Some(700.0), false, "Lost the connection"),
     (

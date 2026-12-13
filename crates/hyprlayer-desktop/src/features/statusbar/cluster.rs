@@ -671,7 +671,7 @@ impl SessionControls {
             .flatten()
     }
 
-    /// None while the review replaces the panes, as Tauri's cluster unmounts with them.
+    /// None while the review workspace replaces the panes.
     fn focused_session(nav: &Navigation, cx: &App) -> Option<Entity<SessionTab>> {
         (!crate::features::review::shown(nav))
             .then(|| nav.active_view().or_else(|| nav.lead_main_view(cx)))
@@ -679,7 +679,7 @@ impl SessionControls {
             .and_then(|view| SessionTab::of(&view))
     }
 
-    /// Read once a chat tab is focused, as Tauri's chat pane reads them when it mounts.
+    /// Read once a chat tab is focused.
     fn want_catalogs(&mut self, cx: &mut Context<Self>) {
         if self.controls.claude.is_none() {
             self.controls.claude = Some(catalog::claude_probe(

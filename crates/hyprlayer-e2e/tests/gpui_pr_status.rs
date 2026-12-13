@@ -237,7 +237,7 @@ fn gpui_pr_status() {
         json!({ "revise": revise.len() }),
     );
 
-    j.step("a second Fix CI goes to the live Revise session, as Tauri's Ship tab holds it");
+    j.step("a second Fix CI goes to the live Revise session in the Ship tab");
     let first = revise.first().cloned().unwrap_or_default();
     let fed = |n: usize| {
         user_lines(&sandbox, &first)

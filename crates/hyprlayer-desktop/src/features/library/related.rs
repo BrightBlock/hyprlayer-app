@@ -512,7 +512,7 @@ impl DocDetail {
                             }))
                             .child(div().flex_1().min_w_0().truncate().child(title))
                             .child(
-                                // `shrink-0 truncate`, as Tauri's: a long path takes the row.
+                                // Truncate so a long path stays within the row.
                                 div()
                                     .flex_none()
                                     .truncate()

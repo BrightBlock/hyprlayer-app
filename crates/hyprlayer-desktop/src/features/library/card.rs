@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use super::list::status_pill;
 
-/// The `<dl>`'s label and value pairs, in Tauri's order.
+/// Metadata label and value pairs in display order.
 pub(super) fn rows(meta: &DocMeta) -> Vec<(String, String)> {
     let fm = &meta.fm;
     let named = [

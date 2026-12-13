@@ -136,7 +136,7 @@ fn gpui_system() {
     j.step("denied access shows the Full Disk Access notice");
     let (noticed, d) = shell.wait(SETTLE, |d| titled(d, FDA_TITLE));
     j.guard(
-        "a sticky warn toast with Tauri's copy and its Open Settings… action",
+        "a sticky warn toast with the expected copy and its Open Settings… action",
         noticed
             && toast(&d)["tone"] == json!("warn")
             && toast(&d)["body"] == json!(FDA_BODY)
@@ -214,7 +214,7 @@ fn gpui_system() {
         facts,
     );
     j.guard(
-        "the ok toast says so with Tauri's copy and counts down from 5",
+        "the ok toast confirms success and counts down from 5",
         toast(&d)["tone"] == json!("ok")
             && toast(&d)["body"] == json!(COPIED_BODY)
             && toast(&d)["left"] == json!(5),
@@ -299,7 +299,7 @@ fn gpui_system() {
         .find(|e| e["op"] == json!("notify"));
     let (sounded, d) = shell.wait(PAINT, |d| count(d, "sound") == sounds + usize::from(mac()));
     j.guard(
-        "the recorder holds Tauri's test copy, the row says it was sent, and macOS plays the sound",
+        "the recorder holds the test notification copy, the row says it was sent, and macOS plays the sound",
         shown
             && posted
             && sounded

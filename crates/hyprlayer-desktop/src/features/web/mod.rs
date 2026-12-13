@@ -114,7 +114,7 @@ impl WebPreview {
         }
     }
 
-    /// `commit`: an unchanged URL opens again, as Tauri's reloads its frame.
+    /// `commit`: an unchanged URL opens again.
     fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(next) = url::normalize(&self.input.read(cx).value()) else {
             return;
@@ -201,7 +201,7 @@ impl Render for WebPreview {
             || format!("web-url:{tab}"),
             div().relative().flex_1().min_w_0().child(input),
         );
-        // `EmptyState`; the frame Tauri shows here is the system browser's.
+        // `EmptyState`; external URLs open in the system browser.
         let (state, title, body) = match self.url {
             None => (
                 "empty",

@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use gpui::AppContext as _;
-use hyprlayer_client::client_identity::TAURI_CLIENT_ID;
+use hyprlayer_client::client_identity::LEGACY_CLIENT_ID;
 use hyprlayer_desktop::features::tour::release_notes::{self, Release};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{page, painted, release, Shell, RELEASE_NOTES_FILE};
@@ -318,7 +318,7 @@ fn gpui_whats_new() {
     let (opened, d) = shell.wait(SETTLE, |d| painted(d, "whats-new"));
     let rows = ["wn.remote", "wn.resume", "wn.server"].map(|id| format!("whats-new-show:{id}"));
     j.guard(
-        "it lists Tauri's three steps, with the walkthrough on top",
+        "it lists the three help steps, with the walkthrough on top",
         opened
             && !painted(&d, "release-notes")
             && tour(&d)["card"]["since"] == json!("0.8.24")
@@ -431,17 +431,17 @@ fn gpui_whats_new() {
         );
     }
 
-    j.step("a user coming from the Tauri app is upgrading, so the first launch shows the card");
+    j.step("a user upgrading from a 0.9.x install sees the release notes card on first launch");
     let files = [shell.tour_file(), shell.release_notes_file()];
     let mut shell = shell.reopen_after(&io, &sandbox, |config| {
         for file in &files {
             std::fs::remove_file(file).expect("no client of ours has run on this profile");
         }
         std::fs::write(
-            config.join(TAURI_CLIENT_ID),
+            config.join(LEGACY_CLIENT_ID),
             "7b0c7f0e-4f3f-4f0e-9d0a-2b9d3c1f5a11",
         )
-        .expect("the Tauri app left its client id");
+        .expect("the 0.9.x install left its client id");
     });
     let (opened, d) = shell.wait(SETTLE, |d| {
         connected(d) && tour(d)["decided"] == json!(true)

@@ -21,10 +21,11 @@ pub use channel::ReleaseChannel;
 pub use manifest::{Asset, Manifest};
 pub use offer::{offer, Action, Offer};
 pub use source::InstallSource;
+pub use verify::verify;
 
 pub const DEFAULT_BASE: &str = "https://www.hyprlayer.dev/updates/";
 
-/// The release updater minisign public key, shared with existing 0.9.x Tauri installs so they move over.
+/// The release updater minisign public key, shared with 0.9.x installs so they upgrade in place.
 pub const PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEY0NzU2MkZENTE2QTQzQzEKUldUQlEycFIvV0oxOUVhR0pUVG9KamlFNENvcVpURi8yY2RZNWVLV2JZNmFneUp0VnlDZk84ZFgK";
 
 const BASE_VAR: &str = "HYPRLAYER_UPDATE_BASE";

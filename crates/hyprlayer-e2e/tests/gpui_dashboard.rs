@@ -434,7 +434,7 @@ fn gpui_dashboard() {
             && g["glow"] == json!(0),
         json!({ "nodes": g["nodes"], "edges": g["edges"], "hub": g["hub"], "glow": g["glow"] }),
     );
-    // Tauri masks each edge by the vignette per pixel: a link between two faded corner nodes
+    // Each edge is masked by the vignette per pixel: a link between two faded corner nodes
     // still shows across the middle.
     let peak = g["edgePeak"].as_f64().unwrap_or(0.0);
     j.guard(
@@ -449,7 +449,7 @@ fn gpui_dashboard() {
     );
 
     j.step("a node under the pointer is hovered, and the empty backdrop clears it");
-    // The bottom of the stage sits under the panels, which take the pointer as Tauri's do.
+    // The bottom of the stage sits under the panels, which capture pointer events.
     let free = docs.iter().find(|id| {
         shell.hover(&node(id));
         graph(&shell.dump())["hovered"] == json!(id)
@@ -544,7 +544,7 @@ fn gpui_dashboard() {
         json!({ "pulses": pulsed > 0, "capped": pulsed <= cap, "unaccounted": drawn.saturating_sub(ticked + pulsed) }),
     );
 
-    j.step("a doc that moves the hub restarts its pulse, as Tauri's ring remounts on the new node");
+    j.step("a doc that moves the hub restarts its pulse on the new node");
     let origin = |d: &Value| graph(d)["pulseOrigin"].as_f64();
     let before = origin(&shell.dump());
     for (i, (rel, body)) in (DOCS.len() as u64..).zip(HUB_DOCS) {

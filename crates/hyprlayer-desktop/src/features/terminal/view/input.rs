@@ -447,7 +447,7 @@ impl TerminalView {
 }
 
 /// A bound chord the shown, focused terminal takes before the keymap: its copy and paste, and what
-/// the Tauri app's xterm consumes. `terminal.*` stays the app's, as that app keeps ctrl+_ for zoom.
+/// a terminal program consumes. `terminal.*` and ctrl+_ zoom stay with the app.
 pub(super) fn program_wins(keystroke: &Keystroke, context: &[gpui::KeyContext], cx: &App) -> bool {
     if !context.iter().any(|c| c.contains("Terminal")) {
         return false;

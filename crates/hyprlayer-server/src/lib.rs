@@ -53,7 +53,7 @@ use transport::{
     Control, FrameReader, FrameWriter,
 };
 
-/// The bundle identifier Tauri derives the desktop's app dirs from; a
+/// The bundle identifier the desktop derives its app dirs from; a
 /// standalone server must land on the same profile (ADR-0009).
 pub const APP_IDENTIFIER: &str = "ai.brightblock.hyprlayer";
 

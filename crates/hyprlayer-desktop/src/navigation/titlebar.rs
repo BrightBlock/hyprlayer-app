@@ -21,7 +21,7 @@ use crate::features::lead::phase::DockPhase;
 use crate::navigation::{Navigation, Route};
 use crate::tabs::tree::SESSION;
 
-/// Tauri's `titlebarInsetLights`: the traffic lights keep their screen inset while the page zooms.
+/// Traffic light horizontal inset adjusted so macOS controls keep their screen inset under zoom.
 /// gpui::px, so zoomable-px.mjs leaves these screen pixels alone.
 pub(crate) fn left_inset(zoom: f32, window: &Window) -> Pixels {
     match (cfg!(target_os = "macos"), window.is_fullscreen()) {

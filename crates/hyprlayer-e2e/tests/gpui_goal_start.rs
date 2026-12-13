@@ -465,7 +465,7 @@ fn gpui_goal_start() {
         .first()
         .is_some_and(|tab| shell.click(tab));
     let (chipped, d) = shell.wait(SETTLE, |d| painted(d, "goal-chip"));
-    // At 1400 Tauri's chip truncates its label: it ends before the scripts button, effort before it.
+    // At 1400 the goal chip truncates its label: it ends before the scripts button, effort before it.
     let size = shell.bounds().size;
     shell.resize(1400., f32::from(size.height));
     shell.wait(SETTLE, |d| painted(d, "goal-chip"));

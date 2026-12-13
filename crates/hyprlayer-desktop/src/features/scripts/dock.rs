@@ -878,7 +878,7 @@ fn chip_button(id: &'static str, t: Tokens) -> Stateful<Div> {
         .hover(move |s| s.bg(t.edge.opacity(0.6)))
 }
 
-/// The terminal's pane; the view insets its grid as Tauri's `absolute inset-2` host.
+/// The terminal's pane; the view insets its grid by 8px on all sides.
 fn terminal_box(view: Entity<TerminalView>, t: Tokens) -> Div {
     div()
         .relative()

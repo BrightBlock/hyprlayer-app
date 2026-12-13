@@ -51,7 +51,7 @@ pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
             ..
         } => &[Topic::Docs, Topic::DocLists],
         E::DocStateChanged { .. } => &[Topic::DocLists],
-        // Tauri patches the sessions' goal briefs in place; this re-reads them.
+        // Re-read active sessions so goal briefs stay current.
         E::GoalChanged { .. } => &[Topic::Goals, Topic::ActiveSessions],
         E::ScriptRunChanged { .. } => &[Topic::Scripts],
         E::AccountChanged => &[Topic::Account],

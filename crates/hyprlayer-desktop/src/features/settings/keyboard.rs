@@ -213,7 +213,7 @@ impl Keyboard {
                         })
                         .child(tracked(
                             key("save"),
-                            // Tauri's primary `Button` is the ghost box, filled.
+                            // Primary button matches the ghost box dimensions with an accent fill.
                             button(key("save"), "Save", Variant::Primary, cx)
                                 .h(zpx(32.0))
                                 .typed(Type::Body)

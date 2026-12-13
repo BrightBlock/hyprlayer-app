@@ -49,7 +49,7 @@ fn plain_http(value: &str) -> bool {
     host.eq_ignore_ascii_case("localhost") || value.starts_with("127.") || quad || v6 || port
 }
 
-/// `new URL(..)` in Tauri; only http and https pass.
+/// Normalizes user-entered URLs; only http and https pass.
 fn parse(url: &str) -> Option<PreviewUrl> {
     let url = ::url::Url::parse(url).ok()?;
     let host = match (url.host_str(), url.port()) {

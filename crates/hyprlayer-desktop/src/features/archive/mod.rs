@@ -45,7 +45,7 @@ pub const WIDTH: f32 = 440.0;
 const CHROME: f32 = 40.0 + 10.0 + 38.0 + 38.0 + 43.0 + 8.0 + 34.0;
 /// The title bar, the gap under the gear and the status bar: the panel ends above the last.
 const AROUND: f32 = 40.0 + 10.0 + 34.0;
-/// About ten rows. Tauri lets the list grow to the window; here it stops sooner, on purpose.
+/// Cap the popover list at roughly ten visible rows.
 const LIST_MAX_H: f32 = 420.0;
 
 fn days_to_purge(a: &ArchivedWorkstreamView) -> f64 {
@@ -148,7 +148,7 @@ fn total_bytes<'a>(rows: impl IntoIterator<Item = &'a ArchivedWorkstreamView>) -
     rows.into_iter().filter_map(|a| a.info.size_bytes).sum()
 }
 
-/// The header's `N · size`, hidden while the archive is empty, as Tauri's is.
+/// The header's `N · size`, hidden while the archive is empty.
 fn header_meta(all: &[ArchivedWorkstreamView]) -> Option<String> {
     (!all.is_empty()).then(|| {
         format!(
@@ -1141,7 +1141,7 @@ fn confirm(
 }
 
 impl Navigation {
-    /// In the panel while it is open, as Tauri's `ErrorNote`; a toast otherwise.
+    /// Shown inline while the panel is open; a toast otherwise.
     fn archive_failed(&mut self, error: UiError, cx: &mut Context<Self>) {
         if matches!(self.overlay, Some(Overlay::Archive(_))) {
             log::warn!("{}: {}", error.code, error.message);

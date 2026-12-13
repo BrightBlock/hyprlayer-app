@@ -16,7 +16,7 @@ pub fn sound(cx: &mut App) {
     }
 }
 
-/// `dispatch`: nothing before settings load, as Tauri's failed settings read sends nothing.
+/// `dispatch`: emits nothing before settings have loaded.
 pub fn dispatch(
     settings: Option<&AppSettings>,
     title: String,

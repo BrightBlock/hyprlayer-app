@@ -230,7 +230,6 @@ install_desktop() {
   mv -f "$INSTALLED_SERVER.new" "$INSTALLED_SERVER"
   ln -sfn "$INSTALLED_BIN" "$PREFIX/bin/$LINUX_BIN"
   icon_dir="packaging/desktop/icons"
-  [[ -d "$icon_dir" ]] || icon_dir="src-tauri/icons"
   for icon in 32x32:32x32.png 128x128:128x128.png 256x256:128x128@2x.png; do
     path="$PREFIX/share/icons/hicolor/${icon%%:*}/apps/$LINUX_BIN.png"
     mkdir -p "$(dirname "$path")"

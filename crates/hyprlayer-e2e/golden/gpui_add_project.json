@@ -327,7 +327,7 @@
           "ok": true
         }
       ],
-      "step": "Enter in the stalled panel's name submits the form again, as Tauri's does"
+      "step": "Enter in the stalled panel's name submits the form again"
     },
     {
       "guards": [

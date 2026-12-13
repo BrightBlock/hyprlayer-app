@@ -149,7 +149,7 @@ impl Desktop {
             &io,
             cx,
         );
-        // react-query's 30s staleTime on Tauri's list: rows whose worktree no watch covers catch up
+        // 30s stale window on the workstream list so rows whose worktree no watch covers catch up
         // when the window is back from a terminal.
         workstreams.update(cx, |q, cx| {
             q.reread_on_focus(|_| std::time::Duration::from_secs(30), cx)

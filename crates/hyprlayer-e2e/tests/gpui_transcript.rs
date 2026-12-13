@@ -1,4 +1,4 @@
-//! The GPUI transcript against Tauri's `TranscriptView`: its column and insets, a background
+//! Transcript layout and interaction: its column and insets, a background
 //! subagent that runs until its task ends, the user message toolbar, and an Edit's diff on hover.
 //! A turn replays `fixtures/transcript-showcase.jsonl` through `goal_stub`'s `script`. Needs
 //! `--features gpui`.
@@ -204,7 +204,7 @@ fn gpui_transcript() {
     shell.wait(SETTLE, |d| painted(d, &project_row));
     shell.click(&project_row);
 
-    j.step("a short transcript sits in Tauri's column: 90% of the pane less its 20px padding, centred, 20px under the tab strip");
+    j.step("a short transcript sits in the centred column: 90% of the pane less its 20px padding, 20px under the tab strip");
     let (opened, d) = open(&mut shell, &short, &quiet, "counter is 1");
     let first = row_id(&d, "user", "E2E_SHORT").unwrap_or_default();
     let bounds = |shell: &mut Shell, id: &str| {
@@ -235,7 +235,7 @@ fn gpui_transcript() {
         json!({ "opened": opened, "pane": pane, "top": list[1], "row": row, "width": width, "inset": inset }),
     );
 
-    j.step("a user message has Tauri's toolbar: copy, rewind and its time");
+    j.step("a user message has the message toolbar: copy, rewind and its time");
     let copy = format!("row:{first}:copy");
     let toolbar = painted(&shell.dump(), &copy)
         && painted(&shell.dump(), &format!("row:{first}:rewind"))
@@ -362,18 +362,18 @@ fn gpui_transcript() {
         json!({ "absentWhileRunning": absent, "left": left }),
     );
 
-    j.step("an assistant reply's markdown keeps Tauri's .md metrics");
+    j.step("an assistant reply's markdown keeps the .md metrics");
     // h1 26 + 4 + 1px rule + 12, then p 23 + 12, h2 12 + 23 + 12, h3 4 + 19 + 12, h4 4 + 18 + 12:
     // index.css's margins collapsed (a heading's gap is max(prev mb, mt); p is my-3) on whole-pixel
     // line boxes, BodyLg's 23px lines, the first heading flush and the last line's margin dropped.
     let expected = 43. + 35. + 47. + 35. + 35. + 35. + 34. + 23.;
     j.guard(
-        "a row of h1-h4, each over a one-line paragraph, is as tall as Tauri lays it out",
+        "a row of h1-h4, each over a one-line paragraph, matches expected markdown layout height",
         (heading_row[3] - expected).abs() <= 1.,
         json!({ "height": heading_row[3], "expected": expected }),
     );
     j.guard(
-        "hovering a table's body row lights nothing: Tauri's table has no row hover",
+        "hovering a table's body row lights nothing: markdown tables have no row hover",
         notes_row[3] > 0. && hovered_table["tableRowHover"] == false,
         json!({ "markdown": hovered_table }),
     );
@@ -486,7 +486,7 @@ fn gpui_transcript() {
             }),
         );
         j.guard(
-            "the rewind's warning is a warn toast with Tauri's title and body",
+            "the rewind's warning is a warn toast with the expected title and body",
             shown_toast["message"] == "Rewound the transcript only"
                 && shown_toast["tone"] == "warn"
                 && shown_toast["body"]
@@ -671,7 +671,7 @@ fn gpui_transcript() {
         json!({ "read": read, "title": titled["title"], "icon": titled["icon"] }),
     );
 
-    j.step("a plan card's click to preview hint needs 340px of content, as Tauri's @container measures it");
+    j.step("a plan card's click to preview hint needs 340px of content width");
     let hint = format!("{card}:hint");
     let measure = |shell: &mut Shell| {
         shell.next_frames(2);
@@ -696,7 +696,7 @@ fn gpui_transcript() {
         }),
     );
 
-    j.step("a final assistant message leaves Tauri's 12px more under it than a final user message");
+    j.step("a final assistant message leaves 12px more under it than a final user message");
     let (_, d) = shell.wait(SETTLE, |d| d["session"]["following"] == true);
     let assistant_space = space_under(&mut shell, &d);
     goal_stub::control_for(&sandbox, &showcase, "hold", "");
@@ -1027,7 +1027,7 @@ fn gpui_transcript() {
         }),
     );
 
-    j.step("the slash menu's row under the pointer is its active row, as Tauri's onMouseEnter makes it");
+    j.step("the slash menu's row under the pointer becomes its active row on hover");
     let typed = shell.click("composer:input");
     shell.type_text("/");
     let (listed, _) = shell.wait(SETTLE, |d| {

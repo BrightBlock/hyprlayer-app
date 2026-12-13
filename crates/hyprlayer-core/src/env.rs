@@ -85,8 +85,8 @@ pub struct RuntimePaths {
 }
 
 impl RuntimePaths {
-    /// The desktop's 0.7.5 resolution, minus the two Tauri-derived app dirs the
-    /// embedder must supply. The one place core reads `dirs::` for these paths.
+    /// Resolves host runtime paths, minus the two profile app dirs the
+    /// embedder supplies. The one place core reads `dirs::` for these paths.
     pub fn detect(
         env: &RuntimeEnvironment,
         app_config_dir: PathBuf,

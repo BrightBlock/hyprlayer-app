@@ -9,7 +9,7 @@ use hyprlayer_core::pr::{PrLookup, PrState};
 use crate::features::review::flow::{pr_query, PrQuery};
 use crate::navigation::Navigation;
 
-/// Unlike Tauri's `autoArchivedRef`, only an archive that went through holds off another: a
+/// Only an archive that went through holds off another: a
 /// failed one is tried again on a later read of the PR.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Attempt {

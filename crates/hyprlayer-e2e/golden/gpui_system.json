@@ -12,7 +12,7 @@
             "sticky": true,
             "tone": "warn"
           },
-          "guard": "a sticky warn toast with Tauri's copy and its Open Settings… action",
+          "guard": "a sticky warn toast with the expected copy and its Open Settings… action",
           "ok": true
         }
       ],
@@ -78,7 +78,7 @@
             "sticky": false,
             "tone": "ok"
           },
-          "guard": "the ok toast says so with Tauri's copy and counts down from 5",
+          "guard": "the ok toast confirms success and counts down from 5",
           "ok": true
         }
       ],
@@ -177,7 +177,7 @@
             "soundMatchesPlatform": true,
             "status": "sent"
           },
-          "guard": "the recorder holds Tauri's test copy, the row says it was sent, and macOS plays the sound",
+          "guard": "the recorder holds the test notification copy, the row says it was sent, and macOS plays the sound",
           "ok": true
         }
       ],

@@ -97,7 +97,7 @@ fn gpui_archive() {
         json!({ "workstreams": d["lists"]["workstreams"] }),
     );
 
-    j.step("the board's header has no Archived button, as Tauri's; quick settings lists them");
+    j.step("the board's header has no Archived button; quick settings lists them");
     let (board, d) = shell.wait(SETTLE, |d| page(d) == "board" && painted(d, "board-new"));
     j.guard(
         "with two archived, the header still carries no Archived button",

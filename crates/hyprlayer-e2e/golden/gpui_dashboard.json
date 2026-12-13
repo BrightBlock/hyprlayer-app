@@ -284,7 +284,7 @@
           "ok": true
         }
       ],
-      "step": "a doc that moves the hub restarts its pulse, as Tauri's ring remounts on the new node"
+      "step": "a doc that moves the hub restarts its pulse on the new node"
     },
     {
       "guards": [

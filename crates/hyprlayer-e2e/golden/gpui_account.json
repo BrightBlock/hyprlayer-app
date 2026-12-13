@@ -49,7 +49,7 @@
           "ok": true
         }
       ],
-      "step": "app chords run while the popover holds focus, as Tauri's window listener does"
+      "step": "app chords run while the popover holds focus"
     },
     {
       "guards": [

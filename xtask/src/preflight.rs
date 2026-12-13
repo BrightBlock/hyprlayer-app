@@ -619,7 +619,7 @@ fn check_gate(ctx: &Ctx) -> Check {
                         }
                     ),
                     format!(
-                        "to have the release skip it, run `cargo xtask gate` here at {short} first: only a pass it records counts (`gate --here`, scripts/gate-tests.sh and e2e.sh record none)"
+                        "to have the release skip it, run `cargo xtask gate` here at {short} first: only a pass it records counts (`gate --here` and e2e.sh record none)"
                     ),
                 ),
                 Err(e) => fail(
@@ -970,16 +970,18 @@ fn check_updater_key(ctx: &Ctx) -> Check {
     if !ctx.real {
         return skip("updater-key", "a dry run signs nothing");
     }
-    if env("TAURI_SIGNING_PRIVATE_KEY_PATH").is_none() && env("TAURI_SIGNING_PRIVATE_KEY").is_some()
-    {
-        return pass("updater-key", "from TAURI_SIGNING_PRIVATE_KEY");
+    if env("HYPRLAYER_UPDATER_KEY_PATH").is_none() && env("HYPRLAYER_UPDATER_KEY").is_some() {
+        return pass("updater-key", "from HYPRLAYER_UPDATER_KEY");
     }
-    let path = crate::publish::updater_key_path();
+    let path = crate::publish::updater_key_path(&ctx.config.dir);
     if !path.exists() {
         return fail(
             "updater-key",
             format!("no updater key at {}", path.display()),
-            "set TAURI_SIGNING_PRIVATE_KEY_PATH",
+            format!(
+                "move hyprlayer_updater.key into {}, or set HYPRLAYER_UPDATER_KEY_PATH",
+                ctx.config.dir.display()
+            ),
         );
     }
     let Some(pub_key) = files::read(&path.with_extension("key.pub")) else {
@@ -1000,7 +1002,7 @@ fn check_updater_key(ctx: &Ctx) -> Check {
         fail(
             "updater-key",
             format!("{}.pub is not the key the apps trust", path.display()),
-            "point TAURI_SIGNING_PRIVATE_KEY_PATH at the release's updater key",
+            "point HYPRLAYER_UPDATER_KEY_PATH at the release's updater key",
         )
     }
 }

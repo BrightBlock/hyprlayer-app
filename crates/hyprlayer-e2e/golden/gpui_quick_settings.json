@@ -43,7 +43,7 @@
               },
               {
                 "enabled": true,
-                "meta": "0.10.0-rc.3.1",
+                "meta": "0.10.0-rc.3.2",
                 "to": "whats-new"
               },
               {
@@ -241,7 +241,7 @@
           "ok": true
         }
       ],
-      "step": "icons, muted text, input placeholders and shadows match Tauri"
+      "step": "icons, muted text, input placeholders and shadows match design tokens"
     },
     {
       "guards": [

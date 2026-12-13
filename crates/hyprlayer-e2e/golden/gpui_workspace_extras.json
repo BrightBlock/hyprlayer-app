@@ -12,7 +12,7 @@
               "Remote Control is on. The Claude app link appears when the Lead is running. Click to turn it off."
             ]
           },
-          "guard": "off, then on with no link yet, in Tauri's words",
+          "guard": "off, then on with no link yet, with the expected status copy",
           "ok": true
         }
       ],
@@ -161,11 +161,11 @@
               ]
             }
           },
-          "guard": "minimize, position, new terminal, clear, Run and options read as Tauri's",
+          "guard": "minimize, position, new terminal, clear, Run and options carry the expected labels",
           "ok": true
         }
       ],
-      "step": "the scripts dock's buttons carry Tauri's titles, docked at the bottom and on the right"
+      "step": "the scripts dock's buttons carry the expected titles, docked at the bottom and on the right"
     },
     {
       "guards": [

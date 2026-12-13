@@ -340,7 +340,7 @@ pub fn end_aligned(
         .child(placed)
 }
 
-/// The notch over the panel's top border. Tauri's lands 1px right of the trigger's centre, since
+/// The notch over the panel's top border, offset 1px right of the trigger's centre, since
 /// its `left` counts from inside the border.
 fn notch_above(half_trigger: Pixels, fill: Hsla, edge: Hsla) -> impl IntoElement {
     notch(-1., move |bounds| bounds.right() - half_trigger, fill, edge)

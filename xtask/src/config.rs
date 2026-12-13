@@ -60,9 +60,9 @@ pub const VARS: &[Var] = &[
         what: "that author's address; git's user.email without it",
     },
     Var {
-        name: "TAURI_SIGNING_PRIVATE_KEY_PATH",
+        name: "HYPRLAYER_UPDATER_KEY_PATH",
         need: Need::Optional,
-        what: "the updater's minisign key file (default ~/.tauri/hyprlayer_updater.key); or the key itself in TAURI_SIGNING_PRIVATE_KEY",
+        what: "the updater's minisign key file (default <config dir>/hyprlayer_updater.key); or the key itself in HYPRLAYER_UPDATER_KEY (password in HYPRLAYER_UPDATER_KEY_PASSWORD)",
     },
     Var {
         name: "AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, HYPRLAYER_SIGNING_ENDPOINT, HYPRLAYER_SIGNING_ACCOUNT, HYPRLAYER_SIGNING_PROFILE",
@@ -208,15 +208,9 @@ impl Config {
         Ok(())
     }
 
-    /// The notary key file, named after the configured key id: the config dir's copy, else Tauri's place.
+    /// The notary key file, named after the configured key id, inside the config dir.
     pub fn notary_key_path(&self, id: &str) -> PathBuf {
-        let name = format!("AuthKey_{id}.p8");
-        let own = self.dir.join(&name);
-        if own.exists() {
-            own
-        } else {
-            home().join(".tauri").join(name)
-        }
+        self.dir.join(format!("AuthKey_{id}.p8"))
     }
 
     pub fn keychain_password(&self) -> Result<String> {

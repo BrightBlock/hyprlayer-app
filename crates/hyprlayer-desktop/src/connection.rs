@@ -21,7 +21,7 @@ use crate::config::{colorfgbg, env_overlay, Config};
 use crate::error::UiError;
 use crate::io::Io;
 
-/// Quick at first, then settled; never gives up, as `runtime_events.rs` paces the Tauri window.
+/// Quick at first, then settled; never gives up on reconnect.
 const RECONNECT_DELAYS: [Duration; 4] = [
     Duration::from_secs(1),
     Duration::from_secs(2),
@@ -348,7 +348,7 @@ impl Connection {
         cx.notify();
     }
 
-    /// Feeds the server's PR watcher, as the Tauri window's focus event does.
+    /// Feeds window focus state to the server's PR watcher.
     pub fn set_foreground(&self, foreground: bool) {
         if let Some(client) = self.client.clone() {
             self.io.handle().spawn(async move {
@@ -534,7 +534,7 @@ enum AttachError {
     Incompatible(UiError),
 }
 
-/// What `attach_client` does in the Tauri shell, on launch and on every reconnect.
+/// Initializes a fresh connection on launch and after every reconnect.
 async fn attach(
     client: &RpcClient,
     config: &Config,

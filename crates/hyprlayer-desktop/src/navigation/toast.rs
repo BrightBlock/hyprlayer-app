@@ -150,7 +150,7 @@ impl Tone {
     }
 }
 
-/// `onClick`, whose task the button waits on as Tauri awaits its promise.
+/// Async action handler awaited while the button shows progress.
 pub type Run = Rc<dyn Fn(&mut Window, &mut App) -> Task<()>>;
 pub type Dismissed = Rc<dyn Fn(&mut App)>;
 
@@ -447,7 +447,7 @@ pub(crate) fn card(
         Tone::Warn => (Key::Warning, t.warn),
         Tone::Bad => (Key::Close, t.bad),
     };
-    // Tauri's card swallows clicks; unoccluded, a click also lands on what's beneath.
+    // Stop pointer propagation so clicks on the toast card do not pass through.
     div()
         .occlude()
         .relative()

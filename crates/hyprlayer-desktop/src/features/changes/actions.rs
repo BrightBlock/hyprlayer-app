@@ -166,7 +166,7 @@ impl ChangesPanel {
     }
 
     /// `addressPrFeedback`: the Ship tab's live session takes it, else a new Revise session.
-    /// Tauri's one Ship tab holds the newest Ship or Revise session; here each has its own.
+    /// Each Ship or Revise session opens in its own tab.
     pub(super) fn address(
         &mut self,
         feedback: ship::Feedback,
