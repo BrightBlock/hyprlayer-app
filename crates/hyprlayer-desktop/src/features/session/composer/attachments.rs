@@ -56,7 +56,9 @@ impl Composer {
         cx.spawn(async move |this, cx| {
             let Some(png) = png.await else {
                 let _ = this.update(cx, |this, cx| {
-                    this.error = Some("The clipboard image couldn't be read.".into());
+                    this.error = Some(crate::error::UiError::local(
+                        "The clipboard image couldn't be read.",
+                    ));
                     cx.notify();
                 });
                 return;
@@ -79,7 +81,7 @@ impl Composer {
                         name: CLIPBOARD_IMAGE.into(),
                         kind: AttachmentKind::Image,
                     }),
-                    Ok(Err(e)) => this.error = Some(crate::error::UiError::from(e).line()),
+                    Ok(Err(e)) => this.error = Some(crate::error::UiError::from(e)),
                     Err(_) => {}
                 }
                 cx.notify();
@@ -127,7 +129,7 @@ impl Composer {
                             name,
                             kind: AttachmentKind::Image,
                         }),
-                        Err(e) => this.error = Some(crate::error::UiError::from(e).line()),
+                        Err(e) => this.error = Some(crate::error::UiError::from(e)),
                     }
                     cx.notify();
                 },

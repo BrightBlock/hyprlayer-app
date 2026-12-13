@@ -135,6 +135,8 @@ pub enum SessionNotice {
         body: String,
         tone: Tone,
     },
+    /// A send, resume or relaunch the composer made failed; the composer shows it.
+    Failed(UiError),
 }
 
 impl EventEmitter<SessionNotice> for SessionModel {}

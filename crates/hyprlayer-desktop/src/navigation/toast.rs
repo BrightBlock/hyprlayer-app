@@ -363,40 +363,12 @@ impl Navigation {
         let shown = self.toast.as_ref()?;
         let toast = &shown.toast;
         let t = tokens(cx);
-        let (glyph, fill) = match toast.tone {
-            Tone::Ok => (Key::Check, t.ok),
-            Tone::Warn => (Key::Warning, t.warn),
-            Tone::Bad => (Key::Close, t.bad),
-        };
-        let sticky = toast.sticky();
-        let pill = tracked(
+        let left = (!toast.sticky()).then_some(shown.left);
+        let pill = dismiss_pill(
             "toast:dismiss",
-            div()
-                .id("toast:dismiss")
-                .occlude()
-                .relative()
-                .flex_none()
-                .h(zpx(24.0))
-                .px(zpx(8.0))
-                .flex()
-                .items_center()
-                .gap(zpx(4.0))
-                .rounded_full()
-                .border_1()
-                .border_color(t.edge)
-                .bg(t.panel_2)
-                .text_color(t.ink_dim)
-                .cursor_pointer()
-                .hover(move |s| s.text_color(t.ink))
-                .on_click(cx.listener(|this, _, _, cx| this.hide_toast(cx)))
-                .child(icon(Key::Close, Size::Xs))
-                .children((!sticky).then(|| {
-                    div()
-                        .typed(Type::UiSm)
-                        .tabular()
-                        .line_height(gpui::relative(1.0))
-                        .child(format!("{}s", shown.left))
-                })),
+            left,
+            cx.listener(|this, _, _, cx| this.hide_toast(cx)),
+            cx,
         );
         let action = shown.label().cloned().map(|label| {
             let nav = cx.entity().downgrade();
@@ -426,65 +398,29 @@ impl Navigation {
         });
         let aside = self.toast_aside_width();
         let max_width = (self.viewport.0 - aside - RIGHT - 32.0).clamp(0.0, 384.0);
-        // Tauri's card swallows clicks; unoccluded, a click also lands on what's beneath.
-        let card = div()
-            .occlude()
-            .relative()
-            .flex()
-            .items_start()
-            .gap(zpx(12.0))
-            .min_w(zpx(max_width.min(288.0)))
-            .max_w(zpx(max_width))
-            .px(zpx(16.0))
-            .py(zpx(14.0))
-            .rounded(zpx(8.0))
-            .border_1()
-            .border_color(t.edge)
-            .bg(t.panel)
-            .shadow(elevation::pop(cx))
+        let text = div()
             .child(tracked(
-                "toast:icon",
+                "toast:title",
                 div()
                     .relative()
-                    .flex_none()
-                    .size(zpx(24.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(fill)
-                    .text_color(t.surface)
-                    .child(icon(glyph, Size::Xs)),
+                    .typed(Type::Body)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.ink)
+                    .child(toast.title.clone()),
             ))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(tracked(
-                        "toast:title",
-                        div()
-                            .relative()
-                            .typed(Type::Body)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.ink)
-                            .child(toast.title.clone()),
-                    ))
-                    .children((!toast.body.is_empty()).then(|| {
-                        tracked(
-                            "toast:body",
-                            div()
-                                .relative()
-                                .mt(zpx(2.0))
-                                .typed(Type::Ui)
-                                .text_color(t.ink_dim)
-                                .child(toast.body.clone()),
-                        )
-                    }))
-                    .children(action),
-            )
-            .child(pill);
+            .children((!toast.body.is_empty()).then(|| {
+                tracked(
+                    "toast:body",
+                    div()
+                        .relative()
+                        .mt(zpx(2.0))
+                        .typed(Type::Ui)
+                        .text_color(t.ink_dim)
+                        .child(toast.body.clone()),
+                )
+            }))
+            .children(action);
+        let card = card(toast.tone, max_width, text, pill, cx);
         let placed = tracked(
             "toast",
             div()
@@ -495,4 +431,91 @@ impl Navigation {
         );
         Some(Raised(placed.into_any_element()).into_any_element())
     }
+}
+
+/// Every toast's card: the tone's glyph, the caller's text, and the dismiss pill inside its edge.
+pub(crate) fn card(
+    tone: Tone,
+    max_width: f32,
+    text: gpui::Div,
+    pill: impl IntoElement,
+    cx: &App,
+) -> gpui::Div {
+    let t = tokens(cx);
+    let (glyph, fill) = match tone {
+        Tone::Ok => (Key::Check, t.ok),
+        Tone::Warn => (Key::Warning, t.warn),
+        Tone::Bad => (Key::Close, t.bad),
+    };
+    // Tauri's card swallows clicks; unoccluded, a click also lands on what's beneath.
+    div()
+        .occlude()
+        .relative()
+        .flex()
+        .items_start()
+        .gap(zpx(12.0))
+        .min_w(zpx(max_width.min(288.0)))
+        .max_w(zpx(max_width))
+        .px(zpx(16.0))
+        .py(zpx(14.0))
+        .rounded(zpx(8.0))
+        .border_1()
+        .border_color(t.edge)
+        .bg(t.panel)
+        .shadow(elevation::pop(cx))
+        .child(tracked(
+            "toast:icon",
+            div()
+                .relative()
+                .flex_none()
+                .size(zpx(24.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(fill)
+                .text_color(t.surface)
+                .child(icon(glyph, Size::Xs)),
+        ))
+        .child(text.flex_1().min_w_0().flex().flex_col())
+        .child(pill)
+}
+
+/// The × pill, with the seconds left when the toast times out.
+pub(crate) fn dismiss_pill(
+    id: &'static str,
+    left: Option<u32>,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    let t = tokens(cx);
+    tracked(
+        id,
+        div()
+            .id(id)
+            .occlude()
+            .relative()
+            .flex_none()
+            .h(zpx(24.0))
+            .px(zpx(8.0))
+            .flex()
+            .items_center()
+            .gap(zpx(4.0))
+            .rounded_full()
+            .border_1()
+            .border_color(t.edge)
+            .bg(t.panel_2)
+            .text_color(t.ink_dim)
+            .cursor_pointer()
+            .hover(move |s| s.text_color(t.ink))
+            .on_click(on_click)
+            .child(icon(Key::Close, Size::Xs))
+            .children(left.map(|left| {
+                div()
+                    .typed(Type::UiSm)
+                    .tabular()
+                    .line_height(gpui::relative(1.0))
+                    .child(format!("{left}s"))
+            })),
+    )
 }

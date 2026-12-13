@@ -579,7 +579,11 @@ impl Render for TerminalView {
                             cx,
                         )
                         .occlude()
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(RestartAsked))),
+                        // The button occludes the grid's own mouse-down focus.
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            window.focus(&this.focus, cx);
+                            cx.emit(RestartAsked);
+                        })),
                     )),
             )
         });

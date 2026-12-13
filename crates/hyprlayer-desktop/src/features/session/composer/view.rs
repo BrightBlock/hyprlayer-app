@@ -418,7 +418,16 @@ impl Render for Composer {
                 .flex_col()
                 .map(keep_clear)
                 .when_some(self.error.clone(), |el, e| {
-                    el.child(div().mb(zpx(8.)).typed(Type::Ui).text_color(t.bad).child(e))
+                    el.child(
+                        div()
+                            .mb(zpx(8.))
+                            .typed(Type::Ui)
+                            .child(div().text_color(t.bad).child(e.message))
+                            .children(
+                                e.remedy
+                                    .map(|remedy| div().text_color(t.ink_dim).child(remedy)),
+                            ),
+                    )
                 })
                 .when_some(banner, |el, b| el.child(b))
                 .when_some(self.question.clone(), |el, q| el.child(q))

@@ -141,7 +141,7 @@ pub struct Composer {
     settings: Entity<Query<(), AppSettings>>,
     menu: Menu,
     question: Option<Entity<Question>>,
-    error: Option<String>,
+    error: Option<crate::error::UiError>,
     /// The remote rev a dismissed "new turns" strip covered.
     dismissed: Option<u64>,
     docs: Option<DocSource>,
@@ -298,10 +298,13 @@ impl Composer {
                     this.follow_model(cx);
                 }
             }),
-            cx.subscribe_in(&model, window, |this, _, notice, window, cx| {
-                if *notice == SessionNotice::Returned {
-                    this.take_returned(window, cx);
+            cx.subscribe_in(&model, window, |this, _, notice, window, cx| match notice {
+                SessionNotice::Returned => this.take_returned(window, cx),
+                SessionNotice::Failed(error) => {
+                    this.error = Some(error.clone());
+                    cx.notify();
                 }
+                _ => {}
             }),
         ];
         self.drawer
@@ -526,7 +529,7 @@ impl Composer {
             "notice": notice.as_ref().map(Notice::kind),
             "question": self.question.as_ref().map(|q| q.read(cx).dump(cx)),
             "handoff": self.handoff(cx).map(|b| b.dump()),
-            "error": self.error,
+            "error": self.error.as_ref().map(crate::error::UiError::line),
             "history": { "prompts": self.prompts(cx).len(), "active": self.walk.index },
             "activity": self.activity(cx),
             "background": self.background(cx).iter().map(|(t, _)| &t.label).collect::<Vec<_>>(),

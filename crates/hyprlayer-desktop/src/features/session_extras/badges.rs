@@ -111,17 +111,18 @@ fn spawned_badge(pane: u32, name: String, t: Tokens) -> AnyElement {
             .relative()
             .tooltip(tip(format!("Spawned by {name}")))
             .min_w_0()
-            .flex_shrink_0()
             .flex()
             .items_center()
             .gap(zpx(6.))
             .child(
                 div()
+                    .flex_none()
                     .text_color(t.ink_dim)
                     .child(icon(Key::Agents, Size::Xs)),
             )
             .child(
                 div()
+                    .min_w_0()
                     .max_w(zpx(160.))
                     .truncate()
                     .typed(Type::Meta)
