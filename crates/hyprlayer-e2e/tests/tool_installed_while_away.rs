@@ -16,8 +16,13 @@ const QUIET: Duration = Duration::from_secs(5);
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tool_installed_while_away() {
     let mut sandbox = Sandbox::new();
-    // A login shell that adds to PATH sends its own BinariesChanged at startup, whenever it finishes.
-    sandbox.set_env("SHELL", "/usr/bin/false");
+    // A login shell that adds to PATH sends its own BinariesChanged at startup, whenever it finishes,
+    // and a shell the server doesn't know runs as /bin/sh, whose /etc/profile adds to it. This one
+    // speaks sh and fails, so it adds nothing.
+    let shell = sandbox.root.join("login-shell").join("sh");
+    std::fs::create_dir_all(shell.parent().expect("the login shell's dir")).expect("create it");
+    hyprlayer_core::process::write_executable(&shell, "#!/bin/sh\nexit 1\n").expect("write it");
+    sandbox.set_env("SHELL", shell);
     let mut j = Journey::new("tool_installed_while_away", &sandbox);
 
     j.step("start without claude");

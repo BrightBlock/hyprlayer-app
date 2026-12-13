@@ -550,7 +550,7 @@ impl HyprlayerRuntime {
                     let appeared = runtime.missing_binary_appeared(&mut seen).await;
                     if appeared != Appeared::Nothing || regained {
                         tokio::select! {
-                            _ = runtime.rescan_missing_binaries(appeared == Appeared::Found) => {}
+                            _ = runtime.rescan_missing_binaries(appeared == Appeared::Found, &mut seen) => {}
                             _ = stop.notified() => return,
                         }
                     }
@@ -726,8 +726,13 @@ impl HyprlayerRuntime {
     }
 
     /// Looks again only while a required binary is missing, and tells clients only when
-    /// something changed: `found` is a binary already found since they were last told.
-    async fn rescan_missing_binaries(&self, found: bool) {
+    /// something changed: `found` is a binary already found since they were last told. Once told,
+    /// `seen` keeps only what is still missing, so a binary this look found isn't told again.
+    async fn rescan_missing_binaries(
+        &self,
+        found: bool,
+        seen: &mut HashMap<BinaryKind, Option<BinaryFingerprint>>,
+    ) {
         let before = self.binaries.status_all().await;
         if !found && !before.iter().any(is_missing_required) {
             return;
@@ -742,6 +747,11 @@ impl HyprlayerRuntime {
         if !found && resolved(&before) == resolved(&after) {
             return;
         }
+        seen.retain(|kind, _| {
+            after
+                .iter()
+                .any(|status| status.kind == *kind && is_missing_required(status))
+        });
         log_binaries(&self.binaries).await;
         let _ = self.events.send(RuntimeEvent::BinariesChanged);
         if self.migrate_config_if_needed().await {
