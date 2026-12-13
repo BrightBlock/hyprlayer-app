@@ -26,6 +26,8 @@ pub struct Options {
     pub dev: bool,
     /// The version being built when it is not the tree's yet (a dry run of a cut).
     pub version: Option<Version>,
+    /// Builds every stage again, whatever was kept: `release --rebuild`.
+    pub rebuild: bool,
 }
 
 /// What a build made.
@@ -148,6 +150,7 @@ pub fn build(config: &Config, opts: &Options, timer: &mut Timer) -> Result<Built
     let stage = Stage {
         out: &out,
         key: key.as_deref(),
+        rebuild: opts.rebuild,
     };
 
     if stage.kept("app", &app)
@@ -633,6 +636,8 @@ fn remove_matching(dir: &Path, prefix: &str, suffix: &str) -> Result<()> {
 struct Stage<'a> {
     out: &'a Path,
     key: Option<&'a str>,
+    /// Keeps nothing, and marks what it makes for the next run.
+    rebuild: bool,
 }
 
 impl Stage<'_> {
@@ -641,9 +646,10 @@ impl Stage<'_> {
     }
 
     fn kept(&self, name: &str, made: &Path) -> bool {
-        self.key.is_some_and(|key| {
-            made.exists() && files::read(&self.file(name)).as_deref() == Some(key)
-        })
+        !self.rebuild
+            && self.key.is_some_and(|key| {
+                made.exists() && files::read(&self.file(name)).as_deref() == Some(key)
+            })
     }
 
     fn made(&self, name: &str) -> Result<()> {

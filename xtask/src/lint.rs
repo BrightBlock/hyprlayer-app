@@ -81,33 +81,30 @@ fn hosts_env_path() -> PathBuf {
         })
 }
 
-/// `HL_*` values from hosts.env, the environment winning. A file that is there but cannot be read fails, since
+/// `HL_*` values from hosts.env and the environment, the environment winning, so a value set only there
+/// (hosts.env missing, or without that key) is checked too. A file that is there but cannot be read fails, since
 /// passing without its patterns would pass what they exist to catch; a stray non-UTF-8 byte is replaced, as
 /// JavaScript's reader did.
 fn hosts_env(path: &Path) -> Result<HashMap<String, String>> {
     let line = re(r"^(HL_[A-Z0-9_]+)=(.*)$");
+    let key = re(r"^HL_[A-Z0-9_]+$");
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => bail!("cannot read {}: {e}", path.display()),
     };
-    Ok(String::from_utf8_lossy(&bytes)
+    let from_file = String::from_utf8_lossy(&bytes)
         .split('\n')
         .filter_map(|l| line.captures(l))
-        .map(|c| {
-            let key = c[1].to_string();
-            let value = std::env::var(&key)
-                .ok()
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| c[2].trim().to_string());
-            (key, value)
-        })
-        .collect())
+        .map(|c| (c[1].to_string(), c[2].trim().to_string()))
+        .collect::<Vec<_>>();
+    let from_env = std::env::vars().filter(|(k, v)| key.is_match(k) && !v.is_empty());
+    Ok(from_file.into_iter().chain(from_env).collect())
 }
 
 /// A JavaScript pattern's `\w`, `\d`, `\b` and their negations made ASCII, as they are in JavaScript; Rust's are
-/// Unicode, so `é` would end a word and `٣` be a digit. `fancy` spells them for fancy-regex, which takes no
-/// `(?-u)`: classes, and `\b` as lookarounds.
+/// Unicode, so `é` would end a word and `٣` be a digit; `\s` and `\S` take in U+FEFF, as JavaScript's do.
+/// `fancy` spells them for fancy-regex, which takes no `(?-u)`: classes, and `\b` as lookarounds.
 fn ascii_classes(pattern: &str, fancy: bool) -> String {
     const WORD: &str = "A-Za-z0-9_";
     let mut out = String::with_capacity(pattern.len());
@@ -131,6 +128,9 @@ fn ascii_classes(pattern: &str, fancy: bool) -> String {
                     (Some('B'), false, true) => Some(format!(
                         "(?:(?<=[{WORD}])(?=[{WORD}])|(?<![{WORD}])(?![{WORD}]))"
                     )),
+                    (Some('s'), false, _) => Some(r"[\s\x{FEFF}]".into()),
+                    (Some('S'), false, _) => Some(r"[^\s\x{FEFF}]".into()),
+                    (Some('s'), true, _) => Some(r"\s\x{FEFF}".into()),
                     (Some('w'), true, _) => Some(WORD.into()),
                     (Some('d'), true, _) => Some("0-9".into()),
                     (Some('W'), true, false) => Some("[:^word:]".into()),
@@ -230,7 +230,8 @@ impl Rules {
             .collect::<Result<_>>()?;
         // A value after its label, as in `APPLE_TEAM_ID=…`, `${APPLE_API_KEY:-…}` or `--issuer …`: the label
         // is matched in any case, the value only in the shape Apple issues it.
-        let sep = r#"["'\s:={(-]+"#;
+        // U+FEFF too: JavaScript's \s, which this replaced, counts it as a space, and Rust's does not.
+        let sep = r#"["'\s\x{FEFF}:={(-]+"#;
         let labelled: Vec<Labelled> = vec![
             (
                 re(&format!(
@@ -376,7 +377,7 @@ pub fn private(root: &Path) -> Result<()> {
     let hits: Vec<String> = files.iter().flat_map(|f| rules.hits(root, f)).collect();
     if !env_path.exists() {
         println!(
-            "check-private: {} missing, so only the generic patterns ran",
+            "check-private: {} missing, so only the generic patterns and the environment's HL_* values ran",
             env_path.display()
         );
     }

@@ -204,6 +204,11 @@ impl Cmd {
         Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
     }
 
+    /// Runs it and returns how it ended with what it printed, for a caller that reads its exit code.
+    pub fn output(&self) -> Result<std::process::Output> {
+        self.spawn_output(Stdio::piped(), Stdio::piped())
+    }
+
     /// Whether it succeeds, with its output discarded.
     pub fn status(&self) -> bool {
         self.spawn_output(Stdio::null(), Stdio::null())
