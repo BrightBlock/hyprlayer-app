@@ -232,7 +232,7 @@ impl SessionModel {
                     return;
                 }
                 // The harness is up again: an earlier failure to start it no longer holds.
-                self.error = None;
+                self.clear_error(cx);
                 let (replayed, drained) = received(&mut events);
                 self.pump(client, stream_id, events, drained);
                 self.step(cx, |e, ctx| store::attached(e, attach, replayed, ctx));
@@ -244,7 +244,7 @@ impl SessionModel {
                 if self.entry.is_none() {
                     return;
                 }
-                self.error = None;
+                self.clear_error(cx);
                 let (replayed, drained) = received(&mut events);
                 self.pump(client, stream_id, events, drained);
                 self.step(cx, |e, ctx| store::restarted(e, attach, replayed, ctx));
@@ -260,6 +260,7 @@ impl SessionModel {
                 if self.entry.is_none() {
                     return;
                 }
+                self.clear_error(cx);
                 if !live_rewound {
                     cx.emit(SessionNotice::Toast {
                         title: "Rewound the transcript only",
@@ -359,7 +360,7 @@ impl SessionModel {
                 return;
             }
         };
-        self.error = None;
+        self.clear_error(cx);
         if opened.tail_refused {
             self.tail_reads = false;
         }
@@ -379,6 +380,12 @@ impl SessionModel {
         self.keep_unsent(cx);
         self.structural_rev += 1;
         cx.notify();
+    }
+
+    pub(super) fn clear_error(&mut self, cx: &mut Context<Self>) {
+        if self.error.take().is_some() {
+            cx.emit(SessionNotice::ErrorCleared);
+        }
     }
 
     pub(super) fn fail(&mut self, error: WireError) {

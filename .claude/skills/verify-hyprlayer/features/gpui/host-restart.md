@@ -44,7 +44,7 @@ TMPDIR=$R XDG_CACHE_HOME=$R/cache HYPRLAYER_EFFECTS=record $B/hyprlayer-native -
 1. **Installed.**
    - Open Settings → Servers (`settings-nav:servers`). `servers-autostart` is on.
    - The unit: `cat $UF` has `ExecStart="$P/data/server-autostart/start"`, `Restart=on-abnormal`, `RestartSec=5` and `WantedBy=default.target`.
-   - The launcher: `$P/data/server-autostart/start` execs the binary named in `$P/data/server-autostart/target`, which must be `$B/hyprlayer-server` and not a `~/.hyprlayer/server` slot.
+   - The launcher: `$P/data/server-autostart/start` execs the binary named in `$P/data/server-autostart/target`, which must be `$P/data/server-kept/<version>/hyprlayer-server` (kept from `$B/hyprlayer-server`) and not a `~/.hyprlayer/server` slot.
    - `systemctl --user is-enabled $U` prints `enabled`. `is-active` prints `inactive`: the client spawned this server itself.
 2. **Hand the server to systemd.**
    - Quit the client with `{"op":"quit"}`.
@@ -59,7 +59,8 @@ TMPDIR=$R XDG_CACHE_HOME=$R/cache HYPRLAYER_EFFECTS=record $B/hyprlayer-native -
 4. **`systemctl --user restart $U`** (start it first if step 3 left it inactive and the client's own server is stopped). The client reconnects. The PTY tab keeps its key with `exited:null`, and the chat's rows come back (#429).
 5. **systemd alone.** Quit the client, check `$U` is active, then `kill -9 <MainPID>`. Within about 6 s, `MainPID` changes, `NRestarts` rises and `ActiveState` is `active`. Relaunch the client: it attaches with no spawn.
 6. **`systemctl --user stop $U`** with the client open. A clean stop exits 0 and is not restarted, by design. The client shows `lost`: `recovery-message` reads "The server on this machine stopped. Hyprlayer is starting it again." and the button reads "Start it now". Then it spawns its own server and reconnects, which is not a hang. Record what it showed and for how long.
-7. **A hung server.** With `$U` active and the client quit, `kill -STOP <MainPID>`, then launch the client. Within about 10 s (`LOCAL_HELLO`) the hosts dialog shows "The Hyprlayer server on this machine isn't responding." with the remedy `Restart it with systemctl --user restart $U.service.`. A server the client spawned itself, or a run with no service, gets `End it with kill -9 <pid>.` instead. Run the remedy: the client reconnects on its own. `kill -CONT` anything left stopped before Cleanup.
+7. **A hung server.** With `$U` active and the client quit, `kill -STOP <MainPID>`, then launch the client. Within about 10 s (`LOCAL_HELLO`) the hosts dialog shows "The Hyprlayer server on this machine isn't responding." with the remedy `Restart it with systemctl --user restart $U.service.`. A server the client spawned itself, or a run with no service, gets `End it with kill -9 <pid>.` instead. Run the remedy: the client reconnects on its own without showing a transient error. `kill -CONT` anything left stopped before Cleanup.
+8. **Switching off.** With `$U` active and the client open on Settings → Servers, click `servers-autostart` to turn it off. `remove` runs `systemctl --user disable --now $U.service` before deleting the unit file and `server-autostart/`, stopping the unit's server (matching macOS `launchctl bootout`). The client then reconnects by spawning its own server.
 
 - **Pass.** Every step's condition holds. Each disconnect is visible within 200 ms of the next `state` read, and the card carries `recovery-retry`. Nothing hangs past 30 s.
 - **Visual.** The recovery card sits bottom-right, above the toasts, never under the dock or a dialog. The Servers page's detail line names the connected server.

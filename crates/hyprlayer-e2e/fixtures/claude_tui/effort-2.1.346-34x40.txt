@@ -1,0 +1,40 @@
+           Claude Code v2.1.346
+ ▐▛███▛█   Opus 5.5
+▝▜██████▀  Claude Ultra
+ ▝▝   ▝▝   ~/demo
+
+
+❯ /effort
+
+──────────────────────────────────
+  Effort
+
+            ‹ medium ›
+
+   The default effort for this
+   model
+
+          Ultracode  off
+          tab to toggle
+
+  ←/→ to adjust · s to use this
+  session only · enter to save ·
+  esc to cancel
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

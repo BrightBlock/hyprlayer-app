@@ -145,12 +145,20 @@ impl BinaryResolver {
             let Some(shell_path) = capture_login_shell_path(self.shell.as_deref()).await else {
                 return false;
             };
-            let mut segments: Vec<PathBuf> =
-                env::split_paths(&*self.augmented_path.read().await).collect();
-            segments.extend(env::split_paths(&shell_path));
-            let merged = join_deduped(segments);
-
             let mut current = self.augmented_path.write().await;
+            let mut seen = std::collections::HashSet::new();
+            let mut segments: Vec<PathBuf> = env::split_paths(&*current)
+                .filter(|p| !p.as_os_str().is_empty() && seen.insert(p.clone()))
+                .collect();
+            let added: Vec<PathBuf> = env::split_paths(&shell_path)
+                .filter(|p| !p.as_os_str().is_empty() && seen.insert(p.clone()))
+                .collect();
+            if added.is_empty() {
+                return false;
+            }
+            segments.extend(added.iter().cloned());
+            let merged = env::join_paths(&segments)
+                .unwrap_or_else(|_| env::var_os("PATH").unwrap_or_default());
             if *current == merged {
                 return false;
             }
@@ -158,6 +166,8 @@ impl BinaryResolver {
             drop(current);
             self.generation.fetch_add(1, Ordering::SeqCst);
             self.cache.write().await.clear();
+            let added: Vec<String> = added.iter().map(|p| p.display().to_string()).collect();
+            tracing::info!("login shell added to PATH: {}", added.join(", "));
             true
         }
         #[cfg(not(unix))]

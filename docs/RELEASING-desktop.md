@@ -76,9 +76,16 @@ fetch, so a release that was cut but never published has to be resumed or discar
 
 `changelog.json` needs an entry for the new version with a `summary` and at least one note. When it lacks
 one, `cargo xtask changelog-entry` has `claude -p` draft it from the commit messages since the newest tag,
-with the two entries before it as examples. On `promote` it condenses the rc entries instead. In a terminal
-the draft is written to `changelog.json` and the cut stops: edit it, then re-run. If `claude` fails there,
-you get a blank stub to fill in (on `promote`, the newest rc's summary and every rc's notes).
+with the two entries before it as examples. On `promote` it condenses the rc entries instead. The draft is
+kept out of the tree, in `target/desktop-release/changelog/<version>.json` with the commit it was drafted
+from, and the cut inserts it into `changelog.json` only when it commits, as a new first entry with every
+other byte of the file left as it was. A run that stops before then (a failed gate, say) leaves the tree
+clean, so `git pull --ff-only` works. The next run for the same version reuses the kept draft when HEAD is
+still its commit, and drafts again when main moved, since the kept one misses the new commits; the old one
+is moved to `<version>.json.old`. In a terminal the cut stops after a fresh draft: edit the kept file (or
+write the entry in `changelog.json` instead), then re-run. If `claude` fails there, the kept file is a blank
+stub to fill in (on `promote`, the newest rc's summary and every rc's notes). `claude` is found on PATH, or
+in `~/.local/bin/claude`, where its installer puts it and which a plain ssh session's PATH often lacks.
 
 ### Headless
 
@@ -89,8 +96,7 @@ cargo xtask release --yes rc
 The release asks before its first push, so with stdin that is not a terminal it stops at once without
 `--yes`. With `--yes`, or stdin that is not a terminal, the cut does not stop for the changelog either, so
 **the changelog entry is AI-written and nobody reviews it before it ships**. The log prints the entry. An entry you already wrote is used as it is.
-If `claude` is missing, fails, times out or returns an unusable reply, the cut stops and `changelog.json`
-is left alone. The CLI has to be signed in where the script runs. The model is `sonnet`; `CHANGELOG_MODEL`
+If `claude` is missing, fails, times out or returns an unusable reply, the cut stops and nothing is written. The CLI has to be signed in where the script runs. The model is `sonnet`; `CHANGELOG_MODEL`
 picks another.
 
 To see a draft without cutting anything:
@@ -102,14 +108,20 @@ cargo xtask --dry-run changelog-entry 9.9.9 --since v0.9.4   # add --promote to 
 Then it runs `cargo xtask lint` (no unit tests, the private-names check, `affected.toml`, and `check-server-compat`) and the
 gate (`cargo xtask gate` runs it alone): `cargo fmt --check`, clippy for `hyprlayer-client`, `hyprlayer-ui`
 and `hyprlayer-desktop`, one `cargo nextest run` of hyprlayer-e2e's scenarios with the container tier and the
-desktop's ssh sign-in (so it needs Docker), a `packaged` build check, and the GPUI E2E scenarios. One gate runs
-per host at a time (`scripts/gate-lock.pl` shares the same lock): a second one exits at once
+desktop's ssh sign-in (so it needs Docker), a `packaged` build check, and the GPUI E2E scenarios. Every check
+and test tier runs to the end whatever the others did (the nextest runs take `--no-fail-fast`), and the gate
+then fails naming each one that failed, so one attempt shows every failing test; only a build the tiers need
+stops it early. One gate runs per host at a time (`scripts/gate-lock.pl` shares the same lock): a second one
+exits at once
 with the running gate's pid; re-run it once that gate finishes. On the Mac the gate runs on the Linux test
 host (`GATE_HOST=local` runs it here): xtask checks that host's gate lock is free, copies the tree there with
 rsync (git's tracked and unignored files, pruning the rest but the host's own builds) and runs `cargo xtask
 gate --here` over an ssh connection of its own, with keepalives. A pass is recorded per commit in `~/.cache/hyprlayer-release/gate/<sha>`, so a re-run or a resume
 never runs the gate twice on the same code; the cut's own commit (changelog, version, lock) counts as its
-parent's. `--ungated` cuts a release candidate without the gate and records it as ungated, which the
+parent's. Only `cargo xtask gate`, run on the machine that releases (the Mac, even when the gate itself runs
+on the test host), records a pass: `gate --here`, `scripts/gate-tests.sh` and `scripts/e2e.sh` record none,
+however green. To have the release skip its gate, run `cargo xtask gate` at the commit it cuts from first;
+the preflight warns when there is no pass yet, and the release says so when it runs the gate itself. `--ungated` cuts a release candidate without the gate and records it as ungated, which the
 preflight refuses for a stable release; promoting an ungated candidate runs the gate first. Nothing else
 skips it.
 
@@ -124,7 +136,7 @@ public without its commit on main. If main gained a commit while the release bui
 anything is public. Then:
 
 ```sh
-cargo xtask release discard   # drops the unpushed tags and the release commit, keeps changelog.json
+cargo xtask release discard   # drops the unpushed tags and the release commit, keeps the entry in changelog.json
 git pull --ff-only
 cargo xtask release rc        # cut again on the new main
 ```

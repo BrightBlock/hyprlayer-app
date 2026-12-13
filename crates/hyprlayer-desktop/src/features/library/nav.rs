@@ -8,10 +8,10 @@ use gpui::{
     KeyDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     Window,
 };
-use gpui_component::input::Input;
 use gpui_component::Sizable as _;
 use hyprlayer_ui::elevation;
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::input::Input;
 use hyprlayer_ui::rows::{row, Tier};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
