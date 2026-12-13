@@ -284,6 +284,9 @@ impl Glide {
 /// title next to the new-tab button.
 const STRIP_MIN: f32 = 200.0;
 
+/// The new-tab and preview buttons (`32px` each) plus their two `4px` gaps inside the strip's row.
+const STRIP_BUTTONS: f32 = 32.0 * 2.0 + 4.0 * 2.0;
+
 /// `scrollIntoView({ inline: "nearest" })`'s offset for tab `at` of `count`, once the strip has
 /// laid out all of them.
 fn reveal_offset(handle: &gpui::ScrollHandle, at: usize, count: usize) -> Option<f32> {
@@ -833,7 +836,7 @@ impl Navigation {
         }
         let closable = tabs.layout.leaves().len() > 1 || tabs.in_pane(pane).len() > 1;
         // `ScrollableTabStrip` brings the active tab into view when it changes.
-        let scroll = {
+        let (scroll, room) = {
             let count = tabs.in_pane(pane).len();
             let now = cx.background_executor().now();
             let scroller = self
@@ -883,10 +886,11 @@ impl Navigation {
                 }
             }
             let handle = scroller.handle.clone();
+            let room = scroller.room.clone();
             if glides {
                 self.drive_glides(window, cx);
             }
-            handle
+            (handle, room)
         };
         let overflow = |handle: &gpui::ScrollHandle| {
             let (at, span) = (handle.offset().x, handle.max_offset().x);
@@ -895,7 +899,9 @@ impl Navigation {
         // Read before the strip lays out, so it is the last frame's.
         let edges = overflow(&scroll);
         let first = tabs.layout.leaves().first() == Some(&pane);
-        let fit = Some(scroll.bounds().size.width).filter(|w| *w >= gpui::px(1.0));
+        // Cap the active pill to the strip's available room, not `scroll.bounds().size.width`,
+        // which shrink-wraps the tabs and would ratchet a lone tab to its own previous width.
+        let fit = room.get().filter(|w| *w >= gpui::px(1.0));
         let strip: Vec<_> = tabs
             .in_pane(pane)
             .into_iter()
@@ -1129,6 +1135,25 @@ impl Navigation {
                     .child(icon(Key::Close, Size::Sm)),
             )
         });
+        let measure_room = gpui::canvas(
+            move |bounds, window, cx: &mut App| {
+                let next = (bounds.size.width - zpx(STRIP_BUTTONS).to_pixels(window.rem_size()))
+                    .max(gpui::px(0.0));
+                let prev = room.replace(Some(next));
+                let changed = match (prev, next >= gpui::px(1.0)) {
+                    (Some(p), true) => (p - next).abs() > gpui::px(0.5),
+                    (None, true) => true,
+                    (Some(p), false) => p >= gpui::px(1.0),
+                    (None, false) => false,
+                };
+                if changed {
+                    cx.refresh_windows();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
         let sizes = self.pane_sizes.clone();
         let measure = gpui::canvas(
             move |bounds, _, _| {
@@ -1174,11 +1199,13 @@ impl Navigation {
                         // and only then do they yield.
                         .child(
                             div()
+                                .relative()
                                 .flex_1()
                                 .min_w(zpx(STRIP_MIN))
                                 .flex()
                                 .items_center()
                                 .gap(zpx(4.0))
+                                .child(measure_room)
                                 .child(
                                     div()
                                         .relative()

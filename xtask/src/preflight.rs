@@ -2,7 +2,7 @@
 //! the fix for each failure. A cut checks the publish's credentials too, so it never leaves a tag that cannot
 //! be published.
 
-use crate::cmd::{have, Cmd};
+use crate::cmd::Cmd;
 use crate::config::{self, env, Config, Need};
 use crate::files;
 use crate::gate::{self, GateState};
@@ -423,19 +423,66 @@ fn check_changelog(ctx: &Ctx) -> Check {
                     })
             })
         });
-    match (has, have("claude")) {
-        (true, _) => pass("changelog", format!("{new} has its entry")),
-        (false, true) => warn(
+    let version = new.to_string();
+    let kept = crate::changelog::Draft::kept(root, &version);
+    let head = git::head(root).unwrap_or_default();
+    let draft_path = crate::changelog::draft_path(root, &version);
+    let claude = crate::changelog::claude();
+    match (has, kept, &claude) {
+        (true, _, _) => pass("changelog", format!("{new} has its entry")),
+        (false, Some(kept), _) if kept.commit == head && kept.complete() => pass(
             "changelog",
-            format!("{new} has no entry yet: claude -p drafts it"),
+            format!(
+                "{new}'s draft from an earlier run, kept at {}, is for HEAD: the cut reuses it",
+                draft_path.display()
+            ),
+        ),
+        (false, Some(kept), Some(_)) if kept.commit != head => warn(
+            "changelog",
+            format!(
+                "{new}'s kept draft is from {}, and main moved since: claude -p drafts it again",
+                git::short(root, &kept.commit)
+            ),
+            format!(
+                "to ship the kept one, copy it from {} into changelog.json",
+                draft_path.display()
+            ),
+        ),
+        (false, Some(kept), None) if kept.commit != head => fail(
+            "changelog",
+            format!(
+                "{new}'s kept draft is from {}, main moved since, and claude is not found to draft again",
+                git::short(root, &kept.commit)
+            ),
+            claude_fix(),
+        ),
+        (false, Some(_), _) => fail(
+            "changelog",
+            format!("{new}'s draft at {} is incomplete", draft_path.display()),
+            "fill in its \"summary\" and \"notes\", or delete it to draft again",
+        ),
+        (false, None, Some(at)) => warn(
+            "changelog",
+            format!(
+                "{new} has no entry yet: claude -p{} drafts it",
+                match at.is_absolute() {
+                    true => format!(" (at {}, off PATH)", at.display()),
+                    false => String::new(),
+                }
+            ),
             "write it in changelog.json to ship your own words",
         ),
-        (false, false) => fail(
+        (false, None, None) => fail(
             "changelog",
-            format!("{new} has no entry, and claude is not on PATH to draft one"),
-            "write the entry in changelog.json, or put claude on PATH",
+            format!("{new} has no entry, and claude is not found to draft one"),
+            claude_fix(),
         ),
     }
+}
+
+/// The fix when claude is not found: neither on PATH nor in ~/.local/bin, the two places the cut looks.
+fn claude_fix() -> String {
+    "write the entry in changelog.json, or install claude (the cut looks on PATH and in ~/.local/bin/claude)".into()
 }
 
 fn check_server(ctx: &Ctx) -> Check {
@@ -561,15 +608,18 @@ fn check_gate(ctx: &Ctx) -> Check {
                 }
             };
             match probe {
-                Ok(_) => pass(
+                Ok(_) => warn(
                     "gate",
                     format!(
-                        "not run on {short} yet; {} is free to run it",
+                        "no pass recorded for {short} on this machine: the release runs the gate, and {} is free to run it",
                         if gate::remote() {
                             "the Linux test host"
                         } else {
                             "this host"
                         }
+                    ),
+                    format!(
+                        "to have the release skip it, run `cargo xtask gate` here at {short} first: only a pass it records counts (`gate --here`, scripts/gate-tests.sh and e2e.sh record none)"
                     ),
                 ),
                 Err(e) => fail(

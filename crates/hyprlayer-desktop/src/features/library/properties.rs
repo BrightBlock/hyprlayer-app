@@ -9,13 +9,13 @@ use gpui::{
     IntoElement, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, Subscription, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::Sizable as _;
 use hyprlayer_core::docs::vocab::{DocScope, DocStatus, DocType};
 use hyprlayer_ui::brand::mark;
 use hyprlayer_ui::button::{web_button, Look, Scale};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;

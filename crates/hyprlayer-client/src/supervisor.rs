@@ -112,6 +112,38 @@ fn unresponsive(error: &ConnectError) -> bool {
     matches!(error, ConnectError::Io(e) if e.kind() == std::io::ErrorKind::TimedOut)
 }
 
+/// The listening server exited or was killed while the client was waiting for its hello (for
+/// example, mid-restart after `systemctl restart` or `launchctl kickstart -k`).
+fn closed_during_handshake(error: &ConnectError) -> bool {
+    match error {
+        ConnectError::Protocol(detail) => detail == "closed before hello",
+        ConnectError::Io(e) => matches!(
+            e.kind(),
+            std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::BrokenPipe
+                | std::io::ErrorKind::UnexpectedEof
+                | std::io::ErrorKind::ConnectionAborted
+        ),
+        ConnectError::Refused(_) => false,
+    }
+}
+
+/// Connects to a local profile's socket, retrying briefly when the peer drops the connection
+/// before sending its hello so a server being restarted does not surface a transient protocol
+/// error.
+async fn connect_local(app_data_dir: &Path) -> Result<Arc<RpcClient>, ConnectError> {
+    let mut attempt = 0;
+    loop {
+        match client::connect(app_data_dir).await {
+            Err(e) if closed_during_handshake(&e) && attempt < CONNECT_RETRIES => {
+                attempt += 1;
+                tokio::time::sleep(CONNECT_RETRY_DELAY).await;
+            }
+            outcome => return outcome,
+        }
+    }
+}
+
 fn step_aside_failed(app_data_dir: &Path) -> Outcome {
     blocked_on_running_server(
         "The running Hyprlayer server wouldn't step aside for this app.",
@@ -344,7 +376,7 @@ fn replaces_own_build(
 }
 
 async fn connect_local_profile(data_dir: &Path, name: &str) -> Outcome {
-    let mut error = match client::connect(data_dir).await {
+    let mut error = match connect_local(data_dir).await {
         Ok(client) if server_version::fit(client.server_semver()) == Fit::TooOld => {
             AppError::server_unavailable(format!(
                 "The Hyprlayer server for {name} is version {}; this app needs {MIN_SERVER_VERSION} or newer.",
@@ -482,7 +514,7 @@ pub async fn connect_or_spawn(
     app_data_dir: &Path,
     app_log_dir: &Path,
 ) -> Outcome {
-    match client::connect(app_data_dir).await {
+    match connect_local(app_data_dir).await {
         Ok(client) => return Outcome::connected(client),
         Err(ConnectError::Refused(e)) if e.code == "protocol_version_mismatch" => {
             return if e.remedy.is_some() {

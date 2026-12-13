@@ -29,7 +29,6 @@ const DEBOUNCE: Duration = Duration::from_millis(250);
 
 /// What the settled input asks the server for.
 enum Lookup {
-    Empty,
     Number {
         number: u32,
         found: Loaded<Option<PrSummary>>,
@@ -171,15 +170,20 @@ impl AttachPr {
                 _ => {}
             },
         );
-        Self {
+        let mut this = Self {
             services,
             workstream,
             input,
-            lookup: Lookup::Empty,
+            lookup: Lookup::Search {
+                query: String::new(),
+                found: Loaded::Loading,
+            },
             attach: Attach::Idle,
             _debounce: None,
             _subscription: subscription,
-        }
+        };
+        this.fetch(cx);
+        this
     }
 
     fn attaching(&self) -> bool {
@@ -197,7 +201,6 @@ impl AttachPr {
     fn settle(&mut self, cx: &mut Context<Self>) {
         let query = self.input.read(cx).value().trim().to_string();
         let lookup = match pr_number(&query) {
-            _ if query.is_empty() => Lookup::Empty,
             Some(number) => Lookup::Number {
                 number,
                 found: Loaded::Loading,
@@ -208,7 +211,6 @@ impl AttachPr {
             },
         };
         let same = match (&self.lookup, &lookup) {
-            (Lookup::Empty, Lookup::Empty) => true,
             (Lookup::Number { number: a, .. }, Lookup::Number { number: b, .. }) => a == b,
             (Lookup::Search { query: a, .. }, Lookup::Search { query: b, .. }) => a == b,
             _ => false,
@@ -225,7 +227,6 @@ impl AttachPr {
     fn fetch(&mut self, cx: &mut Context<Self>) {
         let id = self.workstream.clone();
         match &self.lookup {
-            Lookup::Empty => {}
             Lookup::Number { number, .. } => {
                 let number = *number;
                 self.services.call(
@@ -356,11 +357,6 @@ impl AttachPr {
     fn results(&self, cx: &mut Context<Self>) -> AnyElement {
         let failed = matches!(self.attach, Attach::Failed(_));
         match &self.lookup {
-            Lookup::Empty => note(
-                "attach-pr-hint",
-                "Search by title, or enter a PR number.".into(),
-                cx,
-            ),
             Lookup::Number {
                 found: Loaded::Loading,
                 ..

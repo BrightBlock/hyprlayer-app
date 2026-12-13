@@ -393,18 +393,19 @@ impl Tour {
                 // GPUI text's min-content is its unwrapped width, so without `min_w_0` nothing shrinks.
                 .child(
                     div()
+                        .flex_1()
                         .min_w_0()
                         .typed(Type::Meta)
                         .text_color(t.ink_dim)
                         .child(try_it.waiting),
                 )
-                .child(div().flex_1())
                 .child(tracked(
                     "tour-try-skip",
                     div()
                         .id("tour-try-skip")
                         .relative()
-                        .min_w_0()
+                        .flex_none()
+                        .whitespace_nowrap()
                         .typed(Type::Meta)
                         .text_color(t.ink_dim)
                         .underline()

@@ -11,7 +11,6 @@ use gpui::{
     IntoElement, KeyDownEvent, ListState, MouseButton, MouseDownEvent, ParentElement as _, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
 };
-use gpui_component::input::Input;
 use gpui_component::Sizable as _;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::docs::vocab::{DocScope, DocStatus, DocType};
@@ -20,6 +19,7 @@ use hyprlayer_ui::brand::mark;
 use hyprlayer_ui::button::icon_button;
 use hyprlayer_ui::elevation;
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::input::Input;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::pick;
 use hyprlayer_ui::select::{select, Choice};
