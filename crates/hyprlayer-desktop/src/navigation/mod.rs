@@ -1512,6 +1512,7 @@ impl Navigation {
                             tab.spec.picks = picks;
                         }
                         tab.spec.mode = update.mode.or(tab.spec.mode);
+                        tab.spec.session = update.session.or(tab.spec.session.take());
                         if let Some(dismissed) = update.nudge_dismissed {
                             tab.spec.handoff_nudge_dismissed = dismissed;
                         }
@@ -1527,6 +1528,7 @@ impl Navigation {
                         tab.spec.key = None;
                         tab.spec.adopted = false;
                         tab.spec.origin = None;
+                        tab.spec.session = None;
                     }
                     None
                 }

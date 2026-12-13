@@ -285,11 +285,12 @@ impl TerminalView {
             }),
         ];
         let detected = watches(&kind).then(AgentState::default);
+        let session = place.as_ref().and_then(|p| p.spec.session.clone());
         Self {
             kind,
             launch: PtyLaunchSession::default(),
             launched: None,
-            session: None,
+            session,
             place,
             connection,
             io,

@@ -125,6 +125,12 @@ pub fn harness_of(engine_id: &str) -> Option<Harness> {
     }
 }
 
+/// Whether `session_exists` can find this engine's conversations on disk. One it can't (opencode
+/// keeps them in its own database) resumes the session its agent last reported.
+pub fn checks_session_on_disk(engine_id: &str) -> bool {
+    matches!(engine_id, "claude-code" | "codex" | "antigravity")
+}
+
 /// Whether a fresh launch without a session id needs a `codex exec` mint first.
 pub fn mints_via_exec(engine_id: &str) -> bool {
     engine_session(engine_id).mode == SessionMode::ExecMint

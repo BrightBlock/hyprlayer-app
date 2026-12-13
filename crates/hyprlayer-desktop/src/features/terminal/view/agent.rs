@@ -9,7 +9,7 @@ use crate::features::terminal::detect::{self, AgentState};
 use crate::features::terminal::kind;
 use crate::navigation::{ShellServices, Toast, Tone};
 use crate::notifications;
-use crate::tabs::kinds::{self, Change};
+use crate::tabs::kinds::{self, Change, TabUpdate};
 
 /// An agent PTY, whose state its output tells while no hooks report it.
 pub(super) fn watches(kind: &Kind) -> bool {
@@ -76,7 +76,9 @@ impl TerminalView {
         } = event
         {
             if self.terminal.as_deref() == Some(terminal_id.as_str()) {
-                self.follow_session(provider_session_id.as_deref());
+                if let Some(session) = provider_session_id {
+                    self.follow_session(session, cx);
+                }
                 if *state != PtyAgentState::Exited {
                     self.come_back(cx);
                 }
@@ -101,7 +103,9 @@ impl TerminalView {
                 .find(|a| a.terminal_id == terminal && a.state != PtyAgentState::Exited);
             if let Some(a) = agent {
                 let _ = this.update(cx, |this, cx| {
-                    this.follow_session(a.provider_session_id.as_deref());
+                    if let Some(session) = &a.provider_session_id {
+                        this.follow_session(session, cx);
+                    }
                     this.come_back(cx);
                     if a.hooked {
                         this.reported_state(&a.engine_id, a.state, cx)
@@ -114,9 +118,22 @@ impl TerminalView {
 
     /// `/clear` and codex's `/new` move the agent to another conversation, which a Restart
     /// resumes; once its agent stops, the server lists it nowhere to say so.
-    fn follow_session(&mut self, reported: Option<&str>) {
-        if let Some(session) = reported {
-            self.session = Some(session.to_string());
+    /// The tab keeps it too, so a Restart after this client restarts still resumes it.
+    pub(super) fn follow_session(&mut self, session: &str, cx: &mut Context<Self>) {
+        if self.session.as_deref() == Some(session) {
+            return;
+        }
+        self.session = Some(session.to_string());
+        if let Some(place) = self.place.as_mut() {
+            place.spec.session = self.session.clone();
+            kinds::update(
+                place,
+                TabUpdate {
+                    session: self.session.clone(),
+                    ..Default::default()
+                },
+                cx,
+            );
         }
     }
 
