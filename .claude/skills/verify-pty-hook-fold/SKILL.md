@@ -332,7 +332,12 @@ A new codex sits at Starting (`LaunchSettles`):
     desktop's theme: a shaded box with no rules (tmux, 2026-12-12), which
     the rule-only read missed, so finding 10's and 11's embedded screen
     paths missed it too. Was `PtySessionRow-codex.LaunchSettles` and
-    `-codex-embedded.LaunchSettles`.
+    `-codex-embedded.LaunchSettles`. A resume over its app-server is
+    watched too, but only for codex's "open in another app" panel (another
+    process holds the thread's writer lock): while it shows, the launch
+    reads a startup prompt (needs-you), and `codex_ready` reads no composer
+    under it; once `r` clears it, the remote re-subscribes for the loaded
+    thread (`thread_started`), which idles it.
 
 The GPUI feature map's spot check of `2d32b3520` (`PtyReopen`):
 

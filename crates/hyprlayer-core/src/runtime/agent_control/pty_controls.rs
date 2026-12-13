@@ -869,10 +869,19 @@ pub(super) fn ready(rows: &[String]) -> bool {
 /// (0.174) rules the composer off only when the terminal leaves its background unknown; given
 /// one, as a desktop's theme answers, it shades the box instead.
 pub(super) fn codex_ready(rows: &[String]) -> bool {
+    !codex_open_elsewhere(rows)
+        && rows
+            .iter()
+            .rev()
+            .find_map(|row| row.strip_prefix('›'))
+            .is_some_and(|rest| !rest.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// codex's panel for a thread another process holds, over the transcript and its past `›`
+/// prompts; `r` retries the load (0.174).
+pub(super) fn codex_open_elsewhere(rows: &[String]) -> bool {
     rows.iter()
-        .rev()
-        .find_map(|row| row.strip_prefix('›'))
-        .is_some_and(|rest| !rest.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+        .any(|row| row.contains("This conversation is open in another app"))
 }
 
 /// `ready` for a box a multi-line paste may have grown: a `❯` line under a rule, nothing over it.

@@ -15,7 +15,7 @@ use tokio::sync::broadcast;
 use super::claude_tasks::ClaudeTaskTail;
 use super::codex_remote::CodexRemote;
 use super::links::AgentLinks;
-use super::pty_controls::{codex_ready, footer_mode, ready};
+use super::pty_controls::{codex_open_elsewhere, codex_ready, footer_mode, ready};
 use super::rollout::RolloutTail;
 use super::TokenGuard;
 use crate::codex::protocol::plan_events;
@@ -56,6 +56,10 @@ const FOOTER_FOLLOW: Duration = Duration::from_millis(1500);
 const FOOTER_COALESCE: Duration = Duration::from_millis(100);
 const FLUSH_WAIT: Duration = Duration::from_secs(2);
 const APP_SERVER_GRACE: Duration = Duration::from_secs(2);
+/// Past `CodexRemote`'s SIGKILL and the PTY's drain, so only a process the kernel can't end outlasts it.
+const LET_GO_WAIT: Duration = Duration::from_secs(10);
+/// How long a crashed server's app-servers, killed at startup, get to exit before the restore.
+const REAPED_EXIT_WAIT: Duration = Duration::from_secs(2);
 
 pub(crate) struct PtyLaunchEntry {
     pub agent: PtyAgent,
@@ -177,6 +181,46 @@ pub struct PtyAgents {
     stopping: AtomicBool,
     /// Stored agents ended on purpose, newest last, so a later message says why it can't resume.
     ended: Mutex<VecDeque<(String, Ended)>>,
+    /// Ended codexes until they exit: each holds its thread's writer lock until then.
+    holders: Mutex<Vec<Holder>>,
+}
+
+/// codex (0.174) takes `$CODEX_HOME/thread-writer-locks/<thread>.lock` with `flock` in whichever
+/// process loads the thread: the app-server of a TUI over `--remote`, or an embedded TUI itself. A
+/// resume that loads it while another process still holds it lands on "This conversation is open
+/// in another app".
+#[derive(Clone)]
+struct Holder {
+    thread: String,
+    session: Arc<PtySession>,
+    remote: Option<Arc<CodexRemote>>,
+}
+
+impl Holder {
+    fn of(entry: &Entry) -> Option<Self> {
+        let remote = entry.remote.clone();
+        let thread = entry
+            .agent
+            .provider_session_id
+            .clone()
+            .or_else(|| remote.as_ref().and_then(|r| r.thread_id()))?;
+        (entry.agent.engine_id == CODEX_ENGINE).then(|| Self {
+            thread,
+            session: entry.session.clone(),
+            remote,
+        })
+    }
+
+    fn gone(&self) -> bool {
+        self.session.released() && self.remote.as_ref().is_none_or(|r| r.has_exited())
+    }
+
+    async fn exited(&self) {
+        self.session.wait_exited().await;
+        if let Some(remote) = &self.remote {
+            remote.wait_exited().await;
+        }
+    }
 }
 
 /// Remembered per server run; a restart forgets them.
@@ -252,6 +296,31 @@ impl PtyAgents {
             empty_reply_cache: Mutex::new(HashSet::new()),
             stopping: AtomicBool::new(false),
             ended: Mutex::new(VecDeque::new()),
+            holders: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Before a launch resumes `thread`: every ended codex that held it has exited, so the
+    /// resume's own process can take its writer lock.
+    pub(crate) async fn let_go(&self, thread: &str) {
+        let held: Vec<Holder> = {
+            let mut holders = lock(&self.holders);
+            holders.retain(|h| !h.gone());
+            holders
+                .iter()
+                .filter(|h| h.thread == thread)
+                .cloned()
+                .collect()
+        };
+        for holder in held {
+            if tokio::time::timeout(LET_GO_WAIT, holder.exited())
+                .await
+                .is_err()
+            {
+                tracing::warn!(
+                    "codex thread {thread}: an ended codex still held it after {LET_GO_WAIT:?}"
+                );
+            }
         }
     }
 
@@ -457,6 +526,11 @@ impl PtyAgents {
         };
         if let Some(remote) = &entry.remote {
             remote.stop();
+        }
+        if let Some(holder) = Holder::of(&entry).filter(|h| !h.gone()) {
+            let mut holders = lock(&self.holders);
+            holders.retain(|h| !h.gone());
+            holders.push(holder);
         }
         if entry.agent.state != PtyAgentState::Exited {
             entry.agent.state = PtyAgentState::Exited;
@@ -733,11 +807,14 @@ impl PtyAgents {
     }
 
     /// codex (0.174) fires no hook before a session's first prompt, at launch or on an embedded
-    /// resume, so its composer on screen is the TUI up: `Starting` goes `Idle`.
-    pub(crate) fn watch_codex_tui(self: &Arc<Self>, terminal_id: &str) {
-        let Some(screen) = lock(&self.entries)
+    /// resume, so its composer on screen is the TUI up: `Starting` goes `Idle`. A resume over its
+    /// app-server waits for the loaded thread instead (`composer_idles` false), and its TUI draws
+    /// the composer before it learns the thread is held. Until either, a thread another process
+    /// holds asks the person to retry it.
+    pub(crate) fn watch_codex_tui(self: &Arc<Self>, terminal_id: &str, composer_idles: bool) {
+        let Some((screen, remote)) = lock(&self.entries)
             .get(terminal_id)
-            .map(|e| e.session.screen())
+            .map(|e| (e.session.screen(), e.remote.clone()))
         else {
             return;
         };
@@ -745,14 +822,32 @@ impl PtyAgents {
         let id = terminal_id.to_string();
         tokio::spawn(async move {
             let deadline = Instant::now() + COMPOSER_WAIT;
-            while !screen.rows().is_some_and(|rows| codex_ready(&rows)) {
-                if Instant::now() >= deadline || !lock(&agents.entries).contains_key(&id) {
+            let mut held_elsewhere = false;
+            while agents.starting(&id) && Instant::now() < deadline {
+                let rows = screen.rows();
+                let elsewhere = rows.as_deref().is_some_and(codex_open_elsewhere);
+                if elsewhere != held_elsewhere {
+                    held_elsewhere = elsewhere;
+                    agents.startup_prompt(&id, elsewhere);
+                    // Its wait for the loaded thread may have run out on the retry screen.
+                    if let Some(remote) = remote.as_ref().filter(|_| !elsewhere) {
+                        remote.subscribe();
+                    }
+                }
+                if composer_idles && rows.as_deref().is_some_and(codex_ready) {
+                    agents.tui_up(&id);
                     return;
                 }
                 tokio::time::sleep(COMPOSER_POLL).await;
             }
-            agents.tui_up(&id);
         });
+    }
+
+    /// Still coming up: `Starting`, or at a prompt it shows before its session starts.
+    fn starting(&self, terminal_id: &str) -> bool {
+        lock(&self.entries)
+            .get(terminal_id)
+            .is_some_and(|e| e.agent.state == PtyAgentState::Starting || e.startup_prompt)
     }
 
     /// The composer shows, so no startup prompt is over it any more either.
@@ -1750,15 +1845,31 @@ fn fold_status(agent: &mut PtyAgent, signal: &AgentSignal, hook_mode: bool) {
     }
 }
 
-/// Ends the app-servers a crashed server left, by their pid files, then drops their sockets.
+/// Ends the app-servers a crashed server left, by their pid files, and waits for them to exit
+/// (each holds its thread's writer lock until then, which the restore resumes), then drops their
+/// sockets.
 fn prune_app_servers(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     let paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     let has = |path: &Path, ext: &str| path.extension().is_some_and(|e| e == ext);
-    for pid_file in paths.iter().filter(|p| has(p, "pid")) {
-        crate::process::orphan::reap_now(pid_file);
+    let reaped: Vec<u32> = paths
+        .iter()
+        .filter(|p| has(p, "pid"))
+        .filter_map(|pid_file| crate::process::orphan::reap_now(pid_file))
+        .collect();
+    let deadline = Instant::now() + REAPED_EXIT_WAIT;
+    // A zombie's command line reads empty: it has exited, and its locks went with it.
+    let running = |pid: &u32| crate::process::orphan::cmdline(*pid).is_some_and(|c| !c.is_empty());
+    while reaped.iter().any(running) {
+        if Instant::now() >= deadline {
+            tracing::warn!(
+                "a reaped codex app-server was still running after {REAPED_EXIT_WAIT:?}"
+            );
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
     for socket in paths.iter().filter(|p| has(p, "sock")) {
         if let Err(e) = std::fs::remove_file(socket) {

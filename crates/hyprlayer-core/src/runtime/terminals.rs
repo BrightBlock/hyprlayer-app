@@ -492,6 +492,15 @@ impl TerminalService<'_> {
         };
         let (superseded_nudge, superseded) =
             superseded.map_or((None, None), |s| (s.nudge, Some(s.row)));
+        // Whatever this conversation's last process was, superseded or restarted, has let go of it.
+        if let Some(sid) = req
+            .session
+            .session_id
+            .as_deref()
+            .filter(|_| req.session.resume)
+        {
+            self.runtime.pty_agents.let_go(sid).await;
+        }
         let mode = match &req.lineage {
             Some(lineage) => lineage.mode,
             None if req.session.bypass => PermissionMode::BypassPermissions,
@@ -814,8 +823,11 @@ impl TerminalService<'_> {
             spawn::send_first_prompt(self.runtime.pty_agents.clone(), &terminal_id, text);
         }
         // A resume with its app-server learns its thread loaded instead (CodexRemote::resume).
-        if hooked_codex && !(remote.is_some() && session.resume) {
-            self.runtime.pty_agents.watch_codex_tui(&terminal_id);
+        if hooked_codex {
+            let composer_idles = !(remote.is_some() && session.resume);
+            self.runtime
+                .pty_agents
+                .watch_codex_tui(&terminal_id, composer_idles);
         }
         #[cfg(unix)]
         if let Some(remote) = remote {
