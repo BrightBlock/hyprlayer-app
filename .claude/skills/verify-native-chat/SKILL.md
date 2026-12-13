@@ -103,6 +103,14 @@ the same) and the same rule names, so each rule is checked per provider.
   (`live_on_current_settings`): an idle Lead whose rules changed, or that a person
   asked to restart, is killed and relaunched with resume under the Lead lock
   (`ReloadKill`, `ReloadUp`, up to `MaxReloads`), and that relaunch can fail.
+- `StartCrashes.tla` covers one composer session whose harness binary exits
+  before it comes up (no `Init`), for any harness: the desktop's queue resending
+  on every exit (`hand_back`, `flush_queued_message`, a resume), `launch_driver`'s
+  `wait_out_start_crashes`, `spawn_relay` counting a crash before `Init` and
+  writing the failed-start card at the limit, a person fixing the binary, and a
+  person's Retry or send (`RestartSession`'s `retry_start`).
+  `StartCrashes-main.cfg` (`Guarded = FALSE`) is the code before the guard, and
+  breaks `StormBounded`.
 
 ## The rules
 
@@ -122,6 +130,10 @@ first eight; "the harness" is claude, codex or OpenCode.
 | `SessionTurns.ResolvedOnce` | An ask's resolution reaches the log once, whoever answered it. | A card answered here and elsewhere at once records two answers. |
 | `InterruptSafe` | After an interrupt, a live session settles idle: no turn, no held echo, no open ask. | Stop leaves the session looking busy, so the next message does not go out. |
 | `InterruptHonored` | An interrupt is never dropped while a message sent before it is still to run (codex: while codex runs or is about to run a turn the driver has no id for). | You press stop and the turn runs to the end anyway. |
+| `StartCrashes.StormBounded` | The queue's resends relaunch a harness that keeps exiting before it comes up at most `START_CRASH_LIMIT` (3) times before a person retries. | A crash storm: one queued message relaunches a broken `claude` 80 times a second, each adding a "Session crashed" row. |
+| `StartCrashes.StopShown` | Once launches stop, the failed-start card is in the log. | The session goes quiet with no word of why, and no Retry. |
+| `StartCrashes.MessageKept` | Until a harness takes it, the message waits in the queue. | The message you sent to a broken harness is gone once it is fixed. |
+| `StartCrashes.NoDoubleSend` | The harness takes the message at most once. | After the fix and a Retry, the message runs twice. |
 | `RestartWake.WakeBounded` | A session cut off mid-turn is woken at most `MAX_RESTART_RESUMES` (3) times before it finishes a turn. | A crash loop: every restart wakes the session again. |
 | `RestartWake.NoWakeWhenArchived` | No restart wake starts a harness in an archived workstream. | An archived workstream's agent comes back and works in a worktree the user put away. |
 | `RestartWake.NoWakeWhenPersonStopped` | No restart wake starts a harness a person stopped (`sessions.person_stopped_at`). | An agent you stopped comes back after a server restart and carries on. |
@@ -205,7 +217,7 @@ from `expected.txt`,** after `check.sh` finishes and as the host's one heavy job
 a pass of a large model it only reruns TLC on one worker and draws nothing. Give it the spec, its
 `.cfg`, and the view module beside it (`SessionTurns-view.ts`,
 `CodexTurns-view.ts`, `OpenCodeTurns-view.ts`, `RestartWake-view.ts`, `PtyResume-view.ts`,
-`SessionSync-view.ts`), which labels the states and steps
+`SessionSync-view.ts`, `StartCrashes-view.ts`), which labels the states and steps
 in the user's words. Add a label there for any new action. It prints each broken
 rule as its shortest path in plain words. Use it for the report, not as the
 verdict: past the first break it bounds each run at 100,000 states and lists
@@ -615,6 +627,17 @@ When one of these is fixed in the code, change the model to match, run
     still drops it. The model covers both stops and the refusal; no automated
     test drives them in codex/driver.rs.
 
+34. **Fixed (reproduced live): `StartCrashes.StormBounded`: a harness that exits at start relaunched in a storm.**
+    `StartCrashes-main.cfg` (`Guarded = FALSE`) breaks it in 8 steps: the
+    queue resumes, the harness exits before `Init`, and so on, past the limit.
+    Each exit handed the queued message back, the idle view flushed it, the
+    resume relaunched the harness, and nothing remembered the crashes. A
+    live check saw 165 launches in two bursts from one queued send to a
+    `claude` that exits 1. `launch_driver` now waits out the crashes before
+    `Init` the relay counts and refuses at three; a person's Retry or send
+    goes through `RestartSession`, which forgets them. The expected FAIL in
+    `expected.txt` is that config.
+
 ## The GPUI client's desktop side
 
 Until G15 two desktops implement the models' desktop steps: the Tauri webview's
@@ -814,6 +837,18 @@ ask, or what reports the server's death.
 | `PersonStop` | `kill_session` from a connection with no agent token → `SessionService::stop_by_person`: `set_session_person_stopped`, then the kill through the actor (`SessionActors::cut`, as `Interrupt`) (Stop's escalation is `force_stop_session`, which sets no mark) |
 | `StoreExit` | the kill's `Exited` through the relay to the row; a restart before it leaves the row working, so `settle_stale_sessions` queues a wake |
 | `PersonResume` | `ResumeSession` under the op lock → `launch_driver`, which clears the mark after `held::resend`. `wake_one` reads the mark under the same lock (`WakerWake`); a read in `check` alone fails `NoWakeWhenPersonStopped` in 5 steps: restart, you resume, the waker checks, you stop, the waker wakes it |
+
+`StartCrashes.tla`:
+
+| Model action | Code (at the sync commit) |
+|---|---|
+| `ClientResume` | the desktop's queue flush on an idle, detached view (`flush_queued_message` → `deliver_message` → `resume`, store/delivery.rs) → `ResumeSession` → `SessionService::launch` → `launch_driver`, whose `wait_out_start_crashes` (service.rs) pauses 1 s, then 2 s, and refuses at the limit with `harness_crashed_at_start`; `attach_failed` puts a queued message back at the head of the queue |
+| `ClientSend` | the flush on an attached, idle view: `deliver_message`'s direct send |
+| `HarnessCrash` | the harness exits before `Init`; `spawn_relay` counts it (`SessionRegistry::crashed_at_start`) and at the limit sends the failed-start `Exited` (`failure_notice`); the desktop's `handed_back_by` returns the message to the queue |
+| `HarnessUp` | the relay sees `Init` (`forget_start_crashes`) |
+| `HarnessTakes` | the harness reads the message and echoes it |
+| `FixBinary` | a person fixes the binary or its sign-in (`set_binary_override`, a login) |
+| `PersonRetry` | Retry on the failed-start card (`retry_auth` → `restart`, store/controls.rs) or a send on a detached view whose last row is that card (`send_message`, store/delivery.rs) → `RestartSession` → `retry_start`, then `launch` |
 
 `SessionSync.tla`:
 

@@ -96,7 +96,8 @@ impl Transcript {
                 cwd: Some(&self.cwd),
             },
             harness_label: harness_label(entry.harness),
-            auth_open: store::open_auth_prompt(&entry.view),
+            auth_open: store::open_auth_prompt(&entry.view)
+                .or_else(|| store::open_failed_start(&entry.view)),
             compacting: entry.view.compacting,
             agents: lines.as_ref(),
         };

@@ -5,11 +5,12 @@ use hyprlayer_core::{SessionEvent, SessionState};
 use hyprlayer_proto::WireError;
 
 use super::super::sync::{author_of, SyncInput, SyncState, TurnAuthor};
+use super::controls::{open_failed_start, restart};
 use super::restore::resume;
 use super::sync::{pull_now, sync_input};
 use super::{
     is_busy, is_working, stamp, Ctx, Deferred, Effect, Fold, HandBack, Later, Link, Outgoing, Pull,
-    QueuedMessage, SendBase, SendHow, SessionEntry, Until,
+    QueuedMessage, Relaunch, SendBase, SendHow, SessionEntry, Until,
 };
 
 pub fn handed_back_by(event: &SessionEvent) -> Option<HandBack> {
@@ -210,6 +211,11 @@ pub fn send_message(
     ctx: &Ctx,
 ) -> Vec<Effect> {
     entry.stopped = false;
+    // A person's message retries a failed start; only a restart relaunches it once the server has
+    // stopped relaunching it for queued sends.
+    if !entry.live && entry.link == Link::Detached && open_failed_start(&entry.view).is_some() {
+        return restart(entry, Relaunch::default(), Some(message));
+    }
     if entry.link == Link::Attached && is_busy(&entry.view) {
         if steer && steers_into(entry) {
             return steer_message(entry, message, false, ctx);
@@ -547,8 +553,9 @@ pub(super) fn resolve(entry: &mut SessionEntry, until: Until, ctx: &Ctx) -> Vec<
     effects
 }
 
-/// The resume they waited on failed: a flush's message keeps its place, a send goes back.
-pub(super) fn abandon_resumed(entry: &mut SessionEntry) -> Vec<Effect> {
+/// The resume they waited on failed: a flush's message keeps its place, a send goes back. A
+/// harness that keeps exiting at start keeps them all queued for the Retry that relaunches it.
+pub(super) fn abandon_resumed(entry: &mut SessionEntry, keep: bool) -> Vec<Effect> {
     let (due, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut entry.deferred)
         .into_iter()
         .partition(|d| d.until == Until::Resumed);
@@ -560,6 +567,10 @@ pub(super) fn abandon_resumed(entry: &mut SessionEntry) -> Vec<Effect> {
                 entry.flushing = false;
                 entry.queued.insert(0, d.message);
             }
+            _ if keep => entry.queued.push(QueuedMessage {
+                undelivered: true,
+                ..d.message
+            }),
             _ => returned.push(d.message),
         }
     }
