@@ -30,8 +30,8 @@ use crate::features::session::kept::Kept;
 use crate::features::session::live;
 use crate::features::session::model::Watch;
 use crate::features::session::tab::{SessionTab, SessionTabs};
+use crate::features::terminal;
 use crate::features::tour::Tour;
-use crate::features::{terminal, web};
 use crate::io::Io;
 use crate::keymap::{Dismiss, HelpResumeTour, HelpTour, HelpWhatsNew};
 use crate::navigation::toast::Composers;
@@ -220,7 +220,7 @@ impl Desktop {
             cx,
         );
         terminal::register(connection.clone(), io.clone(), cx);
-        web::register(cx);
+        navigation.update(cx, |n, cx| n.drop_unknown_tabs(cx));
         let tour = cx.new(|cx| {
             let (n, c, b) = (navigation.clone(), connection.clone(), bootstrap.clone());
             Tour::new(&config_dir, release, &io, n, c, b, cx)

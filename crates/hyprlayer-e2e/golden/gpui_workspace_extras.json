@@ -205,23 +205,6 @@
       "guards": [
         {
           "evidence": {
-            "open": [
-              "Open in browser"
-            ],
-            "reload": [
-              "Reload"
-            ]
-          },
-          "guard": "Reload and Open in browser, as WebPreviewTab's titles",
-          "ok": true
-        }
-      ],
-      "step": "the web preview's Reload and Open in browser carry their titles"
-    },
-    {
-      "guards": [
-        {
-          "evidence": {
             "views": []
           },
           "guard": "the view is held while the workstream is live, and gone once it is archived",

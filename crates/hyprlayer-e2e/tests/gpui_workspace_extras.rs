@@ -1,6 +1,6 @@
 //! Workspace extras against the real server: Remote Control's three tooltips, the Lead split's
 //! live resize and clamp, the session badges' tooltips, the scripts dock's tooltips, ⌘⇧B from a
-//! focused dock shell, the dock strip's start after a move, the web preview's tooltips, and an
+//! focused dock shell, the dock strip's start after a move, and an
 //! archived workstream's dock view going.
 //! Needs `--features gpui`.
 // windows: the agent is a `#!/bin/sh` stub.
@@ -488,28 +488,6 @@ fn gpui_workspace_extras() {
     shell.click("scripts-dock:position");
     shell.wait(SETTLE, |d| scripts(d)["position"] == json!("right"));
     shell.resize(1440.0, 900.0);
-
-    j.step("the web preview's Reload and Open in browser carry their titles");
-    let pane = shell.dump()["shell"]["tabs"]["focused"]
-        .as_u64()
-        .unwrap_or(1);
-    shell.click(&format!("tab-preview:{pane}"));
-    let tab = shell.dump()["shell"]["tabs"]["panes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|p| p["id"] == json!(pane))
-        .and_then(|p| p["active"].as_u64())
-        .unwrap_or_default();
-    let reload_id = format!("web-reload:{tab}");
-    let (web, _) = shell.wait(SETTLE, |d| painted(d, &reload_id));
-    let reload = hover_tips(&mut shell, &reload_id);
-    let open = hover_tips(&mut shell, &format!("web-open:{tab}"));
-    j.guard(
-        "Reload and Open in browser, as WebPreviewTab's titles",
-        web && reload == ["Reload"] && open == ["Open in browser"],
-        json!({ "reload": reload, "open": open }),
-    );
 
     j.step("archiving the workstream drops its dock view");
     let (kept, _) = shell.wait(SETTLE, |d| {

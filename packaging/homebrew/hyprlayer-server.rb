@@ -7,7 +7,7 @@
 # ASCII only: Tailwind v4's oxide Ruby pre-processor aborts on a non-ASCII .rb.
 class HyprlayerServer < Formula
   desc "Hyprlayer runtime as a headless server, reached over a local socket or SSH"
-  homepage "https://brightblock.ai/hyprlayer"
+  homepage "https://www.hyprlayer.dev"
   version "@VERSION@"
   license :cannot_represent
 

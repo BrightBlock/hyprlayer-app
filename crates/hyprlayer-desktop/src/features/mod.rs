@@ -25,7 +25,6 @@ pub(crate) mod statusbar;
 pub(crate) mod system;
 pub mod terminal;
 pub mod tour;
-pub(crate) mod web;
 pub mod workshop;
 pub(crate) mod workstreams;
 
