@@ -44,6 +44,8 @@ const MORE_FOOTERS: [&str; 2] = [
     "Enter to expand · Esc to cancel",
     "Enter to collapse · Esc to cancel",
 ];
+/// The most rows a footer wraps onto: 2.1.345's `/effort` footer takes three at 34 columns.
+const FOOTER_ROWS: usize = 3;
 const MODEL_TITLE: &str = "Select model";
 const SWITCH_DIALOG: &str = "Switch model?";
 const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -1139,10 +1141,22 @@ fn answered_elsewhere() -> CoreError {
     }
 }
 
+/// A prompt's or picker's key hints, on its footer: the last non-blank rows, so a reply quoting
+/// them above the input box doesn't count.
 pub(super) fn covered(rows: &[String]) -> bool {
+    let footer = footer_rows(rows);
     ["Enter to confirm", "Esc to cancel"]
         .iter()
-        .any(|hint| rfind_wrapped(rows, hint).is_some())
+        .any(|hint| rfind_wrapped(footer, hint).is_some())
+}
+
+/// The rows from the last `FOOTER_ROWS` non-blank one down.
+fn footer_rows(rows: &[String]) -> &[String] {
+    let start = (rows.iter().enumerate().rev())
+        .filter(|(_, r)| !r.trim().is_empty())
+        .nth(FOOTER_ROWS - 1)
+        .map_or(0, |(at, _)| at);
+    &rows[start..]
 }
 
 fn is_rule(row: &str) -> bool {
