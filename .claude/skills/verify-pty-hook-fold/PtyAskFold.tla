@@ -14,7 +14,8 @@
 (* embedded one has its composer read off the screen by the settle. Until its     *)
 (* first hook, the server watches a codex's screen (watch_codex_tui): its composer *)
 (* is the TUI up, and a dialog codex draws over it a moment later (CodexDialog:   *)
-(* folder trust, hook review) is a startup prompt for the person.                 *)
+(* folder trust, hook review) is a startup prompt for the person. A claude with   *)
+(* no first prompt owed is watched the same way (watch_claude_startup).           *)
 EXTENDS Integers, Sequences, FiniteSets
 
 CONSTANTS
@@ -206,14 +207,18 @@ StartupPoll ==
 \* watch_codex_tui, pty_agents.rs: until codex's first hook, each poll reads its screen. A dialog
 \* (codex_dialog: a numbered choice where the composer was; an approval is one too) is a startup
 \* prompt, the composer (codex_ready) ends one, and the composer is the TUI up (tui_up).
-Watching == Codex /\ ~signalled /\ (startup # "no" \/ state \in {"Starting", "Idle"})
+\* watch_claude_startup: until claude's first hook, while no first prompt is owed (first_prompt's
+\* loop reads the screen then), a choice over its input box is a startup prompt.
+Watching == (Codex \/ (Claude /\ first = "sent")) /\ ~signalled
+            /\ (startup # "no" \/ state \in {"Starting", "Idle"})
 Dialog == phase = "trust" \/ open # {}
 Composer == phase \in {"flash", "prompt", "turn"} /\ open = {}
 TuiUp(r) == IF r[1] = "Starting" \/ (r[2] # "no" /\ r[1] = "AwaitingPermission")
             THEN <<"Idle", "no">> ELSE r
 WatchEffect ==
-  LET r == IF Dialog \/ Composer THEN Prompt(Dialog, state, startup) ELSE <<state, startup>>
-  IN IF Composer THEN TuiUp(r) ELSE r
+  IF Claude THEN Prompt(Dialog, state, startup)
+  ELSE LET r == IF Dialog \/ Composer THEN Prompt(Dialog, state, startup) ELSE <<state, startup>>
+       IN IF Composer THEN TuiUp(r) ELSE r
 WatchPoll ==
   /\ Watching
   /\ WatchEffect # <<state, startup>>

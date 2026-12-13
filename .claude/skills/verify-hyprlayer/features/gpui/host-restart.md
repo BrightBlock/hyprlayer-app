@@ -1,6 +1,6 @@
 # Server restart on the host OS (GPUI)
 
-"Start servers at login" installs the server as a login service, through the platform's own manager: a systemd user unit on Linux, a LaunchAgent on macOS, and a logon task on Windows (#472). The service restarts only a server that died on a signal (`Restart=on-abnormal`, launchd's `KeepAlive.Crashed`); on Windows `start.cmd` restarts it after any end but a clean stop or a lost profile lock. A clean stop stays stopped. <!-- src: crates/hyprlayer-client/src/autostart/mod.rs:1 -->
+"Start servers at login" installs the server as a login service, through the platform's own manager: a systemd user unit on Linux, a LaunchAgent on macOS, and a logon task on Windows (#472). The service restarts only a server that died on a signal. systemd does it with `Restart=on-abnormal`. launchd's `Crashed` misses a `kill -9`, so on macOS the launcher stays the server's parent and exits with the server's signal (anything else exits 0), and the plist's `KeepAlive {SuccessfulExit: false}` restarts it. On Windows `start.cmd` restarts it after any end but a clean stop or a lost profile lock. A clean stop, a `kill -TERM` and a lost lock stay stopped. <!-- src: crates/hyprlayer-client/src/autostart/mod.rs:1 -->
 
 Every capture here gets [the visual checklist](README.md#visual-checklist). This is the one feature that runs a server on the machine itself instead of in a container, because the service under test is the machine's own. Every step below keeps it on a throwaway `--profile-dir` profile with its own service name (#438), never the user's profile or unit.
 
@@ -58,7 +58,8 @@ TMPDIR=$R XDG_CACHE_HOME=$R/cache HYPRLAYER_EFFECTS=record $B/hyprlayer-native -
    - Note which server won: compare `systemctl --user show -p MainPID,NRestarts,ActiveState $U` with the pid serving `$P/data`. If the client's spawn won, the unit reads `failed` or `inactive` and NRestarts is 1. Record it as a finding: the client beat systemd.
 4. **`systemctl --user restart $U`** (start it first if step 3 left it inactive and the client's own server is stopped). The client reconnects. The PTY tab keeps its key with `exited:null`, and the chat's rows come back (#429).
 5. **systemd alone.** Quit the client, check `$U` is active, then `kill -9 <MainPID>`. Within about 6 s, `MainPID` changes, `NRestarts` rises and `ActiveState` is `active`. Relaunch the client: it attaches with no spawn.
-6. **`systemctl --user stop $U`** with the client open. A clean stop exits 0 and is not restarted, by design. The client shows `lost`, with a message and a remedy. Then it spawns its own server and reconnects, which is not a hang. Record what it showed and for how long.
+6. **`systemctl --user stop $U`** with the client open. A clean stop exits 0 and is not restarted, by design. The client shows `lost`: `recovery-message` reads "The server on this machine stopped. Hyprlayer is starting it again." and the button reads "Start it now". Then it spawns its own server and reconnects, which is not a hang. Record what it showed and for how long.
+7. **A hung server.** With `$U` active and the client quit, `kill -STOP <MainPID>`, then launch the client. Within about 10 s (`LOCAL_HELLO`) the hosts dialog shows "The Hyprlayer server on this machine isn't responding." with the remedy `Restart it with systemctl --user restart $U.service.`. A server the client spawned itself, or a run with no service, gets `End it with kill -9 <pid>.` instead. Run the remedy: the client reconnects on its own. `kill -CONT` anything left stopped before Cleanup.
 
 - **Pass.** Every step's condition holds. Each disconnect is visible within 200 ms of the next `state` read, and the card carries `recovery-retry`. Nothing hangs past 30 s.
 - **Visual.** The recovery card sits bottom-right, above the toasts, never under the dock or a dialog. The Servers page's detail line names the connected server.
@@ -81,11 +82,14 @@ Run it after the last step, and on any failure, before anything else:
 - **Reach.** Not checked here: launchd isn't on Linux. The sweep runs it on the Mac over ssh (`$MAC` is your ssh alias for the Mac, from your untracked hosts file), in a scratch dir such as `~/.cache/hl-run`. Never use the real checkout, the release keychain or the installed app. If the Mac is unreachable, report it as not checked.
 - **Drive.**
   - Setup: the release build and seeding are as on Linux, from a bundle of the branch built in the scratch dir. Launch the client on the Mac's desktop.
-  - The plist: `L=$ID.<hash>.server`, and `~/Library/LaunchAgents/$L.plist` has `RunAtLoad` true, `KeepAlive` `{Crashed: true}`, `LimitLoadToSessionType` `Aqua`, and `ProgramArguments` naming `<profile>/data/server-autostart/start`.
+  - The plist: `L=$ID.<hash>.server`, and `~/Library/LaunchAgents/$L.plist` has `RunAtLoad` true, `KeepAlive` `{SuccessfulExit: false}`, `LimitLoadToSessionType` `Aqua`, and `ProgramArguments` naming `<profile>/data/server-autostart/start`. The launcher runs the server without `exec` and ends with the exit mapping (`case $code in 129|130|141|143) exit 0`).
   - Load it: the app writes it without loading it. Simulate the login with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/$L.plist`, then `launchctl print gui/$(id -u)/$L` (state `running`, a pid).
-  - `kill -9 <pid>`. launchd restarts it, visible in `launchctl print`'s pid and runs. The client reconnects, with the same note on who wins.
-  - `launchctl kickstart -k gui/$(id -u)/$L`. The client reconnects.
-- **Cleanup (mandatory).** Switch off in the app. Then `launchctl bootout gui/$(id -u)/$L`. Check `~/Library/LaunchAgents/$L.plist` is gone, and remove it if not. `launchctl print gui/$(id -u)/$L` must fail.
+  - `kill -9 <server pid>` (the launcher's child, not the job's pid). launchd restarts it within its 10 s throttle: `launchctl print`'s `runs` rises and `last exit code` is 137. The client reconnects, with the same note on who wins.
+  - `kill -TERM <server pid>` and `hyprlayer-server stop` each end it with exit 0: `last exit code = 0`, `state = not running`, and `runs` stays put.
+  - A held lock: with the client's own server up, `launchctl kickstart gui/$(id -u)/$L`. The launcher's server exits 1 with `runtime_in_use`, the launcher exits 0, and launchd doesn't start it again.
+  - `launchctl kickstart -k gui/$(id -u)/$L`. launchd stops the job's process group with SIGTERM, so the server stops cleanly and comes back. The client reconnects.
+  - Switching off boots the job out before it removes the plist: `launchctl print gui/$(id -u)/$L` fails right after.
+- **Cleanup (mandatory).** Switch off in the app. Then `launchctl bootout gui/$(id -u)/$L`, which should answer that it isn't loaded. Check `~/Library/LaunchAgents/$L.plist` is gone, and remove it if not. `launchctl print gui/$(id -u)/$L` must fail.
 
 ## Windows (the test host over ssh)
 - **Reach.** The host is `HL_WINDOWS_HOST` from the hosts file. If it is down, report not checked. Follow the Windows rules in SKILL.md: start through `hlwin.exe`, keep to the idle gate, and stop only pids it printed. The client is a release exe with the bridge, built on the box (`live-build.ps1`), on a throwaway `--profile-dir`.

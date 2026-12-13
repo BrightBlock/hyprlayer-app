@@ -9,13 +9,16 @@
 //! service starts, at boot or after a crash, is the server `server_to_start` would pick: an
 //! update's target, the kept server it replaced once that target failed, never an older build.
 //!
-//! The service restarts only a server that died on a signal (`Restart=on-abnormal`, launchd's
-//! `Crashed`). A swap stops the server cleanly, so the service never starts one mid-swap, and
-//! a start that loses the profile lock to the desktop's own (`runtime_in_use`, exit 1) is not
-//! retried. Task Scheduler restarts a task only when it fails to launch, never on its exit
-//! code, so on Windows `start.cmd` restarts the server itself. A kill there also ends it with
-//! exit 1, so the launcher tells a lost lock apart by the `runtime_in_use` line the server
-//! writes to stderr.
+//! The service restarts only a server that died on a signal (`Restart=on-abnormal`). A swap
+//! stops the server cleanly, so the service never starts one mid-swap, and a start that loses
+//! the profile lock to the desktop's own (`runtime_in_use`, exit 1) is not retried. launchd's
+//! `Crashed` misses a `kill -9`, so on macOS the launcher stays the server's parent and hands
+//! launchd its own exit: the server's signal when it died on one, else 0, for
+//! `SuccessfulExit = false` to restart. launchd stops a job by its process group, so the server
+//! still gets launchd's SIGTERM. Task Scheduler restarts a task only when it fails to launch,
+//! never on its exit code, so on Windows `start.cmd` restarts the server itself. A kill there
+//! also ends it with exit 1, so the launcher tells a lost lock apart by the `runtime_in_use`
+//! line the server writes to stderr.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -78,16 +81,71 @@ pub fn installed(app_data_dir: &Path) -> bool {
 /// The command that stops this profile's server through the service that starts it, when one
 /// is installed.
 pub fn stop_service_command(app_data_dir: &Path) -> Option<String> {
-    if !installed(app_data_dir) {
-        return None;
-    }
-    let name = std::fs::read_to_string(dir(app_data_dir).join(NAME)).ok()?;
-    let name = name.trim();
-    (!name.is_empty()).then(|| match Manager::this_platform() {
+    let name = service(app_data_dir)?;
+    Some(match Manager::this_platform() {
         Manager::Systemd => format!("systemctl --user stop {name}.service"),
         Manager::Launchd => format!("launchctl bootout gui/$(id -u)/{name}"),
         Manager::TaskScheduler => format!("schtasks /End /TN {name}"),
     })
+}
+
+/// The command that kills `server_pid` through the service and starts it again, for a server
+/// that stopped answering: only when the service runs that pid, since a restart beside a server
+/// the desktop spawned loses the profile lock to it. Task Scheduler ends only the launcher, so
+/// it has none. Runs the service manager, so call it off the async threads.
+pub fn restart_service_command(app_data_dir: &Path, server_pid: u32) -> Option<String> {
+    let name = service(app_data_dir)?;
+    match Manager::this_platform() {
+        Manager::Systemd => (systemd_main_pid(&name)? == server_pid)
+            .then(|| format!("systemctl --user restart {name}.service")),
+        Manager::Launchd => {
+            // The job's pid is the launcher, the server's parent.
+            let job = launchd_pid(&name)?;
+            (job == server_pid || parent_pid(server_pid) == Some(job))
+                .then(|| format!("launchctl kickstart -k gui/$(id -u)/{name}"))
+        }
+        Manager::TaskScheduler => None,
+    }
+}
+
+fn systemd_main_pid(name: &str) -> Option<u32> {
+    let unit = format!("{name}.service");
+    command_output(
+        "systemctl",
+        &["--user", "show", "-p", "MainPID", "--value", &unit],
+    )
+    .ok()?
+    .trim()
+    .parse()
+    .ok()
+    .filter(|pid| *pid != 0)
+}
+
+fn launchd_pid(name: &str) -> Option<u32> {
+    let uid = command_output("id", &["-u"]).ok()?;
+    command_output(
+        "launchctl",
+        &["print", &format!("gui/{}/{name}", uid.trim())],
+    )
+    .ok()?
+    .lines()
+    .find_map(|line| line.trim().strip_prefix("pid = "))
+    .and_then(|pid| pid.trim().parse().ok())
+}
+
+fn parent_pid(pid: u32) -> Option<u32> {
+    command_output("ps", &["-o", "ppid=", "-p", &pid.to_string()])
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// The name an installed service goes by.
+fn service(app_data_dir: &Path) -> Option<String> {
+    let name = std::fs::read_to_string(dir(app_data_dir).join(NAME)).ok()?;
+    let name = name.trim();
+    (installed(app_data_dir) && !name.is_empty()).then(|| name.to_string())
 }
 
 /// The binary an installed launcher runs.
@@ -146,20 +204,37 @@ pub(crate) fn sh_quote(text: &str) -> String {
 }
 
 /// The unix launcher: the profile's dirs, as the desktop's own spawn passes them, then the
-/// target binary in place of the shell, so the service manager's signals reach the server.
-pub fn render_sh_launcher(paths: &AppPaths, target_file: &Path) -> Result<String, String> {
+/// target binary. For systemd it replaces the shell, so the service manager's signals reach the
+/// server; for launchd the shell waits on it and maps its exit (`LAUNCHD_EXIT`).
+pub fn render_sh_launcher(
+    paths: &AppPaths,
+    target_file: &Path,
+    manager: Manager,
+) -> Result<String, String> {
     let env = env_pairs(paths)?
         .into_iter()
         .map(|(key, value)| format!("{key}={}; export {key}\n", sh_quote(value)))
         .collect::<String>();
+    let start = format!("\"$(cat {})\" serve\n", sh_quote(plain(target_file)?));
+    let run = match manager {
+        Manager::Launchd => format!("{start}{LAUNCHD_EXIT}"),
+        _ => format!("exec {start}"),
+    };
     Ok(format!(
         "#!/bin/sh\n\
-         # Written by Hyprlayer. It starts the server named in {target}, which Hyprlayer\n\
+         # Written by Hyprlayer. It starts the server named in target, which Hyprlayer\n\
          # rewrites at each server update. Turn it off in Settings, Servers.\n\
-         {env}exec \"$(cat {target})\" serve\n",
-        target = sh_quote(plain(target_file)?),
+         {env}{run}"
     ))
 }
+
+/// After the server, in a launchd launcher: launchd restarts any exit but 0 and can't tell a
+/// signal from an exit code. A death by a signal systemd counts as unclean passes on; any other
+/// end (a clean stop, a lost profile lock, SIGTERM) exits 0 and stays stopped.
+pub(crate) const LAUNCHD_EXIT: &str = "code=$?\n\
+    case $code in 129|130|141|143) exit 0 ;; esac\n\
+    [ \"$code\" -gt 128 ] && exit \"$code\"\n\
+    exit 0\n";
 
 /// The Windows launcher, run hidden through `conhost --headless`. It starts the server named
 /// in `target` again `RESTART_SECS` after any end but a clean stop (exit 0) or a lost profile
@@ -252,9 +327,9 @@ fn xml_escape(text: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-/// A LaunchAgent that starts `program` when the person logs in. `KeepAlive` restarts only a
-/// crash; a `SuccessfulExit` key would also imply `RunAtLoad` and restart every failed start.
-/// `sessions` is `Aqua` for a desktop login; a host reached over ssh adds `Background`.
+/// A LaunchAgent that starts `program`, a launcher ending in `LAUNCHD_EXIT`, when the person
+/// logs in, and again after it exits non-zero: the server died on a signal. `sessions` is
+/// `Aqua` for a desktop login; a host reached over ssh adds `Background`.
 pub fn render_launchd_plist(label: &str, program: &[&str], sessions: &[&str]) -> String {
     let strings = |items: &[&str]| {
         items
@@ -271,7 +346,7 @@ pub fn render_launchd_plist(label: &str, program: &[&str], sessions: &[&str]) ->
          <key>Label</key>\n  <string>{label}</string>\n  \
          <key>ProgramArguments</key>\n  <array>\n{program}  </array>\n  \
          <key>RunAtLoad</key>\n  <true/>\n  \
-         <key>KeepAlive</key>\n  <dict>\n    <key>Crashed</key>\n    <true/>\n  </dict>\n  \
+         <key>KeepAlive</key>\n  <dict>\n    <key>SuccessfulExit</key>\n    <false/>\n  </dict>\n  \
          <key>LimitLoadToSessionType</key>\n  <array>\n{sessions}  </array>\n\
          </dict>\n\
          </plist>\n",
@@ -510,7 +585,7 @@ impl Autostart {
         let target_file = dir(&paths.data).join(TARGET);
         let script = match self.manager {
             Manager::TaskScheduler => render_cmd_launcher(paths, &target_file)?,
-            _ => render_sh_launcher(paths, &target_file)?,
+            manager => render_sh_launcher(paths, &target_file, manager)?,
         };
         write_if_changed(&launcher, &script).map_err(|e| e.to_string())?;
         #[cfg(unix)]
@@ -609,7 +684,15 @@ impl Autostart {
                 }
             }
             Manager::Launchd => {
-                match std::fs::remove_file(self.definitions.join(format!("{name}.plist"))) {
+                let plist = self.definitions.join(format!("{name}.plist"));
+                if plist.exists() {
+                    // A loaded job outlives its plist and would restart a launcher that is gone.
+                    let job = format!("gui/{}/{name}", command_output("id", &["-u"])?.trim());
+                    if let Err(e) = (self.run)("launchctl", &["bootout", &job]) {
+                        log::info!("{job} was not loaded: {e}");
+                    }
+                }
+                match std::fs::remove_file(plist) {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
                     _ => {}
                 }

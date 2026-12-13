@@ -181,7 +181,12 @@ impl TerminalView {
                 old.end(&client).await;
             }
             match opened {
-                Ok((terminal, stream, events, session, hooked)) => {
+                // As a reattach to it reads: the agent exited, which a Restart resumes.
+                Ok(None) => {
+                    let exited = RawTerminalEvent::Exited { code: None };
+                    let _ = tx.send(Msg::Event(generation, exited));
+                }
+                Ok(Some((terminal, stream, events, session, hooked))) => {
                     let _ = tx.send(Msg::Opened {
                         generation,
                         terminal: terminal.clone(),
@@ -584,6 +589,7 @@ impl TerminalView {
 /// The PTY, its stream, the provider session an agent launch reported, and whether hooks report it.
 type Opened = (String, u64, TerminalStream, Option<String>, bool);
 
+/// `None`: the restored agent's PTY has ended.
 async fn open(
     client: &RpcClient,
     kind: Kind,
@@ -591,22 +597,38 @@ async fn open(
     launch: PtyLaunchSession,
     cols: u16,
     rows: u16,
-) -> Result<Opened, String> {
-    let wire = |e: hyprlayer_proto::WireError| e.message;
+) -> Result<Option<Opened>, String> {
     if let Some(terminal) = terminal {
         let attached = client
             .terminal_attach_stream(terminal.clone(), None)
             .await
-            .map_err(wire)?;
+            .map_err(|e| e.message)?;
         match attached {
             Some(attached) => {
-                return Ok((terminal, attached.stream_id, attached.events, None, false))
+                return Ok(Some((
+                    terminal,
+                    attached.stream_id,
+                    attached.events,
+                    None,
+                    false,
+                )))
             }
             // As `TerminalTab.tsx` does, a restored shell whose PTY ended starts a fresh one.
             None if matches!(kind, Kind::Shell { .. }) => {}
-            None => return Err(format!("terminal {terminal} has ended")),
+            None => return Ok(None),
         }
     }
+    open_fresh(client, kind, launch, cols, rows).await.map(Some)
+}
+
+async fn open_fresh(
+    client: &RpcClient,
+    kind: Kind,
+    launch: PtyLaunchSession,
+    cols: u16,
+    rows: u16,
+) -> Result<Opened, String> {
+    let wire = |e: hyprlayer_proto::WireError| e.message;
     let fresh = |(terminal, stream, events)| (terminal, stream, events, None, false);
     match kind {
         Kind::Shell { workstream } => client

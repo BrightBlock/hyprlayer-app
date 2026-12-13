@@ -21,4 +21,4 @@ pub use kind::{
     key, register, set_font_size, tab_engine, TERMINAL,
 };
 pub use swap::{hold_exits, release_exits};
-pub use view::{AgentLaunch, Detected, Kind, Lifecycle, SetupCommand, TerminalView};
+pub use view::{AgentLaunch, Detected, Kind, Lifecycle, RestartAsked, SetupCommand, TerminalView};

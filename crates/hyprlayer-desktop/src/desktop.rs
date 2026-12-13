@@ -468,10 +468,15 @@ impl Desktop {
                 "state": "lost",
                 "code": error.as_ref().map(|e| &e.code),
                 "message": error.as_ref().map(|e| &e.message),
+                "remedy": error.as_ref().and_then(|e| e.remedy.as_ref()),
             }),
-            Status::Blocked { title, error } => {
-                json!({ "state": "blocked", "title": title, "code": error.code, "message": error.message })
-            }
+            Status::Blocked { title, error } => json!({
+                "state": "blocked",
+                "title": title,
+                "code": error.code,
+                "message": error.message,
+                "remedy": error.remedy,
+            }),
         };
         let rows = |rows: Option<Rows>| {
             rows.map(|rows| {

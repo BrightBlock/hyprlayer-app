@@ -88,6 +88,8 @@ pub(crate) enum Tone {
     Warn,
     Bad,
     Idle,
+    /// The agent's process ended: a ring, so it doesn't read as an agent waiting for input.
+    Ended,
 }
 
 impl Tone {
@@ -109,6 +111,7 @@ impl Tone {
             PtyAgentState::Working => Self::Working,
             PtyAgentState::AwaitingPermission | PtyAgentState::AwaitingQuestion => Self::Warn,
             PtyAgentState::Idle if agent.last_reply.is_some() => Self::Ok,
+            PtyAgentState::Exited => Self::Ended,
             _ => Self::Idle,
         }
     }
@@ -130,6 +133,7 @@ impl Tone {
             Self::Warn => "warn",
             Self::Bad => "bad",
             Self::Idle => "idle",
+            Self::Ended => "ended",
         }
     }
 
@@ -139,7 +143,7 @@ impl Tone {
             Self::Ok => t.ok,
             Self::Warn => t.warn,
             Self::Bad => t.bad,
-            Self::Idle => t.ink_dim.opacity(0.5),
+            Self::Idle | Self::Ended => t.ink_dim.opacity(0.5),
         }
     }
 }
@@ -154,7 +158,15 @@ fn tab_dot(paint: (Tone, bool), pane: u32, tab: u32, nudge: bool, t: &Tokens) ->
             .relative()
             .flex_none()
             .when(nudge, |el| el.ml(zpx(2.0)))
-            .child(dot(zpx(6.0), tone.color(t), pulse)),
+            .child(match tone {
+                Tone::Ended => div()
+                    .size(zpx(6.0))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(tone.color(t))
+                    .into_any_element(),
+                _ => dot(zpx(6.0), tone.color(t), pulse).into_any_element(),
+            }),
     )
     .into_any_element()
 }
@@ -181,6 +193,15 @@ pub(crate) fn tab_dot_paint(
                 (Some(agent), _) => Tone::of_pty(agent),
                 (None, Some(state)) => Tone::of_detected(state),
                 (None, None) => listed.as_ref().map_or(Tone::Idle, Tone::of_pty),
+            };
+            // A tab left on an ended process, unless the server runs the agent again.
+            let running = listed
+                .as_ref()
+                .is_some_and(|a| a.state != PtyAgentState::Exited);
+            let tone = if nav.tab_exited(workstream, tab.id, cx) && !running {
+                Tone::Ended
+            } else {
+                tone
             };
             Some((tone, tone == Tone::Working))
         }
