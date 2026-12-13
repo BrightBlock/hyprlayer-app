@@ -7,7 +7,6 @@ use super::parts::strict_error;
 use super::vocab::DocType;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct Frontmatter {
     pub title: Option<String>,
@@ -370,7 +369,6 @@ fn schema_pos(key: &str) -> Option<usize> {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub enum FmValue {
     Str(String),
@@ -379,7 +377,6 @@ pub enum FmValue {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct FmPatch {
     pub set: Vec<(String, FmValue)>,

@@ -130,7 +130,6 @@ pub struct RenameWorkstreamRequest {
 
 /// The branch a title rename would move an app-made branch to.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct BranchRename {
     pub branch: String,
@@ -138,7 +137,6 @@ pub struct BranchRename {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub enum BranchRenameBlock {
     Pushed,
@@ -211,7 +209,6 @@ pub struct BranchAdoption {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct WorkstreamBases {
     pub branches: Vec<String>,
@@ -224,7 +221,6 @@ pub struct WorkstreamBases {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct BranchWorktree {
     pub branch: String,
@@ -232,7 +228,6 @@ pub struct BranchWorktree {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectMemory {
     pub dir: String,
@@ -241,7 +236,6 @@ pub struct ProjectMemory {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum ArchivedPr {
     Unknown,
@@ -271,7 +265,6 @@ impl ArchivedPr {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ArchiveInfo {
     /// By the server's clock, so the countdown and the sweep agree.

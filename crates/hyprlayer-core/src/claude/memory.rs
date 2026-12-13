@@ -10,7 +10,6 @@ const INDEX_MAX_UNITS: usize = 25_000;
 const KEY_MAX_LEN: usize = 200;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryFile {
     pub name: String,
@@ -20,7 +19,6 @@ pub struct MemoryFile {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub enum MemoryKeyCheck {
     Verified,

@@ -13,7 +13,6 @@ const DELETED_OID: &str = "deleted";
 const BINARY_SNIFF_BYTES: usize = 8000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewFile {
     pub path: String,
@@ -26,7 +25,6 @@ pub struct ReviewFile {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewFileList {
     pub base: String,
@@ -38,7 +36,6 @@ pub struct ReviewFileList {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewFileSides {
     pub original: String,

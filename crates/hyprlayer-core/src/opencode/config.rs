@@ -20,7 +20,6 @@ pub fn opencode_model_context_window(model_id: &str) -> Option<u32> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct OpencodeAuthEntry {
     pub provider: String,
@@ -42,7 +41,6 @@ fn unusable_remedy(_provider: &str) -> String {
 
 /// A provider sign-in OpenCode offers (OAuth: a browser or a device code).
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct OpencodeSignInMethod {
     pub provider: String,
@@ -53,7 +51,6 @@ pub struct OpencodeSignInMethod {
 /// A sign-in under way: the page to open, what to tell the user, and whether a pasted
 /// address or code can finish it (a browser that cannot reach the server's loopback).
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct OpencodeSignInAttempt {
     pub provider: String,
@@ -66,7 +63,6 @@ pub struct OpencodeSignInAttempt {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", tag = "state")]
 pub enum OpencodeSignInStatus {
     Pending,

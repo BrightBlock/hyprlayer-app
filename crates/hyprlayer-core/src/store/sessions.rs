@@ -15,7 +15,6 @@ use hyprlayer_models::session::ClientRef;
 pub use hyprlayer_models::session::{LogCursor, Session, SessionLogEntry, SessionOrigin};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct StoredEvent {
     pub seq: f64,

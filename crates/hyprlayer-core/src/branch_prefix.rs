@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 use crate::error::{CoreError, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct BranchPrefix {
     pub label: String,
@@ -16,7 +15,6 @@ pub struct BranchPrefix {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub enum PrefixSource {
     Builtin,

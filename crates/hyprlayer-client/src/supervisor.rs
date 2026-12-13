@@ -393,7 +393,7 @@ async fn connect_local_profile(data_dir: &Path, name: &str) -> Outcome {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalServer {
     pub data_dir: String,
@@ -984,7 +984,7 @@ pub(crate) fn triple_for_uname(host: &Host, uname: &str) -> Result<&'static str,
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostProbe {
     pub ok: bool,
@@ -1024,7 +1024,7 @@ pub async fn probe_remote(host: &Host, app_data_dir: &Path, ssh: &Ssh) -> HostPr
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostActivity {
     pub server_release: Option<String>,

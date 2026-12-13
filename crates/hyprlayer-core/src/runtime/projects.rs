@@ -305,7 +305,6 @@ pub struct RunOnboardingRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct DirBrowseEntry {
     pub name: String,
@@ -318,7 +317,6 @@ pub struct DirBrowseEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct DirListing {
     pub path: String,

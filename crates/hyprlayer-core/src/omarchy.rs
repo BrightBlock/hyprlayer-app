@@ -119,7 +119,6 @@ impl OmarchyPalette {
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub enum OmarchyMode {
     Dark,
@@ -270,14 +269,12 @@ fn resolve_hue(source: &str, surface: [u8; 3], ink: [u8; 3], ratio: f64) -> [u8;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct OmarchyToken {
     pub name: String,
     pub value: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct OmarchyTheme {
     pub name: String,
@@ -400,7 +397,6 @@ pub fn resolve(name: String, p: &OmarchyPalette) -> OmarchyTheme {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct OmarchyStatus {
     pub installed: bool,

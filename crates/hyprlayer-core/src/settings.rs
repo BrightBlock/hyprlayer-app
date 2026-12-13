@@ -12,14 +12,12 @@ use crate::opencode::support::opencode_model_is_supported;
 use crate::process::binaries::BinaryKind;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct KeybindingSettings {
     pub overrides: HashMap<String, Option<String>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct PromptSettings {
     pub builtin_bodies: HashMap<String, String>,
@@ -27,7 +25,6 @@ pub struct PromptSettings {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct CustomPrompt {
     pub id: String,
@@ -39,7 +36,6 @@ pub struct CustomPrompt {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct AgentLibrarySettings {
     pub folders: Vec<String>,
@@ -62,7 +58,6 @@ impl Default for AgentLibrarySettings {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
     pub binary_overrides: HashMap<BinaryKind, String>,
@@ -141,7 +136,6 @@ impl AppSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct TabTitleSettings {
     pub enabled: bool,
@@ -179,7 +173,6 @@ impl TabTitleSettings {
 
 /// A short recap of a turn that finished while the user was away, on the tab-title model.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct RecapSettings {
     pub enabled: bool,
@@ -193,7 +186,6 @@ impl Default for RecapSettings {
 
 /// A new goal's limits, named as `GoalLimits` names them; plain numbers, since a goal is never unlimited.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct GoalSettings {
     pub max_iterations: u32,
@@ -226,7 +218,6 @@ impl GoalSettings {
 
 /// What an agent may ask of the runtime, and the fan-out limits on agents that spawn agents.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct AgentControlSettings {
     pub level: AgentControlLevel,
@@ -257,7 +248,6 @@ impl Default for AgentControlSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct LeadSettings {
     pub enabled: bool,
@@ -281,7 +271,6 @@ pub struct LeadSettings {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct LeadModelSettings {
     pub model: Option<String>,
@@ -353,7 +342,6 @@ impl LeadSettings {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(transparent)]
 pub struct LeadPermissionMode(pub Option<PermissionMode>);
 
@@ -388,7 +376,6 @@ impl Default for LeadSettings {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct GuardrailRule {
     pub id: String,
@@ -409,7 +396,6 @@ impl Default for GuardrailRule {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum LeadRuleScope {
     InheritAndFile,
@@ -433,7 +419,6 @@ impl<'de> Deserialize<'de> for LeadRuleScope {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct NotificationSettings {
     pub enabled: bool,
@@ -450,7 +435,6 @@ impl Default for NotificationSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct QuitSettings {
     pub confirm: bool,
@@ -463,7 +447,6 @@ impl Default for QuitSettings {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct ProviderSettings {
     pub default_harness: Option<String>,
@@ -510,7 +493,6 @@ fn claude_model_flag(key: &str) -> Option<String> {
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct ClaudeSettings {
     pub default_model: Option<String>,
@@ -567,7 +549,6 @@ impl std::fmt::Debug for ClaudeSettings {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct OpenCodeSettings {
     pub default_model: Option<String>,
@@ -578,7 +559,6 @@ pub struct OpenCodeSettings {
 pub const DEFAULT_OLLAMA_ENDPOINT: &str = "http://localhost:11434";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct OllamaSettings {
     pub endpoint: Option<String>,
@@ -615,7 +595,6 @@ impl OllamaSettings {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct CodexSettings {
     pub default_model: Option<String>,
@@ -626,7 +605,6 @@ pub struct CodexSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct GitSettings {
     pub branch_prefix: Option<String>,
@@ -674,7 +652,6 @@ impl GitSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct MultiplexerSettings {
     pub enabled: bool,
@@ -724,7 +701,6 @@ impl MultiplexerSettings {
 pub const DEFAULT_ENGINE_ID: &str = "claude-code";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct Engine {
     pub id: String,

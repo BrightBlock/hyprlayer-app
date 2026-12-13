@@ -35,7 +35,6 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewView {
     pub id: String,
@@ -50,7 +49,6 @@ pub struct ReviewView {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewComment {
     pub id: String,
@@ -72,7 +70,6 @@ pub struct ReviewComment {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewNote {
     pub id: String,
@@ -87,7 +84,6 @@ pub struct ReviewNote {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewRound {
     pub number: u32,
@@ -102,7 +98,6 @@ pub struct ReviewRound {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SetReviewFileViewedRequest {
     pub workstream_id: String,
@@ -112,7 +107,6 @@ pub struct SetReviewFileViewedRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct AddReviewCommentRequest {
     pub workstream_id: String,
@@ -128,7 +122,6 @@ pub struct AddReviewCommentRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SubmitReviewRequest {
     pub workstream_id: String,
@@ -137,7 +130,6 @@ pub struct SubmitReviewRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SubmitReviewResult {
     pub round: ReviewRound,

@@ -8,7 +8,6 @@ use crate::process::binaries::{BinaryKind, BinaryResolver};
 use crate::process::{Exec, ExecOutput};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct StorageSettings {
     pub thoughts_repo: Option<String>,
@@ -25,7 +24,6 @@ pub struct StorageSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct SchemaFieldInfo {
     pub name: String,
     pub kind: String,
@@ -35,7 +33,6 @@ pub struct SchemaFieldInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct StorageInfo {
     pub backend: String,
@@ -54,7 +51,6 @@ pub struct StorageInfo {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct AiStatus {
     pub agent_tool: Option<String>,
@@ -69,7 +65,6 @@ pub struct AiStatus {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct AiPlatformStatus {
     pub id: String,
@@ -79,7 +74,6 @@ pub struct AiPlatformStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct AiVersionEntry {
     pub version: String,
@@ -92,7 +86,6 @@ pub struct AiVersionEntry {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct AiVersions {
     pub assets_version: Option<String>,
@@ -103,7 +96,6 @@ pub struct AiVersions {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct CliUpdateCheck {
     pub current: Option<String>,

@@ -7,7 +7,6 @@ use crate::skill_sources::lock::{self, SkillLock};
 use crate::skill_sources::{layout, SkillOrigin};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub enum SlashKind {
     Skill,
@@ -15,7 +14,6 @@ pub enum SlashKind {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SlashCommand {
     pub name: String,
@@ -25,7 +23,6 @@ pub struct SlashCommand {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSkill {
     pub name: String,
@@ -41,7 +38,6 @@ const MAX_ASSET_DEPTH: usize = 4;
 const MAX_ASSETS: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SkillField {
     pub key: String,
@@ -49,7 +45,6 @@ pub struct SkillField {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SkillAsset {
     pub rel_path: String,
@@ -58,7 +53,6 @@ pub struct SkillAsset {
 
 /// A bundled file for the detail viewer: `text` is `None` for a binary or oversized file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SkillAssetText {
     pub bytes: f64,
@@ -66,7 +60,6 @@ pub struct SkillAssetText {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SkillFile {
     pub path: String,

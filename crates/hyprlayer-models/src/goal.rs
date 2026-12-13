@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 use crate::session::ClientRef;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum GoalStatus {
     Running,
@@ -49,7 +48,6 @@ impl GoalStatus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum GoalStep {
     Working,
@@ -90,7 +88,6 @@ impl GoalStep {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum GoalPauseReason {
     User,
@@ -131,7 +128,6 @@ impl GoalPauseReason {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum GoalEndReason {
     ChecksPassed,
@@ -198,7 +194,6 @@ impl GoalEndReason {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum GoalSource {
     Composer,
@@ -236,7 +231,6 @@ impl GoalSource {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum GoalCheckOutcome {
     Pass,
@@ -268,7 +262,6 @@ impl GoalCheckOutcome {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum GoalCheckKind {
     Command,
@@ -304,7 +297,6 @@ impl GoalCheckKind {
 
 /// The column is nullable, so there is no `parse` fallback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum GoalIterationNote {
     CutOff,
@@ -332,7 +324,6 @@ impl GoalIterationNote {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -366,7 +357,6 @@ pub enum GoalCheck {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct GoalLimits {
     pub max_iterations: u32,
@@ -376,7 +366,6 @@ pub struct GoalLimits {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct GoalSpec {
     pub condition: String,
@@ -389,7 +378,6 @@ pub struct GoalSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct Goal {
     pub id: String,
@@ -419,7 +407,6 @@ pub struct Goal {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct GoalCheckResult {
     pub kind: GoalCheckKind,
@@ -439,7 +426,6 @@ pub struct GoalCheckResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct GoalIteration {
     pub goal_id: String,
@@ -453,13 +439,12 @@ pub struct GoalIteration {
     pub outcome: Option<GoalCheckOutcome>,
     pub reason: Option<String>,
     pub results: Vec<GoalCheckResult>,
-    /// Hex of a 64-bit hash of HEAD's oid and the worktree diff; a u64 cannot cross specta.
+    /// Hex of a 64-bit hash of HEAD's oid and the worktree diff.
     pub progress_hash: Option<String>,
     pub note: Option<GoalIterationNote>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct GoalDetail {
     pub goal: Goal,
@@ -468,7 +453,6 @@ pub struct GoalDetail {
 
 /// `pause_reason` is here so a board can tell a user pause from a goal that needs you.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct GoalBrief {
     pub id: String,

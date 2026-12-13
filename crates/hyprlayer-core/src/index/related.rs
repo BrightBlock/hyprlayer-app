@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 use super::{DocMeta, ThoughtsRoot};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct RelatedLink {
     pub raw: String,
@@ -17,7 +16,6 @@ pub struct RelatedLink {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(
     rename_all = "camelCase",
     tag = "kind",

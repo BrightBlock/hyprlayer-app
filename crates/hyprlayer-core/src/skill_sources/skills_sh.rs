@@ -11,7 +11,6 @@ pub const DEFAULT_API: &str = "https://skills.sh";
 const API_VAR: &str = "HYPRLAYER_SKILLS_API_URL";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SkillSearchResult {
     pub name: String,
@@ -22,7 +21,6 @@ pub struct SkillSearchResult {
 
 /// The skills.sh leaderboards its own site pages through (`/api/skills/{view}/{page}`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "kebab-case")]
 pub enum SkillsShView {
     AllTime,
@@ -41,7 +39,6 @@ impl SkillsShView {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SkillLeaderboardPage {
     pub skills: Vec<SkillSearchResult>,

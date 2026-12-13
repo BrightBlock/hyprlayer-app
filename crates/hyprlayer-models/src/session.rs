@@ -6,7 +6,6 @@ use crate::agent::{Harness, PermissionMode, Stage};
 use crate::goal::GoalBrief;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum ExitOutcome {
     Completed,
@@ -35,7 +34,6 @@ impl ExitOutcome {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum SessionState {
     Idle,
@@ -110,7 +108,6 @@ impl TurnStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct QuestionOption {
     pub label: String,
@@ -118,7 +115,6 @@ pub struct QuestionOption {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct Question {
     pub question: String,
@@ -128,7 +124,6 @@ pub struct Question {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct QuestionSubject {
     pub workstream_id: String,
@@ -138,7 +133,6 @@ pub struct QuestionSubject {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(transparent)]
 pub struct QuestionAnswers(pub BTreeMap<String, String>);
 
@@ -159,14 +153,12 @@ impl From<BTreeMap<String, String>> for QuestionAnswers {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub enum RelaunchReason {
     ProviderSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -361,7 +353,6 @@ impl SessionEvent {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
     pub id: String,
@@ -421,7 +412,6 @@ impl Session {
 
 /// Who started a session: the user, a goal, or another agent.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum SessionOrigin {
     #[default]
@@ -456,7 +446,6 @@ impl SessionOrigin {
 /// A session's state at a glance, as its actor folds events: what a table row shows without the
 /// transcript.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct SessionGlance {
     /// Epoch ms the open turn started; `None` between turns.
@@ -470,7 +459,6 @@ pub struct SessionGlance {
 
 /// Context use from the harness's last usage report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionContext {
     pub tokens: u32,
@@ -479,7 +467,6 @@ pub struct SessionContext {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct TaskProgress {
     pub done: u32,
@@ -490,7 +477,6 @@ pub struct TaskProgress {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionLogEntry {
     pub seq: i64,
@@ -516,7 +502,6 @@ pub enum LogCursor {
 
 /// Who wrote a turn: display-only, it grants nothing (ADR-0009).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ClientRef {
     pub client_id: String,
@@ -533,7 +518,6 @@ impl ClientRef {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub enum TurnKind {
     User,
@@ -543,7 +527,6 @@ pub enum TurnKind {
 
 /// A row that became visible with a revision; `thinking`/`toolUse` rows ride with the next commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct RevisedTurn {
     pub seq: i64,
@@ -591,7 +574,6 @@ pub struct SessionStreamItem {
 
 /// A watched session's state for one caller; the server fills `viewers`, which it owns.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionRev {
     pub session_id: String,

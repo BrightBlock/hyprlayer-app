@@ -9,7 +9,7 @@ use super::InstallSource;
 
 const FILE: &str = "native-release-channel.json";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReleaseChannel {
     Stable,

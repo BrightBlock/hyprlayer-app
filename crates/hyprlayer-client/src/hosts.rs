@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use hyprlayer_server::socket::profile_hash;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Host {
     /// The `ssh` destination, e.g. `buildbox` or `dev@buildbox.local`.
@@ -15,7 +15,7 @@ pub struct Host {
     pub label: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct HostsFile {
     pub hosts: Vec<Host>,

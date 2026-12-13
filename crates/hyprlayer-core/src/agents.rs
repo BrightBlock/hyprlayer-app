@@ -21,7 +21,6 @@ const KEY_SKILLS: &str = "skills";
 const KEY_CATEGORY: &str = "category";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentFile {
     pub path: String,
@@ -43,7 +42,6 @@ pub struct AgentFile {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessCounts {
     pub platform_id: String,
@@ -81,7 +79,6 @@ fn count_files(dir: &Path, ext: &str) -> u32 {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentRule {
     pub id: String,
@@ -90,7 +87,6 @@ pub struct AgentRule {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentCollaborator {
     pub name: String,
@@ -99,7 +95,6 @@ pub struct AgentCollaborator {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct AgentOverlay {
     pub effort: String,
@@ -136,7 +131,6 @@ impl Default for AgentOverlay {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentContextFile {
     pub path: String,
@@ -144,7 +138,6 @@ pub struct AgentContextFile {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentMcpServer {
     pub name: String,

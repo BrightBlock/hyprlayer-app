@@ -42,7 +42,6 @@ remarks, cleanup advice, pre-existing failures unrelated to the change); \"manua
 still to do). When in doubt, it is a note, not an issue. Keep each line under 120 characters and drop markdown.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "lowercase")]
 pub enum CheckOutcome {
     Pass,
@@ -50,7 +49,6 @@ pub enum CheckOutcome {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ValidationCheck {
     pub text: String,
@@ -59,7 +57,6 @@ pub struct ValidationCheck {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ValidationSummary {
     #[serde(default)]
@@ -136,7 +133,6 @@ fn title_case(s: &str) -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ClaudeAuthStatus {
     pub connected: bool,
@@ -147,7 +143,6 @@ pub struct ClaudeAuthStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct OllamaModelInfo {
     pub id: String,
@@ -156,7 +151,6 @@ pub struct OllamaModelInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct OllamaStatus {
     pub reachable: bool,

@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 use crate::agent::Stage;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum TerminalEvent {
     Output {
@@ -11,13 +10,10 @@ pub enum TerminalEvent {
         data: String,
         /// Where `data` starts in the terminal's output; a reattach from its end replays only what follows.
         /// For a frame, the history count a reattach resumes from.
-        // A JS number is exact far past any terminal's output.
         #[serde(default)]
-        #[cfg_attr(feature = "specta", specta(type = Option<f64>))]
         offset: Option<u64>,
         /// The sequence number of a frame of the server's screen, which `terminal_frame_ack` returns; absent for raw output.
         #[serde(default)]
-        #[cfg_attr(feature = "specta", specta(type = Option<f64>))]
         frame: Option<u64>,
     },
     /// Text the program copied (OSC 52), base64, sent to the frame stream of the client that owns the size.
@@ -38,7 +34,6 @@ pub enum TerminalEvent {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalTheme {
     pub foreground: Rgb,
@@ -49,12 +44,10 @@ pub struct TerminalTheme {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
 /// Which provider session a PTY agent launch starts or resumes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct PtyLaunchSession {
     pub session_id: Option<String>,
@@ -76,7 +69,6 @@ pub struct PtyLaunchSession {
 
 /// The stage prompt a native session would open with, for a PTY agent to run instead.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct PtyFirstPrompt {
     pub stage: Stage,
@@ -87,7 +79,6 @@ pub struct PtyFirstPrompt {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct PtyLaunched {
     pub terminal_id: String,

@@ -8,7 +8,6 @@ use crate::error::{CoreError, Result};
 pub(crate) const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ThoughtsRepoStatus {
     pub branch: Option<String>,
@@ -755,7 +754,6 @@ pub fn thoughts_repo_status(repo_path: &Path) -> Result<ThoughtsRepoStatus> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct FileDiff {
     pub path: String,
@@ -956,7 +954,6 @@ pub fn prompt_git_vars(
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct GitFileEntry {
     pub path: String,
@@ -965,7 +962,6 @@ pub struct GitFileEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeGitStatus {
     pub staged: Vec<GitFileEntry>,
@@ -973,7 +969,6 @@ pub struct WorktreeGitStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct FileSides {
     pub original: String,
@@ -984,7 +979,6 @@ pub struct FileSides {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct DirEntry {
     pub name: String,
@@ -995,7 +989,6 @@ pub struct DirEntry {
 const MAX_COMMITS: usize = 200;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct CommitEntry {
     pub sha: String,
