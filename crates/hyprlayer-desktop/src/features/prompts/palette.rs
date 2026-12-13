@@ -346,7 +346,7 @@ fn rows(settings: &AppSettings, context: &PromptContext, query: &str, gates: &Ga
                 key: format!("builtin:{}", b.id.key()),
                 pick: Pick::Builtin(b.id),
                 name: b.name.into(),
-                desc: first_line(body).into(),
+                desc: b.description.into(),
                 chord: chord::effective(overrides, b.command_id, mac()),
                 disabled: no_ws.clone().or_else(|| gate.clone()),
             }

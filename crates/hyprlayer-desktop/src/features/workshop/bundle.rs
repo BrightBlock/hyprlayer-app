@@ -35,8 +35,11 @@ use crate::services::Services;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Chip {
     Unknown {
+        label: &'static str,
         detail: &'static str,
     },
+    /// The CLI answered, but the Claude Code and Codex agent links aren't all installed.
+    NeedsRepair,
     UpToDate {
         label: Option<String>,
         last_checked_ms: Option<f64>,
@@ -51,11 +54,16 @@ pub enum Chip {
 
 impl Chip {
     pub fn of(status: Option<&BundleStatus>, loading: bool, error: bool) -> Self {
-        let unknown = |detail| Self::Unknown { detail };
         match status.filter(|_| !error) {
-            _ if loading => unknown("Checking for agent updates…"),
-            None => unknown("Could not check — the hyprlayer CLI did not answer."),
-            Some(s) if !s.manageable => unknown("The Claude and Codex bundle pair is not ready."),
+            _ if loading => Self::Unknown {
+                label: "Checking agents…",
+                detail: "Checking for agent updates…",
+            },
+            None => Self::Unknown {
+                label: "Can't check agents",
+                detail: "The hyprlayer CLI did not answer. Click to try again.",
+            },
+            Some(s) if !s.manageable => Self::NeedsRepair,
             Some(status) => Self::ready(status),
         }
     }
@@ -88,6 +96,7 @@ impl Chip {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Unknown { .. } => "unknown",
+            Self::NeedsRepair => "needsRepair",
             Self::UpToDate { frozen: true, .. } => "frozen",
             Self::UpToDate { .. } => "upToDate",
             Self::UpdateAvailable { .. } => "updateAvailable",
@@ -183,7 +192,7 @@ impl BundleFooter {
         let (from, to) = match self.chip(cx) {
             Chip::UpdateAvailable { from, to } => (from, Some(to)),
             Chip::UpToDate { label, .. } => (label, None),
-            Chip::Unknown { .. } => (None, None),
+            Chip::Unknown { .. } | Chip::NeedsRepair => (None, None),
         };
         self.updating = true;
         self.outcome = None;
@@ -231,7 +240,7 @@ impl BundleFooter {
         json!({
             "kind": "bundle",
             "chip": chip.kind(),
-            "detail": match &chip { Chip::Unknown { detail } => Some(*detail), _ => None },
+            "detail": match &chip { Chip::Unknown { detail, .. } => Some(*detail), _ => None },
             "updating": self.updating,
             "checking": self.checking(cx),
             "outcome": outcome,
@@ -276,6 +285,42 @@ impl BundleFooter {
                 ))
                 .child(div().size(zpx(6.0)).flex_none().rounded_full().bg(dot))
                 .child(div().truncate().child(text)),
+        )
+        .into_any_element()
+    }
+}
+
+impl BundleFooter {
+    /// The agent links aren't all installed: Settings → General repairs them.
+    fn repair_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        tracked(
+            "bundle-repair",
+            div()
+                .id("bundle-repair")
+                .relative()
+                .min_w_0()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(zpx(6.0))
+                .rounded(zpx(3.0))
+                .px(zpx(6.0))
+                .py(zpx(4.0))
+                .typed(Type::Ui)
+                .text_color(t.ink_dim)
+                .cursor_pointer()
+                .hover(move |s| s.text_color(t.ink))
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettingsPage), cx))
+                .tooltip(|window, cx| {
+                    Tooltip::new(
+                        "Claude Code and Codex agent links aren't fully installed. Repair them in Settings.",
+                    )
+                    .build(window, cx)
+                })
+                .child(icon(Key::Warning, IconSize::Sm))
+                .child(div().size(zpx(6.0)).flex_none().rounded_full().bg(t.warn))
+                .child(div().truncate().child("Agents need repair")),
         )
         .into_any_element()
     }
@@ -591,12 +636,13 @@ impl Render for BundleFooter {
                         ))
                         .into_any_element()
                 }
-                Chip::Unknown { detail } => self.refresh_button(
+                Chip::Unknown { label, detail } => self.refresh_button(
                     t.ink_dim.opacity(0.5),
-                    "Bundle unknown".into(),
+                    label.into(),
                     Some(detail.to_string()),
                     cx,
                 ),
+                Chip::NeedsRepair => self.repair_button(cx),
                 Chip::UpToDate {
                     label,
                     last_checked_ms,

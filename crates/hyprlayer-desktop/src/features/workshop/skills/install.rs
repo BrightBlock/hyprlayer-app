@@ -618,7 +618,7 @@ impl AddSkill {
         cx: &mut Context<Self>,
     ) -> Self {
         let link = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("github.com/owner/repo/tree/main/skills/name")
+            InputState::new(window, cx).placeholder("Paste a GitHub link to a skill folder")
         });
         let candidates = services.query(
             place.project.clone(),
@@ -845,16 +845,30 @@ impl AddSkill {
                     .justify_between()
                     .child(div().children(import))
                     .child(
-                        Btn::new("skill-add-preview", "Preview")
-                            .primary()
-                            .busy(previewing)
-                            .disabled(link.is_empty())
-                            .render(
-                                cx.listener(|this, _, window, cx| {
-                                    let spec = this.link.read(cx).value().trim().to_string();
-                                    this.preview(spec, window, cx)
-                                }),
-                                cx,
+                        div()
+                            .flex()
+                            .gap(zpx(8.0))
+                            .child(
+                                Btn::new("skill-add-cancel", "Cancel")
+                                    .disabled(previewing)
+                                    .render(
+                                        cx.listener(|_, _, window, cx| window.close_dialog(cx)),
+                                        cx,
+                                    ),
+                            )
+                            .child(
+                                Btn::new("skill-add-preview", "Preview")
+                                    .primary()
+                                    .busy(previewing)
+                                    .disabled(link.is_empty())
+                                    .render(
+                                        cx.listener(|this, _, window, cx| {
+                                            let spec =
+                                                this.link.read(cx).value().trim().to_string();
+                                            this.preview(spec, window, cx)
+                                        }),
+                                        cx,
+                                    ),
                             ),
                     ),
             )

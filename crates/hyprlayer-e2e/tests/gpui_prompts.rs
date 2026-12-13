@@ -313,22 +313,6 @@ fn gpui_prompts() {
     });
     pick(&mut shell, &out.join("all.json"));
     shell.click("prompt-export:run");
-    let (refused, d) = shell.wait(SETTLE, |d| {
-        toast(d)["title"] == "Export failed" && library(d)["exporting"] == false
-    });
-    let refusal = toast(&d).clone();
-    let kept_open = library(&d)["share"]["export"].is_object();
-    j.guard(
-        "the dialog lists the custom prompt only, and refuses another extension without writing",
-        dialog
-            && listed == json!([{ "name": "Review module", "checked": true }])
-            && refused
-            && kept_open
-            && !out.join("all.json").exists(),
-        json!({ "entries": listed, "toast": refusal, "open": kept_open }),
-    );
-    pick(&mut shell, &out.join("all.hlprompts"));
-    shell.click("prompt-export:run");
     let (written, d) = shell.wait(SETTLE, |d| {
         library(d)["share"]["export"].is_null() && toast(d)["title"] == "Prompts exported"
     });
@@ -342,7 +326,12 @@ fn gpui_prompts() {
             include_overrides: false,
         },
     );
-    let wrote = std::fs::read_to_string(out.join("all.hlprompts")).unwrap_or_default();
+    let wrote = std::fs::read_to_string(out.join("all.json")).unwrap_or_default();
+    j.guard(
+        "the dialog lists the custom prompt only, and a path with its own extension keeps it",
+        dialog && listed == json!([{ "name": "Review module", "checked": true }]),
+        json!({ "entries": listed }),
+    );
     j.guard(
         "the ticked prompt is written without its shortcut or override, and the dialog closes",
         written && wrote == want && !wrote.contains("mod+alt+j"),

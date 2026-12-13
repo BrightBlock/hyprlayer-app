@@ -138,6 +138,11 @@ pub fn new_agent(source: &str) -> AgentFile {
     }
 }
 
+/// Claude Code skips an agent file without a name or a description.
+pub fn is_complete(agent: &AgentFile) -> bool {
+    !agent.name.trim().is_empty() && !agent.description.trim().is_empty()
+}
+
 pub fn duplicate_agent(agent: &AgentFile) -> AgentFile {
     AgentFile {
         path: String::new(),

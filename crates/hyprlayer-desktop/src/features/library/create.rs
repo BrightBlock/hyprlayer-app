@@ -15,10 +15,9 @@ use hyprlayer_core::docs::vocab::{DocScope, DocType};
 use hyprlayer_core::runtime::library::CreateDocumentRequest;
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::store::ProjectSource;
-use hyprlayer_ui::button::{web_button, Look, Scale};
+use hyprlayer_ui::button::{web_button, web_button_state, Look, Scale};
 use hyprlayer_ui::dialog::{sized, title, Size};
 use hyprlayer_ui::field::input;
-use hyprlayer_ui::icon::{spinner, Size as IconSize};
 use hyprlayer_ui::note::dismissible;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::pick;
@@ -70,7 +69,7 @@ fn tags(input: &str) -> Vec<String> {
         .collect()
 }
 
-/// `canSubmit`, and what `submit` sends; `date` is the UTC day, as `toISOString` gives it.
+/// `canSubmit`, and what `submit` sends; `date` is the user's local day.
 pub fn request(form: &Form, date: String) -> Result<CreateDocumentRequest, Invalid> {
     let title = form.title.trim();
     if title.is_empty() {
@@ -192,7 +191,7 @@ impl CreateDoc {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let date = chrono::Utc::now().format("%Y-%m-%d").to_string();
+        let date = chrono::Local::now().format("%Y-%m-%d").to_string();
         let Some(req) = request(&self.form(cx), date)
             .ok()
             .filter(|_| !self.creating())
@@ -367,21 +366,18 @@ impl Render for CreateDoc {
             )),
             _ => None,
         };
-        let fade = |c: gpui::Hsla| t.panel.blend(c.opacity(0.5));
-        let create = web_button("create-doc-submit", "Create", Look::Primary, Scale::Md, cx)
-            .when(self.creating(), |b| {
-                b.child(spinner(IconSize::Sm, t.accent_ink))
-            })
-            // `disabled:opacity-50` fades the button as one layer, so the fill blends over the panel.
-            .when(!can_submit, |b| {
-                b.bg(fade(t.accent))
-                    .border_color(fade(t.accent))
-                    .text_color(fade(t.accent_ink))
-                    .cursor_default()
-            })
-            .when(can_submit, |b| {
-                b.on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
-            });
+        let create = web_button_state(
+            "create-doc-submit",
+            "Create",
+            Look::Primary,
+            Scale::Md,
+            self.creating(),
+            !can_submit,
+            cx,
+        )
+        .when(can_submit, |b| {
+            b.on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
+        });
         tracked(
             "create-doc",
             div()

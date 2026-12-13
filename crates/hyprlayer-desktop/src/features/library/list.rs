@@ -40,8 +40,18 @@ use crate::navigation::ShellServices;
 pub(super) enum ListEntry {
     Error(String),
     Empty(Option<String>),
-    DateHeader { name: &'static str, divided: bool },
-    Doc { doc_idx: usize, divided: bool },
+    /// A search or filter left nothing; `query` is the search text, if that is what narrows it.
+    NoMatch {
+        query: Option<String>,
+    },
+    DateHeader {
+        name: &'static str,
+        divided: bool,
+    },
+    Doc {
+        doc_idx: usize,
+        divided: bool,
+    },
 }
 
 /// Hosts the virtualized `gpui::List` in its own view so `List::scroll`'s `cx.notify(current_view)`
@@ -97,6 +107,7 @@ impl Render for LibraryListView {
                     .child(format!("no thoughts in {name} yet"))
                     .into_any_element(),
                 ListEntry::Empty(None) => div()
+                    .w_full()
                     .flex()
                     .flex_col()
                     .items_center()
@@ -106,6 +117,12 @@ impl Render for LibraryListView {
                     .text_color(t.ink)
                     .child("Nothing here")
                     .into_any_element(),
+                ListEntry::NoMatch { query } => {
+                    let page = page.clone();
+                    no_match(query.as_deref(), t, cx, move |_, window, cx| {
+                        let _ = page.update(cx, |p, cx| p.clear_search(window, cx));
+                    })
+                }
                 ListEntry::DateHeader { name, divided } => tracked_with(
                     || format!("library-date:{name}"),
                     div()
@@ -154,14 +171,73 @@ impl Render for LibraryListView {
     }
 }
 
-/// The header's "N across M projects · K new".
-pub fn subtitle(r: &QueryResult) -> String {
+/// The header's "N across M projects · K new"; with nothing to show, why.
+pub fn subtitle(r: &QueryResult, narrowed: bool) -> String {
+    if r.total == 0 {
+        return if narrowed {
+            "No matches"
+        } else {
+            "No thoughts yet"
+        }
+        .into();
+    }
     let new = if r.unread > 0 {
         format!(" · {} new", r.unread)
     } else {
         String::new()
     };
     format!("{} across {}{new}", r.total, plural(r.projects, "project"))
+}
+
+/// A search or filter that matched nothing, with the way back to every thought.
+fn no_match(
+    query: Option<&str>,
+    t: Tokens,
+    cx: &App,
+    on_clear: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let (title, hint, clear) = match query {
+        Some(q) => (
+            format!("No thoughts match “{q}”"),
+            "Search looks in titles, bodies and tickets.",
+            "Clear search",
+        ),
+        None => (
+            "No thoughts match these filters".to_string(),
+            "Loosen a filter or clear them all.",
+            "Clear filters",
+        ),
+    };
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(zpx(6.0))
+        .px(zpx(24.0))
+        .py(zpx(48.0))
+        .child(
+            div()
+                .max_w_full()
+                .truncate()
+                .typed(Type::Title)
+                .text_color(t.ink)
+                .child(title),
+        )
+        .child(div().typed(Type::Ui).text_color(t.ink_dim).child(hint))
+        .child(
+            div().pt(zpx(8.0)).child(tracked(
+                "library-clear-search",
+                hyprlayer_ui::button::sm(hyprlayer_ui::button::button(
+                    "library-clear-search",
+                    clear,
+                    hyprlayer_ui::button::Variant::Ghost,
+                    cx,
+                ))
+                .on_click(on_clear),
+            )),
+        )
+        .into_any_element()
 }
 
 /// `DocAvatar`: initials on ink with the agent's mark as a badge, or the mark or type icon alone.
@@ -600,7 +676,10 @@ impl LibraryPage {
         let t = tokens(cx);
         let now = chrono::Local::now();
         let filtered = self.search.filters.active();
-        let result_summary = self.result(cx).map(|r| (subtitle(r), r.items.is_empty()));
+        let narrowed = self.search.narrowed();
+        let result_summary = self
+            .result(cx)
+            .map(|r| (subtitle(r, narrowed), r.items.is_empty()));
         let header = tracked(
             "library-list-header",
             div()
@@ -720,8 +799,14 @@ impl LibraryPage {
                 .as_ref()
                 .filter(|_| !self.search.narrowed())
                 .map(|p| label(p));
-            keys.push(format!("empty:{}", project.as_deref().unwrap_or("")));
-            entries.push(ListEntry::Empty(project));
+            let query = self.search.text();
+            if query.is_some() || self.search.filters.active() {
+                keys.push(format!("no-match:{}", query.as_deref().unwrap_or("")));
+                entries.push(ListEntry::NoMatch { query });
+            } else {
+                keys.push(format!("empty:{}", project.as_deref().unwrap_or("")));
+                entries.push(ListEntry::Empty(project));
+            }
         }
         let mut last_group = None;
         let mut first = true;

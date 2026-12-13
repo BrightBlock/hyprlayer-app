@@ -17,7 +17,7 @@ use gpui_component::text::TextViewState;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::library::Document;
 use hyprlayer_core::runtime::workstreams::ProjectMemory;
-use hyprlayer_ui::button::{icon_button, web_button, Look as ButtonLook, Scale};
+use hyprlayer_ui::button::{icon_button, web_button, web_button_state, Look as ButtonLook, Scale};
 use hyprlayer_ui::editor::Look;
 use hyprlayer_ui::icon::{icon, spinner, Key, Size};
 use hyprlayer_ui::note::error_note;
@@ -449,7 +449,6 @@ impl DocPreviewTab {
     }
 
     fn controls(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let t = tokens(cx);
         let ghost = |id: &'static str, label: &'static str, cx: &mut Context<Self>| {
             tracked(
                 id,
@@ -495,7 +494,7 @@ impl DocPreviewTab {
                     .into_iter()
                     .chain([
                         ghost("doc-tab-done", "Done", cx),
-                        save_button(dirty && !saving, saving, t, cx),
+                        save_button(dirty && !saving, saving, cx),
                     ])
                     .collect()
             }
@@ -504,7 +503,7 @@ impl DocPreviewTab {
                 let can = self.can_save_memory(cx);
                 vec![
                     ghost("doc-tab-cancel", "Cancel", cx),
-                    save_button(can, saving, t, cx),
+                    save_button(can, saving, cx),
                 ]
             }
         }
@@ -596,27 +595,21 @@ impl DocPreviewTab {
 }
 
 /// `<Button variant="primary" busy disabled>Save</Button>`.
-fn save_button(
-    enabled: bool,
-    saving: bool,
-    t: Tokens,
-    cx: &mut Context<DocPreviewTab>,
-) -> AnyElement {
-    // `disabled:opacity-50` fades the button as one layer, so the fill blends over the tab's surface.
-    let fade = |c: gpui::Hsla| t.surface.blend(c.opacity(0.5));
+fn save_button(enabled: bool, saving: bool, cx: &mut Context<DocPreviewTab>) -> AnyElement {
     tracked(
         "doc-tab-save",
-        web_button("doc-tab-save", "Save", ButtonLook::Primary, Scale::Md, cx)
-            .when(saving, |b| b.child(spinner(Size::Sm, t.accent_ink)))
-            .when(!enabled, |b| {
-                b.bg(fade(t.accent))
-                    .border_color(fade(t.accent))
-                    .text_color(fade(t.accent_ink))
-                    .cursor_default()
-            })
-            .when(enabled, |b| {
-                b.on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))
-            }),
+        web_button_state(
+            "doc-tab-save",
+            "Save",
+            ButtonLook::Primary,
+            Scale::Md,
+            saving,
+            !enabled,
+            cx,
+        )
+        .when(enabled, |b| {
+            b.on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))
+        }),
     )
     .into_any_element()
 }
