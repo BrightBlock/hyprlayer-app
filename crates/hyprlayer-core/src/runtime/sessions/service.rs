@@ -2232,6 +2232,13 @@ impl SessionService<'_> {
             .insert(session_id.clone(), driver.clone(), launched_mode)
             .await;
         if let Some(prompt) = lead_prompt {
+            // A live check greps `lead_prompt_hash` and compares it with the transcript's next request.
+            let hash = format!("{:x}", Sha256::digest(prompt.as_bytes()));
+            tracing::info!(
+                "session {session_id}: Lead launched on {:?}, resume {resume}, lead_prompt_hash={}",
+                session.harness,
+                &hash[..12]
+            );
             let launch = LeadLaunch {
                 project_path: params.project_path.clone(),
                 prompt,
