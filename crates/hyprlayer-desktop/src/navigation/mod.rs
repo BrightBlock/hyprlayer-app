@@ -274,6 +274,8 @@ pub(crate) struct TabScroll {
     pub(crate) width: Option<f32>,
     /// The active tab's width as last laid out, which a retitle moves.
     pub(crate) pill: Option<f32>,
+    /// The width available to the strip inside its `flex_1` slot, less the trailing buttons.
+    pub(crate) room: std::rc::Rc<std::cell::Cell<Option<gpui::Pixels>>>,
 }
 pub type PtyAgents = Entity<Query<String, Vec<PtyAgent>>>;
 

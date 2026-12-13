@@ -9,7 +9,6 @@ use gpui::{
     IntoElement, KeyDownEvent, MouseDownEvent, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::Sizable as _;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::index::indexer::ThoughtQuery;
@@ -17,6 +16,7 @@ use hyprlayer_core::index::{DocMeta, QueryResult};
 use hyprlayer_core::runtime::library::{RelatedLink, RelatedTarget};
 use hyprlayer_ui::elevation;
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::note::dismissible;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
