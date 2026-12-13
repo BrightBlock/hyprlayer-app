@@ -1,6 +1,6 @@
 ---
 name: verify-pty-hook-fold
-description: Model-check, with TLA+, how the server folds a hooked PTY agent's (claude, codex or opencode) hook signals into its state and its stored row. It shows asking exactly while an ask is open, settles Idle after Stop, Interrupt or a cancelled ask, never reads Working at rest, pastes its first prompt, keeps a new session's data apart from the last one's, and its stored row says what the live agent shows, so a restart resumes the turn it cut, in its own conversation, and an open tab's agent comes back after a server stop or crash, once, in the conversation it was in, while a closed tab's stays down. Use before merging a change to agent_control/pty_agents.rs (apply, fold, fold_turn, asking, settles, unprompt, answered, startup_prompt, note_input, settle, publish, emit, save_entry, next_saved, PtyStore, report_status, read_rollout, read_claude_tasks, thread_started, register, release, server_stopping), codex_remote.rs's thread/started, tokenUsage and approvals (notified, replaced_by, requested, serverRequest/resolved), approval_resolved, watch_codex_tui, before_first_turn, tui_up, pty_controls.rs codex_ready and codex_dialog, store/pty_agents.rs (sync_pty_agent, upsert_pty_agent), resume.rs (restart_skip, relaunch, resumable, resume_after_restart, resume_pty, ResumeCause), terminals.rs's seed from the stored row or the transcript, supersede, session_exists, close and end_agent, engines.rs checks_session_on_disk, the desktop's PTY Restart (hyprlayer-desktop terminal/view stream.rs relaunch, hands_over, retire; agent.rs follow_agent, reconcile_agent, follow_session; session_extras/pty.rs restart; tabs/tree.rs TabSpec.session), spawn.rs's first_prompt, prompts.rs's answer_screen, claude_tasks.rs, rollout.rs, the hook side (hook.rs run_hook and trim_opencode, report_agent_signal, inject.rs CLAUDE_HOOK_EVENTS and CODEX_HOOK_EVENTS, opencode_plugin.js). Also use whenever a PTY agent stays asking, Working at rest, Idle mid-turn, never gets its first prompt, shows another session's reply, tasks or context, or a restart resumes the wrong turn or conversation, leaves an open tab at "[agent exited]", or runs two agents on one conversation, or a codex reads idle under its folder-trust or another startup dialog, or a Restart after a desktop or server restart starts a fresh conversation or blanks the reply.
+description: Model-check, with TLA+, how the server folds a hooked PTY agent's (claude, codex or opencode) hook signals into its state and its stored row. It shows asking exactly while an ask is open, settles Idle after Stop, Interrupt or a cancelled ask, never reads Working at rest, pastes its first prompt, keeps a new session's data apart from the last one's, and its stored row says what the live agent shows, so a restart resumes the turn it cut, in its own conversation, and an open tab's agent comes back after a server stop or crash, once, in the conversation it was in, while a closed tab's stays down. Use before merging a change to agent_control/pty_agents.rs (apply, fold, fold_turn, asking, settles, unprompt, answered, startup_prompt, note_input, settle, publish, emit, save_entry, next_saved, PtyStore, report_status, read_rollout, read_claude_tasks, thread_started, register, release, server_stopping), codex_remote.rs's thread/started, tokenUsage and approvals (notified, replaced_by, requested, serverRequest/resolved), approval_resolved, watch_codex_tui, watch_claude_startup, before_first_turn, tui_up, pty_controls.rs codex_ready and codex_dialog, store/pty_agents.rs (sync_pty_agent, upsert_pty_agent), resume.rs (restart_skip, relaunch, resumable, resume_after_restart, resume_pty, ResumeCause), terminals.rs's seed from the stored row or the transcript, supersede, session_exists, close and end_agent, engines.rs checks_session_on_disk, the desktop's PTY Restart (hyprlayer-desktop terminal/view stream.rs relaunch, hands_over, retire; agent.rs follow_agent, reconcile_agent, follow_session; session_extras/pty.rs restart; tabs/tree.rs TabSpec.session), spawn.rs's first_prompt, prompts.rs's answer_screen, claude_tasks.rs, rollout.rs, the hook side (hook.rs run_hook and trim_opencode, report_agent_signal, inject.rs CLAUDE_HOOK_EVENTS and CODEX_HOOK_EVENTS, opencode_plugin.js). Also use whenever a PTY agent stays asking, Working at rest, Idle mid-turn, never gets its first prompt, shows another session's reply, tasks or context, or a restart resumes the wrong turn or conversation, leaves an open tab at "[agent exited]", or runs two agents on one conversation, or a codex or claude reads idle under its folder-trust or another startup dialog, or a Restart after a desktop or server restart starts a fresh conversation or blanks the reply.
 ---
 
 # Verify the PTY hook fold
@@ -49,6 +49,7 @@ Each model runs in several configs, one `.cfg` each:
 | `-claude`, `-codex` | The code, hooks folded in the order the agent sent them. This is the normal case: claude and codex wait for each hook command, and the command waits for the server's reply. `PtySessionRow`'s codex configs run codex with its app-server (`Remote`), as on Linux and macOS. |
 | `-codex-embedded` | codex with no app-server (Windows, or a socket path over `MAX_SOCKET_PATH`): in `PtySessionRow` its context from rollout reads (finding 9) and its resume seen up off the screen; in `PtyAskFold` its answered approval read off the screen (finding 10). `PtyAskFold`'s other codex configs run it with its app-server (`Remote`). |
 | `-codex-dialog`, `-codex-dialog-embedded`, `-codex-dialog-prompt` | `PtyAskFold`: codex 0.174 drawing its composer and then a startup dialog over it (`CodexDialog`: folder trust, hook review), with its app-server or embedded and no first prompt (`Prompted = FALSE`, a tab the person opened), and embedded with one. The server's screen watch (`WatchPoll`) runs until codex's first hook. |
+| `-claude-trust` | `PtyAskFold`: claude on its folder-trust prompt with no first prompt (`Prompted = FALSE`) and no spawner to answer it, the tab the person opened. The server's screen watch (`WatchPoll`) runs until claude's first hook (finding 22). |
 | `-codex-decline` | `PtyAskFold`: codex going on with the turn after a declined call. codex 0.174 doesn't (finding 3, expected); this config is the probe for one that does, and its app-server's `serverRequest/resolved` now closes that ask too. |
 | `-claude-crash` | `PtySessionRow`: a restart may also be a crash, which loses the writer's queue. |
 | `-opencode` | `PtyAskFold`: opencode 2.5.1 through the plugin, with parallel calls as it runs them. It sends its plugin's ready at boot (`SessionStart`), a session's `SessionStart` with its first prompt, a reply when an ask is allowed (`PostToolUse` naming the ask) and, on a decline, the reply, the call's failure and `Interrupt`. A question is a form, folded as claude's AskUserQuestion. |
@@ -363,10 +364,19 @@ A new codex reads idle under its folder-trust dialog (`StartupDialogAsks`):
     Enter, then `Idle`; main stayed `Idle` 12 s under the dialog. The model
     before the fix (`Watching` only while `Starting`, `Covers` only
     `Starting`) fails `StartupDialogAsks` in all three `-codex-dialog`
-    configs. Neither other engine reads idle under a startup dialog:
-    opencode 2.5.1 shows none, and claude's folder-trust prompt comes before
-    `SessionStart`, so a launch with no first prompt reads `Starting` under
-    it (one with a first prompt reads asking, through `first_prompt`).
+    configs. opencode 2.5.1 shows no startup dialog; claude's is finding 22.
+
+22. **Was a bug (claude): a claude tab opened with no first prompt on its
+    folder-trust prompt read `Starting` (an idle dot) until the person
+    answered it.** claude 2.1.345 draws the prompt before its `SessionStart`
+    hook, and only `first_prompt`'s loop read the screen, so a launch with a
+    first prompt read asking and one without read nothing. Now
+    `watch_claude_startup` runs until claude's first hook while no first
+    prompt is owed, and reads `covered` or `folder_trust` as a startup prompt.
+    Proved on real claude 2.1.345 through the server: `awaiting_permission`
+    within 1 s of the launch, `starting` before the fix. The model before the
+    fix (`Watching` only for codex) fails `StartupDialogAsks` in
+    `-claude-trust`.
 
 The GPUI feature map's spot check of `2d32b3520` (`PtyReopen`):
 
@@ -612,6 +622,8 @@ also takes the session claude's first statusLine names before its
      prompt covers only `Starting` (`Watching == Codex /\ (startup # "no"
      \/ state = "Starting")`, `Covers(s) == s = "Starting"`), as before
      finding 21's fix.
+   - `PtyAskFold-claude-trust.StartupDialogAsks`: only codex is watched
+     (`Watching == Codex /\ ...`), as before finding 22's fix.
    - `PtyAskFold-codex.FirstPromptLands`: codex pastes only at `Idle` (drop
      the `Starting` branch of `CanPaste`).
    - `PtySessionRow-claude.ResumeMatchesCut`: shutdown without the flush
