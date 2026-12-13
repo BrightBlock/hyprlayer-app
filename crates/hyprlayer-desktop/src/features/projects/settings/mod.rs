@@ -116,6 +116,8 @@ struct Scripts {
     draft: Option<ScriptSettings>,
     editors: Vec<(ScriptKind, Entity<TextareaState>)>,
     save: Save,
+    /// True only after a save has succeeded this open, so "Saved" never shows before any edit.
+    saved_once: bool,
     /// Saves sent; only the newest one's outcome sets `save`.
     sent: u64,
     /// The draft the armed timer will send; a close sends it at once.
@@ -130,14 +132,16 @@ impl Scripts {
 
     fn status(&self) -> Option<&'static str> {
         // A refused save shows its note instead.
-        let shown = self.draft.as_ref().filter(|_| self.save.error().is_none());
-        shown.map(|_| {
-            if self.save.pending() || self.dirty() {
-                "saving"
-            } else {
-                "saved"
-            }
-        })
+        self.draft
+            .as_ref()
+            .filter(|_| self.save.error().is_none())?;
+        if self.save.pending() || self.dirty() {
+            Some("saving")
+        } else if self.saved_once {
+            Some("saved")
+        } else {
+            None
+        }
     }
 }
 
@@ -231,6 +235,7 @@ impl ProjectSettings {
                 draft: None,
                 editors: Vec::new(),
                 save: Save::Idle,
+                saved_once: false,
                 sent: 0,
                 pending: None,
                 timer: None,
@@ -735,6 +740,7 @@ impl ProjectSettings {
                         this.sync_dock_scripts(next.clone(), cx);
                         this.scripts.saved = Load::Ready(next);
                         this.scripts.save = Save::Idle;
+                        this.scripts.saved_once = true;
                     }
                     // Re-armed, so a close or a dismiss sends the edit again.
                     Err(error) if newest => {

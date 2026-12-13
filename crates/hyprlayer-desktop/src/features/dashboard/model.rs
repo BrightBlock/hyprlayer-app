@@ -243,7 +243,7 @@ pub fn build(i: &Inputs) -> Home {
         empty_hint: empty_hint.into(),
         shipped: last_shipped(i.archived, i.now),
         start: start_target(views, i.projects),
-        recent: recent(&fleet.idle, i.archived, &project, i.now),
+        recent: recent(views, i.archived, &project, i.now),
     };
     Home {
         hour,
@@ -264,10 +264,10 @@ pub fn build(i: &Inputs) -> Home {
     }
 }
 
-/// `greetingFor`: morning from 5, afternoon from 12, evening from 18.
+/// Morning from midnight (`0..=11`), afternoon from 12 (`12..=17`), evening from 18 (`18..=23`).
 pub fn greeting(hour: u32, user: Option<&str>) -> String {
     let day = match hour {
-        5..=11 => "morning",
+        0..=11 => "morning",
         12..=17 => "afternoon",
         _ => "evening",
     };
@@ -473,12 +473,12 @@ fn pins(live: &[FleetItem], idle: &[&WorkstreamView]) -> Vec<Pin> {
 }
 
 fn recent(
-    idle: &[&WorkstreamView],
+    views: &[WorkstreamView],
     archived: &[ArchivedWorkstreamView],
     project: &dyn Fn(&str) -> String,
     now: f64,
 ) -> Vec<Row> {
-    let active = idle.iter().map(|v| {
+    let active = views.iter().map(|v| {
         (
             v.item.updated_at,
             Row {

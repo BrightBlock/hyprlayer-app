@@ -561,8 +561,9 @@ impl Autostart {
     }
 
     /// Installs or removes this machine's service to match `on`. `point` writes the launcher's
-    /// first target once the launcher exists. Never starts or stops a server: an installed
-    /// service starts at the next login, and a removed one leaves the server running.
+    /// first target once the launcher exists. Installing never starts a server (the service runs
+    /// at the next login); removing stops the service's running server so no loaded unit or job is
+    /// left pointing at a deleted launcher, and the client reconnects by spawning its own.
     pub fn apply(&self, paths: &AppPaths, on: bool, point: impl FnOnce(&Path)) -> Status {
         static APPLYING: Mutex<()> = Mutex::new(());
         let _one_at_a_time = APPLYING.lock().unwrap_or_else(PoisonError::into_inner);
@@ -676,8 +677,12 @@ impl Autostart {
                 let unit = self.unit_path(&name);
                 if unit.exists() {
                     let unit_file = format!("{name}.service");
-                    if let Err(e) = (self.run)("systemctl", &["--user", "disable", &unit_file]) {
-                        log::warn!("could not disable {unit_file}: {e}");
+                    // Stop as well as disable so the active unit doesn't outlive its deleted
+                    // launcher (matching launchd's `bootout`); the client spawns its own server.
+                    if let Err(e) =
+                        (self.run)("systemctl", &["--user", "disable", "--now", &unit_file])
+                    {
+                        log::warn!("could not disable and stop {unit_file}: {e}");
                     }
                     std::fs::remove_file(&unit).map_err(|e| e.to_string())?;
                     let _ = (self.run)("systemctl", &["--user", "daemon-reload"]);
