@@ -1059,6 +1059,7 @@ impl Dispatch for Server {
                     branch,
                     branch_prefix,
                     parent_workstream_id,
+                    lead: false,
                 },
             )
             .await

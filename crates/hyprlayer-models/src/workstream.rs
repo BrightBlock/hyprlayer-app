@@ -128,6 +128,9 @@ pub struct Workstream {
     /// The workstream whose agent created this one; the app's own creates have none.
     #[serde(default)]
     pub parent_workstream_id: Option<String>,
+    /// The project's Lead sits here: only the Lead seat makes one, never a user's create.
+    #[serde(default)]
+    pub lead: bool,
 }
 
 impl Workstream {

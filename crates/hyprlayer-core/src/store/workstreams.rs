@@ -17,6 +17,7 @@ pub struct NewWorkstream {
     pub worktree_path: String,
     pub base_branch: String,
     pub worktree_mode: WorktreeMode,
+    pub lead: bool,
 }
 
 fn observed_pr(number: Option<u32>, state: Option<String>) -> Option<ObservedPr> {
@@ -54,13 +55,14 @@ fn row_to_item(row: &Row<'_>) -> rusqlite::Result<Workstream> {
         updated_at: row.get("updated_at")?,
         archived_at: row.get("archived_at")?,
         parent_workstream_id: row.get("parent_workstream_id")?,
+        lead: row.get("lead")?,
     })
 }
 
 const COLS: &str = "id, project_path, title, slug, branch, worktree_path, base_branch, \
                     worktree_mode, stage, status, pr_number, observed_pr_number, observed_pr_state, \
                     observed_ref, observed_pr_head, observed_pr_tip, \
-                    created_at, updated_at, archived_at, parent_workstream_id";
+                    created_at, updated_at, archived_at, parent_workstream_id, lead";
 
 pub struct ClaudeWorktree {
     pub workstream: Workstream,
@@ -184,13 +186,14 @@ impl Db {
             updated_at: now,
             archived_at: None,
             parent_workstream_id,
+            lead: new.lead,
         };
         self.with(|conn| {
             conn.execute(
                 "INSERT INTO workstreams (id, project_path, title, slug, branch, worktree_path,
                                          base_branch, worktree_mode, stage, status, pr_number,
-                                         created_at, updated_at, archived_at, parent_workstream_id)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+                                         created_at, updated_at, archived_at, parent_workstream_id, lead)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
                 params![
                     item.id,
                     item.project_path,
@@ -207,6 +210,7 @@ impl Db {
                     item.updated_at,
                     item.archived_at,
                     item.parent_workstream_id,
+                    item.lead,
                 ],
             )?;
             Ok(())

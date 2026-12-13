@@ -1214,7 +1214,7 @@ impl ProjectService<'_> {
         };
         // The sidebar hides main once it holds a Lead, so the Lead's main goes with the project.
         let mut blocking_count = active.len();
-        if let Some(main) = active.iter().find(|w| w.is_inplace()) {
+        if let Some(main) = active.iter().find(|w| w.lead) {
             let sessions = self.runtime.sessions().list(&main.id).await?;
             if sessions.iter().any(|s| s.lead && s.archived_at.is_none()) {
                 blocking_count -= 1;

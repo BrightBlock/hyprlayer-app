@@ -125,6 +125,7 @@ export function CreateWorkstreamDialog({
             (v) =>
               v.item.projectPath === projectPath &&
               v.item.worktreeMode === "inplace" &&
+              !v.item.lead &&
               v.item.branch === currentBranch,
           )
         : undefined,
@@ -136,8 +137,8 @@ export function CreateWorkstreamDialog({
       ? undefined
       : active.data?.find(
           (v) =>
-            v.item.worktreePath === path ||
-            (v.item.branch === branch && !runsInProjectDir(v.item)),
+            !v.item.lead &&
+            (v.item.worktreePath === path || (v.item.branch === branch && !runsInProjectDir(v.item))),
         );
 
   const isNew = selectedBranch === null;
