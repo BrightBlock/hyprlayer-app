@@ -226,10 +226,10 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         if let Some(arg) = complete::pending_arg(&prompt, "", self.project()) {
-            self.error = Some(format!(
+            self.error = Some(crate::error::UiError::local(format!(
                 "{} takes an argument ({arg}), which this composer can't ask for yet.",
                 prompt.name
-            ));
+            )));
             cx.notify();
             return;
         }
@@ -265,10 +265,10 @@ impl Composer {
         let project = self.project().to_string();
         let body = complete::effective_body(&prompt, &project).to_string();
         if complete::prompt_inputs(&body).len() > 1 {
-            self.error = Some(format!(
+            self.error = Some(crate::error::UiError::local(format!(
                 "{} takes more than one argument, which this composer can't ask for yet.",
                 prompt.name
-            ));
+            )));
             cx.notify();
             return;
         }
@@ -294,7 +294,7 @@ impl Composer {
                     done(this, resolved, window, cx);
                 }
                 Err(e) => {
-                    this.error = Some(crate::error::UiError::from(e).line());
+                    this.error = Some(crate::error::UiError::from(e));
                     cx.notify();
                 }
             });
@@ -310,10 +310,10 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         if resolved.text.trim().is_empty() {
-            self.error = Some(format!(
+            self.error = Some(crate::error::UiError::local(format!(
                 "{} needs an argument, so nothing to send.",
                 resolved.title
-            ));
+            )));
             cx.notify();
             return;
         }
@@ -389,7 +389,7 @@ impl Composer {
                             std::rc::Rc::new(std::cell::RefCell::new(Some(stream))),
                         ));
                     }
-                    Err(e) => this.error = Some(crate::error::UiError::from(e).line()),
+                    Err(e) => this.error = Some(crate::error::UiError::from(e)),
                 }
                 cx.notify();
             });

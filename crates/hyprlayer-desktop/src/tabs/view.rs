@@ -280,6 +280,10 @@ impl Glide {
     }
 }
 
+/// The tab strip and its buttons' narrowest width beside the pane's badges: room for one tab's
+/// title next to the new-tab and preview buttons.
+const STRIP_MIN: f32 = 200.0;
+
 /// `scrollIntoView({ inline: "nearest" })`'s offset for tab `at` of `count`, once the strip has
 /// laid out all of them.
 fn reveal_offset(handle: &gpui::ScrollHandle, at: usize, count: usize) -> Option<f32> {
@@ -851,10 +855,12 @@ impl Navigation {
                     Some((at, None)) => handle.scroll_to_item(at),
                     None => {}
                 }
-            } else if resized && scroller.glide.is_none() {
-                // A resize brings the active tab back into view at once, not as a glide.
+            } else if resized {
+                // A resize brings the active tab back into view at once, not as a glide. A glide
+                // set out for the old width, as when the new tab's badge narrows the strip, ends here.
                 let handle = &scroller.handle;
                 if let Some(to) = at.and_then(|at| reveal_offset(handle, at, count)) {
+                    scroller.glide = None;
                     handle.set_offset(gpui::point(gpui::px(to), handle.offset().y));
                 }
             }
@@ -1148,9 +1154,12 @@ impl Navigation {
                             t.edge
                         })
                         // `ScrollableTabStrip`: the tabs scroll, the buttons after them stay put.
+                        // No basis of its own: it takes what the badges leave, down to its floor,
+                        // and only then do they yield.
                         .child(
                             div()
-                                .min_w_0()
+                                .flex_1()
+                                .min_w(zpx(STRIP_MIN))
                                 .flex()
                                 .items_center()
                                 .gap(zpx(4.0))
@@ -1190,7 +1199,7 @@ impl Navigation {
                         )
                         .child(
                             div()
-                                .flex_none()
+                                .min_w_0()
                                 .flex()
                                 .items_center()
                                 .gap(zpx(4.0))

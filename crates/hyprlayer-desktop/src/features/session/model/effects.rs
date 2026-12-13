@@ -262,7 +262,10 @@ impl SessionModel {
                     cx.emit(SessionNotice::Returned);
                 }
             }
-            Effect::Failed(error) => self.fail(error),
+            Effect::Failed(error) => {
+                cx.emit(SessionNotice::Failed(error.clone().into()));
+                self.fail(error);
+            }
             Effect::NeedsYou => cx.emit(SessionNotice::NeedsYou),
         }
     }

@@ -22,6 +22,15 @@ impl UiError {
         }
     }
 
+    /// A failure the UI found itself, with no code from the server and no remedy.
+    pub fn local(message: impl Into<String>) -> Self {
+        Self {
+            code: "local".into(),
+            message: message.into(),
+            remedy: None,
+        }
+    }
+
     pub fn cancelled() -> Self {
         Self {
             code: "cancelled".into(),

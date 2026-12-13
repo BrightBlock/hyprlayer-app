@@ -23,10 +23,10 @@ impl Composer {
         match typed {
             Typed::Send => false,
             Typed::TerminalOnly(name) => {
-                self.error = Some(format!(
+                self.error = Some(crate::error::UiError::local(format!(
                     "/{name} only works in the {} terminal UI.",
                     slash::tui_name(harness)
-                ));
+                )));
                 cx.notify();
                 true
             }
@@ -74,7 +74,7 @@ impl Composer {
                 self.update_session(cx, |m, cx| m.rewind(&item, &text, cx));
             }
             None => {
-                self.error = Some("Nothing to rewind yet.".into());
+                self.error = Some(crate::error::UiError::local("Nothing to rewind yet."));
                 cx.notify();
             }
         }

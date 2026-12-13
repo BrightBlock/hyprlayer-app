@@ -909,7 +909,7 @@ impl SessionTab {
                             });
                         }
                     }
-                    SessionNotice::Returned => {}
+                    SessionNotice::Returned | SessionNotice::Failed(_) => {}
                 },
             ),
             // The user may have just signed in elsewhere.
