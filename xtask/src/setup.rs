@@ -10,7 +10,7 @@ use crate::cmd::{dry_run, Cmd};
 use crate::config::{env, Config};
 use crate::keychain;
 use crate::ui;
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use std::collections::BTreeMap;
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
@@ -326,6 +326,15 @@ fn remove_after(file: &Path) -> cleanup::OnExit {
     })
 }
 
+/// macOS answers an export it cannot ask the user about (a shell outside the desktop session, such as ssh or a
+/// tmux started over ssh, or a locked login keychain) with "User interaction is not allowed".
+const NO_EXPORT_PROMPT: &str = "macOS could not ask to allow exporting the login keychain's identity \
+(\"User interaction is not allowed\"): this shell is outside the desktop session (ssh, or a tmux started over \
+ssh), or the login keychain is locked. Either run this again in Terminal.app on the Mac after \
+`security unlock-keychain ~/Library/Keychains/login.keychain-db`, and allow the export when asked; or export the \
+Developer ID Application identity from Keychain Access (login, My Certificates, Export…) as a .p12, run this \
+again with --p12 <file>, and delete the file afterwards. Running it again reuses the release keychain made so far.";
+
 /// The login keychain's one identity, exported read-only to a .p12 in the config dir, with the step that removes
 /// it, registered before the export writes it.
 fn export_login_identity(config: &Config) -> Result<(PathBuf, String, Option<cleanup::OnExit>)> {
@@ -361,6 +370,12 @@ fn export_login_identity(config: &Config) -> Result<(PathBuf, String, Option<cle
             &p12.to_string_lossy(),
         ],
         &password,
+    )
+    .map_err(
+        |e| match format!("{e:#}").contains("User interaction is not allowed") {
+            true => anyhow!(NO_EXPORT_PROMPT),
+            false => e,
+        },
     )?;
     if !dry_run() {
         set_mode(&p12, 0o600)?;
