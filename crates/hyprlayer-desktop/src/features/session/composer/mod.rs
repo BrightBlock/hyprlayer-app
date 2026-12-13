@@ -304,6 +304,7 @@ impl Composer {
                     this.error = Some(error.clone());
                     cx.notify();
                 }
+                SessionNotice::ErrorCleared if this.error.take().is_some() => cx.notify(),
                 _ => {}
             }),
         ];
@@ -348,6 +349,7 @@ impl Composer {
         self.drawer.update(cx, |d, cx| d.follow(None, cx));
         self._session.clear();
         self.question = None;
+        self.error = None;
         self.dismissed = None;
         self.hovered = None;
         self.end_walk();

@@ -125,7 +125,12 @@ pub async fn open(
     cx: &mut AsyncApp,
 ) -> gpui::Result<(WindowHandle<Root>, Entity<Desktop>)> {
     let state = config.paths.config.join(WINDOW_STATE);
-    let bounds = cx.update(|cx| restore(&state, cx));
+    let (bounds, min_size) = cx.update(|cx| {
+        (
+            restore(&state, cx),
+            request_size(size(px(MIN_W as f32), px(MIN_H as f32)), cx),
+        )
+    });
     let options = WindowOptions {
         // The taskbar and Alt-Tab read it; macOS hides it under the transparent title bar.
         titlebar: Some(TitlebarOptions {
@@ -134,7 +139,7 @@ pub async fn open(
             ..TitleBar::title_bar_options()
         }),
         window_bounds: Some(bounds),
-        window_min_size: Some(size(px(MIN_W as f32), px(MIN_H as f32))),
+        window_min_size: Some(min_size),
         app_id: Some(app_id(&config.identifier)),
         #[cfg(target_os = "linux")]
         window_decorations: Some(gpui::WindowDecorations::Client),
