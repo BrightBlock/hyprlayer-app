@@ -602,6 +602,7 @@ impl CodexDriver {
         };
         let _ = self.events.send(SessionEvent::QuestionAnswered {
             request_id: request_id.to_string(),
+            withdrawn: false,
             by: None,
         });
         let body = question_reply(&pending, &json!(answers));
@@ -638,6 +639,7 @@ impl CodexDriver {
                 .map(|pending| {
                     let event = SessionEvent::QuestionAnswered {
                         request_id: request,
+                        withdrawn: false,
                         by: Some(by),
                     };
                     let body = question_reply(&pending, &json!(answers));
