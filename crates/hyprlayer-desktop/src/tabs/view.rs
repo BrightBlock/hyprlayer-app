@@ -284,8 +284,8 @@ impl Glide {
 /// title next to the new-tab button.
 const STRIP_MIN: f32 = 200.0;
 
-/// The new-tab and preview buttons (`32px` each) plus their two `4px` gaps inside the strip's row.
-const STRIP_BUTTONS: f32 = 32.0 * 2.0 + 4.0 * 2.0;
+/// The new-tab button (`32px`) plus its `4px` gap inside the strip's row.
+const STRIP_BUTTONS: f32 = 32.0 + 4.0;
 
 /// `scrollIntoView({ inline: "nearest" })`'s offset for tab `at` of `count`, once the strip has
 /// laid out all of them.
