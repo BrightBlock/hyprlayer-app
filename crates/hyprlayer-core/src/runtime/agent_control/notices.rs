@@ -88,6 +88,10 @@ pub(crate) struct ChildNotices {
     relayed: Mutex<HashMap<RelayedAsk, Relay>>,
     /// Relayed asks answered in the child's own tab whose notice the spawner has yet to read.
     settled: Mutex<HashSet<RelayedAsk>>,
+    /// Asks whose end without the spawner's answer a path took on telling it: each is told once,
+    /// whether by a settle or by the end of the turn that closed it. `forget` keeps them: a told
+    /// end told again would revive its spent notice.
+    ends: Mutex<HashSet<RelayedAsk>>,
     /// Session children whose turn their spawner killed or interrupted, and when that turn opened.
     halted: Mutex<HashMap<String, f64>>,
     /// Children asking again while their spawner, named here, holds a relay question of an
@@ -140,12 +144,28 @@ impl ChildNotices {
     }
 
     /// Settles `ask`: takes its relay and marks the settle unread in one step, so whichever path
-    /// tells the spawner first spends the one mark (`read_settle`, `read_settles`).
+    /// tells the spawner first spends the one mark (`read_settle`, `read_settles`). `None` once
+    /// another path took on telling its end.
     fn settle_relay(&self, ask: &RelayedAsk) -> Option<Relay> {
         let mut relayed = locked(&self.relayed);
         let relay = relayed.remove(ask)?;
+        if !locked(&self.ends).insert(ask.clone()) {
+            return None;
+        }
         locked(&self.settled).insert(ask.clone());
         Some(relay)
+    }
+
+    /// The end of the turn that closed `asks` tells their end, unless a settle took on any of them.
+    /// Its notice is a settle's: unread until sent, or until the spawner learns another way.
+    fn claim_ends(&self, asks: &[RelayedAsk]) -> bool {
+        let mut ends = locked(&self.ends);
+        if asks.iter().any(|ask| ends.contains(ask)) {
+            return false;
+        }
+        ends.extend(asks.iter().cloned());
+        locked(&self.settled).extend(asks.iter().cloned());
+        true
     }
 
     fn put_back(&self, ask: RelayedAsk, relay: Relay) {
@@ -568,17 +588,112 @@ async fn notice_turn_end(
     if goal_running || !open_background_tasks(&log).is_empty() {
         return;
     }
-    let Some(reply) = ended_turn(&log, at) else {
-        return;
+    let (body, guard) = match cut_asks(&log, at) {
+        // on_child_event settled this event's relays first: a relayed ask's end is told there.
+        Some((outcome, asks)) => {
+            let asks: Vec<RelayedAsk> = asks
+                .into_iter()
+                .map(|request_id| RelayedAsk::Session {
+                    session_id: id.to_string(),
+                    request_id,
+                })
+                .collect();
+            if !notices.claim_ends(&asks) {
+                return;
+            }
+            let ask = asks[0].clone();
+            (outcome.body().to_string(), NoticeGuard::AskSettled { ask })
+        }
+        None => match ended_turn(&log, at) {
+            Some(reply) => (
+                turn_end(reply),
+                NoticeGuard::SessionIdle {
+                    session_id: id.to_string(),
+                    spawner_id: spawner.id().to_string(),
+                    turn,
+                },
+            ),
+            None => return,
+        },
     };
-    let guard = NoticeGuard::SessionIdle {
-        session_id: id.to_string(),
-        spawner_id: spawner.id().to_string(),
-        turn,
-    };
-    let text = notice(&label, "session", id, &turn_end(reply));
+    let text = notice(&label, "session", id, &body);
     rt.agent_control()
         .notify_spawner_guarded(spawner, project, text, Some(guard));
+}
+
+/// How an ask stands in its session's log.
+enum AskEnd {
+    Open,
+    Answered,
+    /// The harness withdrew it, as an interrupt does, and its turn has yet to close.
+    Withdrawn,
+    /// Its turn closed with it unanswered.
+    Closed(Settled),
+}
+
+fn ask_end(log: &[SessionLogEntry], wanted: &str) -> AskEnd {
+    let Some(asked) = log.iter().position(|e| asked_id(&e.event) == Some(wanted)) else {
+        return AskEnd::Open;
+    };
+    log[asked + 1..]
+        .iter()
+        .try_fold(AskEnd::Open, |end, entry| match &entry.event {
+            SessionEvent::PermissionResolved {
+                request_id,
+                withdrawn: true,
+                ..
+            } if request_id == wanted => Ok(AskEnd::Withdrawn),
+            SessionEvent::PermissionResolved { request_id, .. }
+            | SessionEvent::QuestionAnswered { request_id, .. }
+                if request_id == wanted =>
+            {
+                Err(AskEnd::Answered)
+            }
+            event => match closed_by(event) {
+                Some(outcome) => Err(AskEnd::Closed(outcome)),
+                None => Ok(end),
+            },
+        })
+        .unwrap_or_else(|end| end)
+}
+
+/// How a turn-closing entry ends the asks it leaves open.
+fn closed_by(event: &SessionEvent) -> Option<Settled> {
+    match event {
+        SessionEvent::Exited { .. } => Some(Settled::ChildGone),
+        SessionEvent::TurnDone { .. } => Some(Settled::Cut),
+        _ => None,
+    }
+}
+
+fn asked_id(event: &SessionEvent) -> Option<&str> {
+    match event {
+        SessionEvent::PermissionAsk { request_id, .. }
+        | SessionEvent::QuestionAsk { request_id, .. } => Some(request_id),
+        _ => None,
+    }
+}
+
+/// The asks the turn that had ended by `at` closed unanswered (left open, or withdrawn by its
+/// cut), and how: they, not the turn's reply, are what its end tells the spawner.
+fn cut_asks(log: &[SessionLogEntry], at: f64) -> Option<(Settled, Vec<String>)> {
+    let end = log
+        .iter()
+        .rposition(|e| e.created_at <= at && closed_by(&e.event).is_some())?;
+    let start = log[..end]
+        .iter()
+        .rposition(|e| {
+            closed_by(&e.event).is_some() || matches!(e.event, SessionEvent::Relaunched { .. })
+        })
+        .map_or(0, |boundary| boundary + 1);
+    let asks: Vec<String> = log[start..end]
+        .iter()
+        .filter_map(|e| asked_id(&e.event))
+        .filter(|id| matches!(ask_end(&log[start..=end], id), AskEnd::Closed(_)))
+        .map(str::to_string)
+        .collect();
+    let outcome = closed_by(&log[end].event)?;
+    (!asks.is_empty()).then_some((outcome, asks))
 }
 
 /// The reply of the turn that had ended by `at`: a queued message may have opened the next one
@@ -717,6 +832,8 @@ enum Settled {
     Answered,
     /// The child exited or was killed with its ask still open.
     ChildGone,
+    /// Its turn was stopped with the ask still open.
+    Cut,
 }
 
 impl Settled {
@@ -724,6 +841,7 @@ impl Settled {
         match self {
             Settled::Answered => "was answered in its own tab. Drop any relay of that ask; there is nothing left to answer.",
             Settled::ChildGone => "exited before its ask was answered. Drop any relay of that ask; there is nothing left to answer.",
+            Settled::Cut => "was stopped before its ask was answered. Drop any relay of that ask; there is nothing left to answer.",
         }
     }
 
@@ -735,6 +853,9 @@ impl Settled {
             }
             Settled::ChildGone => format!(
                 "\"{label}\" exited before its ask was answered, so hyprlayer withdrew this question."
+            ),
+            Settled::Cut => format!(
+                "\"{label}\" was stopped before its ask was answered, so hyprlayer withdrew this question."
             ),
         }
     }
@@ -772,15 +893,28 @@ async fn settled(rt: &HyprlayerRuntime, ask: &RelayedAsk) -> Option<(Settled, As
             session_id,
             request_id: wanted,
         } => {
-            let outcome = match rt.sessions().is_live(session_id).await {
-                false => Settled::ChildGone,
-                true => match rt.agent_control().open_session_prompts(session_id).await {
-                    Err(e) => {
-                        tracing::warn!("session {session_id}: its asks are unreadable: {e}");
-                        return None;
-                    }
-                    Ok(open) if open.iter().any(|p| request_id(p) == wanted) => return None,
-                    Ok(_) => Settled::Answered,
+            let log = match rt.sessions().log(session_id).await {
+                Ok(log) => log,
+                Err(e) => {
+                    tracing::warn!("session {session_id}: its asks are unreadable: {e}");
+                    return None;
+                }
+            };
+            let outcome = match ask_end(&log, wanted) {
+                AskEnd::Answered => Settled::Answered,
+                AskEnd::Closed(outcome) => outcome,
+                end => match rt.sessions().is_live(session_id).await {
+                    false => Settled::ChildGone,
+                    // The close of its turn tells it: the turn end and the settle are one notice.
+                    true if matches!(end, AskEnd::Withdrawn) => return None,
+                    true => match rt.agent_control().open_session_prompts(session_id).await {
+                        Err(e) => {
+                            tracing::warn!("session {session_id}: its asks are unreadable: {e}");
+                            return None;
+                        }
+                        Ok(open) if open.iter().any(|p| request_id(p) == wanted) => return None,
+                        Ok(_) => Settled::Answered,
+                    },
                 },
             };
             let label = match rt.sessions().get(session_id).await {

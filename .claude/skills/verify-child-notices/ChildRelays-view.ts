@@ -30,6 +30,7 @@ const labels: Record<string, string> = {
   PostSend: "the delivery re-checks the ask and takes its ended relay",
   Tell: "the delivery tells the spawner the relayed ask ended",
   DeliverSettled: "an 'it was answered' notice reaches the spawner",
+  DeliverEnd: "the turn end of the close that left the ask open reaches the spawner",
   RelayToUser: "the spawner asks the user for the child",
   CheckRelayQuestion: "the worker checks the spawner's new question",
   UserAnswers: "the user answers the spawner",
