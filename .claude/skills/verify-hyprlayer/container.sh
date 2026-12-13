@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # A test server in a Docker container with a throwaway data dir; the client runs on this machine (Decision 27).
-# usage: container.sh build | start ssh|socket [--profile <dir>] | attach <run> | sh <run> <script> | serve <run> | rpc <run> <cmd> [json] | drive <run> <op>... | audit <run> | stop <run>
+# usage: container.sh build | start ssh|socket [--profile <dir>] | attach <run> | sh <run> <script> | serve <run> | rpc <run> <cmd> [json]
+#   | settings <run> <jq filter> | stub <run> pty-claude|pty-codex|screen-tui | drive <run> <op>... | audit <run> | stop <run>
 set -euo pipefail
 
 ROOT=$(git rev-parse --show-toplevel)
@@ -245,6 +246,37 @@ rpc() {
   node "$SKILL/windows/rpc.cjs" "$to" "$2" "$R/tmp/args.json"
 }
 
+# The app settings through the server: get_app_settings, the jq filter, set_app_settings. Prints what it saved.
+settings() {
+  load "$1"
+  local got
+  got=$(RPC_FULL=1 rpc "$R" get_app_settings | sed -n 's/^get_app_settings -> //p')
+  [ -n "$got" ] || die "get_app_settings answered nothing"
+  jq -ce ".ok.get_app_settings | {settings: ($2)}" <<< "$got" > "$R/tmp/settings.json" || die "the filter failed on: $got"
+  RPC_FULL=1 rpc "$R" set_app_settings "$(cat "$R/tmp/settings.json")" | sed -n 's/^set_app_settings -> //p' | jq -c ".ok.set_app_settings // ."
+}
+
+# Installs an E2E PTY stub (crates/hyprlayer-e2e/src/agent_stub.rs) as <HHOME>/engines/<name>; it logs to
+# <HHOME>/agent-control/<terminal id>/. Point an engine at the printed path with `settings`.
+stub() {
+  load "$1"
+  local name=${2:-} const
+  case "$name" in
+    pty-claude) const=PTY_CLAUDE ;;
+    pty-codex) const=PTY_CODEX ;;
+    screen-tui) const=SCREEN_TUI ;;
+    *) die "stub <run> pty-claude|pty-codex|screen-tui" ;;
+  esac
+  awk -v c="$const" 'index($0, "pub const " c ": &str = r#\"") == 1 {f=1; sub(/^.*r#"/, ""); print; next} f && /^"#;/ {exit} f' \
+    "$ROOT/crates/hyprlayer-e2e/src/agent_stub.rs" > "$R/tmp/$name"
+  sh -n "$R/tmp/$name" && [ -s "$R/tmp/$name" ] || die "could not extract $const"
+  local user=e2e
+  [ "$MODE" != socket ] || user="$(id -u):$(id -g)"
+  docker exec -i --user "$user" -w "$HHOME" "$NAME" sh -c \
+    "mkdir -p engines agent-control && cat > engines/$name && chmod 755 engines/$name" < "$R/tmp/$name"
+  echo "$HHOME/engines/$name"
+}
+
 drive() {
   load "$1"
   shift
@@ -316,6 +348,8 @@ case "$cmd" in
   sh) load "$1"; in_box "$2" ;;
   serve) load "$1"; [ "$MODE" = socket ] || die "an ssh-mode server is started by the next relay"; serve ;;
   rpc) rpc "$@" ;;
+  settings) settings "$@" ;;
+  stub) stub "$@" ;;
   drive) drive "$@" ;;
   audit) load "$1"; audit ;;
   stop) stop "$@" ;;
