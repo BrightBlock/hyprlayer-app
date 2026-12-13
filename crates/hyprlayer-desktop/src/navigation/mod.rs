@@ -272,6 +272,8 @@ pub(crate) struct TabScroll {
     pub(crate) glide: Option<crate::tabs::view::Glide>,
     /// The strip's width as last laid out, which a resize moves.
     pub(crate) width: Option<f32>,
+    /// The active tab's width as last laid out, which a retitle moves.
+    pub(crate) pill: Option<f32>,
 }
 pub type PtyAgents = Entity<Query<String, Vec<PtyAgent>>>;
 

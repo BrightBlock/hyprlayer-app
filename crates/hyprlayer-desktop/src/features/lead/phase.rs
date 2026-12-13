@@ -57,6 +57,14 @@ impl DockPhase {
         }
     }
 
+    /// Where the phase's motion ends: a motion the board stops showing jumps there.
+    pub fn rest(self) -> Self {
+        match self {
+            Self::Growing | Self::Open => Self::Open,
+            Self::Fading | Self::Shrinking | Self::Closed => Self::Closed,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Closed => "closed",
