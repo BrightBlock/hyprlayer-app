@@ -6,7 +6,7 @@ use hyprlayer_core::settings::AppSettings;
 
 use crate::effects::{self, Effect, Refused};
 
-pub const TEST_TITLE: &str = "Hyprlayer test toast";
+pub const TEST_TITLE: &str = "Hyprlayer test notification";
 pub const TEST_BODY: &str = "If you see this, notifications are wired up correctly.";
 
 /// `playSound`, which only macOS plays.
@@ -58,10 +58,10 @@ pub struct Source<'a> {
     pub title: &'a str,
 }
 
-/// `notifyNeedsAttention`.
-pub fn needs_attention(settings: Option<&AppSettings>, ws: Source, stage: &str, cx: &mut App) {
+/// `notifyNeedsAttention`, naming the agent that waits.
+pub fn needs_attention(settings: Option<&AppSettings>, ws: Source, agent: &str, cx: &mut App) {
     let title = format!("{} needs you", ws.title);
-    let body = format!("Agent paused in {stage} . Waiting for your input.");
+    let body = format!("{agent} is waiting for your input.");
     dispatch(settings, title, body, Some(ws.id.to_string()), cx);
 }
 

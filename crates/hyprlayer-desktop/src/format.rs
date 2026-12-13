@@ -306,6 +306,13 @@ pub fn session_title(s: &hyprlayer_models::Session) -> String {
         .unwrap_or_else(|| stage_label(s.stage).to_string())
 }
 
+/// Who a notification says is waiting: the session's title, else its harness.
+pub fn agent_name(s: &hyprlayer_models::Session) -> String {
+    s.title
+        .clone()
+        .unwrap_or_else(|| harness_name(s.harness).to_string())
+}
+
 /// The newest unarchived session of `stage` (`newestImplementSession`).
 pub fn newest_session<'a>(
     sessions: impl Iterator<Item = &'a hyprlayer_models::Session>,

@@ -12,6 +12,7 @@ use gpui::{
 };
 use gpui_base::{GlobalState, TextSelection};
 use gpui_component::popover::Popover;
+use gpui_component::window_paddings;
 use gpui_component::Selectable;
 
 use crate::elevation;
@@ -272,7 +273,9 @@ pub fn pop_shadow(dark: bool) -> Vec<BoxShadow> {
 /// `Popover align="end"`, as a child of the trigger's positioned wrapper: `panel` hangs `offset`
 /// below it with its right edge on the trigger's, over a backdrop that takes any press outside
 /// and calls `dismiss`. Given the trigger's width, `caret` draws a notch over its centre. On
-/// `Layer::Page`: every caller opens it from the shell's bars or a page.
+/// `Layer::Page`: every caller opens it from the shell's bars or a page. A panel taller than the
+/// room below the trigger scrolls, so a zoomed or short window still reaches all of it: the panel
+/// takes presses with `block_mouse_except_scroll`, since `occlude` would hide the wheel from it.
 pub fn end_aligned(
     id: &str,
     caret: Option<Rems>,
@@ -285,20 +288,45 @@ pub fn end_aligned(
     let t = tokens(cx);
     let rem = window.rem_size();
     let margin = px(MARGIN) * (rem / px(BASE_REM));
-    let placed = anchored()
-        .anchor(Anchor::TopRight)
-        .offset(point(px(0.), offset.to_pixels(rem)))
-        .snap_to_window_with_margin(Edges {
-            left: margin,
-            right: margin,
-            ..Edges::default()
-        })
-        .child(
-            div()
-                .relative()
-                .child(panel)
-                .children(caret.map(|w| notch_above(w.to_pixels(rem) / 2., t.panel, t.edge))),
-        );
+    let offset = offset.to_pixels(rem);
+    let notch = caret.map(|w| notch_above(w.to_pixels(rem) / 2., t.panel, t.edge));
+    let frame = div()
+        .id(ElementId::Name(format!("{id}:scroll").into()))
+        .rounded(zpx(5.0))
+        .shadow(elevation::pop(cx))
+        .overflow_y_scroll()
+        .child(panel);
+    // The room below the trigger exists only from prepaint, so the panel is laid out there.
+    let placed = canvas(
+        move |below, window, cx| {
+            // On Linux the viewport takes in the client frame's shadow below the window.
+            let bottom = window.viewport_size().height - window_paddings(window).bottom;
+            let room = bottom - below.origin.y - offset - margin;
+            let mut placed = layer(
+                Layer::Page,
+                anchored()
+                    .anchor(Anchor::TopRight)
+                    .offset(point(px(0.), offset))
+                    .snap_to_window_with_margin(Edges {
+                        left: margin,
+                        right: margin,
+                        ..Edges::default()
+                    })
+                    .child(
+                        div()
+                            .relative()
+                            .child(frame.max_h(room.max(px(0.))))
+                            .children(notch),
+                    ),
+            )
+            .into_any_element();
+            placed.prepaint_as_root(below.origin, AvailableSpace::min_size(), window, cx);
+            placed
+        },
+        |_, mut placed, window, cx| placed.paint(window, cx),
+    )
+    .absolute()
+    .inset_0();
     div()
         .absolute()
         .top_full()
@@ -309,7 +337,7 @@ pub fn end_aligned(
             dismiss,
             window,
         ))
-        .child(layer(Layer::Page, placed))
+        .child(placed)
 }
 
 /// The notch over the panel's top border. Tauri's lands 1px right of the trigger's centre, since

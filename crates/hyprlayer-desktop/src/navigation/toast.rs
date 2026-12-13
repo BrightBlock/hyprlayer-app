@@ -376,8 +376,6 @@ impl Navigation {
                 .occlude()
                 .relative()
                 .flex_none()
-                .mt(zpx(8.0))
-                .mr(zpx(-16.0))
                 .h(zpx(24.0))
                 .px(zpx(8.0))
                 .flex()
@@ -460,6 +458,7 @@ impl Navigation {
             ))
             .child(
                 div()
+                    .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
@@ -484,19 +483,15 @@ impl Navigation {
                         )
                     }))
                     .children(action),
-            );
-        // Reversed so the pill, first in Tauri's row, paints over the card it overlaps.
+            )
+            .child(pill);
         let placed = tracked(
             "toast",
             div()
                 .absolute()
                 .right(zpx(RIGHT + aside))
                 .bottom(zpx(BOTTOM))
-                .flex()
-                .flex_row_reverse()
-                .items_start()
-                .child(tracked("toast:card", card))
-                .child(pill),
+                .child(tracked("toast:card", card)),
         );
         Some(Raised(placed.into_any_element()).into_any_element())
     }

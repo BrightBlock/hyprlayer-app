@@ -4,20 +4,20 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     canvas, div, relative, svg, AnyElement, App, Bounds, Context, Div, ElementId, Entity,
     Focusable as _, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, StyledText, Window,
+    ParentElement as _, Pixels, Render, SharedString, Size, Stateful,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Window,
 };
 use hyprlayer_ui::art;
 use hyprlayer_ui::elevation;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
-use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::scale::{zpx, BASE_REM};
 use hyprlayer_ui::theme::{scrim, tokens, Tokens};
 use hyprlayer_ui::track::{tracked, Anchors};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
-use super::place::{grow, is_visible, place_coach, Placement};
+use super::place::{grow, is_visible, place_coach, Placement, MARGIN};
 use super::release_notes::SHOWN_NOTES;
 use super::steps::{self, Need, Side, Step, TourPath, TryIt};
 use super::{step_body, Frame, Search, Tour, Unmet};
@@ -39,6 +39,7 @@ enum Fix {
     Binaries,
     Lead,
     ShowPanel,
+    SendJob,
     TryAgain,
     TakeMeThere,
 }
@@ -50,6 +51,7 @@ impl Fix {
             Self::Binaries => "Open Settings → Tools",
             Self::Lead => "Open Settings → Lead Engineer",
             Self::ShowPanel => "Show the Lead panel",
+            Self::SendJob => "Go back and send it",
             Self::TryAgain => "Try again",
             Self::TakeMeThere => "Take me there",
         }
@@ -61,6 +63,7 @@ impl Fix {
             Need::Engine => Self::Binaries,
             Need::Lead => Self::Lead,
             Need::LeadPanel => Self::ShowPanel,
+            Need::LeadStarted | Need::Task => Self::SendJob,
             Need::Server => Self::TryAgain,
         }
     }
@@ -86,16 +89,17 @@ pub(super) fn row_icon(id: &str) -> Key {
     }
 }
 
+/// A replay is the feature tours, opened on purpose, so it names no release: the release's own
+/// notes carry that. The version keeps its own case: an uppercased `-rc.3` reads as a different tag.
 pub(super) fn card_label(c: &super::selection::CardContent) -> String {
-    if c.replay {
-        format!("What’s new in {}", c.since).to_uppercase()
-    } else {
-        format!("New since {}", c.since).to_uppercase()
+    match c.replay {
+        true => "FEATURE TOURS".to_string(),
+        false => format!("NEW SINCE {}", c.since),
     }
 }
 
 pub(super) fn release_label(e: &hyprlayer_models::ReleaseNotes) -> String {
-    format!("What’s new in v{}", e.version).to_uppercase()
+    format!("WHAT’S NEW IN {}", e.version)
 }
 
 fn label(path: TourPath, index: usize, total: usize) -> String {
@@ -166,6 +170,32 @@ fn close_button(id: &'static str, t: Tokens) -> Stateful<Div> {
         .child(icon(Key::Close, IconSize::Xs))
 }
 
+/// The corner the What's new and release cards sit in: above the status bar, and no taller than
+/// the window, so a zoomed or short window scrolls the card's body instead of losing its top.
+fn card_slot(card: impl IntoElement) -> AnyElement {
+    div()
+        .absolute()
+        .top(zpx(8.0))
+        .right(zpx(16.0))
+        .bottom(zpx(STATUS_BAR + 12.0))
+        .w(zpx(CARD_WIDTH))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(card)
+        .into_any_element()
+}
+
+fn card_body(id: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .flex_shrink_1()
+        .min_h_0()
+        .overflow_y_scroll()
+}
+
 fn card_frame(t: Tokens, cx: &App) -> Div {
     div()
         .rounded(zpx(5.0))
@@ -185,6 +215,18 @@ fn caret(side: Side, offset: f32, t: Tokens) -> Div {
         Side::Left => el.right(zpx(-7.0)).top(at),
         Side::Right => el.left(zpx(-7.0)).top(at),
     }
+}
+
+/// A window-pixel rect in CSS px at `zoom`.
+fn css_bounds(b: Bounds<Pixels>, zoom: f32) -> Bounds<Pixels> {
+    Bounds::new(
+        gpui::point(b.origin.x / zoom, b.origin.y / zoom),
+        css_size(b.size, zoom),
+    )
+}
+
+fn css_size(s: Size<Pixels>, zoom: f32) -> Size<Pixels> {
+    gpui::size(s.width / zoom, s.height / zoom)
 }
 
 /// The caret's 13px box, unplaced.
@@ -288,6 +330,7 @@ impl Tour {
                 n.save();
                 cx.notify();
             }),
+            Fix::SendJob => self.update_store(cx, |s| s.go_to(steps::SEND_STEP)),
             Fix::TryAgain | Fix::TakeMeThere => self.retry(cx),
         }
     }
@@ -459,11 +502,19 @@ impl Tour {
             .map(|u| Fix::for_need(u.need))
             .or(missing.then_some(Fix::TakeMeThere));
         let can_advance = step.try_it.is_none() || done;
-        let viewport = window.viewport_size();
+        // The layer, not the window: on Linux the window's bounds take in the frame's shadow.
+        let viewport = run.layer.unwrap_or_else(|| window.viewport_size());
         let width = if intro { INTRO_WIDTH } else { WIDTH };
-        let placement = anchored
-            .zip(panel)
-            .map(|(rect, panel)| place_coach(rect, panel, step.side, viewport));
+        // Placed in CSS px, as the coach and its caret are drawn.
+        let zoom = f32::from(window.rem_size()) / BASE_REM;
+        let placement = anchored.zip(panel).map(|(rect, panel)| {
+            place_coach(
+                css_bounds(rect, zoom),
+                css_size(panel, zoom),
+                step.side,
+                css_size(viewport, zoom),
+            )
+        });
         self.shown = Some(Shown {
             notice: notice.clone(),
             fix,
@@ -476,17 +527,18 @@ impl Tour {
         let probe = {
             let tour = cx.entity().downgrade();
             canvas(
-                move |bounds, window, cx| {
-                    let view = window.viewport_size();
+                move |bounds, _, cx| {
                     let find = |id: &Option<String>| {
                         id.as_deref()
                             .and_then(|id| Anchors::find(cx, id))
-                            .filter(|b| is_visible(*b, view))
                             .map(|b| Bounds::new(b.origin - bounds.origin, b.size))
+                            .filter(|b| is_visible(*b, bounds.size))
                     };
                     let (anchor, also) = (find(&target), find(&also_target));
+                    let layer = bounds.size;
                     cx.defer(move |cx| {
-                        let _ = tour.update(cx, |t, cx| t.observe_anchor(key, anchor, also, cx));
+                        let _ =
+                            tour.update(cx, |t, cx| t.observe_anchor(key, anchor, also, layer, cx));
                     });
                 },
                 |_, _, _, _| {},
@@ -498,14 +550,21 @@ impl Tour {
             return Some(div().absolute().inset_0().child(probe).into_any_element());
         }
 
+        let view = css_size(viewport, zoom);
+        let (view_w, view_h) = (f32::from(view.width), f32::from(view.height));
+        // A zoomed or short window can be shorter than the coach: its body scrolls instead.
+        let max_height = (view_h - 2.0 * MARGIN).max(0.0);
         let (left, top) = match (anchored, placement) {
             (Some(_), Some(p)) => (p.left, p.top),
             (Some(_), None) => (-10000.0, 0.0),
             (None, _) => {
-                let (w, h) = (f32::from(viewport.width), f32::from(viewport.height));
+                let height = panel.map_or(0.0, |p| f32::from(css_size(p, zoom).height));
                 (
-                    ((w - width) / 2.0).max(8.0),
-                    (h * if intro { 0.14 } else { 0.3 }).round(),
+                    ((view_w - width) / 2.0).max(MARGIN),
+                    (view_h * if intro { 0.14 } else { 0.3 })
+                        .round()
+                        .min(view_h - height - MARGIN)
+                        .max(MARGIN),
                 )
             }
         };
@@ -593,6 +652,10 @@ impl Tour {
                 ))
         });
         let content = div()
+            .id("tour-coach-body")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
             .when(intro, |el| el.px(zpx(20.0)).pt(zpx(12.0)))
             .when(!intro, |el| el.px(zpx(16.0)).pt(zpx(8.0)))
             .child(
@@ -674,6 +737,7 @@ impl Tour {
                 .left(zpx(left))
                 .top(zpx(top))
                 .w(zpx(width))
+                .max_h(zpx(max_height))
                 .flex()
                 .flex_col()
                 .child(panel_probe)
@@ -880,7 +944,7 @@ impl Tour {
                         div()
                             .mt(zpx(6.0))
                             .text_center()
-                            .typed(Type::Meta)
+                            .typed(Type::UiSm)
                             .text_color(t.ink_dim)
                             .child(intro.note),
                     )
@@ -932,7 +996,7 @@ impl Tour {
                         .child(
                             div()
                                 .mt(zpx(2.0))
-                                .typed(Type::Meta)
+                                .typed(Type::UiSm)
                                 .text_color(t.ink_dim)
                                 .child(steps::card_line(id).unwrap_or_default()),
                         ),
@@ -996,10 +1060,7 @@ impl Tour {
                     .id("whats-new")
                     .track_focus(&self.card_focus)
                     .occlude()
-                    .absolute()
-                    .right(zpx(16.0))
-                    .bottom(zpx(STATUS_BAR + 12.0))
-                    .w(zpx(CARD_WIDTH))
+                    .max_h_full()
                     .flex()
                     .flex_col()
                     .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
@@ -1009,28 +1070,31 @@ impl Tour {
                         }
                     }))
                     .child(header)
-                    .child(lead_in)
                     .child(
-                        div()
-                            .pr(zpx(12.0))
-                            .pl(zpx(16.0))
-                            .flex()
-                            .flex_col()
-                            .children(rows),
+                        card_body("whats-new-body")
+                            .child(lead_in)
+                            .child(
+                                div()
+                                    .pr(zpx(12.0))
+                                    .pl(zpx(16.0))
+                                    .flex()
+                                    .flex_col()
+                                    .children(rows),
+                            )
+                            .children(also.map(|a| {
+                                div()
+                                    .border_t_1()
+                                    .border_color(t.edge_2)
+                                    .px(zpx(16.0))
+                                    .pt(zpx(8.0))
+                                    .typed(Type::UiSm)
+                                    .text_color(t.ink_dim)
+                                    .child(format!("Also: {a}"))
+                            })),
                     )
-                    .children(also.map(|a| {
-                        div()
-                            .border_t_1()
-                            .border_color(t.edge_2)
-                            .px(zpx(16.0))
-                            .pt(zpx(8.0))
-                            .typed(Type::Meta)
-                            .text_color(t.ink_dim)
-                            .child(format!("Also: {a}"))
-                    }))
                     .child(footer),
             )
-            .into_any_element(),
+            .map(card_slot),
         )
     }
 
@@ -1096,27 +1160,41 @@ impl Tour {
                 .border_t_1()
                 .border_color(t.edge_2)
                 .py(zpx(8.0))
-                .typed(Type::Meta)
+                .typed(Type::Ui)
                 .text_color(t.ink_2)
                 .child(div().flex_none().text_color(t.ink_dim).child("•"))
                 .child(div().min_w_0().child(note.clone()))
         });
         let see_all = (entry.notes.len() > SHOWN_NOTES).then(|| {
             let nav = self.nav.clone();
-            div()
-                .pr(zpx(12.0))
-                .pb(zpx(12.0))
-                .pl(zpx(8.0))
-                .child(tracked(
-                    "release-notes-all",
-                    text_button("release-notes-all", 28.0, t)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.see_all_release_notes(cx);
-                            nav.update(cx, |n, cx| n.open_settings(Section::About, None, cx));
-                        }))
-                        .child("See all changes"),
-                ))
+            tracked(
+                "release-notes-all",
+                text_button("release-notes-all", 28.0, t)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.see_all_release_notes(cx);
+                        nav.update(cx, |n, cx| n.open_settings(Section::About, None, cx));
+                    }))
+                    .child("See all changes"),
+            )
         });
+        let tours = tracked(
+            "release-notes-tours",
+            sm_button("release-notes-tours", false, true, t)
+                .on_click(cx.listener(|this, _, _, cx| this.show_feature_tours(cx)))
+                .child(icon(Key::Run, IconSize::Xs))
+                .child("Feature tours"),
+        );
+        let footer = div()
+            .flex()
+            .items_center()
+            .gap(zpx(6.0))
+            .pt(zpx(4.0))
+            .pr(zpx(12.0))
+            .pb(zpx(12.0))
+            .pl(zpx(8.0))
+            .children(see_all)
+            .child(div().flex_1())
+            .child(tours);
         Some(
             tracked(
                 "release-notes",
@@ -1124,10 +1202,7 @@ impl Tour {
                     .id("release-notes")
                     .track_focus(&self.card_focus)
                     .occlude()
-                    .absolute()
-                    .right(zpx(16.0))
-                    .bottom(zpx(STATUS_BAR + 12.0))
-                    .w(zpx(CARD_WIDTH))
+                    .max_h_full()
                     .flex()
                     .flex_col()
                     .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
@@ -1137,21 +1212,23 @@ impl Tour {
                         }
                     }))
                     .child(header)
-                    .child(heading)
-                    .when(!entry.notes.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .pr(zpx(12.0))
-                                .pb(zpx(4.0))
-                                .pl(zpx(16.0))
-                                .flex()
-                                .flex_col()
-                                .children(notes),
-                        )
-                    })
-                    .children(see_all),
+                    .child(card_body("release-notes-body").child(heading).when(
+                        !entry.notes.is_empty(),
+                        |el| {
+                            el.child(
+                                div()
+                                    .pr(zpx(12.0))
+                                    .pb(zpx(4.0))
+                                    .pl(zpx(16.0))
+                                    .flex()
+                                    .flex_col()
+                                    .children(notes),
+                            )
+                        },
+                    ))
+                    .child(footer),
             )
-            .into_any_element(),
+            .map(card_slot),
         )
     }
 

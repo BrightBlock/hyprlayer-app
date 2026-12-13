@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use gpui::{App, Context, Global};
 use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_core::settings::AppSettings;
-use hyprlayer_models::{GoalStep, Stage, UiRequest};
+use hyprlayer_models::{GoalStep, UiRequest};
 
 use crate::features::goals::notice::{self, Change};
 use crate::features::session::store;
@@ -25,13 +25,13 @@ impl Global for Seen {}
 fn post(
     settings: Option<&AppSettings>,
     ws: Source,
-    stage: Option<Stage>,
+    agent: Option<String>,
     title: &str,
     body: String,
     cx: &mut App,
 ) {
-    match stage {
-        Some(stage) => notifications::needs_attention(settings, ws, stage.as_str(), cx),
+    match agent {
+        Some(agent) => notifications::needs_attention(settings, ws, &agent, cx),
         None => notifications::from_workstream(settings, ws, title, body, cx),
     }
 }
@@ -149,7 +149,7 @@ impl Navigation {
         })
     }
 
-    /// `notify`: a session's ask is worded with its stage, once its row is found.
+    /// `notify`: a session's ask names its agent, once its row is found.
     fn agent_notice(
         &mut self,
         workstream: &str,
@@ -177,16 +177,16 @@ impl Navigation {
             .io
             .spawn(async move { client.list_sessions(id).await });
         cx.spawn(async move |_, cx| {
-            let stage = (listed.await.ok())
+            let agent = (listed.await.ok())
                 .and_then(Result::ok)
                 .and_then(|rows| rows.into_iter().find(|s| s.id == session))
-                .map(|s| s.stage);
+                .map(|s| crate::format::agent_name(&s));
             cx.update(|cx| {
                 let from = Source {
                     id: &ws.item.id,
                     title: &ws.item.title,
                 };
-                post(settings.as_ref(), from, stage, &title, body, cx);
+                post(settings.as_ref(), from, agent, &title, body, cx);
             });
         })
         .detach();

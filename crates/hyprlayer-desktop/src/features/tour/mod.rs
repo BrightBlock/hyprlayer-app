@@ -63,6 +63,8 @@ struct Run {
     seen_once: bool,
     also: Option<Bounds<Pixels>>,
     panel: Option<Size<Pixels>>,
+    /// The tour's layer: the window less the frame's shadow on Linux.
+    layer: Option<Size<Pixels>>,
     started_on_board: Option<bool>,
     clicked: bool,
     sent: bool,
@@ -89,6 +91,7 @@ impl Run {
             seen_once: false,
             also: None,
             panel: None,
+            layer: None,
             started_on_board: None,
             clicked: false,
             sent: false,
@@ -119,6 +122,10 @@ pub fn first_unmet(needs: &[Need], met: impl Fn(Need) -> bool) -> Option<Unmet> 
             "The Lead spawns agents on your default engine, and none is installed on this server yet."
         }
         Need::LeadPanel => "This step points at the Lead panel, which you’ve hidden.",
+        Need::LeadStarted => {
+            "The Lead starts with its first message, and this step needs it running."
+        }
+        Need::Task => "This step follows the first job you send the Lead, and none was sent.",
     };
     Some(Unmet { need, notice })
 }
@@ -295,8 +302,25 @@ impl Tour {
         });
     }
 
-    /// Help › What's new: the card, replaying the newest version's steps once nothing is new.
+    /// Help › What's new: this build's release notes, else the walkthrough card, which replays
+    /// the newest version's steps once nothing is new.
     pub fn show_whats_new(&mut self, cx: &mut Context<Self>) {
+        match self.release.notes.clone() {
+            Some(entry) => {
+                self.notes.reopen(entry);
+                // The notes card waits behind a running tour or the walkthrough card.
+                self.update_store(cx, |s| {
+                    s.pause();
+                    s.card_open = false;
+                });
+            }
+            None => self.update_store(cx, |s| s.open_card()),
+        }
+    }
+
+    /// The notes card's Feature tours: the walkthrough card in its place.
+    fn show_feature_tours(&mut self, cx: &mut Context<Self>) {
+        self.notes.dismiss();
         self.update_store(cx, |s| s.open_card());
     }
 
@@ -353,9 +377,12 @@ impl Tour {
         cx.notify();
     }
 
-    /// Help › What's new's meta: the version the card would open on.
-    pub fn whats_new_since(&self) -> Option<&'static str> {
-        self.card().steps.first().map(|s| s.since)
+    /// Help › What's new's meta: the version it opens on.
+    pub fn whats_new_version(&self) -> Option<String> {
+        match &self.release.notes {
+            Some(entry) => Some(entry.version.clone()),
+            None => self.card().steps.first().map(|s| s.since.to_string()),
+        }
     }
 
     fn card(&self) -> selection::CardContent {
@@ -404,11 +431,16 @@ impl Tour {
         key: (TourPath, &'static str),
         anchor: Option<Bounds<Pixels>>,
         also: Option<Bounds<Pixels>>,
+        layer: Size<Pixels>,
         cx: &mut Context<Self>,
     ) {
         let Some(run) = self.run.as_mut().filter(|r| r.key == key) else {
             return;
         };
+        if run.layer != Some(layer) {
+            run.layer = Some(layer);
+            cx.notify();
+        }
         let next = match anchor {
             _ if run.searching_for.is_none() => run.anchor,
             Some(b) => {
@@ -514,12 +546,16 @@ impl Tour {
             tour.step.reveal == Reveal::TourAgentTab && task_gone && task_agent.is_none();
         let engine = has_engine(self.bootstrap.read(cx).last().map(|b| &b.binaries[..]));
         let lead_panel = !nav.state.lead_panel_hidden;
+        let lead_started = lead_view.as_ref().is_some_and(|l| l.session_id.is_some());
+        let task_sent = state.task_sent_at.is_some();
         let unmet = first_unmet(tour.step.needs, |need| match need {
             Need::Server => server,
             Need::Project => project.is_some(),
             Need::Lead => lead,
             Need::Engine => engine,
             Need::LeadPanel => lead_panel,
+            Need::LeadStarted => lead_started,
+            Need::Task => task_sent,
         });
         let target = tour
             .step

@@ -10,6 +10,8 @@ use hyprlayer_ui::theme::{Mode, Named, Tokens};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::navigation::drawer;
+use crate::state::SidebarWidth;
 use crate::{omarchy, terminal_theme};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +178,48 @@ pub struct Appearance {
     #[serde(deserialize_with = "or_default")]
     pub mono_font: MonoFont,
     pub terminal_font_size: u8,
+    /// The levels this window can show, one bit each: at the others the bars push their controls
+    /// out of the window.
+    #[serde(skip, default = "all_levels")]
+    pub fits: u16,
+}
+
+fn all_levels() -> u16 {
+    (1 << (ZOOM_LEVELS + 1)) - 1
+}
+
+/// The title bar's narrowest fit, in CSS px.
+const FIT_W: f32 = 540.0;
+const FIT_H: f32 = 270.0;
+/// The page width, in CSS px, that holds the status bar's always-shown items once it has dropped
+/// everything it can.
+const MIN_PAGE: f32 = 470.0;
+
+/// The zoom levels at which a window `width` × `height` logical px holds the shell, one bit each.
+/// Not a prefix: a higher level can fit where a lower one doesn't, once the sidebar becomes a drawer.
+pub fn fitting_levels(width: f32, height: f32) -> u16 {
+    (0..=ZOOM_LEVELS)
+        .filter(|&l| {
+            let (w, h) = (width / factor(l), height / factor(l));
+            w >= FIT_W && h >= FIT_H && page_width(w) >= MIN_PAGE
+        })
+        .fold(0, |bits, l| bits | 1 << l)
+}
+
+/// The page a window `width` CSS px wide leaves beside the rail and the docked sidebar at its
+/// widest. Between the compact and narrow breakpoints the sidebar docks at its narrow width, so a
+/// wider window can leave a narrower page.
+fn page_width(width: f32) -> f32 {
+    let sidebar = match width {
+        w if w < drawer::COMPACT => 0.0,
+        w if w < drawer::NARROW => drawer::SIDEBAR_NARROW,
+        _ => SidebarWidth::MAX,
+    };
+    width - drawer::RAIL - sidebar
+}
+
+fn factor(level: u8) -> f32 {
+    1.2f32.powi(i32::from(level))
 }
 
 impl Default for Appearance {
@@ -188,6 +232,7 @@ impl Default for Appearance {
             sans_font: SansFont::Inter,
             mono_font: MonoFont::JetbrainsMono,
             terminal_font_size: TERMINAL_FONT_DEFAULT,
+            fits: all_levels(),
         }
     }
 }
@@ -204,8 +249,31 @@ impl Appearance {
         }
     }
 
+    fn fits(&self, level: u8) -> bool {
+        level == 0 || self.fits & 1 << level != 0
+    }
+
+    /// The level shown: the chosen one, or the nearest below it that the window holds.
+    pub fn zoom_level(&self) -> u8 {
+        (0..=self.zoom.min(ZOOM_LEVELS))
+            .rev()
+            .find(|&l| self.fits(l))
+            .unwrap_or(0)
+    }
+
     pub fn zoom_factor(&self) -> f32 {
-        1.2f32.powi(i32::from(self.zoom.min(ZOOM_LEVELS)))
+        factor(self.zoom_level())
+    }
+
+    /// `nextZoom` and `prevZoom` from the level shown, to the next level the window holds.
+    pub fn zoom_step(&self, up: bool) -> u8 {
+        let level = self.zoom_level();
+        match up {
+            true => (level + 1..=ZOOM_LEVELS)
+                .find(|&l| self.fits(l))
+                .unwrap_or(level),
+            false => (0..level).rev().find(|&l| self.fits(l)).unwrap_or(0),
+        }
     }
 
     /// `applyStyle`'s `--font-sans` and `--font-mono`: every type token and code face after it.
@@ -281,14 +349,5 @@ pub fn look(theme: ThemeMode, os: Mode, palette: Option<&OmarchyTheme>) -> Look 
         ThemeMode::Cobalt => named(Named::Cobalt, "cobalt"),
         ThemeMode::Matrix => named(Named::Matrix, "matrix"),
         ThemeMode::Solarized => named(Named::Solarized, "solarized"),
-    }
-}
-
-/// `nextZoom` and `prevZoom` on levels.
-pub fn zoom_step(level: u8, up: bool) -> u8 {
-    if up {
-        (level + 1).min(ZOOM_LEVELS)
-    } else {
-        level.saturating_sub(1)
     }
 }

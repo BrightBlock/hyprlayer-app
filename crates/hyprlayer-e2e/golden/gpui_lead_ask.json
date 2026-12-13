@@ -286,11 +286,11 @@
             "posted": [
               [
                 "Driven needs you",
-                "Agent paused in general . Waiting for your input."
+                "driven is waiting for your input."
               ]
             ]
           },
-          "guard": "an ask from a session no tab streams posts its workstream's needs-you with its stage",
+          "guard": "an ask from a session no tab streams posts its workstream's needs-you naming its agent",
           "ok": true
         },
         {

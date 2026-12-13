@@ -354,7 +354,7 @@ impl QuickSettings {
             Destination::WhatsNew => {
                 let nav = self.nav.upgrade()?;
                 let tour = nav.read(cx).tour.as_ref()?.upgrade()?;
-                tour.read(cx).whats_new_since().map(str::to_string)
+                tour.read(cx).whats_new_version()
             }
             Destination::Keyboard | Destination::AllSettings => None,
         }
@@ -687,7 +687,7 @@ impl QuickSettings {
             bar_panel(cx)
                 .id(PANEL)
                 .relative()
-                .occlude()
+                .block_mouse_except_scroll()
                 .child(self.heading(cx))
                 .child(self.appearance_row(cx))
                 .child(toggle_row(
@@ -737,6 +737,12 @@ impl Render for QuickSettings {
             });
         }
         let expanded = self.expanded(cx);
+        let mac = cfg!(target_os = "macos");
+        let chord = self.settings.read(cx).view().and_then(|s| {
+            keymap::command("nav.settings")
+                .and_then(|c| keymap::effective_chord(c, &s.keybindings.overrides, mac))
+                .map(|c| keymap::format_chord(&c, mac))
+        });
         let gear = tracked(
             ID,
             div()
@@ -759,9 +765,20 @@ impl Render for QuickSettings {
                     }
                 })
                 .child(icon(Key::Settings, Size::Md))
-                .tooltip(|window, cx| {
-                    Tooltip::element(|_, _| {
-                        tracked("quick-settings:tooltip", div().relative().child("Settings"))
+                .tooltip(move |window, cx| {
+                    let chord = chord.clone();
+                    Tooltip::element(move |_, cx| {
+                        let dim = tokens(cx).ink_dim;
+                        tracked(
+                            "quick-settings:tooltip",
+                            div()
+                                .relative()
+                                .flex()
+                                .items_center()
+                                .gap(zpx(8.0))
+                                .child("Settings")
+                                .children(chord.as_deref().map(|c| chord_hint(c).text_color(dim))),
+                        )
                     })
                     .build(window, cx)
                 })

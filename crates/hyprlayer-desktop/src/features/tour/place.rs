@@ -5,7 +5,8 @@ use gpui::{point, size, Bounds, Pixels, Size};
 use super::steps::Side;
 
 const GAP: f32 = 10.0;
-const MARGIN: f32 = 8.0;
+/// The room the coach keeps from the layer's edges, in CSS px.
+pub(super) const MARGIN: f32 = 8.0;
 const CARET: f32 = 9.0;
 const CARET_INSET: f32 = 12.0;
 

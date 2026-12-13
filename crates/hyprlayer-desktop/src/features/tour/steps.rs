@@ -122,7 +122,14 @@ pub enum Need {
     Engine,
     Server,
     LeadPanel,
+    /// The Lead has a session: the dock draws its expand arrow and panel only then.
+    LeadStarted,
+    /// The tour's first job went to the Lead, which the steps after it follow.
+    Task,
 }
+
+/// The step that sends the tour's first job, where `Need::Task` and `Need::LeadStarted` send the user.
+pub const SEND_STEP: &str = "fr.prompt";
 
 pub struct Also {
     pub anchor: Anchor,
@@ -281,7 +288,7 @@ pub static STEPS: &[Step] = &[
         anchor: Some(Anchor::LeadDockExpand),
         side: Side::Top,
         reveal: Reveal::ProjectBoard,
-        needs: &[Need::Server, Need::Project, Need::Lead],
+        needs: &[Need::Server, Need::Project, Need::Lead, Need::LeadStarted],
         title: "Open the full chat",
         body: concat!(
             "The dock shows the Lead’s latest line. Click that line, or the arrow, to open the whole conversation with ",
@@ -302,7 +309,7 @@ pub static STEPS: &[Step] = &[
         anchor: Some(Anchor::LeadPanelRunning),
         side: Side::Left,
         reveal: Reveal::LeadExpanded,
-        needs: &[Need::Server, Need::Project, Need::Lead, Need::LeadPanel],
+        needs: &[Need::Server, Need::Project, Need::Lead, Need::Task, Need::LeadPanel],
         title: "It plans, then hands off",
         body: concat!(
             "The Lead opens a workstream and spawns an agent into it. Running shows each piece and how far it has got: ",
@@ -324,7 +331,7 @@ pub static STEPS: &[Step] = &[
         anchor: Some(Anchor::AgentTab),
         side: Side::Bottom,
         reveal: Reveal::TourAgentTab,
-        needs: &[Need::Server, Need::Project],
+        needs: &[Need::Server, Need::Project, Need::Task],
         title: "Each agent works in its own tab",
         body: concat!(
             "Open it to watch. The first message is the Lead’s brief, marked “from Lead Engineer”: the job, the limits, ",
@@ -340,7 +347,13 @@ pub static STEPS: &[Step] = &[
         also: Some(Also { anchor: Anchor::StatusbarServer, label: "The same numbers, a click away" }),
         side: Side::Left,
         reveal: Reveal::LeadExpanded,
-        needs: &[Need::Server, Need::Project, Need::Lead, Need::LeadPanel],
+        needs: &[
+            Need::Server,
+            Need::Project,
+            Need::Lead,
+            Need::LeadStarted,
+            Need::LeadPanel,
+        ],
         title: "See what the server is carrying",
         body: concat!(
             "Every agent runs on one server. Stats counts live agents against the Lead’s limit, with workstreams and ",
@@ -357,7 +370,7 @@ pub static STEPS: &[Step] = &[
         anchor: Some(Anchor::LeadPanelRunning),
         side: Side::Left,
         reveal: Reveal::LeadExpanded,
-        needs: &[Need::Server, Need::Project, Need::Lead, Need::LeadPanel],
+        needs: &[Need::Server, Need::Project, Need::Lead, Need::Task, Need::LeadPanel],
         title: "It reports back, then tidies up",
         body: concat!(
             "When the agent finishes, the Lead reads its result and sums it up in the chat. Then it archives the ",

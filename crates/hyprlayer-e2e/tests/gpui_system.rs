@@ -27,7 +27,7 @@ const FDA_BODY: &str = "Add Hyprlayer in Settings and restart to stop the repeat
 const FDA_URL: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
 const COPIED: &str = "Diagnostics copied";
 const COPIED_BODY: &str = "Home paths are masked; review it before sharing.";
-const TEST_TITLE: &str = "Hyprlayer test toast";
+const TEST_TITLE: &str = "Hyprlayer test notification";
 const TEST_BODY: &str = "If you see this, notifications are wired up correctly.";
 /// `showUpdateToast` and `useReviewDelivery`'s copy.
 const UPDATE: &str = "Update available";

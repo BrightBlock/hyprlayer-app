@@ -1,7 +1,7 @@
-//! What's new: the release notes card once per update, its notes under Settings › About, the
-//! tour's card from Help, with Show me starting the tour at its step, and each release candidate's
-//! notes then the release's. The releases are fixtures, so no changelog entry is needed for this
-//! crate's version. Needs `--features gpui`.
+//! What's new: the release notes card once per update, its notes under Settings › About, Help
+//! reopening them with Feature tours to the tour's card, Show me starting the tour at its step,
+//! and each release candidate's notes then the release's. The releases are fixtures, so no
+//! changelog entry is needed for this crate's version. Needs `--features gpui`.
 
 use std::time::Duration;
 
@@ -47,7 +47,7 @@ fn release_1_4() -> Release {
 }
 
 fn label(version: &str) -> String {
-    format!("WHAT’S NEW IN V{}", version.to_uppercase())
+    format!("WHAT’S NEW IN {version}")
 }
 
 fn tour(d: &Value) -> &Value {
@@ -306,14 +306,21 @@ fn gpui_whats_new() {
     );
     shell.chord("nav.back");
 
-    j.step("Help › What's new opens the tour's card with what shipped since the tour");
+    j.step("Help › What's new opens this build's notes, and Feature tours the tour's card");
     let picked = help(&mut shell, "What's New", "help.whatsNew");
+    let (shown, d) = shell.wait(SETTLE, |d| painted(d, "release-notes"));
+    j.guard(
+        "it shows this build's notes again, labelled with its version",
+        picked && shown && notes(&d)["shown"]["label"] == json!(label(RC1)),
+        json!({ "label": notes(&d)["shown"]["label"] }),
+    );
+    shell.click("release-notes-tours");
     let (opened, d) = shell.wait(SETTLE, |d| painted(d, "whats-new"));
     let rows = ["wn.remote", "wn.resume", "wn.server"].map(|id| format!("whats-new-show:{id}"));
     j.guard(
         "it lists Tauri's three steps, with the walkthrough on top",
-        picked
-            && opened
+        opened
+            && !painted(&d, "release-notes")
             && tour(&d)["card"]["since"] == json!("0.8.24")
             && tour(&d)["card"]["replay"] == json!(false)
             && rows.iter().all(|r| painted(&d, r))
@@ -341,15 +348,18 @@ fn gpui_whats_new() {
         json!({ "lastSeenVersion": tour(&d)["lastSeenVersion"], "onDisk": disk["lastSeenVersion"] }),
     );
 
-    j.step("Help › What's new replays the newest version once nothing is new");
+    j.step("Feature tours replays the newest version once nothing is new");
     let picked = help(&mut shell, "What's New", "help.whatsNew");
+    let (shown, _) = shell.wait(SETTLE, |d| painted(d, "release-notes"));
+    shell.click("release-notes-tours");
     let (replayed, d) = shell.wait(SETTLE, |d| painted(d, "whats-new"));
     j.guard(
         "the card shows the newest version's steps as a replay",
         picked
+            && shown
             && replayed
             && tour(&d)["card"]["replay"] == json!(true)
-            && tour(&d)["card"]["label"] == json!("WHAT’S NEW IN 0.8.25"),
+            && tour(&d)["card"]["label"] == json!("FEATURE TOURS"),
         json!({ "card": tour(&d)["card"] }),
     );
 

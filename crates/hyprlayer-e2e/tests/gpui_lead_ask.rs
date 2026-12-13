@@ -643,12 +643,12 @@ fn gpui_lead_ask() {
     let (told, d) = shell.wait(SETTLE, |d| notified(d).len() > from);
     let posted = notified_since(&d, from);
     j.guard(
-        "an ask from a session no tab streams posts its workstream's needs-you with its stage",
+        "an ask from a session no tab streams posts its workstream's needs-you naming its agent",
         sent && told
             && posted
                 == [pair(
                     "Driven needs you",
-                    "Agent paused in general . Waiting for your input.",
+                    "driven is waiting for your input.",
                 )],
         json!({ "posted": posted }),
     );

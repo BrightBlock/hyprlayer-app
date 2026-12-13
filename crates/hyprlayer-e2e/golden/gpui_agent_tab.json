@@ -248,7 +248,7 @@
             "inactive": [
               [
                 "Unhooked CLI needs you",
-                "Agent paused in Claude Code . Waiting for your input."
+                "Claude Code is waiting for your input."
               ]
             ]
           },
@@ -260,7 +260,7 @@
             "posted": [
               [
                 "Hooked CLI needs you",
-                "Agent paused in Claude Code . Waiting for your input."
+                "Claude Code is waiting for your input."
               ]
             ]
           },
@@ -273,7 +273,7 @@
             "posted": [
               [
                 "Hooked CLI needs you",
-                "Agent paused in Claude Code . Waiting for your input."
+                "Claude Code is waiting for your input."
               ]
             ],
             "prior": "Idle",

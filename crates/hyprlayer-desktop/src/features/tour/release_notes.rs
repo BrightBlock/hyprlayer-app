@@ -80,6 +80,11 @@ impl ReleaseNotesStore {
         }
     }
 
+    /// Help › What's new: the card again, seen or not.
+    pub fn reopen(&mut self, entry: ReleaseNotes) {
+        self.open = Some(entry);
+    }
+
     pub fn dismiss(&mut self) {
         self.dismissed |= self.close();
     }

@@ -830,7 +830,7 @@ fn gpui_agent_tab() {
     // `maybeNotifyBlocked`: the regex's blocked edge, then a hooked agent's.
     let paused = (
         "Unhooked CLI needs you".to_string(),
-        "Agent paused in Claude Code . Waiting for your input.".to_string(),
+        "Claude Code is waiting for your input.".to_string(),
     );
     let blocked_once = |shell: &mut Shell, write: &dyn Fn(&str) -> bool| {
         let asked = write("ask\n");

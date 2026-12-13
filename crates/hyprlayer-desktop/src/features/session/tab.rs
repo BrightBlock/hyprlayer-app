@@ -944,7 +944,8 @@ impl SessionTab {
             id: ws,
             title: &row.workstream.title,
         };
-        notifications::needs_attention(settings.as_ref(), from, row.session.stage.as_str(), cx);
+        let agent = crate::format::agent_name(&row.session);
+        notifications::needs_attention(settings.as_ref(), from, &agent, cx);
     }
 
     pub fn stop_active(&mut self, cx: &mut Context<Self>) {
