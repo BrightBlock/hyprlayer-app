@@ -499,8 +499,7 @@ impl Navigation {
     ) -> Self {
         let (connection, io) = (services.connection.clone(), services.io.clone());
         let hosts = crate::features::hosts::new(&connection, &io, cx);
-        let mut state = store.get();
-        crate::tabs::tree::drop_retired(&mut state.tabs);
+        let state = store.get();
         let appearance = store.appearance();
         cx.set_global(effects::LinkBrowser(store.browser()));
         let settings_store = services.settings.clone();
@@ -829,6 +828,13 @@ impl Navigation {
         };
         this.init_library(window, cx);
         this
+    }
+
+    /// Drops saved tabs whose kind has no registered `TabKind` (retired kinds or newer builds).
+    pub fn drop_unknown_tabs(&mut self, cx: &App) {
+        crate::tabs::tree::drop_unknown(&mut self.state.tabs, |kind| {
+            kinds::is_registered(kind, cx)
+        });
     }
 
     fn follow_connection(&mut self, cx: &mut Context<Self>) {
