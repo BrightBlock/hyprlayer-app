@@ -587,7 +587,7 @@ the subagent's (`Ask.owner`); OpenCode answers 404 to a reply under another.
     non-terminal lifecycle makes a detached tab check again and attach
     (`follow`). With either half undone the model fails the rule it covers.
     e2e: `gpui_session_restart`, which fails its last three guards without
-    the fix. Tauri's `onRevised` and `reattachSessions` have the same gap.
+    the fix.
 
 When one of these is fixed in the code, change the model to match, run
 `check.sh`, and change that rule's line in `expected.txt` to `PASS`.
@@ -640,14 +640,12 @@ When one of these is fixed in the code, change the model to match, run
 
 ## The GPUI client's desktop side
 
-Until G15 two desktops implement the models' desktop steps: the Tauri webview's
-`sessionStore.ts`, which the models follow, and the GPUI client's Rust port in
+The GPUI client implements the models' desktop steps in
 `crates/hyprlayer-desktop/src/features/session/` (pure steps in `store/` and
 `sync.rs` that return effects, run by `model/`) over `hyprlayer-client`'s
-`session/` reducer. The tables below cite both; a "GPUI" line number is at the
-Rust commit (the second `git diff` below). `store.rs`, `model.rs` and
+`session/` reducer. `store.rs`, `model.rs` and
 `composer.rs` became the `store/`, `model/` and `composer/` directories in
-#349 (c50c3fd48), a move with no change to a modelled step. Where the port differs, walked
+#349 (c50c3fd48), a move with no change to a modelled step. Key details walked
 against the models at that commit:
 
 - A send while a resume is in flight waits for the stream to attach
@@ -672,7 +670,7 @@ against the models at that commit:
   lands after the sends: the server answers the resume before it replays, and
   marks no end to the replay. The models' `ClientResume` and `Reopen` are one
   step each, so that window is outside them for both clients.
-- A closed tab ends its session, as Tauri's `endOrDetach` does: `SessionTabs::close`
+- A closed tab ends its session: `SessionTabs::close`
   (tab.rs:108) kills it through the server (`Shared::end`, 198), and `tab.archive`
   also archives it, retrying while the server reports it busy. An agent-spawned
   session detaches, as does one the tab adopted (`TabSpec.adopted`: running before
@@ -686,8 +684,7 @@ against the models at that commit:
   to `native-unsent.json` (`Kept`, kept.rs) after every step and the open read
   (`SessionModel::keep_unsent`, model/actions.rs:495), dropping them once both lists are empty, and
   `Desktop`'s quit handler flushes a pending write. A close of either kind
-  leaves that copy, as Tauri's `closeShell` leaves the `localStorage` key. As
-  `unsentFromLastLoad`, the session's next tab (`SessionTab::open`, tab.rs:800,
+  leaves that copy. The session's next tab (`SessionTab::open`, tab.rs:800,
   after a close, a relaunch or a failed open) hands the saved sends to `restore`
   (store/restore.rs:127) in `Meta.unsent`, whose `settle_folded` settles each against
   the folded log. That is `ClientRestart`, which `NoLostUserMessage` covers. A
@@ -708,8 +705,7 @@ against the models at that commit:
   does. It dispatches the new stream's frames, whose `Rewound` boundary routes
   to a reset and a whole reload, and resolves the waiting sends. A failure is
   a failed restart (`attach_failed`, attempt 0). Rewinding to the first message
-  ends the session and unbinds the tab (`SessionTab::reset`); Tauri only
-  unbinds it.
+  ends the session and unbinds the tab (`SessionTab::reset`).
 
 ## Does a change touch the verified code?
 
@@ -1118,5 +1114,5 @@ wrong: fix the action, re-run, and say what you changed.
    confirmed the models describe it. The Rust commit moves the same way, for
    the GPUI client's files.
 
-Last confirmed against: `ad230052d7b44842c25a5e50485f38dd185bb54b`, the Tauri and server side and the GPUI
+Last confirmed against: `ad230052d7b44842c25a5e50485f38dd185bb54b`, the server side and the GPUI
 client's desktop side alike.

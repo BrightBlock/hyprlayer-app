@@ -24,8 +24,8 @@ users get no Gatekeeper warning. **Windows is signed with Azure Artifact Signing
 (below), or SmartScreen shows an "unknown publisher" prompt (*More info → Run
 anyway*). The in-app updater is independent of OS code signing: it verifies the
 separate ed25519/minisign signature baked into `crates/hyprlayer-client/src/update/mod.rs`
-(`TAURI_SIGNING_PRIVATE_KEY*`, shared with 0.9.x Tauri installs so they update
-smoothly to GPUI), regardless of OS code-signing status.
+(`HYPRLAYER_UPDATER_KEY*`, shared with 0.9.x installs so they update
+smoothly), regardless of OS code-signing status.
 
 ### macOS (Developer ID + notarization)
 
@@ -247,7 +247,7 @@ transport only, with no Debian runtime involved.
 Every Linux install comes from a distro package that pacman/apt/dnf owns, so
 nothing writes over `/usr/bin` in-app. The manifests carry `linux-x86_64-deb`
 and `linux-x86_64-rpm` URLs (with an empty `signature` for compatibility with
-0.9.x Tauri installs still reading `latest.json`). When a manifest the app's
+0.9.x installs still reading `latest.json`). When a manifest the app's
 channel reads names a newer version with those keys, the update notice shows the
 package-manager commands for that install.
 

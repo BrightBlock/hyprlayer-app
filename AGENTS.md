@@ -255,9 +255,8 @@ automatically: **read the relevant ADR before changing its area.**
 
 | ADR | Read before touching | The rule in one line |
 |---|---|---|
-| 0001 | workspace layout, CLI config types | CLI config types are re-declared in `core/src/config/types.rs`, not imported; E2E scenarios are the only Rust tests (Tauri/bindings parts superseded by ADR-0013) |
+| 0001 | workspace layout, CLI config types | CLI config types are re-declared in `core/src/config/types.rs`, not imported; E2E scenarios are the only Rust tests |
 | 0002 | anything that reads or writes the CLI's `config.json` | The CLI is its only writer; the app reads, watches, and mutates through CLI commands (two named exceptions) |
-| 0003 | *(superseded by ADR-0013)* | Historical Tauri frontend layering; GPUI one-way crate layering lives in ADR-0013 |
 | 0004 | closed-vocabulary enums, naming | Vocabulary enums live in Rust (`hyprlayer-models` / `hyprlayer-core`) with serde; commands are `domain_verb`, PTY commands `pty_*` |
 | 0005 | git operations | git2 for local reads; the system `git` binary (`git_in`) for anything touching a remote |
 | 0006 | UI styling: dialogs, rows, hover, menus, type scale, icons | Semantic rules (dialog sizes, row tiers, hover, `Popover`, named type tokens, icon keys) live in `hyprlayer-ui` (CSS-only rules are history) |

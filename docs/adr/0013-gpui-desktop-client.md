@@ -1,14 +1,12 @@
 # ADR 0013: The desktop client is GPUI
 
-**Status:** accepted · 2026-12 (originally proposed 2026-11-28; cutover complete and the Tauri app
-removed — `hyprlayer-desktop` is now the sole desktop client and `cargo xtask gate` is the release
-gate)
+**Status:** accepted · 2026-12
 
 ## Decision
 
-The desktop becomes one native Rust binary on GPUI. It links `hyprlayer-client` and talks to
-`hyprlayer-server` over the same socket or SSH relay as the Tauri app. The runtime stays in
-the server (ADR-0009). Until the cutover the binary is `hyprlayer-native`, a dev build only.
+The desktop is one native Rust binary on GPUI (`hyprlayer-native`). It links `hyprlayer-client`
+and talks to `hyprlayer-server` over a local socket (named pipe on Windows) or SSH relay. The
+runtime stays in the server (ADR-0009).
 
 ### Library and pins
 
@@ -47,41 +45,32 @@ lost link never presents stale rows.
 
 ### Paths and profiles
 
-- The client resolves the same per-identifier dirs Tauri does (`hyprlayer_client::paths`). The
-  default identifier is the Tauri dev app's, `ai.brightblock.hyprlayer.dev`, so both dev
-  clients share one profile, one server and one `hosts.json`. A `packaged` build defaults to the
-  release identifier (see "Packaged builds and updates"). Any other build takes
+- The client resolves per-identifier profile directories through `hyprlayer_client::paths`
+  (matching the layout used by 0.9.x installs). The default debug identifier is
+  `ai.brightblock.hyprlayer.dev`. A `packaged` build defaults to the release identifier
+  `ai.brightblock.hyprlayer` (see "Packaged builds and updates"). Any other build takes
   `HYPRLAYER_DESKTOP_IDENTIFIER` at compile time as its default instead, which the dev install
-  (`dev-install-*.sh --gpui`) sets to the Tauri dev install's `ai.brightblock.hyprlayer.main`.
+  (`dev-install-*.sh`) sets to `ai.brightblock.hyprlayer.main`.
 - `--identifier`, `--profile-dir <dir>` (config, data and logs under `<dir>`) and
   `--attach <server-data-dir>` choose the profile. `--attach` connects to a running server and
   never spawns or replaces one.
 - The client ignores `HYPRLAYER_APP_{CONFIG,DATA,LOG}_DIR`. A shell may export the release
   profile's dirs, and the supervisor evicts a mismatched server on its own profile
   (`replaces_own_build`).
-- Its own files never collide with the Tauri app's: `hyprlayer-native.log` (5 MB, five kept),
-  `native-window.json`, `native-instance.lock` and the `native.sock` single-instance socket,
-  which sits beside `drive.sock`. On Windows both are named pipes,
-  `hl-native-<profile hash>-native` and `-drive`, apart from the server's `hyprlayer-<hash>`.
+- Client-local files are `hyprlayer-native.log` (5 MB, five kept), `native-window.json`,
+  `native-instance.lock`, and the `native.sock` single-instance socket (beside `drive.sock`).
+  On Windows both are named pipes, `hl-native-<profile hash>-native` and `-drive`, apart from
+  the server's `hyprlayer-<hash>`.
 - The window class is `Hyprlayer` for the release identifier, `Hyprlayer-Dev` for `.dev`,
   `Hyprlayer-Debug-<suffix>` for `ai.brightblock.hyprlayer.<suffix>`, and `Hyprlayer-Debug` for
   any other identifier. A verify run's Hyprland rule matches its own window, never the user's or
   another run's.
 
-### Coexistence
-
-Both clients may run at once on one profile (the server already serves several desktops).
-Both read the one `MIN_SERVER_VERSION`, so neither evicts the other's server for being too old.
-`hosts.json` writes merge. Client-local state starts from defaults in the GPUI client and never
-touches the webview's storage. New user-facing features land only in the GPUI client once G7
-merges.
-
 ### Packaged builds and updates
 
-*(Amended 2026-12-03 — `thoughts/shared/plans/2026-12-03-gpui-release-rc-channel.md`.)* The GPUI
-client succeeds the Tauri app under its names: one identity, `ai.brightblock.hyprlayer` (dirs,
-server, hosts, AUMID, macOS bundle id), the window class `Hyprlayer`, and Tauri's update path.
-The cargo feature `packaged` marks a release build. It sets:
+The release build ships under `ai.brightblock.hyprlayer` (dirs, server, hosts, AUMID, macOS
+bundle id), window class `Hyprlayer`, and Hyprlayer's update manifest path (compatible with
+0.9.x installs). The cargo feature `packaged` marks a release build. It sets:
 
 - the default identifier `ai.brightblock.hyprlayer`; a plain `cargo run --release` stays on `.dev`;
 - the updater (`hyprlayer_client::update`, ADR-0008's third exception), which reads the
@@ -93,12 +82,12 @@ The release channel is per device, in `native-release-channel.json` beside `host
 reads `https://www.hyprlayer.dev/updates/latest.json`, and the release-candidate channel reads
 `rc.json` as well and offers the greater, so leaving it never downgrades. An AUR install's
 package is its channel. macOS swaps the bundle (`<name>.app.old`, tidied or restored at launch),
-Windows runs the installer with Tauri's `/P /R /UPDATE`, and Linux shows the package manager's
-command. `HYPRLAYER_UPDATE_BASE` applies in every build, so a shipped build's upgrade path can be
-tested against staging; downloads are still checked against the built-in key.
+Windows runs the installer with `/P /R /UPDATE`, and Linux shows the package manager's command.
+`HYPRLAYER_UPDATE_BASE` applies in every build, so a shipped build's upgrade path can be tested
+against staging; downloads are still checked against the built-in key.
 `HYPRLAYER_UPDATE_{PUBKEY,SOURCE}` apply only in a debug or `drive-bridge` build.
-The crate keeps its own version line through release candidates (`0.10.0-rc.1`); What's New
-reads the shared `changelog.json`, whose RC entries carry their `-rc.N`.
+The crate keeps its own version line (`0.10.0-rc.N`, `0.10.0`, ...); What's New reads
+`changelog.json`.
 
 ### Drive bridge
 
@@ -139,7 +128,7 @@ placeholder shaders, so the portable exe is a release one, built on the Windows 
 | `resize {width, height}` | the window's size, clamped to the app's minimum (`MIN_W`×`MIN_H`, 1180×620), for a check of resizing itself; never to force a frame, since the user sees the window jump |
 | `pick {path}` | the path the next prompt import or export file picker answers with, so a check gets past the native dialog |
 | `fonts` | each type token's family, weight, size, `H` advance in font units, and whether the running text system fell back |
-| `specimen {on?}` | shows every type token in place of the page, for a parity capture beside Tauri; answers the rows |
+| `specimen {on?}` | shows every type token in place of the page and answers the rows |
 | `fail {effect, on?}` | the recorder answers that effect (`copy`, `openPath`, `reveal`, `notify`…) as failed until turned off |
 | `tasks {on?}` | the focused session's tasks panel in a stand-in right aside, until the shell has one |
 | `quit` | quits after answering, whatever confirm-quit says |
@@ -164,8 +153,8 @@ no input serial and cannot set the clipboard, so copy checks use the compositor 
 
 ### Hosts
 
-The client reaches its server as the Tauri app does: `hyprlayer-client`'s supervisor,
-provisioning and ssh, with `hosts.json` as the switch. The launch connect never asks; a launch
+The client reaches its server through `hyprlayer-client`'s supervisor, provisioning and ssh,
+with `hosts.json` as the switch. The launch connect never asks; a launch
 that needed a sign-in gets one asking attempt, and a drop's retries may ask. A cancelled sign-in
 or a protocol mismatch halts the retries until the user acts. ssh's questions are answered in the
 window, through this binary as `SSH_ASKPASS` (`main` answers before GPUI starts). A host switch
@@ -184,26 +173,24 @@ with every other client of the profile. Closing the window quits.
 
 ### Notifications
 
-One blocking `notify::send`: `UNUserNotificationCenter` on macOS, `notify-rust` elsewhere. On
-macOS the client first checks for a bundle identifier, because the center raises in an
-unbundled binary. Its delegate presents banners while the app is frontmost, which the system
-otherwise silences.
+One blocking `notify::send`: `UNUserNotificationCenter` on macOS, WinRT `ToastNotificationManager`
+via the `windows` crate on Windows, and `notify-rust` on Linux. On macOS the client first checks
+for a bundle identifier, because the center raises in an unbundled binary. Its delegate presents
+banners while the app is frontmost, which the system otherwise silences.
 
 On Windows the toast's AUMID is the identifier when `HKCR\AppUserModelId\<identifier>` exists,
-and PowerShell's (`notify-rust`'s default) otherwise. Windows shows nothing at all for an AUMID
-nothing registered, while PowerShell's toast shows, labelled "Windows PowerShell". Registering
-is the installer's: it writes `HKCU\Software\Classes\AppUserModelId\<identifier>`
-(`DisplayName`, `IconUri`), which this check reads, and puts the same AUMID on the Start-menu
-shortcut so a click reaches the app. A shortcut alone, as Tauri's installer makes, isn't seen. The
+and PowerShell's AUMID otherwise. Windows shows nothing at all for an AUMID nothing registered,
+while PowerShell's toast shows, labelled "Windows PowerShell". Registering is the installer's: it
+writes `HKCU\Software\Classes\AppUserModelId\<identifier>` (`DisplayName`, `IconUri`), which this
+check reads, and puts the same AUMID on the Start-menu shortcut so a click reaches the app. The
 shell keeps the label an AUMID's first toast showed, so the key must exist before that toast.
 
 ### The release gate
 
-`scripts/release.sh` runs nextest with `--exclude hyprlayer-ui --exclude hyprlayer-desktop`,
-so a broken GPUI crate cannot fail a server release. The GPUI E2E tier is
-`cargo test -p hyprlayer-e2e --features gpui --test gpui_skeleton --test gpui_session`. The `gpui` feature makes
-`hyprlayer-desktop` an optional dependency of the E2E crate, so no default build pulls GPUI in.
-`cargo xtask check-server-compat` reads both GPUI crates, so their RPC calls meet
+`cargo xtask gate` runs `fmt`, `clippy`, the E2E scenarios (`cargo nextest run -p hyprlayer-e2e`),
+a `packaged` desktop check, and the GPUI E2E scenarios (`--features gpui`). The `gpui` feature
+makes `hyprlayer-desktop` an optional dependency of the E2E crate. `cargo xtask check-server-compat`
+scans `hyprlayer-client`, `hyprlayer-desktop`, and `hyprlayer-ui` so every RPC call meets
 `MIN_SERVER_VERSION`.
 
 ### Windows build
@@ -220,8 +207,8 @@ container, so fxc output is the only thing that ships. Nothing is vendored or co
 shaders, and a `gpui-pre` bump needs no shader step. If the host is down, the release stops. It
 never falls back to cargo-xwin.
 
-The container cross-build stays for what needs no renderer: `win-clippy`, `cargo check` of the
-library crates, and the retiring Tauri app. The host needs Visual Studio's C++ tools and Windows
+The container cross-build stays for what needs no renderer: `win-clippy` and `cargo check` of the
+library crates. The host needs Visual Studio's C++ tools and Windows
 SDK, rustup (it installs `rust-toolchain.toml`'s pin) and mise.toml's Zig (docs/RELEASING.md,
 "Build containers").
 
@@ -240,25 +227,24 @@ native widgets on all three platforms, and the pinned pair from crates.io compil
   loads a variable face at its default weight only. `scripts/gpui-fonts.py` builds static TTFs
   from the same upstream files into `hyprlayer-ui/assets/fonts`, and `fonts::register` embeds them
   on every OS under `Hyprlayer …` family names, so an installed face of the same name can't win.
-- Settings → Appearance's Interface and Code fonts pick among the embedded families (Tauri's
-  seven, Geist, IBM Plex Sans, Geist Mono and Fira Code included). The pick is process-wide
+- Settings → Appearance's Interface and Code fonts pick among the embedded families (Geist,
+  IBM Plex Sans, Geist Mono, Fira Code, Inter, JetBrains Mono, Instrument Serif). The pick is process-wide
   (`fonts::pick`), as text size is, and every type token, code face and the terminal follow it.
 - GPUI has no letter spacing, so each tracked token has its own face with the tracking in its
-  advances. GPUI rounds line boxes where WebKit truncates them, so `typed()` sets the truncated
+  advances. GPUI rounds line boxes where browsers truncate them, so `typed()` sets the truncated
   pixel height outside Windows.
 - A window AppKit reports occluded (covered, minimised, hidden or on another Space) stops its
   display link and draws nothing on its own, and on Hyprland a locked session holds the window's
   frames while `visible` stays true. So every read (`ids`, `find`, `click`, `state`) draws one
   frame in place first, and `painted` is current; the screen shows it only once the window does.
-- Settings > Appearance offers the webview's eight theme modes. Until the user picks one, a
+- Settings > Appearance offers eight theme modes. Until the user picks one, a
   parsed Omarchy palette moves `system` to `omarchy` and an uninstall moves it back
   (`refreshOmarchyTheme`); after a pick it stays. A palette that fails to parse keeps the last
-  one. The client polls `theme.name` and `theme/colors.toml` every 2 s on the io thread, as the
-  Tauri shell does, and re-sends the terminal theme and `COLORFGBG` on a change. Only Linux
-  honours `XDG_STATE_HOME`; macOS and Windows read `omarchy/current` under the config dir.
+  one. The client polls `theme.name` and `theme/colors.toml` every 2 s on the io thread and
+  re-sends the terminal theme and `COLORFGBG` on a change. Only Linux honours `XDG_STATE_HOME`;
+  macOS and Windows read `omarchy/current` under the config dir.
 - The theme, zoom, text size, fonts and terminal font size are machine-wide: `appearance` sits
-  beside `hosts` in `native-client-state.json`, as the webview keeps them out of its per-host
-  keys. So does the Browser card's `browser` (`hyprlayer:browser`).
+  beside `hosts` in `native-client-state.json`. So does the Browser card's `browser`.
 - Zoom is `Window::set_rem_size` at 16px × 1.2^level, levels 0–8. GPUI's `px` doesn't follow the
   rem, so the crates size with `hyprlayer_ui::scale::zpx`, a rem length. After merging a branch
   that adds `px(..)` lengths, run `node scripts/zoomable-px.mjs`; a site that needs real
@@ -273,32 +259,31 @@ native widgets on all three platforms, and the pinned pair from crates.io compil
 
 Each tab feeds its frame stream into a `FrameScreen` and paints that `ghostty-vt` viewport. It
 renders at the size `resized` gives; it asks for the size only with "Use this window's size"
-(`terminal_take_size`), as the Tauri `TakeSizeButton` does. Keys and mouse are encoded by
+(`terminal_take_size`). Keys and mouse are encoded by
 ghostty from the client terminal's modes; plain text goes through the platform input handler so
 IME composes. Frames carry the program's kitty keyboard flags and modifyOtherKeys, so keys go out
 in the encoding the program asked for.
 
-Tabs are the `terminal` kind of G9's `tabs::kinds`. The spec's key is what the tab runs (`shell`,
+Tabs are the `terminal` kind of `tabs::kinds`. The spec's key is what the tab runs (`shell`,
 `agent:<engine>`, `script:<kind>`), then `@<terminal id>` once started, so a relaunch reattaches
 while the PTY lives and says it ended otherwise. The focused pane's shown tab takes keyboard focus
 when it changes (`TabKind::focus`), or the shell does, since GPUI leaves focus on a hidden view.
 
 GPUI runs a matching binding before the view's key handler. The shown terminal takes a bound chord
-only where the Tauri app's xterm consumes it (`Keyboard.ts`'s `evaluateKeyboardEvent`: ctrl+letter,
-ctrl+space, ctrl+3 to 8 and ctrl+[ \ ], Alt off macOS, and named keys such as Escape and Tab), plus
-its own copy and paste. So on Linux and Windows ctrl+r and ctrl+w are the program's, while ctrl+1 to
-9, ctrl+shift chords and ctrl+comma stay the app's. `terminal.*` is always the app's, as Tauri keeps
-ctrl+_ for zoom. `terminal.open` opens a shell tab and `scripts.run` starts or stops the Run script;
-`terminal.toggleFullscreen` has no dock to act on.
+where a terminal program expects it (ctrl+letter, ctrl+space, ctrl+3 to 8 and ctrl+[ \ ], Alt off
+macOS, and named keys such as Escape and Tab), plus its own copy and paste. So on Linux and
+Windows ctrl+r and ctrl+w are the program's, while ctrl+1 to 9, ctrl+shift chords and ctrl+comma
+stay the app's. `terminal.*` is always the app's, and ctrl+_ stays zoom. `terminal.open` opens a
+shell tab and `scripts.run` starts or stops the Run script; `terminal.toggleFullscreen` has no
+dock to act on.
 
 ## Open items
 
 - The unsupported-GPU screen is not built yet.
-- `hosts.json` is read once at launch, so a host switch made in the Tauri client needs a
-  relaunch.
-- Notifications need a bundle: G4's live check posted a banner from an ad-hoc-signed `.app`
+- `hosts.json` is read once at launch, so an external host switch needs a relaunch.
+- Notifications need a bundle: a live check posted a banner from an ad-hoc-signed `.app`
   after the user clicked Allow. On Linux the D-Bus `Notify` call reached the daemon. On Windows
   toasts from a build no installer registered read "Windows PowerShell".
 - On Wayland, `visible` stays true while the output is off.
 - On macOS a volatile `AppleFontSmoothing = 0` stops GPUI's glyph dilation, but CoreGraphics' own
-  smoothing stays on, so light text draws a little heavier than Tauri's `antialiased`.
+  smoothing stays on, so light text draws slightly heavier than grayscale-antialiased text.

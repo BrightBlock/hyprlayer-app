@@ -385,7 +385,7 @@ The GPUI feature map's spot check of `2d32b3520` (`PtyReopen`):
     the terminal view (`TerminalView.session`), and the tab's saved spec kept
     just its terminal. A running agent's tab learns it again as it reattaches,
     but a stopped one is listed nowhere, so Restart launched with no session
-    (`--session-id <new>`). Tauri's tab keeps it (`ptyAgent.sessionId`). Now
+    (`--session-id <new>`). Now
     the tab keeps every session its agent reports (`TabSpec.session`, written
     by `agent.rs` `follow_session`) and a reopened view starts from it.
     `PtyReopen-tab-forgets` fails `ResumesItsConversation`, and `OneAgent`

@@ -47,11 +47,12 @@ SX, SW = 904, 656
 out.append(panel(CX, TOP, CW, PH, "Client machine", "Hyprlayer.app — holds no runtime of its own", BLUE))
 y = TOP + 78
 for title, lines, colour in [
-    ("Webview", ["React 19 — routes · features · lib"], BLUE),
-    ("src-tauri commands", ["172 #[tauri::command] bodies,",
-                            "most of them one RPC call"], BLUE),
-    ("AppState", ["one field: the RpcClient",
-                  "Connected · Lost · Failed"], BLUE),
+    ("GPUI Views", ["hyprlayer-ui + hyprlayer-desktop",
+                    "Query<K, T> · views · shell"], BLUE),
+    ("RpcClient", ["typed RPC calls & event streams",
+                   "over local socket or SSH relay"], BLUE),
+    ("Connection", ["Connection entity",
+                    "Connected · Lost · Failed"], BLUE),
     ("supervisor.rs", ["connect · spawn · evict a stale server",
                        "classify_ssh_failure"], ACCENT),
     ("provision.rs", ["installs ~/.hyprlayer/server/<version>/",

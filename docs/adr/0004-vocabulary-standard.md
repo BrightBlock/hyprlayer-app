@@ -1,14 +1,15 @@
 # ADR 0004: Vocabulary standard — typed enums and naming glossary
 
-**Status:** accepted · 2026-07-05 · amended 2026-10 (DocKind is DocType/DocStatus/DocScope, `crates/hyprlayer-core/src/docs/vocab.rs`) · amended 2026-12 (Tauri removed: `specta` and `src/lib/bindings.ts` are deleted; closed-vocabulary enums in `hyprlayer-models` / `hyprlayer-core`, the naming glossary, and `domain_verb` / `pty_*` RPC names still hold for GPUI)
+**Status:** accepted · 2026-07-05 · amended 2026-10 (DocKind is DocType/DocStatus/DocScope, `crates/hyprlayer-core/src/docs/vocab.rs`)
 
 ## Decision
 
-All closed-vocabulary domain types (Stage, SessionState, WorktreeMode, Harness,
-PermissionMode, DocKind) are defined as Rust enums with `serde` + `specta` in
-`crates/hyprlayer-core`, exported to the frontend via generated bindings. The
-frontend must not re-declare these types; it derives them from `src/lib/bindings.ts`
-and re-exports them through `src/lib/domain/`.
+All closed-vocabulary domain types (`Stage`, `SessionState`, `WorktreeMode`, `Harness`,
+`PermissionMode`, `DocType`, `DocStatus`, `DocScope`, `GoalStatus`, `SessionOrigin`,
+`AgentControlLevel`, `PtyAgentState`, `LeadRuleScope`, `LeadQueueState`) are defined as
+Rust enums with `serde` in `crates/hyprlayer-models` or `crates/hyprlayer-core`. The
+GPUI desktop imports them directly and must never re-declare them as raw strings or
+ad-hoc enums.
 
 ### Glossary
 
@@ -21,41 +22,31 @@ and re-exports them through `src/lib/domain/`.
 
 ### Naming rules
 
-- IPC commands: `domain_verb` (e.g. `create_workstream`, `start_stage_session`)
+- RPC commands: `domain_verb` (e.g. `create_workstream`, `start_stage_session`)
 - PTY commands: `pty_*` (e.g. `pty_agent_write`, `pty_agent_resize`) — not `agent_*`
 - SQLite columns stay TEXT; core `parse()` functions do tolerant parsing so
   legacy rows keep loading without a migration
 - Cross-layer identifiers use `harness`, not harness-specific names
   (`harness_session_id`, not `claude_session_id`)
 
-### Frontend discipline
+### Crate discipline
 
 | If a type is... | Put it in... |
 |---|---|
-| A shared vocabulary enum (Stage, Harness, DocKind, PermissionMode) | `src/lib/domain/` — derived from bindings, never re-declared |
-| Feature-owned domain data (e.g. ShellTab, WsTabState) | The feature that owns its persistence |
-| Used by two or more features | Graduate to `src/lib/domain/` or `src/lib/` |
+| A shared vocabulary enum (`Stage`, `Harness`, `DocType`, `PermissionMode`) | `crates/hyprlayer-models/` or `crates/hyprlayer-core/src/docs/vocab.rs` — never re-declared |
+| Feature-owned domain data | `crates/hyprlayer-desktop/src/features/<feature>/` |
+| Used by two or more features | Graduate to `crates/hyprlayer-ui/` or `crates/hyprlayer-client/` |
 
 ## Rationale
 
-Before this decision, Stage was declared 5× across the codebase (Rust enum, String +
-comment in two store modules, TS re-derivation, command-site re-validation).
-Harness was declared 5× with the two TS declarations already disagreeing (one
-included codex, the other didn't). String comparisons gated destructive behavior
-(`is_inplace()` matched raw `"inplace"`). The glossary terms had no documented
-hierarchy, and `TerminalEngine` meant two unrelated things.
-
-A single source of truth in core, exported through specta bindings, eliminates
-the drift and makes the vocabulary machine-checkable. Tolerant parsing keeps
-the TEXT columns backward-compatible.
+A single source of truth in `hyprlayer-models` / `hyprlayer-core` eliminates drift across
+the server, client, and desktop crates and makes every match exhaustive at compile time.
+Tolerant parsing keeps the TEXT columns backward-compatible.
 
 ## Consequences
 
-- Adding a new stage/harness/mode variant requires updating the Rust enum,
-  regenerating bindings (`cargo run -p hyprlayer-app --example export_bindings`), and updating any tolerant-parser to
-  accept the new string. No frontend re-declaration needed.
-- The frontend `lib/domain/` directory is the authority on what vocabulary is
-  shared. Adding a file there is an explicit signal that the type is export-grade.
+- Adding a new stage/harness/mode variant requires updating the Rust enum and any
+  tolerant parser to accept the new string; the compiler flags every incomplete match in
+  the desktop client.
 - Renaming `claude_session_id` → `harness_session_id` requires a DB migration
-  (column rename + event field rename) — deferred to the harness-surface layering
-  phase.
+  (column rename + event field rename).

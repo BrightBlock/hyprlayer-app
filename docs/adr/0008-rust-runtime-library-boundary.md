@@ -1,32 +1,14 @@
 # ADR 0008: The Rust runtime library boundary — models → core facade → app shell
 
-**Status:** accepted · 2026-08-30 · amended 2026-08-31 (phase 7b removed the last
-`compat_*` accessor and the `desktop-internal` feature; the transitional-accessor
-paragraphs below are rewritten as history) · amended 2026-08-31 (phase 7c declared the
-supported surface — `docs/architecture/rust-runtime-library.md` is now the consumer
-reference, and it, not this ADR's outline table, describes what actually exists) ·
-amended 2026-08-31 (Linux ARM64 dropped as a support target — no consumer, and its
-cross/Docker gate blocked the Linux release path) · amended 2026-08-31 (the boundary
-rules are recorded here as review rules; `check-rust-boundaries.mjs` and
-`rust-boundaries.json` are deleted) · amended 2026-09-03 (the "no remote daemon" third
-of the daemon/`Host`/remote-terminal bullet under "What we're not doing" is superseded
-by ADR-0009 — the one runtime moves into a `hyprlayer-server` process; the other two
-thirds stand) · amended 2026-09-18 (the macOS Keychain carve-out and
-`commands/models.rs` are deleted; nothing in the workspace reads provider credentials) ·
-amended 2026-09-19 (the `commands/harnesses.rs` OpenCode config divergence is retired) ·
-amended 2026-10-06 (the Cloud sign-in loopback is a shell carve-out; `ProviderHttp`
-form-POSTs too) · amended 2026-10-07 (the release gate runs its Rust tests with
-`cargo nextest`; it still catches bindings drift) · amended 2026-12 (Tauri removed: `src-tauri`,
-`specta`, and `bindings.ts` are deleted; the desktop shell is now `hyprlayer-client →
-hyprlayer-ui → hyprlayer-desktop` per ADR-0013; core hermeticity, `HyprlayerRuntime`, and the
-`hyprlayer-models → hyprlayer-core` boundary still hold)
+**Status:** accepted · 2026-08-30 · amended 2026-09-03 (`HyprlayerRuntime` runs in
+`hyprlayer-server`, ADR-0009) · amended 2026-09-18 (nothing in the workspace reads provider
+credentials) · amended 2026-10-06 (Cloud sign-in loopback is a desktop carve-out; `ProviderHttp`
+form-POSTs too) · amended 2026-12-01 (`ProviderHttp` GETs bytes for `AvatarService`) · amended
+2026-12-03 (`hyprlayer_client::update` is a named curl exception)
 
 ## Decision
 
-The Rust workspace is refactored, over several independently-shippable phases, into a
-reusable, headless, Rust-native runtime library while preserving the desktop
-application, SQLite data, `settings.json`, stored session replay, and established
-Tauri wire contracts. The approved graph:
+The Rust workspace separates the headless runtime library from the desktop client:
 
 ```text
 hyprlayer-models
@@ -34,22 +16,16 @@ hyprlayer-models
 hyprlayer-core
   HyprlayerRuntime facade
         ↓
-hyprlayer-app
-  Tauri transport + desktop integration
+hyprlayer-server          ← socket / SSH relay →   hyprlayer-client → hyprlayer-ui → hyprlayer-desktop
 ```
 
-`hyprlayer-models` holds dependency-light serialized contracts: `serde` as its only
-normal dependency, with an optional exact-version `specta`. It has no Tokio,
-filesystem, process, Git, database, PTY, notification, HTTP, or Tauri dependency.
-`hyprlayer-core` is the application engine and exposes the first supported Rust API:
-`HyprlayerRuntime`, its service handles, operational request/result types, model
-re-exports, and `CoreError`. `hyprlayer-app` retains app-path resolution, IPC
-registration, webview channels, window/menu/plugin integration, and the desktop-only
-integrations enumerated below.
-
-This is a decision about where the seam is drawn today, not a rewrite of the whole
-tree at once: the seven phases each compile and ship independently, preserve current
-user data, and carry their own automated and manual verification.
+`hyprlayer-models` holds dependency-light serialized contracts (`serde` is its only
+dependency; no Tokio, filesystem, process, Git, database, PTY, notification, HTTP, or
+GUI framework dependency). `hyprlayer-core` is the application engine and exposes the
+supported Rust API: `HyprlayerRuntime`, its service handles, operational request/result
+types, model re-exports, and `CoreError`. `hyprlayer-server` hosts the runtime process
+(ADR-0009), and `hyprlayer-client` / `hyprlayer-ui` / `hyprlayer-desktop` (ADR-0013)
+implement the GPUI desktop client and desktop-only carve-outs enumerated below.
 
 ### Type ownership
 
@@ -62,25 +38,12 @@ user data, and carry their own automated and manual verification.
   contract.
 - Operational requests/results and service handles belong in
   `hyprlayer-core::runtime::<service>`.
-- Tauri-only command envelopes, desktop view DTOs, and `tauri_specta::Event`
-  wrappers remain in `hyprlayer-app`, with explicit `From` conversions.
+- Client-only error envelopes (`AppError`) and desktop UI state stay in
+  `hyprlayer-client` / `hyprlayer-desktop`, with explicit `From` conversions.
 - Concrete provider protocols, stores, Git/process implementations, and registries
   remain internal core implementation details.
-- **The runtime facade lives inside `hyprlayer-core` for the duration of this
-  refactor, by decision rather than default.** A facade crate introduced now would
-  churn every import twice — the app consumed core internals through transitional
-  `#[doc(hidden)]` compat accessors until phase 7b removed the last one — and binding
-  generation needs the concrete types either way. The cost is that the facade boundary
-  is not a boundary the compiler can see: `hyprlayer-app` can reach any of core's
-  `pub mod`s, and only the rules under [Boundary rules](#boundary-rules) say it
-  shouldn't. The sanctioned follow-up, now that the compat
-  accessors are gone, is extracting a `hyprlayer-runtime` facade crate — re-exporting
-  models and `CoreError`, with `hyprlayer-app` depending on it instead of on core
-  directly — at which point most of those rules become ordinary crate boundaries and
-  stop needing to be written down at all. It has not been done:
-  the shell still imports thirty core modules for the desktop carve-outs, so the
-  extraction would move that reach rather than remove it. Phase 7c's narrower answer
-  is to declare the supported surface at the crate root and document the rest as
+- The supported facade surface is declared at `hyprlayer-core`'s crate root and
+  documented in `docs/architecture/rust-runtime-library.md`; everything else is
   implementation detail with no stability promise.
 
 ### Runtime events
@@ -143,24 +106,11 @@ pub enum DocStateChange {
 }
 ```
 
-Tauri maps each variant to today's existing event:
-
-| Runtime event | Existing Tauri event |
-|---|---|
-| `ConfigChanged` | `events::ConfigChanged` |
-| `BinariesChanged` | `events::BinariesChanged` |
-| `ThoughtsIndexUpdated` | `events::ThoughtsIndexUpdated`, converting the typed kind to the existing string |
-| `ProjectsChanged` | No-op in the Tauri event bridge; commands already invalidate project queries through their result path |
-| `PrStatusChanged` | `events::PrStatusChanged` |
-| `WorktreeChanged` | `events::WorktreeChanged` |
-| `WorkstreamBranchChanged` | `events::WorkstreamBranchChanged` |
-| `SessionLifecycle` | `events::SessionLifecycle` |
-| `ScriptRunChanged` | `events::ScriptRunChanged` |
-| `ProjectCreateProgress` | `events::ProjectCreateProgress` |
-| `DocStateChanged` | `events::DocStateChanged` |
-
-`OmarchyThemeChanged` and `QuitRequested` remain Tauri-only; they never become
-`RuntimeEvent` variants.
+The desktop client maps each `RuntimeEvent` variant in `crates/hyprlayer-desktop/src/events.rs`
+(`events::topics_for`) to invalidate matching `Query<K, T>` entities (`ProjectsChanged` is a
+no-op because commands already invalidate project queries through their own result path).
+Desktop-local signals (such as Omarchy theme changes and quit requests) stay in
+`hyprlayer-desktop` and never become `RuntimeEvent` variants.
 
 ### The supported facade surface
 
@@ -221,153 +171,52 @@ and records each divergence; read it, not this table, to write against the facad
 receivers and cancellation-on-drop behavior. Adding a method after the facade is
 declared (phase 7) requires an API-doc update and a headless integration test.
 
-### Command-module disposition
+## Explicit desktop carve-outs
 
-Every current Tauri command module either retires into a runtime service or keeps
-a narrowed, transport-only responsibility. This is the map later phases execute
-against:
+The following remain in `hyprlayer-client` / `hyprlayer-desktop`, by design, for the life of
+this architecture — not a temporary gap the runtime will eventually absorb:
 
-| Current module | Runtime owner | Final Tauri responsibility |
-|---|---|---|
-| `commands/mod.rs` | settings/config, provider auth environment, project guards | `db_task`/`blocking` remain transport adapters until their callers move |
-| `commands/system.rs` | settings/binaries/config, provider model reconciliation | installers/self-maintenance, editor discovery, sound, FDA, system settings, quit/exit |
-| `pr_watch.rs` | `runtime::pr_watcher` | feed foreground state and map events |
-| `settings.rs` | `core::settings` | none |
-| `commands/sessions.rs` | `runtime::sessions` | command DTO conversion and channel pump |
-| `opencode.rs` | `core::opencode::runtime` | none |
-| `commands/harnesses.rs` | `runtime::providers` | desktop installer actions only |
-| `commands/models.rs` | `runtime::providers` | none — deleted 2026-09-18 |
-| `commands/ollama.rs` | `runtime::providers` | command mapping |
-| `commands/titles.rs` | `runtime::providers` | command mapping |
-| `commands/projects.rs` | `runtime::projects` | bootstrap/project view envelopes and command mapping |
-| `commands/onboarding.rs` | `runtime::projects` | desktop navigation only |
-| `commands/library.rs` | `runtime::library` | reveal/open actions and IPC DTO conversion |
-| `commands/agents.rs` | `runtime::agents` | command mapping |
-| `commands/prompts.rs` | `runtime::prompts` | dialog-selected paths and command mapping |
-| `commands/workstreams.rs` | `runtime::workstreams` | wire view conversion |
-| `commands/attachments.rs` | `runtime::attachments` | dialog/source-path acquisition |
-| `commands/terminal.rs` | `runtime::terminals` | base64 channel forwarding remains unchanged |
-| `commands/scripts.rs` | `runtime::scripts` | terminal channel forwarding |
-| `src-tauri/src/editors.rs` | remains a desktop carve-out | discovery/icons/launching |
-
-`commands/mod.rs::claude_auth_env` moves to `runtime::providers`;
-`normalize_branch_prefixes` moves with core settings/config; `ensure_registered_project`
-and `effective_for` move with the project/config services. `db_task` and `blocking`
-are permitted only as temporary Tauri scheduling adapters and disappear from a
-command once that command's owning service has moved.
-
-## Explicit Tauri carve-outs
-
-The following remain in `hyprlayer-app`, by design, for the life of this
-architecture — not a temporary gap the runtime will eventually absorb:
-
-- Tauri app-config/app-data/resource path resolution and construction of
-  `RuntimePaths`.
-- ~~macOS Keychain credential retrieval through a narrow runtime credential adapter.~~
-  Deleted 2026-09-18: its one consumer, the context-window lookup, reads `claude`'s own
-  `result.modelUsage` instead.
-- OpenCode and Hyprlayer CLI desktop installer/self-maintenance flows.
-- Editor discovery, editor icons, and editor launching.
+- Per-identifier profile path resolution (`hyprlayer_client::paths`).
+- Editor discovery, editor icons, and editor launching (`hyprlayer_client::editors`).
 - Sound playback, Full Disk Access status/UI, and opening system settings.
-- Windows, menus, plugins, dialogs, openers, notifications, updater UI, and
-  webview behavior.
-- Asset-protocol scope registration.
-- IPC command registration, Tauri event wrappers, request-scoped channels, and
-  conversion to `AppError`.
-- Foreground/focus observation; Tauri feeds foreground state to the runtime's PR
-  watcher.
-- Omarchy theme polling and the `OmarchyThemeChanged` event; core's `omarchy.rs`
-  helpers take their paths as explicit parameters.
+- Windows, menus, native file pickers, URL/path openers, OS notifications, and updater UI.
+- Foreground/focus observation feeding foreground state to the server's PR watcher.
+- Omarchy theme polling; core's `omarchy.rs` helpers take their paths as explicit parameters.
 - The Cloud sign-in loopback and the browser open it waits on (ADR-0011): core's
-  `account::loopback`, run by the shell, because the browser's `localhost` is the
-  desktop's. *(Added 2026-10-06.)*
+  `account::loopback`, run by `hyprlayer-desktop/src/features/account/`, because the browser's
+  `localhost` is the desktop's.
 
-All other HTTP calls move to core with their owning service. The desktop `reqwest`
-dependency remains only until its final command-layer caller moves, then is
-removed.
+All other HTTP calls belong to core with their owning service (`ProviderHttp`).
 
 ## Boundary rules
 
-These are review rules, not a build gate. They were briefly a 343-line Node script
-(`scripts/check-rust-boundaries.mjs` plus a `rust-boundaries.json` of 18 rules,
-2026-08-30 to 2026-08-31) that regex-scanned the tree behind a hand-rolled Rust
-lexer. It was deleted: it ran from no gate, ~120 of its lines existed only to stop
-its own regexes lying about strings and comments, three of its manifest rules
-restated an error cargo raises first (a `hyprlayer-core` → `hyprlayer-app`
-dependency fails `cargo check` with `error: cyclic package dependency`, exit 101 —
-though `cargo metadata --no-deps` does tolerate it), and 8 of its 11 source rules
-carried a prose escape clause naming legitimate code that tripped them. A rule
-whose text is mostly exceptions is a rule for a reader, not for a scanner.
+These are review rules, not a build gate.
 
-**Manifests.** `hyprlayer-models` depends on `serde` plus an optional exact-version
-`specta`, and nothing else. Neither `hyprlayer-models` nor `hyprlayer-core` depends
-on Tauri — Tauri stops at `hyprlayer-app`. `hyprlayer-app` keeps no HTTP client of
-its own; network calls belong to the core service that owns them, reached through
-the `ProviderHttp` port. `tauri-plugin-updater` is the named exception, per the
-carve-outs above. The `models → core → app` direction needs no rule: cargo rejects
-the cycle.
+**Manifests.** `hyprlayer-models` depends on `serde` and nothing else. Neither
+`hyprlayer-models`, `hyprlayer-core`, nor `hyprlayer-server` depends on GPUI or any desktop
+GUI framework. The desktop client keeps no HTTP client of its own; network calls belong to
+the core service that owns them, reached through the `ProviderHttp` port. Three named
+exceptions stay in `hyprlayer-client`:
 
-*(Amended 2026-09-16 — a second named exception: `src-tauri/src/provision.rs` fetches
-a remote host's `hyprlayer-server` binary by shelling out to `curl`, not through an
-HTTP client of its own. The rule's own escape hatch does not fit — `ProviderHttp` is
-GET-to-`String` (`ports.rs`) and cannot carry a binary — and the two ways to obey it
-literally are both worse: adding `reqwest` to the shell's manifest is the thing the
-rule forbids, and giving core a bytes port would grow its supported surface for a
-concern core does not own, since provisioning is SSH-to-another-machine and lives in
-the shell by construction. Shelling out for the network half is ADR-0005's shape,
-though not its reasoning: ADR-0005 is about credentials git2 cannot reach, and a
-public asset download has no credential story. It is borrowed for its shape, and that
-is worth saying rather than implying.*
+- **`hyprlayer_client::provision`** fetches a remote host's `hyprlayer-server` binary by
+  shelling out to `curl` (`CREATE_NO_WINDOW` on Windows via `supervisor::hide_console`),
+  because provisioning is SSH-to-another-machine and lives in the client by construction.
+- **`hyprlayer_client::update`** fetches Hyprlayer's update manifests and release artifacts by
+  shelling out to `curl`, taking https only (plus http to a loopback test server when
+  `HYPRLAYER_UPDATE_BASE` points it at one) and trusting nothing it downloads until
+  `minisign-verify` verifies it against Hyprlayer's built-in release public key.
+- **`ProviderHttp`** supports GET-to-`String`, form-POST (ADR-0011), and GET-to-bytes
+  (`AvatarService`), keeping all server-side network calls inside core.
 
-*The Windows floor this creates: `curl.exe` ships in `System32` from Windows 10 1803
-(April 2018) onward, so the supported `x86_64-pc-windows-msvc` target has it without
-an install step. Every spawn goes through `supervisor::hide_console`, which sets
-`CREATE_NO_WINDOW` — without it a GUI process spawning a console program flashes a
-console window, several times per connect, since provisioning probes, uploads and
-installs. The shell's `ssh` spawns were missing that flag too and gained it in the
-same change; core's spawns have always set it.)*
+**Core.** No desktop-framework imports in `hyprlayer-core` or `hyprlayer-models`. Core
+modules outside `runtime/` do not import `crate::runtime`; they take policy values as
+parameters so primitives stay self-contained.
 
-*(Amended 2026-10-06 — `ProviderHttp` now form-POSTs as well, still to `String`, for
-ADR-0011's token exchange; it still cannot carry a binary, so the `curl` exception
-stands. The manifest rule still holds with the shell running core's sign-in loopback: a
-listener that answers the browser's redirect is not an HTTP client, and every request to
-Cognito or the Cloud API is the server's, through `ProviderHttp`.)*
-
-*(Amended 2026-12-01 — `ProviderHttp` now GETs to bytes as well, for `AvatarService`:
-the GPUI client cannot load `github.com/<owner>.png` from an `img` tag the way the
-webview does, so the server fetches it and answers `get_repo_avatar`. The 2026-09-16
-amendment's "`ProviderHttp` … cannot carry a binary" no longer holds, so the
-`provision.rs` `curl` exception now stands on that amendment's other reason alone:
-provisioning is SSH-to-another-machine and lives in the shell by construction. The
-grown surface is one method on one port, for a concern core does own.)*
-
-*(Amended 2026-12-03 — a third named exception: `hyprlayer_client::update`, the GPUI desktop's
-own updater, fetches the release manifests and the installer by shelling out to `curl`, as
-provisioning does. It updates the client, not the server, so it belongs to no core service and
-cannot go through `ProviderHttp`: the server may be remote, and a client that needs its server
-to update itself cannot recover from a broken server. It takes https only, plus http to a
-loopback test server when `HYPRLAYER_UPDATE_BASE` points it at one, and it trusts
-nothing it downloads until `minisign-verify` checks it against the Tauri updater's key.)*
-
-**Core.** No `tauri::` or `tauri_specta::` imports in `hyprlayer-core` or
-`hyprlayer-models` — move the Tauri type into `src-tauri` and convert at the
-boundary. Core modules outside `runtime/` do not import `crate::runtime`; they take
-the policy value as a parameter, so a primitive stays testable without building a
-runtime. That is the Rust analog of ADR-0003's one-way import direction.
-
-**The shell.** `hyprlayer-app` maps DTOs, forwards channels, and performs desktop
-actions. It does not hold a `Db` handle or a `db_task` scheduler — every database
-transaction belongs to the service that owns its use case, and the shell's `store::`
-imports are types only. It does not write or decode stored session events; that is
-`runtime::sessions` through `store::session_event_codec`, though forwarding a
-`Channel<SessionEvent>` is exactly its job. It does not sequence worktree
-create/remove/archive/restore/purge — that is `runtime::workstreams`' locked
-transaction, while read-and-refresh helpers (`worktree::{status, folder_status,
-detect_base_branch, fetch_remote, pull_base, archive_dir_for}`, `worktree::seed`,
-`worktree::thoughts_links`) sequence nothing and are fine. It does not spawn PTYs
-(`runtime::terminals` and `runtime::scripts` do; the shell forwards their base64
-`TerminalEvent` channel). It does not run the Setup/Archive gate
-(`ScriptService::run_lifecycle`, called by `runtime::workstreams` from inside its own
+**The desktop client.** `hyprlayer-client` / `hyprlayer-ui` / `hyprlayer-desktop` never hold
+a `Db` handle or run SQLite transactions — every database transaction belongs to the core
+service inside `hyprlayer-server`. They never write or decode raw SQLite session-event rows,
+never sequence worktree create/remove/archive/restore/purge, never spawn PTYs, and never run
+Setup/Archive lifecycle gates.
 lock). It does not construct or drive providers, or dial out to them — that is
 `runtime::providers` and `runtime::sessions`; `ClaudeProbe` and `CodexProbe` are the
 Settings → Binaries version probes and stay in the shell. It holds no document,
@@ -460,72 +309,23 @@ rebuilding all of that, not adding a triple back to this list.
 
 ## Rationale
 
-Before this decision, the workspace held two crates only: `hyprlayer-core` (Tauri-free,
-but exposing 27 implementation modules rather than a supported application facade)
-and `src-tauri`. The real runtime aggregate was `AppState`, an ad hoc struct combining
-core components with settings, provider managers, registries, watchers, and desktop
-state. Application transactions — project provisioning and rollback, document
-optimistic concurrency and reindexing, provider selection and two-phase sequencing,
-workstream create/archive/restore/purge — lived in the Tauri command layer rather
-than in core, alongside settings, registries, the OpenCode runtime, provider
-catalog/model/auth work, title generation, bundle installation, prompts, lifecycle
-scripts, terminals, watchers, and PR polling.
-
-Provider-neutral contracts sat under provider namespaces (`AgentDriver` imported
-`ExitOutcome` and `SessionEvent` from `claude`), provider identity leaked into Rust
-as `claude_session_id`, and session storage had multiple uncoordinated consumers —
-`spawn_forwarder`, workflow recovery, `attach_session`, and `get_session_log` did not
-all pass through one codec, and the frontend decoded stored payloads separately. None
-of this was reachable outside a Tauri process, and none of it could be exercised,
-tested, or reused without a webview. This ADR is the answer: a dependency-light
-contracts crate, a core crate that owns a supported `HyprlayerRuntime` facade, and a
-Tauri shell that is actually thin, arrived at over phases so the app keeps shipping
-throughout.
+Keeping `hyprlayer-models` dependency-light and `hyprlayer-core` free of GUI framework
+dependencies lets `hyprlayer-server` run headless on any machine (local or remote over SSH)
+and lets E2E scenarios exercise the real runtime directly, while keeping the GPUI desktop
+client cleanly layered above `hyprlayer-client`.
 
 ## Consequences
 
 - `settings.json`, the SQLite `claude_session_id` column, and the serialized
-  `claudeSessionId` wire key are preserved unchanged throughout the refactor, even
-  though the in-process Rust name becomes `provider_session_id` — an intentional
-  private source break, not a wire break.
-- Every SQLite session-event consumer is required to go through one
-  `core::store::session_event_codec` once it exists (phase 2 onward); raw stored
-  question events stay legacy-string encoded for rollback, while runtime/Tauri/
-  frontend consumers receive canonical typed questions.
-- **The transitional compat accessors are gone.** Phase 3 parked `hyprlayer-app` on
-  ten `#[doc(hidden)]` accessors (`compat_config`, `compat_binaries`,
-  `compat_settings`, `compat_db`, `compat_worktrees`, `compat_index`,
-  `compat_sessions`, `compat_terminals`, `compat_scripts`, `compat_watchers`) behind
-  a non-default `desktop-internal` feature, each to be retired by the phase that
-  moved its owning service. Phase 7a retired the settings/binaries/config three and
-  the three that had no consumers left; phase 7b retired `compat_db`,
-  `compat_scripts`, and `compat_watchers` along with the feature itself, from both
-  manifests. `AppState` is now a single field, the runtime, and the shell reaches
-  core only through the facade and the carve-outs above. Nothing is excluded from
-  the supported surface on transitional grounds any more — what is excluded is
-  excluded on the type-ownership grounds stated above.
-- This plan makes no source-compatibility promise for the current private,
-  unpublished core API — call sites inside this workspace are free to change; only
-  the wire/on-disk contracts named above are frozen.
-- The compatibility fixtures under `tests/fixtures/compat/v0_7/` (settings, raw
-  session-event rows, a pinned bindings-contract excerpt, and one representative
-  `AppError` per vertical slice) exist so that every later phase can prove it
-  changed nothing it didn't mean to, before it's trusted to change what it does
-  mean to. Bindings drift is caught by `release.sh`'s gate, which regenerates
-  `src/lib/bindings.ts` and fails on a dirty file; the
-  standalone `scripts/check-bindings.sh` that did the same regenerate-and-compare
-  was deleted as a second copy of that check wired into nothing.
-  *(Amended 2026-12-12: #456 removed the crate tests and these fixtures with them;
-  the E2E scenarios hold the wire and on-disk contracts now, and the gate
-  regenerates the bindings with `cargo run -p hyprlayer-app --example export_bindings`
-  in `scripts/gate-tests-tauri.sh`.)*
+  `claudeSessionId` wire key are preserved unchanged even though the in-process Rust name
+  is `provider_session_id`.
+- Every SQLite session-event consumer goes through `core::store::session_event_codec`; raw
+  stored question events stay legacy-string encoded for compatibility while runtime and
+  client consumers receive canonical typed questions.
+- E2E scenarios hold the wire and on-disk compatibility contracts, and `cargo xtask lint`
+  checks RPC compatibility against `MIN_SERVER_VERSION`.
 - **Runtime migrations run once, and that is a deliberate narrowing.** The ledger at
   `<app_data_dir>/runtime-migrations.json` records each migration on completion and
-  never reruns it. Some of what it replaced were *every-launch* guards — the OpenCode
-  default-model scrub ran on every startup and would clean a retired provider's
-  default however often it came back. A one-shot migration will not: if such a value
-  reappears (a restored backup, a config synced from another machine, a hand edit),
-  nothing cleans it again. This is accepted because a migration is a statement about
-  a profile's history, not a policy that holds it in shape. A rule that must keep
-  holding is not a migration and does not belong in the ledger — it belongs in the
-  service that owns the value, where it can run whenever that value is read.
+  never reruns it. A rule that must keep holding is not a migration and does not belong in
+  the ledger — it belongs in the service that owns the value, where it can run whenever
+  that value is read.

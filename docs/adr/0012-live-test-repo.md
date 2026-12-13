@@ -19,11 +19,9 @@ change works live.
 
 **How:**
 
-- Drive the dev instance (`pnpm tauri dev --config src-tauri/tauri.dev.conf.json`), never the
-  release app. Setup goes through Tauri IPC over the bridge on 9223 (`import_project`,
-  `create_workstream`, `merge_workstream_pr`, `archive_workstream`). Sessions need a Channel
-  the bridge can't pass, so start them with an `RpcClient` on the dev profile's
-  `hyprlayer.sock`.
+- Drive the GPUI dev instance (`hyprlayer-native` on the `.dev` profile), never the
+  release app. Setup and assertions go through its drive bridge or an `RpcClient` on the
+  dev profile's `hyprlayer.sock`.
 - The PR watcher polls only while the server is foreground and polls a background workstream
   every 5–20 min. Focus the dev window or send `set_foreground(true)` over the socket, and
   `watch_worktree` the workstream under test. Put both back afterwards.
