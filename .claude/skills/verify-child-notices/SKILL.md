@@ -1,6 +1,6 @@
 ---
 name: verify-child-notices
-description: Model-check, with TLA+, how a spawned session child's notices come into existence for its spawner. A child's "finished its turn" notice must reach the spawner once, never for a turn the spawner cut short. A question the spawner relayed to the user (source `relay:<child>`) must close when the child's ask ends. Use before merging a change to notices.rs (ChildNotices and its halt/take_halt/drop_halt, watch/unwatch, awaiting/awaited/returned/WAIT_GRACE/ChildTurn, relay/take_relay/settle_relay/put_back/forget; spawn_worker, on_child_event, on_event, resync, notice_asks, notice_turn_end, settle_relays, settled, tell_settled, withdraw_relayed_questions, relay_questions, asks_over, withdraw_dead_relays, halting, cut, withdraw_relays, answering), wake.rs's notify_spawner_guarded, caller_ready, deliver, relaying or relayed, spawn.rs's send_message interrupt path, wait_session or the PTY kill and interrupt, dispatch.rs's interrupt_session, kill_session or withdraw_session_relays, sessions' interrupt_marking/kill_marking/SessionActors::cut, or the forwarder's Control::Cut, ActorState::cut, close_turn or announce_revision (closed_turn). Also use whenever a spawner never hears a child's turn end, hears one twice, or a relayed question stays open after the child's ask is gone.
+description: Model-check, with TLA+, how a spawned session child's notices come into existence for its spawner. A child's "finished its turn" notice must reach the spawner once, never for a turn the spawner cut short. A question the spawner relayed to the user (source `relay:<child>`) must close when the child's ask ends, and an ask its child exits or is cut with costs the spawner one notice. Use before merging a change to notices.rs (ChildNotices and its halt/take_halt/drop_halt, watch/unwatch, awaiting/awaited/returned/WAIT_GRACE/ChildTurn, relay/take_relay/settle_relay/claim_ends/put_back/forget and its ends; spawn_worker, on_child_event, on_event, resync, notice_asks, notice_turn_end, cut_asks, ask_end, settle_relays, settled, tell_settled, withdraw_relayed_questions, relay_questions, asks_over, withdraw_dead_relays, halting, cut, withdraw_relays, answering), wake.rs's notify_spawner_guarded, caller_ready, deliver, relaying or relayed, spawn.rs's send_message interrupt path, wait_session or the PTY kill and interrupt, dispatch.rs's interrupt_session, kill_session or withdraw_session_relays, sessions' interrupt_marking/kill_marking/SessionActors::cut, or the forwarder's Control::Cut, ActorState::cut, close_turn or announce_revision (closed_turn). Also use whenever a spawner never hears a child's turn end, hears one twice, hears both "exited before its ask was answered" and "finished its turn" for one kill, or a relayed question stays open after the child's ask is gone.
 ---
 
 # Verify child notices
@@ -33,7 +33,10 @@ instead of seconds.
   ask to the user, and the worker's `withdraw_dead_relays` of a relay question
   raised too late. It also models `answering`, `halting`'s forget, the
   tab-close `withdraw_relays`, the ask answered in the child's own tab, child
-  exit, lag and restart.
+  exit, lag and restart. It also models the end of a turn that closes with the
+  ask still open, from the child exiting, a kill or another agent's interrupt:
+  `notice_turn_end`'s `cut_asks` and `claim_ends`, against the `ends` mark
+  every `settle_relay` spends.
 
 The configs:
 
@@ -46,6 +49,7 @@ The configs:
 | `ChildRelays.cfg` | The code. Every rule passes. |
 | `ChildRelays-old.cfg` | `Old = TRUE`, the code before findings 6 and 7 were fixed. A broken variant: `RelayClosesWithAsk` fails. |
 | `ChildRelays-settle.cfg` | `OldSettle = TRUE`, the code before findings 9 and 10 were fixed. A broken variant: `NoticeOnce` and `NoEarlyWithdraw` fail. |
+| `ChildRelays-end.cfg` | `OldEnd = TRUE`, the code before finding 11 was fixed. A broken variant: `EndNoticeOnce` fails. |
 
 ## The rules
 
@@ -58,6 +62,7 @@ The configs:
 | `ChildRelays.NoEarlyWithdraw` | A relay question is never withdrawn as "answered" or "exited" while its ask is still open. | The user's question disappears with a false reason, and the child's ask is left unanswered. |
 | `ChildRelays.AskNoticeOnce` | The spawner reads each ask's notice at most once. | The spawner relays or answers one ask twice. |
 | `ChildRelays.NoticeOnce` | The spawner learns at most once that a relayed ask ended without its answer. | Duplicate "drop that relay" notices. |
+| `ChildRelays.EndNoticeOnce` | An ask that a close left open (the child exited or was killed, or another agent's interrupt cut it) reaches the spawner in one notice: the turn end and the settle never both tell it. | The spawner (often the Lead) spends two turns on one kill. |
 | `*.TypeOK` | The variables stay in their domains. | None, it only guards the model. |
 
 `RelayClosesWithAsk` is per child, not per ask. A question's source names the
@@ -99,8 +104,9 @@ verdict from `check.sh`.
 ## Findings
 
 Findings 1–8 come from the first version of these models, 9 and 10 from
-splitting the waiter's settle into its take and its tell. All are fixed in the
-code. Finding 8 is closed by 6's fix.
+splitting the waiter's settle into its take and its tell, and 11 from
+modeling the turn end of a close that leaves an ask open. All are fixed in
+the code. Finding 8 is closed by 6's fix.
 
 1. **A halt mark set after its turn ended swallowed the next real turn end.**
    Fixed: the actor sets the mark as it cuts, and the mark names the cut
@@ -160,6 +166,34 @@ code. Finding 8 is closed by 6's fix.
     once `asks_over` finds the child no longer asking, as
     `withdraw_dead_relays` does; otherwise it sends the notice and watches
     the child.
+11. **A child killed while asking cost its spawner two notices.** The
+    closing revision's turn end sent "finished its turn with no reply", and
+    the settle of the relayed ask sent "exited before its ask was answered".
+    Nothing tied the two: the turn end never asked whether the turn closed an
+    ask, and the settle ran for any child event. It happened for any kill
+    or exit the spawner did not make (the person's stop, the Lead's kill of a
+    grandchild, a crash, the child's own exit), and for another agent's
+    interrupt of an ask the harness withdraws (claude's permission
+    `withdrawn: true`, opencode's stop that drops the ask), where the settle
+    also read the withdrawal as "answered in its own tab". TLC's shortest
+    path on `-end`: the child asks, the ask's notice reaches the spawner, the
+    child exits, the worker settles the relay and sends the turn end too,
+    and both notices reach the spawner. Fixed:
+    `ChildNotices.ends` marks each ask whose end a path took on telling.
+    `settle_relay` marks it with the take and gives no relay once it is
+    marked. The turn end's `cut_asks` finds the asks its close left open,
+    and `claim_ends` lets it tell them, in place of its reply and with the
+    settle's words, only when no settle marked one. The claim marks the
+    settle unread and the notice carries `AskSettled`, so a spawner that
+    learned the end from its own failed answer (`PromptAnswered`) is not
+    told again: the first model run of the fix found that path, another
+    agent's interrupt landing while the spawner answered the relay. The
+    second run found that `forget` must keep `ends`: a tab close that forgot
+    an ask already told let the exit's turn end claim it again, and the claim
+    revived the spent `AskSettled` notice.
+    `settled` reads the
+    ask's end from the log (`ask_end`): an Exited after it is the child
+    gone, a TurnDone a cut, and a withdrawal waits for its turn's close.
 
 ## Does a change touch the verified code?
 
@@ -215,11 +249,12 @@ spawner.
 |---|---|
 | `Raise` | the child's `PermissionAsk`/`QuestionAsk` → `SessionLifecycle` Awaiting* (forwarder.rs `lifecycle_for` :1686) |
 | `OwnTab` | the person answers in the child's tab; the resumed turn's events follow (`settles_last_ask`, forwarder.rs:1364) |
-| `ExitChild` | the child exits; `SessionLifecycle` end state |
-| `Halt` | `halting`, notices.rs:1006: `ChildNotices::forget` (:171) only when the caller is the spawner; then the kill or interrupt. PTY: spawn.rs:1064, :1102 |
-| `WorkerStep` | `spawn_worker` :401 → `on_child_event` :432 (`settle_relays`, then `unwatch` → `withdraw_dead_relays` for a watched child), then `on_event` → `notice_asks` :520 (`Child.noticed`) |
+| `ExitChild` | the child exits; with an ask open, its Exited entry closes the turn (`"exitAsk"`); then `SessionLifecycle` end state |
+| `Halt` | `halting`, notices.rs:1006: `ChildNotices::forget` (:171; it keeps `ends`) only when the caller is the spawner; then the kill or interrupt. Another caller's cut leaves no halt mark, so its closing revision reaches the turn end (`"exitAsk"`, `"cut"`). An interrupt's withdrawal and its TurnDone are one step: `ask_end`'s `Withdrawn` settles nothing until the close. PTY: spawn.rs:1064, :1102 |
+| `WorkerStep` | `spawn_worker` :401 → `on_child_event` :432 (`settle_relays`, then `unwatch` → `withdraw_dead_relays` for a watched child), then `on_event` → `notice_asks` :520 (`Child.noticed`). For a closing revision, `notice_turn_end` :549 → `cut_asks` → `claim_ends`: the end notice only if no settle marked the ask in `ends` |
+| `DeliverEnd` | the turn end's notice through `NoticeGuard::AskSettled` on the settle `claim_ends` marked unread, read on send (wake.rs `relayed`); `read_settles` (PromptAnswered, a dead relay's withdrawal) drops it |
 | `Lag` | `resync` :505 (`settle_relays` for every `relayed_children`, then `notice_asks` and `withdraw_dead_relays` for each live session) |
-| `Settle` (in the above) | `settle_relays` :802 → `settled` :750 → `settle_relay` :144 (take and mark) → `tell_settled` :816 → `relay_questions` :933 and `RelayQuestions::withdraw` :974, then `read_settle`, or an `AskSettled` notice. One step: the worker runs it in its own loop |
+| `Settle` (in the above) | `settle_relays` :802 → `settled` :750 (`ask_end` on the log first) → `settle_relay` :144 (take and mark `ends` and `settled`; nothing once `ends` holds the ask) → `tell_settled` :816 → `relay_questions` :933 and `RelayQuestions::withdraw` :974, then `read_settle`, or an `AskSettled` notice. One step: the worker runs it in its own loop |
 | `Dead` (in the below) | `withdraw_dead_relays` :892: the spawner's open questions whose source names a child (`relayed_child` :856) with no live relay; `asks_over` :868 still asking → `watch` :196, else withdraw and `read_settles` |
 | `DeliverAsk` | wake.rs `deliver` :1218: `is_stale` (`NoticeGuard::SessionPrompt`), `relaying` :1343, then the send; a session spawner is ready only when `Observed::Idle` (`caller_ready` :1129) |
 | `PostSend` | wake.rs `relayed` :1350 → `settle_relays` :802 → `settled` and `settle_relay` :144 (the relay taken and the settle marked under the `relayed` lock) |
@@ -270,7 +305,15 @@ beside the worker and is still one step in the model; it goes through the same
   interrupt deadline in `send_message` sending mid-turn, a turn closed by a
   `SessionReset` (no closing revision, so no notice), and a wait that times
   out or stalls just as the turn ends.
-- Left out of `ChildRelays`: several asks open at once. With them a settle of
+- The interrupt's withdrawal and its turn's close are one step in
+  `ChildRelays`. In the code a spawner's answer refused with `PromptAnswered`
+  between the two finds no settle to mark, so the turn end then tells the
+  end again: a window of one event's handling.
+- Left out of `ChildRelays`: a claude question an interrupt cancels. Claude
+  logs it as `QuestionAnswered` with no author, as a person's answer, so the
+  settle reads it as answered and the turn end sends its reply too: two
+  notices. Telling them apart needs a `withdrawn` mark on `QuestionAnswered`.
+  Also several asks open at once. With them a settle of
   one ask withdraws the question relaying another, since sources name only
   the child. Also `answering`'s settle split into its take and its tell, as
   the waiter's is.
@@ -317,13 +360,25 @@ action, re-run, and say what you changed.
      without asking `settled()`). Also `sq /= None` in place of
      `sq /= None /\ (OldSettle \/ ~live \/ ask = None)` in `Tell` (no
      `asks_over` before the tell's withdrawal).
+   - `ChildRelays.EndNoticeOnce`: `tells == closes` in place of
+     `tells == closes /\ (OldEnd \/ a \notin s.ends)` in `WorkerStep` (the turn
+     end claims an ask a settle took on), or `IF TRUE` in place of
+     `IF OldEnd \/ a \in settled` in `DeliverEnd` (the end notice keeps the
+     turn end's `SessionIdle` guard). `settle_relay`'s own check of `ends`
+     (`IF FALSE` in `Settle`, `taken == done` in `PostSend`) fails no rule:
+     the shared unread mark already drops the second notice, so it only keeps
+     a spent ask from being marked twice.
    - `ChildRelays.RelayClosesWithAsk`: `sqNew' = FALSE` in `RelayToUser`
      (no `withdraw_dead_relays`), `[s EXCEPT !.watch = w]` in `Dead`'s asking
      branch (no watch), or `IF TRUE` in `Halt` (any caller forgets).
    The `-old` configs fail `NoCutNotice`, `NoStaleHalt` and
    `RelayClosesWithAsk` as they stand, `ChildTurnEnds-grace` fails
-   `NoStaleHalt`, and `ChildRelays-settle` fails `NoticeOnce` and
-   `NoEarlyWithdraw`.
+   `NoStaleHalt`, `ChildRelays-settle` fails `NoticeOnce` and
+   `NoEarlyWithdraw`, and `ChildRelays-end` fails `EndNoticeOnce`. The
+   `-old` and `-settle` configs fail `EndNoticeOnce` too, through their own
+   faults: in `-old` the ancestor's halt forgot the relay (finding 7), so the
+   spawner's failed answer and the turn end both told the ask's end; in
+   `-settle` it is finding 9's double tell.
 3. Run `check.sh`. Update `expected.txt` only for a rule whose verdict the
    change was meant to move, and say so in the PR.
 4. Move the sync commit (the hash in the `git diff` command above and below)

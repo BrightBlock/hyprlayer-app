@@ -334,7 +334,7 @@
             "ask": "E2E_AFTER",
             "ended": true,
             "restored": true,
-            "rows": 21
+            "rows": 17
           },
           "guard": "the expanded dock shows the ended Lead's transcript, not a spinner, and typing stayed in the ask bar",
           "ok": true

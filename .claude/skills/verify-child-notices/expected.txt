@@ -19,13 +19,22 @@ PASS ChildRelays.RelayClosesWithAsk
 PASS ChildRelays.NoEarlyWithdraw
 PASS ChildRelays.AskNoticeOnce
 PASS ChildRelays.NoticeOnce
+PASS ChildRelays.EndNoticeOnce
+PASS ChildRelays-end.TypeOK
+PASS ChildRelays-end.RelayClosesWithAsk
+PASS ChildRelays-end.NoEarlyWithdraw
+PASS ChildRelays-end.AskNoticeOnce
+PASS ChildRelays-end.NoticeOnce
+FAIL ChildRelays-end.EndNoticeOnce   # broken variant: the code before finding 11 (a kill mid-ask sent the turn end beside the settle)
 PASS ChildRelays-old.TypeOK
 FAIL ChildRelays-old.RelayClosesWithAsk # broken variant: the code before the fixes (findings 6-8)
 PASS ChildRelays-old.NoEarlyWithdraw
 PASS ChildRelays-old.AskNoticeOnce
 PASS ChildRelays-old.NoticeOnce
+FAIL ChildRelays-old.EndNoticeOnce   # broken variant: the ancestor forgot the relay (finding 7), so a failed answer and the turn end both told
 PASS ChildRelays-settle.TypeOK
 PASS ChildRelays-settle.RelayClosesWithAsk
 FAIL ChildRelays-settle.NoEarlyWithdraw # broken variant: the code before finding 10 (a late tell withdrew the next ask's relay)
 PASS ChildRelays-settle.AskNoticeOnce
 FAIL ChildRelays-settle.NoticeOnce      # broken variant: the code before finding 9 (the waiter's settle and a dead relay's withdrawal both told)
+FAIL ChildRelays-settle.EndNoticeOnce # broken variant: finding 9's double tell
