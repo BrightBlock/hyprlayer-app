@@ -2,9 +2,11 @@
 //! words a failure code gets.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use hyprlayer_client::hosts::{Host, HostsFile, LOCAL_PROFILE};
 use hyprlayer_client::provision::ProvisionStep;
+use hyprlayer_server::APP_IDENTIFIER;
 
 use crate::error::UiError;
 
@@ -199,11 +201,36 @@ pub struct Link {
     pub host: Option<Host>,
     /// Set when attached to another profile's server on this machine.
     pub local_name: Option<String>,
+    /// The other profile's data dir, for user-facing labels in dialogs.
+    pub local_path: Option<PathBuf>,
     pub release: Option<String>,
     pub outdated: bool,
     pub error: Option<UiError>,
     /// While lost: the last retry met a changed host key.
     pub key_changed: Option<UiError>,
+}
+
+/// A user-facing label for another profile's data dir on this machine: known Hyprlayer profiles
+/// get their app name, and any custom `--attach` path shows the path itself rather than the
+/// internal adjective-animal nickname.
+pub fn local_profile_label(dir: &Path) -> String {
+    let known = dir.file_name().and_then(|n| n.to_str()).and_then(|name| {
+        if name == APP_IDENTIFIER {
+            Some("Hyprlayer".to_string())
+        } else {
+            name.strip_prefix(APP_IDENTIFIER)
+                .and_then(|rest| rest.strip_prefix('.'))
+                .filter(|suffix| !suffix.is_empty())
+                .map(|suffix| format!("Hyprlayer ({suffix})"))
+        }
+    });
+    known.unwrap_or_else(|| {
+        match dirs::home_dir().and_then(|h| dir.strip_prefix(h).ok().map(Path::to_path_buf)) {
+            Some(rel) if !rel.as_os_str().is_empty() => format!("~/{}", rel.display()),
+            Some(_) => "~".to_string(),
+            None => dir.display().to_string(),
+        }
+    })
 }
 
 impl Link {
@@ -215,8 +242,17 @@ impl Link {
         }
     }
 
+    /// User-facing target name for dialogs: never shows the internal profile nickname.
+    pub fn dialog_name(&self) -> Option<String> {
+        match (&self.host, &self.local_path) {
+            (Some(host), _) => Some(host_name(host).to_string()),
+            (None, Some(dir)) => Some(local_profile_label(dir)),
+            (None, None) => None,
+        }
+    }
+
     pub fn where_(&self) -> String {
-        self.name().unwrap_or_else(|| "this machine".into())
+        self.dialog_name().unwrap_or_else(|| "this machine".into())
     }
 
     pub fn code(&self) -> Option<&str> {

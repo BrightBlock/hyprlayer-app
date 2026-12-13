@@ -290,7 +290,7 @@ impl Hosts {
         let c = self.connection.read(cx);
         match (c.target(), c.config().autostart.is_some()) {
             (Target::LocalProfile(dir), _) => {
-                AutostartTarget::OtherProfile(hosts::server_name(dir))
+                AutostartTarget::OtherProfile(domain::local_profile_label(dir))
             }
             (_, false) => AutostartTarget::NoService,
             (Target::Own, true) => AutostartTarget::ThisMachine,
@@ -300,10 +300,10 @@ impl Hosts {
 
     pub fn link(&self, cx: &App) -> Option<Link> {
         let c = self.connection.read(cx);
-        let (host, local_name) = match c.target() {
-            Target::Own => (None, None),
-            Target::LocalProfile(dir) => (None, Some(hosts::server_name(dir))),
-            Target::Remote(host) => (Some(host.clone()), None),
+        let (host, local_name, local_path) = match c.target() {
+            Target::Own => (None, None, None),
+            Target::LocalProfile(dir) => (None, Some(hosts::server_name(dir)), Some(dir.clone())),
+            Target::Remote(host) => (Some(host.clone()), None, None),
         };
         let (state, outdated, error, key_changed) = match c.status() {
             Status::Connecting => return None,
@@ -322,6 +322,7 @@ impl Hosts {
             state,
             host,
             local_name,
+            local_path,
             release: c
                 .client()
                 .and_then(|client| client.server_semver().map(str::to_string)),

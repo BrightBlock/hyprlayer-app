@@ -7,7 +7,6 @@ use gpui::{
     IntoElement, MouseButton, ParentElement as _, Rems, Render, Rgba, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, StyledText, Transformation, Window,
 };
-use gpui_component::input::{Input, InputState};
 use gpui_component::spinner::Spinner;
 use gpui_component::{Sizable as _, TitleBar};
 use hyprlayer_core::process::binaries::BinaryState;
@@ -16,6 +15,7 @@ use hyprlayer_ui::art;
 use hyprlayer_ui::brand::mark;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::input::{Input, InputState};
 use hyprlayer_ui::scale::{zpx, BASE_REM};
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;

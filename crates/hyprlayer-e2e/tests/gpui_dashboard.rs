@@ -146,10 +146,10 @@ fn without_thoughts_repo(config: &str) -> String {
     v.to_string()
 }
 
-/// `greetingFor`'s bands, as the spec states them.
+/// Morning from midnight (`0..=11`), afternoon from 12 (`12..=17`), evening from 18 (`18..=23`).
 fn band(hour: u64) -> &'static str {
     match hour {
-        5..=11 => "morning",
+        0..=11 => "morning",
         12..=17 => "afternoon",
         _ => "evening",
     }

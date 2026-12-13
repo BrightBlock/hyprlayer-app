@@ -441,10 +441,16 @@ fn answer(
             let (Some(w), Some(h)) = (n("width"), n("height")) else {
                 return Answer::Now(failed("resize needs width and height"));
             };
-            // `window.resize` skips the window's minimum, so a script can't squash it below the app's.
+            // `window.resize` skips the window's minimum and sizes the outer surface, shadow included.
             let (w, h) = (w.max(gpui::px(MIN_W as f32)), h.max(gpui::px(MIN_H as f32)));
             let done = window
-                .update(cx, |_, window, _| window.resize(gpui::size(w, h)))
+                .update(cx, |_, window, _| {
+                    let sides = gpui_component::window_paddings(window);
+                    window.resize(gpui::size(
+                        w + sides.left + sides.right,
+                        h + sides.top + sides.bottom,
+                    ))
+                })
                 .is_ok();
             json!({ "ok": done, "width": f32::from(w), "height": f32::from(h) })
         }

@@ -114,6 +114,11 @@ pub fn home() -> PathBuf {
         .unwrap_or_default()
 }
 
+/// Where a release keeps its builds, its state and its changelog draft: never committed.
+pub fn out_dir(root: &Path) -> PathBuf {
+    root.join("target/desktop-release")
+}
+
 pub fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
@@ -138,7 +143,7 @@ impl Config {
     }
 
     pub fn out(&self) -> PathBuf {
-        self.root.join("target/desktop-release")
+        out_dir(&self.root)
     }
 
     /// Loads release.env into this process's environment (a variable already set wins), GH_TOKEN from

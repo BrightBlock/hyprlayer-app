@@ -177,6 +177,10 @@ impl Input {
     pub fn disabled(self, disabled: bool) -> Self {
         self.map(|i| i.disabled(disabled))
     }
+
+    pub fn readonly(self, readonly: bool) -> Self {
+        self.map(|i| i.readonly(readonly))
+    }
 }
 
 impl FocusableExt for Input {
@@ -264,6 +268,10 @@ impl Textarea {
 
     pub fn bordered(self, bordered: bool) -> Self {
         self.map(|i| i.bordered(bordered))
+    }
+
+    pub fn readonly(self, readonly: bool) -> Self {
+        self.map(|i| i.readonly(readonly))
     }
 
     pub fn on_paste(
