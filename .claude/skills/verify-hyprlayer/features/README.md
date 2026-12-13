@@ -2,6 +2,8 @@
 
 The maintained source for verifying Hyprlayer's user-facing behavior in the desktop app. Read this index, then use the matching feature file as the recipe. Launch, doctor, evidence and cleanup live in [../SKILL.md](../SKILL.md).
 
+This map is for the Tauri app. The GPUI client's (`hyprlayer-native`) is [gpui/README.md](gpui/README.md).
+
 ## Baseline preconditions
 
 - An instance launched by `verify.sh launch isolated` whose `verify.sh doctor <run-dir>` passed. Its server runs in a container that `launch` started and seeded with `verify-demo`, and `cleanup` stops it. `shared` only attaches to the user's running `.dev`, for the features that need real data.

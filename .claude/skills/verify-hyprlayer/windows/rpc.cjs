@@ -24,7 +24,7 @@ async function call(name, body, kind = "request") {
   const id = ++rid; send({ [kind]: { id, body: { [name]: body } } });
   const key = kind === "request" ? "response" : "stream_response";
   const f = await next((f) => f[key] && f[key].id === id);
-  console.log(name, "->", JSON.stringify(f[key].outcome).slice(0, 3000)); return f[key].outcome;
+  const out = JSON.stringify(f[key].outcome); console.log(name, "->", process.env.RPC_FULL ? out : out.slice(0, 3000)); return f[key].outcome;
 }
 (async () => {
   send({ hello: { protocol_version: 1 } });
