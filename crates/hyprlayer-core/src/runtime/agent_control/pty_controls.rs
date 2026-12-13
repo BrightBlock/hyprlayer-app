@@ -869,12 +869,22 @@ pub(super) fn ready(rows: &[String]) -> bool {
 /// (0.174) rules the composer off only when the terminal leaves its background unknown; given
 /// one, as a desktop's theme answers, it shades the box instead.
 pub(super) fn codex_ready(rows: &[String]) -> bool {
-    !codex_open_elsewhere(rows)
-        && rows
-            .iter()
-            .rev()
-            .find_map(|row| row.strip_prefix('›'))
-            .is_some_and(|rest| !rest.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+    !codex_open_elsewhere(rows) && codex_lowest_marker(rows).is_some_and(|choice| !choice)
+}
+
+/// A dialog in the composer's place, its highlighted choice the lowest `›` row: codex's
+/// folder-trust prompt, its hook review, its update prompt. At launch (0.174) codex draws its
+/// composer first and the dialog over it a moment later.
+pub(super) fn codex_dialog(rows: &[String]) -> bool {
+    codex_lowest_marker(rows).is_some_and(|choice| choice)
+}
+
+/// Whether the lowest `›` row is a numbered choice; `None` with no `›` row.
+fn codex_lowest_marker(rows: &[String]) -> Option<bool> {
+    rows.iter()
+        .rev()
+        .find_map(|row| row.strip_prefix('›'))
+        .map(|rest| rest.trim_start().starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// codex's panel for a thread another process holds, over the transcript and its past `›`

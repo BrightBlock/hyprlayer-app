@@ -11,7 +11,10 @@
 (* a time and maps each event as hook.rs trim_opencode does. A codex with its     *)
 (* app-server (Remote) hears each approval request and its serverRequest/resolved *)
 (* on the remote's own connection (codex_remote.rs requested, notified); an       *)
-(* embedded one has its composer read off the screen by the settle.               *)
+(* embedded one has its composer read off the screen by the settle. Until its     *)
+(* first hook, the server watches a codex's screen (watch_codex_tui): its composer *)
+(* is the TUI up, and a dialog codex draws over it a moment later (CodexDialog:   *)
+(* folder trust, hook review) is a startup prompt for the person.                 *)
 EXTENDS Integers, Sequences, FiniteSets
 
 CONSTANTS
@@ -23,6 +26,8 @@ CONSTANTS
   SpawnerAnswers,         \* the spawner answers prompts with answer_prompt
   CodexDeclineContinues,  \* codex goes on with the turn after a declined call
   Remote,                 \* codex runs over its app-server (CodexRemote); FALSE: embedded
+  CodexDialog,            \* codex draws its composer, then a startup dialog over it (0.174)
+  Prompted,               \* the launch has a first prompt for first_prompt's loop to paste
   MaxTurns,
   MaxPipe                 \* hooks in flight at once
 
@@ -42,7 +47,8 @@ States == {"Starting", "Idle", "Working", "AwaitingPermission", "AwaitingQuestio
 Hook(e, t, n) == [ev |-> e, tool |-> t, note |-> n]
 
 VARIABLES
-  phase,      \* the process: "trust" (startup prompt up), "boot", "prompt" (at its input box), "turn"
+  phase,      \* the process: "flash" (codex's composer, a dialog coming), "trust" (startup prompt up),
+              \* "boot", "prompt" (at its input box), "turn"
   started,    \* it sent SessionStart
   running,    \* tool calls between PreToolUse and PostToolUse
   open,       \* asks on its screen
@@ -51,7 +57,8 @@ VARIABLES
   state,      \* entry.agent.state
   asks,       \* entry.asks
   askGen,     \* entry.ask: bumps when publish sees the agent start asking
-  startup,    \* entry.startup_prompt
+  startup,    \* entry.startup_prompt: "no", or the state the prompt covers
+  signalled,  \* entry.signals > 0
   settle,     \* entry.settle: "off", "armed", or "stale" (a signal came after the arm)
   pipe,       \* hooks sent and not yet folded, oldest first
   first,      \* the first prompt: "owed" while first_prompt's loop runs, then "sent"
@@ -60,20 +67,21 @@ VARIABLES
   resolving,  \* their serverRequest/resolved, sent and not yet folded
   turns, idleNoted
 
-vars == <<phase, started, running, open, asked, allowed, state, asks, askGen, startup, settle, pipe,
-          first, answering, seen, resolving, turns, idleNoted>>
+vars == <<phase, started, running, open, asked, allowed, state, asks, askGen, startup, signalled, settle,
+          pipe, first, answering, seen, resolving, turns, idleNoted>>
 
 Asking(s) == s \in {"AwaitingPermission", "AwaitingQuestion"}
 MidTurn(s) == s \in {"Working", "AwaitingPermission", "AwaitingQuestion"}
 
 TypeOK ==
-  /\ phase \in {"trust", "boot", "prompt", "turn"}
+  /\ phase \in {"flash", "trust", "boot", "prompt", "turn"}
   /\ started \in BOOLEAN
   /\ running \subseteq AllTools /\ open \subseteq AllTools /\ asked \subseteq AllTools
   /\ allowed \subseteq AllTools
   /\ state \in States
   /\ asks \subseteq AllTools
-  /\ startup \in BOOLEAN
+  /\ startup \in {"no", "Starting", "Idle"}
+  /\ signalled \in BOOLEAN
   /\ settle \in {"off", "armed", "stale"}
   /\ Len(pipe) <= MaxPipe
   /\ first \in {"owed", "sent"}
@@ -81,10 +89,14 @@ TypeOK ==
   /\ seen \subseteq AllTools \X Nat /\ resolving \subseteq AllTools \X Nat
 
 Init ==
-  /\ phase = IF Claude /\ Trust THEN "trust" ELSE IF Codex THEN "prompt" ELSE "boot"
+  /\ phase = CASE Claude /\ Trust -> "trust"
+              [] Codex /\ CodexDialog -> "flash"
+              [] Codex -> "prompt"
+              [] OTHER -> "boot"
   /\ started = FALSE /\ running = {} /\ open = {} /\ asked = {} /\ allowed = {}
-  /\ state = "Starting" /\ asks = {} /\ askGen = 0 /\ startup = FALSE /\ settle = "off"
-  /\ pipe = <<>> /\ first = "owed" /\ answering = -1 /\ seen = {} /\ resolving = {}
+  /\ state = "Starting" /\ asks = {} /\ askGen = 0 /\ startup = "no" /\ signalled = FALSE
+  /\ settle = "off"
+  /\ pipe = <<>> /\ first = (IF Prompted THEN "owed" ELSE "sent") /\ answering = -1 /\ seen = {} /\ resolving = {}
   /\ turns = 0 /\ idleNoted = FALSE
 
 (* ---------------- The server ---------------- *)
@@ -131,12 +143,13 @@ Deliver ==
   /\ pipe # <<>>
   /\ \E i \in IF Async THEN 1..Len(pipe) ELSE {1}:
        LET h == pipe[i]
-           s0 == IF startup /\ state = "AwaitingPermission" THEN "Starting" ELSE state
+           s0 == IF startup # "no" /\ state = "AwaitingPermission" THEN startup ELSE state
            r == Fold(s0, asks, h)
        IN /\ state' = r[1]
           /\ asks' = r[2]
           /\ askGen' = Gen(state, r[1])
-          /\ startup' = FALSE
+          /\ startup' = "no"
+          /\ signalled' = TRUE
           /\ settle' = IF settle = "armed" THEN "stale" ELSE settle
           /\ pipe' = SubSeq(pipe, 1, i - 1) \o SubSeq(pipe, i + 1, Len(pipe))
   /\ UNCHANGED <<phase, started, running, open, asked, allowed, first, answering, seen, resolving, turns, idleNoted>>
@@ -146,9 +159,9 @@ Deliver ==
 \* quiet will do); a prompt on screen ends it; 30 s of output gives up. Output under that box
 \* while an ask is open is the answered call running (close_ask, as answered() does), and the
 \* settle goes on. codex's composer shows through a turn, an approval takes its place.
-Quiet == phase \in {"trust", "boot", "prompt"} \/ open # {}
+Quiet == phase \in {"flash", "trust", "boot", "prompt"} \/ open # {}
 Boxed == CASE Claude -> phase = "prompt" /\ open = {}
-           [] Screen -> open = {}
+           [] Screen -> open = {} /\ phase # "trust"
            [] OTHER -> TRUE
 AnswerShown == settle = "armed" /\ Screen /\ Asking(state) /\ ~Quiet /\ open = {}
 SettleWake ==
@@ -160,22 +173,27 @@ SettleWake ==
            ELSE UNCHANGED <<state, asks>>
         /\ UNCHANGED startup
      \/ /\ AnswerShown
-        /\ state' = IF ~startup THEN "Working"
-                    ELSE IF state = "AwaitingPermission" THEN "Starting" ELSE state
-        /\ asks' = IF startup THEN asks ELSE {}
-        /\ startup' = FALSE
+        /\ state' = IF startup = "no" THEN "Working"
+                    ELSE IF state = "AwaitingPermission" THEN startup ELSE state
+        /\ asks' = IF startup # "no" THEN asks ELSE {}
+        /\ startup' = "no"
         /\ UNCHANGED settle
   /\ UNCHANGED <<phase, started, running, open, asked, allowed, askGen, pipe, first, answering, seen, resolving,
                  turns, idleNoted>>
 
-\* first_prompt's loop, spawn.rs:1649-1691: startup_prompt(covered) each poll, :692.
+\* startup_prompt(showing): a prompt covers Starting, or a codex idle at its composer before any
+\* hook; its end goes back to what it covered (unprompt).
+Covers(s) == s = "Starting" \/ (s = "Idle" /\ ~signalled)
+Prompt(showing, s, u) ==
+  IF showing
+  THEN IF u = "no" /\ Covers(s) THEN <<"AwaitingPermission", s>> ELSE <<s, u>>
+  ELSE IF u # "no"
+       THEN <<IF s = "AwaitingPermission" THEN u ELSE s, "no">>
+       ELSE <<s, u>>
+
+\* first_prompt's loop, spawn.rs: startup_prompt(covered) each poll; codex's read is codex_dialog.
 Covered == phase = "trust" \/ open # {}
-StartupEffect ==
-  IF Covered
-  THEN IF state = "Starting" THEN <<"AwaitingPermission", TRUE>> ELSE <<state, startup>>
-  ELSE IF startup
-       THEN <<IF state = "AwaitingPermission" THEN "Starting" ELSE state, FALSE>>
-       ELSE <<state, startup>>
+StartupEffect == Prompt(Covered, state, startup)
 StartupPoll ==
   /\ first = "owed"
   /\ StartupEffect # <<state, startup>>
@@ -183,6 +201,27 @@ StartupPoll ==
   /\ startup' = StartupEffect[2]
   /\ askGen' = Gen(state, StartupEffect[1])
   /\ UNCHANGED <<phase, started, running, open, asked, allowed, asks, settle, pipe, first, answering, seen, resolving,
+                 turns, idleNoted>>
+
+\* watch_codex_tui, pty_agents.rs: until codex's first hook, each poll reads its screen. A dialog
+\* (codex_dialog: a numbered choice where the composer was; an approval is one too) is a startup
+\* prompt, the composer (codex_ready) ends one, and the composer is the TUI up (tui_up).
+Watching == Codex /\ ~signalled /\ (startup # "no" \/ state \in {"Starting", "Idle"})
+Dialog == phase = "trust" \/ open # {}
+Composer == phase \in {"flash", "prompt", "turn"} /\ open = {}
+TuiUp(r) == IF r[1] = "Starting" \/ (r[2] # "no" /\ r[1] = "AwaitingPermission")
+            THEN <<"Idle", "no">> ELSE r
+WatchEffect ==
+  LET r == IF Dialog \/ Composer THEN Prompt(Dialog, state, startup) ELSE <<state, startup>>
+  IN IF Composer THEN TuiUp(r) ELSE r
+WatchPoll ==
+  /\ Watching
+  /\ WatchEffect # <<state, startup>>
+  /\ state' = WatchEffect[1]
+  /\ startup' = WatchEffect[2]
+  /\ askGen' = Gen(state, WatchEffect[1])
+  /\ asks' = IF Asking(WatchEffect[1]) THEN asks ELSE {}
+  /\ UNCHANGED <<phase, started, running, open, asked, allowed, settle, pipe, first, answering, seen, resolving,
                  turns, idleNoted>>
 
 Emit(hs) == Len(pipe) + Len(hs) <= MaxPipe /\ pipe' = pipe \o hs
@@ -215,13 +254,13 @@ SendFirst ==
 AnswerLands ==
   /\ answering # -1
   /\ LET own == askGen = answering /\ Asking(state) /\ Cardinality(asks) <= 1
-         back == own /\ startup
-         clear == own /\ ~startup
+         back == own /\ startup # "no"
+         clear == own /\ startup = "no"
          s1 == IF clear THEN "Working"
-               ELSE IF back /\ state = "AwaitingPermission" THEN "Starting" ELSE state
+               ELSE IF back /\ state = "AwaitingPermission" THEN startup ELSE state
      IN /\ state' = s1
         /\ asks' = IF clear THEN {} ELSE asks
-        /\ startup' = IF back THEN FALSE ELSE startup
+        /\ startup' = IF back THEN "no" ELSE startup
         /\ settle' = IF Settles(s1) THEN "armed" ELSE settle
   /\ answering' = -1
   /\ UNCHANGED <<phase, started, running, open, asked, allowed, askGen, pipe, first, seen, resolving,
@@ -245,9 +284,9 @@ ResolvedLands ==
        /\ resolving' = resolving \ {r}
        /\ IF state = "AwaitingPermission" /\ askGen = r[2]
           THEN IF Cardinality(asks) <= 1
-               THEN /\ state' = IF startup THEN "Starting" ELSE "Working"
-                    /\ asks' = IF startup THEN asks ELSE {}
-                    /\ startup' = FALSE
+               THEN /\ state' = IF startup # "no" THEN startup ELSE "Working"
+                    /\ asks' = IF startup # "no" THEN asks ELSE {}
+                    /\ startup' = "no"
                ELSE /\ \E u \in asks: asks' = asks \ {u}
                     /\ UNCHANGED <<state, startup>>
           ELSE UNCHANGED <<state, asks, startup>>
@@ -256,11 +295,19 @@ ResolvedLands ==
 
 (* ---------------- The agent, its person and its spawner ---------------- *)
 
-\* The person answers the startup prompt by typing in the tab (terminals.rs:270 note_input).
+\* codex (0.174) draws its folder-trust or hook-review dialog over the composer it drew first.
+CodexDraws ==
+  /\ phase = "flash"
+  /\ phase' = "trust"
+  /\ UNCHANGED <<started, running, open, asked, allowed, state, asks, askGen, startup, settle, pipe, first,
+                 answering, seen, resolving, turns, idleNoted>>
+
+\* The person answers the startup prompt by typing in the tab (terminals.rs:270 note_input). codex
+\* goes back to its composer, with no hook until its first turn.
 PersonTrust ==
   /\ AgentReady
   /\ phase = "trust"
-  /\ phase' = "boot"
+  /\ phase' = IF Codex THEN "prompt" ELSE "boot"
   /\ settle' = NoteInput(state)
   /\ UNCHANGED <<started, running, open, asked, allowed, state, asks, askGen, startup, pipe, first,
                  answering, seen, resolving, turns, idleNoted>>
@@ -272,7 +319,7 @@ PersonTrust ==
 \* (recommended)") does. Trust = TRUE stands for such a prompt.
 SpawnerTrust ==
   /\ AgentReady
-  /\ SpawnerAnswers /\ phase = "trust" /\ Asking(state) /\ answering = -1
+  /\ SpawnerAnswers /\ ~Codex /\ phase = "trust" /\ Asking(state) /\ answering = -1
   /\ phase' = "boot"
   /\ answering' = askGen
   /\ UNCHANGED <<started, running, open, asked, allowed, state, asks, askGen, startup, settle, pipe, first,
@@ -426,11 +473,13 @@ IdleNotice ==
                  answering, seen, resolving, turns>>
 
 Next ==
-  \/ Deliver \/ SettleWake \/ StartupPoll \/ SendFirst \/ AnswerLands \/ ResolvedLands
-  \/ PersonTrust \/ SpawnerTrust \/ Boot \/ PersonPrompt \/ AskQuestion \/ TurnEnds \/ Interrupt
-  \/ IdleNotice
-  \/ \E t \in AllTools: ToolStart(t) \/ AskPermission(t) \/ PersonAllow(t) \/ SpawnerAllow(t)
-                        \/ ToolEnd(t) \/ Decline(t) \/ RequestSeen(t)
+  \/ Deliver
+  \/ /\ \/ SettleWake \/ StartupPoll \/ WatchPoll \/ SendFirst \/ AnswerLands \/ ResolvedLands
+        \/ CodexDraws \/ PersonTrust \/ SpawnerTrust \/ Boot \/ PersonPrompt \/ AskQuestion \/ TurnEnds
+        \/ Interrupt \/ IdleNotice
+        \/ \E t \in AllTools: ToolStart(t) \/ AskPermission(t) \/ PersonAllow(t) \/ SpawnerAllow(t)
+                              \/ ToolEnd(t) \/ Decline(t) \/ RequestSeen(t)
+     /\ UNCHANGED signalled
   \/ (turns = MaxTurns /\ phase = "prompt" /\ UNCHANGED vars)
 
 Spec == Init /\ [][Next]_vars
@@ -443,6 +492,7 @@ Quiescent ==
   /\ pipe = <<>> /\ settle = "off" /\ answering = -1 /\ resolving = {} /\ allowed = {}
   /\ ~(first = "owed" /\ StartupEffect # <<state, startup>>)
   /\ ~(first = "owed" /\ CanPaste /\ turns < MaxTurns)
+  /\ ~(Watching /\ WatchEffect # <<state, startup>>)
 
 \* The agent shows asking exactly while one of its calls' asks is open.
 AskingIffAsk ==
@@ -466,6 +516,14 @@ AnsweredNotAsking ==
 \* A launch's first prompt is pasted once the agent is at its input box.
 FirstPromptLands ==
   Quiescent /\ phase = "prompt" /\ turns < MaxTurns => first = "sent"
+
+\* While a startup dialog is up, it reads asking: the person must answer it (finding 21).
+StartupDialogAsks ==
+  Quiescent /\ phase = "trust" => state = "AwaitingPermission"
+
+\* A codex back at its composer from an answered startup dialog, before its first turn, reads Idle.
+AnsweredDialogIdles ==
+  Quiescent /\ Codex /\ phase \in {"flash", "prompt"} /\ turns = 0 => state = "Idle" /\ startup = "no"
 
 \* Not a rule: it must FAIL, which shows an ask is raised, allowed and folded away in a settled
 \* state, so AskingIffAsk does not pass for want of one.

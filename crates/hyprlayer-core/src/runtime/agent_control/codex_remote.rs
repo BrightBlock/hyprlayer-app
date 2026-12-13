@@ -3,7 +3,7 @@
 //! the app-server listens on a unix socket.
 
 #[cfg(unix)]
-pub(crate) use unix::{skip_hook_review, AppServerSpec, CodexRemote, MAX_SOCKET_PATH};
+pub(crate) use unix::{hook_review, skip_hook_review, AppServerSpec, CodexRemote, MAX_SOCKET_PATH};
 
 #[cfg(unix)]
 mod unix {
@@ -905,7 +905,7 @@ mod unix {
 
     /// The dialog in codex's bottom pane, where it replaces the composer: a resumed conversation
     /// that quotes it sits above a composer.
-    fn hook_review(rows: &[String]) -> bool {
+    pub(crate) fn hook_review(rows: &[String]) -> bool {
         let shown: Vec<&str> = rows
             .iter()
             .map(String::as_str)

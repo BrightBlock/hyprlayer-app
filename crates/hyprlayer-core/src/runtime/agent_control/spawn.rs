@@ -1649,8 +1649,9 @@ async fn first_prompt(
                 .is_some_and(|now| now.agent.state == PtyAgentState::Starting)
         };
         let codex = launch.agent.engine_id == "codex";
-        // opencode's plugin idles it once its server is up, which can be before the TUI has drawn.
-        let mut painted = launch.agent.engine_id != OPENCODE_ENGINE;
+        // opencode's plugin idles it once its server is up, which can be before the TUI has drawn;
+        // codex reads idle on a composer it then draws a startup dialog over, Enter on which answers it.
+        let mut painted = !codex && launch.agent.engine_id != OPENCODE_ENGINE;
         let mut reader = launch.session.subscribe();
         loop {
             if agents.snapshot(&terminal_id).is_none() {
@@ -1698,7 +1699,10 @@ async fn first_prompt(
                 }
                 continue;
             }
-            let prompting = rows.is_some_and(|rows| pty_controls::covered(&rows));
+            let prompting = rows.is_some_and(|rows| match codex {
+                true => pty_controls::codex_dialog(&rows),
+                false => pty_controls::covered(&rows),
+            });
             agents.startup_prompt(&terminal_id, prompting);
             tokio::time::sleep(POLL).await;
         }

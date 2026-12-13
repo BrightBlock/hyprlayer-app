@@ -33,6 +33,33 @@ PASS PtyAskFold-codex-decline.BusyWhileTurn
 PASS PtyAskFold-codex-decline.FirstPromptLands
 PASS PtyAskFold-codex-decline.AnsweredNotAsking
 FAIL PtyAskFold-codex-decline.NeverAnswered             # not a rule: must FAIL (the path is reachable)
+PASS PtyAskFold-codex-dialog.TypeOK
+PASS PtyAskFold-codex-dialog.AskingIffAsk
+PASS PtyAskFold-codex-dialog.IdleAfterStop
+PASS PtyAskFold-codex-dialog.BusyWhileTurn
+PASS PtyAskFold-codex-dialog.FirstPromptLands
+PASS PtyAskFold-codex-dialog.AnsweredNotAsking
+PASS PtyAskFold-codex-dialog.StartupDialogAsks         # finding 21
+PASS PtyAskFold-codex-dialog.AnsweredDialogIdles       # finding 21
+FAIL PtyAskFold-codex-dialog.NeverAnswered             # not a rule: must FAIL (the path is reachable)
+PASS PtyAskFold-codex-dialog-embedded.TypeOK
+PASS PtyAskFold-codex-dialog-embedded.AskingIffAsk
+PASS PtyAskFold-codex-dialog-embedded.IdleAfterStop
+PASS PtyAskFold-codex-dialog-embedded.BusyWhileTurn
+PASS PtyAskFold-codex-dialog-embedded.FirstPromptLands
+PASS PtyAskFold-codex-dialog-embedded.AnsweredNotAsking
+PASS PtyAskFold-codex-dialog-embedded.StartupDialogAsks# finding 21
+PASS PtyAskFold-codex-dialog-embedded.AnsweredDialogIdles# finding 21
+FAIL PtyAskFold-codex-dialog-embedded.NeverAnswered    # not a rule: must FAIL (the path is reachable)
+PASS PtyAskFold-codex-dialog-prompt.TypeOK
+PASS PtyAskFold-codex-dialog-prompt.AskingIffAsk
+PASS PtyAskFold-codex-dialog-prompt.IdleAfterStop
+PASS PtyAskFold-codex-dialog-prompt.BusyWhileTurn
+PASS PtyAskFold-codex-dialog-prompt.FirstPromptLands
+PASS PtyAskFold-codex-dialog-prompt.AnsweredNotAsking
+PASS PtyAskFold-codex-dialog-prompt.StartupDialogAsks  # finding 21
+PASS PtyAskFold-codex-dialog-prompt.AnsweredDialogIdles# finding 21
+FAIL PtyAskFold-codex-dialog-prompt.NeverAnswered      # not a rule: must FAIL (the path is reachable)
 PASS PtyAskFold-codex-embedded.TypeOK
 PASS PtyAskFold-codex-embedded.AskingIffAsk
 PASS PtyAskFold-codex-embedded.IdleAfterStop
