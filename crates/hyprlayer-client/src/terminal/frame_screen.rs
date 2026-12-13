@@ -91,6 +91,28 @@ impl FrameScreen {
             .collect()
     }
 
+    /// The active screen's rows as text, top first, wherever the viewport is scrolled.
+    pub fn active_text(&self) -> Result<Vec<String>, Error> {
+        let total = self.terminal.total_rows()?;
+        let rows = usize::from(self.terminal.rows()?);
+        (total.saturating_sub(rows)..total)
+            .map(|y| {
+                let mut line = String::new();
+                self.terminal
+                    .for_each_screen_row_cell(y as u32, |wide, graphemes| {
+                        if wide == CellWide::SpacerTail {
+                            return;
+                        }
+                        match graphemes {
+                            [] => line.push(' '),
+                            text => line.extend(text.iter().filter_map(|&c| char::from_u32(c))),
+                        }
+                    })?;
+                Ok(line)
+            })
+            .collect()
+    }
+
     fn cells(&self, at: RowAt) -> Result<(Vec<ScreenCell>, bool), Error> {
         let mut cells = Vec::new();
         let (_, continues) = self.terminal.for_each_row_cell(at, |cell| {

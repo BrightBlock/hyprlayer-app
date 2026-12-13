@@ -1,4 +1,4 @@
-//! Agent PTY state detection (unhooked regex tail + hooked runtime reports) and notifications.
+//! Agent PTY state detection (unhooked regex screen foot + hooked runtime reports) and notifications.
 
 use gpui::{App, Context};
 use hyprlayer_core::models::RuntimeEvent;
@@ -17,12 +17,11 @@ pub(super) fn watches(kind: &Kind) -> bool {
 }
 
 impl TerminalView {
-    /// `onDetectEvent`: strips ANSI, updates state, and resets the quiet timer once per batch.
+    /// `onDetectEvent`: updates state and resets the quiet timer once per batch.
     pub(super) fn flush_state(&mut self, cx: &mut Context<Self>) {
-        let Some(tail) = self.tail.as_mut() else {
+        if self.detected.is_none() {
             return;
-        };
-        tail.flush();
+        }
         self.settle(false, cx);
         self.quiet = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(detect::QUIET).await;
@@ -32,14 +31,19 @@ impl TerminalView {
 
     /// `recompute`: a change repaints the dot, and a block notifies.
     fn settle(&mut self, quiet: bool, cx: &mut Context<Self>) {
-        let engine = self.detect_engine(cx);
-        let Some(tail) = self.tail.as_mut() else {
+        let Some(prev) = self.detected else {
             return;
         };
-        if !tail.settle(&engine, quiet) {
+        let engine = self.detect_engine(cx);
+        // The screen as painted: frames repaint changed rows in place, so output appended
+        // since a redraw would still hold the lines it erased.
+        let screen = self.screen.active_text().unwrap_or_default().join("\n");
+        let next = detect::detect(&engine, &screen, quiet, prev);
+        self.detected = Some(next);
+        if next == prev {
             return;
         }
-        let blocked = tail.state == AgentState::Blocked;
+        let blocked = next == AgentState::Blocked;
         cx.emit(Detected);
         if blocked {
             self.notify_blocked(&engine, cx);
@@ -117,7 +121,7 @@ impl TerminalView {
     }
 
     fn reported_state(&mut self, engine: &str, state: PtyAgentState, cx: &mut Context<Self>) {
-        if self.tail.take().is_some() {
+        if self.detected.take().is_some() {
             self.quiet = None;
             cx.emit(Detected);
         }
@@ -182,8 +186,8 @@ impl TerminalView {
         notifications::needs_attention(settings.as_ref(), from, &label, cx);
     }
 
-    /// An unhooked agent's state as its output reads; `None` while hooks report it.
+    /// An unhooked agent's state as its screen reads; `None` while hooks report it.
     pub fn detected(&self) -> Option<AgentState> {
-        self.tail.as_ref().map(|t| t.state)
+        self.detected
     }
 }

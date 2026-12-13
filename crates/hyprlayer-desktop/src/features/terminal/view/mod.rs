@@ -38,7 +38,7 @@ use tokio::sync::{oneshot, watch};
 use self::agent::watches;
 use self::input::program_wins;
 use self::stream::{drain, end, Link, Msg};
-use super::detect::Tail;
+use super::detect::AgentState;
 use super::swap::Swap;
 use crate::connection::{Connection, Notice};
 use crate::io::Io;
@@ -206,8 +206,8 @@ pub struct TerminalView {
     attaches: u64,
     resumes: u64,
     copies: std::collections::VecDeque<String>,
-    /// An agent's output tail while no hooks report its state.
-    tail: Option<Tail>,
+    /// An unhooked agent's state as its screen reads; `None` while hooks report it.
+    detected: Option<AgentState>,
     quiet: Option<Task<()>>,
     /// A hooked agent's last reported state, for its blocked edge.
     reported: Option<PtyAgentState>,
@@ -284,7 +284,7 @@ impl TerminalView {
                 }
             }),
         ];
-        let tail = watches(&kind).then(Tail::default);
+        let detected = watches(&kind).then(AgentState::default);
         Self {
             kind,
             launch: PtyLaunchSession::default(),
@@ -325,7 +325,7 @@ impl TerminalView {
             attaches: 0,
             resumes: 0,
             copies: std::collections::VecDeque::new(),
-            tail,
+            detected,
             quiet: None,
             reported: None,
             _drain: drain,
