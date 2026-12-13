@@ -389,8 +389,9 @@ fn cut(config: &Config, opts: &Options, bump: &str, timer: &mut Timer) -> Result
     timer.begin("changelog");
     let headless = opts.yes || !std::io::stdin().is_terminal();
     let rerun = format!("cargo xtask release {bump}");
-    if dry_run() {
-        println!("  \x1b[2mwould check changelog.json's v{new} entry, drafting a blank one with claude (cargo xtask --dry-run changelog-entry {new} --since v{newest} shows a draft)\x1b[0m");
+    let prepared = if dry_run() {
+        println!("  \x1b[2mwould check changelog.json's v{new} entry, else reuse the draft kept at {} if HEAD is its commit, else draft one with claude (cargo xtask --dry-run changelog-entry {new} --since v{newest} shows a draft)\x1b[0m", crate::changelog::draft_path(root, &new.to_string()).display());
+        crate::changelog::Prepared::InTree
     } else {
         crate::changelog::ensure(
             root,
@@ -402,8 +403,8 @@ fn cut(config: &Config, opts: &Options, bump: &str, timer: &mut Timer) -> Result
                 rerun: &rerun,
                 dry_run: false,
             },
-        )?;
-    }
+        )?
+    };
 
     timer.begin("gate");
     let head = git::head(root)?;
@@ -417,14 +418,31 @@ fn cut(config: &Config, opts: &Options, bump: &str, timer: &mut Timer) -> Result
         ));
         gate::record(config, &head, GateState::Ungated)?;
     } else {
+        if gate::state(config, &head) != GateState::Pass {
+            ui::say(format!(
+                "no gate pass is recorded for {} on this machine, so the release runs the gate now; a pass that `cargo xtask gate` recorded at this commit would have skipped it",
+                git::short(root, &head)
+            ));
+        }
         gate::run(config, false)?;
     }
 
     timer.begin("cut");
     let before = git::head(root)?;
-    let tagged = tag_cut(root, new, server).inspect_err(|_| {
+    let drafted = match &prepared {
+        crate::changelog::Prepared::Draft(entry) => Some(entry),
+        crate::changelog::Prepared::InTree => None,
+    };
+    // A draft goes into changelog.json only here, so a run that stops earlier leaves the tree as it found it.
+    let changelog_before = drafted
+        .map(|_| std::fs::read(root.join("changelog.json")))
+        .transpose()?;
+    let tagged = tag_cut(root, new, server, drafted).inspect_err(|_| {
         if !dry_run() {
             undo_failed_cut(root, &before, new, server);
+            if let Some(bytes) = &changelog_before {
+                let _ = std::fs::write(root.join("changelog.json"), bytes);
+            }
         }
     });
     tagged?;
@@ -456,7 +474,8 @@ fn undo_failed_cut(root: &Path, before: &str, new: Version, server: ServerState)
         let _ = undo_cut_commit(root);
     } else {
         // `git add` staged the cut before the commit failed: the version goes from the index and the tree, and the
-        // changelog entry only from the index, so the next run reuses it.
+        // changelog entry only from the index, so the next run reuses one written in changelog.json; a draft the
+        // cut inserted, the caller takes back out.
         let _ = git::git(root)
             .args([
                 "restore",
@@ -475,7 +494,15 @@ fn undo_failed_cut(root: &Path, before: &str, new: Version, server: ServerState)
 }
 
 /// The version commit and the tags.
-fn tag_cut(root: &Path, new: Version, server: ServerState) -> Result<()> {
+fn tag_cut(
+    root: &Path,
+    new: Version,
+    server: ServerState,
+    drafted: Option<&crate::changelog::Entry>,
+) -> Result<()> {
+    if let Some(entry) = drafted {
+        crate::changelog::insert(root, entry)?;
+    }
     set_desktop_version(root, new)?;
     let cut_files = [
         "changelog.json",

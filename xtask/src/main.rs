@@ -69,7 +69,8 @@ cargo xtask [--dry-run] <command>
   check-server-compat [--root <repo>]
       Fails when the app calls an RPC that MIN_SERVER_VERSION's server lacks or has with another signature.
   changelog-entry <version> --since <tag> [--promote] [--headless] [--root <repo>]
-      Checks changelog.json's entry for a release, drafting a blank one with `claude -p` (the cut runs it);
+      Checks changelog.json's entry for a release, else drafts one with `claude -p` into
+      target/desktop-release/changelog/<version>.json, which the cut inserts when it commits (the cut runs it);
       with --dry-run it prints a draft and writes nothing.
   release-notes <version> [--windows-signed] [asset]...
       Prints the GitHub release body: changelog.json's entry, then how to install each asset.
@@ -294,6 +295,7 @@ fn run(raw: Vec<String>) -> Result<()> {
                     dry_run: cmd::dry_run(),
                 },
             )
+            .map(drop)
         }
         "release-notes" => {
             args.only(&["--windows-signed"])?;
