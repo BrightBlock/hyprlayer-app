@@ -323,7 +323,25 @@
     {
       "guards": [
         {
-          "evidence": {},
+          "evidence": {
+            "copies": 1,
+            "failed": [
+              "spawn_failed"
+            ],
+            "general": 1,
+            "relaunched": true,
+            "status": "Changes requested",
+            "steps": [
+              true,
+              true,
+              true,
+              true,
+              true,
+              true,
+              true
+            ],
+            "tab": true
+          },
           "guard": "with no harness to launch (unix), the round's own general session fails and Resend, once the harness is back, delivers into it: one general session, which took the text once",
           "ok": true
         }

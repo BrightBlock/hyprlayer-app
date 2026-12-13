@@ -243,11 +243,16 @@ impl BinaryResolver {
         status
     }
 
-    /// The rescan loop watches only required tools, so an optional one's answer holds only
-    /// while the file it came from is unchanged, and a missing one is always looked for
-    /// again. Neither look runs a process.
+    /// A missing tool is looked for again on every ask, so a launch right after an install
+    /// finds it before the rescan loop does. The rescan loop watches only required tools, so
+    /// an optional one's answer holds only while the file it came from is unchanged. Neither
+    /// look runs a process.
     async fn still_holds(&self, kind: BinaryKind, hit: &Probed) -> bool {
-        !kind.optional() || (hit.file.is_some() && hit.file == self.fingerprint(kind).await)
+        match &hit.file {
+            None => self.fingerprint(kind).await.is_none(),
+            Some(_) if kind.optional() => hit.file == self.fingerprint(kind).await,
+            Some(_) => true,
+        }
     }
 
     pub async fn status_all(&self) -> Vec<BinaryStatus> {

@@ -547,9 +547,10 @@ impl HyprlayerRuntime {
                     let Some(runtime) = rescanner.upgrade() else {
                         return;
                     };
-                    if runtime.missing_binary_appeared(&mut seen).await || regained {
+                    let appeared = runtime.missing_binary_appeared(&mut seen).await;
+                    if appeared != Appeared::Nothing || regained {
                         tokio::select! {
-                            _ = runtime.rescan_missing_binaries() => {}
+                            _ = runtime.rescan_missing_binaries(appeared == Appeared::Found) => {}
                             _ = stop.notified() => return,
                         }
                     }
@@ -693,12 +694,13 @@ impl HyprlayerRuntime {
             .collect()
     }
 
-    /// Whether a missing required binary now has a runnable file where it
-    /// would resolve that `seen` has not recorded: a cheap look, no process.
+    /// Whether a missing required binary now has a runnable file where it would resolve that
+    /// `seen` has not recorded, or has been found since the last look, as a launch's ask finds
+    /// it: a cheap look, no process.
     async fn missing_binary_appeared(
         &self,
         seen: &mut HashMap<BinaryKind, Option<BinaryFingerprint>>,
-    ) -> bool {
+    ) -> Appeared {
         let missing: Vec<BinaryKind> = self
             .binaries
             .status_all()
@@ -707,32 +709,37 @@ impl HyprlayerRuntime {
             .filter(|status| is_missing_required(status))
             .map(|status| status.kind)
             .collect();
+        let found = seen.keys().any(|kind| !missing.contains(kind));
         seen.retain(|kind, _| missing.contains(kind));
         let mut appeared = false;
         for kind in missing {
-            let found = self.binaries.fingerprint(kind).await;
-            let changed = seen.get(&kind) != Some(&found);
-            appeared |= changed && found.is_some();
-            seen.insert(kind, found);
+            let file = self.binaries.fingerprint(kind).await;
+            let changed = seen.get(&kind) != Some(&file);
+            appeared |= changed && file.is_some();
+            seen.insert(kind, file);
         }
-        appeared
+        match (found, appeared) {
+            (true, _) => Appeared::Found,
+            (false, true) => Appeared::File,
+            (false, false) => Appeared::Nothing,
+        }
     }
 
-    /// Looks again only while a required binary is missing, and tells clients
-    /// only when something changed.
-    async fn rescan_missing_binaries(&self) {
+    /// Looks again only while a required binary is missing, and tells clients only when
+    /// something changed: `found` is a binary already found since they were last told.
+    async fn rescan_missing_binaries(&self, found: bool) {
         let before = self.binaries.status_all().await;
-        if !before.iter().any(is_missing_required) {
+        if !found && !before.iter().any(is_missing_required) {
             return;
         }
         self.binaries.redetect().await;
         let after = self.binaries.status_all().await;
-        let found = |all: &[BinaryStatus]| {
+        let resolved = |all: &[BinaryStatus]| {
             all.iter()
                 .map(|s| (s.kind, s.state.clone(), s.path.clone(), s.version.clone()))
                 .collect::<Vec<_>>()
         };
-        if found(&before) == found(&after) {
+        if !found && resolved(&before) == resolved(&after) {
             return;
         }
         log_binaries(&self.binaries).await;
@@ -967,6 +974,16 @@ fn is_agent_socket(path: &std::path::Path) -> bool {
 #[cfg(not(unix))]
 fn is_agent_socket(_: &std::path::Path) -> bool {
     true
+}
+
+/// What the rescan loop's cheap look saw of the required binaries that were missing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Appeared {
+    Nothing,
+    /// A runnable file showed up where one resolves.
+    File,
+    /// One reads as found already.
+    Found,
 }
 
 fn is_missing_required(status: &BinaryStatus) -> bool {

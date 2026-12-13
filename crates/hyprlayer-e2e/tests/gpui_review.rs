@@ -697,13 +697,13 @@ fn gpui_review() {
         "Resend relaunches the general session whose launch failed, rather than starting another",
     );
     #[cfg(unix)]
-    let relaunched = relaunch(&mut j, &io, &mut shell, &client, &sandbox, &ws, &claude);
+    let (relaunched, evidence) = relaunch(&mut j, &io, &mut shell, &client, &sandbox, &ws, &claude);
     #[cfg(not(unix))] // windows: no stub agent, so no launch can fail and then succeed
-    let relaunched = true;
+    let (relaunched, evidence) = (true, json!({}));
     j.guard(
         "with no harness to launch (unix), the round's own general session fails and Resend, once the harness is back, delivers into it: one general session, which took the text once",
         relaunched,
-        json!({}),
+        evidence,
     );
 
     j.step("a review asked for another workstream goes to it, then to the file asked for");
@@ -832,7 +832,7 @@ fn relaunch(
     sandbox: &Sandbox,
     ws: &str,
     claude: &Path,
-) -> bool {
+) -> (bool, Value) {
     use hyprlayer_core::Stage;
 
     let earlier: Vec<String> = io
@@ -900,17 +900,17 @@ fn relaunch(
         .filter(|t| **t == message)
         .count();
     let tab = session_tab(&dump, &own);
-    j.note(
-        "relaunch",
-        json!({
-            "steps": [back, opened, sent, ended, stopped, resent, delivered],
-            "failed": failed.iter().map(|s| s.state.as_str()).collect::<Vec<_>>(),
-            "general": after.len(),
-            "copies": copies,
-            "tab": tab,
-        }),
-    );
-    back && opened
+    let evidence = json!({
+        "steps": [back, opened, sent, ended, stopped, resent, delivered],
+        "failed": failed.iter().map(|s| s.state.as_str()).collect::<Vec<_>>(),
+        "general": after.len(),
+        "relaunched": matches!((failed.first(), after.first()), (Some(f), Some(a)) if f.id == a.id),
+        "copies": copies,
+        "tab": tab,
+        "status": review(&dump)["status"],
+    });
+    let ok = back
+        && opened
         && sent
         && ended
         && stopped
@@ -920,7 +920,14 @@ fn relaunch(
         && delivered
         && message.contains("Say when.")
         && copies == 1
-        && tab
+        && tab;
+    j.note("relaunch", evidence.clone());
+    // A timed success toast may be gone by now; a failure's stays, and says why.
+    let evidence = match ok {
+        true => evidence,
+        false => json!({ "toast": dump["shell"]["toast"], "outcome": evidence }),
+    };
+    (ok, evidence)
 }
 
 /// A live implement session on the stub, its first turn done.
