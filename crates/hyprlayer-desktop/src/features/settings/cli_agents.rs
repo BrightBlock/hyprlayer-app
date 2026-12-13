@@ -361,7 +361,8 @@ impl Render for CliAgents {
         };
         let error = store.error.as_ref().map(|e| e.message.clone());
         let m = resolved(&settings.multiplexer);
-        let mac = cfg!(target_os = "macos");
+        let new_tab_hint =
+            crate::keymap::shown_chord("tab.new", cx).map(|chord| format!("What {chord} opens."));
 
         let this = self.this.clone();
         let add = tracked(
@@ -480,11 +481,7 @@ impl Render for CliAgents {
                     .chain(m.enabled.then(|| {
                         ui::row(
                             "Default CLI",
-                            Some(if mac {
-                                "What ⌘T opens."
-                            } else {
-                                "What Ctrl+T opens."
-                            }),
+                            new_tab_hint.as_deref(),
                             default_engine.min_w(zpx(176.0)),
                             cx,
                         )

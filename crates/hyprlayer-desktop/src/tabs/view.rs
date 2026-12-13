@@ -304,6 +304,12 @@ fn reveal_offset(handle: &gpui::ScrollHandle, at: usize, count: usize) -> Option
     Some(to.clamp(-f32::from(handle.max_offset().x), 0.0))
 }
 
+/// The active tab's pill width as last laid out.
+fn pill_width(handle: &gpui::ScrollHandle, at: Option<usize>) -> Option<f32> {
+    at.and_then(|at| handle.bounds_for_item(at))
+        .map(|b| f32::from(b.size.width))
+}
+
 /// `strip_button` as a `Button`, which a dropdown menu needs. A `Button` with a child pads its
 /// sides at any size and clips the child to what is left, so this one takes no padding.
 fn strip_menu_button(id: String, key: Key, t: Tokens) -> Button {
@@ -435,7 +441,7 @@ impl Navigation {
     }
 
     /// `ProjectPage`'s new-agent menu under the multiplexer: every enabled engine in settings'
-    /// order, the default marked ⌘T, then Native chat and Configure engines….
+    /// order, the default marked with New Agent Tab's chord, then Native chat and Configure engines….
     fn new_agent_menu(
         &mut self,
         workstream: &str,
@@ -459,6 +465,7 @@ impl Navigation {
             .or_else(|| enabled.first())
             .or_else(|| m.engines.first())
             .map(|e| e.id.clone());
+        let chord = keymap::shown_chord("tab.new", cx);
         let id = format!("tab-new:{pane}");
         let button = strip_menu_button(id.clone(), Key::Add, t).dropdown_menu_with_anchor(
             gpui::Anchor::TopLeft,
@@ -490,7 +497,9 @@ impl Navigation {
                     .disabled(true),
                 );
                 let menu = enabled.iter().fold(menu, |menu, engine| {
-                    let marked = default.as_deref() == Some(engine.id.as_str());
+                    let marked = (default.as_deref() == Some(engine.id.as_str()))
+                        .then(|| chord.clone())
+                        .flatten();
                     let row = engine.clone();
                     menu.item(
                         menu_row(format!("menu:new-agent:{}", engine.id), move |cx| {
@@ -508,14 +517,14 @@ impl Navigation {
                                         .child(SharedString::from(row.glyph.clone())),
                                 )
                                 .child(div().min_w_0().flex_1().truncate().child(row.label.clone()))
-                                .children(marked.then(|| {
+                                .children(marked.clone().map(|chord| {
                                     tracked_with(
                                         || format!("menu:new-agent:{}:default", row.id),
                                         div()
                                             .relative()
                                             .typed(Type::Meta)
                                             .text_color(t.ink_dim)
-                                            .child("⌘T"),
+                                            .child(chord),
                                     )
                                 }))
                                 .into_any_element()
@@ -836,6 +845,10 @@ impl Navigation {
             let at = (tabs.in_pane(pane).iter()).position(|t| Some(t.id) == active);
             let width = f32::from(scroller.handle.bounds().size.width);
             let resized = (scroller.width.replace(width)).is_some_and(|w| (w - width).abs() > 0.5);
+            let pill = pill_width(&scroller.handle, at);
+            let regrown = (std::mem::replace(&mut scroller.pill, pill))
+                .zip(pill)
+                .is_some_and(|(w, p)| (w - p).abs() > 0.5);
             if scroller.shown != active {
                 scroller.shown = active;
                 let handle = &scroller.handle;
@@ -855,13 +868,19 @@ impl Navigation {
                     Some((at, None)) => handle.scroll_to_item(at),
                     None => {}
                 }
-            } else if resized {
-                // A resize brings the active tab back into view at once, not as a glide. A glide
-                // set out for the old width, as when the new tab's badge narrows the strip, ends here.
+            } else if resized || regrown {
+                // A resize, of the strip or of the active tab (a retitle), brings the active tab back
+                // into view at once, not as a glide. A glide set out for the old strip width, as when
+                // the new tab's badge narrows it, ends here; one for a pill restyled active re-aims.
                 let handle = &scroller.handle;
                 if let Some(to) = at.and_then(|at| reveal_offset(handle, at, count)) {
-                    scroller.glide = None;
-                    handle.set_offset(gpui::point(gpui::px(to), handle.offset().y));
+                    match scroller.glide.as_mut().filter(|_| !resized) {
+                        Some(glide) => glide.to = to,
+                        None => {
+                            scroller.glide = None;
+                            handle.set_offset(gpui::point(gpui::px(to), handle.offset().y));
+                        }
+                    }
                 }
             }
             let handle = scroller.handle.clone();
@@ -877,6 +896,7 @@ impl Navigation {
         // Read before the strip lays out, so it is the last frame's.
         let edges = overflow(&scroll);
         let first = tabs.layout.leaves().first() == Some(&pane);
+        let fit = Some(scroll.bounds().size.width).filter(|w| *w >= gpui::px(1.0));
         let strip: Vec<_> = tabs
             .in_pane(pane)
             .into_iter()
@@ -957,9 +977,13 @@ impl Navigation {
                                 this.save();
                                 cx.notify();
                             }))
+                            // The active pill fits the strip's viewport, its title truncating, so
+                            // a strip narrower than the pill still shows the whole of it.
+                            .when_some(fit.filter(|_| selected), |el, w| el.max_w(w))
                             .child(self.tab_icon(workstream, tab, cx))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .max_w(zpx(160.0))
                                     .truncate()
                                     .child(tab.spec.title.clone()),
@@ -997,12 +1021,17 @@ impl Navigation {
         );
         // `ScrollableTabStrip`'s chevrons, over each overflowing edge. `max_offset` is last
         // paint's, so this measures again after the strip lays out and repaints on a change.
+        let active_at = (tabs.in_pane(pane).iter()).position(|t| Some(t.id) == active);
         let settle = {
             let handle = scroll.clone();
             let width = handle.bounds().size.width;
+            let pill = pill_width(&handle, active_at);
             gpui::canvas(
                 move |_, _, cx: &mut App| {
-                    if overflow(&handle) != edges || handle.bounds().size.width != width {
+                    if overflow(&handle) != edges
+                        || handle.bounds().size.width != width
+                        || pill_width(&handle, active_at) != pill
+                    {
                         cx.refresh_windows();
                     }
                 },

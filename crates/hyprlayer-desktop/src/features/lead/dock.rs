@@ -436,7 +436,11 @@ impl LeadDockView {
 
     pub(crate) fn sync(&mut self, props: LeadDockProps, cx: &mut Context<Self>) {
         if self.props != props {
+            let left = self.props.project != props.project;
             self.props = props;
+            if left {
+                self.finish_motion(cx);
+            }
             if let Some(project) = self.props.project.clone() {
                 if let Some(lead) = self.lead_for(&project, cx) {
                     self.sync_lead_phase(&project, &lead);
@@ -515,6 +519,35 @@ impl LeadDockView {
         self.dock.phase = self.dock.phase.next(event);
     }
 
+    /// The board stopped showing the dock's project mid-motion: the motion lands at once, as its
+    /// settle would, so the dock is back at rest whenever the board shows again.
+    fn finish_motion(&mut self, cx: &mut Context<Self>) {
+        let rest = self.dock.phase.rest();
+        if rest == self.dock.phase {
+            return;
+        }
+        self.dock.phase = rest;
+        self.dock.settle = None;
+        self.dock.motion += 1;
+        if let Some(project) = self
+            .dock
+            .project
+            .clone()
+            .filter(|_| rest == DockPhase::Closed)
+        {
+            self.props.lead_state.set_expanded(&project, false);
+            let nav = self.nav.clone();
+            cx.defer(move |cx| {
+                let _ = nav.update(cx, |n, cx| {
+                    n.state.lead.set_expanded(&project, false);
+                    n.save();
+                    cx.notify();
+                });
+            });
+        }
+        self.sync_host_poll(cx);
+    }
+
     /// A send for another project is dropped; one whose Lead has no session yet waits for it.
     fn expand_after_send(
         &mut self,
@@ -538,12 +571,18 @@ impl LeadDockView {
     }
 
     pub fn lead_go(&mut self, event: DockEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.props.project.clone() else {
+        // A settle lands the motion of the project the phase belongs to, shown or not.
+        let project = match event {
+            DockEvent::Settled => self.dock.project.clone(),
+            _ => self.props.project.clone(),
+        };
+        let Some(project) = project else {
             return;
         };
-        let Some(lead) = self.lead_for(&project, cx) else {
+        let lead = self.lead_for(&project, cx);
+        if lead.is_none() && event != DockEvent::Settled {
             return;
-        };
+        }
         let (from, next) = (self.dock.phase, self.dock.phase.next(event));
         if next == from {
             return;
@@ -556,7 +595,7 @@ impl LeadDockView {
         let mut select_tab: Option<(String, String)> = None;
         let mut focus_nav = false;
         if next == DockPhase::Growing {
-            select_tab = lead.workstream_id.clone().zip(lead.session_id.clone());
+            select_tab = lead.and_then(|l| l.workstream_id.zip(l.session_id));
             self.props.lead_state.set_expanded(&project, true);
             persist_expanded = Some(true);
             self.dock.focus_chat = true;
