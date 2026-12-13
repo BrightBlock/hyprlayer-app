@@ -371,8 +371,17 @@
             "ratio": 1.440000057220459,
             "zoom": {
               "factor": 1.440000057220459,
+              "fits": [
+                0,
+                1,
+                2,
+                3,
+                4,
+                5
+              ],
               "level": 2,
               "remSize": 23.040000915527344,
+              "shown": 2,
               "terminalFontSize": 12,
               "textSize": "default"
             }
@@ -392,8 +401,17 @@
           "evidence": {
             "zoom": {
               "factor": 1.0,
+              "fits": [
+                0,
+                1,
+                2,
+                3,
+                4,
+                5
+              ],
               "level": 0,
               "remSize": 16.0,
+              "shown": 0,
               "terminalFontSize": 12,
               "textSize": "default"
             }
@@ -405,8 +423,17 @@
           "evidence": {
             "zoom": {
               "factor": 1.2000000476837158,
+              "fits": [
+                0,
+                1,
+                2,
+                3,
+                4,
+                5
+              ],
               "level": 1,
               "remSize": 19.200000762939453,
+              "shown": 1,
               "terminalFontSize": 13,
               "textSize": "large"
             }
@@ -424,8 +451,17 @@
             "theme": "solarized",
             "zoom": {
               "factor": 1.2000000476837158,
+              "fits": [
+                0,
+                1,
+                2,
+                3,
+                4,
+                5
+              ],
               "level": 1,
               "remSize": 19.200000762939453,
+              "shown": 1,
               "terminalFontSize": 13,
               "textSize": "large"
             }

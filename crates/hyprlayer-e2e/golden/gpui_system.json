@@ -121,11 +121,11 @@
       "guards": [
         {
           "evidence": {
-            "action": null,
+            "action": "Try again",
             "bad": true,
             "body": "the recorder failed this copy",
             "message": "Couldn't copy diagnostics",
-            "sticky": false,
+            "sticky": true,
             "tone": "bad"
           },
           "guard": "it names the failure",
@@ -152,11 +152,11 @@
       "guards": [
         {
           "evidence": {
-            "action": null,
+            "action": "Try again",
             "bad": true,
             "body": "the recorder failed this reveal",
             "message": "Couldn't reveal the logs",
-            "sticky": false,
+            "sticky": true,
             "tone": "bad"
           },
           "guard": "it names the failure",
@@ -172,7 +172,7 @@
             "notify": {
               "body": "If you see this, notifications are wired up correctly.",
               "op": "notify",
-              "title": "Hyprlayer test toast"
+              "title": "Hyprlayer test notification"
             },
             "soundMatchesPlatform": true,
             "status": "sent"

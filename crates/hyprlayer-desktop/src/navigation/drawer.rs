@@ -18,8 +18,8 @@ use super::{Navigation, Route};
 use crate::state::SidebarWidth;
 
 /// `NARROW_WIDTH` and `COMPACT_WIDTH`, in CSS px.
-const NARROW: f32 = 900.;
-const COMPACT: f32 = 640.;
+pub(crate) const NARROW: f32 = 900.;
+pub(crate) const COMPACT: f32 = 640.;
 /// `DRAWER_PEEK`: how much of the page a drawer leaves showing.
 const PEEK: f32 = 72.;
 pub const RAIL: f32 = 48.;
@@ -295,6 +295,7 @@ impl Navigation {
                 .bottom_0()
                 .right_0()
                 .left(zpx(left))
+                .bg(hyprlayer_ui::theme::scrim(cx))
                 .occlude()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.set_drawer(None);

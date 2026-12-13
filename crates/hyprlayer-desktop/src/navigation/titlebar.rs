@@ -12,11 +12,10 @@ use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{chord_hint, Type, Typed as _};
+use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::features::hosts::domain::{server_rows, servers_headline};
 use crate::features::settings::Section;
-use crate::keymap::{command, effective_chord, format_chord};
 
 use crate::features::lead::phase::DockPhase;
 use crate::navigation::{Navigation, Route};
@@ -356,36 +355,19 @@ impl Navigation {
             .into_any_element()
     }
 
-    /// `SettingsHeaderMeta`: the Settings chord, or on Servers their count.
+    /// `SettingsHeaderMeta` on Servers: their count. The Settings chord is in the gear's tooltip.
     fn settings_meta(&self, cx: &App) -> Option<AnyElement> {
         let t = tokens(cx);
-        let section = self.settings_section(cx)?;
-        if section == Section::Servers {
-            let hosts = self.hosts.read(cx);
-            let rows = server_rows(&hosts.file, hosts.link(cx).as_ref(), &hosts.checks);
-            return Some(
-                div()
-                    .typed(Type::Meta)
-                    .text_color(t.ink_dim)
-                    .child(servers_headline(&rows))
-                    .into_any_element(),
-            );
-        }
-        let overrides = self
-            .services
-            .settings
-            .read(cx)
-            .view()?
-            .keybindings
-            .overrides;
-        let mac = cfg!(target_os = "macos");
-        command("nav.settings")
-            .and_then(|c| effective_chord(c, &overrides, mac))
-            .map(|c| {
-                chord_hint(&format_chord(&c, mac))
-                    .text_color(t.ink_dim)
-                    .into_any_element()
-            })
+        let hosts =
+            (self.settings_section(cx) == Some(Section::Servers)).then(|| self.hosts.read(cx))?;
+        let rows = server_rows(&hosts.file, hosts.link(cx).as_ref(), &hosts.checks);
+        Some(
+            div()
+                .typed(Type::Meta)
+                .text_color(t.ink_dim)
+                .child(servers_headline(&rows))
+                .into_any_element(),
+        )
     }
 
     fn render_title_actions(&mut self, cx: &mut Context<Self>) -> AnyElement {

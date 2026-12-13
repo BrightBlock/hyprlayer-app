@@ -598,7 +598,7 @@ impl AccountButton {
             bar_panel(cx)
                 .id(PANEL)
                 .relative()
-                .occlude()
+                .block_mouse_except_scroll()
                 .child(heading)
                 .children(body),
         )

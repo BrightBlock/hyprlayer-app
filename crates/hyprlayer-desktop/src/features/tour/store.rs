@@ -236,6 +236,17 @@ impl TourStore {
         self.step(-1, false);
     }
 
+    /// Back to step `id` of the active tour, when it has one.
+    pub fn go_to(&mut self, id: &str) {
+        let Some(t) = self.active() else {
+            return;
+        };
+        if let Some(index) = t.steps.iter().position(|s| s.id == id) {
+            self.progress_mut(t.path).index = index;
+            self.save();
+        }
+    }
+
     /// Esc, the ✕, or Skip: the place is kept for Resume.
     pub fn pause(&mut self) {
         let Some(t) = self.active() else {

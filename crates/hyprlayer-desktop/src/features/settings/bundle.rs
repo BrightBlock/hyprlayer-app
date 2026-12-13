@@ -1501,7 +1501,7 @@ impl HyprlayerCard {
             popover_panel(cx)
                 .id(ElementId::Name(format!("{CONFIG}:editors").into()))
                 .relative()
-                .occlude()
+                .block_mouse_except_scroll()
                 .min_w(zpx(192.0))
                 .children(rows),
         )

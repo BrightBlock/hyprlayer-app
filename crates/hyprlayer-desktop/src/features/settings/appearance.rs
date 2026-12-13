@@ -17,8 +17,8 @@ use serde_json::{json, Value};
 use super::ui::{self, pick};
 use super::{Ctx, Tab};
 use crate::appearance::{
-    zoom_step, Appearance, MonoFont, SansFont, TextSize, ThemeMode, TERMINAL_FONT_DEFAULT,
-    TERMINAL_FONT_MAX, TERMINAL_FONT_MIN, ZOOM_LEVELS,
+    Appearance, MonoFont, SansFont, TextSize, ThemeMode, TERMINAL_FONT_DEFAULT, TERMINAL_FONT_MAX,
+    TERMINAL_FONT_MIN,
 };
 use crate::navigation::Navigation;
 
@@ -136,14 +136,18 @@ impl Render for AppearanceTab {
         let zoom = ui::stepper(
             "settings:zoom",
             format!("{}%", (a.zoom_factor() * 100.0).round()),
-            (a.zoom > 0, a.zoom < ZOOM_LEVELS, a.zoom == 0),
+            (
+                a.zoom_level() > 0,
+                a.zoom_step(true) > a.zoom_level(),
+                a.zoom == 0,
+            ),
             pick(move |which, _, cx| {
                 set(
                     &nav,
                     |a| {
                         a.zoom = match which {
-                            "inc" => zoom_step(a.zoom, true),
-                            "dec" => zoom_step(a.zoom, false),
+                            "inc" => a.zoom_step(true),
+                            "dec" => a.zoom_step(false),
                             _ => 0,
                         }
                     },

@@ -532,6 +532,8 @@ impl Desktop {
             },
             "zoom": {
                 "level": look_as.zoom,
+                "shown": look_as.zoom_level(),
+                "fits": (0..=crate::appearance::ZOOM_LEVELS).filter(|l| look_as.fits & 1 << l != 0).collect::<Vec<_>>(),
                 "factor": look_as.zoom_factor(),
                 "remSize": f32::from(look_as.rem_size()),
                 "textSize": look_as.text_size,
@@ -565,6 +567,17 @@ impl Render for Desktop {
         Composers::clear(cx);
         let modals = self.modals(window, cx);
         self.popups.frame(modals, window, cx);
+        // The frame, not the window: on Linux the window's bounds take in the frame's shadow.
+        let sides = gpui_component::window_paddings(window);
+        let frame = window.viewport_size();
+        let fits = crate::appearance::fitting_levels(
+            f32::from(frame.width - sides.left - sides.right),
+            f32::from(frame.height - sides.top - sides.bottom),
+        );
+        if self.navigation.read(cx).appearance.fits != fits {
+            self.navigation
+                .update(cx, |n, cx| n.set_zoom_fits(fits, cx));
+        }
         let appearance = &self.navigation.read(cx).appearance;
         window.set_rem_size(appearance.rem_size());
         // Only macOS lets a window move the platform's buttons.

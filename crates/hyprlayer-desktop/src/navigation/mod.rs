@@ -31,7 +31,7 @@ use hyprlayer_ui::track::{tracked, Anchors, Carry};
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
-use crate::appearance::{self, Appearance};
+use crate::appearance::Appearance;
 use crate::connection::{Connection, Notice, Status};
 use crate::effects;
 use crate::error::UiError;
@@ -940,6 +940,16 @@ impl Navigation {
         cx.refresh_windows();
     }
 
+    /// The window's size caps the zoom shown; nothing is saved, the chosen level stays.
+    pub fn set_zoom_fits(&mut self, fits: u16, cx: &mut Context<Self>) {
+        let shown = self.appearance.zoom_level();
+        self.appearance.fits = fits;
+        if self.appearance.zoom_level() != shown {
+            cx.emit(AppearanceChanged);
+            cx.refresh_windows();
+        }
+    }
+
     pub fn browser(&self) -> Option<String> {
         self.store.browser()
     }
@@ -1012,10 +1022,7 @@ impl Navigation {
     }
 
     fn zoom(&mut self, step: Option<bool>, cx: &mut Context<Self>) {
-        self.set_appearance(
-            |a| a.zoom = step.map_or(0, |up| appearance::zoom_step(a.zoom, up)),
-            cx,
-        );
+        self.set_appearance(|a| a.zoom = step.map_or(0, |up| a.zoom_step(up)), cx);
     }
 
     pub fn workstream(&self, id: &str, cx: &App) -> Option<WorkstreamView> {
@@ -1968,6 +1975,14 @@ impl Navigation {
         );
         if self.overlay.is_none() && on_board && lead_open {
             return self.lead_go(DockEvent::Minimize, window, cx);
+        }
+        // Settings is a page you step into, so Escape steps back out, as its breadcrumb does.
+        if self.overlay.is_none() && self.route == Route::Settings {
+            return if self.back.is_empty() {
+                self.go(Route::Home, cx)
+            } else {
+                self.go_back(cx)
+            };
         }
         self.close_overlay(window, cx);
     }

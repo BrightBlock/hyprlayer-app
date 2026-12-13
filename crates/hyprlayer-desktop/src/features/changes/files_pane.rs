@@ -3,13 +3,14 @@
 use std::sync::Arc;
 
 use gpui::{
-    div, AnyElement, Context, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _,
+    div, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::claude::memory::MemoryKeyCheck;
 use hyprlayer_core::gitops::DirEntry;
 use hyprlayer_core::runtime::workstreams::ProjectMemory;
+use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::rows::{row, Tier};
 use hyprlayer_ui::scale::zpx;
@@ -17,7 +18,7 @@ use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
-use super::ui::{card, compact_age, file_icon, indent, loading, mono, note_for, spinner, tip};
+use super::ui::{card, compact_age, file_icon, indent, loading, note_for, spinner, tip};
 use super::{read, ChangesPanel};
 use crate::features::files::FILE;
 use crate::query::fetch;
@@ -70,11 +71,15 @@ impl ChangesPanel {
             m if m.files.is_empty() => card(
                 "No memory yet",
                 t.ink,
-                mono(
-                    "When auto-memory is on, Claude Code writes notes to ",
-                    &m.dir,
-                    ", and codex tabs read the index when they start.",
-                ),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(zpx(6.0))
+                    .child(
+                        "When auto-memory is on, Claude Code writes notes to this folder, and \
+                         codex tabs read its index when they start.",
+                    )
+                    .child(memory_dir(m.dir)),
                 &t,
             ),
             m => self.memory_rows(m, cx),
@@ -214,4 +219,23 @@ impl ChangesPanel {
         };
         std::iter::once(head).chain(contents).collect()
     }
+}
+
+/// The memory folder on one line, cut in the middle so its start and its project's name both
+/// show; the whole path is in the tooltip.
+fn memory_dir(dir: String) -> AnyElement {
+    tracked(
+        "changes-memory-dir",
+        div()
+            .id("changes-memory-dir")
+            .relative()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis_middle()
+            .font_family(fonts::MONO)
+            .tooltip(tip(dir.clone()))
+            .child(dir),
+    )
+    .into_any_element()
 }

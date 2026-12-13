@@ -520,7 +520,7 @@ pub fn tokens(cx: &App) -> Tokens {
         .map_or_else(Tokens::dark, |c| c.1)
 }
 
-/// `--tour-scrim`: the dim over everything a tour step isn't pointing at.
+/// `--tour-scrim`: the dim over everything a tour step isn't pointing at, and under a drawer.
 pub fn scrim(cx: &App) -> Hsla {
     match mode(cx) {
         Mode::Dark => rgba(0x0000006b).into(),

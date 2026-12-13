@@ -57,7 +57,12 @@ impl System {
                         .body("Home paths are masked; review it before sharing."),
                     Err(e) => {
                         log::warn!("copying diagnostics failed: {e}");
-                        Toast::new("Couldn't copy diagnostics", Tone::Bad).body(e)
+                        let system = cx.entity().downgrade();
+                        Toast::new("Couldn't copy diagnostics", Tone::Bad)
+                            .body(e)
+                            .action("Try again", move |_, cx| {
+                                let _ = system.update(cx, |s, cx| s.copy_diagnostics(cx));
+                            })
                     }
                 };
                 this.toast(toast, cx);
@@ -73,10 +78,13 @@ impl System {
         let path = if file.exists() { file } else { dir };
         if let Err(e) = effects::try_run(Effect::Reveal { path }, cx) {
             log::warn!("revealing the logs failed: {e}");
-            self.toast(
-                Toast::new("Couldn't reveal the logs", Tone::Bad).body(e),
-                cx,
-            );
+            let system = cx.entity().downgrade();
+            let toast = Toast::new("Couldn't reveal the logs", Tone::Bad)
+                .body(e)
+                .action("Try again", move |_, cx| {
+                    let _ = system.update(cx, |s, cx| s.reveal_logs(cx));
+                });
+            self.toast(toast, cx);
         }
     }
 }

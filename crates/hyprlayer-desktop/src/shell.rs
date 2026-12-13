@@ -4,9 +4,9 @@
 use std::path::Path;
 
 use gpui::{
-    actions, point, px, size, App, AppContext as _, AsyncApp, Bounds, Entity, KeyBinding, Menu,
-    MenuItem, OsAction, PlatformDisplay, SystemMenuType, TitlebarOptions, Window, WindowBounds,
-    WindowHandle, WindowOptions,
+    actions, point, px, size, App, AppContext as _, AsyncApp, Bounds, Decorations, Edges, Entity,
+    KeyBinding, Menu, MenuItem, OsAction, Pixels, PlatformDisplay, Size, SystemMenuType,
+    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions,
 };
 use gpui_component::{Root, TitleBar};
 use hyprlayer_client::geometry::{
@@ -211,7 +211,7 @@ fn restore(path: &Path, cx: &App) -> WindowBounds {
         .map(|d| monitor(&*d))
         .or_else(|| monitors.first().copied());
     let Some(current) = current else {
-        let fallback = size(px(DEFAULT_W as f32), px(DEFAULT_H as f32));
+        let fallback = request_size(size(px(DEFAULT_W as f32), px(DEFAULT_H as f32)), cx);
         return WindowBounds::Windowed(Bounds::centered(None, fallback, cx));
     };
     let plan = geometry::decide(
@@ -220,7 +220,7 @@ fn restore(path: &Path, cx: &App) -> WindowBounds {
     let (x, y, w, h) = plan.rect();
     let bounds = Bounds::new(
         point(px(x as f32), px(y as f32)),
-        size(px(w as f32), px(h as f32)),
+        request_size(size(px(w as f32), px(h as f32)), cx),
     );
     if saved.is_some_and(|s| s.maximized) {
         WindowBounds::Maximized(bounds)
@@ -229,16 +229,50 @@ fn restore(path: &Path, cx: &App) -> WindowBounds {
     }
 }
 
+/// gpui-component's `SHADOW_SIZE`: the shadow a client-decorated Linux window draws around its
+/// frame, inside its own surface.
+const LINUX_SHADOW: f32 = 20.0;
+
+/// The size to ask for so the visible frame comes out `frame`. Wayland's first configure takes the
+/// request as the frame and adds the shadow around it later; X11 sizes the whole surface, shadow
+/// included, from the request.
+fn request_size(frame: Size<Pixels>, cx: &App) -> Size<Pixels> {
+    let shadow = match cx.compositor_name() {
+        "X11" => px(2.0 * LINUX_SHADOW),
+        _ => px(0.0),
+    };
+    size(frame.width + shadow, frame.height + shadow)
+}
+
+/// The visible frame: the window's bounds less the shadow `request_size` adds back. A maximized
+/// window's bounds are its last windowed ones, which kept their shadow on every side.
+fn frame_size(outer: Size<Pixels>, maximized: bool, window: &Window) -> Size<Pixels> {
+    let sides = match window.window_decorations() {
+        Decorations::Server => Edges::all(px(0.0)),
+        Decorations::Client { .. } if maximized => {
+            Edges::all(window.client_inset().unwrap_or_default())
+        }
+        Decorations::Client { .. } => gpui_component::window_paddings(window),
+    };
+    size(
+        outer.width - sides.left - sides.right,
+        outer.height - sides.top - sides.bottom,
+    )
+}
+
+/// The origin is the window's own, which the platform takes back as it gave it; the size is the
+/// visible frame's.
 fn save(path: &Path, window: &Window) {
     let (bounds, maximized) = match window.window_bounds() {
         WindowBounds::Windowed(b) => (b, false),
         WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b) => (b, true),
     };
+    let frame = frame_size(bounds.size, maximized, window);
     let int = |p: gpui::Pixels| f32::from(p).round() as i32;
     let (x, y) = (int(bounds.origin.x), int(bounds.origin.y));
     let saved = SavedWindow {
-        width: int(bounds.size.width).max(0) as u32,
-        height: int(bounds.size.height).max(0) as u32,
+        width: int(frame.width).max(0) as u32,
+        height: int(frame.height).max(0) as u32,
         x,
         y,
         prev_x: x,

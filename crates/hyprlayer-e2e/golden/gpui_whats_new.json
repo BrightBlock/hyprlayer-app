@@ -113,6 +113,13 @@
       "guards": [
         {
           "evidence": {
+            "label": "WHAT’S NEW IN 1.4.0-rc.1"
+          },
+          "guard": "it shows this build's notes again, labelled with its version",
+          "ok": true
+        },
+        {
+          "evidence": {
             "card": {
               "also": "OpenCode 2.4, with sign-in under Settings → OpenCode. Long chats open faster, and busy indicators hold still when the GPU can’t composite.",
               "label": "NEW SINCE 0.8.24",
@@ -164,7 +171,7 @@
           "ok": true
         }
       ],
-      "step": "Help › What's new opens the tour's card with what shipped since the tour"
+      "step": "Help › What's new opens this build's notes, and Feature tours the tour's card"
     },
     {
       "guards": [
@@ -172,7 +179,7 @@
           "evidence": {
             "card": {
               "also": "OpenCode 2.4, with sign-in under Settings → OpenCode. Long chats open faster, and busy indicators hold still when the GPU can’t composite.",
-              "label": "WHAT’S NEW IN 0.8.25",
+              "label": "FEATURE TOURS",
               "replay": true,
               "rows": [
                 {
@@ -202,7 +209,7 @@
           "ok": true
         }
       ],
-      "step": "Help › What's new replays the newest version once nothing is new"
+      "step": "Feature tours replays the newest version once nothing is new"
     },
     {
       "guards": [
@@ -249,7 +256,7 @@
       "guards": [
         {
           "evidence": {
-            "label": "WHAT’S NEW IN V1.4.0-RC.2",
+            "label": "WHAT’S NEW IN 1.4.0-rc.2",
             "notes": [
               "Fixed what the first candidate broke."
             ]
@@ -266,7 +273,7 @@
         },
         {
           "evidence": {
-            "label": "WHAT’S NEW IN V1.4.0",
+            "label": "WHAT’S NEW IN 1.4.0",
             "notes": [
               "Everything from both candidates."
             ]
@@ -288,7 +295,7 @@
       "guards": [
         {
           "evidence": {
-            "label": "WHAT’S NEW IN V1.4.0"
+            "label": "WHAT’S NEW IN 1.4.0"
           },
           "guard": "the card is up with this version's notes",
           "ok": true

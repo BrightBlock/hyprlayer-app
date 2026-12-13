@@ -29,7 +29,7 @@ use crate::connection::Connection;
 use crate::effects::{self, Effect};
 use crate::io::Io;
 use crate::keymap::Dismiss;
-use crate::navigation::Navigation;
+use crate::navigation::{Navigation, Toast, Tone};
 use crate::plan_doc::basename;
 
 const ID: &str = "open-in";
@@ -132,6 +132,26 @@ impl Item<'_> {
         match self {
             Item::App(app) => Face::of(Some(app)),
             Item::CopyPath => Face::Glyph(Key::Copy),
+        }
+    }
+
+    /// What the toast says once the row ran: Copy path confirms, an app shows for itself.
+    fn outcome(&self, dir: &str, result: Result<(), String>) -> Option<Toast> {
+        match (self, result) {
+            (Item::CopyPath, Ok(())) => {
+                Some(Toast::new("Path copied", Tone::Ok).body(dir.to_string()))
+            }
+            (Item::App(_), Ok(())) => None,
+            (Item::CopyPath, Err(e)) => {
+                Some(Toast::new("Couldn't copy the path", Tone::Bad).body(e))
+            }
+            (Item::App(app), Err(e)) => Some(
+                Toast::new(
+                    format!("Couldn't open it in {}", app.target.name),
+                    Tone::Bad,
+                )
+                .body(e),
+            ),
         }
     }
 
@@ -323,10 +343,30 @@ impl OpenIn {
             return;
         };
         self.close(window, cx);
-        self.failed = effects::try_run(effect, cx)
+        let result = effects::try_run(effect, cx);
+        self.failed = result
+            .as_ref()
             .err()
             .map(|e| format!("{what} failed: {e}"))
             .inspect(|failed| log::error!("{failed}"));
+        let failed = result.is_err();
+        let toast = self
+            .items()
+            .get(index)
+            .and_then(|item| item.outcome(&dir, result));
+        let this = cx.entity().downgrade();
+        let toast = toast.map(|t| {
+            if failed {
+                t.action("Try again", move |window, cx| {
+                    let _ = this.update(cx, |this, cx| this.activate(index, window, cx));
+                })
+            } else {
+                t
+            }
+        });
+        if let Some(toast) = toast {
+            let _ = self.nav.update(cx, |n, cx| n.show_toast(toast, cx));
+        }
     }
 
     fn listen_for_digits(&self, cx: &mut Context<Self>) -> Subscription {
@@ -480,7 +520,7 @@ impl OpenIn {
             panel(cx)
                 .id(PANEL)
                 .relative()
-                .occlude()
+                .block_mouse_except_scroll()
                 .min_w(zpx(240.0))
                 .max_w(zpx(320.0))
                 .child(header)

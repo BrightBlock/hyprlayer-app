@@ -43,7 +43,7 @@
               },
               {
                 "enabled": true,
-                "meta": "0.8.25",
+                "meta": "0.10.0-rc.3.1",
                 "to": "whats-new"
               },
               {
@@ -247,14 +247,14 @@
       "guards": [
         {
           "evidence": {
-            "cardOpen": true,
+            "releaseNotes": true,
             "tour": "fr.intro"
           },
-          "guard": "Take the tour starts first run at its intro, and What's new opens the card",
+          "guard": "Take the tour starts first run at its intro, and What's new opens this release's notes",
           "ok": true
         }
       ],
-      "step": "Take the tour and What's new open the tour and close the popover"
+      "step": "Take the tour and What's new open the tour and the notes, and close the popover"
     },
     {
       "guards": [

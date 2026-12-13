@@ -451,7 +451,7 @@ fn gpui_quick_settings() {
     shell.key("escape");
     shell.wait(PAINT, |d| !painted(d, "archive"));
 
-    j.step("Take the tour and What's new open the tour and close the popover");
+    j.step("Take the tour and What's new open the tour and the notes, and close the popover");
     open_popover(&mut shell);
     shell.click("quick-settings:link:tour");
     let (toured, d) = shell.wait(SETTLE, |d| {
@@ -462,16 +462,14 @@ fn gpui_quick_settings() {
     shell.wait(PAINT, |d| d["tour"]["active"].is_null());
     open_popover(&mut shell);
     shell.click("quick-settings:link:whats-new");
-    let (carded, d) = shell.wait(SETTLE, |d| {
-        d["tour"]["cardOpen"] == json!(true) && painted(d, "whats-new") && closed(d)
-    });
+    let (noted, d) = shell.wait(SETTLE, |d| painted(d, "release-notes") && closed(d));
     j.guard(
-        "Take the tour starts first run at its intro, and What's new opens the card",
-        toured && carded,
-        json!({ "tour": tour_at, "cardOpen": d["tour"]["cardOpen"] }),
+        "Take the tour starts first run at its intro, and What's new opens this release's notes",
+        toured && noted,
+        json!({ "tour": tour_at, "releaseNotes": painted(&d, "release-notes") }),
     );
-    shell.click("whats-new-dismiss");
-    shell.wait(PAINT, |d| !painted(d, "whats-new"));
+    shell.click("release-notes-dismiss");
+    shell.wait(PAINT, |d| !painted(d, "release-notes"));
 
     j.step("a drawer opened over the popover takes Escape first");
     // Home, since Settings keeps no projects drawer, and compact, where the sidebar is one.
