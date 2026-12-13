@@ -12,7 +12,7 @@ use super::input::fresh;
 use super::{Detected, Kind, Lifecycle, SetupCommand, TerminalView};
 use crate::effects::{self, Effect};
 use crate::features::terminal::action;
-use crate::features::terminal::detect::{AgentState, Tail};
+use crate::features::terminal::detect::AgentState;
 use crate::features::terminal::swap::Swap;
 use crate::tabs::kinds::{self, TabUpdate};
 
@@ -68,7 +68,7 @@ pub(super) struct Link {
 #[derive(Default)]
 struct Batch {
     ack: Option<(u64, u64)>,
-    tail_dirty: bool,
+    screen_changed: bool,
 }
 
 /// The PTY a relaunch replaces, ended once its replacement's launch returns.
@@ -115,7 +115,7 @@ impl TerminalView {
             ..Link::default()
         };
         self.clear(cx);
-        self.tail = Some(Tail::default());
+        self.detected = Some(AgentState::default());
         self.quiet = None;
         self.reported = None;
         self.launch_replacing(retiring, cx);
@@ -263,9 +263,9 @@ impl TerminalView {
                 hooked,
             } if generation == self.link.generation => {
                 if hooked {
-                    self.tail = None;
+                    self.detected = None;
                     self.quiet = None;
-                    pending.tail_dirty = false;
+                    pending.screen_changed = false;
                 }
                 self.link.stream = Some(stream);
                 self.session = session.or(self.session.take());
@@ -345,10 +345,7 @@ impl TerminalView {
                 self.frames += 1;
                 #[cfg(feature = "perf-probe")]
                 crate::perf::terminal_frame(&data);
-                if let Some(tail) = self.tail.as_mut() {
-                    tail.push_bytes(&data);
-                    pending.tail_dirty = true;
-                }
+                pending.screen_changed |= self.detected.is_some();
                 if let Some(seq) = frame {
                     self.link.history = offset;
                     if let Some(stream) = self.link.stream {
@@ -387,12 +384,10 @@ impl TerminalView {
             RawTerminalEvent::Exited { code } => {
                 self.exited = Some(code);
                 self.quiet = None;
-                pending.tail_dirty = false;
-                if let Some(tail) = self.tail.as_mut() {
-                    tail.discard_pending();
-                    if std::mem::replace(&mut tail.state, AgentState::Idle) != AgentState::Idle {
-                        cx.emit(Detected);
-                    }
+                pending.screen_changed = false;
+                let was = self.detected.as_mut().map(std::mem::take);
+                if was.is_some_and(|was| was != AgentState::Idle) {
+                    cx.emit(Detected);
                 }
                 if (self.terminal.as_deref()).is_some_and(|t| Swap::holds(t, cx)) {
                     self.swapping = true;
@@ -406,7 +401,7 @@ impl TerminalView {
     }
 
     fn finish_batch(&mut self, pending: Batch, cx: &mut Context<Self>) {
-        if pending.tail_dirty {
+        if pending.screen_changed {
             probe!(NS_STATE, self.flush_state(cx));
         }
         if let Some((stream, seq)) = pending.ack {
@@ -471,7 +466,7 @@ impl TerminalView {
             ..Link::default()
         };
         self.clear(cx);
-        self.tail = watches(&self.kind).then(Tail::default);
+        self.detected = watches(&self.kind).then(AgentState::default);
         self.quiet = None;
         self.reported = None;
         self.reattach(cx);
