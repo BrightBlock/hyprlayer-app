@@ -273,6 +273,26 @@ pub fn open_auth_prompt(view: &SessionView) -> Option<&str> {
     None
 }
 
+/// The failed start nothing has retried yet: the session's last row, with no turn running.
+pub fn open_failed_start(view: &SessionView) -> Option<&str> {
+    if is_busy(view) {
+        return None;
+    }
+    view.items
+        .last()
+        .filter(|it| {
+            matches!(
+                &it.kind,
+                ItemKind::Exit {
+                    outcome: ExitOutcome::SpawnFailed,
+                    stderr_tail,
+                    ..
+                } if !is_auth_exit(stderr_tail)
+            )
+        })
+        .map(|it| it.id.as_str())
+}
+
 /// `messageStoppedByAuth`: the message the open auth prompt stopped.
 pub fn message_stopped_by_auth(items: &[TranscriptItem]) -> Option<QueuedMessage> {
     let mut prompted = false;
@@ -301,8 +321,15 @@ pub fn message_stopped_by_auth(items: &[TranscriptItem]) -> Option<QueuedMessage
 /// `retryAfterSignIn`: relaunch so the harness reads the new login, then resend what the prompt
 /// stopped; a goal sends its own next prompt.
 pub fn retry_auth(entry: &mut SessionEntry) -> Vec<Effect> {
-    if entry.link == Link::Resuming || open_auth_prompt(&entry.view).is_none() {
+    if entry.link == Link::Resuming {
         return Vec::new();
+    }
+    // The server stops relaunching a harness that keeps failing to start until it is restarted.
+    if open_auth_prompt(&entry.view).is_none() {
+        return match open_failed_start(&entry.view) {
+            Some(_) => restart(entry, Relaunch::default(), None),
+            None => Vec::new(),
+        };
     }
     let resend = message_stopped_by_auth(&entry.view.items)
         .filter(|m| m.prompt_name.as_deref() != Some(GOAL_PROMPT));
@@ -310,7 +337,7 @@ pub fn retry_auth(entry: &mut SessionEntry) -> Vec<Effect> {
 }
 
 /// `restartSession`: a fresh harness on a fresh stream; `restarted` takes it from there.
-fn restart(
+pub(super) fn restart(
     entry: &mut SessionEntry,
     relaunch: Relaunch,
     resend: Option<QueuedMessage>,

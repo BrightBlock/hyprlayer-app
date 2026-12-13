@@ -512,9 +512,9 @@ mod sync;
 
 pub use controls::{
     allow_for_session, answer_question, apply_model, apply_permission_mode, interrupt_session,
-    is_auto_allowed, kill_session, message_stopped_by_auth, open_auth_prompt, reopen_ask,
-    respond_permission, restarted, retry_auth, rewind, rewound, stop_check, stop_session,
-    user_turn, withdrawn, AuthWatch, Logins,
+    is_auto_allowed, kill_session, message_stopped_by_auth, open_auth_prompt, open_failed_start,
+    reopen_ask, respond_permission, restarted, retry_auth, rewind, rewound, stop_check,
+    stop_session, user_turn, withdrawn, AuthWatch, Logins,
 };
 pub use delivery::{
     cancel_queued_message, cancelled, deliver_message, flush_queued_message, forwarded, hand_back,

@@ -35,7 +35,8 @@ pub struct Ctx<'a> {
     pub busy: bool,
     pub naming: Naming<'a>,
     pub harness_label: &'a str,
-    /// The item whose auth prompt is open (`store::open_auth_prompt`).
+    /// The item whose sign-in or failed-start card is open (`store::open_auth_prompt`,
+    /// `store::open_failed_start`), which shows Retry.
     pub auth_open: Option<&'a str>,
     /// A compaction is running: its pending line ends the transcript.
     pub compacting: bool,
@@ -958,7 +959,7 @@ impl<'a> Fold<'a> {
                     bad,
                     stderr: (bad && remedy.is_none() && !stderr_tail.is_empty())
                         .then(|| stderr_tail.clone()),
-                    auth_prompt: remedy.is_some() && self.ctx.auth_open == Some(item.id.as_str()),
+                    auth_prompt: self.ctx.auth_open == Some(item.id.as_str()),
                     remedy,
                 }
             }

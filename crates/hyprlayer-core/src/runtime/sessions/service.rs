@@ -1788,6 +1788,7 @@ impl SessionService<'_> {
         author: Option<ClientRef>,
     ) -> Result<()> {
         let (launch, first) = params.into_parts();
+        let harness = launch.session.harness;
         let driver = match self.launch_driver(launch).await {
             Ok(driver) => driver,
             Err(e) => {
@@ -1797,11 +1798,18 @@ impl SessionService<'_> {
         };
         let session_id = first.session_id.clone();
         let record = first.clone();
-        let conversed = self.converse(&driver, first, author, false).await;
+        let conversed = self
+            .converse(&driver, first, author, false)
+            .await
+            .map_err(|e| match e {
+                // The harness was gone before it took the turn.
+                CoreError::SessionNotFound { .. } => start_crash_error(harness, 1),
+                e => e,
+            });
         if let Err(e) = &conversed {
             // A harness left without its first turn would sit idle under a failed row.
             self.kill_for_relaunch(&session_id).await;
-            self.record_failed_start(&record, &e.to_string()).await;
+            self.record_failed_start(&record, &failure_notice(e)).await;
         }
         conversed
     }
@@ -1993,8 +2001,9 @@ impl SessionService<'_> {
         let driver = match self.launch_driver(params).await {
             Ok(driver) => driver,
             Err(e) => {
-                // A failed start's retry failing too is recorded like the start, so it survives a reload.
-                if unsent.is_some() {
+                // A failed start's retry failing too is recorded like the start, so it survives a
+                // reload; the relay recorded the crashes that stopped the launches.
+                if unsent.is_some() && !matches!(e, CoreError::HarnessCrashedAtStart { .. }) {
                     self.record_failed_exit(&session_id, &e.to_string()).await;
                 }
                 return Err(e);
@@ -2138,6 +2147,7 @@ impl SessionService<'_> {
                 params.effort = blocking(move || db.session_effort(&id)).await?;
             }
         }
+        self.wait_out_start_crashes(&params.session).await?;
         let session = &params.session;
         let session_id = session.id.clone();
         let resume = params.resume;
@@ -2306,6 +2316,7 @@ impl SessionService<'_> {
             ingress,
             self.runtime.handle.clone(),
             session_id.clone(),
+            session.harness,
             token,
         );
         if resume {
@@ -2315,6 +2326,33 @@ impl SessionService<'_> {
         }
 
         Ok(driver)
+    }
+
+    /// A harness that keeps exiting before it comes up is relaunched after a growing pause, then
+    /// not at all until someone retries it: every client resends its queue on each exit.
+    async fn wait_out_start_crashes(&self, session: &Session) -> Result<()> {
+        let Some(crashes) = self
+            .runtime
+            .session_registry
+            .start_crashes(&session.id)
+            .await
+        else {
+            return Ok(());
+        };
+        if crashes.count >= START_CRASH_LIMIT {
+            return Err(start_crash_error(session.harness, crashes.count));
+        }
+        let pause = START_CRASH_PAUSE * 2u32.pow(crashes.count - 1);
+        tokio::time::sleep(pause.saturating_sub(crashes.last.elapsed())).await;
+        Ok(())
+    }
+
+    /// A person's Restart or Retry: the next launch runs at once, whatever crashed before it.
+    pub async fn retry_start(&self, session_id: &str) {
+        self.runtime
+            .session_registry
+            .forget_start_crashes(session_id)
+            .await;
     }
 
     fn restore_remote_control(&self, session_id: &str, project_path: &str) {
@@ -2880,6 +2918,7 @@ fn spawn_relay(
     ingress: mpsc::Sender<SessionEvent>,
     runtime: Weak<HyprlayerRuntime>,
     session_id: String,
+    harness: Harness,
     token: Option<TokenGuard>,
 ) {
     // The driver's broadcast drops what a slow reader misses, so it is drained at once
@@ -2906,9 +2945,24 @@ fn spawn_relay(
         // Revoked when the relay ends, not when this function returns.
         let _token = token;
         let mut dropped = Vec::new();
+        let mut came_up = false;
         while let Some(event) = pending.recv().await {
             let rt = runtime.upgrade();
             let terminal = matches!(event, SessionEvent::Exited { .. });
+            let crashed_at_start = !came_up
+                && matches!(
+                    &event,
+                    SessionEvent::Exited {
+                        outcome: ExitOutcome::Crashed | ExitOutcome::SpawnFailed,
+                        ..
+                    }
+                );
+            if matches!(event, SessionEvent::Init { .. }) && !came_up {
+                came_up = true;
+                if let Some(rt) = &rt {
+                    rt.session_registry.forget_start_crashes(&session_id).await;
+                }
+            }
             // A harness drops a message ahead of its turn's end or its exit; a resend waits for the
             // turn's end, since an exiting harness would take it and never read it.
             if let SessionEvent::CommandLifecycle {
@@ -2951,6 +3005,17 @@ fn spawn_relay(
             if terminal {
                 if let Some(rt) = &rt {
                     rt.session_registry.remove(&session_id).await;
+                    if crashed_at_start
+                        && rt.session_registry.crashed_at_start(&session_id).await
+                            == START_CRASH_LIMIT
+                    {
+                        tracing::warn!(
+                            "session {session_id}: {} exited before it started {START_CRASH_LIMIT} times in a row; not relaunching it until a retry",
+                            harness.as_str()
+                        );
+                        let notice = failure_notice(&start_crash_error(harness, START_CRASH_LIMIT));
+                        let _ = ingress.send(failed_start(&notice)).await;
+                    }
                     if undelivered {
                         super::held::report_undelivered(
                             rt,
@@ -2965,6 +3030,26 @@ fn spawn_relay(
             }
         }
     });
+}
+
+/// How many harnesses in a row may exit before they come up before launches stop, and the pause
+/// before the first relaunch, doubled for each crash after it.
+const START_CRASH_LIMIT: u32 = 3;
+const START_CRASH_PAUSE: Duration = Duration::from_secs(1);
+
+fn start_crash_error(harness: Harness, crashes: u32) -> CoreError {
+    CoreError::HarnessCrashedAtStart {
+        binary: harness.as_str().to_string(),
+        crashes,
+    }
+}
+
+/// A failed start's card shows the error and, when it has one, what to do about it.
+fn failure_notice(error: &CoreError) -> String {
+    match error.remedy() {
+        Some(remedy) => format!("{error} {remedy}"),
+        None => error.to_string(),
+    }
 }
 
 fn failed_start(reason: &str) -> SessionEvent {

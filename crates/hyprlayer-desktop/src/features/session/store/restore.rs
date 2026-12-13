@@ -241,7 +241,7 @@ pub fn read_failed(
     let mut effects = Vec::new();
     if let ReadFor::Resume { .. } = purpose {
         entry.link = Link::Detached;
-        effects.extend(abandon_resumed(entry));
+        effects.extend(abandon_resumed(entry, false));
         effects.extend(settle_owed(entry));
     }
     effects.push(Effect::Failed(error));
@@ -319,7 +319,8 @@ pub fn attach_failed(
     entry.live = false;
     entry.view.state = SessionState::Idle;
     stamp(entry, ctx.now);
-    let mut effects = abandon_resumed(entry);
+    let keep = error.code == "harness_crashed_at_start";
+    let mut effects = abandon_resumed(entry, keep);
     effects.extend(settle_owed(entry));
     effects.push(Effect::Failed(error));
     effects.extend(finish_reload(entry, ctx));

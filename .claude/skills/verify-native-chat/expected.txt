@@ -104,3 +104,13 @@ PASS LeadNotices.NoDoubleDelivery
 PASS LeadNotices.NothingStranded
 PASS LeadNotices.DroppedOnlyWhenStale
 PASS LeadNotices.LiveNeverDropped
+PASS StartCrashes.TypeOK
+PASS StartCrashes.StormBounded
+PASS StartCrashes.StopShown
+PASS StartCrashes.MessageKept
+PASS StartCrashes.NoDoubleSend
+PASS StartCrashes-main.TypeOK
+FAIL StartCrashes-main.StormBounded  # the code before the guard: every resume relaunches a harness that exits at start
+PASS StartCrashes-main.StopShown
+PASS StartCrashes-main.MessageKept
+PASS StartCrashes-main.NoDoubleSend

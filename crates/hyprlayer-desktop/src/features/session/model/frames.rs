@@ -231,6 +231,8 @@ impl SessionModel {
                 if self.entry.is_none() {
                     return;
                 }
+                // The harness is up again: an earlier failure to start it no longer holds.
+                self.error = None;
                 let (replayed, drained) = received(&mut events);
                 self.pump(client, stream_id, events, drained);
                 self.step(cx, |e, ctx| store::attached(e, attach, replayed, ctx));
@@ -242,6 +244,7 @@ impl SessionModel {
                 if self.entry.is_none() {
                     return;
                 }
+                self.error = None;
                 let (replayed, drained) = received(&mut events);
                 self.pump(client, stream_id, events, drained);
                 self.step(cx, |e, ctx| store::restarted(e, attach, replayed, ctx));

@@ -70,6 +70,9 @@ pub enum CoreError {
     #[error("No live session with id {session_id}")]
     SessionNotFound { session_id: String },
 
+    #[error(fmt = fmt_start_crashes)]
+    HarnessCrashedAtStart { binary: String, crashes: u32 },
+
     #[error("session {session_id} is still working")]
     SessionBusy { session_id: String },
 
@@ -529,6 +532,20 @@ fn fmt_exec(
     }
 }
 
+fn fmt_start_crashes(
+    binary: &str,
+    crashes: &u32,
+    f: &mut std::fmt::Formatter<'_>,
+) -> std::fmt::Result {
+    match crashes {
+        0 | 1 => write!(f, "`{binary}` exited before it started."),
+        n => write!(
+            f,
+            "`{binary}` exited before it started, {n} times in a row, so it was not started again."
+        ),
+    }
+}
+
 fn fmt_active_workstreams(count: &usize, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     write!(
         f,
@@ -654,6 +671,9 @@ impl CoreError {
             CoreError::SessionNotFound { .. } => {
                 Some("The session may have ended; start a new one.".into())
             }
+            CoreError::HarnessCrashedAtStart { binary, .. } => Some(format!(
+                "Check that `{binary}` runs and is signed in, then Retry."
+            )),
             CoreError::SessionBusy { .. } => {
                 Some("Wait for the agent to finish its turn, or stop it.".into())
             }
@@ -922,6 +942,7 @@ impl CoreError {
             CoreError::OpencodeModelUnavailable { .. } => "opencode_model_unavailable",
             CoreError::UserTurnNotFound { .. } => "user_turn_not_found",
             CoreError::SessionNotFound { .. } => "session_not_found",
+            CoreError::HarnessCrashedAtStart { .. } => "harness_crashed_at_start",
             CoreError::SessionBusy { .. } => "session_busy",
             CoreError::SessionNotArchived { .. } => "session_not_archived",
             CoreError::SessionLaunched { .. } => "session_launched",
