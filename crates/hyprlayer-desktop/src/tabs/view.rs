@@ -26,7 +26,7 @@ use hyprlayer_ui::type_scale::{chord_hint, Type, Typed as _};
 
 use crate::features::session::composer;
 use crate::features::terminal::{self as terminal, AgentState, TERMINAL};
-use crate::features::{goals, settings, web};
+use crate::features::{goals, settings};
 use crate::keymap;
 use crate::navigation::drawer::css;
 use crate::navigation::Navigation;
@@ -281,11 +281,11 @@ impl Glide {
 }
 
 /// The tab strip and its buttons' narrowest width beside the pane's badges: room for one tab's
-/// title next to the new-tab and preview buttons.
+/// title next to the new-tab button.
 const STRIP_MIN: f32 = 200.0;
 
-/// The new-tab and preview buttons (`32px` each) plus their two `4px` gaps inside the strip's row.
-const STRIP_BUTTONS: f32 = 32.0 * 2.0 + 4.0 * 2.0;
+/// The new-tab button (`32px`) plus its `4px` gap inside the strip's row.
+const STRIP_BUTTONS: f32 = 32.0 + 4.0;
 
 /// `scrollIntoView({ inline: "nearest" })`'s offset for tab `at` of `count`, once the strip has
 /// laid out all of them.
@@ -387,7 +387,6 @@ impl Navigation {
                 }
             }
             goals::KIND => plain(Key::Goal),
-            web::KIND => plain(Key::Globe),
             _ => plain(Key::Doc),
         }
     }
@@ -1016,15 +1015,6 @@ impl Navigation {
             )
             .into_any_element(),
         };
-        let web_ws = workstream.to_string();
-        let preview = tracked_with(
-            || format!("tab-preview:{pane}"),
-            strip_button(format!("tab-preview:{pane}"), t)
-                .on_click(
-                    cx.listener(move |this, _, _, cx| this.open_web_preview(&web_ws, pane, cx)),
-                )
-                .child(icon(Key::Globe, Size::Md)),
-        );
         // `ScrollableTabStrip`'s chevrons, over each overflowing edge. `max_offset` is last
         // paint's, so this measures again after the strip lays out and repaints on a change.
         let active_at = (tabs.in_pane(pane).iter()).position(|t| Some(t.id) == active);
@@ -1114,10 +1104,7 @@ impl Navigation {
                 .text_color(t.ink_dim)
                 .child("No agent in this pane"),
         });
-        let body = if tab
-            .as_ref()
-            .is_some_and(|tab| matches!(tab.spec.kind.as_str(), TERMINAL | web::KIND))
-        {
+        let body = if tab.as_ref().is_some_and(|tab| tab.spec.kind == TERMINAL) {
             body.into_any_element()
         } else {
             div()
@@ -1250,8 +1237,7 @@ impl Navigation {
                                         .child(settle)
                                         .children(chevrons),
                                 )
-                                .child(new_tab)
-                                .child(preview),
+                                .child(new_tab),
                         )
                         .child(
                             div()

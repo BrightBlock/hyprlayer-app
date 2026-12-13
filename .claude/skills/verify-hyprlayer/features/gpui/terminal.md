@@ -1,4 +1,4 @@
-# Terminals, PTY agents, scripts, web, files (GPUI)
+# Terminals, PTY agents, scripts, files (GPUI)
 
 Every capture here gets [the visual checklist](README.md#visual-checklist). Seed a git workstream first ([projects.md](projects.md)).
 
@@ -102,15 +102,6 @@ The settings travel camelCase (`agentControl`, `binaryOverrides`). A new engine 
 - **Pass.** `state.shell.scripts` has `{position, height, maximized, running, dock:{shown, fold, tab, shells, running, status, view}}`, and `open-port` lands in `state.effects`.
 - **Visual.** On the right it is 420 px wide, 760 maximized. At the bottom it resizes 140–760 px. Run turns into a red Stop while running, and the options menu floats above the dock.
 - **Reach.** here. The container has no `python3`, so pick a run command it has.
-
-## Web preview
-- **Drive.** `click tab-preview:<pane>`, then `click web-url:<tab>`, `type "localhost:3000"` and `key enter`. Then `web-reload:<tab>` and `web-open:<tab>`.
-- **Pass.**
-  - The tab: its key is `http://localhost:3000/`, its title `localhost:3000`, and its `view` is `{url, opened}`.
-  - Under record, `state.effects` gets `openUrl`.
-  - The ids: `web-opened:<tab>` replaces `web-empty:<tab>`.
-- **Visual.** Open in browser stays disabled until a URL is set.
-- **Reach.** here.
 
 ## File viewer and editor
 - **Drive.**

@@ -3332,7 +3332,6 @@ dependencies = [
  "serde_json",
  "sys-locale",
  "tokio",
- "url",
  "uuid",
  "windows-registry 0.6.1",
 ]
