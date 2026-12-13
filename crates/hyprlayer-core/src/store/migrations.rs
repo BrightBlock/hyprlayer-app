@@ -400,6 +400,7 @@ const MIGRATIONS: &[&str] = &[
      WHERE worktree_mode = 'inplace' AND title = 'Lead Engineer'
        AND id IN (SELECT workstream_id FROM sessions WHERE origin = 'lead');
     ",
+    "ALTER TABLE sessions ADD COLUMN instructions_hash TEXT;",
 ];
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {

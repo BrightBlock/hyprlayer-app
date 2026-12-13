@@ -221,6 +221,26 @@ impl CodexDriver {
         Ok((driver, primary_rx))
     }
 
+    /// Appends instructions to the thread's history as a developer message. A resumed thread
+    /// keeps the ones it started with: codex 0.174 ignores `thread/resume`'s
+    /// `developerInstructions`.
+    pub async fn replace_developer_instructions(&self, instructions: &str) -> Result<()> {
+        let text = format!(
+            "<hyprlayer-instructions-update>\nYour developer instructions changed. These replace every earlier version:\n\n{instructions}\n</hyprlayer-instructions-update>"
+        );
+        let item = json!({
+            "type": "message",
+            "role": "developer",
+            "content": [{ "type": "input_text", "text": text }],
+        });
+        self.request(
+            "thread/inject_items",
+            json!({ "threadId": self.thread_id, "items": [item] }),
+        )
+        .await
+        .map(drop)
+    }
+
     pub(crate) fn lead_write_roots(&self) -> Option<&[PathBuf]> {
         self.lead_write_roots.as_deref()
     }

@@ -36,6 +36,7 @@ use crate::store::{
 use crate::AgentControlEndpoint;
 use hyprlayer_models::{ClientRef, RuntimeEvent, SessionRev, SessionTurns};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::followup::{self, Followup, FollowupTurn};
 use super::goal_loop::is_idle;
@@ -2231,6 +2232,13 @@ impl SessionService<'_> {
             .insert(session_id.clone(), driver.clone(), launched_mode)
             .await;
         if let Some(prompt) = lead_prompt {
+            // A live check greps `lead_prompt_hash` and compares it with the transcript's next request.
+            let hash = format!("{:x}", Sha256::digest(prompt.as_bytes()));
+            tracing::info!(
+                "session {session_id}: Lead launched on {:?}, resume {resume}, lead_prompt_hash={}",
+                session.harness,
+                &hash[..12]
+            );
             let launch = LeadLaunch {
                 project_path: params.project_path.clone(),
                 prompt,
@@ -2472,6 +2480,8 @@ impl SessionService<'_> {
                     );
                 }
 
+                let resumed = resume_thread.is_some();
+                let instructions = developer_instructions.clone();
                 let prior_user_turns = if resume_thread.is_some() {
                     let db = self.runtime.db.clone();
                     let sid = session.id.clone();
@@ -2497,6 +2507,10 @@ impl SessionService<'_> {
                     extra_args,
                 })
                 .await?;
+                if let Some(instructions) = instructions {
+                    self.bring_instructions_current(&session.id, &driver, resumed, &instructions)
+                        .await;
+                }
                 // codex 0.156+ resumes a thread in its saved plan mode, and a
                 // relaunch never runs phase two to leave it.
                 if driver.observed_collab_mode().as_deref() == Some("plan") {
@@ -2613,6 +2627,7 @@ impl SessionService<'_> {
                     agent,
                     append_system_prompt: review_notes
                         .then(|| pipeline::review_notes_instruction(&session.workstream_id)),
+                    fresh_system_prompt: session.lead,
                     env,
                     claude_config_dir: Some(self.runtime.paths.claude_config_dir.clone()),
                     mcp_config,
@@ -2623,6 +2638,40 @@ impl SessionService<'_> {
                 let driver: Arc<dyn AgentDriver> = Arc::new(driver);
                 Ok((driver, rx, Some(permission_mode)))
             }
+        }
+    }
+
+    /// A resumed codex thread keeps the developer instructions it started with, so ones that
+    /// changed since are appended to its history. A failure leaves the hash, to try again next launch.
+    async fn bring_instructions_current(
+        &self,
+        session_id: &str,
+        driver: &CodexDriver,
+        resumed: bool,
+        instructions: &str,
+    ) {
+        let hash = format!("{:x}", Sha256::digest(instructions.as_bytes()));
+        let (db, id) = (self.runtime.db.clone(), session_id.to_string());
+        let held = match blocking(move || db.session_instructions_hash(&id)).await {
+            Ok(held) => held,
+            Err(e) => {
+                tracing::warn!("session {session_id}: could not read its instructions hash: {e}");
+                return;
+            }
+        };
+        if held.as_deref() == Some(hash.as_str()) {
+            return;
+        }
+        if resumed {
+            if let Err(e) = driver.replace_developer_instructions(instructions).await {
+                tracing::warn!("session {session_id}: its thread keeps its old instructions: {e}");
+                return;
+            }
+            tracing::info!("session {session_id}: gave its resumed thread the new instructions");
+        }
+        let (db, id) = (self.runtime.db.clone(), session_id.to_string());
+        if let Err(e) = blocking(move || db.set_session_instructions_hash(&id, &hash)).await {
+            tracing::warn!("session {session_id}: could not record its instructions hash: {e}");
         }
     }
 
