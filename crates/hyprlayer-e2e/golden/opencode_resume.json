@@ -175,7 +175,7 @@
                 "by": null,
                 "kind": "permissionResolved",
                 "requestId": "cancelled",
-                "withdrawn": false
+                "withdrawn": true
               }
             ]
           },

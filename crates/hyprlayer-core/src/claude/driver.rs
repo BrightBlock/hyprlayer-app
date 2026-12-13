@@ -508,6 +508,7 @@ impl ClaudeDriver {
         if pending.is_some() {
             let _ = self.events.send(SessionEvent::QuestionAnswered {
                 request_id: request_id.to_string(),
+                withdrawn: false,
                 by: None,
             });
         }
@@ -550,6 +551,7 @@ impl ClaudeDriver {
             AskReply::Answers(answers) => (
                 SessionEvent::QuestionAnswered {
                     request_id: request_id.to_string(),
+                    withdrawn: false,
                     by: Some(by),
                 },
                 protocol::permission_response_json(
@@ -792,6 +794,24 @@ fn withdrawn_outcome(content: &str, is_error: bool) -> Option<bool> {
     }
 }
 
+/// A withdrawn ask's outcome, once its tool result shows one. A question has none to tell unless
+/// it ran: answered elsewhere, as over Remote Control.
+fn withdrawn_settle(request_id: String, question: bool, allow: bool) -> Option<SessionEvent> {
+    match question {
+        true => allow.then_some(SessionEvent::QuestionAnswered {
+            request_id,
+            withdrawn: false,
+            by: None,
+        }),
+        false => Some(SessionEvent::PermissionResolved {
+            request_id,
+            allow,
+            withdrawn: false,
+            by: None,
+        }),
+    }
+}
+
 fn asked_questions<'a>(tool_name: &str, input: &'a Value) -> Option<&'a Value> {
     (tool_name == "AskUserQuestion")
         .then(|| input.get("questions"))
@@ -817,7 +837,7 @@ async fn read_and_wait(
     let mut saw_error_result = false;
     let mut model: Option<String> = None;
     let mut sent_window: Option<u32> = None;
-    let mut withdrawn_tools: HashMap<String, String> = HashMap::new();
+    let mut withdrawn_tools: HashMap<String, (String, bool)> = HashMap::new();
     let mut lines = BufReader::new(stdout).lines();
 
     loop {
@@ -897,21 +917,22 @@ async fn read_and_wait(
                             .and_then(|mut map| map.remove(request_id));
                         if let Some(ask) = withdrawn {
                             let request_id = request_id.clone();
-                            if ask.question {
-                                let _ = events.send(SessionEvent::QuestionAnswered {
-                                    request_id,
-                                    by: None,
-                                });
-                                continue;
-                            }
                             if let Some(tool_use_id) = ask.tool_use_id {
-                                withdrawn_tools.insert(tool_use_id, request_id.clone());
+                                withdrawn_tools
+                                    .insert(tool_use_id, (request_id.clone(), ask.question));
                             }
-                            let _ = events.send(SessionEvent::PermissionResolved {
-                                request_id,
-                                allow: false,
-                                withdrawn: true,
-                                by: None,
+                            let _ = events.send(match ask.question {
+                                true => SessionEvent::QuestionAnswered {
+                                    request_id,
+                                    withdrawn: true,
+                                    by: None,
+                                },
+                                false => SessionEvent::PermissionResolved {
+                                    request_id,
+                                    allow: false,
+                                    withdrawn: true,
+                                    by: None,
+                                },
                             });
                         }
                         continue;
@@ -939,16 +960,12 @@ async fn read_and_wait(
                             content,
                             is_error,
                             ..
-                        } => withdrawn_tools.remove(tool_use_id).and_then(|request_id| {
-                            withdrawn_outcome(content, *is_error).map(|allow| {
-                                SessionEvent::PermissionResolved {
-                                    request_id,
-                                    allow,
-                                    withdrawn: false,
-                                    by: None,
-                                }
-                            })
-                        }),
+                        } => withdrawn_tools.remove(tool_use_id).and_then(
+                            |(request_id, question)| {
+                                withdrawn_outcome(content, *is_error)
+                                    .and_then(|allow| withdrawn_settle(request_id, question, allow))
+                            },
+                        ),
                         _ => None,
                     };
                     let _ = events.send(event);

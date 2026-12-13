@@ -247,6 +247,9 @@ pub enum SessionEvent {
     },
     QuestionAnswered {
         request_id: String,
+        // The harness withdrew it, as an interrupt does: no one answered it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        withdrawn: bool,
         #[serde(default)]
         by: Option<ClientRef>,
     },

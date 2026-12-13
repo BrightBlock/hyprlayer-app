@@ -368,7 +368,7 @@ impl Core {
         }
     }
 
-    /// Every held ask closes as declined; the stop, a stop for each subagent waiting on the user,
+    /// Every held ask closes withdrawn; the stop, a stop for each subagent waiting on the user,
     /// and a withdrawal of each message OpenCode has not read go out behind what is queued.
     fn stop(&mut self) {
         let mut owners: Vec<String> = self.asks.values().map(|ask| ask.owner.clone()).collect();
@@ -377,7 +377,9 @@ impl Core {
         let mut asks: Vec<String> = self.asks.keys().cloned().collect();
         asks.sort();
         for id in asks {
-            self.take_ask(&id, false, None);
+            if let Some(ask) = self.asks.remove(&id) {
+                self.emit(withdrawal(&id, &ask));
+            }
         }
         let undelivered: Vec<(String, bool)> = self
             .turn
@@ -659,7 +661,26 @@ fn closing(id: &str, ask: &Ask, allow: bool, by: Option<ClientRef>) -> SessionEv
         },
         AskKind::Form(_) => SessionEvent::QuestionAnswered {
             request_id: id.to_string(),
+            withdrawn: false,
             by,
+        },
+    }
+}
+
+/// The row that closes an ask a stop drops: no one answered it.
+fn withdrawal(id: &str, ask: &Ask) -> SessionEvent {
+    let request_id = id.to_string();
+    match ask.kind {
+        AskKind::Permission => SessionEvent::PermissionResolved {
+            request_id,
+            allow: false,
+            withdrawn: true,
+            by: None,
+        },
+        AskKind::Form(_) => SessionEvent::QuestionAnswered {
+            request_id,
+            withdrawn: true,
+            by: None,
         },
     }
 }
