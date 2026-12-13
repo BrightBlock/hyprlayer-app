@@ -129,7 +129,7 @@ PASS PtyReopen-close-first.OneAgent
 FAIL PtyReopen-close-first.OpenTabsComeBack             # finding 13: the Restart closed the old PTY, which dropped its row
 PASS PtyReopen-close-first.ClosedStaysDown
 PASS PtyReopen-close-first.ResumesItsConversation
-FAIL PtyReopen-close-first.KeepsItsReply                # finding 13
+PASS PtyReopen-close-first.KeepsItsReply
 FAIL PtyReopen-close-first.NeverBack                    # not a rule: must FAIL (an agent runs again after a restart)
 PASS PtyReopen-idle-stays.TypeOK
 PASS PtyReopen-idle-stays.OneAgent
@@ -141,21 +141,49 @@ FAIL PtyReopen-idle-stays.NeverBack                     # not a rule: must FAIL 
 PASS PtyReopen-launch-session.TypeOK
 FAIL PtyReopen-launch-session.OneAgent                  # finding 12: a Restart resumed the pre-/clear session, so supersede missed the agent
 PASS PtyReopen-launch-session.OpenTabsComeBack
-FAIL PtyReopen-launch-session.ClosedStaysDown           # finding 12
-FAIL PtyReopen-launch-session.ResumesItsConversation    # finding 12
-FAIL PtyReopen-launch-session.KeepsItsReply             # finding 12
+FAIL PtyReopen-launch-session.ClosedStaysDown           # finding 12: a Restart resumed the pre-/clear session, so supersede missed the agent
+FAIL PtyReopen-launch-session.ResumesItsConversation    # finding 12: a Restart resumed the pre-/clear session, so supersede missed the agent
+PASS PtyReopen-launch-session.KeepsItsReply
 FAIL PtyReopen-launch-session.NeverBack                 # not a rule: must FAIL (an agent runs again after a restart)
 PASS PtyReopen-main.TypeOK
 PASS PtyReopen-main.OneAgent
-FAIL PtyReopen-main.OpenTabsComeBack                    # findings 12-14: main before this fix
+FAIL PtyReopen-main.OpenTabsComeBack                    # findings 12-14 and 18-20: main before these fixes
 PASS PtyReopen-main.ClosedStaysDown
-FAIL PtyReopen-main.ResumesItsConversation              # findings 12-14
-FAIL PtyReopen-main.KeepsItsReply                       # findings 12-14
+FAIL PtyReopen-main.ResumesItsConversation              # findings 12-14 and 18-20: main before these fixes
+FAIL PtyReopen-main.KeepsItsReply                       # findings 12-14 and 18-20: main before these fixes
 FAIL PtyReopen-main.NeverBack                           # not a rule: must FAIL (an agent runs again after a restart)
+PASS PtyReopen-no-transcript.TypeOK
+PASS PtyReopen-no-transcript.OneAgent
+PASS PtyReopen-no-transcript.OpenTabsComeBack
+PASS PtyReopen-no-transcript.ClosedStaysDown
+PASS PtyReopen-no-transcript.ResumesItsConversation
+FAIL PtyReopen-no-transcript.KeepsItsReply              # finding 20: a Restart of a conversation no row holds showed no reply
+FAIL PtyReopen-no-transcript.NeverBack                  # not a rule: must FAIL (an agent runs again after a restart)
+PASS PtyReopen-opencode.TypeOK
+PASS PtyReopen-opencode.OneAgent
+PASS PtyReopen-opencode.OpenTabsComeBack
+PASS PtyReopen-opencode.ClosedStaysDown
+PASS PtyReopen-opencode.ResumesItsConversation
+PASS PtyReopen-opencode.KeepsItsReply
+FAIL PtyReopen-opencode.NeverBack                       # not a rule: must FAIL (an agent runs again after a restart)
+PASS PtyReopen-tab-forgets.TypeOK
+FAIL PtyReopen-tab-forgets.OneAgent                     # finding 18: a desktop restart forgot a stopped agent's session, so Restart started fresh
+PASS PtyReopen-tab-forgets.OpenTabsComeBack
+FAIL PtyReopen-tab-forgets.ClosedStaysDown              # finding 18: a desktop restart forgot a stopped agent's session, so Restart started fresh
+FAIL PtyReopen-tab-forgets.ResumesItsConversation       # finding 18: a desktop restart forgot a stopped agent's session, so Restart started fresh
+PASS PtyReopen-tab-forgets.KeepsItsReply
+FAIL PtyReopen-tab-forgets.NeverBack                    # not a rule: must FAIL (an agent runs again after a restart)
 PASS PtyReopen-unlocked.TypeOK
 FAIL PtyReopen-unlocked.OneAgent                        # finding 15: the server's relaunch and the tab's Restart, unlocked
 PASS PtyReopen-unlocked.OpenTabsComeBack
-FAIL PtyReopen-unlocked.ClosedStaysDown                 # finding 15
-FAIL PtyReopen-unlocked.ResumesItsConversation          # finding 15
-FAIL PtyReopen-unlocked.KeepsItsReply                   # finding 15
+FAIL PtyReopen-unlocked.ClosedStaysDown                 # finding 15: the server's relaunch and the tab's Restart, unlocked
+FAIL PtyReopen-unlocked.ResumesItsConversation          # finding 15: the server's relaunch and the tab's Restart, unlocked
+FAIL PtyReopen-unlocked.KeepsItsReply                   # finding 15: the server's relaunch and the tab's Restart, unlocked
 FAIL PtyReopen-unlocked.NeverBack                       # not a rule: must FAIL (an agent runs again after a restart)
+PASS PtyReopen-unseen-fresh.TypeOK
+FAIL PtyReopen-unseen-fresh.OneAgent                    # finding 19: the server relaunched an opencode agent in a fresh conversation
+PASS PtyReopen-unseen-fresh.OpenTabsComeBack
+FAIL PtyReopen-unseen-fresh.ClosedStaysDown             # finding 19: the server relaunched an opencode agent in a fresh conversation
+FAIL PtyReopen-unseen-fresh.ResumesItsConversation      # finding 19: the server relaunched an opencode agent in a fresh conversation
+PASS PtyReopen-unseen-fresh.KeepsItsReply
+FAIL PtyReopen-unseen-fresh.NeverBack                   # not a rule: must FAIL (an agent runs again after a restart)

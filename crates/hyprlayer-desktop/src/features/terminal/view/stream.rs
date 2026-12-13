@@ -268,7 +268,9 @@ impl TerminalView {
                     pending.screen_changed = false;
                 }
                 self.link.stream = Some(stream);
-                self.session = session.or(self.session.take());
+                if let Some(session) = session {
+                    self.follow_session(&session, cx);
+                }
                 self.attaches += 1;
                 self.resumes += u64::from(resumed);
                 self.error = None;

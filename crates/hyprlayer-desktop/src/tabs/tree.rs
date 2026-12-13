@@ -58,6 +58,10 @@ pub struct TabSpec {
     /// A session tab opened before the server titled its session, which takes that title.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untitled: bool,
+    /// `ptyAgent.sessionId`: the provider session its PTY agent last reported, which a Restart
+    /// resumes once the agent has stopped, after this client restarts too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 /// Tauri's shell fields: what a tab picked, over its session's row and Settings.

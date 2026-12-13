@@ -660,13 +660,16 @@ impl TerminalService<'_> {
             .flat_map(|row| row.pending_tasks.iter().map(|t| t.id.clone()))
             .collect();
         let mut claude_tasks = None;
+        // A conversation no stored row holds (its agent exited) shows the reply its transcript ends on.
+        let rowless = resume_of.is_none() && superseded.is_none();
+        let mut transcript_reply = None;
         if session.resume {
             if let Some(sid) = provider_session_id.clone() {
                 let engine_id = engine.id.clone();
                 let home = self.home();
                 let claude_dir = self.runtime.paths.claude_config_dir.clone();
                 let wt = ws.worktree_path.clone();
-                let (prior_agy_ids, prior_claude_tail) = blocking(move || {
+                let (prior_agy_ids, prior_claude_tail, reply) = blocking(move || {
                     let agy_ids = if engine_id == ANTIGRAVITY_ENGINE {
                         let path = antigravity::brain_transcript_path(&home, &sid);
                         antigravity::open_task_ids_from_transcript(&path)
@@ -679,12 +682,24 @@ impl TerminalService<'_> {
                                 .map(|p| ClaudeTaskTail::from_existing(&p))
                         })
                         .flatten();
-                    Ok((agy_ids, claude_tail))
+                    let reply = rowless
+                        .then(|| {
+                            resume::rebuild_last_reply(
+                                &home,
+                                &claude_dir,
+                                Some(&wt),
+                                &engine_id,
+                                &sid,
+                            )
+                        })
+                        .flatten();
+                    Ok((agy_ids, claude_tail, reply))
                 })
                 .await
                 .unwrap_or_default();
                 dead_task_ids.extend(prior_agy_ids);
                 claude_tasks = prior_claude_tail;
+                transcript_reply = reply;
             }
         }
         let (superseded_working, superseded_tasks) = match &superseded_nudge {
@@ -695,7 +710,9 @@ impl TerminalService<'_> {
         // The conversation a launch resumes shows what it showed, under its own row or a replaced one's.
         let conversation = resume_of.as_ref().or(superseded.as_ref());
         let title = conversation.and_then(|row| row.title.clone());
-        let last_reply = conversation.and_then(|row| row.last_reply.clone());
+        let last_reply = conversation
+            .and_then(|row| row.last_reply.clone())
+            .or(transcript_reply);
         let last_reply_stale = conversation
             .is_some_and(|row| last_reply.is_some() && (row.last_reply_stale || row.working));
         let tasks = conversation.and_then(|row| row.tasks.clone());
@@ -1288,6 +1305,7 @@ impl TerminalService<'_> {
             .await?
             .map(|ws| ws.worktree_path);
         let home = self.home();
+        let codex_home = self.runtime.paths.codex_home.clone();
         let CaptureSessionRequest {
             engine_id,
             after_ms,
@@ -1296,7 +1314,7 @@ impl TerminalService<'_> {
         } = req;
         blocking(move || {
             Ok(match engine_id.as_str() {
-                "codex" => capture_codex(&home, worktree.as_deref(), after_ms, &exclude),
+                "codex" => capture_codex(&codex_home, worktree.as_deref(), after_ms, &exclude),
                 "antigravity" => {
                     capture_antigravity(&home, worktree.as_deref(), after_ms, &exclude)
                 }
@@ -1335,6 +1353,7 @@ impl TerminalService<'_> {
             .map(|ws| ws.worktree_path);
         let home = self.home();
         let claude_config_dir = self.runtime.paths.claude_config_dir.clone();
+        let codex_home = self.runtime.paths.codex_home.clone();
         let engine_id = req.engine_id;
         let session_id = req.session_id;
         blocking(move || {
@@ -1342,7 +1361,7 @@ impl TerminalService<'_> {
                 "claude-code" => {
                     claude_session_exists(&claude_config_dir, worktree.as_deref(), &session_id)
                 }
-                "codex" => codex_rollout_exists(&home, &session_id),
+                "codex" => codex_rollout_exists(&codex_home, &session_id),
                 "antigravity" => antigravity_brain_exists(&home, &session_id),
                 _ => false,
             })
@@ -1427,12 +1446,12 @@ fn codex_session_meta(file: &Path) -> Option<(String, String)> {
 }
 
 fn capture_codex(
-    home: &Path,
+    codex_home: &Path,
     worktree: Option<&str>,
     after_ms: f64,
     exclude: &[String],
 ) -> Option<String> {
-    let root = home.join(".codex").join("sessions");
+    let root = codex_home.join("sessions");
     let cutoff = after_ms - CAPTURE_SKEW_MS;
     let mut best: Option<(f64, String)> = None;
     for (file, mtime) in recent_jsonl(&root, 4, cutoff) {
@@ -1510,8 +1529,8 @@ fn claude_session_exists(config_dir: &Path, worktree: Option<&str>, session_id: 
     claude_session_path(config_dir, worktree, session_id).is_some()
 }
 
-fn codex_rollout_exists(home: &Path, session_id: &str) -> bool {
-    let root = home.join(".codex").join("sessions");
+fn codex_rollout_exists(codex_home: &Path, session_id: &str) -> bool {
+    let root = codex_home.join("sessions");
     recent_jsonl(&root, 4, 0.0).iter().any(|(p, _)| {
         p.file_name()
             .and_then(|n| n.to_str())

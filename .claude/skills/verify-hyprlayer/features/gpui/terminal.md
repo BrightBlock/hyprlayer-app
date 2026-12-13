@@ -53,9 +53,8 @@ The settings travel camelCase (`agentControl`, `binaryOverrides`). A new engine 
 - **Drive.** `{"op":"quit"}`, relaunch with the same `--profile-dir`, then `click workstreams:<id>`.
 - **Pass.**
   - A running agent: the tab keeps its key and `view.terminalId`, `view.attaches` is 1, and `view.screen` shows the agent.
-  - An ended agent: `view.error` is `terminal <T> has ended`.
+  - An ended agent: `view.error` is `terminal <T> has ended`. Its tab's saved spec (`<profile>/config/native-client-state.json`) keeps `"session":"<sid>"`, and `click status:restart` resumes it: `argv` has `--resume <sid>`, given the transcript the Restart drive's step 4 makes, and the new row's `lastReply` is the transcript's last reply.
   - A shell tab whose PTY ended opens a fresh shell.
-- **Known gap.** The provider session lives only in memory. After a client restart with a stopped agent, Restart starts a fresh conversation, because the desktop never reads `list_stopped_pty_agents`. Record what you see. Don't fail the restore on it: it's a product gap, not map drift.
 - **Reach.** here.
 
 ## Restore after a server restart (#429)
@@ -66,7 +65,8 @@ The settings travel camelCase (`agentControl`, `binaryOverrides`). A new engine 
   - The server log has `terminal <T1>: started claude-code in place` and `brought back 1 of 1 PTY agent(s)`.
   - `hooks.log` gets a second `SessionStart`. With PTY_CLAUDE, `argv` names the same session with `--session-id`, because the stub leaves no transcript to `--resume`. A real claude gets `--resume`.
   - An unhooked agent stays exited until Restart. A failed reopen is in `list_stopped_pty_agents`.
-- **Seen live (2026-12-12, PTY_CLAUDE, socket mode).** The client was back 1 s after `serve`. The tab kept its key with `attaches:2` and `exited:null`. The row came back `idle`, but with `lastReply:null`: the reply did not survive the server restart, and the screen repainted fresh. Report that as a finding, not drift.
+  - `lastReply` survives when the conversation is there to resume. PTY_CLAUDE leaves no transcript, so without the Restart drive's step 4 file the server starts it fresh under the same id (`started claude-code in place`, `--session-id`) with `lastReply:null`, as it should. With the file it logs `resumed` and keeps `lastReply`.
+  - An opencode row (PTY_CLAUDE as opencode's `command`; set its `provider_session_id` and `last_reply` in `<run>/srv/data/hyprlayer.db` while the server is down) comes back `resumed opencode in place` with `--session <sid>` and its `lastReply`.
 - **Reach.** here (PTY_CLAUDE).
 
 ## opencode tracking (#452) and codex idle (#464)

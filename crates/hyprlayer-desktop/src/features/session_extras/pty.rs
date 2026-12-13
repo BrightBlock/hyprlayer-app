@@ -6,7 +6,7 @@ use std::sync::Arc;
 use gpui::{App, Context, Entity, Focusable as _, WeakEntity, Window};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::codex::CodexModel;
-use hyprlayer_core::terminal::engines::harness_of;
+use hyprlayer_core::terminal::engines::{self, harness_of};
 use hyprlayer_models::{
     Harness, PermissionMode, PtyAgent, PtyAgentState, PtyControlOutcome, PtyLaunchSession,
 };
@@ -44,11 +44,6 @@ fn has_bypass(engine: &str) -> bool {
         engine,
         "claude-code" | "gemini" | "codex" | "antigravity" | "opencode"
     )
-}
-
-/// `engineChecksSessionOnDisk`.
-fn checks_disk(engine: &str) -> bool {
-    matches!(engine, "claude-code" | "codex" | "antigravity")
 }
 
 /// The focused tab's agent: its view when this tab launched it, and the server's row.
@@ -458,9 +453,9 @@ impl PtyControls {
             .as_ref()
             .is_some_and(|a| a.state != PtyAgentState::Starting);
         // A codex with no id starts on a fresh mint; `resume --last` could pick up another tab's session.
-        let mints = session.is_none() && hyprlayer_core::terminal::engines::mints_via_exec(&engine);
+        let mints = session.is_none() && engines::mints_via_exec(&engine);
         let resume = io.spawn(async move {
-            match session.filter(|_| checks_disk(&engine)) {
+            match session.filter(|_| engines::checks_session_on_disk(&engine)) {
                 _ if mints => false,
                 Some(sid) => client
                     .agent_session_exists(ws, engine, sid)

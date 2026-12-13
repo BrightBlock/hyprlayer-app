@@ -28,7 +28,7 @@ use crate::runtime::terminals::{
 };
 use crate::runtime::HyprlayerRuntime;
 use crate::store::{Db, PtyAgentRow, PtyAgentSync};
-use crate::terminal::{text, PtySession};
+use crate::terminal::{engines, text, PtySession};
 
 /// Restart resumes an agent gets without finishing a turn before it stays exited.
 pub(crate) const MAX_PTY_RESUMES: u32 = 3;
@@ -244,10 +244,15 @@ impl AgentControlService<'_> {
         })
     }
 
-    async fn on_disk(&self, row: &PtyAgentRow) -> Result<bool> {
+    /// Whether its conversation is there to resume: on disk, or, for an engine whose
+    /// conversations the server can't find, the one its agent last reported.
+    async fn resumable(&self, row: &PtyAgentRow) -> Result<bool> {
         let Some(session_id) = row.provider_session_id.clone() else {
             return Ok(false);
         };
+        if !engines::checks_session_on_disk(&row.engine_id) {
+            return Ok(true);
+        }
         self.runtime
             .terminals()
             .session_exists(SessionExistsRequest {
@@ -268,7 +273,7 @@ impl AgentControlService<'_> {
             ),
             None => None,
         };
-        let resume = self.on_disk(&row).await?;
+        let resume = self.resumable(&row).await?;
         if !resume && !user {
             self.runtime.pty_agents.forget(&row.terminal_id);
             return Err(denied(&format!(

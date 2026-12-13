@@ -75,6 +75,8 @@ pub struct TabUpdate {
     pub picks: Option<crate::tabs::tree::Picks>,
     pub mode: Option<hyprlayer_models::Stage>,
     pub nudge_dismissed: Option<bool>,
+    /// The provider session its PTY agent reported.
+    pub session: Option<String>,
 }
 
 /// What a kind's view asks of the tabs; applied in order on the shell's next render.
