@@ -1,6 +1,6 @@
 # Server restart on the host OS (GPUI)
 
-"Start servers at login" installs the server as a login service, through the platform's own manager: a systemd user unit on Linux, a LaunchAgent on macOS, and on Windows the `Run` key today. The service restarts only a server that died on a signal (`Restart=on-abnormal`, launchd's `KeepAlive.Crashed`). A clean stop stays stopped. <!-- src: crates/hyprlayer-client/src/autostart/mod.rs:1 -->
+"Start servers at login" installs the server as a login service, through the platform's own manager: a systemd user unit on Linux, a LaunchAgent on macOS, and a logon task on Windows (#472). The service restarts only a server that died on a signal (`Restart=on-abnormal`, launchd's `KeepAlive.Crashed`); on Windows `start.cmd` restarts it after any end but a clean stop or a lost profile lock. A clean stop stays stopped. <!-- src: crates/hyprlayer-client/src/autostart/mod.rs:1 -->
 
 Every capture here gets [the visual checklist](README.md#visual-checklist). This is the one feature that runs a server on the machine itself instead of in a container, because the service under test is the machine's own. Every step below keeps it on a throwaway `--profile-dir` profile with its own service name (#438), never the user's profile or unit.
 
@@ -88,14 +88,19 @@ Run it after the last step, and on any failure, before anything else:
 - **Cleanup (mandatory).** Switch off in the app. Then `launchctl bootout gui/$(id -u)/$L`. Check `~/Library/LaunchAgents/$L.plist` is gone, and remove it if not. `launchctl print gui/$(id -u)/$L` must fail.
 
 ## Windows (the test host over ssh)
-- **Reach.** The host is `HL_WINDOWS_HOST` from the hosts file. If it is down, report not checked. Follow the Windows rules in SKILL.md: `hlwin.exe` starts, the idle gate, and stop only pids it printed.
-- **On main today.** The `Run` key starts `start.cmd` at logon only, and nothing restarts a crashed server.
-  - Check the `Run` value with `reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v <service name>`, and `start.cmd`'s contents.
-  - Run `start.cmd` through `wrun start` and check that it serves (`listening on` in the server log).
-  - Report "restart after a crash" as not supported on Windows, not as a failure.
-- **Once autostart moves to a Task Scheduler task with restart-on-failure** (a pending PR):
-  1. `schtasks /Query /TN <per-profile name> /XML` shows the logon trigger, the action running `start.cmd`, and `RestartOnFailure` with its interval and count.
-  2. `schtasks /Run /TN <name>`. The server serves.
-  3. `taskkill /F /PID <server pid>`. It restarts within the interval.
-  4. A clean stop (`hyprlayer-server stop` with the profile's three dirs) doesn't restart it.
-- **Cleanup (mandatory).** Switch off in the app. Then check that `schtasks /Query /TN <name>` fails, and that there is no `Run` value: `reg query … /v <name>` fails.
+- **Reach.** The host is `HL_WINDOWS_HOST` from the hosts file. If it is down, report not checked. Follow the Windows rules in SKILL.md: start through `hlwin.exe`, keep to the idle gate, and stop only pids it printed. The client is a release exe with the bridge, built on the box (`live-build.ps1`), on a throwaway `--profile-dir`.
+- **How it restarts (#472).** Enabling registers a per-profile logon task. Its name is the same service name as above, `<identifier>.<hash>.server`. It runs `conhost --headless cmd /d /c "<profile>\data\server-autostart\start.cmd"`. The task registration step is the one that writes it, with `schtasks /Create /TN <name> /XML <data>\server-autostart\task.xml /F`, whenever the definition changes or the task is missing. Task Scheduler itself never restarts on an exit code; `start.cmd` does that:
+  - On exit 0 (a clean stop), it stops.
+  - On exit 1 with a `runtime_in_use` line in `<log dir>\autostart-stderr.log` (the desktop's own server holds the profile lock), it stops.
+  - On anything else, a kill included, it waits 60 s and starts the binary named in `target` again.
+- **Drive.** Turn the switch on in the client, then quit the client and stop its own server, so only the task's server runs.
+  1. `schtasks /Query /TN <name> /XML` shows a logon trigger for this user, and an action of `conhost.exe` with `--headless cmd /d /c` and this profile's `start.cmd`. Read `start.cmd`: its `set "HYPRLAYER_APP_*_DIR=…"` lines name this profile's dirs.
+  2. `schtasks /Run /TN <name>`. The server serves: `listening on` appears in its log, and `schtasks /Query /TN <name> /V /FO LIST` reads `Running`.
+  3. `taskkill /F /PID <server pid>`, using the pid of the `hyprlayer-server.exe` under this profile, from `procs.ps1`. A new server pid appears within about 60 s, and the task stays `Running`. Relaunch the client: it attaches with no spawn.
+  4. A clean stop (`hyprlayer-server stop` with this profile's three `HYPRLAYER_APP_*_DIR`) doesn't restart it: after 90 s, no server runs and the task isn't `Running`.
+- **Cleanup (mandatory).** Turn the switch off in the app. Then check:
+  - `schtasks /Query /TN <name>` fails.
+  - `reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v <name>` fails.
+  - `<profile>\data\server-autostart` is gone.
+  - No server under this profile runs. If one does, stop it by its pid, with `stop.ps1`.
+  If the app can't turn it off, run `schtasks /Delete /TN <name> /F` and remove the dir yourself.

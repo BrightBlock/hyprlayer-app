@@ -2,7 +2,7 @@
 
 One file per area. Each `##` is a feature, with a drive path, a functional pass condition, a visual note and a reach. Launch, the drive bridge and `container.sh` are in [SKILL.md](../../SKILL.md#the-gpui-client-hyprlayer-native). The Tauri map, [../README.md](../README.md), is for the Tauri app only. Don't use it for GPUI.
 
-Synced with main at #469.
+Synced with main at #472.
 
 | File | Features | Covers |
 |---|---|---|
@@ -58,7 +58,7 @@ Not reachable here (the not-checked list):
 | Feature or part | Needs |
 |---|---|
 | host-restart: macOS (launchd) | macos: the Mac over ssh, in a scratch dir |
-| host-restart: Windows (Run key today, Task Scheduler once its PR lands) | windows: the test host. Not checked if it's down |
+| host-restart: Windows (logon task, with `start.cmd` restarting after a crash, #472) | windows: the test host. Not checked if it's down |
 | shell: the real Full Disk Access probe | macos. The env override is here |
 | shell: the macOS app menu (`cmd-h`, Help → Copy Diagnostics) | macos |
 | shell: an update offer and self-install | shared (feed), plus macos or windows for the install |
