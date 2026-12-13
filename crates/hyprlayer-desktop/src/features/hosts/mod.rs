@@ -177,6 +177,18 @@ pub struct AutostartState {
     pub status: autostart::Status,
 }
 
+/// Which server the autostart switch reaches from this client.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AutostartTarget {
+    ThisMachine,
+    /// A host's server, by its label.
+    Host(String),
+    /// Attached to another profile's server, by its name; that profile's app owns its service.
+    OtherProfile(String),
+    /// This launch installs no service: a debug build, or `HYPRLAYER_NO_AUTOSTART` is set.
+    NoService,
+}
+
 /// A queued `hosts.json` write waiting its turn so concurrent saves never race on disk.
 struct PendingSave {
     file: HostsFile,
@@ -273,12 +285,16 @@ impl Hosts {
         this
     }
 
-    /// `None` until the launch attempt reports, as `connection_status` has no data yet.
-    /// The label of the host whose server this client talks to; `None` for this machine's.
-    pub fn connected_host(&self, cx: &App) -> Option<String> {
-        match self.connection.read(cx).target() {
-            Target::Remote(host) => Some(host.label.clone()),
-            Target::Own | Target::LocalProfile(_) => None,
+    /// The server whose start at login the autostart switch decides, per `apply_autostart`.
+    pub fn autostart_target(&self, cx: &App) -> AutostartTarget {
+        let c = self.connection.read(cx);
+        match (c.target(), c.config().autostart.is_some()) {
+            (Target::LocalProfile(dir), _) => {
+                AutostartTarget::OtherProfile(hosts::server_name(dir))
+            }
+            (_, false) => AutostartTarget::NoService,
+            (Target::Own, true) => AutostartTarget::ThisMachine,
+            (Target::Remote(host), true) => AutostartTarget::Host(host.label.clone()),
         }
     }
 

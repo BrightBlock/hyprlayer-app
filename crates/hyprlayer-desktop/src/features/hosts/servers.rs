@@ -32,7 +32,7 @@ use super::widgets::{
     card, error_note, field, icon_button, label, remedy, spinner, text, work_status, Button,
     Variant,
 };
-use super::{AutostartState, Hosts};
+use super::{AutostartState, AutostartTarget, Hosts};
 use crate::keymap::Dismiss;
 
 struct Fields {
@@ -267,7 +267,7 @@ impl ServersPage {
             })).collect::<Vec<_>>(),
             "autostart": {
                 "on": h.autostart_on,
-                "detail": autostart_detail(h.autostart_on, h.connected_host(cx).as_deref(), h.autostart.as_ref()),
+                "detail": autostart_detail(h.autostart_on, &h.autostart_target(cx), h.autostart.as_ref()),
             },
         })
     }
@@ -275,7 +275,7 @@ impl ServersPage {
     fn render_autostart(&self, cx: &mut Context<Self>) -> AnyElement {
         let h = self.hosts.read(cx);
         let on = h.autostart_on;
-        let detail = autostart_detail(on, h.connected_host(cx).as_deref(), h.autostart.as_ref());
+        let detail = autostart_detail(on, &h.autostart_target(cx), h.autostart.as_ref());
         let hosts = self.hosts.clone();
         let flip = click(move |_, cx| hosts.update(cx, |h, cx| h.set_autostart(!on, cx)));
         card(cx)
@@ -748,29 +748,51 @@ impl Render for ServersPage {
 
 const PICK_UP: &str = "and agents that were working pick up where they stopped";
 
-/// What the autostart switch says under its title, for the server connected: `host` is its
-/// host's label, `None` for this machine's. `state` speaks only for the server it was applied to.
-fn autostart_detail(on: bool, host: Option<&str>, state: Option<&AutostartState>) -> String {
+/// What the autostart switch says under its title, for the server `target` names. `state`
+/// speaks only for the server it was applied to.
+fn autostart_detail(on: bool, target: &AutostartTarget, state: Option<&AutostartState>) -> String {
+    let host = match target {
+        AutostartTarget::Host(label) => Some(label.as_str()),
+        _ => None,
+    };
     let status = state
         .filter(|s| s.host.as_deref() == host)
         .map(|s| &s.status);
-    match (on, host, status) {
+    match (on, target, status) {
+        (_, AutostartTarget::OtherProfile(name), _) => format!(
+            "This app is attached to {name}, another profile's server, and doesn't change \
+             how it starts. The switch applies to this profile's own servers."
+        ),
         (false, _, _) => "Your servers start when Hyprlayer opens.".into(),
-        (true, None, Some(AutostartStatus::Unavailable(why))) => {
+        (true, AutostartTarget::NoService, _) => {
+            "This launch installs no login service, so your servers start when Hyprlayer opens."
+                .into()
+        }
+        (true, AutostartTarget::ThisMachine, Some(AutostartStatus::Unavailable(why))) => {
             format!("This machine's server can't start at login: {why}.")
         }
-        (true, None, _) => format!("This machine's server starts when you log in, {PICK_UP}."),
-        (true, Some(host), Some(AutostartStatus::Unavailable(why))) => {
+        (true, AutostartTarget::ThisMachine, _) => {
+            format!("This machine's server starts when you log in, {PICK_UP}.")
+        }
+        (true, AutostartTarget::Host(host), Some(AutostartStatus::Unavailable(why))) => {
             format!("{host}'s server can't start on its own: {why}.")
         }
-        (true, Some(host), Some(AutostartStatus::AtLogin { remedy: Some(fix) })) => format!(
-            "{host}'s server starts when you log in there. To start it when {host} boots, \
-             run `{fix}` there."
-        ),
-        (true, Some(host), Some(AutostartStatus::AtLogin { remedy: None })) => {
+        (
+            true,
+            AutostartTarget::Host(host),
+            Some(AutostartStatus::AtLogin { remedy: Some(fix) }),
+        ) => {
+            format!(
+                "{host}'s server starts when you log in there. To start it when {host} boots, \
+                 run `{fix}` there."
+            )
+        }
+        (true, AutostartTarget::Host(host), Some(AutostartStatus::AtLogin { remedy: None })) => {
             format!("{host}'s server starts when you log in there, {PICK_UP}.")
         }
-        (true, Some(host), _) => format!("{host}'s server starts when {host} boots, {PICK_UP}."),
+        (true, AutostartTarget::Host(host), _) => {
+            format!("{host}'s server starts when {host} boots, {PICK_UP}.")
+        }
     }
 }
 

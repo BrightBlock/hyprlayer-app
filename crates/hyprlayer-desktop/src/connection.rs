@@ -505,7 +505,11 @@ async fn attach(
     // The handshake passed but the first request did not: a build this app cannot talk to.
     if let Err(e) = root {
         if e.code == "server_disconnected" {
-            return Err(supervisor::incompatible_server_error().into());
+            return Err(supervisor::incompatible_server_error(match &config.target {
+                Target::LocalProfile(data) => data,
+                Target::Own | Target::Remote(_) => &config.paths.data,
+            })
+            .into());
         }
         log::warn!("could not fetch the worktree root: {}", e.message);
     }
