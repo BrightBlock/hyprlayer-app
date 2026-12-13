@@ -73,7 +73,16 @@ the same) and the same rule names, so each rule is checked per provider.
   `pending_tasks` and `resumes` as `pty_agents::next_saved` writes them: a
   turn's end zeroes `resumes` only once no task is pending, and a restart
   resumes an agent that was mid-turn or waiting on background work
-  (`PtyAgentRow::needs_restart_resume`, since #342).
+  (`PtyAgentRow::needs_restart_resume`, since #342). An ended agent's process
+  still holds the conversation until it has exited (`dying`): codex 0.174 takes
+  `$CODEX_HOME/thread-writer-locks/<thread>.lock` with `flock` in the process
+  that loads the thread, an app-server `release` only SIGTERMs (its
+  `STOP_GRACE` SIGKILL follows), or an embedded TUI. `Dies` is that exit.
+  Every resuming launch first waits in `PtyAgents::let_go` for the thread's
+  ended holders (`launch_agent`, right after `supersede`), and a new server's
+  `prune_app_servers` waits for the app-servers it reaps. `PtyResume-nowait.cfg`
+  (`WaitsForExit = FALSE`) is the design before that wait, and breaks
+  `NoResumeOverHeld`.
 - `SessionSync.tla` covers one desktop following one session's log: the actor
   storing events under consecutive seqs, `LiveAttachment::deliver` and its
   `Lagged` slot, `forward_session`'s re-attach, and the desktop's
@@ -119,6 +128,7 @@ first eight; "the harness" is claude, codex or OpenCode.
 | `PtyResume.NoDoubleResume` | No conversation ever has two live PTY processes: the startup pass, a spawner's message, a desktop relaunch, a person's Restart and a tab close all take the terminal's resume lock, a resume finds a live agent live, and a desktop's relaunch ends the stored agent before it launches its own. | Two claudes write to one conversation and worktree, each thinking it owns the task. |
 | `PtyResume.ResumeBounded` | A restart resumes a PTY agent at most `MAX_PTY_RESUMES` (3) times before it finishes a turn or a person relaunches it. | A crash loop: every restart brings the agent that kills the server back. |
 | `PtyResume.NoResumeWhenArchived` | No resume starts a PTY agent in an archived workstream. | An archived workstream's agent comes back and works in a worktree the user put away. |
+| `PtyResume.NoResumeOverHeld` | No resume launches while an ended process still holds the conversation: a desktop's relaunch, a person's Restart, a spawner's message and the startup pass all wait for it to exit. | A tab's Restart lands on codex's "This conversation is open in another app" and loads nothing until you press `r`. |
 | `PtyResume.NoResumeOfIdle` | A restart resumes only a PTY agent that was mid-turn, waiting on background tasks, or still owed its nudge; an idle or finished one stays exited with its Restart button. | Every idle agent tab restarts on its own after each server restart. |
 | `SessionSync.NoSkippedSeq` | The desktop never folds in a seq with an earlier one missing. | A turn silently missing from the transcript. |
 | `SessionSync.ReopenShowsTurn` | Once everything has landed, a desktop that has the session open, with nothing held, shows a turn working exactly when the actor has one open, including after a reopen whose replay carried no row. | A reloaded desktop shows a running turn as idle until it ends: no Stop, and a send goes out as a new prompt instead of queueing. |
@@ -180,7 +190,7 @@ With `AgentAnswer` (and PtyResume's background tasks) added at 9d36afc67ae2ea3f0
 a 32-core Linux host with `TLC_WORKERS=12`: `SessionTurns` 23 min, `OpenCodeTurns` 19 min.
 Distinct states in each model's passing run: `SessionTurns` 581.2 M,
 `CodexTurns` 4.62 M, `OpenCodeTurns` 523.4 M (`-stop` 4.95 M, `-death` 1,363),
-`SessionSync` 52.0 M (`-restart` 106.0 M), `RestartWake` 251, `PtyResume` 208.8 k.
+`SessionSync` 52.0 M (`-restart` 106.0 M), `RestartWake` 251, `PtyResume` 276.2 k (with `dying`).
 At ad230052d `CodexTurns`'s `-compact` and `-agentcompact` configs were added
 (5.09 M and 5.17 M distinct states, about 23 s each with 4 workers; the main
 config is unchanged at 4.62 M).

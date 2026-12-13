@@ -1,5 +1,6 @@
 interface Vars {
   procs: number;
+  dying: boolean;
   row: string;
   working: boolean;
   tasks: boolean;
@@ -14,8 +15,9 @@ export const state = (v: Vars) => {
   const live = v.procs === 0 ? "no process" : v.procs === 1 ? "one process" : `${v.procs} processes`;
   const row = v.row === "stored" ? (v.working ? "stored mid-turn" : v.tasks ? "stored waiting on background tasks" : "stored idle") : "no row";
   const lock = v.lock === "none" ? "" : `, ${v.lock} holds the lock`;
+  const held = v.dying ? ", an ended codex still holds the conversation" : "";
   const ws = v.archived ? ", workstream archived" : "";
-  return `${live}, ${row}, ${v.resumes} resumes${lock}${ws}`;
+  return `${live}${held}, ${row}, ${v.resumes} resumes${lock}${ws}`;
 };
 
 export const group = (v: Vars) => (v.archived ? "archived" : "active");
@@ -28,6 +30,7 @@ const labels: Record<string, string> = {
   TaskStart: "the turn starts a background task",
   TaskDone: "the background task stops",
   ExitsOnItsOwn: "the agent exits while the server runs",
+  Dies: "the ended codex exits and lets go of the conversation",
   Restart: "the server restarts",
   PassCheck: "the startup pass looks at the row",
   PassLock: "the startup pass takes the terminal's lock",

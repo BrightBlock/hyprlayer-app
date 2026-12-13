@@ -827,6 +827,17 @@ impl PtySession {
         }
         self.sizing.ring.inner.lock().unwrap().exited.is_some()
     }
+
+    /// Returns once the child has exited and its output is on the screen.
+    pub async fn wait_exited(&self) {
+        let ring = &self.sizing.ring;
+        let mut tail = ring.tail_tx.subscribe();
+        while ring.inner.lock().unwrap().exited.is_none() {
+            if tail.changed().await.is_err() {
+                return;
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
