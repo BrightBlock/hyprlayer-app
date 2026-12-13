@@ -230,7 +230,10 @@ impl BinaryResolver {
         let generation = self.generation.load(Ordering::SeqCst);
         let file = self.fingerprint(kind).await;
         let status = self.probe(kind).await;
-        if generation == self.generation.load(Ordering::SeqCst) {
+        // A runnable file that printed no version is a failed probe (a timeout, a shim with no
+        // version set), not an answer: caching it would refuse a version floor until redetect.
+        let answered = status.path.is_none() || status.version.is_some();
+        if answered && generation == self.generation.load(Ordering::SeqCst) {
             let probed = Probed {
                 status: status.clone(),
                 file,

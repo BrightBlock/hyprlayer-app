@@ -195,6 +195,8 @@ pub struct Ctx {
     pub page: WeakEntity<SettingsPage>,
     pub menus: Entity<Menus>,
     pub updates: Entity<crate::update::Updates>,
+    /// The page body's scroller, so a section can bring what it just opened into view.
+    pub scroll: gpui::ScrollHandle,
 }
 
 /// A section's page and its slice of the drive bridge's `state`.
@@ -257,6 +259,7 @@ impl SettingsPage {
                 page: cx.weak_entity(),
                 menus,
                 updates,
+                scroll: gpui::ScrollHandle::new(),
             },
             section: Section::General,
             harness: HarnessTab::Claude,
@@ -475,6 +478,7 @@ impl Render for SettingsPage {
                     .min_w_0()
                     .h_full()
                     .overflow_y_scroll()
+                    .track_scroll(&self.ctx.scroll)
                     .child(
                         div()
                             .mx_auto()

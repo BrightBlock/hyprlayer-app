@@ -310,7 +310,10 @@ impl LeadDockView {
             .view()
             .map_or(0, |s| s.agent_control.lead().max_live_children);
         let stat_rows = vec![
-            ("Agents", format!("{}/{max}", lead.live_children)),
+            (
+                "Spawned agents",
+                format!("{} live · max {max}", lead.live_children),
+            ),
             ("Workstreams", others.len().to_string()),
             (
                 "Open PRs",
