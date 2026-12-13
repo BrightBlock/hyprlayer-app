@@ -15,7 +15,7 @@ use tokio::sync::broadcast;
 use super::claude_tasks::ClaudeTaskTail;
 use super::codex_remote::CodexRemote;
 use super::links::AgentLinks;
-use super::pty_controls::{codex_open_elsewhere, codex_ready, footer_mode, ready};
+use super::pty_controls::{codex_dialog, codex_open_elsewhere, codex_ready, footer_mode, ready};
 use super::rollout::RolloutTail;
 use super::TokenGuard;
 use crate::codex::protocol::plan_events;
@@ -108,8 +108,9 @@ struct Entry {
     trailing: bool,
     /// An agent's paste the hooks haven't acknowledged yet; until then the agent reads as working.
     prompt_owed_until: Option<Instant>,
-    /// claude is at a prompt it shows before its session starts, as its folder-trust one.
-    startup_prompt: bool,
+    /// At a prompt it shows before its first turn, as its folder-trust one: the state the prompt
+    /// covers, which an answer goes back to.
+    startup_prompt: Option<PtyAgentState>,
     /// While a title is being generated, so a later prompt doesn't start a second.
     title_busy: bool,
     title_tries: u8,
@@ -484,7 +485,7 @@ impl PtyAgents {
                 emitted_at: None,
                 trailing: false,
                 prompt_owed_until: None,
-                startup_prompt: false,
+                startup_prompt: None,
                 title_busy: false,
                 title_tries: 0,
                 rollout: Arc::default(),
@@ -810,11 +811,13 @@ impl PtyAgents {
     /// resume, so its composer on screen is the TUI up: `Starting` goes `Idle`. A resume over its
     /// app-server waits for the loaded thread instead (`composer_idles` false), and its TUI draws
     /// the composer before it learns the thread is held. Until either, a thread another process
-    /// holds asks the person to retry it.
+    /// holds asks the person to retry it. Until its first turn, a dialog codex draws over the
+    /// composer (folder trust, hook review, update) is a prompt for the person, as the composer
+    /// shows only a moment before it; the composer back is the dialog answered.
     pub(crate) fn watch_codex_tui(self: &Arc<Self>, terminal_id: &str, composer_idles: bool) {
-        let Some((screen, remote)) = lock(&self.entries)
+        let Some((screen, remote, input)) = lock(&self.entries)
             .get(terminal_id)
-            .map(|e| (e.session.screen(), e.remote.clone()))
+            .map(|e| (e.session.screen(), e.remote.clone(), e.input.clone()))
         else {
             return;
         };
@@ -823,7 +826,10 @@ impl PtyAgents {
         tokio::spawn(async move {
             let deadline = Instant::now() + COMPOSER_WAIT;
             let mut held_elsewhere = false;
-            while agents.starting(&id) && Instant::now() < deadline {
+            while let Some(prompting) = agents.before_first_turn(&id) {
+                if !prompting && Instant::now() >= deadline {
+                    break;
+                }
                 let rows = screen.rows();
                 let elsewhere = rows.as_deref().is_some_and(codex_open_elsewhere);
                 if elsewhere != held_elsewhere {
@@ -834,20 +840,35 @@ impl PtyAgents {
                         remote.subscribe();
                     }
                 }
-                if composer_idles && rows.as_deref().is_some_and(codex_ready) {
+                let composer = rows.as_deref().is_some_and(codex_ready);
+                // A picker the app is driving, or the resume's own Esc on the hook review.
+                let ours = input.try_lock().is_err();
+                let dialog = !ours
+                    && rows
+                        .as_deref()
+                        .is_some_and(|rows| codex_dialog(rows) && !dismissed_by_resume(rows));
+                if dialog || composer {
+                    agents.startup_prompt(&id, dialog);
+                }
+                if composer_idles && composer {
                     agents.tui_up(&id);
-                    return;
                 }
                 tokio::time::sleep(COMPOSER_POLL).await;
             }
         });
     }
 
-    /// Still coming up: `Starting`, or at a prompt it shows before its session starts.
-    fn starting(&self, terminal_id: &str) -> bool {
+    /// Before codex's first hook, while it comes up or idles at its composer: whether a startup
+    /// prompt shows. `None` once a hook came, it exited, or the entry went.
+    fn before_first_turn(&self, terminal_id: &str) -> Option<bool> {
         lock(&self.entries)
             .get(terminal_id)
-            .is_some_and(|e| e.agent.state == PtyAgentState::Starting || e.startup_prompt)
+            .filter(|e| e.signals == 0)
+            .filter(|e| {
+                e.startup_prompt.is_some()
+                    || matches!(e.agent.state, PtyAgentState::Starting | PtyAgentState::Idle)
+            })
+            .map(|e| e.startup_prompt.is_some())
     }
 
     /// The composer shows, so no startup prompt is over it any more either.
@@ -855,27 +876,35 @@ impl PtyAgents {
         let mut entries = lock(&self.entries);
         let Some(entry) = entries.get_mut(terminal_id).filter(|e| {
             e.agent.state == PtyAgentState::Starting
-                || (e.startup_prompt && e.agent.state == PtyAgentState::AwaitingPermission)
+                || (e.startup_prompt.is_some()
+                    && e.agent.state == PtyAgentState::AwaitingPermission)
         }) else {
             return;
         };
         let before = entry.agent.clone();
-        entry.startup_prompt = false;
+        entry.startup_prompt = None;
         entry.agent.state = PtyAgentState::Idle;
         self.publish(entry, terminal_id, &before);
     }
 
+    /// A prompt before the first turn shows or went. It covers `Starting`, or a codex idle at its
+    /// composer before any hook (codex draws its dialogs over the composer it drew first).
     pub(crate) fn startup_prompt(self: &Arc<Self>, terminal_id: &str, showing: bool) {
         let mut entries = lock(&self.entries);
         let Some(entry) = entries.get_mut(terminal_id) else {
             return;
         };
         let before = entry.agent.clone();
-        if showing && entry.agent.state == PtyAgentState::Starting {
-            entry.startup_prompt = true;
+        let state = entry.agent.state;
+        let covers = state == PtyAgentState::Starting
+            || (state == PtyAgentState::Idle && entry.signals == 0);
+        if showing && covers && entry.startup_prompt.is_none() {
+            entry.startup_prompt = Some(state);
             entry.agent.state = PtyAgentState::AwaitingPermission;
-        } else if !showing && std::mem::take(&mut entry.startup_prompt) {
-            unprompt(&mut entry.agent);
+        } else if !showing {
+            if let Some(under) = entry.startup_prompt.take() {
+                unprompt(&mut entry.agent, under);
+            }
         }
         self.publish(entry, terminal_id, &before);
     }
@@ -900,8 +929,8 @@ impl PtyAgents {
         }
         let before = entry.agent.clone();
         let tasks_before = entry.pending_tasks.clone();
-        if std::mem::take(&mut entry.startup_prompt) {
-            unprompt(&mut entry.agent);
+        if let Some(under) = entry.startup_prompt.take() {
+            unprompt(&mut entry.agent, under);
         }
         let remote = entry.remote.clone();
         fold(
@@ -1615,11 +1644,11 @@ pub(super) fn asking(state: PtyAgentState) -> bool {
     )
 }
 
-/// The ask on screen was answered: a startup prompt goes back to `Starting`, for `SessionStart`
-/// to idle it, and any other leaves the turn running.
+/// The ask on screen was answered: a startup prompt goes back to what it covered, `Starting` for
+/// `SessionStart` to idle, and any other leaves the turn running.
 fn close_ask(entry: &mut Entry) {
-    if std::mem::take(&mut entry.startup_prompt) {
-        unprompt(&mut entry.agent);
+    if let Some(under) = entry.startup_prompt.take() {
+        unprompt(&mut entry.agent, under);
     } else {
         entry.asks.clear();
         entry.agent.state = PtyAgentState::Working;
@@ -1627,10 +1656,21 @@ fn close_ask(entry: &mut Entry) {
 }
 
 /// A settle may have idled it since.
-fn unprompt(agent: &mut PtyAgent) {
+fn unprompt(agent: &mut PtyAgent, under: PtyAgentState) {
     if agent.state == PtyAgentState::AwaitingPermission {
-        agent.state = PtyAgentState::Starting;
+        agent.state = under;
     }
+}
+
+/// The hook review a resume over the app-server dismisses itself (`skip_hook_review`).
+#[cfg(unix)]
+fn dismissed_by_resume(rows: &[String]) -> bool {
+    super::codex_remote::hook_review(rows)
+}
+
+#[cfg(not(unix))]
+fn dismissed_by_resume(_rows: &[String]) -> bool {
+    false
 }
 
 /// Whether a screen shows the agent's input box.
