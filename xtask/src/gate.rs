@@ -102,7 +102,7 @@ pub fn run(config: &Config, force: bool) -> Result<()> {
         // Before the sync, which would rewrite the tree under a gate already running from this checkout.
         host.probe(root)?;
         let (host, tree) = host.sync(root)?;
-        host.run_in(root, &tree, "cargo xtask gate --here")?;
+        host.run_in(&tree, "cargo xtask gate --here")?;
     } else {
         here(root)?;
     }
@@ -541,16 +541,17 @@ impl TestHost {
         Ok((me, at))
     }
 
-    /// Runs `command` in the synced tree with cargo and mise.toml's Zig on PATH, on a connection of its own.
-    pub fn run_in(&self, root: &Path, tree: &str, command: &str) -> Result<()> {
-        let mise = std::fs::read_to_string(root.join("mise.toml"))?;
-        let zig = mise
-            .lines()
-            .find_map(|l| l.strip_prefix("zig = \"").and_then(|r| r.strip_suffix('"')))
-            .context("no zig pin in mise.toml")?;
+    /// Runs `command` in the synced tree on a connection of its own, with cargo and mise.toml's Zig on PATH by
+    /// the synced scripts/zig.sh's hl_toolchain, which finds them when the session's PATH has no mise, and
+    /// fails naming what it could not find. Under bash whatever the login shell: base64 passes any shell intact.
+    pub fn run_in(&self, tree: &str, command: &str) -> Result<()> {
+        let script = format!(
+            "cd '{tree}' || exit 1\n. scripts/zig.sh && hl_toolchain \"$PWD\" || exit 1\n{command}\n"
+        );
         self.ssh(false)
             .arg(format!(
-                "cd {tree} && export PATH=$HOME/.cargo/bin:$(mise where zig@{zig}):$PATH && {command}"
+                "bash -c \"$(echo {} | base64 -d)\"",
+                base64_of(&script)
             ))
             .run()
     }

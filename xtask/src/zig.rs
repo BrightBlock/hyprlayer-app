@@ -24,11 +24,9 @@ pub fn setup(root: &Path) -> Result<()> {
         Some(zig) => zig,
         None if version(Path::new("zig")) == pin => PathBuf::from("zig"),
         None => {
-            let dir = Cmd::new("mise")
-                .args(["where", &format!("zig@{pin}")])
-                .read()
-                .map(PathBuf::from)
-                .with_context(|| format!("Zig {pin} (mise.toml's pin) is not installed: run `mise install zig@{pin}`, or set ZIG"))?;
+            let dir = mise_zig_dir(&pin).with_context(|| {
+                format!("Zig {pin} (mise.toml's pin) is not installed: ZIG is unset, no Zig {pin} is on PATH, and mise has none or is not found. Run `mise install zig@{pin}`, or set ZIG")
+            })?;
             let bin = if dir.join("bin/zig").exists() {
                 dir.join("bin")
             } else {
@@ -66,4 +64,36 @@ pub fn setup(root: &Path) -> Result<()> {
             std::fs::copy(&p, cache.join(p.file_name().expect("a file name"))).map(drop)
         })?;
     Ok(())
+}
+
+/// Where mise installed Zig `pin`: `mise where`, with mise found off PATH too (a plain ssh session often lacks
+/// it), else mise's install dir when mise itself is not found. scripts/zig.sh's hl_zig_dir does the same.
+fn mise_zig_dir(pin: &str) -> Option<PathBuf> {
+    let home = crate::config::home();
+    let mise = env("MISE_INSTALL_PATH")
+        .map(PathBuf::from)
+        .into_iter()
+        .chain(crate::cmd::have("mise").then(|| PathBuf::from("mise")))
+        .chain([
+            home.join(".local/bin/mise"),
+            home.join(".local/share/mise/bin/mise"),
+            PathBuf::from("/usr/local/bin/mise"),
+            PathBuf::from("/opt/homebrew/bin/mise"),
+        ])
+        .find(|m| m == Path::new("mise") || m.is_file());
+    match mise {
+        Some(mise) => Cmd::new(mise.to_string_lossy())
+            .args(["where", &format!("zig@{pin}")])
+            .read()
+            .ok()
+            .map(PathBuf::from),
+        None => Some(
+            env("MISE_DATA_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".local/share/mise"))
+                .join("installs/zig")
+                .join(pin),
+        )
+        .filter(|dir| dir.is_dir()),
+    }
 }
