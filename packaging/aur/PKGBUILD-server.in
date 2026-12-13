@@ -4,7 +4,7 @@ pkgver=@VERSION@
 pkgrel=1
 pkgdesc="Hyprlayer runtime as a headless server, reached over a local socket or SSH"
 arch=('x86_64')
-url="https://brightblock.ai/hyprlayer"
+url="https://www.hyprlayer.dev"
 license=('LicenseRef-proprietary')
 # Deliberately no webkit2gtk/gtk3: a headless host runs this without a desktop.
 depends=('git')
