@@ -668,6 +668,7 @@ impl TerminalService<'_> {
                 let engine_id = engine.id.clone();
                 let home = self.home();
                 let claude_dir = self.runtime.paths.claude_config_dir.clone();
+                let dirs = resume::TranscriptDirs::of(self.runtime);
                 let wt = ws.worktree_path.clone();
                 let (prior_agy_ids, prior_claude_tail, reply) = blocking(move || {
                     let agy_ids = if engine_id == ANTIGRAVITY_ENGINE {
@@ -683,15 +684,7 @@ impl TerminalService<'_> {
                         })
                         .flatten();
                     let reply = rowless
-                        .then(|| {
-                            resume::rebuild_last_reply(
-                                &home,
-                                &claude_dir,
-                                Some(&wt),
-                                &engine_id,
-                                &sid,
-                            )
-                        })
+                        .then(|| resume::rebuild_last_reply(&dirs, Some(&wt), &engine_id, &sid))
                         .flatten();
                     Ok((agy_ids, claude_tail, reply))
                 })
@@ -1533,12 +1526,20 @@ fn claude_session_exists(config_dir: &Path, worktree: Option<&str>, session_id: 
 }
 
 fn codex_rollout_exists(codex_home: &Path, session_id: &str) -> bool {
-    let root = codex_home.join("sessions");
-    recent_jsonl(&root, 4, 0.0).iter().any(|(p, _)| {
-        p.file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.contains(session_id))
-    })
+    codex_rollout_path(codex_home, session_id).is_some()
+}
+
+/// The newest `sessions/<yyyy>/<mm>/<dd>/rollout-*-<id>.jsonl` codex wrote for this thread.
+pub(crate) fn codex_rollout_path(codex_home: &Path, session_id: &str) -> Option<PathBuf> {
+    recent_jsonl(&codex_home.join("sessions"), 4, 0.0)
+        .into_iter()
+        .filter(|(p, _)| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.contains(session_id))
+        })
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(p, _)| p)
 }
 
 fn antigravity_brain_exists(home: &Path, session_id: &str) -> bool {

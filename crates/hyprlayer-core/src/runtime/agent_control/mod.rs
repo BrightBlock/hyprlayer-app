@@ -13,6 +13,7 @@ mod lead_worktrees;
 mod leads;
 pub(crate) mod links;
 pub(crate) mod notices;
+mod opencode_store;
 pub mod prompts;
 pub mod pty_agents;
 pub mod pty_controls;
