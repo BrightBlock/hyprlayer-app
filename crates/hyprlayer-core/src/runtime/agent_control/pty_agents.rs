@@ -417,6 +417,32 @@ impl PtyAgents {
         Ok(path)
     }
 
+    /// Links `<launch dir>/<rel>` to the directory `target`, replacing a link left there.
+    pub(crate) fn link_launch_subpath(
+        &self,
+        terminal_id: &str,
+        rel: &Path,
+        target: &Path,
+    ) -> std::io::Result<PathBuf> {
+        let link = self.launch_root.join(terminal_id).join(rel);
+        let dir = link.parent().expect("launch subpath has a parent");
+        std::fs::create_dir_all(dir)?;
+        if std::fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink()) {
+            if cfg!(windows) {
+                std::fs::remove_dir(&link)?;
+            } else {
+                std::fs::remove_file(&link)?;
+            }
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, &link)?;
+        // A directory symlink needs Developer Mode or admin rights; a junction needs neither.
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(target, &link)
+            .or_else(|_| junction::create(target, &link))?;
+        Ok(link)
+    }
+
     /// A fresh dir under the launch root, so a relaunch never shares one with the exit it follows.
     pub(crate) fn chat_launch_dir(&self) -> PathBuf {
         self.launch_root
