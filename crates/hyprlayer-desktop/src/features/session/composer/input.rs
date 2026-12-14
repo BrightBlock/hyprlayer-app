@@ -437,7 +437,7 @@ impl Composer {
 /// `startSession`: opens the session, launches its harness, and hands back both its row and the
 /// live stream so `SessionModel` consumes it directly without cancelling and re-opening.
 /// A launch that fails still binds the tab, as `startSession` does: the session records the exit.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 async fn start(
     client: Arc<RpcClient>,
     workstream: Workstream,

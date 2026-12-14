@@ -267,7 +267,7 @@ pub fn build(config: &Config, opts: &Options, timer: &mut Timer) -> Result<Built
     })
 }
 
-#[allow(clippy::too_many_arguments)] // One build's settings, each used once; a struct would only rename them.
+#[expect(clippy::too_many_arguments)] // One build's settings, each used once; a struct would only rename them.
 fn build_app(
     config: &Config,
     opts: &Options,

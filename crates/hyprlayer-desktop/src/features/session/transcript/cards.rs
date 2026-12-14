@@ -724,7 +724,7 @@ impl Transcript {
     }
 
     /// `ExitNotice`: stderr shows only when there is no remedy.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub(super) fn exit(
         &mut self,
         id: &str,

@@ -544,7 +544,7 @@ struct InFlightText {
 
 impl ActorState {
     // The actor's wiring, as `spawn` hands it on.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     async fn new(
         session_id: String,
         db: Arc<Db>,

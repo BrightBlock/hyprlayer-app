@@ -118,7 +118,7 @@ use crate::streams::StreamState;
 
 /// What a response frame is encoded from.
 // Transient, like `Response` itself, so boxing it would only add an allocation per call.
-#[allow(clippy::large_enum_variant)]
+#[expect(clippy::large_enum_variant)]
 pub(crate) enum Answer {
     Response(Response),
     /// `read_attachment`'s bytes, which go out as base64.

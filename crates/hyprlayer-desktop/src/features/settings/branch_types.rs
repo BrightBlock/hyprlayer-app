@@ -439,7 +439,7 @@ impl BranchTypes {
     }
 
     /// A glyph button: the Settings page's 24px `IconButton`, or the dialog's `ROW_BUTTON`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn glyph(
         &self,
         id: String,

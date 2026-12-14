@@ -166,7 +166,7 @@ pub struct Composer {
 
 impl Composer {
     /// `draft` keys the unsent text: the session's id, or the unstarted tab's.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn new(
         session: Option<Entity<SessionModel>>,
         stage: Stage,
