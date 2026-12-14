@@ -105,7 +105,7 @@ When one of these is fixed in the code, change the model to match, run
 Run this from the repo root:
 
 ```sh
-git diff --stat ad230052d7b44842c25a5e50485f38dd185bb54b -- \
+git diff --stat b1e24dfde9fc76f40b9d8eeb0de6b93bc0dba30b -- \
   crates/hyprlayer-proto/src/lib.rs \
   crates/hyprlayer-proto/src/frame.rs \
   crates/hyprlayer-server/src/client.rs \
@@ -128,19 +128,19 @@ client counts `lost` does move them.
 
 | Model action | Code (at the sync commit) |
 |---|---|
-| `Batch` | `credit_batch` in `RpcClient`'s hello handling, client.rs:248 (`stream_window / 4`, at least 1, only with `flow_control`) |
-| `Window`, `Announced` | `STREAM_WINDOW`, proto lib.rs:160; the server's hello, server lib.rs:783; `spawn_stream`'s `Credit::new(window)`, streams.rs:1238 |
+| `Batch` | `credit_batch` in `RpcClient`'s hello handling, client.rs:243 (`stream_window / 4`, at least 1, only with `flow_control`) |
+| `Window`, `Announced` | `STREAM_WINDOW`, proto lib.rs:167; the server's hello, server lib.rs:783; `spawn_stream`'s `Credit::new(window)`, streams.rs:1239 |
 | `SrvRespond` | `streams.reserve` then `push_frame_written`, server lib.rs:1034–1039 |
-| `SrvSpawn` | `spawn_stream`, streams.rs:1224 (the `Reserved { cancelled: true }` check at 1249, under the registry lock) |
+| `SrvSpawn` | `spawn_stream`, streams.rs:1225 (the `Reserved { cancelled: true }` check at 1250, under the registry lock) |
 | `SrvReady` | `StreamTx::ready`, streams.rs:515 (`credit.available()`: at least 1 byte) |
 | `SrvPush` | `Ready::push`, streams.rs:563 (`credit.take(frame.len() - STREAM_FRAME_HEADER)`) |
-| `SrvSourceEnds` | a forwarder returning, then `registry.remove`, streams.rs:1292 |
+| `SrvSourceEnds` | a forwarder returning, then `registry.remove`, streams.rs:1293 |
 | `SrvReadCredit` | `Control::Credit` → `StreamRegistry::grant`, server lib.rs:1088, streams.rs:474 (only an `Open` entry) |
 | `SrvReadCancel` | `Control::Cancel` → `StreamRegistry::abort`, server lib.rs:1084, streams.rs:462 |
-| `CliReadResp` | `read_loop`'s `StreamResponse` arm, client.rs:648 → `open_stream`, client.rs:573 |
-| `CliReadData` | `Loop::data`, client.rs:593 |
-| `CliRecv` | `StreamReceiver::recv_buf`, client.rs:778, under every `recv` (`owed`, `batch`) |
-| `CliDrop` | `impl Drop for StreamReceiver`, client.rs:801 |
+| `CliReadResp` | `read_loop`'s `StreamResponse` arm, client.rs:643 → `open_stream`, client.rs:568 |
+| `CliReadData` | `Loop::data`, client.rs:588 |
+| `CliRecv` | `StreamReceiver::recv_buf`, client.rs:773, under every `recv` (`owed`, `batch`) |
+| `CliDrop` | `impl Drop for StreamReceiver`, client.rs:796 |
 
 `EventGaps.tla`:
 
@@ -150,9 +150,9 @@ client counts `lost` does move them.
 | `SrvLag` | `Outbound::missed`, outbound.rs:525, from `clients.missed(n)` on a lagged broadcast, events.rs:472 |
 | `NoteMissed` | `Lanes::note_missed`, outbound.rs:359 (merges into a trailing `Missed`) |
 | `SrvWrite` | `Lanes::next_event`, outbound.rs:311 (a `Missed` item is dropped without `flow_control`, line 330) |
-| `CliEventKept`, `CliEventFull` | `Loop::event` → `skip_to`, client.rs:545/554 (`try_send` `Full` adds one) |
-| `CliEventSkipped` | `read_loop`'s undecodable-event arm, client.rs:682 |
-| `CliMissed` | `Loop::events_missed`, client.rs:560 |
+| `CliEventKept`, `CliEventFull` | `Loop::event` → `skip_to`, client.rs:540/549 (`try_send` `Full` adds one) |
+| `CliEventSkipped` | `read_loop`'s undecodable-event arm, client.rs:677 |
+| `CliMissed` | `Loop::events_missed`, client.rs:555 |
 
 Granularity: an action is one step only where the code makes it one. That
 means a section under a mutex (`StreamRegistry`'s map, `Lanes`), one frame read by a read loop (the client's
@@ -215,4 +215,4 @@ is wrong: fix the action, re-run, and say what you changed.
    forward only after you have read the covered code at the new commit and
    confirmed the models describe it.
 
-Last confirmed against: `ad230052d7b44842c25a5e50485f38dd185bb54b`.
+Last confirmed against: `b1e24dfde9fc76f40b9d8eeb0de6b93bc0dba30b`.

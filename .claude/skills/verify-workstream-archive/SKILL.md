@@ -43,17 +43,17 @@ one goes in the spec and in this table, with how archive confirms it is gone.
 | Holder | Released by | Confirmed by |
 |---|---|---|
 | `watch` | `WatchHandle::release`, index/watcher.rs:33 | `configure` after the unwatches; notify's Windows thread answers it only after closing their handles (watcher.rs:43) |
-| `terminal` | `TerminalRegistry::remove_for_workstream` (runtime/terminal_registry.rs:103) → `PtySession::kill` (terminal/mod.rs:802) ends the terminal's job | `PtySession::released` (terminal/mod.rs:823): the job has no processes; awaited in `stop_for_archive` (workstreams.rs:2207) |
+| `terminal` | `TerminalRegistry::remove_for_workstream` (runtime/terminal_registry.rs:103) → `PtySession::kill` (terminal/mod.rs:811) ends the terminal's job | `PtySession::released` (terminal/mod.rs:832): the job has no processes; awaited in `stop_for_archive` (workstreams.rs:2199) |
 | `script` | `ScriptRegistry::clear_workstream` (runtime/script_registry.rs:153), a `PtySession` | as `terminal` |
-| `harness` | `end_quietly_and_await_exit` (workstreams.rs:2198) | `SupervisedChild::wait` (process/mod.rs:533) returns only once the harness's job is empty, before the session leaves the registry |
+| `harness` | `end_quietly_and_await_exit` (workstreams.rs:2190) | `SupervisedChild::wait` (process/mod.rs:537) returns only once the harness's job is empty, before the session leaves the registry |
 
 | Model action | Code |
 |---|---|
-| `Start` | `stop_for_archive`, workstreams.rs:2180 (called at 1995), then the watch release at workstreams.rs:2052 |
+| `Start` | `stop_for_archive`, workstreams.rs:2172 (called at 1987), then the watch release at workstreams.rs:2044 |
 | `Released(h)` | the OS closing the handles: a job emptying, notify's thread closing a directory handle |
 | `Stopped` | the waits above |
-| `Move` with retries | `move_worktree`, worktree/manager.rs:619; `MOVE_RETRY_BACKOFFS` (manager.rs:16) |
-| rollback re-arm | `watch.insert` on a failed move, workstreams.rs:2074 |
+| `Move` with retries | `move_worktree`, worktree/manager.rs:611; `MOVE_RETRY_BACKOFFS` (manager.rs:16) |
+| rollback re-arm | `watch.insert` on a failed move, workstreams.rs:2066 |
 
 ## What it leaves out
 
@@ -73,6 +73,22 @@ one goes in the spec and in this table, with how archive confirms it is gone.
   terminal is still running in its worktree, and see the worktree move. It proves
   nothing on macOS and Linux, which allow the rename.
 
+## Staying in sync
+
+A change to any of these files since the sync commit may move the model:
+
+```sh
+git diff --stat b1e24dfde9fc76f40b9d8eeb0de6b93bc0dba30b -- \
+  crates/hyprlayer-core/src/runtime/workstreams.rs \
+  crates/hyprlayer-core/src/index/watcher.rs \
+  crates/hyprlayer-core/src/runtime/terminal_registry.rs \
+  crates/hyprlayer-core/src/runtime/script_registry.rs \
+  crates/hyprlayer-core/src/terminal/mod.rs \
+  crates/hyprlayer-core/src/process/mod.rs \
+  crates/hyprlayer-core/src/process/job.rs \
+  crates/hyprlayer-core/src/worktree/manager.rs
+```
+
 ## When a change is intended
 
 1. Change the matching action and the tables.
@@ -80,4 +96,4 @@ one goes in the spec and in this table, with how archive confirms it is gone.
    wait) and see `check.sh` report it, then undo the break.
 3. Run `check.sh`, and update `expected.txt` only for verdicts the change meant to move.
 
-Last confirmed against: `9d36afc67ae2ea3f0f98ef9081369675aa1bbe77`.
+Last confirmed against: `b1e24dfde9fc76f40b9d8eeb0de6b93bc0dba30b`.
