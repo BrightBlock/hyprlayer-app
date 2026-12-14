@@ -196,8 +196,8 @@ impl Storage {
         }
         let generation = self.ctx.connection.read(cx).live_generation();
         let root = self.running.read(cx).current(cx).cloned();
-        if let Some((generation, root)) = generation.zip(root) {
-            if self
+        if let Some((generation, root)) = generation.zip(root)
+            && self
                 .started
                 .as_ref()
                 .is_none_or(|s| s.generation != generation)
@@ -212,7 +212,6 @@ impl Storage {
                     from_setting,
                 });
             }
-        }
         for location in Location::ALL {
             let wanted = self
                 .default_root(location, cx)

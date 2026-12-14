@@ -1600,13 +1600,11 @@ impl Dispatch for Server {
         let item = self.runtime.workstreams().find(&id).await.wire()?;
         let worktree = PathBuf::from(&item.worktree_path);
         blocking("worktree_write_file", move || -> Result<f64, WireError> {
-            if base_mtime_ms > 0.0 {
-                if let Ok(current) = gitops::file_mtime_ms(&worktree, &path) {
-                    if (current - base_mtime_ms).abs() > 0.5 {
+            if base_mtime_ms > 0.0
+                && let Ok(current) = gitops::file_mtime_ms(&worktree, &path)
+                    && (current - base_mtime_ms).abs() > 0.5 {
                         return Err(file_conflict());
                     }
-                }
-            }
             gitops::write_text_file(&worktree, &path, &content).wire()?;
             gitops::file_mtime_ms(&worktree, &path).wire()
         })

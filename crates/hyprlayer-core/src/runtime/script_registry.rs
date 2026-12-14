@@ -95,11 +95,10 @@ impl ScriptRegistry {
     }
 
     pub async fn set_run_port(&self, ws: &str, terminal_id: &str, port: u16) {
-        if let Some(h) = self.runs.lock().await.get_mut(ws) {
-            if h.terminal_id == terminal_id {
+        if let Some(h) = self.runs.lock().await.get_mut(ws)
+            && h.terminal_id == terminal_id {
                 h.port = Some(port);
             }
-        }
     }
 
     pub async fn live_run(&self, ws: &str) -> Option<(String, Option<u16>)> {

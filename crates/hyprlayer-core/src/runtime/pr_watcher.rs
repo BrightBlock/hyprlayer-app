@@ -409,11 +409,10 @@ async fn tick(ctx: &PrWatcherContext, st: &mut WatchState) -> Duration {
         .collect();
 
     for item in &items {
-        if !st.tracked.contains_key(&item.id) {
-            if let Some(t) = settled_from_row(item, now) {
+        if !st.tracked.contains_key(&item.id)
+            && let Some(t) = settled_from_row(item, now) {
                 st.tracked.insert(item.id.clone(), t);
             }
-        }
     }
     for (id, t) in st.tracked.iter_mut() {
         unsettle_if_the_cache_disagrees(t, cached_lookup(&ctx.pr_cache, id, &t.pr_ref), now);
@@ -531,8 +530,8 @@ async fn tick(ctx: &PrWatcherContext, st: &mut WatchState) -> Duration {
             tracing::info!("pr watch: gh is signed in again");
         }
         let changed = st.tracked.get(&id).map(|t| &t.status) != Some(&status);
-        if let Some(s) = status.as_ref().filter(|s| s.state != PrState::Open) {
-            if let Some(project) = projects
+        if let Some(s) = status.as_ref().filter(|s| s.state != PrState::Open)
+            && let Some(project) = projects
                 .get(&id)
                 .filter(|_| settles_again(&item, &pr_ref, s))
             {
@@ -546,7 +545,6 @@ async fn tick(ctx: &PrWatcherContext, st: &mut WatchState) -> Duration {
                 )
                 .await;
             }
-        }
         let settled = status.as_ref().and_then(|s| Settled::of(s, &item, &pr_ref));
         let own = status.as_ref().filter(|_| projects.contains_key(&id));
         let observed = own.map(|s| ObservedPr {
@@ -720,11 +718,10 @@ async fn poll_all(
     let mut set: JoinSet<(Workstream, String, PrLookup)> = JoinSet::new();
     let mut results = Vec::with_capacity(items.len());
     for (item, pr_ref) in items {
-        if set.len() >= MAX_CONCURRENT {
-            if let Some(Ok(r)) = set.join_next().await {
+        if set.len() >= MAX_CONCURRENT
+            && let Some(Ok(r)) = set.join_next().await {
                 results.push(r);
             }
-        }
         let gh = gh.to_path_buf();
         let overlay = overlay.to_vec();
         let budget = budget.clone();

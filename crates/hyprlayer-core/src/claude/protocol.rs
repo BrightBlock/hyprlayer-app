@@ -270,8 +270,8 @@ fn request_field<'a>(request: &'a Value, key: &str) -> Option<&'a str> {
 
 fn parse_queue_operation(v: &Value) -> ParsedLine {
     let content = v.get("content").and_then(Value::as_str).unwrap_or("");
-    if content.contains("<task-notification>") {
-        if let Some(task_id) = xml_tag(content, "task-id") {
+    if content.contains("<task-notification>")
+        && let Some(task_id) = xml_tag(content, "task-id") {
             return ParsedLine::TaskNotification {
                 task_id: task_id.to_string(),
                 tool_use_id: xml_tag(content, "tool-use-id").map(str::to_string),
@@ -280,7 +280,6 @@ fn parse_queue_operation(v: &Value) -> ParsedLine {
                     .unwrap_or_default(),
             };
         }
-    }
     ParsedLine::System {
         subtype: "queue-operation".into(),
     }

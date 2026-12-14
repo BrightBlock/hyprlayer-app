@@ -226,8 +226,8 @@ impl WorktreeManager {
         let overlay = self.child_env().await;
 
         // Best effort: offline still creates, from whatever refs are local.
-        if !matches!(spec.mode, CreateMode::Attached { .. }) {
-            if let Err(e) = git_in(
+        if !matches!(spec.mode, CreateMode::Attached { .. })
+            && let Err(e) = git_in(
                 git,
                 &spec.project_repo,
                 &["fetch", "--prune", "origin"],
@@ -242,7 +242,6 @@ impl WorktreeManager {
                     spec.project_repo.display()
                 );
             }
-        }
 
         match &spec.mode {
             CreateMode::Isolated => {
@@ -445,11 +444,10 @@ impl WorktreeManager {
             {
                 tracing::warn!("worktree prune in {} failed: {e}", project_repo.display());
             }
-            if worktree.exists() {
-                if let Err(e) = std::fs::remove_dir_all(worktree) {
+            if worktree.exists()
+                && let Err(e) = std::fs::remove_dir_all(worktree) {
                     tracing::warn!("could not remove {}: {e}", worktree.display());
                 }
-            }
         }
 
         if delete_branch {
@@ -584,11 +582,10 @@ impl WorktreeManager {
         {
             tracing::warn!("purge kept local branch {branch}: {e}");
         }
-        if cleanup == BranchCleanup::Force {
-            if let Err(e) = delete_remote_branch(git, project_repo, branch, &overlay).await {
+        if cleanup == BranchCleanup::Force
+            && let Err(e) = delete_remote_branch(git, project_repo, branch, &overlay).await {
                 tracing::warn!("purge kept remote branch {branch}: {e}");
             }
-        }
         Ok(())
     }
 }
@@ -1083,11 +1080,10 @@ pub async fn detect_base_branch(
     .await
     {
         let full = out.stdout.trim();
-        if let Some(short) = full.strip_prefix("refs/remotes/") {
-            if !short.is_empty() {
+        if let Some(short) = full.strip_prefix("refs/remotes/")
+            && !short.is_empty() {
                 return Ok(short.to_string());
             }
-        }
     }
     for candidate in ["origin/main", "origin/master", "main", "master"] {
         let probe = git_in(

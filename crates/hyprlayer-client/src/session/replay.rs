@@ -143,15 +143,14 @@ pub fn fold_log(
     let mut view = SessionView::new(SessionState::Starting);
     for (i, entry) in entries.iter().enumerate() {
         reduce_event(&mut view, &entry.event, Some(entry.seq));
-        if matches!(entry.event, SessionEvent::UserMessage { .. }) {
-            if let Some(ItemKind::User {
+        if matches!(entry.event, SessionEvent::UserMessage { .. })
+            && let Some(ItemKind::User {
                 created_at: at @ None,
                 ..
             }) = view.items.last_mut().map(|it| &mut it.kind)
             {
                 *at = Some(entry.created_at);
             }
-        }
         on_step(i, &view);
     }
     view

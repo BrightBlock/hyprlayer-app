@@ -707,11 +707,10 @@ fn antigravity_stop_state(
         brain_transcript_path, transcript_stop_state,
     };
 
-    if let Some(path) = transcript_path.map(Path::new) {
-        if let Some(state) = transcript_stop_state(path) {
+    if let Some(path) = transcript_path.map(Path::new)
+        && let Some(state) = transcript_stop_state(path) {
             return Some(state);
         }
-    }
     let home = dirs::home_dir()?;
     let conv_id = conversation_id?;
     transcript_stop_state(&brain_transcript_path(&home, conv_id))

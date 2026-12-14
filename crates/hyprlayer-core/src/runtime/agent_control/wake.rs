@@ -1237,11 +1237,10 @@ impl Waiter {
                         .sessions()
                         .send(session_id, text, &[], None, None, ctx)
                         .await;
-                    if let Err(e) = &sent {
-                        if !self.is_stale().await {
+                    if let Err(e) = &sent
+                        && !self.is_stale().await {
                             keep_notice(&rt, session_id, text, e).await;
                         }
-                    }
                     self.relayed(&rt, relayed, sent.is_ok()).await;
                     return true;
                 }
@@ -1415,12 +1414,11 @@ impl Waiter {
             return true;
         };
         let session_id = self.caller.id();
-        if !ready {
-            if let Err(e) = rt.agent_control().revive_spawner(session_id).await {
+        if !ready
+            && let Err(e) = rt.agent_control().revive_spawner(session_id).await {
                 tracing::warn!("session {session_id}: not resumed for its held notices: {e}");
                 return false;
             }
-        }
         held::send_notices(&rt, session_id).await
     }
 

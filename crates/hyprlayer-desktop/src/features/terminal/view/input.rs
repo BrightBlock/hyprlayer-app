@@ -47,11 +47,10 @@ impl TerminalView {
         {
             return;
         }
-        if let Ok(bytes) = ghostty_vt::encode_focus(event) {
-            if let Some(writer) = &self.link.writer {
+        if let Ok(bytes) = ghostty_vt::encode_focus(event)
+            && let Some(writer) = &self.link.writer {
                 let _ = writer.send(bytes);
             }
-        }
     }
 
     pub(super) fn cell_at(&self, position: gpui::Point<Pixels>) -> Option<(u16, u16)> {
@@ -193,11 +192,10 @@ impl TerminalView {
     }
 
     fn copy(&mut self, cx: &mut Context<Self>) {
-        if let Some(text) = self.selection.map(|s| s.text(self.screen.terminal())) {
-            if !text.is_empty() {
+        if let Some(text) = self.selection.map(|s| s.text(self.screen.terminal()))
+            && !text.is_empty() {
                 effects::run(Effect::Copy { text }, cx);
             }
-        }
     }
 
     fn paste(&mut self, cx: &mut Context<Self>) {

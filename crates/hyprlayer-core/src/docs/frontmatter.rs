@@ -315,11 +315,10 @@ pub fn apply_path_fallbacks(fm: &mut Frontmatter, abs_path: &Path) {
         .and_then(|s| s.to_str())
         .unwrap_or_default();
 
-    if fm.date.is_none() {
-        if let Some(date) = leading_date(stem) {
+    if fm.date.is_none()
+        && let Some(date) = leading_date(stem) {
             fm.date = Some(date.to_string());
         }
-    }
 
     if fm.title.is_none() && !stem.is_empty() {
         let mut rest = stem;
@@ -470,8 +469,8 @@ fn tokenize_block(block: &str) -> (Vec<Span>, usize) {
         let indented = no_eol.starts_with(' ') || no_eol.starts_with('\t');
         let list_item = trimmed.starts_with("- ") || trimmed == "-";
 
-        if !indented && !list_item {
-            if let Some(colon) = find_key_colon(no_eol) {
+        if !indented && !list_item
+            && let Some(colon) = find_key_colon(no_eol) {
                 let key = unquote_key(no_eol[..colon].trim());
                 if !key.is_empty() {
                     spans.push(Span {
@@ -483,7 +482,6 @@ fn tokenize_block(block: &str) -> (Vec<Span>, usize) {
                     continue;
                 }
             }
-        }
 
         if let Some(last) = spans.last_mut() {
             pending_start = None;

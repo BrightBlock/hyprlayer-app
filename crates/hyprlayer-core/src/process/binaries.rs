@@ -229,11 +229,10 @@ impl BinaryResolver {
 
     pub async fn status(&self, kind: BinaryKind) -> BinaryStatus {
         let cached = self.cache.read().await.get(&kind).cloned();
-        if let Some(hit) = cached {
-            if self.still_holds(kind, &hit).await {
+        if let Some(hit) = cached
+            && self.still_holds(kind, &hit).await {
                 return hit.status;
             }
-        }
         let generation = self.generation.load(Ordering::SeqCst);
         let file = self.fingerprint(kind).await;
         let status = self.probe(kind).await;
@@ -427,10 +426,10 @@ fn which_in_augmented(name: &str, augmented_path: &OsString, cwd: &Path) -> Opti
         }
     }
 
-    let found = which::which_in_all(name, Some(augmented_path), cwd)
+    
+    which::which_in_all(name, Some(augmented_path), cwd)
         .ok()?
-        .find(|p| !is_build_artifact(p));
-    found
+        .find(|p| !is_build_artifact(p))
 }
 
 // XDG_DATA_HOME/APPDATA/LOCALAPPDATA are read from the supplied `RuntimeEnvironment`

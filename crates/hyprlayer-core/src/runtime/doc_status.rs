@@ -202,11 +202,10 @@ pub(crate) async fn unsettled_records(db: Arc<Db>, config: &ConfigService) -> Ve
     };
     let mut dirs: Vec<(String, PathBuf)> = Vec::new();
     for project in projects {
-        if let Some(dir) = records_dir(config, &project.path).await {
-            if !dirs.iter().any(|(_, d)| *d == dir) {
+        if let Some(dir) = records_dir(config, &project.path).await
+            && !dirs.iter().any(|(_, d)| *d == dir) {
                 dirs.push((project.path, dir));
             }
-        }
     }
     tokio::task::spawn_blocking(move || {
         dirs.into_iter()

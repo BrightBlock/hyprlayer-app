@@ -180,8 +180,8 @@ fn is_script(rel_path: &str) -> bool {
 
 /// A YAML list arrives as JSON, a scalar as "a, b" (core's display value).
 fn allowed_tools(raw: &str) -> Vec<String> {
-    if raw.starts_with('[') {
-        if let Ok(list) = serde_json::from_str::<Vec<serde_json::Value>>(raw) {
+    if raw.starts_with('[')
+        && let Ok(list) = serde_json::from_str::<Vec<serde_json::Value>>(raw) {
             return list
                 .iter()
                 .map(|v| {
@@ -192,7 +192,6 @@ fn allowed_tools(raw: &str) -> Vec<String> {
                 .filter(|t| !t.is_empty())
                 .collect();
         }
-    }
     raw.split(',')
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty())

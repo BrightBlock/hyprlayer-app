@@ -435,8 +435,8 @@ impl Db {
                 "SELECT id FROM sessions WHERE origin = 'lead' AND (archived_at IS NOT NULL
                      OR (ended_at IS NOT NULL AND claude_session_id IS NULL))",
             )?;
-            let ids = statement.query_map([], |row| row.get(0))?.collect();
-            ids
+            
+            statement.query_map([], |row| row.get(0))?.collect()
         })
     }
 

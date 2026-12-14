@@ -411,8 +411,8 @@ impl TerminalView {
         if pending.screen_changed {
             probe!(NS_STATE, self.flush_state(cx));
         }
-        if let Some((stream, seq)) = pending.ack {
-            if let Some(client) = self.client(cx) {
+        if let Some((stream, seq)) = pending.ack
+            && let Some(client) = self.client(cx) {
                 self.acked = seq;
                 probe!(NS_ACK, {
                     self.io.handle().spawn(async move {
@@ -420,7 +420,6 @@ impl TerminalView {
                     })
                 });
             }
-        }
     }
 
     /// `releaseExits`: a restarted agent keeps its terminal id, so its view reattaches from the start.

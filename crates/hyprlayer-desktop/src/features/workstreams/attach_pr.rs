@@ -232,12 +232,11 @@ impl AttachPr {
                 self.services.call(
                     move |c| async move { c.preview_workstream_pr(id, number).await },
                     move |this, result, cx| {
-                        if let Lookup::Number { number: n, found } = &mut this.lookup {
-                            if *n == number {
+                        if let Lookup::Number { number: n, found } = &mut this.lookup
+                            && *n == number {
                                 *found = Loaded::of(result);
                                 cx.notify();
                             }
-                        }
                     },
                     cx,
                 );
@@ -248,12 +247,11 @@ impl AttachPr {
                 self.services.call(
                     move |c| async move { c.list_workstream_open_prs(id, query).await },
                     move |this, result, cx| {
-                        if let Lookup::Search { query, found } = &mut this.lookup {
-                            if *query == asked {
+                        if let Lookup::Search { query, found } = &mut this.lookup
+                            && *query == asked {
                                 *found = Loaded::of(result);
                                 cx.notify();
                             }
-                        }
                     },
                     cx,
                 );

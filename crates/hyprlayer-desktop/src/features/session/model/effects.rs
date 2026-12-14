@@ -104,11 +104,10 @@ impl SessionModel {
                     && self
                         .client(cx)
                         .is_some_and(|client| client.server_features().lead_chat_handoff);
-                if may_hand_over {
-                    if let Some(entry) = self.entry.as_mut() {
+                if may_hand_over
+                    && let Some(entry) = self.entry.as_mut() {
                         entry.send_receipts.insert(cmid.clone(), false);
                     }
-                }
                 if let Some(t) = send.message.ticket {
                     self.sending.insert(t);
                 }

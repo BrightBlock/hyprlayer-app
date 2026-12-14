@@ -82,11 +82,10 @@ fn strip_prefixes(line: &str) -> &str {
         rest = item.trim_start();
     } else {
         let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        if digits > 0 {
-            if let Some(item) = rest[digits..].strip_prefix(". ") {
+        if digits > 0
+            && let Some(item) = rest[digits..].strip_prefix(". ") {
                 rest = item.trim_start();
             }
-        }
     }
     for task in ["[ ] ", "[x] ", "[X] "] {
         if let Some(item) = rest.strip_prefix(task) {
@@ -104,13 +103,12 @@ fn strip_links(line: &str) -> String {
             rest = after.1;
             continue;
         }
-        if let Some(inner) = rest.strip_prefix("[[") {
-            if let Some(end) = inner.find("]]") {
+        if let Some(inner) = rest.strip_prefix("[[")
+            && let Some(end) = inner.find("]]") {
                 out.push_str(&inner[..end]);
                 rest = &inner[end + 2..];
                 continue;
             }
-        }
         if let Some((text, after)) = link(rest) {
             out.push_str(text);
             rest = after;

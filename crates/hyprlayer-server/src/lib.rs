@@ -802,15 +802,14 @@ where
             // mid-upgrade and gets one more read, to ask us to step aside —
             // an equal-or-older client's `Shutdown` here is ignored, or two
             // mismatched clients could evict each other in a loop.
-            if protocol_version > PROTOCOL_VERSION {
-                if let Ok(Some(Control::Shutdown)) = reader.next_control().await {
+            if protocol_version > PROTOCOL_VERSION
+                && let Ok(Some(Control::Shutdown)) = reader.next_control().await {
                     tracing::warn!(
                         "conn {conn}: stepping aside for a newer client; every session and \
                          terminal on this server ends"
                     );
                     stop.notify_one();
                 }
-            }
             refused.map(|()| None)
         }
         Some(other) => {

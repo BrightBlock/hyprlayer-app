@@ -278,8 +278,8 @@ impl LibraryService<'_> {
 
     pub async fn get(&self, id: &str) -> Result<Document> {
         ensure_running(self.runtime)?;
-        if let Some(resolved) = self.runtime.index.resolve_id(id) {
-            if let Some(mut meta) = self.runtime.index.get(&resolved) {
+        if let Some(resolved) = self.runtime.index.resolve_id(id)
+            && let Some(mut meta) = self.runtime.index.get(&resolved) {
                 let hash = self.runtime.index.content_hash(&resolved);
                 let db = self.runtime.db.clone();
                 let doc = meta.clone();
@@ -300,7 +300,6 @@ impl LibraryService<'_> {
                 let mtime_ms = file_mtime_ms(&path);
                 return Ok(document_from(meta, content, mtime_ms));
             }
-        }
 
         let abs = PathBuf::from(id);
         if !abs

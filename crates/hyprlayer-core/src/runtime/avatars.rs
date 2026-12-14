@@ -191,15 +191,14 @@ impl AvatarService<'_> {
         let Ok(mut cache) = self.runtime.avatars.0.lock() else {
             return;
         };
-        if cache.len() >= MAX_CACHED && !cache.contains_key(&key) {
-            if let Some(oldest) = cache
+        if cache.len() >= MAX_CACHED && !cache.contains_key(&key)
+            && let Some(oldest) = cache
                 .iter()
                 .min_by_key(|(_, entry)| entry.at)
                 .map(|(key, _)| key.clone())
             {
                 cache.remove(&oldest);
             }
-        }
         cache.insert(
             key,
             Entry {

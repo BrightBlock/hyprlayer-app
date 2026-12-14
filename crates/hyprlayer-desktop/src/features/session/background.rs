@@ -144,26 +144,24 @@ pub fn tasks(items: &[TranscriptItem]) -> Vec<Task> {
                             status: TaskStatus::Running,
                         });
                     }
-                    if let Some(task_id) = ok.and_then(|r| spawned_task_id(&r.content)) {
-                        if let Some(task) = open
+                    if let Some(task_id) = ok.and_then(|r| spawned_task_id(&r.content))
+                        && let Some(task) = open
                             .iter_mut()
                             .find(|t| &t.tool_use_id == tool_use_id && t.task_id.is_none())
                         {
                             task.task_id = Some(task_id.clone());
                             ids.insert(task_id, tool_use_id.clone());
                         }
-                    }
                     continue;
                 }
                 match name.as_str() {
                     "TaskStop" | "KillBash" => {
                         if result.is_some() {
                             let task_id = field(input, &["task_id", "shell_id"]);
-                            if !task_id.is_empty() {
-                                if let Some(id) = ids.remove(&task_id) {
+                            if !task_id.is_empty()
+                                && let Some(id) = ids.remove(&task_id) {
                                     close(&mut open, &id);
                                 }
-                            }
                         }
                         continue;
                     }

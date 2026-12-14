@@ -303,11 +303,10 @@ impl Exec {
             let mut stdout = Vec::new();
             let mut stderr = Vec::new();
             let write_stdin = async {
-                if let Some(mut pipe) = stdin_pipe.take() {
-                    if let Some(data) = &stdin_data {
+                if let Some(mut pipe) = stdin_pipe.take()
+                    && let Some(data) = &stdin_data {
                         pipe.write_all(data).await?;
                     }
-                }
                 Ok::<(), std::io::Error>(())
             };
             let (out_res, err_res, in_res, status) = tokio::join!(
@@ -331,11 +330,10 @@ impl Exec {
             Ok(result) => Ok(result?),
             Err(_) => {
                 #[cfg(unix)]
-                if self.own_process_group {
-                    if let Some(pid) = child_pid {
+                if self.own_process_group
+                    && let Some(pid) = child_pid {
                         unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
                     }
-                }
                 Err(CoreError::ExecTimeout {
                     program: program_name(&self.program_display()),
                     seconds: self.timeout.as_secs(),

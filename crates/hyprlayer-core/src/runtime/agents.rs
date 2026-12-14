@@ -268,8 +268,8 @@ impl AgentService<'_> {
 
         // the CLI refuses to overwrite an occupied path, so clear what blocks it and retry once
         let mut resolved: Option<CollisionReport> = None;
-        if output.exit_code != Some(0) {
-            if let Ok(status) = cli.ai_status(&home).await {
+        if output.exit_code != Some(0)
+            && let Ok(status) = cli.ai_status(&home).await {
                 let stamp = agent_bundle::backup_stamp(
                     std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
@@ -285,7 +285,6 @@ impl AgentService<'_> {
                     resolved = Some(report);
                 }
             }
-        }
 
         Ok(BundleInstall {
             ok: output.exit_code == Some(0),

@@ -282,8 +282,8 @@ impl LinkWindow {
         let own = self.crossing(sent.ahead);
         // On a long path most of that was in flight, not queued; its own bytes always cross.
         let alone = self.crossing(sent.end - sent.start);
-        if let Some(started) = self.probe {
-            if sent.at >= started && sent.ahead <= 2 * PROBE_BYTES {
+        if let Some(started) = self.probe
+            && sent.at >= started && sent.ahead <= 2 * PROBE_BYTES {
                 // A probe measures the whole path afresh, the way back included; on a slow
                 // link its one part's crossing comes with it, so it is no baseline.
                 self.min_rtt = Some(raw_rtt);
@@ -291,7 +291,6 @@ impl LinkWindow {
                 self.min_lag = Some(lag);
                 self.probe = None;
             }
-        }
         let min_lag = self.min_lag.map_or(lag, |m| m.min(lag));
         self.min_lag = Some(min_lag);
         // A report held up on its way back, behind an upload, says nothing about this link.
@@ -337,12 +336,11 @@ impl LinkWindow {
         // A burst on an empty link that the peer read at once: how late it came past the
         // bare round trip, which two small frames must have agreed on. One that beat it by
         // less than `MIN_SPREAD` is jitter on a link that carried the burst at once.
-        if self.startup && !queued && sent.first_round && sent.ahead > BASELINE_BYTES {
-            if let Some(bare) = bare.filter(|&bare| rtt + MIN_SPREAD >= bare) {
+        if self.startup && !queued && sent.first_round && sent.ahead > BASELINE_BYTES
+            && let Some(bare) = bare.filter(|&bare| rtt + MIN_SPREAD >= bare) {
                 let spread = rtt.saturating_sub(bare).max(MIN_SPREAD).as_secs_f64();
                 sample = sample.max(sent.ahead as f64 / spread);
             }
-        }
         self.rates.push_back((now, sample));
         let peak = self.rates.iter().map(|&(_, r)| r).fold(0.0, f64::max);
         // A burst's spread is the link's own rate, whatever holds the sender back, except just

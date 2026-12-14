@@ -224,11 +224,10 @@ impl OldClient {
                     };
                     decoder.feed(&buf[..n]);
                     while let Ok(Some(frame)) = decoder.next_frame() {
-                        if let Frame::Control(line) = frame {
-                            if line.starts_with(r#"{"response":"#) {
+                        if let Frame::Control(line) = frame
+                            && line.starts_with(r#"{"response":"#) {
                                 answered.fetch_add(1, Relaxed);
                             }
-                        }
                     }
                 }
                 closed.store(true, Relaxed);

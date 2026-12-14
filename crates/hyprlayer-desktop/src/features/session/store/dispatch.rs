@@ -131,11 +131,9 @@ pub fn apply_held(entry: &mut SessionEntry, ctx: &Ctx) -> (Vec<Arrival>, Vec<Eff
                 },
             ..
         }) = entry.view.items.last_mut()
-        {
-            if *seq == arrival.item.seq {
+            && *seq == arrival.item.seq {
                 *at = Some(arrival.received_at);
             }
-        }
     }
     (queue, effects)
 }
@@ -164,12 +162,10 @@ pub fn apply_event(
         client_message_id: Some(id),
         ..
     } = event
-    {
-        if !id.is_empty() {
+        && !id.is_empty() {
             settle_delivered(entry, id, ctx.now);
             settle_unechoed(entry, &HashSet::from([id.as_str()]));
         }
-    }
     let mut effects = Vec::new();
     let handed = handed_back_by(event);
     if let Some(which) = &handed {

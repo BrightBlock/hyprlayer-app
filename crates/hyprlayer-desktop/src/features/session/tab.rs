@@ -951,15 +951,14 @@ impl SessionTab {
     }
 
     pub fn stop_active(&mut self, cx: &mut Context<Self>) {
-        if let Some(model) = &self.model {
-            if model
+        if let Some(model) = &self.model
+            && model
                 .read(cx)
                 .entry()
                 .is_some_and(|e| store::is_busy(&e.view))
             {
                 model.update(cx, |m, cx| m.stop(cx));
             }
-        }
     }
 
     /// `session.stop`, bound only while a turn runs, as `ProjectPage` registers it.
@@ -1062,11 +1061,10 @@ impl SessionTab {
             (None, Some(model)) => model.read(cx).dump(),
             (None, None) => Value::Null,
         };
-        if let (Some(model), Value::Object(fields)) = (&self.model, &mut dump) {
-            if let Value::Object(panel) = tasks::dump(model, cx) {
+        if let (Some(model), Value::Object(fields)) = (&self.model, &mut dump)
+            && let Value::Object(panel) = tasks::dump(model, cx) {
                 fields.extend(panel);
             }
-        }
         dump
     }
 }

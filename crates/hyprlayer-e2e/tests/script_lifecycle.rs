@@ -244,11 +244,9 @@ async fn wait_output(client: &hyprlayer_server::client::RpcClient, ws: &str) -> 
         if let Ok(Some(out)) = client
             .get_script_output(ws.to_string(), ScriptKind::Run)
             .await
-        {
-            if !out.is_empty() {
+            && !out.is_empty() {
                 return out;
             }
-        }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
     String::new()

@@ -158,11 +158,10 @@ impl Settings {
         // Direct RPC mutations can run before settings load; patches wait for a loaded base.
         let (patch, base) = match (self.queue.front(), self.confirmed.clone()) {
             (Some(Op::Rpc(_)), _) => {
-                if let Some(client) = self.connection.read(cx).client() {
-                    if let Some(Op::Rpc(job)) = self.queue.pop_front() {
+                if let Some(client) = self.connection.read(cx).client()
+                    && let Some(Op::Rpc(job)) = self.queue.pop_front() {
                         self.run(job, client, cx);
                     }
-                }
                 return;
             }
             (Some(Op::Patch(patch, _)), Some(base)) => (patch.clone(), base),

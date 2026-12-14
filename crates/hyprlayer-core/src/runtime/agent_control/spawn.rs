@@ -366,11 +366,10 @@ impl AgentControlService<'_> {
         sessions
             .start_detached(launch, Some(author(identity, label)))
             .await?;
-        if title.is_some() {
-            if let Err(e) = sessions.set_title(&session.id, title).await {
+        if title.is_some()
+            && let Err(e) = sessions.set_title(&session.id, title).await {
                 tracing::warn!("session {}: its title was not set: {e}", session.id);
             }
-        }
         // The launched mode, not the asked one: the launch policy may have resolved it differently.
         let launched = sessions.permission_mode(&session.id).await;
         let _ = self.runtime.events.send(RuntimeEvent::UiRequested {
@@ -847,8 +846,8 @@ impl AgentControlService<'_> {
             .pty_agents
             .snapshot(&launched.terminal_id)
             .is_some_and(|s| s.mode_held);
-        if prompted && (!launched.hooked || !mode_held) {
-            if let Err(e) = self.check_unhooked_input(identity, false).await {
+        if prompted && (!launched.hooked || !mode_held)
+            && let Err(e) = self.check_unhooked_input(identity, false).await {
                 let _ = self
                     .runtime
                     .terminals()
@@ -858,7 +857,6 @@ impl AgentControlService<'_> {
                     .await;
                 return if session_fallback { Ok(None) } else { Err(e) };
             }
-        }
         let snapshot = self.runtime.pty_agents.snapshot(&launched.terminal_id);
         let mut agent = snapshot.as_ref().map_or_else(
             || PtyAgent {
@@ -953,11 +951,10 @@ impl AgentControlService<'_> {
         interrupt: bool,
     ) -> Result<MessageDelivery> {
         self.require_full(identity).await?;
-        if let Some(row) = self.stored(terminal_id).await? {
-            if let Some(delivery) = self.resume_with(identity, &row, text).await? {
+        if let Some(row) = self.stored(terminal_id).await?
+            && let Some(delivery) = self.resume_with(identity, &row, text).await? {
                 return Ok(delivery);
             }
-        }
         let target = self.pty_target(identity, terminal_id).await?;
         self.check_descendant(identity, terminal_id, false).await?;
         self.check_unhooked_input(identity, holds_mode(&target))
@@ -1122,8 +1119,8 @@ impl AgentControlService<'_> {
         until: WaitUntil,
         timeout_ms: u32,
     ) -> Result<WaitOutcome> {
-        if self.runtime.pty_agents.snapshot(terminal_id).is_none() {
-            if let Some(row) = self.stored(terminal_id).await? {
+        if self.runtime.pty_agents.snapshot(terminal_id).is_none()
+            && let Some(row) = self.stored(terminal_id).await? {
                 self.check_workstream(identity, &row.workstream_id).await?;
                 let last_reply = self.whole_last_reply(&row).await;
                 let last_reply_stale =
@@ -1136,7 +1133,6 @@ impl AgentControlService<'_> {
                     timed_out: false,
                 });
             }
-        }
         let first = self.pty_target(identity, terminal_id).await?;
         if !first.agent.hooked {
             return Err(denied(

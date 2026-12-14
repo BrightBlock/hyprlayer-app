@@ -1027,9 +1027,8 @@ impl ActorState {
             content,
             ..
         } = &event
-        {
-            if let Some(launch) = crate::claude::workflow::workflow_launch_from_result(content) {
-                if let Some(workflow) = &self.workflow {
+            && let Some(launch) = crate::claude::workflow::workflow_launch_from_result(content)
+                && let Some(workflow) = &self.workflow {
                     workflow_bridge::arm_workflow_run(
                         workflow,
                         launch,
@@ -1040,8 +1039,6 @@ impl ActorState {
                     )
                     .await;
                 }
-            }
-        }
         self.track_writes(&event);
 
         // The log never holds a mode, so the row keeps the one a relaunch must ask for.
@@ -1240,11 +1237,10 @@ impl ActorState {
         } = event
         else {
             // A parked message's turn opens with its first item, if the harness didn't merge it.
-            if !self.in_turn && event.turn_kind().is_some() {
-                if let Some(parked) = self.next_turn.take() {
+            if !self.in_turn && event.turn_kind().is_some()
+                && let Some(parked) = self.next_turn.take() {
                     self.open_turn(parked);
                 }
-            }
             return self.current_author();
         };
         // Follow-ups are reserved like sends; an unmatched message is author-less, nonce or not.
@@ -1284,11 +1280,10 @@ impl ActorState {
                 is_error,
                 ..
             } => {
-                if let Some(paths) = self.pending_writes.remove(tool_use_id) {
-                    if !is_error {
+                if let Some(paths) = self.pending_writes.remove(tool_use_id)
+                    && !is_error {
                         tokio::spawn(attribution.clone().record(self.session_id.clone(), paths));
                     }
-                }
             }
             SessionEvent::Exited { .. } => self.pending_writes.clear(),
             _ => {}

@@ -1641,11 +1641,10 @@ impl ProjectService<'_> {
                     "thoughts re-init at {path_str} failed ({init_err}); relinking manually"
                 );
             }
-            if !thoughts_links::broken_thoughts_links(path, &effective).is_empty() {
-                if let Err(e) = thoughts_links::provision_thoughts(path, &effective) {
+            if !thoughts_links::broken_thoughts_links(path, &effective).is_empty()
+                && let Err(e) = thoughts_links::provision_thoughts(path, &effective) {
                     tracing::warn!("manual relink at {path_str} failed: {e}");
                 }
-            }
         }
     }
 }

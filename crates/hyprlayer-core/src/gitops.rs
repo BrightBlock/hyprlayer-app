@@ -1531,11 +1531,10 @@ pub fn list_dir(worktree: &Path, rel: &str) -> Result<Vec<DirEntry>> {
         if is_excluded(&child_rel) {
             continue;
         }
-        if let Some(repo) = repo.as_ref() {
-            if repo.is_path_ignored(Path::new(&child_rel)).unwrap_or(false) {
+        if let Some(repo) = repo.as_ref()
+            && repo.is_path_ignored(Path::new(&child_rel)).unwrap_or(false) {
                 continue;
             }
-        }
         let is_dir = ent.file_type().map(|t| t.is_dir()).unwrap_or(false);
         entries.push(DirEntry {
             name,
@@ -1577,11 +1576,10 @@ pub fn search_files(worktree: &Path, query: &str, limit: usize) -> Result<Vec<St
         if is_excluded(&rel) {
             continue;
         }
-        if let Some(repo) = repo.as_ref() {
-            if repo.is_path_ignored(rel_path).unwrap_or(false) {
+        if let Some(repo) = repo.as_ref()
+            && repo.is_path_ignored(rel_path).unwrap_or(false) {
                 continue;
             }
-        }
         if let Some(score) = subsequence_score(&rel, &needle) {
             scored.push((score, rel));
         }

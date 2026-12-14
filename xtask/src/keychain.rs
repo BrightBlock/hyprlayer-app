@@ -34,13 +34,12 @@ pub fn set_search_list(list: &[String]) -> Result<()> {
 /// changed meanwhile.
 pub fn restore_search_list_after(before: Vec<String>) -> OnExit {
     on_exit("the keychain search list is as it was", move || {
-        if search_list().is_ok_and(|now| now != before) {
-            if let Err(e) = set_search_list(&before) {
+        if search_list().is_ok_and(|now| now != before)
+            && let Err(e) = set_search_list(&before) {
                 ui::warn(format!(
                     "could not put the keychain search list back: {e:#}"
                 ));
             }
-        }
     })
 }
 

@@ -153,11 +153,10 @@ fn launch_file(dir: &Path, name: &str, contents: &str) -> std::io::Result<PathBu
 }
 
 fn remove_launch_dir(dir: &Path) {
-    if let Err(e) = std::fs::remove_dir_all(dir) {
-        if e.kind() != std::io::ErrorKind::NotFound {
+    if let Err(e) = std::fs::remove_dir_all(dir)
+        && e.kind() != std::io::ErrorKind::NotFound {
             tracing::warn!("could not remove {}: {e}", dir.display());
         }
-    }
 }
 
 fn lock<T>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {
@@ -944,11 +943,10 @@ async fn read_and_wait(
                         request_id,
                         payload,
                     } => {
-                        if let Ok(mut map) = pending_controls.lock() {
-                            if let Some(tx) = map.remove(request_id) {
+                        if let Ok(mut map) = pending_controls.lock()
+                            && let Some(tx) = map.remove(request_id) {
                                 let _ = tx.send(payload.clone());
                             }
-                        }
                         continue;
                     }
                     _ => {}

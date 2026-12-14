@@ -237,11 +237,10 @@ pub struct Recents {
 impl Recents {
     pub fn new(connection: Entity<Connection>, io: Io, cx: &mut Context<Self>) -> Self {
         let _connection = cx.observe(&connection, |this: &mut Self, connection, cx| {
-            if connection.read(cx).client().is_some() {
-                if let Some(force) = this.waiting.take() {
+            if connection.read(cx).client().is_some()
+                && let Some(force) = this.waiting.take() {
                     this.want(force, cx);
                 }
-            }
         });
         Self {
             _connection,
@@ -412,11 +411,9 @@ impl Discover {
         if self.shown_rev == self.listing_rev
             && self.shown_filter == filter
             && self.shown_minute == minute
-        {
-            if let Some(shown) = &self.shown {
+            && let Some(shown) = &self.shown {
                 return shown.clone();
             }
-        }
         let l = {
             let recents = self.recents.read(cx);
             let boot = self.bootstrap.read(cx).last();

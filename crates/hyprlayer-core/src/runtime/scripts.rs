@@ -325,11 +325,10 @@ impl ScriptService<'_> {
                 .scripts
                 .clear_output(&workstream_id, kind)
                 .await;
-            if let Some(id) = terminal_id {
-                if let Some(session) = self.runtime.terminals.get(&id).await {
+            if let Some(id) = terminal_id
+                && let Some(session) = self.runtime.terminals.get(&id).await {
                     session.clear_scrollback();
                 }
-            }
             return Ok(None);
         }
         Ok(self.runtime.scripts.get_output(&workstream_id, kind).await)
@@ -521,8 +520,8 @@ fn spawn_monitor(
         while let Some(chunk) = rx.recv().await {
             match chunk {
                 TerminalChunk::Output { bytes, .. } => {
-                    if kind == ScriptKind::Run && !port_found {
-                        if let Some(port) = scan_for_port(&bytes) {
+                    if kind == ScriptKind::Run && !port_found
+                        && let Some(port) = scan_for_port(&bytes) {
                             port_found = true;
                             scripts
                                 .set_run_port(&workstream_id, &terminal_id, port)
@@ -536,7 +535,6 @@ fn spawn_monitor(
                                 Some(port),
                             );
                         }
-                    }
                 }
                 TerminalChunk::Resized { .. } => {}
                 TerminalChunk::Exited { code } => {

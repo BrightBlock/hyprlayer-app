@@ -75,11 +75,10 @@ impl Cards {
 
     fn cached_progress(&self, path: &str, mtime_ms: f64, content: &str) -> Option<(usize, usize)> {
         let key = (mtime_ms.to_bits(), content.len());
-        if let Some(&(cached_mtime, cached_len, cached)) = self.plan_progress.borrow().get(path) {
-            if (cached_mtime, cached_len) == key {
+        if let Some(&(cached_mtime, cached_len, cached)) = self.plan_progress.borrow().get(path)
+            && (cached_mtime, cached_len) == key {
                 return cached;
             }
-        }
         let parsed = progress(content, path);
         self.plan_progress
             .borrow_mut()

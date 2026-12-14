@@ -361,8 +361,8 @@ impl Translator {
         }
         if !self.accepts_notification(p) {
             self.observe_child_notification(method, p);
-            if method == "error" {
-                if let Some(msg) = error_text(p) {
+            if method == "error"
+                && let Some(msg) = error_text(p) {
                     return vec![SessionEvent::AssistantText {
                         text: format!("⚠ Codex sub-agent error: {msg}"),
                         parent_id: None,
@@ -370,7 +370,6 @@ impl Translator {
                         auth_required: false,
                     }];
                 }
-            }
             return self.child_notification(method, p);
         }
         match method {
@@ -382,11 +381,10 @@ impl Translator {
                     .and_then(|t| t.get("id"))
                     .and_then(Value::as_str)
                     .map(str::to_string);
-                if let (Some(ids), Some(id)) = (&mut self.turn_ids, &self.active_turn) {
-                    if !ids.contains(id) {
+                if let (Some(ids), Some(id)) = (&mut self.turn_ids, &self.active_turn)
+                    && !ids.contains(id) {
                         ids.push(id.clone());
                     }
-                }
                 Vec::new()
             }
             "turn/completed" => {
@@ -688,8 +686,8 @@ impl Translator {
     fn token_usage(&mut self, p: &Value) -> Vec<SessionEvent> {
         let usage = p.get("tokenUsage");
         let mut out = Vec::new();
-        if !self.context_window_sent {
-            if let Some(w) = usage
+        if !self.context_window_sent
+            && let Some(w) = usage
                 .and_then(|u| u.get("modelContextWindow"))
                 .and_then(Value::as_u64)
                 .filter(|w| *w > 0)
@@ -699,7 +697,6 @@ impl Translator {
                     tokens: w.min(u32::MAX as u64) as u32,
                 });
             }
-        }
         if let Some(total) = usage.and_then(|u| u.get("total")).and_then(thread_total) {
             self.thread_tokens = Some(total);
         }

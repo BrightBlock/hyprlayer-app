@@ -131,14 +131,13 @@ async fn wait_for_spawn(
             Ok(stream) => return Ok(stream),
             Err(e) => last_err = Some(e),
         }
-        if !lost_the_race {
-            if let Ok(Some(status)) = child.try_wait() {
+        if !lost_the_race
+            && let Ok(Some(status)) = child.try_wait() {
                 if !said().contains("runtime_in_use") {
                     return Err(format!("the server exited during startup ({status})"));
                 }
                 lost_the_race = true;
             }
-        }
         tokio::time::sleep(CONNECT_RETRY_DELAY).await;
     }
     let waited = CONNECT_RETRY_DELAY * SPAWN_LISTEN_RETRIES;

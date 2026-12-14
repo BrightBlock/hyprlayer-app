@@ -185,11 +185,10 @@ impl Ready {
                 if let Some((query, _)) = &this.reviewed {
                     query.update(cx, |q, cx| q.invalidate(cx));
                 }
-                if !this.busy {
-                    if let Some(plan) = this.asked.clone() {
+                if !this.busy
+                    && let Some(plan) = this.asked.clone() {
                         this.read(plan, cx);
                     }
-                }
             }),
             crate::features::changes::observe_ship(cx),
         ];

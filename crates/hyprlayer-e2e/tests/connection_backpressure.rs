@@ -407,12 +407,10 @@ async fn connection_backpressure() {
                 if let RuntimeEvent::SessionRevised {
                     session_id, rev, ..
                 } = &event
-                {
-                    if *session_id == session {
+                    && *session_id == session {
                         counter.fetch_add(1, Relaxed);
                         latest.fetch_max(*rev, Relaxed);
                     }
-                }
             }
         });
     }

@@ -55,11 +55,10 @@ impl Rotating {
         if self.written + line.len() as u64 > MAX_FILE_BYTES {
             self.rotate();
         }
-        if let Some(file) = self.open() {
-            if file.write_all(line.as_bytes()).is_ok() {
+        if let Some(file) = self.open()
+            && file.write_all(line.as_bytes()).is_ok() {
                 self.written += line.len() as u64;
             }
-        }
     }
 }
 

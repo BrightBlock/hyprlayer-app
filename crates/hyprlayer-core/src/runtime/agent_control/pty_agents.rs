@@ -280,11 +280,10 @@ impl PtyAgents {
         db: Arc<Db>,
     ) -> Self {
         let launch_root = app_data_dir.join("agent-control").join("launch");
-        if let Err(e) = std::fs::remove_dir_all(&launch_root) {
-            if e.kind() != std::io::ErrorKind::NotFound {
+        if let Err(e) = std::fs::remove_dir_all(&launch_root)
+            && e.kind() != std::io::ErrorKind::NotFound {
                 tracing::warn!("could not prune {}: {e}", launch_root.display());
             }
-        }
         if let Some(dir) = runtime_dir {
             prune_app_servers(dir);
         }
@@ -420,11 +419,10 @@ impl PtyAgents {
 
     pub(crate) fn remove_launch_dir(&self, terminal_id: &str) {
         let dir = self.launch_root.join(terminal_id);
-        if let Err(e) = std::fs::remove_dir_all(&dir) {
-            if e.kind() != std::io::ErrorKind::NotFound {
+        if let Err(e) = std::fs::remove_dir_all(&dir)
+            && e.kind() != std::io::ErrorKind::NotFound {
                 tracing::warn!("could not remove {}: {e}", dir.display());
             }
-        }
     }
 
     pub(crate) fn codex_remote(&self, command: &str, version: [u64; 3]) -> Option<bool> {
@@ -941,11 +939,10 @@ impl PtyAgents {
         if showing && covers && entry.startup_prompt.is_none() {
             entry.startup_prompt = Some(state);
             entry.agent.state = PtyAgentState::AwaitingPermission;
-        } else if !showing {
-            if let Some(under) = entry.startup_prompt.take() {
+        } else if !showing
+            && let Some(under) = entry.startup_prompt.take() {
                 unprompt(&mut entry.agent, under);
             }
-        }
         self.publish(entry, terminal_id, &before);
     }
 
@@ -1887,14 +1884,13 @@ fn fold(
         finished_task_ids.insert(id.clone());
         pending_tasks.retain(|task| task.id != *id);
     }
-    if let Some(task) = &signal.task_started {
-        if !dead_task_ids.contains(&task.id)
+    if let Some(task) = &signal.task_started
+        && !dead_task_ids.contains(&task.id)
             && !finished_task_ids.contains(&task.id)
             && !pending_tasks.iter().any(|existing| existing.id == task.id)
         {
             pending_tasks.push(task.clone());
         }
-    }
     if let Some(tasks) = &signal.pending_tasks {
         *pending_tasks = tasks
             .iter()

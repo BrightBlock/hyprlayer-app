@@ -1277,14 +1277,13 @@ struct Session {
 impl Session {
     /// Read tools only unless the agent is at `full` and this face isn't read-only.
     async fn tools(&mut self) -> Value {
-        if !self.read_only && self.agent.is_none() {
-            if let Some(env) = self.env.as_ref() {
+        if !self.read_only && self.agent.is_none()
+            && let Some(env) = self.env.as_ref() {
                 self.agent = tokio::time::timeout(LIST_PROBE, env.connect())
                     .await
                     .ok()
                     .and_then(Result::ok);
             }
-        }
         let full = !self.read_only
             && self
                 .agent

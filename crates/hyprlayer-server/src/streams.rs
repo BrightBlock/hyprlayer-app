@@ -1721,11 +1721,10 @@ impl SessionEvents {
     /// `None` at a clean end of stream or an undecodable frame, as `EventStream::recv`.
     pub async fn recv(&mut self) -> Option<SessionFrame> {
         let bytes = self.rx.recv().await?;
-        if self.with_meta {
-            if let Ok(item) = serde_json::from_slice(&bytes) {
+        if self.with_meta
+            && let Ok(item) = serde_json::from_slice(&bytes) {
                 return Some(SessionFrame::Item(item));
             }
-        }
         match serde_json::from_slice(&bytes) {
             Ok(event) => Some(SessionFrame::Bare(event)),
             Err(e) => {

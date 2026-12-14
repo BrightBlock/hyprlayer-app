@@ -406,14 +406,13 @@ mod unix {
                     if let Some(agents) = self.agents.upgrade().filter(|_| resumed) {
                         agents.thread_started(&self.terminal_id, &thread);
                     }
-                    if std::mem::take(&mut self.lock().owe_bypass) {
-                        if let Err(e) = self.update(&thread, bypass_pair()).await {
+                    if std::mem::take(&mut self.lock().owe_bypass)
+                        && let Err(e) = self.update(&thread, bypass_pair()).await {
                             tracing::warn!(
                                 "terminal {}: resumed without bypass: {e}",
                                 self.terminal_id
                             );
                         }
-                    }
                     if !self.lock().turned {
                         return;
                     }

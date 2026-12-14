@@ -1154,11 +1154,9 @@ impl Navigation {
                 path,
                 item: Some(id),
             } = &route
-            {
-                if self.workstream(id, cx).is_none() {
+                && self.workstream(id, cx).is_none() {
                     route = Route::project(path);
                 }
-            }
             self.set_route(route, cx);
             let kept = self.drawer.filter(|d| self.route.shows_drawer(*d));
             self.set_drawer(kept);

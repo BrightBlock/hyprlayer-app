@@ -74,8 +74,7 @@ impl TerminalView {
             provider_session_id,
             ..
         } = event
-        {
-            if self.terminal.as_deref() == Some(terminal_id.as_str()) {
+            && self.terminal.as_deref() == Some(terminal_id.as_str()) {
                 if let Some(session) = provider_session_id {
                     self.follow_session(session, cx);
                 }
@@ -84,7 +83,6 @@ impl TerminalView {
                 }
                 self.reported_state(engine_id, *state, cx);
             }
-        }
     }
 
     /// `reconcilePtyAgents`: a report missed while the link was down still gets its blocked edge.

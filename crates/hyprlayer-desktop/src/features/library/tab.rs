@@ -243,11 +243,10 @@ impl DocPreviewTab {
                 self._editing = vec![
                     cx.observe(&editor, |_, _, cx| cx.notify()),
                     cx.subscribe_in(&editor, window, |_, editor, event, window, cx| {
-                        if matches!(event, Edited::Opened) {
-                            if let Some(state) = editor.read(cx).state().cloned() {
+                        if matches!(event, Edited::Opened)
+                            && let Some(state) = editor.read(cx).state().cloned() {
                                 state.update(cx, |s, cx| s.focus(window, cx));
                             }
-                        }
                     }),
                 ];
                 self.mode = Mode::Editing(editor);

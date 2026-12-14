@@ -74,11 +74,10 @@ impl OpenCodeManager {
 
     pub fn kill_blocking(&self) {
         self.stop_retired();
-        if let Ok(guard) = self.inner.try_lock() {
-            if let Some(server) = guard.as_ref() {
+        if let Ok(guard) = self.inner.try_lock()
+            && let Some(server) = guard.as_ref() {
                 server.kill_blocking();
             }
-        }
     }
 
     /// The graceful counterpart to `kill_blocking`, used by the explicit quit
@@ -104,11 +103,10 @@ impl OpenCodeManager {
     ) -> Result<Arc<OpenCodeServer>, String> {
         let mut guard = self.inner.lock().await;
         self.retire_if_keys_changed(&mut guard, &config.auth_file);
-        if let Some(s) = guard.as_ref() {
-            if s.is_ready().await {
+        if let Some(s) = guard.as_ref()
+            && s.is_ready().await {
                 return Ok(s.clone());
             }
-        }
         if let Some(dead) = guard.take() {
             tracing::warn!(
                 "opencode serve at {} stopped answering; replacing it",

@@ -229,11 +229,10 @@ impl Navigation {
         let shell = cx.entity().downgrade();
         hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
             let _keep = &subscriptions;
-            if first.replace(false) {
-                if let Some(input) = &focus {
+            if first.replace(false)
+                && let Some(input) = &focus {
                     input.read(cx).focus_handle(cx).focus(window, cx);
                 }
-            }
             let t = tokens(cx);
             let rows = fields.iter().enumerate().map(|(n, (i, input))| {
                 let field = format!("prompt-args:field:{n}");

@@ -663,8 +663,8 @@ impl TerminalService<'_> {
         // A conversation no stored row holds (its agent exited) shows the reply its transcript ends on.
         let rowless = resume_of.is_none() && superseded.is_none();
         let mut transcript_reply = None;
-        if session.resume {
-            if let Some(sid) = provider_session_id.clone() {
+        if session.resume
+            && let Some(sid) = provider_session_id.clone() {
                 let engine_id = engine.id.clone();
                 let home = self.home();
                 let claude_dir = self.runtime.paths.claude_config_dir.clone();
@@ -701,7 +701,6 @@ impl TerminalService<'_> {
                 claude_tasks = prior_claude_tail;
                 transcript_reply = reply;
             }
-        }
         let (superseded_working, superseded_tasks) = match &superseded_nudge {
             Some(SupersededNudge::MidTurn) => (true, Vec::new()),
             Some(SupersededNudge::Background(tasks)) => (false, tasks.clone()),
@@ -1046,8 +1045,8 @@ impl TerminalService<'_> {
                 Path::new("agy/.agents/mcp_config.json"),
                 mcp.as_bytes(),
             );
-            if let Some(plugin_dir) = &endpoint.plugin_dir {
-                if let Ok(skill) = std::fs::read(plugin_dir.join("skills/orchestrate/SKILL.md")) {
+            if let Some(plugin_dir) = &endpoint.plugin_dir
+                && let Ok(skill) = std::fs::read(plugin_dir.join("skills/orchestrate/SKILL.md")) {
                     let _ = self.runtime.pty_agents.write_launch_subpath(
                         terminal_id,
                         Path::new("agy/.agents/plugins/hyprlayer/plugin.json"),
@@ -1059,7 +1058,6 @@ impl TerminalService<'_> {
                         &skill,
                     );
                 }
-            }
             match (hooks_ok, mcp_ok) {
                 (Ok(hooks_path), Ok(_)) => {
                     if let Some(agy_dir) = hooks_path.parent().and_then(Path::parent) {
@@ -1423,13 +1421,11 @@ fn recent_jsonl(dir: &Path, max_depth: usize, cutoff_ms: f64) -> Vec<(PathBuf, f
             let Ok(ft) = entry.file_type() else { continue };
             if ft.is_dir() {
                 walk(&path, depth - 1, cutoff, out);
-            } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-                if let Some(m) = mtime_ms(&path) {
-                    if m >= cutoff {
+            } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl")
+                && let Some(m) = mtime_ms(&path)
+                    && m >= cutoff {
                         out.push((path, m));
                     }
-                }
-            }
         }
     }
     let mut out = Vec::new();
@@ -1497,16 +1493,14 @@ fn mint_codex_blocking(command: &str, worktree: &Path, path: &str) -> Option<Str
             .lines()
             .map_while(std::result::Result::ok)
         {
-            if id.is_none() {
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
-                    if v.get("type").and_then(|t| t.as_str()) == Some("thread.started") {
+            if id.is_none()
+                && let Ok(v) = serde_json::from_str::<serde_json::Value>(&line)
+                    && v.get("type").and_then(|t| t.as_str()) == Some("thread.started") {
                         id = v
                             .get("thread_id")
                             .and_then(|t| t.as_str())
                             .map(String::from);
                     }
-                }
-            }
         }
     }
     let _ = child.wait();
@@ -1654,15 +1648,13 @@ fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(b) = u8::from_str_radix(hex, 16) {
+        if bytes[i] == b'%' && i + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+                && let Ok(b) = u8::from_str_radix(hex, 16) {
                     out.push(b);
                     i += 3;
                     continue;
                 }
-            }
-        }
         out.push(bytes[i]);
         i += 1;
     }

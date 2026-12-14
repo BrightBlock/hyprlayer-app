@@ -334,11 +334,10 @@ impl Broker {
             empty = list.is_empty();
             list.len() != before
         });
-        if empty {
-            if let Some(since) = state.clock.since.take() {
+        if empty
+            && let Some(since) = state.clock.since.take() {
                 state.clock.total += since.elapsed();
             }
-        }
     }
 
     fn withdraw(&self, id: &str) {
@@ -348,15 +347,14 @@ impl Broker {
 
     fn expire(&self, id: &str) {
         let mut state = self.state();
-        if let Some((token, _)) = state.waiting.get(id) {
-            if let Some(run) = state.runs.get(token) {
+        if let Some((token, _)) = state.waiting.get(id)
+            && let Some(run) = state.runs.get(token) {
                 log::warn!(
                     "nobody answered ssh's question about {}; stopping it",
                     run.host.destination
                 );
                 let _ = run.ended.send(Some(Ended::TimedOut));
             }
-        }
         self.remove_prompt(&mut state, id);
     }
 }

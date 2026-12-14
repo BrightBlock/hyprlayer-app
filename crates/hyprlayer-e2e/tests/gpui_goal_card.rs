@@ -564,11 +564,10 @@ fn gpui_goal_card() {
     let failures = io.handle().block_on(async {
         let mut failures = Vec::new();
         for active in client.list_active_sessions().await.unwrap_or_default() {
-            if active.workstream.id == ws {
-                if let Err(e) = client.kill_session(active.session.id).await {
+            if active.workstream.id == ws
+                && let Err(e) = client.kill_session(active.session.id).await {
                     failures.push(format!("kill_session: {}", e.code));
                 }
-            }
         }
         failures
     });

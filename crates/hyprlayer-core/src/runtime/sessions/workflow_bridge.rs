@@ -163,11 +163,10 @@ pub(crate) async fn recover_workflow_runs(db: &Arc<Db>, session_id: &str, w: &Wo
                 content,
                 ..
             } => {
-                if workflow_tool_ids.contains(tool_use_id) {
-                    if let Some(launch) = workflow::workflow_launch_from_result(content) {
+                if workflow_tool_ids.contains(tool_use_id)
+                    && let Some(launch) = workflow::workflow_launch_from_result(content) {
                         launches.push((launch, tool_use_id.clone(), stored.seq));
                     }
-                }
                 seen_results.insert(tool_use_id.clone());
             }
             SessionEvent::BackgroundTaskUpdate {

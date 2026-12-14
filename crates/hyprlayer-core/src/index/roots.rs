@@ -18,11 +18,10 @@ pub fn thoughts_roots(config: &HyprlayerConfig) -> Vec<ThoughtsRoot> {
 
     let mut roots: Vec<ThoughtsRoot> = Vec::new();
     let push = |root: Option<ThoughtsRoot>, roots: &mut Vec<ThoughtsRoot>| {
-        if let Some(candidate) = root {
-            if !roots.iter().any(|r| r.root == candidate.root) {
+        if let Some(candidate) = root
+            && !roots.iter().any(|r| r.root == candidate.root) {
                 roots.push(candidate);
             }
-        }
     };
 
     push(root_for(&thoughts.backend, None), &mut roots);
@@ -98,11 +97,10 @@ pub(crate) fn rebase_onto_roots<'a>(
                 path.to_path_buf(),
                 w.root.root.components().count(),
             );
-        } else if let Some(canon) = &w.canon {
-            if let Ok(rel) = path.strip_prefix(canon) {
+        } else if let Some(canon) = &w.canon
+            && let Ok(rel) = path.strip_prefix(canon) {
                 consider(&w.root, w.root.root.join(rel), canon.components().count());
             }
-        }
     }
     best.map(|(root, local, _)| (root, local))
 }

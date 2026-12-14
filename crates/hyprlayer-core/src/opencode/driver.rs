@@ -270,11 +270,10 @@ impl Core {
     }
 
     fn settle_owed(&mut self) {
-        if self.turn.done_owed.is_some() && !self.withdrawals_pending() {
-            if let Some(status) = self.turn.done_owed.take() {
+        if self.turn.done_owed.is_some() && !self.withdrawals_pending()
+            && let Some(status) = self.turn.done_owed.take() {
                 self.emit(self.xlate.ended_as(&status));
             }
-        }
     }
 
     fn emit_all(&self, events: impl IntoIterator<Item = SessionEvent>) {
@@ -863,11 +862,10 @@ impl OpenCodeDriver {
             }
             let _ = done.send(true);
         });
-        if let Ok(mut guard) = self.filter_task.try_lock() {
-            if let Some(handle) = guard.take() {
+        if let Ok(mut guard) = self.filter_task.try_lock()
+            && let Some(handle) = guard.take() {
                 handle.abort();
             }
-        }
         let _ = self.events.send(SessionEvent::Exited {
             outcome,
             code: None,

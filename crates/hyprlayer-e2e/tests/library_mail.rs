@@ -215,11 +215,10 @@ async fn await_doc(
 ) -> bool {
     let deadline = tokio::time::Instant::now() + within;
     loop {
-        if let Ok(result) = client.query_docs(ThoughtQuery::default()).await {
-            if result.items.iter().any(|item| item.id == id && ready(item)) {
+        if let Ok(result) = client.query_docs(ThoughtQuery::default()).await
+            && result.items.iter().any(|item| item.id == id && ready(item)) {
                 return true;
             }
-        }
         if tokio::time::Instant::now() >= deadline {
             return false;
         }

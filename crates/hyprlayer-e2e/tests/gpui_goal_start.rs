@@ -656,11 +656,10 @@ fn gpui_goal_start() {
             }
         }
         for active in client.list_active_sessions().await.unwrap_or_default() {
-            if active.workstream.id == ws_a || active.workstream.id == ws_b {
-                if let Err(e) = client.kill_session(active.session.id).await {
+            if (active.workstream.id == ws_a || active.workstream.id == ws_b)
+                && let Err(e) = client.kill_session(active.session.id).await {
                     failures.push(format!("kill_session: {}", e.code));
                 }
-            }
         }
         failures
     });

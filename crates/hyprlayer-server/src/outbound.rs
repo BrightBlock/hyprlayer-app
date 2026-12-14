@@ -285,14 +285,13 @@ impl Lanes {
             });
         }
         let waiting = !self.bulk.flows.is_empty() || !self.data.flows.is_empty();
-        if !waiting || self.events_ahead < PART_BYTES {
-            if let Some(unit) = self.next_event(flow_control) {
+        if (!waiting || self.events_ahead < PART_BYTES)
+            && let Some(unit) = self.next_event(flow_control) {
                 if waiting {
                     self.events_ahead += unit.bytes.len();
                 }
                 return Some(unit);
             }
-        }
         if !room {
             return None;
         }

@@ -659,11 +659,10 @@ impl WorkstreamService<'_> {
                         true
                     }
                 };
-                if let Err(e) = edited {
-                    if still_open {
+                if let Err(e) = edited
+                    && still_open {
                         return Err(e);
                     }
-                }
             }
         }
         let db = self.runtime.db.clone();
@@ -2100,8 +2099,8 @@ impl WorkstreamService<'_> {
         })
         .await;
         if let Err(e) = recorded {
-            if moved {
-                if let Err(back) = self
+            if moved
+                && let Err(back) = self
                     .runtime
                     .worktrees
                     .restore(&git, project_path, &archive_path, worktree_path)
@@ -2113,7 +2112,6 @@ impl WorkstreamService<'_> {
                     );
                     return Err(e);
                 }
-            }
             if unmapped {
                 self.relink_thoughts(&item.project_path, worktree_path)
                     .await;
@@ -2121,18 +2119,16 @@ impl WorkstreamService<'_> {
             return Err(rolled_back(e, pruned));
         }
 
-        if moved {
-            if let Err(e) = worktree::ensure_archive_excluded(project_path) {
+        if moved
+            && let Err(e) = worktree::ensure_archive_excluded(project_path) {
                 tracing::warn!("could not write .git/info/exclude for archive: {e}");
             }
-        }
-        if !unmapped {
-            if let Err(e) =
+        if !unmapped
+            && let Err(e) =
                 thoughts_links::remove_worktree_mapping(self.runtime.config.path(), worktree_path)
             {
                 tracing::warn!("could not remove worktree mapping: {e}");
             }
-        }
         self.runtime.config.invalidate().await;
         self.drop_lead_sandbox_dirs(&id).await;
 
@@ -2150,8 +2146,7 @@ impl WorkstreamService<'_> {
                 s.state == pr::PrState::Merged
                     && crate::gitops::fully_merged(project_path, &item.branch, &s.head_ref_oid)
             })
-        {
-            if let Err(e) = worktree::delete_remote_branch(
+            && let Err(e) = worktree::delete_remote_branch(
                 &git,
                 project_path,
                 &item.branch,
@@ -2164,7 +2159,6 @@ impl WorkstreamService<'_> {
                     item.branch
                 );
             }
-        }
         archiving.done();
         self.find(&id).await
     }
@@ -2379,8 +2373,8 @@ impl WorkstreamService<'_> {
                         None
                     }
                 };
-                if let Some(mapped) = effective.mapped_name.as_deref() {
-                    if let Err(e) = thoughts_links::add_worktree_mapping(
+                if let Some(mapped) = effective.mapped_name.as_deref()
+                    && let Err(e) = thoughts_links::add_worktree_mapping(
                         self.runtime.config.path(),
                         worktree,
                         mapped,
@@ -2391,7 +2385,6 @@ impl WorkstreamService<'_> {
                             worktree.display()
                         );
                     }
-                }
                 link
             }
             Err(e) => {
@@ -3015,11 +3008,10 @@ fn clean_gh_stderr(stderr: &str) -> String {
         .strip_prefix("GraphQL: ")
         .or_else(|| s.strip_prefix("gh: "))
         .unwrap_or(s);
-    if let Some(open) = s.rfind(" (") {
-        if s.ends_with(')') && !s[open + 2..s.len() - 1].contains(' ') {
+    if let Some(open) = s.rfind(" (")
+        && s.ends_with(')') && !s[open + 2..s.len() - 1].contains(' ') {
             s = s[..open].trim_end();
         }
-    }
     s.to_string()
 }
 

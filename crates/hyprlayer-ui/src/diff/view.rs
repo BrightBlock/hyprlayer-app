@@ -223,11 +223,10 @@ impl DiffView {
     /// Puts the row showing this side's line at the top, opening its region first.
     pub fn scroll_to(&mut self, side: Side, line: u32, cx: &mut Context<Self>) {
         let line = self.clamp(side, line);
-        if let Some(id) = self.diff.region_of(side, line) {
-            if self.expanded.insert(id) {
+        if let Some(id) = self.diff.region_of(side, line)
+            && self.expanded.insert(id) {
                 self.rebuild(false);
             }
-        }
         if let Some(ix) = self.row_of(side, line) {
             self.list.scroll_to(ListOffset {
                 item_ix: ix,

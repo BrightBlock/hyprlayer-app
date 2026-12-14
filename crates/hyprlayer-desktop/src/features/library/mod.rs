@@ -499,11 +499,10 @@ impl Navigation {
     /// only there: an off-page read that recovers would auto-sync a project nobody is looking at.
     /// Keeps the status bar form tracking the shown project.
     pub(crate) fn pause_library_sync(&mut self, cx: &mut Context<Self>) {
-        if self.route != Route::Library {
-            if let Some(page) = self.library.page.clone() {
+        if self.route != Route::Library
+            && let Some(page) = self.library.page.clone() {
                 page.update(cx, |p, cx| p.pause(cx));
             }
-        }
     }
 
     /// The shown project is the Library's default scope (`setLastProject`).

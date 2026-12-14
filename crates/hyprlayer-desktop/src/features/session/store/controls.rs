@@ -119,11 +119,10 @@ fn open_permission_request_ids(entry: &SessionEntry, tool: Option<&str>) -> Vec<
             _ => None,
         })
         .collect();
-    if let Some(p) = &entry.view.pending_permission {
-        if !ids.contains(&p.request_id) && tool.is_none_or(|t| t == p.tool_name) {
+    if let Some(p) = &entry.view.pending_permission
+        && !ids.contains(&p.request_id) && tool.is_none_or(|t| t == p.tool_name) {
             ids.push(p.request_id.clone());
         }
-    }
     ids
 }
 

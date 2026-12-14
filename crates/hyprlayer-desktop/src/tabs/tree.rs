@@ -489,11 +489,10 @@ impl WsTabs {
         let siblings: Vec<u32> = self.in_pane(tab.pane).iter().map(|t| t.id).collect();
         if siblings.is_empty() {
             self.active.remove(&tab.pane);
-            if let Some(heir) = self.layout.remove(tab.pane) {
-                if self.focused == tab.pane {
+            if let Some(heir) = self.layout.remove(tab.pane)
+                && self.focused == tab.pane {
                     self.focused = heir;
                 }
-            }
         } else if self.active.get(&tab.pane) == Some(&id) {
             let index = self.tabs[..at]
                 .iter()

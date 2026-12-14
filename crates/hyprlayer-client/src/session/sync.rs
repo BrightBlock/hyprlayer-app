@@ -67,19 +67,15 @@ pub fn merge_entries(
         if is_commit(&entry.event) {
             revisions += 1;
         }
-        if matches!(entry.event, SessionEvent::UserMessage { .. }) {
-            if let Some(last) = view.items.last_mut() {
-                if let ItemKind::User {
+        if matches!(entry.event, SessionEvent::UserMessage { .. })
+            && let Some(last) = view.items.last_mut()
+                && let ItemKind::User {
                     created_at: at @ None,
                     ..
                 } = &mut last.kind
-                {
-                    if last.seq == Some(entry.seq) {
+                    && last.seq == Some(entry.seq) {
                         *at = Some(entry.created_at);
                     }
-                }
-            }
-        }
     }
     Merged {
         view,

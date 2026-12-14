@@ -121,14 +121,13 @@ pub fn parse_self_update_check(stdout: &str) -> CliUpdateCheck {
                 hint: Some(hint.trim().to_string()),
             };
         }
-        if let Some(rest) = line.strip_prefix("hyprlayer is up to date (") {
-            if let Some(current) = rest.strip_suffix(").") {
+        if let Some(rest) = line.strip_prefix("hyprlayer is up to date (")
+            && let Some(current) = rest.strip_suffix(").") {
                 return CliUpdateCheck {
                     current: Some(current.trim().to_string()),
                     ..Default::default()
                 };
             }
-        }
     }
     CliUpdateCheck::default()
 }

@@ -15,13 +15,12 @@ pub fn bind_path(app_data_dir: &Path) -> PathBuf {
             profile_hash(app_data_dir)
         ));
     }
-    if cfg!(target_os = "linux") {
-        if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+    if cfg!(target_os = "linux")
+        && let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
             return PathBuf::from(dir)
                 .join("hyprlayer")
                 .join(format!("{}.sock", profile_hash(app_data_dir)));
         }
-    }
     app_data_dir.join("hyprlayer.sock")
 }
 

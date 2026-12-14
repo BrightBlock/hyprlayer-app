@@ -286,11 +286,10 @@ impl Journey {
 
 impl Drop for Journey {
     fn drop(&mut self) {
-        if !self.finished {
-            if let Ok(dir) = self.write(false) {
+        if !self.finished
+            && let Ok(dir) = self.write(false) {
                 eprintln!("incomplete E2E run; partial artifact at {}", dir.display());
             }
-        }
     }
 }
 

@@ -399,11 +399,10 @@ impl KnowledgeGraph {
             let _ = window.drop_image(old);
         }
         let key = [t.nebula.bg_0, t.nebula.bg_1, t.surface];
-        if let Some((k, image)) = &self.backdrop {
-            if *k == key {
+        if let Some((k, image)) = &self.backdrop
+            && *k == key {
                 return Some(image.clone());
             }
-        }
         if self
             .backdrop_pending
             .as_ref()
@@ -780,8 +779,8 @@ impl Frame {
                         window,
                     );
                 }
-                if layout.hub == Some(i) {
-                    if let Some(ring) = self.ring {
+                if layout.hub == Some(i)
+                    && let Some(ring) = self.ring {
                         let (grow, opacity) = match ring {
                             Ring::Still => (1.0, 0.3),
                             Ring::Phase(p) => (1.0 + 1.4 * p, 0.55 * (1.0 - p)),
@@ -797,7 +796,6 @@ impl Frame {
                             BorderStyle::Solid,
                         ));
                     }
-                }
                 let dot = g.len(r);
                 window.paint_quad(
                     fill(

@@ -77,11 +77,10 @@ pub fn compose(original: &str, body: &str, edit: &FrontmatterEdit) -> Result<Str
 }
 
 pub fn replace_block(text: &str, yaml: &str, eol: &str) -> Result<String, FmError> {
-    if !yaml.trim().is_empty() {
-        if let Some(msg) = strict_error(yaml) {
+    if !yaml.trim().is_empty()
+        && let Some(msg) = strict_error(yaml) {
             return Err(FmError::InvalidRaw(msg));
         }
-    }
 
     let bom = bom_len(text);
     let head = &text[..bom];

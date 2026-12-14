@@ -400,13 +400,12 @@ fn answer(
                 return Answer::Now(failed("the drive clipboard is empty"));
             };
             let attached = composer.update(cx, |c, cx| c.paste(&item, cx));
-            if !attached {
-                if let Some(text) = item.text() {
+            if !attached
+                && let Some(text) = item.text() {
                     let _ = window.update(cx, |_, window, cx| {
                         composer.update(cx, |c, cx| c.type_text(&text, window, cx))
                     });
                 }
-            }
             json!({ "ok": true, "attached": attached })
         }
         "clipboard" => {

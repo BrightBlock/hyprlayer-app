@@ -753,12 +753,11 @@ async fn failed_start() {
             .await
             .into_iter()
             .find(|id| !before.contains(id));
-        if let Some(id) = fresh {
-            if failure_record(&mut j, &client, &ws, &id).await["state"] == "spawn_failed" {
+        if let Some(id) = fresh
+            && failure_record(&mut j, &client, &ws, &id).await["state"] == "spawn_failed" {
                 dropped = Some(id);
                 break;
             }
-        }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let state = match &dropped {

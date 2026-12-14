@@ -356,11 +356,10 @@ impl LeadDockView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<super::LeadAsk> {
-        if let Some((p, ask)) = &self.lead_ask {
-            if p == project {
+        if let Some((p, ask)) = &self.lead_ask
+            && p == project {
                 return ask.clone();
             }
-        }
         let (dock, path) = (cx.weak_entity(), project.to_string());
         let ask = cx.new(|cx| super::LeadAsk::new(dock, path.clone(), window, cx));
         self.lead_ask = Some((path, ask.clone()));
@@ -412,14 +411,13 @@ impl LeadDockView {
     }
 
     fn focus_chat_if_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dock.focus_chat && self.dock.phase == DockPhase::Open {
-            if let Some(chat) = self.dock.chat.as_ref().map(|c| c.view.clone()) {
+        if self.dock.focus_chat && self.dock.phase == DockPhase::Open
+            && let Some(chat) = self.dock.chat.as_ref().map(|c| c.view.clone()) {
                 self.dock.focus_chat = false;
                 if let Some(kind) = kinds::get(SESSION, cx) {
                     kind.focus(&chat, window, cx);
                 }
             }
-        }
     }
 
     pub fn renders(&self) -> u64 {
@@ -441,11 +439,10 @@ impl LeadDockView {
             if left {
                 self.finish_motion(cx);
             }
-            if let Some(project) = self.props.project.clone() {
-                if let Some(lead) = self.lead_for(&project, cx) {
+            if let Some(project) = self.props.project.clone()
+                && let Some(lead) = self.lead_for(&project, cx) {
                     self.sync_lead_phase(&project, &lead);
                 }
-            }
             if self.props.lead_panel_hidden || !self.dock.mounted() {
                 self.dock.stop_host();
             }
@@ -1670,11 +1667,10 @@ impl Navigation {
                 tab
             }
         }?;
-        if current_tab == Some(tab.id) {
-            if let Some(view) = self.built_view(workstream, tab.id) {
+        if current_tab == Some(tab.id)
+            && let Some(view) = self.built_view(workstream, tab.id) {
                 return Some((tab.id, view));
             }
-        }
         let view = match self.built_view(workstream, tab.id) {
             Some(view) => view,
             None => {

@@ -478,13 +478,11 @@ fn fold_generic_task(v: &serde_json::Value, pending: &mut Vec<AgentTask>) {
         }
         Some("DONE") => {
             for line in content.lines() {
-                if let Some(rest) = line.trim().strip_prefix("Task \"") {
-                    if let Some((id, tail)) = rest.split_once('"') {
-                        if matches!(tail.trim(), "cancelled." | "canceled.") {
+                if let Some(rest) = line.trim().strip_prefix("Task \"")
+                    && let Some((id, tail)) = rest.split_once('"')
+                        && matches!(tail.trim(), "cancelled." | "canceled.") {
                             pending.retain(|t| t.id != id);
                         }
-                    }
-                }
             }
         }
         _ => {}
@@ -532,8 +530,7 @@ pub fn latest_reply_from_transcript(path: &Path) -> Option<String> {
         };
         if v.get("type").and_then(serde_json::Value::as_str) == Some("PLANNER_RESPONSE")
             && v.get("source").and_then(serde_json::Value::as_str) == Some("MODEL")
-        {
-            if let Some(content) = v
+            && let Some(content) = v
                 .get("content")
                 .and_then(serde_json::Value::as_str)
                 .map(str::trim)
@@ -545,14 +542,12 @@ pub fn latest_reply_from_transcript(path: &Path) -> Option<String> {
                     .is_some_and(|arr| arr.iter().any(|f| f.as_str() == Some("content")));
                 last = Some((idx, content.to_string(), truncated));
             }
-        }
     }
     let (idx, content, truncated) = last?;
-    if truncated {
-        if let Some(full) = full_transcript_content(path, idx) {
+    if truncated
+        && let Some(full) = full_transcript_content(path, idx) {
             return Some(full);
         }
-    }
     Some(content)
 }
 

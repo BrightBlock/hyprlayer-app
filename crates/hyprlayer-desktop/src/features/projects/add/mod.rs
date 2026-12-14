@@ -746,8 +746,8 @@ impl AddProject {
             cx.observe(&owners, |_, _, cx| cx.notify()),
             cx.observe(&profiles, |_, _, cx| cx.notify()),
             cx.subscribe(&connection, |this, _, notice: &Notice, cx| {
-                if let Notice::Runtime(event) = notice {
-                    if let RuntimeEvent::ProjectCreateProgress {
+                if let Notice::Runtime(event) = notice
+                    && let RuntimeEvent::ProjectCreateProgress {
                         op_id,
                         step,
                         status,
@@ -756,7 +756,6 @@ impl AddProject {
                     {
                         this.progress(op_id, *step, *status, detail.clone(), cx);
                     }
-                }
             }),
         ]);
         subs.extend(
@@ -1297,12 +1296,11 @@ impl AddProject {
     }
 
     fn open_stalled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Phase::Stalled { outcome, retry, .. } = &self.phase {
-            if !retry.publishing {
+        if let Phase::Stalled { outcome, retry, .. } = &self.phase
+            && !retry.publishing {
                 let project = outcome.project.clone();
                 self.succeed(project, window, cx);
             }
-        }
     }
 
     fn pick_profile(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
