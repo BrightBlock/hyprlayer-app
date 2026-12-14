@@ -813,8 +813,14 @@ pub(crate) fn on_pty_signal(
             .unwrap_or_else(|| now.agent.engine_id.clone());
         let (body, guard) = match asked {
             true => pty_ask(&now, tool).await,
+            // A turn that ended without a reply of its own keeps the last one, marked stale.
             false => (
-                turn_end(now.agent.last_reply.as_deref()),
+                turn_end(
+                    now.agent
+                        .last_reply
+                        .as_deref()
+                        .filter(|_| !now.agent.last_reply_stale),
+                ),
                 NoticeGuard::PtyIdle {
                     terminal_id: terminal_id.clone(),
                     spawner_id: spawner.id().to_string(),
