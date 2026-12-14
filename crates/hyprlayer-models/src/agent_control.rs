@@ -340,6 +340,15 @@ pub enum ClaudeWorktreeEvent {
     },
 }
 
+/// A spawner's answer to a permission ask an agent's hook holds open; the hook hands it to the
+/// engine, which closes its own dialog.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionDecision {
+    pub allow: bool,
+    pub message: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ClaudeWorktreeAnswer {
     /// Hyprlayer's workstream holds the worktree at this path.

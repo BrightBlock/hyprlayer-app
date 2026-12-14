@@ -43,6 +43,9 @@ pub const CODEX_LEAD_MIN: [u64; 3] = [0, 174, 0];
 const HOOK_TIMEOUT_SECS: u32 = 5;
 /// Above the face's 90 s budget for the server's create plus its local fallback.
 const WORKTREE_CREATE_TIMEOUT_SECS: u32 = 120;
+/// The hook holds claude's permission ask open for a spawner's decision; claude keeps its dialog
+/// up meanwhile, and a person's answer there moves on at once.
+const PERMISSION_HOLD_TIMEOUT_SECS: u32 = 600;
 
 const MCP_SERVER: &str = "hyprlayer";
 /// Above the 600 s cap on a wait, so codex never cuts one short.
@@ -136,6 +139,7 @@ pub fn claude_settings(ctl: &Path) -> serde_json::Value {
                 "command": format!("{ctl} hook claude {event}"),
                 "timeout": match *event {
                     "WorktreeCreate" => WORKTREE_CREATE_TIMEOUT_SECS,
+                    "PermissionRequest" => PERMISSION_HOLD_TIMEOUT_SECS,
                     _ => HOOK_TIMEOUT_SECS,
                 },
             }] }]);

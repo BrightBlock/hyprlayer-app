@@ -12,6 +12,7 @@ use tokio::time::Instant;
 
 use super::antigravity;
 use super::notices::RelayedAsk;
+use super::permission_holds;
 use super::pty_agents::{ANTIGRAVITY_ENGINE, PtySnapshot, asking};
 use super::pty_controls::{NumberedPrompt, choose_with, numbered_prompt};
 use super::spawn::author;
@@ -24,6 +25,8 @@ use crate::{SessionEvent, SessionLogEntry};
 const EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 const QUESTION_TOOL: &str = "AskUserQuestion";
 const PAINT_WAIT: Duration = Duration::from_secs(5);
+/// How much of an unparsed prompt's screen `read_prompt` quotes, from the bottom.
+const UNPARSED_ROWS: usize = 24;
 
 /// Single-call permission approvals observed on Antigravity CLI 1.5.27.
 /// Everything else (e.g. "Yes, and always allow ...", "Yes, elevate", "Yes, use Auto mode ...")
@@ -84,6 +87,22 @@ fn screen_gone() -> CoreError {
     CoreError::PromptAnswered {
         detail: "the prompt you read is no longer showing: it was answered or withdrawn".into(),
     }
+}
+
+/// The screen of an ask no hook holds and hyprlayer can't parse: its text, and never a guessed option.
+fn unparsed(screen: &Screen) -> CoreError {
+    let rows = screen.rows().unwrap_or_default();
+    let shown: Vec<&str> = rows
+        .iter()
+        .map(|r| r.trim_end())
+        .skip_while(|r| r.is_empty())
+        .collect();
+    let tail = &shown[shown.len().saturating_sub(UNPARSED_ROWS)..];
+    not_found(format!(
+        "that agent shows a prompt hyprlayer couldn't parse, so it offers no options to pick; \
+         relay it to the user. Its screen:\n{}",
+        tail.join("\n").trim()
+    ))
 }
 
 fn not_found(detail: impl Into<String>) -> CoreError {
@@ -353,6 +372,9 @@ impl AgentControlService<'_> {
         self.require_full(identity).await?;
         let target = self.pty_target(identity, terminal_id).await?;
         self.check_descendant(identity, terminal_id, false).await?;
+        if let Some(held) = target.held.clone().filter(|h| h.id == prompt_id) {
+            return self.answer_held(identity, &target, held, option).await;
+        }
         let screen = readable(&target)?;
         let _input = target.input.lock().await;
         let now = self
@@ -366,6 +388,46 @@ impl AgentControlService<'_> {
         };
         let choose = self.choose_on_screen(identity, &screen, now, prompt_id, option);
         self.answering(ask, choose).await
+    }
+
+    /// Decides a held permission ask through its hook, which closes the engine's dialog itself.
+    async fn answer_held(
+        &self,
+        identity: &AgentIdentity,
+        target: &PtySnapshot,
+        held: permission_holds::HeldAsk,
+        option: u32,
+    ) -> Result<()> {
+        let terminal_id = target.agent.terminal_id.as_str();
+        let label = self.caller_label(identity).await;
+        let decision = permission_holds::decision(option, &label).ok_or_else(|| {
+            not_found(format!(
+                "the prompt has no option {option}; it offers 1 (allow this call) and 2 (deny it)"
+            ))
+        })?;
+        if decision.allow {
+            self.check_ceiling(identity, &held.tool).await?;
+        }
+        let allow = decision.allow;
+        let ask = RelayedAsk::Pty {
+            terminal_id: terminal_id.to_string(),
+            ask: target.ask,
+        };
+        let agents = &self.runtime.pty_agents;
+        self.answering(ask, async {
+            if !agents.decide(terminal_id, &held.id, decision) {
+                return Err(screen_gone());
+            }
+            agents.answered(terminal_id, target.ask);
+            tracing::info!(
+                "terminal {terminal_id}: {} {} by {label} ({}) through its hook",
+                held.tool,
+                if allow { "allowed" } else { "denied" },
+                identity.caller.id()
+            );
+            Ok(())
+        })
+        .await
     }
 
     /// Picks `option` on the prompt `now` shows, never above the caller's own mode.
@@ -452,8 +514,12 @@ impl AgentControlService<'_> {
     }
 }
 
-/// The numbered prompt a hooked claude shows while it asks, or any menu an Antigravity screen shows.
+/// A permission ask a hook holds, as the hook gave it; else the numbered prompt a hooked claude's
+/// screen shows while it asks, or any menu an Antigravity screen shows.
 pub(super) async fn shown_prompt(target: &PtySnapshot) -> Result<ScreenPrompt> {
+    if let Some(held) = target.held.as_ref().filter(|_| target.agent.hooked) {
+        return Ok(permission_holds::prompt(held));
+    }
     let screen = readable(target)?;
     if !shows_prompts(target) {
         return Err(not_found("that agent isn't asking anything"));
@@ -463,9 +529,7 @@ pub(super) async fn shown_prompt(target: &PtySnapshot) -> Result<ScreenPrompt> {
     let shown = painted_prompt(&screen, &target.agent.engine_id, wait)
         .await
         .ok_or_else(|| match asked {
-            true => {
-                not_found("that agent's prompt has no numbered options; look with read_terminal")
-            }
+            true => unparsed(&screen),
             false => not_found("that agent isn't asking anything"),
         })?;
     let kind = screen_ask(target, &shown);

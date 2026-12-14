@@ -153,6 +153,42 @@ impl Screen {
         self.read()
     }
 
+    /// The last `lines` non-blank-ended rows of the history and screen as drawn, so a redraw in
+    /// place shows once; `None` when they can't be read.
+    pub fn text_tail(&self, lines: usize) -> Option<String> {
+        let state = self.lock();
+        let total = state.terminal.total_rows().ok()?;
+        let height = usize::from(state.terminal.rows().ok()?);
+        let rows = state
+            .terminal
+            .screen_text_rows_range(total.saturating_sub(lines + height), total)
+            .ok()?;
+        let text: Vec<String> = rows
+            .iter()
+            .map(|row| {
+                let line: String = row
+                    .cells
+                    .iter()
+                    .filter(|cell| cell.wide != CellWide::SpacerTail)
+                    .flat_map(|cell| match cell.graphemes.is_empty() {
+                        true => vec![' '],
+                        false => cell
+                            .graphemes
+                            .iter()
+                            .filter_map(|&c| char::from_u32(c))
+                            .collect(),
+                    })
+                    .collect();
+                line.trim_end().to_string()
+            })
+            .collect();
+        let end = text
+            .iter()
+            .rposition(|l| !l.is_empty())
+            .map_or(0, |at| at + 1);
+        Some(text[end.saturating_sub(lines)..end].join("\n"))
+    }
+
     fn read(&self) -> Option<(Vec<String>, Vec<String>)> {
         let state = self.lock();
         let height = state.terminal.rows().ok()?;
