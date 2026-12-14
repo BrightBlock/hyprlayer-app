@@ -7,11 +7,11 @@ use serde::{Deserialize, Serialize};
 use crate::error::{CoreError, Result};
 
 use super::fetch::Fetched;
-use super::layout::{self, remove_any, remove_link, Layout, LinkMade, LinkState};
+use super::layout::{self, Layout, LinkMade, LinkState, remove_any, remove_link};
 use super::lock::{self, LockEntry};
 use super::{
-    content_hash, file_hashes, SkillChanges, SkillInstallPreview, SkillInstallReport,
-    SkillInstallStep, SkillInstallStepKind, SkillPreviewFile, SkillTrustFlags,
+    SkillChanges, SkillInstallPreview, SkillInstallReport, SkillInstallStep, SkillInstallStepKind,
+    SkillPreviewFile, SkillTrustFlags, content_hash, file_hashes,
 };
 
 const MAX_STAGING_AGE: Duration = Duration::from_secs(60 * 60);
@@ -181,17 +181,18 @@ fn is_script(rel_path: &str) -> bool {
 /// A YAML list arrives as JSON, a scalar as "a, b" (core's display value).
 fn allowed_tools(raw: &str) -> Vec<String> {
     if raw.starts_with('[')
-        && let Ok(list) = serde_json::from_str::<Vec<serde_json::Value>>(raw) {
-            return list
-                .iter()
-                .map(|v| {
-                    v.as_str()
-                        .map(str::to_string)
-                        .unwrap_or_else(|| v.to_string())
-                })
-                .filter(|t| !t.is_empty())
-                .collect();
-        }
+        && let Ok(list) = serde_json::from_str::<Vec<serde_json::Value>>(raw)
+    {
+        return list
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| v.to_string())
+            })
+            .filter(|t| !t.is_empty())
+            .collect();
+    }
     raw.split(',')
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty())
@@ -254,7 +255,7 @@ pub fn commit(
     match std::fs::rename(staging_root.join(token), &claimed) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(CoreError::SkillPreviewExpired)
+            return Err(CoreError::SkillPreviewExpired);
         }
         Err(e) => return Err(e.into()),
     }

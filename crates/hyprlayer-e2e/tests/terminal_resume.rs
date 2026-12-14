@@ -8,11 +8,11 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use hyprlayer_core::terminal::TerminalEvent;
-use hyprlayer_e2e::{json, Journey, Sandbox, Server, Value, RAW_DESKTOP};
-use hyprlayer_proto::frame::{decode_stream_frame, encode_control, Decoder, Frame};
+use hyprlayer_e2e::{Journey, RAW_DESKTOP, Sandbox, Server, Value, json};
+use hyprlayer_proto::frame::{Decoder, Frame, decode_stream_frame, encode_control};
 use hyprlayer_server::client::{RpcClient, TerminalStream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

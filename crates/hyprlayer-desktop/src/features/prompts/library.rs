@@ -5,40 +5,40 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window,
+    Styled as _, Subscription, Task, Window, div,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::settings::{AppSettings, CustomPrompt};
-use hyprlayer_ui::badge::{badge, Tone};
+use hyprlayer_ui::badge::{Tone, badge};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
-use serde_json::{json, Value};
+use hyprlayer_ui::type_scale::{PROSE, Type, Typed as _};
+use serde_json::{Value, json};
 
 use super::chord;
 use super::model::{
-    effective_builtin_body, first_line, is_builtin_modified, prompt_inputs, sanitize, slug,
-    BuiltinId, Filter, BUILTIN_PROMPTS,
+    BUILTIN_PROMPTS, BuiltinId, Filter, effective_builtin_body, first_line, is_builtin_modified,
+    prompt_inputs, sanitize, slug,
 };
 use super::parts::{chord_hint, icon_button, mac};
 use super::preview::Preview;
 use crate::connection::Notice;
 use crate::format::plural;
 use crate::services::Services;
-use crate::workshop_state::toast::Toast;
 use crate::workshop_state::WorkshopRequest;
+use crate::workshop_state::toast::Toast;
 use hyprlayer_ui::button::Btn;
 use hyprlayer_ui::field::text_input;
+use hyprlayer_ui::list_frame::ListCard as Card;
 use hyprlayer_ui::list_frame::frame;
 use hyprlayer_ui::list_frame::list_card_row;
 use hyprlayer_ui::list_frame::list_header;
 use hyprlayer_ui::list_frame::nav_filter_row;
 use hyprlayer_ui::list_frame::nav_group_label;
-use hyprlayer_ui::list_frame::ListCard as Card;
 
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(600);
 

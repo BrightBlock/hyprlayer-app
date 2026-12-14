@@ -2,9 +2,9 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, Anchor, App, Context, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Task as GpuiTask, Window,
+    Anchor, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task as GpuiTask, Window,
+    div,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::popover::Popover;
@@ -13,7 +13,7 @@ use gpui_component::{Disableable as _, Sizable as _};
 use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_ui::button::primary as primary_button;
 use hyprlayer_ui::fonts;
-use hyprlayer_ui::icon::{icon, spinner, work_pulse, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon, spinner, work_pulse};
 use hyprlayer_ui::popover::{popover, trigger as menu_tile};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -114,11 +114,7 @@ fn notice(
 }
 
 fn noun(n: u64) -> &'static str {
-    if n == 1 {
-        "turn"
-    } else {
-        "turns"
-    }
+    if n == 1 { "turn" } else { "turns" }
 }
 
 fn turns(n: u64) -> String {
@@ -142,10 +138,12 @@ impl ActivityBarView {
         self.activity = next;
         match (ticking, self.tick.is_some()) {
             (true, false) => {
-                self.tick = Some(cx.spawn(async move |this, cx| loop {
-                    cx.background_executor().timer(Duration::from_secs(1)).await;
-                    if this.update(cx, |_, cx| cx.notify()).is_err() {
-                        return;
+                self.tick = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor().timer(Duration::from_secs(1)).await;
+                        if this.update(cx, |_, cx| cx.notify()).is_err() {
+                            return;
+                        }
                     }
                 }));
             }
@@ -241,10 +239,12 @@ impl Composer {
             );
         match (ticking, self._tick.is_some()) {
             (true, false) => {
-                self._tick = Some(cx.spawn(async move |this, cx| loop {
-                    cx.background_executor().timer(Duration::from_secs(1)).await;
-                    if this.update(cx, |_, cx| cx.notify()).is_err() {
-                        return;
+                self._tick = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor().timer(Duration::from_secs(1)).await;
+                        if this.update(cx, |_, cx| cx.notify()).is_err() {
+                            return;
+                        }
                     }
                 }))
             }

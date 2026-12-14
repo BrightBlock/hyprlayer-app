@@ -5,7 +5,7 @@ use std::time::Duration;
 use hyprlayer_models::{SkillScope, SkillSourceKind, SkillTarget};
 
 use crate::error::{CoreError, Result};
-use crate::process::binaries::{parse_semver, BinaryKind};
+use crate::process::binaries::{BinaryKind, parse_semver};
 use crate::skill_sources::fetch::{self, Git, Resolved};
 use crate::skill_sources::install::{self, StagedSource};
 use crate::skill_sources::layout::{self, Layout};
@@ -14,14 +14,14 @@ use crate::skill_sources::skills_sh::{
     self, SkillLeaderboardPage, SkillSearchResult, SkillsShView,
 };
 use crate::skill_sources::{
-    github, skillfish, SkillInstallPreview, SkillInstallReport, SkillLockStatus, SkillRestoreEntry,
+    SkillInstallPreview, SkillInstallReport, SkillLockStatus, SkillRestoreEntry,
     SkillRestoreOutcome, SkillRestoreReport, SkillSourceInput, SkillSourceRef, SkillUpdate,
-    SkillfishCandidate,
+    SkillfishCandidate, github, skillfish,
 };
 use crate::skills::{SkillFile, SkillHome};
 
-use super::ports::ProviderHttpRequest;
 use super::HyprlayerRuntime;
+use super::ports::ProviderHttpRequest;
 
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(10);
 const SEARCH_MAX_BYTES: usize = 512 * 1024;

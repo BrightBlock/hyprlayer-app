@@ -12,11 +12,11 @@ use std::time::Duration;
 use hyprlayer_core::models::PtyAgentState;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::agent_stub::{
-    appears, install, launch_log, launch_pty, set_engine, update_settings, PTY_CLAUDE,
+    PTY_CLAUDE, appears, install, launch_log, launch_pty, set_engine, update_settings,
 };
-use hyprlayer_e2e::desktop::{painted, Shell};
+use hyprlayer_e2e::desktop::{Shell, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
 use hyprlayer_server::client::RpcClient;
 
 const SETTLE: Duration = Duration::from_secs(30);

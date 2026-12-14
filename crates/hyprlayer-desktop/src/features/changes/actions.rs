@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, ClickEvent, Context, FontWeight, HighlightStyle, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, StyledText, Window,
+    App, ClickEvent, Context, FontWeight, HighlightStyle, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Window, div,
 };
 use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
@@ -14,8 +14,8 @@ use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_core::pr::MergeMethod;
 use hyprlayer_models::{Session, Stage};
 use hyprlayer_proto::WireError;
-use hyprlayer_ui::button::{button, Variant};
-use hyprlayer_ui::dialog::{sized, Size};
+use hyprlayer_ui::button::{Variant, button};
+use hyprlayer_ui::dialog::{Size, sized};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -24,12 +24,12 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::ui::spanned;
 use super::{
-    commit, committing, read, set_committing, ship, Call, ChangesPanel, Committing, Pane, Read,
-    Slot, SEND_TICK, SEND_TICKS,
+    Call, ChangesPanel, Committing, Pane, Read, SEND_TICK, SEND_TICKS, Slot, commit, committing,
+    read, set_committing, ship,
 };
 use crate::error::UiError;
 use crate::features::session::live;
-use crate::features::terminal::{launch_in_cli, ActionAgent};
+use crate::features::terminal::{ActionAgent, launch_in_cli};
 use crate::format::basename;
 use crate::format::harness_label;
 use crate::query::fetch;

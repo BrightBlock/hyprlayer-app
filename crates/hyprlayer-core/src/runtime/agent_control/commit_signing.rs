@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use super::commit_sandbox::Worktree;
 use super::denied;
-use super::lead_worktrees::{config_entries, TrustedGit};
+use super::lead_worktrees::{TrustedGit, config_entries};
 use crate::error::Result;
 use crate::process::Exec;
 

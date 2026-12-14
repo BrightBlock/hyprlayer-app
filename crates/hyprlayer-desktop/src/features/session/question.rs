@@ -5,23 +5,23 @@ use std::collections::HashMap;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window,
+    Subscription, Window, div,
 };
 use gpui_component::Sizable as _;
 use hyprlayer_client::session::transcript::PendingQuestion;
 use hyprlayer_core::models::{Question as Asked, QuestionAnswers};
-use hyprlayer_ui::button::{web_button, Look, Scale};
+use hyprlayer_ui::button::{Look, Scale, web_button};
 use hyprlayer_ui::elevation;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::markdown;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::model::SessionModel;
 

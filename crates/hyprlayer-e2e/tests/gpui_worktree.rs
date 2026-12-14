@@ -10,9 +10,9 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{mac, page, painted, Shell};
+use hyprlayer_e2e::desktop::{Shell, mac, page, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_ui::diff::{diff, row_json, split_json};
 
@@ -107,19 +107,11 @@ fn painted_rows(diff_tab: &Value) -> Vec<Value> {
 }
 
 fn save_chord() -> &'static str {
-    if mac() {
-        "cmd-s"
-    } else {
-        "ctrl-s"
-    }
+    if mac() { "cmd-s" } else { "ctrl-s" }
 }
 
 fn end_chord() -> &'static str {
-    if mac() {
-        "cmd-down"
-    } else {
-        "ctrl-end"
-    }
+    if mac() { "cmd-down" } else { "ctrl-end" }
 }
 
 fn type_at_end(shell: &mut Shell, typed: &str) {

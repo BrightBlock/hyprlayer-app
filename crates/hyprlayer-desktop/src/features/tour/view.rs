@@ -2,25 +2,25 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, relative, svg, AnyElement, App, Bounds, Context, Div, ElementId, Entity,
-    Focusable as _, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Pixels, Render, SharedString, Size, Stateful,
-    StatefulInteractiveElement as _, Styled as _, StyledText, Window,
+    AnyElement, App, Bounds, Context, Div, ElementId, Entity, Focusable as _, FontWeight,
+    HighlightStyle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels,
+    Render, SharedString, Size, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText,
+    Window, canvas, div, relative, svg,
 };
 use hyprlayer_ui::art;
 use hyprlayer_ui::elevation;
 use hyprlayer_ui::fonts;
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
-use hyprlayer_ui::scale::{zpx, BASE_REM};
-use hyprlayer_ui::theme::{scrim, tokens, Tokens};
-use hyprlayer_ui::track::{tracked, Anchors};
+use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
+use hyprlayer_ui::scale::{BASE_REM, zpx};
+use hyprlayer_ui::theme::{Tokens, scrim, tokens};
+use hyprlayer_ui::track::{Anchors, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::place::{grow, is_visible, place_coach, Placement, MARGIN};
+use super::place::{MARGIN, Placement, grow, is_visible, place_coach};
 use super::release_notes::SHOWN_NOTES;
 use super::steps::{self, Need, Side, Step, TourPath, TryIt};
-use super::{step_body, Frame, Search, Tour, Unmet};
+use super::{Frame, Search, Tour, Unmet, step_body};
 use crate::navigation::AddProjectMode as AddMode;
 use crate::navigation::SettingsSection as Section;
 

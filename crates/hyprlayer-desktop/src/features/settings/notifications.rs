@@ -2,13 +2,13 @@
 //! whether a blocked CLI agent notifies, whether it plays a sound, and a test post that says how
 //! it went.
 
-use gpui::{div, App, Context, IntoElement, ParentElement as _, Render, Styled as _, Window};
+use gpui::{App, Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
 use hyprlayer_core::settings::MultiplexerSettings;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::cli_agents::resolved;
 use super::ui::{self, click};

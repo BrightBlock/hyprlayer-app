@@ -14,13 +14,13 @@ use hyprlayer_core::models::{AgentControlLevel, PtyAgentState, SessionEvent};
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::agent_stub::{
-    agent_env, appears, env_var, launch_log, launch_pty, set_engine, set_level,
-    stage_pty_hook_claude, tool_text, update_settings, McpDriver,
+    McpDriver, agent_env, appears, env_var, launch_log, launch_pty, set_engine, set_level,
+    stage_pty_hook_claude, tool_text, update_settings,
 };
-use hyprlayer_e2e::desktop::{painted, Shell};
+use hyprlayer_e2e::desktop::{Shell, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
-use hyprlayer_e2e::{eventually, json, keystrokes, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, eventually, json, keystrokes, text};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
 
@@ -295,9 +295,11 @@ fn gpui_board_lead() {
     j.guard(
         "expanded, the bar shows the Lead's model and effort, and the sessions and scripts buttons",
         expanded && open,
-        json!(shown
-            .into_iter()
-            .collect::<std::collections::BTreeMap<_, _>>()),
+        json!(
+            shown
+                .into_iter()
+                .collect::<std::collections::BTreeMap<_, _>>()
+        ),
     );
     let lead_session = text(lead(&d), "/session");
     let lead_row = format!("sessions:{lead_session}");

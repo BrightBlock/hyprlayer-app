@@ -3,23 +3,23 @@
 
 use std::collections::HashSet;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, AppContext as _, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
+    App, AppContext as _, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
 };
-use hyprlayer_core::branch_prefix::{validate_prefix, BranchPrefix};
+use hyprlayer_core::branch_prefix::{BranchPrefix, validate_prefix};
 use hyprlayer_core::error::CoreError;
 use hyprlayer_ui::fonts;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::ui;
 
@@ -162,11 +162,7 @@ pub fn row_button(
                 el.cursor_pointer()
                     .hover(move |s| {
                         let s = s.bg(t.edge.opacity(0.6));
-                        if danger {
-                            s.text_color(t.bad)
-                        } else {
-                            s
-                        }
+                        if danger { s.text_color(t.bad) } else { s }
                     })
                     .on_click(move |_, window, cx| on(window, cx))
             }),

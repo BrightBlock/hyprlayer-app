@@ -7,15 +7,15 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
+use hyprlayer_core::CoreError;
 use hyprlayer_core::models::goal::Goal;
 use hyprlayer_core::models::{PtyAgent, PtyAgentState};
 use hyprlayer_core::runtime::agent_control::AGENT_ENV;
-use hyprlayer_core::CoreError;
 use hyprlayer_core::{Session, SessionState};
-use hyprlayer_proto::{check_version, WireError, PROTOCOL_VERSION};
+use hyprlayer_proto::{PROTOCOL_VERSION, WireError, check_version};
 use hyprlayer_server::logging::{self as server_logging, RepeatGate};
 use hyprlayer_server::transport::{Control, FrameReader, FrameWriter};
-use hyprlayer_server::{socket, APP_IDENTIFIER};
+use hyprlayer_server::{APP_IDENTIFIER, socket};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 use tokio::process::Child;

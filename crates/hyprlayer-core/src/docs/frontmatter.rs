@@ -161,11 +161,7 @@ fn unquote_key(key: &str) -> String {
 /// `body_offset_bytes` skip this before matching the `---` opener, and count
 /// it into the `body_offset` they return.
 pub fn bom_len(s: &str) -> usize {
-    if s.starts_with('\u{FEFF}') {
-        3
-    } else {
-        0
-    }
+    if s.starts_with('\u{FEFF}') { 3 } else { 0 }
 }
 
 pub(crate) fn first_eol(s: &str) -> &'static str {
@@ -316,9 +312,10 @@ pub fn apply_path_fallbacks(fm: &mut Frontmatter, abs_path: &Path) {
         .unwrap_or_default();
 
     if fm.date.is_none()
-        && let Some(date) = leading_date(stem) {
-            fm.date = Some(date.to_string());
-        }
+        && let Some(date) = leading_date(stem)
+    {
+        fm.date = Some(date.to_string());
+    }
 
     if fm.title.is_none() && !stem.is_empty() {
         let mut rest = stem;
@@ -352,11 +349,7 @@ fn leading_date(stem: &str) -> Option<&str> {
         4 | 7 => *b == b'-',
         _ => b.is_ascii_digit(),
     });
-    if ok {
-        Some(&stem[..10])
-    } else {
-        None
-    }
+    if ok { Some(&stem[..10]) } else { None }
 }
 
 const SCHEMA_KEYS: [&str; 10] = [
@@ -384,7 +377,9 @@ pub struct FmPatch {
 
 #[derive(thiserror::Error, Debug)]
 pub enum FmError {
-    #[error("invalid frontmatter key `{0}` (keys must be non-empty, without whitespace, `:`, `#`, or quotes)")]
+    #[error(
+        "invalid frontmatter key `{0}` (keys must be non-empty, without whitespace, `:`, `#`, or quotes)"
+    )]
     InvalidKey(String),
     #[error("failed to render YAML value for key `{key}`: {source}")]
     Render {
@@ -469,19 +464,21 @@ fn tokenize_block(block: &str) -> (Vec<Span>, usize) {
         let indented = no_eol.starts_with(' ') || no_eol.starts_with('\t');
         let list_item = trimmed.starts_with("- ") || trimmed == "-";
 
-        if !indented && !list_item
-            && let Some(colon) = find_key_colon(no_eol) {
-                let key = unquote_key(no_eol[..colon].trim());
-                if !key.is_empty() {
-                    spans.push(Span {
-                        key,
-                        lead_start: pending_start.take().unwrap_or(start),
-                        key_start: start,
-                        end: offset,
-                    });
-                    continue;
-                }
+        if !indented
+            && !list_item
+            && let Some(colon) = find_key_colon(no_eol)
+        {
+            let key = unquote_key(no_eol[..colon].trim());
+            if !key.is_empty() {
+                spans.push(Span {
+                    key,
+                    lead_start: pending_start.take().unwrap_or(start),
+                    key_start: start,
+                    end: offset,
+                });
+                continue;
             }
+        }
 
         if let Some(last) = spans.last_mut() {
             pending_start = None;
@@ -528,11 +525,7 @@ fn has_foreign_line(block: &str) -> bool {
 }
 
 fn last_eol(s: &str) -> &'static str {
-    if s.ends_with("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    }
+    if s.ends_with("\r\n") { "\r\n" } else { "\n" }
 }
 
 fn patch_block(

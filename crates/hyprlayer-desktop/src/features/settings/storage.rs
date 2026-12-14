@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
-    Styled as _, Subscription, WeakEntity, Window,
+    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+    Subscription, WeakEntity, Window, div,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::settings::AppSettings;
@@ -18,12 +18,12 @@ use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::ui::{self, click, Committed, Field};
+use super::ui::{self, Committed, Field, click};
 use super::{Ctx, Tab};
 use crate::features::hosts::Hosts;
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 use crate::seams::{self, FolderPick};
 
 const DEFAULT: &str = "Default";
@@ -201,17 +201,17 @@ impl Storage {
                 .started
                 .as_ref()
                 .is_none_or(|s| s.generation != generation)
-            {
-                let from_setting = view
-                    .worktree_root
-                    .as_deref()
-                    .is_some_and(|saved| names_root(saved, &root));
-                self.started = Some(Started {
-                    generation,
-                    root,
-                    from_setting,
-                });
-            }
+        {
+            let from_setting = view
+                .worktree_root
+                .as_deref()
+                .is_some_and(|saved| names_root(saved, &root));
+            self.started = Some(Started {
+                generation,
+                root,
+                from_setting,
+            });
+        }
         for location in Location::ALL {
             let wanted = self
                 .default_root(location, cx)

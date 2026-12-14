@@ -2,12 +2,12 @@
 //! Server health and the board table share it, and every color comes from the theme's tokens.
 
 use gpui::{
-    canvas, fill, linear_color_stop, linear_gradient, point, size, App, Bounds, Canvas, Corners,
-    Hsla, Pixels, Styled as _, Window,
+    App, Bounds, Canvas, Corners, Hsla, Pixels, Styled as _, Window, canvas, fill,
+    linear_color_stop, linear_gradient, point, size,
 };
 
 use crate::scale::zpx;
-use crate::theme::{mode, tokens, Mode, Tokens};
+use crate::theme::{Mode, Tokens, mode, tokens};
 
 /// Usage reads amber from this percent, red from the next.
 pub const WARN_AT: f32 = 70.0;

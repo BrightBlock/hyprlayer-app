@@ -4,14 +4,14 @@ use std::path::Path;
 use hyprlayer_models::{AgentCaller, ClientRef, Harness, LeadView, RuntimeEvent, WorktreeMode};
 use tokio::sync::OwnedMutexGuard;
 
-use super::{blocking, AgentControlService};
+use super::{AgentControlService, blocking};
 use crate::claude::PermissionMode;
 use crate::error::{CoreError, Result};
 use crate::gitops;
 use crate::pipeline::Stage;
 use crate::runtime::lead_dirs;
 use crate::runtime::sessions::{
-    held, lead_summary, LaunchSessionParams, SendContext, SessionLineage, StartStageSessionRequest,
+    LaunchSessionParams, SendContext, SessionLineage, StartStageSessionRequest, held, lead_summary,
 };
 use crate::runtime::workstreams::{CreateWorkstreamRequest, ListWorkstreamsRequest};
 use crate::settings::LeadSettings;
@@ -316,9 +316,10 @@ impl AgentControlService<'_> {
                 if replaced
                     && seated.as_deref() != Some(session_id)
                     && sessions.is_live(session_id).await
-                    && let Err(error) = sessions.kill(session_id).await {
-                        tracing::warn!(session = %session_id, %error, "failed to stop a replaced Lead");
-                    }
+                    && let Err(error) = sessions.kill(session_id).await
+                {
+                    tracing::warn!(session = %session_id, %error, "failed to stop a replaced Lead");
+                }
                 return result.map(Some);
             }
             self.note_human_turn(session_id);
@@ -422,9 +423,10 @@ impl AgentControlService<'_> {
             (Err(_), Some(_)) => self.retire(&project_path, &id).await?,
             (Ok(()), Some(handoff)) => {
                 if sessions.is_live(&handoff.from).await
-                    && let Err(error) = sessions.kill(&handoff.from).await {
-                        tracing::warn!(session = %handoff.from, %error, "failed to stop previous Lead after handoff");
-                    }
+                    && let Err(error) = sessions.kill(&handoff.from).await
+                {
+                    tracing::warn!(session = %handoff.from, %error, "failed to stop previous Lead after handoff");
+                }
                 self.deliver_held_notices(&id).await;
             }
             _ => {}

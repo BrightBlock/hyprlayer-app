@@ -26,8 +26,8 @@ pub use agent_control::{
     LeadQueueState, LeadView, LeadWriteScope, MessageDelivery, PendingPrompt, PlanStep,
     PrWakeUntil, PromptAnswer, PromptOption, PtyAgent, PtyAgentContext, PtyAgentState,
     PtyAgentStatus, PtyControlOutcome, RevealTarget, ScreenAsk, ScreenPrompt, SpawnPtyAgentRequest,
-    SpawnSessionRequest, SpawnedAgent, UiRequest, WaitOutcome, WaitUntil, Wake, WakeCondition,
-    TOOL_TARGET_CHARS,
+    SpawnSessionRequest, SpawnedAgent, TOOL_TARGET_CHARS, UiRequest, WaitOutcome, WaitUntil, Wake,
+    WakeCondition,
 };
 pub use goal::{
     Goal, GoalBrief, GoalCheck, GoalCheckKind, GoalCheckOutcome, GoalCheckResult, GoalDetail,

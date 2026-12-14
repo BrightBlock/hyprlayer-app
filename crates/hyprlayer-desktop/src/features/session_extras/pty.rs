@@ -11,19 +11,19 @@ use hyprlayer_models::{
     Harness, PermissionMode, PtyAgent, PtyAgentState, PtyControlOutcome, PtyLaunchSession,
 };
 use hyprlayer_ui::brand::Brand;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::extras;
 use super::sessions;
 use crate::catalog::{
-    codex_effort_label, codex_efforts, efforts_for, model_display_name, visible_models,
-    ModelOption, EFFORTS, ULTRACODE,
+    EFFORTS, ModelOption, ULTRACODE, codex_effort_label, codex_efforts, efforts_for,
+    model_display_name, visible_models,
 };
 use crate::features::goals::PERMISSIONS;
 use crate::features::terminal::{AgentLaunch, TerminalView};
 use crate::navigation::{Navigation, Toast, Tone};
 use crate::status_controls::{
-    Choice, ContextUse, Controls, Group, Item, Permission, Pick, NO_MODELS,
+    Choice, ContextUse, Controls, Group, Item, NO_MODELS, Permission, Pick,
 };
 
 const BYPASS: &str = "bypassPermissions";

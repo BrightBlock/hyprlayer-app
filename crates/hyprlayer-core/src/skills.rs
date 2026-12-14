@@ -4,7 +4,7 @@ use hyprlayer_models::{SkillSourceKind, SkillTarget};
 use serde::{Deserialize, Serialize};
 
 use crate::skill_sources::lock::{self, SkillLock};
-use crate::skill_sources::{layout, SkillOrigin};
+use crate::skill_sources::{SkillOrigin, layout};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

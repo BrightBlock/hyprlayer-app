@@ -1,15 +1,15 @@
 //! `FrontmatterCard`: a doc's type, status, scope and warnings, its fields, tags and related links.
 
-use gpui::{div, AnyElement, App, IntoElement, ParentElement as _, Styled as _};
+use gpui::{AnyElement, App, IntoElement, ParentElement as _, Styled as _, div};
 use hyprlayer_core::index::DocMeta;
-use hyprlayer_ui::badge::{badge, Tone};
+use hyprlayer_ui::badge::{Tone, badge};
 use hyprlayer_ui::card::card;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::list::status_pill;
 

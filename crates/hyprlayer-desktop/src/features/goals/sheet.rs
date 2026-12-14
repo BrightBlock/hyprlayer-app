@@ -6,10 +6,10 @@ use std::collections::BTreeSet;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_models::{GoalCheck, GoalLimits, GoalSpec, Harness, PermissionMode, Stage};
 
+use super::Launch;
 use super::checks::{
     check_phases, compare_phase_ids, dir_inside, final_check, home_of, phase_allows,
 };
-use super::Launch;
 use crate::plan_doc::PlanDoc;
 
 pub const GATE_RULE: &str = "A goal needs at least one command, evaluator or validation check.";

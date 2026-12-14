@@ -6,18 +6,18 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, FontWeight,
+    AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, FontWeight,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, relative,
 };
-use gpui_component::tooltip::Tooltip;
 use gpui_component::FocusTrapElement as _;
-use hyprlayer_client::account::{browser_leg_on, SignInFlight};
+use gpui_component::tooltip::Tooltip;
+use hyprlayer_client::account::{SignInFlight, browser_leg_on};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::error::AppError;
 use hyprlayer_core::runtime::account::AccountStatus;
 use hyprlayer_proto::WireError;
-use hyprlayer_ui::brand::{hyprlayer_mark, mark, Brand};
+use hyprlayer_ui::brand::{Brand, hyprlayer_mark, mark};
 use hyprlayer_ui::button::click;
 use hyprlayer_ui::icon::Size;
 use hyprlayer_ui::popover::{bar_panel, end_aligned};
@@ -25,16 +25,16 @@ use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 
 use crate::connection::{Connection, Status};
 use crate::effects::{self, Effect};
-use crate::error::{error_note, UiError};
+use crate::error::{UiError, error_note};
 use crate::events::Topic;
 use crate::io::Io;
 use crate::keymap::Dismiss;
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 
 const ID: &str = "account";
 const PANEL: &str = "account:panel";

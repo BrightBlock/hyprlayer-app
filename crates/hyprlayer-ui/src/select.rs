@@ -6,18 +6,18 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, canvas, deferred, div, Anchor, AnyElement, App, Bounds, Edges, ElementId, Entity,
-    InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels, ScrollHandle,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
+    Anchor, AnyElement, App, Bounds, Edges, ElementId, Entity, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, Pixels, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, anchored, canvas, deferred, div,
 };
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::icon::{icon, Key, Size};
-use crate::scale::{zpx, BASE_REM};
+use crate::icon::{Key, Size, icon};
+use crate::scale::{BASE_REM, zpx};
 use crate::segmented::Pick;
 use crate::theme::tokens;
-use crate::track::{tracked, tracked_with, Tracker};
+use crate::track::{Tracker, tracked, tracked_with};
 use crate::type_scale::{Type, Typed as _};
 
 #[derive(Clone, Debug)]

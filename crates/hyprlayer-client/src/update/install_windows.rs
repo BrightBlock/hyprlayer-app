@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use super::{names, UpdateError};
+use super::{UpdateError, names};
 
 /// Passive (progress, no prompts), relaunch when done, and update in place: `/P /R /UPDATE`.
 const ARGS: [&str; 3] = ["/P", "/R", "/UPDATE"];

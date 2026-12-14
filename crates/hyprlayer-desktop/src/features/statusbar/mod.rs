@@ -4,18 +4,18 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window,
+    AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
-use gpui_component::spinner::Spinner;
 use gpui_component::Sizable as _;
-use hyprlayer_ui::button::{button, Variant};
-use hyprlayer_ui::icon::{icon, Key, Size};
+use gpui_component::spinner::Spinner;
+use hyprlayer_ui::button::{Variant, button};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::{anchor, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::connection::Status;
 use crate::error::UiError;

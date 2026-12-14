@@ -8,14 +8,14 @@ use tokio::task::JoinSet;
 use crate::claude::SessionEvent;
 use crate::error::Result;
 use crate::pipeline::RESTART_PROMPT_NAME;
-use crate::runtime::agent_control::resume::resume_after_restart;
-use crate::runtime::goals::{resume_running, GoalRunners, MAX_RESTART_RESUMES, OVERLAY_WAIT};
-use crate::runtime::shutdown::TrackedTask;
 use crate::runtime::HyprlayerRuntime;
-use crate::store::{utc_date, Session, SessionLogEntry};
+use crate::runtime::agent_control::resume::resume_after_restart;
+use crate::runtime::goals::{GoalRunners, MAX_RESTART_RESUMES, OVERLAY_WAIT, resume_running};
+use crate::runtime::shutdown::TrackedTask;
+use crate::store::{Session, SessionLogEntry, utc_date};
 
 use super::goal_loop::Watch;
-use super::service::{blocking, AppTurn};
+use super::service::{AppTurn, blocking};
 
 const CONCURRENT_WAKES: usize = 2;
 const STARTED_WAIT: Duration = Duration::from_secs(60);

@@ -1,10 +1,10 @@
 use rusqlite::types::ValueRef;
-use rusqlite::{params, OptionalExtension, Row, ToSql, Transaction};
+use rusqlite::{OptionalExtension, Row, ToSql, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 use super::lead_handoffs::{self, LeadHandoff};
 use super::session_event_codec::{decode_raw_event, encode_raw_event};
-use super::{now_ms, Db};
+use super::{Db, now_ms};
 use crate::agent::Harness;
 use crate::claude::{ExitOutcome, PermissionMode, SessionEvent, SessionState};
 use crate::error::{CoreError, Result};
@@ -435,7 +435,7 @@ impl Db {
                 "SELECT id FROM sessions WHERE origin = 'lead' AND (archived_at IS NOT NULL
                      OR (ended_at IS NOT NULL AND claude_session_id IS NULL))",
             )?;
-            
+
             statement.query_map([], |row| row.get(0))?.collect()
         })
     }

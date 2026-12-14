@@ -1,11 +1,11 @@
 use std::path::{Path, PathBuf};
 
-use hyprlayer_models::project::{CreateStep, StepStatus};
 use hyprlayer_models::RuntimeEvent;
+use hyprlayer_models::project::{CreateStep, StepStatus};
 
 use crate::config::{
-    self, bootstrap_default_profile, get_profile, list_profiles, validate_profile_name,
-    ThoughtsProfile, DEFAULT_GLOBAL_DIR, DEFAULT_REPOS_DIR,
+    self, DEFAULT_GLOBAL_DIR, DEFAULT_REPOS_DIR, ThoughtsProfile, bootstrap_default_profile,
+    get_profile, list_profiles, validate_profile_name,
 };
 use crate::error::{CoreError, Result};
 use crate::hyprcli::{AiStatus, HyprCli, StorageInfo};
@@ -14,13 +14,13 @@ use crate::repo_settings;
 use crate::repos;
 use crate::settings::AppSettings;
 use crate::store::{NewProject, ProjectRecord, ProjectSource};
-use crate::thoughts_repo::{self, classify_root, RootState};
+use crate::thoughts_repo::{self, RootState, classify_root};
 use crate::worktree::seed::{self, SeedReport};
 use crate::worktree::thoughts_links;
 use serde::{Deserialize, Serialize};
 
-use super::workstreams::ArchiveWorkstreamRequest;
 use super::HyprlayerRuntime;
+use super::workstreams::ArchiveWorkstreamRequest;
 
 fn ensure_running(runtime: &HyprlayerRuntime) -> Result<()> {
     if runtime.coordinator.is_stopped() {
@@ -1642,9 +1642,10 @@ impl ProjectService<'_> {
                 );
             }
             if !thoughts_links::broken_thoughts_links(path, &effective).is_empty()
-                && let Err(e) = thoughts_links::provision_thoughts(path, &effective) {
-                    tracing::warn!("manual relink at {path_str} failed: {e}");
-                }
+                && let Err(e) = thoughts_links::provision_thoughts(path, &effective)
+            {
+                tracing::warn!("manual relink at {path_str} failed: {e}");
+            }
         }
     }
 }

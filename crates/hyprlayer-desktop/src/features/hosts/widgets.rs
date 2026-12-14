@@ -3,8 +3,8 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, Div, Entity, HighlightStyle, Hsla, ParentElement as _, SharedString,
-    Styled as _, StyledText, TextRun,
+    AnyElement, App, Div, Entity, HighlightStyle, Hsla, ParentElement as _, SharedString,
+    Styled as _, StyledText, TextRun, div,
 };
 use gpui_component::spinner::Spinner;
 use gpui_component::{FocusableExt as _, Sizable as _};
@@ -17,10 +17,10 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use crate::error::UiError;
 
 pub use hyprlayer_ui::button::{
-    row_icon_button as icon_button, ActionButton as Button, Look as Variant, OnClick,
+    ActionButton as Button, Look as Variant, OnClick, row_icon_button as icon_button,
 };
 pub use hyprlayer_ui::card::flush as card;
-pub use hyprlayer_ui::dialog::{modal, Modal};
+pub use hyprlayer_ui::dialog::{Modal, modal};
 
 pub fn spinner(cx: &App) -> Spinner {
     Spinner::new().xsmall().color(tokens(cx).ink_dim)

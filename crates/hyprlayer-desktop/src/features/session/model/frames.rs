@@ -12,7 +12,7 @@ use super::super::store::{self, Ctx, Link};
 use super::super::written;
 use super::effects::received;
 use super::{
-    mint, now_ms, FrameApplied, Msg, Opened, SessionModel, SessionNotice, StreamGuard, FRAME_BATCH,
+    FRAME_BATCH, FrameApplied, Msg, Opened, SessionModel, SessionNotice, StreamGuard, mint, now_ms,
 };
 use crate::connection::Notice;
 use crate::navigation::toast::Tone;

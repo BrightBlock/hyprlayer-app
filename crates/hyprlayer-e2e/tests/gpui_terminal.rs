@@ -8,27 +8,27 @@ use std::time::{Duration, Instant};
 
 use gpui::Focusable as _;
 use gpui::{
-    point, px, size, AnyWindowHandle, AppContext as _, ClipboardItem, Entity,
-    EntityInputHandler as _, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, TestAppContext,
+    AnyWindowHandle, AppContext as _, ClipboardItem, Entity, EntityInputHandler as _, Keystroke,
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
+    ScrollDelta, ScrollEvent, TestAppContext, point, px, size,
 };
 use gpui_component::Root;
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::paths::AppPaths;
+use hyprlayer_core::ScriptKind;
 use hyprlayer_core::models::TerminalEvent;
 use hyprlayer_core::repo_settings::ScriptSettings;
 use hyprlayer_core::settings::DEFAULT_ENGINE_ID;
-use hyprlayer_core::ScriptKind;
 use hyprlayer_desktop::config::Config;
 use hyprlayer_desktop::desktop::Desktop;
 use hyprlayer_desktop::features::terminal::{self, Kind};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::tabs::tree::TabSpec;
 use hyprlayer_desktop::{keymap, shell};
-use hyprlayer_e2e::agent_stub::{install, set_engine, SCREEN_TUI};
+use hyprlayer_e2e::agent_stub::{SCREEN_TUI, install, set_engine};
 use hyprlayer_e2e::desktop::settle;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{json, keystrokes, text, Journey, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json, keystrokes, text};
 use hyprlayer_ui::track::Tracker;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 

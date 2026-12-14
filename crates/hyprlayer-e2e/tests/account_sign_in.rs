@@ -8,15 +8,15 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hyprlayer_core::account::loopback::Loopback;
 use hyprlayer_e2e::cloud::{
-    location, query, spawn_browse, Stub, Walk, CLIENT_ID, CODE, SUCCESS_PAGE,
+    CLIENT_ID, CODE, SUCCESS_PAGE, Stub, Walk, location, query, spawn_browse,
 };
 use hyprlayer_e2e::{
-    events_until, eventually, json, sorted_keys, text, Journey, Request, RuntimeEvent, Sandbox,
-    Server, Value,
+    Journey, Request, RuntimeEvent, Sandbox, Server, Value, events_until, eventually, json,
+    sorted_keys, text,
 };
 use hyprlayer_proto::WireError;
 use hyprlayer_server::client::RpcClient;

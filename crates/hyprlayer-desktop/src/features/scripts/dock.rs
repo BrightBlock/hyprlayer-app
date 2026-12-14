@@ -6,34 +6,34 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, linear_color_stop, linear_gradient, point, AnyElement, App, AppContext as _,
-    Context, Div, DragMoveEvent, EmptyView, Entity, FocusHandle, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
-    Point, Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Subscription, WeakEntity, Window,
+    AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, EmptyView, Entity, FocusHandle,
+    Focusable as _, FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, canvas, div,
+    linear_color_stop, linear_gradient, point,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::repo_settings::ScriptSettings;
 use hyprlayer_models::{RunPhase, ScriptKind, ScriptRuntime, ScriptStatus};
 use hyprlayer_ui::fonts;
-use hyprlayer_ui::icon::{icon, Key, Size};
-use hyprlayer_ui::scale::{zpx, BASE_REM};
+use hyprlayer_ui::icon::{Key, Size, icon};
+use hyprlayer_ui::scale::{BASE_REM, zpx};
 use hyprlayer_ui::splitter::{self, Axis, Extent};
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::{tip, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
+use super::Scripts;
 use super::state::{Dock, DockTab, Position, Shown, WsDock};
 use super::state::{HEIGHT_MAX, HEIGHT_MIN};
-use super::Scripts;
 use crate::connection::Connection;
 use crate::events::Topic;
 use crate::features::terminal::{Kind, Lifecycle, TerminalView};
 use crate::io::Io;
 use crate::keymap;
 use crate::navigation::Navigation;
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 
 const MAC: bool = cfg!(target_os = "macos");
 

@@ -11,7 +11,7 @@ use hyprlayer_core::agents::AgentFile;
 use hyprlayer_core::skills::{AgentSkill, SkillFile};
 use hyprlayer_ui::icon::Key;
 
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 use crate::services::Services;
 
 pub use toast::{Toast, ToastView};

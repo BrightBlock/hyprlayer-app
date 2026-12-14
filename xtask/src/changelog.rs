@@ -5,9 +5,9 @@
 //! reuses the draft when HEAD is the commit it was drafted from, and drafts again when main moved, since the
 //! kept one does not cover the new commits. A dry run prints a draft and writes nothing.
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use indexmap::IndexMap;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 const TIMEOUT_SECS: u64 = 180;

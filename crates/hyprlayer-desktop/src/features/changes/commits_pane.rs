@@ -3,20 +3,20 @@
 use std::sync::Arc;
 
 use gpui::{
-    div, list, AnyElement, App, Context, Entity, FontWeight, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _,
+    AnyElement, App, Context, Entity, FontWeight, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, div, list,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::gitops::{CommitEntry, GitFileEntry};
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
-use hyprlayer_ui::rows::{row, Tier};
+use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
+use hyprlayer_ui::rows::{Tier, row};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
+use hyprlayer_ui::type_scale::{PROSE, Type, Typed as _};
 
 use super::ui::{card, file_icon, glyph, loading, mono, note_for, relative_time, spinner};
-use super::{read, ChangesPanel, LISTED_COMMITS};
+use super::{ChangesPanel, LISTED_COMMITS, read};
 use crate::error::UiError;
 use crate::features::files::diff::{At, DiffKey};
 use crate::features::files::{renamed_label, short_sha};

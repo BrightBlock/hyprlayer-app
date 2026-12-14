@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::navigation::Route;
-use hyprlayer_e2e::desktop::{page, painted, Shell};
+use hyprlayer_e2e::desktop::{Shell, page, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json, text};
 
 const SETTLE: Duration = Duration::from_secs(30);
 

@@ -6,11 +6,11 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use hyprlayer_core::runtime::projects::ThoughtsSource;
 use hyprlayer_core::WorktreeMode;
+use hyprlayer_core::runtime::projects::ThoughtsSource;
 use hyprlayer_e2e::{
-    eventually, json, keystrokes, read_until, text, wait_for_exit, Journey, Request, Sandbox,
-    Server, Value, RAW_DESKTOP,
+    Journey, RAW_DESKTOP, Request, Sandbox, Server, Value, eventually, json, keystrokes,
+    read_until, text, wait_for_exit,
 };
 use hyprlayer_server::client::RpcClient;
 

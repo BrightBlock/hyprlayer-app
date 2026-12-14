@@ -23,13 +23,13 @@ use hyprlayer_desktop::features::terminal::FAIL_ACTION_LAUNCHES;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::keymap;
 use hyprlayer_e2e::agent_stub::{
-    delivered, install, launch_log, lines, set_engine, update_settings, PTY_CLAUDE,
+    PTY_CLAUDE, delivered, install, launch_log, lines, set_engine, update_settings,
 };
-use hyprlayer_e2e::desktop::{mac, painted, Shell};
+use hyprlayer_e2e::desktop::{Shell, mac, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub::{self, control};
 use hyprlayer_e2e::plans::{plan_session, shared_thoughts};
-use hyprlayer_e2e::{eventually, json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, eventually, json, text};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
 

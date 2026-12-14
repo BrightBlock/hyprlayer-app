@@ -272,9 +272,9 @@ impl Ssh {
                 .get(&host.destination)
                 .filter(|(at, _)| at.elapsed() < RESOLVE_TTL)
                 .map(|(_, resolved)| resolved.clone())
-            {
-                return Some(cached);
-            }
+        {
+            return Some(cached);
+        }
         let mut cmd = tokio::process::Command::new(&self.shared.program);
         hide_console(&mut cmd);
         cmd.arg("-G")

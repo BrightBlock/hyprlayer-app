@@ -10,12 +10,12 @@ use std::time::Duration;
 use hyprlayer_core::models::{AgentControlLevel, PermissionMode, WorktreeMode};
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_e2e::agent_stub::{
-    agent_env, env_var, install, launch_log, lines, set_engine, set_level, tool_failed, tool_text,
-    update_settings, McpDriver, PTY_AGY, PTY_CODEX,
+    McpDriver, PTY_AGY, PTY_CODEX, agent_env, env_var, install, launch_log, lines, set_engine,
+    set_level, tool_failed, tool_text, update_settings,
 };
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
-use hyprlayer_e2e::{eventually, json, keystrokes, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, eventually, json, keystrokes, text};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
 

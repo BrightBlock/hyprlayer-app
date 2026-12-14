@@ -9,48 +9,48 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, Focusable as _,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, Focusable as _,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
     Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Window,
+    Window, div,
 };
-use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::WindowExt as _;
+use gpui_component::input::{InputEvent, InputState, TextareaState};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::agents::{AgentContextFile, AgentFile, AgentMcpServer, AgentOverlay};
 use hyprlayer_core::claude::ClaudeProbe;
 use hyprlayer_core::settings::{AgentLibrarySettings, AppSettings};
 use hyprlayer_proto::WireError;
-use hyprlayer_ui::badge::{badge, Tone};
-use hyprlayer_ui::dialog::{sized, Size};
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::badge::{Tone, badge};
+use hyprlayer_ui::dialog::{Size, sized};
+use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
-use serde_json::{json, Value};
+use hyprlayer_ui::type_scale::{PROSE, Type, Typed as _};
+use serde_json::{Value, json};
 
 use self::model::{
-    agent_meta, agent_rows, claude_models, dirty, duplicate_agent, folder_list, is_complete,
-    is_draft, is_managed, new_agent, overlay_for, saved_library, short_description,
-    stages_for_phase, system_folder_of, AgentRow, Draft, EditorTab, Folders, ModelOption, Working,
-    NEW_AGENT_PATH,
+    AgentRow, Draft, EditorTab, Folders, ModelOption, NEW_AGENT_PATH, Working, agent_meta,
+    agent_rows, claude_models, dirty, duplicate_agent, folder_list, is_complete, is_draft,
+    is_managed, new_agent, overlay_for, saved_library, short_description, stages_for_phase,
+    system_folder_of,
 };
-pub use self::model::{is_system, visible_agents, AgentTab};
-use self::parts::{context_menu, folder_color, ComboEvent, FolderCombo};
+pub use self::model::{AgentTab, is_system, visible_agents};
+use self::parts::{ComboEvent, FolderCombo, context_menu, folder_color};
 use crate::error::UiError;
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 use crate::services::Services;
 use crate::workshop_state::{Scope, WorkshopRequest};
 use hyprlayer_ui::button::Btn;
 use hyprlayer_ui::card::empty_state;
 use hyprlayer_ui::field::text_input;
+use hyprlayer_ui::list_frame::ListCard as Card;
 use hyprlayer_ui::list_frame::frame;
 use hyprlayer_ui::list_frame::list_card_row;
 use hyprlayer_ui::list_frame::list_header;
 use hyprlayer_ui::list_frame::nav_filter_row;
 use hyprlayer_ui::list_frame::nav_group_label;
-use hyprlayer_ui::list_frame::ListCard as Card;
 use hyprlayer_ui::popover::menu_item;
 use hyprlayer_ui::switch::toggle;
 
@@ -171,11 +171,7 @@ fn no_agents_dir() -> WireError {
 }
 
 fn agents_label(n: usize) -> &'static str {
-    if n == 1 {
-        "agent"
-    } else {
-        "agents"
-    }
+    if n == 1 { "agent" } else { "agents" }
 }
 
 impl AgentLibrary {

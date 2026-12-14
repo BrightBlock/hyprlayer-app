@@ -6,26 +6,26 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
-    Styled as _, Subscription, Task, WeakEntity, Window,
+    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+    Subscription, Task, WeakEntity, Window, div,
 };
-use gpui_component::input::{InputEvent, InputState};
 use gpui_component::WindowExt as _;
+use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_core::opencode::catalog::OpencodeCatalog;
 use hyprlayer_core::opencode::config::{
     OpencodeAuthEntry, OpencodeSignInAttempt, OpencodeSignInMethod, OpencodeSignInStatus,
 };
-use hyprlayer_ui::dialog::{sized, Size};
+use hyprlayer_ui::dialog::{Size, sized};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked_with;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::super::ui;
 use super::super::Ctx;
 use super::super::HarnessTab;
-use super::{call_in, error_note, on, primary, Op};
+use super::super::ui;
+use super::{Op, call_in, error_note, on, primary};
 use crate::error::UiError;
 use crate::query::Query;
 

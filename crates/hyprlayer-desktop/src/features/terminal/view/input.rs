@@ -13,7 +13,7 @@ use gpui::{
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::terminal::drop;
 use hyprlayer_proto::WireError;
-use hyprlayer_ui::terminal::{keys, select, Highlight, Point};
+use hyprlayer_ui::terminal::{Highlight, Point, keys, select};
 
 use super::{Kind, TerminalView};
 use crate::effects::{self, Effect};
@@ -48,9 +48,10 @@ impl TerminalView {
             return;
         }
         if let Ok(bytes) = ghostty_vt::encode_focus(event)
-            && let Some(writer) = &self.link.writer {
-                let _ = writer.send(bytes);
-            }
+            && let Some(writer) = &self.link.writer
+        {
+            let _ = writer.send(bytes);
+        }
     }
 
     pub(super) fn cell_at(&self, position: gpui::Point<Pixels>) -> Option<(u16, u16)> {
@@ -193,9 +194,10 @@ impl TerminalView {
 
     fn copy(&mut self, cx: &mut Context<Self>) {
         if let Some(text) = self.selection.map(|s| s.text(self.screen.terminal()))
-            && !text.is_empty() {
-                effects::run(Effect::Copy { text }, cx);
-            }
+            && !text.is_empty()
+        {
+            effects::run(Effect::Copy { text }, cx);
+        }
     }
 
     fn paste(&mut self, cx: &mut Context<Self>) {

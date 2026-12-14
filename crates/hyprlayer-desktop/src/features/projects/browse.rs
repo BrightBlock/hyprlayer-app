@@ -4,23 +4,23 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, FontWeight,
-    HighlightStyle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription,
-    WeakEntity, Window,
+    AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, FontWeight, HighlightStyle,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, WeakEntity, Window,
+    div,
 };
+use gpui_component::WindowExt as _;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::projects::{DirBrowseEntry, DirListing};
-use hyprlayer_ui::badge::{badge, Tone};
-use hyprlayer_ui::dialog::{sized, Size};
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
-use hyprlayer_ui::rows::{row, Tier};
+use hyprlayer_ui::badge::{Tone, badge};
+use hyprlayer_ui::dialog::{Size, sized};
+use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
+use hyprlayer_ui::rows::{Tier, row};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;

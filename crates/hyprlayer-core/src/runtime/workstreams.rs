@@ -22,20 +22,20 @@ use crate::runtime::script_registry::RunPhase;
 use crate::runtime::scripts::RunLifecycleRequest;
 use crate::scripts::ScriptKind;
 use crate::store::{
-    now_ms, ArchiveRecord, ClaudeWorktree, Db, NewClaudeWorktree, NewWorkstream, ObservedPr,
-    Workstream, WorkstreamDoc, WorkstreamStatus, WorktreeMode,
+    ArchiveRecord, ClaudeWorktree, Db, NewClaudeWorktree, NewWorkstream, ObservedPr, Workstream,
+    WorkstreamDoc, WorkstreamStatus, WorktreeMode, now_ms,
 };
 use crate::worktree::seed::SeedReport;
 use crate::worktree::thoughts_links::{self, LinkStatus};
-use crate::worktree::{self, archive_dir_for, BranchCleanup, CreateMode, CreateSpec, RemovePolicy};
+use crate::worktree::{self, BranchCleanup, CreateMode, CreateSpec, RemovePolicy, archive_dir_for};
 
+use super::HyprlayerRuntime;
 use super::agent_control::AgentIdentity;
 use super::doc_status;
 use super::pr_watcher::{
-    cached_lookup, cached_lookup_any_ref, edit_cached_pr, failure_cause, store_lookup, PrBudget,
+    PrBudget, cached_lookup, cached_lookup_any_ref, edit_cached_pr, failure_cause, store_lookup,
 };
 use super::scripts::StartedBy;
-use super::HyprlayerRuntime;
 
 pub type WorkstreamGitStatus = worktree::WorktreeStatus;
 pub type WorkstreamPrStatus = PrLookup;
@@ -660,9 +660,10 @@ impl WorkstreamService<'_> {
                     }
                 };
                 if let Err(e) = edited
-                    && still_open {
-                        return Err(e);
-                    }
+                    && still_open
+                {
+                    return Err(e);
+                }
             }
         }
         let db = self.runtime.db.clone();
@@ -890,14 +891,14 @@ impl WorkstreamService<'_> {
             let target = dir.join(&name);
             match std::fs::symlink_metadata(&target) {
                 Ok(meta) if meta.file_type().is_symlink() => {
-                    return Err(CoreError::InvalidPath { path: name })
+                    return Err(CoreError::InvalidPath { path: name });
                 }
                 Ok(meta) if meta.is_file() => {}
                 _ => {
                     return Err(CoreError::Io(std::io::Error::new(
                         std::io::ErrorKind::NotFound,
                         format!("{name} is no longer in project memory"),
-                    )))
+                    )));
                 }
             }
             super::library::ensure_not_stale(&target, base_mtime_ms)?;
@@ -1289,7 +1290,7 @@ impl WorkstreamService<'_> {
                 return Err(CoreError::PrNotFound {
                     pr_number: 0,
                     detail: format!("No pull request was found for {}.", item.branch),
-                })
+                });
             }
             None => pr_ref.clone().ok_or(CoreError::PrUnknownWhileDetached)?,
         };
@@ -2105,13 +2106,13 @@ impl WorkstreamService<'_> {
                     .worktrees
                     .restore(&git, project_path, &archive_path, worktree_path)
                     .await
-                {
-                    tracing::error!(
-                        "archive of {id} not recorded, and its worktree stays at {}: {back}",
-                        archive_path.display()
-                    );
-                    return Err(e);
-                }
+            {
+                tracing::error!(
+                    "archive of {id} not recorded, and its worktree stays at {}: {back}",
+                    archive_path.display()
+                );
+                return Err(e);
+            }
             if unmapped {
                 self.relink_thoughts(&item.project_path, worktree_path)
                     .await;
@@ -2119,16 +2120,15 @@ impl WorkstreamService<'_> {
             return Err(rolled_back(e, pruned));
         }
 
-        if moved
-            && let Err(e) = worktree::ensure_archive_excluded(project_path) {
-                tracing::warn!("could not write .git/info/exclude for archive: {e}");
-            }
+        if moved && let Err(e) = worktree::ensure_archive_excluded(project_path) {
+            tracing::warn!("could not write .git/info/exclude for archive: {e}");
+        }
         if !unmapped
             && let Err(e) =
                 thoughts_links::remove_worktree_mapping(self.runtime.config.path(), worktree_path)
-            {
-                tracing::warn!("could not remove worktree mapping: {e}");
-            }
+        {
+            tracing::warn!("could not remove worktree mapping: {e}");
+        }
         self.runtime.config.invalidate().await;
         self.drop_lead_sandbox_dirs(&id).await;
 
@@ -2153,12 +2153,12 @@ impl WorkstreamService<'_> {
                 &self.runtime.child_env().await,
             )
             .await
-            {
-                tracing::warn!(
-                    "delete remote branch {} on archive failed: {e}",
-                    item.branch
-                );
-            }
+        {
+            tracing::warn!(
+                "delete remote branch {} on archive failed: {e}",
+                item.branch
+            );
+        }
         archiving.done();
         self.find(&id).await
     }
@@ -2379,12 +2379,13 @@ impl WorkstreamService<'_> {
                         worktree,
                         mapped,
                         effective.profile_name.as_deref(),
-                    ) {
-                        tracing::warn!(
-                            "could not re-add worktree mapping for {}: {e}",
-                            worktree.display()
-                        );
-                    }
+                    )
+                {
+                    tracing::warn!(
+                        "could not re-add worktree mapping for {}: {e}",
+                        worktree.display()
+                    );
+                }
                 link
             }
             Err(e) => {
@@ -3009,9 +3010,11 @@ fn clean_gh_stderr(stderr: &str) -> String {
         .or_else(|| s.strip_prefix("gh: "))
         .unwrap_or(s);
     if let Some(open) = s.rfind(" (")
-        && s.ends_with(')') && !s[open + 2..s.len() - 1].contains(' ') {
-            s = s[..open].trim_end();
-        }
+        && s.ends_with(')')
+        && !s[open + 2..s.len() - 1].contains(' ')
+    {
+        s = s[..open].trim_end();
+    }
     s.to_string()
 }
 

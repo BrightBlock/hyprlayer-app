@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{json, next_output, text, Journey, Request, Sandbox, Server};
-use hyprlayer_proto::frame::{encode_control, Decoder, Frame};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, json, next_output, text};
 use hyprlayer_proto::PROTOCOL_VERSION;
+use hyprlayer_proto::frame::{Decoder, Frame, encode_control};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::events::TARGETED_EVENTS;
 use hyprlayer_server::rpc::WatchedSession;
@@ -225,9 +225,10 @@ impl OldClient {
                     decoder.feed(&buf[..n]);
                     while let Ok(Some(frame)) = decoder.next_frame() {
                         if let Frame::Control(line) = frame
-                            && line.starts_with(r#"{"response":"#) {
-                                answered.fetch_add(1, Relaxed);
-                            }
+                            && line.starts_with(r#"{"response":"#)
+                        {
+                            answered.fetch_add(1, Relaxed);
+                        }
                     }
                 }
                 closed.store(true, Relaxed);

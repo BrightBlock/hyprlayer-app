@@ -11,7 +11,7 @@ use hyprlayer_core::store::{Db, NewSession};
 use hyprlayer_core::{Harness, LogCursor, SessionEvent, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{
-    events_until, json, text, Journey, Request, RuntimeEvent, Sandbox, Server, Value,
+    Journey, Request, RuntimeEvent, Sandbox, Server, Value, events_until, json, text,
 };
 use hyprlayer_proto::{Outcome, PROTOCOL_VERSION};
 use hyprlayer_server::client::{EventStream, RpcClient};
@@ -754,10 +754,11 @@ async fn failed_start() {
             .into_iter()
             .find(|id| !before.contains(id));
         if let Some(id) = fresh
-            && failure_record(&mut j, &client, &ws, &id).await["state"] == "spawn_failed" {
-                dropped = Some(id);
-                break;
-            }
+            && failure_record(&mut j, &client, &ws, &id).await["state"] == "spawn_failed"
+        {
+            dropped = Some(id);
+            break;
+        }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let state = match &dropped {

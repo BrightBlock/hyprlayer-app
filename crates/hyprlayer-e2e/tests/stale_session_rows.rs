@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{eventually, json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, eventually, json, text};
 use hyprlayer_server::client::{EventStream, RpcClient};
 use hyprlayer_server::streams::StreamStartOpts;
 
@@ -285,9 +285,9 @@ async fn stale_session_rows() {
     let gone = crash(server).await;
     let (server, _client) = boot(&mut j, &sandbox).await;
     let third = wake_passes(&sandbox, 3).await;
-    let wakes_after_third = stub_record_when(&stubs, &names, |r| r["loop"]["wakes"] == 3).await
-        ["loop"]["wakes"]
-        .clone();
+    let wakes_after_third =
+        stub_record_when(&stubs, &names, |r| r["loop"]["wakes"] == 3).await["loop"]["wakes"]
+            .clone();
     let gone = gone && crash(server).await;
     // As if each restart had landed before the actor stored its wake's echo.
     let unstored = rusqlite::Connection::open(sandbox.app_data.join("hyprlayer.db"))

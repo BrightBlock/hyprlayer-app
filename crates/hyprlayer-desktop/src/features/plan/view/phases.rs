@@ -2,26 +2,26 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div, relative,
 };
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_ui::badge::chip;
-use hyprlayer_ui::button::{button, Variant};
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::button::{Variant, button};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{compact as segmented, compact_segment as segment};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
-use super::until::{manual_titles, Build};
-use super::{header_button, tracked_div, PlanView};
-use crate::features::goals::checks::{criterion_outcome, CommandOutcome};
+use super::until::{Build, manual_titles};
+use super::{PlanView, header_button, tracked_div};
 use crate::features::goals::GoalRequest;
+use crate::features::goals::checks::{CommandOutcome, criterion_outcome};
 use crate::features::plan::tracker::{
-    self, phase_line, phases_line, progress_label, Approval, Mode, PhaseState, TaskState, Tracked,
-    TrackedPhase,
+    self, Approval, Mode, PhaseState, TaskState, Tracked, TrackedPhase, phase_line, phases_line,
+    progress_label,
 };
 use crate::features::plan::widgets::task_box;
 use crate::format::plural;

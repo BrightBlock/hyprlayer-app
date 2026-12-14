@@ -45,7 +45,11 @@ fn main() {
         "hyprlayer-native starting: pid {}, {}, {} build, {}/{}, protocol {}, server: {}, data {}, logs {}",
         std::process::id(),
         config.identifier,
-        if cfg!(debug_assertions) { "debug" } else { "release" },
+        if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        },
         std::env::consts::OS,
         std::env::consts::ARCH,
         hyprlayer_proto::PROTOCOL_VERSION,

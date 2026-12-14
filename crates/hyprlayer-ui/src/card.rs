@@ -2,8 +2,8 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, Div, FontWeight, Hsla, IntoElement, ParentElement as _, SharedString,
-    Styled as _, StyledText, TextRun,
+    AnyElement, App, Div, FontWeight, Hsla, IntoElement, ParentElement as _, SharedString,
+    Styled as _, StyledText, TextRun, div,
 };
 
 use crate::fonts;

@@ -16,7 +16,7 @@ use hyprlayer_models::{
     SpawnPtyAgentRequest, SpawnSessionRequest, SpawnedAgent, WaitUntil, WakeCondition,
 };
 use hyprlayer_proto::WireError;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::client::{ConnectError, RpcClient};
@@ -325,26 +325,13 @@ const TOOLS: [Tool; 42] = [
         name: "message_agent",
         description: "Sends a message to a session in this project, or to a PTY agent this agent spawned, marked as from this agent. An exited PTY agent this agent spawned (list_agents' stoppedPtyAgents) resumes in place, in its own tab and conversation, with the message as its first turn. A message opening with a slash command to a PTY agent that is mid-turn, and any message sent after it, waits for the agent's next idle: the result is then `queued`.",
         read_only: false,
-        schema: || {
-            with_props(
-                agent_arg(),
-                text_prop(),
-            )
-        },
+        schema: || with_props(agent_arg(), text_prop()),
     },
     Tool {
         name: "prompt_and_wait",
         description: "message_agent, then wait_agent: use it rather than polling.",
         read_only: false,
-        schema: || {
-            with_props(
-                with_props(
-                    agent_arg(),
-                    text_prop(),
-                ),
-                wait_props(),
-            )
-        },
+        schema: || with_props(with_props(agent_arg(), text_prop()), wait_props()),
     },
     Tool {
         name: "stop_agent",
@@ -403,22 +390,26 @@ const TOOLS: [Tool; 42] = [
         name: "lead_memory",
         description: "Reads and changes the project memory the Lead shares across engines: claude's memory folder, with its MEMORY.md index kept in step. `list` before you `read`. `write` takes the whole file: frontmatter with name, description and metadata.type (user, feedback, project or reference), then the fact.",
         read_only: false,
-        schema: || json!({ "type": "object", "required": ["operation"], "properties": {
+        schema: || {
+            json!({ "type": "object", "required": ["operation"], "properties": {
             "operation": { "type": "string", "enum": ["list", "read", "write", "rename", "delete"] },
             "name": { "type": "string", "description": "The memory's file name, such as release-process.md" },
             "new_name": { "type": "string" },
             "content": { "type": "string" },
-        } }),
+        } })
+        },
     },
     Tool {
         name: "commit_workstream",
         description: "Commits your own change in a workstream you created and still own, on its branch. Name `paths` to commit those, new files included; leave them out to commit every tracked change.",
         read_only: false,
-        schema: || json!({ "type": "object", "required": ["workstream_id", "message"], "properties": {
+        schema: || {
+            json!({ "type": "object", "required": ["workstream_id", "message"], "properties": {
             "workstream_id": { "type": "string" },
             "message": { "type": "string" },
             "paths": { "type": "array", "items": { "type": "string" }, "description": "Relative to the workstream's worktree." },
-        } }),
+        } })
+        },
     },
     Tool {
         name: "queue_add",
@@ -916,7 +907,7 @@ pub(crate) async fn call_tool(agent: &Agent, name: &str, args: &Value) -> Result
             let condition: Option<WakeCondition> = parsed(args, "condition")?;
             let wake = match (condition, arg(args, "cancel")) {
                 (Some(_), Some(_)) => {
-                    return Err(bad_args("give `condition` or `cancel`, not both"))
+                    return Err(bad_args("give `condition` or `cancel`, not both"));
                 }
                 (Some(condition), None) => {
                     let timeout_ms = args
@@ -1074,7 +1065,7 @@ pub(crate) async fn call_tool(agent: &Agent, name: &str, args: &Value) -> Result
                 (false, AgentCaller::Terminal { .. }) => {
                     return Err(bad_args(
                         "a terminal agent names `session_id` or `terminal_id`",
-                    ))
+                    ));
                 }
             };
             match target {
@@ -1175,7 +1166,7 @@ pub(crate) async fn call_tool(agent: &Agent, name: &str, args: &Value) -> Result
             };
             let target = match (arg(args, "session_id"), args.get("new_session")) {
                 (Some(_), Some(_)) => {
-                    return Err(bad_args("give `session_id` or `new_session`, not both"))
+                    return Err(bad_args("give `session_id` or `new_session`, not both"));
                 }
                 (Some(id), None) => GoalTarget::Session {
                     session_id: id.to_string(),
@@ -1196,7 +1187,7 @@ pub(crate) async fn call_tool(agent: &Agent, name: &str, args: &Value) -> Result
                     AgentCaller::Terminal { .. } => {
                         return Err(bad_args(
                             "a terminal agent names `session_id` or `new_session`",
-                        ))
+                        ));
                     }
                 },
             };
@@ -1277,13 +1268,15 @@ struct Session {
 impl Session {
     /// Read tools only unless the agent is at `full` and this face isn't read-only.
     async fn tools(&mut self) -> Value {
-        if !self.read_only && self.agent.is_none()
-            && let Some(env) = self.env.as_ref() {
-                self.agent = tokio::time::timeout(LIST_PROBE, env.connect())
-                    .await
-                    .ok()
-                    .and_then(Result::ok);
-            }
+        if !self.read_only
+            && self.agent.is_none()
+            && let Some(env) = self.env.as_ref()
+        {
+            self.agent = tokio::time::timeout(LIST_PROBE, env.connect())
+                .await
+                .ok()
+                .and_then(Result::ok);
+        }
         let full = !self.read_only
             && self
                 .agent
@@ -1421,7 +1414,7 @@ async fn handle(session: &mut Session, message: &Value) -> Option<Value> {
                 id,
                 -32601,
                 &format!("method not found: {method}"),
-            ))
+            ));
         }
     };
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))

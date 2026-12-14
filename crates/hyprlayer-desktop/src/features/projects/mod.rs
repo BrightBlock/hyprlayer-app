@@ -4,30 +4,30 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, list, AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight, Hsla, Image,
-    ImageFormat, InteractiveElement as _, IntoElement, ListAlignment, ListState,
-    ParentElement as _, Render, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Subscription, WeakEntity, Window,
+    AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight, Hsla, Image, ImageFormat,
+    InteractiveElement as _, IntoElement, ListAlignment, ListState, ParentElement as _, Render,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity,
+    Window, div, list,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::repos::RepoPathStatus;
-use hyprlayer_core::runtime::avatars::{github_owner, AvatarFormat};
+use hyprlayer_core::runtime::avatars::{AvatarFormat, github_owner};
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::worktree::thoughts_links::LinkStatus;
 use hyprlayer_models::{LeadView, WorktreeMode};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::dot;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::picture::picture;
 use hyprlayer_ui::rows::Tier;
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::{
     anchor, danger_menu_item, menu_item, sized_menu, tip, tracked, tracked_with,
 };
@@ -39,7 +39,7 @@ use crate::features::session::tab::SessionTab;
 use crate::features::workstreams;
 use crate::list::changed_span;
 use crate::navigation::{Drawer, NavEvent, Navigation, Route};
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 use crate::services::Services;
 
 pub(crate) mod add;

@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use tokio::sync::{broadcast, watch, Mutex as AsyncMutex, Notify};
+use tokio::sync::{Mutex as AsyncMutex, Notify, broadcast, watch};
 
 use hyprlayer_models::runtime::ThoughtsIndexUpdateKind;
 use hyprlayer_models::{HostStats, RuntimeEvent};
@@ -46,8 +46,8 @@ pub use crate::env::{RuntimeEnvironment, RuntimePaths};
 use crate::account::endpoints::CloudEndpoints;
 use crate::config::ConfigService;
 use crate::error::Result;
-use crate::index::watcher::WatchHandle;
 use crate::index::ThoughtsIndex;
+use crate::index::watcher::WatchHandle;
 use crate::opencode::runtime::OpenCodeManager;
 use crate::process::binaries::{
     BinaryFingerprint, BinaryKind, BinaryResolver, BinaryState, BinaryStatus,
@@ -65,8 +65,8 @@ use ports::{CliConfigCli, ConfigCli, LifecycleRunner, ProviderHttp, ReqwestProvi
 use pr_watcher::{PrBudget, PrCache, PrKick, PrWatcherContext, WorktreeWatch};
 use profile_lock::ProfileLock;
 use script_registry::ScriptRegistry;
-use sessions::registry::SessionRegistry;
 use sessions::SessionActors;
+use sessions::registry::SessionRegistry;
 use shutdown::{ShutdownCoordinator, ShutdownReport, TrackedTask};
 use terminal_registry::TerminalRegistry;
 

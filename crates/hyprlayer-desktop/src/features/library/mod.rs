@@ -8,10 +8,10 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, fill, point, size, AnyElement, AnyView, App, AppContext as _, Bounds, Context,
-    Corners, Entity, FontWeight, InteractiveElement as _, IntoElement, List, ListState,
-    ParentElement as _, Pixels, Point, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
-    WeakEntity, Window,
+    AnyElement, AnyView, App, AppContext as _, Bounds, Context, Corners, Entity, FontWeight,
+    InteractiveElement as _, IntoElement, List, ListState, ParentElement as _, Pixels, Point,
+    ScrollHandle, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, canvas, div,
+    fill, point, size,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::docs::frontmatter::FmPatch;
@@ -20,7 +20,7 @@ use hyprlayer_core::runtime::library::{Document, FrontmatterEdit};
 use hyprlayer_core::store::ProjectSource;
 use hyprlayer_models::DocStateChange;
 use hyprlayer_ui::editor::Look;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -500,9 +500,10 @@ impl Navigation {
     /// Keeps the status bar form tracking the shown project.
     pub(crate) fn pause_library_sync(&mut self, cx: &mut Context<Self>) {
         if self.route != Route::Library
-            && let Some(page) = self.library.page.clone() {
-                page.update(cx, |p, cx| p.pause(cx));
-            }
+            && let Some(page) = self.library.page.clone()
+        {
+            page.update(cx, |p, cx| p.pause(cx));
+        }
     }
 
     /// The shown project is the Library's default scope (`setLastProject`).

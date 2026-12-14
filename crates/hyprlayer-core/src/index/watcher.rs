@@ -6,11 +6,11 @@ use std::time::Duration;
 use notify::event::{AccessKind, AccessMode, ModifyKind, RemoveKind};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode};
 use notify_debouncer_full::{
-    new_debouncer, DebounceEventResult, DebouncedEvent, Debouncer, RecommendedCache,
+    DebounceEventResult, DebouncedEvent, Debouncer, RecommendedCache, new_debouncer,
 };
 
 use super::indexer::ThoughtsIndex;
-use super::roots::{canon_roots, rebase_onto_roots, RootCanon, ThoughtsRoot};
+use super::roots::{RootCanon, ThoughtsRoot, canon_roots, rebase_onto_roots};
 use crate::error::{CoreError, Result};
 
 #[derive(Debug, Clone, PartialEq)]

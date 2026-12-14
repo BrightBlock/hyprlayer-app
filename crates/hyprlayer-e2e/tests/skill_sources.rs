@@ -11,10 +11,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hyprlayer_core::models::{SkillScope, SkillTarget};
-use hyprlayer_core::skill_sources::skills_sh::SkillsShView;
 use hyprlayer_core::skill_sources::SkillSourceInput;
+use hyprlayer_core::skill_sources::skills_sh::SkillsShView;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{eventually, json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, eventually, json, text};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::client::RpcClient;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -194,13 +194,15 @@ async fn skill_sources() {
             && outcome("data.bin") == Some(Ok(Some(Value::Null)))
             && outcome("escape.txt") == Some(Err("invalid_path".into()))
             && outcome("../ccd-probe/SKILL.md") == Some(Err("invalid_path".into())),
-        json!(assets
-            .iter()
-            .map(|(rel, got)| json!({ "rel": rel, "result": match got {
+        json!(
+            assets
+                .iter()
+                .map(|(rel, got)| json!({ "rel": rel, "result": match got {
                 Ok(text) => json!({ "text": text }),
                 Err(code) => json!({ "error": code }),
             } }))
-            .collect::<Vec<_>>()),
+                .collect::<Vec<_>>()
+        ),
     );
 
     let ccd = rows_named(&files, "ccd-probe");
@@ -365,10 +367,12 @@ async fn skill_sources() {
     j.guard(
         "blob, shorthand, slashed-branch, tag, .git, slash and scheme-less forms agree",
         forms.iter().all(|(_, ok)| *ok),
-        json!(forms
-            .iter()
-            .map(|(label, ok)| json!({ "form": label, "same_hash_and_ref": ok }))
-            .collect::<Vec<_>>()),
+        json!(
+            forms
+                .iter()
+                .map(|(label, ok)| json!({ "form": label, "same_hash_and_ref": ok }))
+                .collect::<Vec<_>>()
+        ),
     );
     let mut refusals = Vec::new();
     for (label, url, want) in [
@@ -443,10 +447,12 @@ async fn skill_sources() {
     j.guard(
         "malformed, dead and invalid links are refused with their codes",
         refusals.iter().all(|(_, _, ok)| *ok),
-        json!(refusals
-            .iter()
-            .map(|(label, code, ok)| json!({ "link": label, "code": code, "as_expected": ok }))
-            .collect::<Vec<_>>()),
+        json!(
+            refusals
+                .iter()
+                .map(|(label, code, ok)| json!({ "link": label, "code": code, "as_expected": ok }))
+                .collect::<Vec<_>>()
+        ),
     );
 
     j.step("install global for both targets");

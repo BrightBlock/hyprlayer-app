@@ -253,11 +253,12 @@ impl SnapshotCache {
                             cursor_row_updated = true;
                         }
                         if let Some(slot) = self.lines.get_mut(usize::from(row_y))
-                            && slot.runs != runs {
-                                let rev = self.next_rev;
-                                self.next_rev += 1;
-                                *slot = Rc::new(Row { rev, runs });
-                            }
+                            && slot.runs != runs
+                        {
+                            let rev = self.next_rev;
+                            self.next_rev += 1;
+                            *slot = Rc::new(Row { rev, runs });
+                        }
                         self.rows_read += 1;
                     } else {
                         all_ok = false;
@@ -360,9 +361,10 @@ fn read_row(
         let mut style = basic.style;
         // Cells cleared with a background color carry it in content_tag with style_id == 0.
         if !basic.has_styling
-            && let Ok(Some(bg)) = cells.content_bg_color() {
-                style.bg_color = Some(bg);
-            }
+            && let Ok(Some(bg)) = cells.content_bg_color()
+        {
+            style.bg_color = Some(bg);
+        }
         let mut fg = style
             .fg_color
             .map_or(colors.foreground, |c| color_of(c, palette));

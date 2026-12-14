@@ -1,7 +1,7 @@
 //! The v4 palettes from `src/index.css` (`html.dark`, `html.light`) as semantic tokens.
 //! Light values the CSS derives with `color-mix()` are resolved here (ADR-0006's v4 table).
 
-use gpui::{rgb, rgba, App, Global, Hsla, WindowAppearance};
+use gpui::{App, Global, Hsla, WindowAppearance, rgb, rgba};
 use gpui_component::{Theme, ThemeMode};
 
 use crate::code;
@@ -399,7 +399,14 @@ impl Tints {
 impl Tokens {
     pub fn derived(p: &Palette, light: bool) -> Self {
         let bad = if light { hex3(0xef0028) } else { p.bad };
-        let [accent_hover, accent_soft, info, warn_ink, bad_ink, attention] = if light {
+        let [
+            accent_hover,
+            accent_soft,
+            info,
+            warn_ink,
+            bad_ink,
+            attention,
+        ] = if light {
             [
                 [0, 0, 0],
                 mix(p.accent, p.panel, 0.063),

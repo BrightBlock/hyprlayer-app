@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use hyprlayer_e2e::{json, Journey, Sandbox, Server};
+use hyprlayer_e2e::{Journey, Sandbox, Server, json};
 use hyprlayer_proto::frame::encode_control;
 use hyprlayer_proto::{Outcome, PROTOCOL_VERSION};
 use hyprlayer_server::client::RpcClient;

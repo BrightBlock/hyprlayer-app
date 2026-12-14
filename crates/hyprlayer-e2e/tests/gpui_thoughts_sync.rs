@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{painted, Shell};
+use hyprlayer_e2e::desktop::{Shell, painted};
 use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::plans::shared_thoughts;
-use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
 
 const SETTLE: Duration = Duration::from_secs(30);
 

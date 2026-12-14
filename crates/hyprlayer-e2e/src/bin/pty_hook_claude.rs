@@ -5,7 +5,7 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Put ConPTY's input into raw VT mode so bracketed paste (`\x1b[200~…\x1b[201~`) and `\n` reach stdin verbatim.
 #[cfg(windows)]
@@ -139,7 +139,9 @@ fn main() -> io::Result<()> {
                 json!({"error": "authentication_failed", "error_details": "Login expired"}),
             )?,
             "ask" => {
-                print!("\x1b[2J\x1b[H Bash command\r\n echo e2e\r\n\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. No\r\n");
+                print!(
+                    "\x1b[2J\x1b[H Bash command\r\n echo e2e\r\n\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. No\r\n"
+                );
                 io::stdout().flush()?;
                 hook(
                     "PermissionRequest",

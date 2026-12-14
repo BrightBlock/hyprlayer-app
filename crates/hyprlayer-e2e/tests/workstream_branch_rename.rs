@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
 use hyprlayer_server::client::RpcClient;
 
 async fn preview(client: &RpcClient, id: &str, title: &str) -> Value {

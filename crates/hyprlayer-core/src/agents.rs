@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::docs::frontmatter::{
-    bom_len, extract_block, first_eol, patch_frontmatter, FmPatch, FmValue,
+    FmPatch, FmValue, bom_len, extract_block, first_eol, patch_frontmatter,
 };
 use crate::docs::parts::match_eol;
 use crate::error::Result;

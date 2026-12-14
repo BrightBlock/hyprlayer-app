@@ -1,12 +1,12 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, relative, AnyElement, App, ClickEvent, Context, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TextOverflow,
+    AnyElement, App, ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TextOverflow, canvas, div,
+    relative,
 };
 use hyprlayer_client::session::transcript::ToolResult;
-use hyprlayer_ui::button::{web_button, web_button_state, Look, Scale};
-use hyprlayer_ui::icon::{icon, spinner, Key, Size};
+use hyprlayer_ui::button::{Look, Scale, web_button, web_button_state};
+use hyprlayer_ui::icon::{Key, Size, icon, spinner};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::{tracked, tracked_with};
@@ -20,7 +20,7 @@ use super::widgets::{
     attachments, card_title, chevron, file_card, file_chip, gap, notice, q_card, rule, status_dot,
     step,
 };
-use super::{harness_label, Transcript, TranscriptEvent, PLAN_ICON};
+use super::{PLAN_ICON, Transcript, TranscriptEvent, harness_label};
 
 impl Transcript {
     fn tool_header(

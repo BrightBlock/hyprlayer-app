@@ -15,12 +15,12 @@ use hyprlayer_core::models::{AgentControlLevel, PermissionMode, UiRequest};
 use hyprlayer_core::runtime::goals::{GoalTarget, StartGoalRequest};
 use hyprlayer_core::{Harness, SessionEvent, Stage, WorktreeMode};
 use hyprlayer_e2e::agent_stub::{
-    agent_env, env_var, set_level, tool_failed, tool_text, update_settings, McpDriver,
+    McpDriver, agent_env, env_var, set_level, tool_failed, tool_text, update_settings,
 };
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub::{self, clear, control, control_for};
 use hyprlayer_e2e::{
-    events_until, eventually, json, text, Journey, Request, RuntimeEvent, Sandbox, Server, Value,
+    Journey, Request, RuntimeEvent, Sandbox, Server, Value, events_until, eventually, json, text,
 };
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::events::TARGETED_EVENTS;

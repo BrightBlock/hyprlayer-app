@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, FontWeight, Hsla,
+    AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, Window,
+    StatefulInteractiveElement as _, Styled as _, Task, Window, div,
 };
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_client::client::RpcClient;
@@ -24,22 +24,22 @@ use hyprlayer_core::runtime::agents::{BundleInstall, BundleReport, BundleStatus}
 use hyprlayer_core::runtime::projects::ConfigSummary;
 use hyprlayer_core::runtime::settings_service::CliUpdateResult;
 use hyprlayer_proto::WireError;
-use hyprlayer_ui::badge::{badge, Tone};
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::badge::{Tone, badge};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::popover::{end_aligned, panel as popover_panel};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::ui::{self, click, pick, Choice};
 use super::Ctx;
+use super::ui::{self, Choice, click, pick};
 use crate::effects::{self, Effect};
 use crate::error::UiError;
 use crate::events::Topic;
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 use crate::workshop_state::Section as WorkshopSection;
 
 const VERSION_ID: &str = "settings:general:bundle-version";
@@ -200,11 +200,7 @@ fn exit(code: Option<i32>) -> String {
 }
 
 fn copies(n: usize) -> &'static str {
-    if n == 1 {
-        "copy"
-    } else {
-        "copies"
-    }
+    if n == 1 { "copy" } else { "copies" }
 }
 
 /// `CliOutput`: the trimmed output in a bordered box that scrolls past 160; nothing when empty.

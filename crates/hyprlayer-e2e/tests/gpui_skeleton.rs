@@ -17,7 +17,7 @@ use hyprlayer_desktop::shell;
 use hyprlayer_e2e::desktop::settle;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::proxy::Proxy;
-use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json, text};
 use hyprlayer_ui::track::Tracker;
 
 const SETTLE: Duration = Duration::from_secs(30);

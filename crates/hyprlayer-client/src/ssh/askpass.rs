@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::{oneshot, watch, OnceCell};
+use tokio::sync::{OnceCell, oneshot, watch};
 
 use crate::hosts::Host;
 
@@ -334,10 +334,9 @@ impl Broker {
             empty = list.is_empty();
             list.len() != before
         });
-        if empty
-            && let Some(since) = state.clock.since.take() {
-                state.clock.total += since.elapsed();
-            }
+        if empty && let Some(since) = state.clock.since.take() {
+            state.clock.total += since.elapsed();
+        }
     }
 
     fn withdraw(&self, id: &str) {
@@ -348,13 +347,14 @@ impl Broker {
     fn expire(&self, id: &str) {
         let mut state = self.state();
         if let Some((token, _)) = state.waiting.get(id)
-            && let Some(run) = state.runs.get(token) {
-                log::warn!(
-                    "nobody answered ssh's question about {}; stopping it",
-                    run.host.destination
-                );
-                let _ = run.ended.send(Some(Ended::TimedOut));
-            }
+            && let Some(run) = state.runs.get(token)
+        {
+            log::warn!(
+                "nobody answered ssh's question about {}; stopping it",
+                run.host.destination
+            );
+            let _ = run.ended.send(Some(Ended::TimedOut));
+        }
         self.remove_prompt(&mut state, id);
     }
 }

@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 
-use super::steps::{self, Step, TourPath, PRE_TOUR_VERSION};
+use super::steps::{self, PRE_TOUR_VERSION, Step, TourPath};
 use super::store::Status;
 
 /// Semver precedence, so `0.10.0-rc.1 < 0.10.0-rc.2 < 0.10.0`; build metadata never orders.

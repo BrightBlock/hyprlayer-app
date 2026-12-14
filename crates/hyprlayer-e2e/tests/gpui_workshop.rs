@@ -10,9 +10,9 @@ use hyprlayer_core::settings::{AppSettings, CustomPrompt};
 use hyprlayer_desktop::features::agents::AgentTab;
 use hyprlayer_desktop::features::workshop::{Section, WorkshopRequest};
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{page, painted, Shell};
+use hyprlayer_e2e::desktop::{Shell, page, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
 use hyprlayer_ui::icon::{Assets, Key};
 
 const SETTLE: Duration = Duration::from_secs(30);

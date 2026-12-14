@@ -126,8 +126,8 @@ fn run_all() -> Vec<String> {
 mod signals {
     use std::io::Read;
     use std::os::fd::FromRawFd;
-    use std::sync::atomic::{AtomicI32, Ordering};
     use std::sync::Once;
+    use std::sync::atomic::{AtomicI32, Ordering};
 
     /// The write end of the self-pipe: a signal handler may only write(2), so a thread does the rest.
     static PIPE: AtomicI32 = AtomicI32::new(-1);

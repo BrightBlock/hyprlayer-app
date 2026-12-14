@@ -6,32 +6,33 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    div, AnyElement, AnyView, App, AppContext as _, Context, Entity, FontWeight, IntoElement,
+    AnyElement, AnyView, App, AppContext as _, Context, Entity, FontWeight, IntoElement,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div,
 };
 use hyprlayer_client::client::RpcClient;
+use hyprlayer_core::Stage;
 use hyprlayer_core::docs::vocab::DocStatus;
 use hyprlayer_core::models::{Goal, ReviewStatus, RuntimeEvent, Workstream};
 use hyprlayer_core::runtime::library::Document;
 use hyprlayer_core::runtime::reviews::ReviewView;
-use hyprlayer_core::Stage;
 use hyprlayer_proto::WireError;
 use hyprlayer_ui::action_button::{self as widgets, Btn};
-use hyprlayer_ui::button::{button, sm, Variant};
+use hyprlayer_ui::button::{Variant, button, sm};
 use hyprlayer_ui::fonts;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde::Serialize;
 
-use super::flow::{self, open_session, How, Phase as FlowPhase, ValidateFlow};
+use super::Review;
+use super::flow::{self, How, Phase as FlowPhase, ValidateFlow, open_session};
 use super::goal_actions::{fix_until_met, implement_until_validated};
 use super::handoff::goal_owns_next_step;
 use super::lifecycle::Act;
 use super::steps::ValidateStep;
-use super::Review;
 use crate::connection::{Connection, Notice};
 use crate::events::Topic;
 use crate::features::changes;
@@ -43,7 +44,7 @@ use crate::features::session::{store, tools};
 use crate::format::plural;
 use crate::io::Io;
 use crate::keymap;
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 use crate::tabs::kinds::{self, Change, TabPlace};
 use crate::tabs::tree::TabSpec;
 
@@ -186,9 +187,10 @@ impl Ready {
                     query.update(cx, |q, cx| q.invalidate(cx));
                 }
                 if !this.busy
-                    && let Some(plan) = this.asked.clone() {
-                        this.read(plan, cx);
-                    }
+                    && let Some(plan) = this.asked.clone()
+                {
+                    this.read(plan, cx);
+                }
             }),
             crate::features::changes::observe_ship(cx),
         ];

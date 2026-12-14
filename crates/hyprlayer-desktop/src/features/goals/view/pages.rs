@@ -2,14 +2,14 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, Context, FontWeight, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _,
+    AnyElement, App, Context, FontWeight, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, div,
 };
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_models::{GoalCheck, GoalSource, Harness};
-use hyprlayer_ui::button::{button, Variant};
-use hyprlayer_ui::icon::{icon, Key, Size};
-use hyprlayer_ui::rows::{row, Tier};
+use hyprlayer_ui::button::{Variant, button};
+use hyprlayer_ui::icon::{Key, Size, icon};
+use hyprlayer_ui::rows::{Tier, row};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{compact as segmented, compact_segment as segment};
 use hyprlayer_ui::theme::tokens;
@@ -18,10 +18,10 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::form::Field;
 use super::{GoalView, NavItem};
-use crate::features::goals::checks::{hit_limit, LimitField};
-use crate::features::goals::sheet::{self, model_choices, ManualItem, RunIn, SheetPhase, Unit};
+use crate::features::goals::checks::{LimitField, hit_limit};
+use crate::features::goals::sheet::{self, ManualItem, RunIn, SheetPhase, Unit, model_choices};
 use crate::features::goals::{
-    harness_label, permission_label, stage_permission, GoalRequest, Target, HARNESSES, PERMISSIONS,
+    GoalRequest, HARNESSES, PERMISSIONS, Target, harness_label, permission_label, stage_permission,
 };
 use crate::plan_doc as doc;
 
@@ -209,14 +209,11 @@ impl GoalView {
                 }))
             });
             let model = form.model.clone();
-            let mut models =
-                vec![
-                    segment("goal-model:default", "Default model", model.is_none(), cx)
-                        .typed(Type::Body)
-                        .on_click(
-                            cx.listener(|this, _, _, cx| this.edit_form(cx, |f| f.model = None)),
-                        ),
-                ];
+            let mut models = vec![
+                segment("goal-model:default", "Default model", model.is_none(), cx)
+                    .typed(Type::Body)
+                    .on_click(cx.listener(|this, _, _, cx| this.edit_form(cx, |f| f.model = None))),
+            ];
             for id in choices {
                 let on = model.as_deref() == Some(id.as_str());
                 let pick = id.clone();

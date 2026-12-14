@@ -33,15 +33,15 @@ use hyprlayer_models::{
     Harness, PermissionMode, RevealTarget, RuntimeEvent, Session, SessionOrigin, UiRequest,
 };
 
+use super::HyprlayerRuntime;
 use super::attribution::DocWriter;
 use super::scripts::StartedBy;
-use super::HyprlayerRuntime;
 use crate::error::{CoreError, Result};
 use crate::settings::AgentControlSettings;
 pub use lead_sandbox::Unconfined;
 pub use notices::Cut;
 use pty_agents::PtySnapshot;
-pub use pty_agents::{truncate_last_reply, LAST_REPLY_BYTES};
+pub use pty_agents::{LAST_REPLY_BYTES, truncate_last_reply};
 pub use tokens::{AgentIdentity, AgentTokens, TokenGuard};
 pub(crate) use wake::author as notice_author;
 

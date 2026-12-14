@@ -6,23 +6,23 @@ use std::sync::Arc;
 use base64::Engine as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, Context, Entity, FocusHandle, FontWeight, Image, ImageFormat,
+    AnyElement, App, Context, Entity, FocusHandle, FontWeight, Image, ImageFormat,
     InteractiveElement as _, IntoElement, Keystroke, MouseButton, ParentElement as _, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
-    Window,
+    Window, div,
 };
-use gpui_component::tooltip::Tooltip;
 use gpui_component::FocusTrapElement as _;
+use gpui_component::tooltip::Tooltip;
 use hyprlayer_client::editors::{self, EditorKind, EditorTarget};
 use hyprlayer_client::hosts::Target;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::picture::picture;
 use hyprlayer_ui::popover::{end_aligned, panel};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::config::Editors;
 use crate::connection::Connection;

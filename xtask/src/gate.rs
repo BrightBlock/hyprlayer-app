@@ -6,12 +6,12 @@
 //! release also publishes the server. On macOS it runs on the Linux test host: xtask syncs the
 //! tree there and runs `cargo xtask gate --here` over ssh.
 
-use crate::cmd::{dry_run, Cmd};
-use crate::config::{env, Config};
+use crate::cmd::{Cmd, dry_run};
+use crate::config::{Config, env};
 use crate::files;
 use crate::git::{self, CUT_FILES};
 use crate::ui;
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -82,7 +82,9 @@ pub fn remote() -> bool {
 pub fn run(config: &Config, force: bool) -> Result<()> {
     let root = &config.root;
     if !git::dirty(root, &["changelog.json"])?.is_empty() {
-        bail!("the working tree has changes besides changelog.json: the gate's record names a commit, so commit them first");
+        bail!(
+            "the working tree has changes besides changelog.json: the gate's record names a commit, so commit them first"
+        );
     }
     let sha = git::head(root)?;
     if !force && state(config, &sha) == GateState::Pass {
@@ -362,7 +364,11 @@ impl GateLock {
             let holder = holder.trim();
             ui::fail(format!(
                 "another release gate is running on this host{}. Wait for it to finish, then re-run. Lock: {}",
-                if holder.is_empty() { String::new() } else { format!(" ({holder})") },
+                if holder.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({holder})")
+                },
                 path.display()
             ));
             // gate-lock.pl's code for a held lock.

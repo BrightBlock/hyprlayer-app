@@ -61,7 +61,21 @@ impl AvatarFormat {
             [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, ..] => Some(Self::Png),
             [0xff, 0xd8, 0xff, ..] => Some(Self::Jpeg),
             [b'G', b'I', b'F', b'8', ..] => Some(Self::Gif),
-            [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some(Self::Webp),
+            [
+                b'R',
+                b'I',
+                b'F',
+                b'F',
+                _,
+                _,
+                _,
+                _,
+                b'W',
+                b'E',
+                b'B',
+                b'P',
+                ..,
+            ] => Some(Self::Webp),
             _ => None,
         }
     }
@@ -191,14 +205,15 @@ impl AvatarService<'_> {
         let Ok(mut cache) = self.runtime.avatars.0.lock() else {
             return;
         };
-        if cache.len() >= MAX_CACHED && !cache.contains_key(&key)
+        if cache.len() >= MAX_CACHED
+            && !cache.contains_key(&key)
             && let Some(oldest) = cache
                 .iter()
                 .min_by_key(|(_, entry)| entry.at)
                 .map(|(key, _)| key.clone())
-            {
-                cache.remove(&oldest);
-            }
+        {
+            cache.remove(&oldest);
+        }
         cache.insert(
             key,
             Entry {

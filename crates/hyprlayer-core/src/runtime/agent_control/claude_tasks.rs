@@ -105,10 +105,9 @@ impl ClaudeTaskTail {
                 .iter()
                 .any(|m| memmem::find(&line, m).is_some())
                 || (self.list.awaiting() && memmem::find(&line, RESULT_MARKER).is_some());
-            if listed
-                && let Ok(value) = serde_json::from_slice::<Value>(&line) {
-                    self.fold_list_record(&value);
-                }
+            if listed && let Ok(value) = serde_json::from_slice::<Value>(&line) {
+                self.fold_list_record(&value);
+            }
             line.clear();
         }
         Ok(())
@@ -321,17 +320,17 @@ impl ClaudeTaskTail {
                 .get("taskId")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
-            {
-                self.record_started(
-                    delta,
-                    AgentTask {
-                        id: id.to_string(),
-                        label: remembered_label
-                            .clone()
-                            .unwrap_or_else(|| "Monitor".to_string()),
-                    },
-                );
-            }
+        {
+            self.record_started(
+                delta,
+                AgentTask {
+                    id: id.to_string(),
+                    label: remembered_label
+                        .clone()
+                        .unwrap_or_else(|| "Monitor".to_string()),
+                },
+            );
+        }
 
         let is_stop = tool_name.as_deref() == Some("TaskStop")
             || tr
@@ -343,9 +342,9 @@ impl ClaudeTaskTail {
                 .get("task_id")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
-            {
-                self.record_stopped(delta, id);
-            }
+        {
+            self.record_stopped(delta, id);
+        }
     }
 
     fn record_started(&self, delta: &mut ClaudeTaskDelta, task: AgentTask) {

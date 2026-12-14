@@ -11,8 +11,8 @@ use crate::account::pkce::{self, Pkce};
 use crate::account::store::{self, StoredAccount};
 use crate::error::{CoreError, Result};
 
-use super::ports::{ProviderHttpError, ProviderHttpRequest};
 use super::HyprlayerRuntime;
+use super::ports::{ProviderHttpError, ProviderHttpRequest};
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTP_MAX_BYTES: usize = 64 * 1024;

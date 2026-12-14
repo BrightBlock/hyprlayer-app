@@ -3,8 +3,8 @@
 use std::borrow::Cow;
 
 use gpui::{
-    div, linear_color_stop, linear_gradient, relative, svg, AssetSource, Div, Hsla,
-    ParentElement as _, Rgba, SharedString, Styled as _,
+    AssetSource, Div, Hsla, ParentElement as _, Rgba, SharedString, Styled as _, div,
+    linear_color_stop, linear_gradient, relative, svg,
 };
 
 use crate::theme::Tokens;

@@ -3,36 +3,36 @@
 
 use std::sync::Arc;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
     IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
 };
+use gpui_component::Sizable as _;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::Sizable as _;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::gitops::WorktreeGitStatus;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_models::WorktreeMode;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::input::Input;
 use hyprlayer_ui::kbd::kbd;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::model::{
-    effective_builtin_body, effective_custom_body, first_line, is_runnable, BuiltinId,
-    BUILTIN_PROMPTS,
+    BUILTIN_PROMPTS, BuiltinId, effective_builtin_body, effective_custom_body, first_line,
+    is_runnable,
 };
-use super::{chord, PromptContext};
+use super::{PromptContext, chord};
 use crate::features::changes::{self, ship};
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 use crate::services::Services;
 
 /// What the palette asks of the shell.

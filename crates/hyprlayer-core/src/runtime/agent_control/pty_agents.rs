@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use hyprlayer_models::{
@@ -12,6 +12,7 @@ use hyprlayer_models::{
 };
 use tokio::sync::broadcast;
 
+use super::TokenGuard;
 use super::claude_tasks::ClaudeTaskTail;
 use super::codex_remote::CodexRemote;
 use super::links::AgentLinks;
@@ -19,10 +20,9 @@ use super::pty_controls::{
     codex_dialog, codex_open_elsewhere, codex_ready, covered, folder_trust, footer_mode, ready,
 };
 use super::rollout::RolloutTail;
-use super::TokenGuard;
 use crate::codex::protocol::plan_events;
 use crate::runtime::terminal_registry::TerminalRegistry;
-use crate::store::{now_ms, Db, PtyAgentRow, PtyAgentSync};
+use crate::store::{Db, PtyAgentRow, PtyAgentSync, now_ms};
 use crate::task_list::EventFold;
 use crate::terminal::screen::Screen;
 use crate::terminal::{PtySession, RingReader};
@@ -281,9 +281,10 @@ impl PtyAgents {
     ) -> Self {
         let launch_root = app_data_dir.join("agent-control").join("launch");
         if let Err(e) = std::fs::remove_dir_all(&launch_root)
-            && e.kind() != std::io::ErrorKind::NotFound {
-                tracing::warn!("could not prune {}: {e}", launch_root.display());
-            }
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("could not prune {}: {e}", launch_root.display());
+        }
         if let Some(dir) = runtime_dir {
             prune_app_servers(dir);
         }
@@ -420,9 +421,10 @@ impl PtyAgents {
     pub(crate) fn remove_launch_dir(&self, terminal_id: &str) {
         let dir = self.launch_root.join(terminal_id);
         if let Err(e) = std::fs::remove_dir_all(&dir)
-            && e.kind() != std::io::ErrorKind::NotFound {
-                tracing::warn!("could not remove {}: {e}", dir.display());
-            }
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("could not remove {}: {e}", dir.display());
+        }
     }
 
     pub(crate) fn codex_remote(&self, command: &str, version: [u64; 3]) -> Option<bool> {
@@ -939,10 +941,9 @@ impl PtyAgents {
         if showing && covers && entry.startup_prompt.is_none() {
             entry.startup_prompt = Some(state);
             entry.agent.state = PtyAgentState::AwaitingPermission;
-        } else if !showing
-            && let Some(under) = entry.startup_prompt.take() {
-                unprompt(&mut entry.agent, under);
-            }
+        } else if !showing && let Some(under) = entry.startup_prompt.take() {
+            unprompt(&mut entry.agent, under);
+        }
         self.publish(entry, terminal_id, &before);
     }
 
@@ -1886,11 +1887,11 @@ fn fold(
     }
     if let Some(task) = &signal.task_started
         && !dead_task_ids.contains(&task.id)
-            && !finished_task_ids.contains(&task.id)
-            && !pending_tasks.iter().any(|existing| existing.id == task.id)
-        {
-            pending_tasks.push(task.clone());
-        }
+        && !finished_task_ids.contains(&task.id)
+        && !pending_tasks.iter().any(|existing| existing.id == task.id)
+    {
+        pending_tasks.push(task.clone());
+    }
     if let Some(tasks) = &signal.pending_tasks {
         *pending_tasks = tasks
             .iter()

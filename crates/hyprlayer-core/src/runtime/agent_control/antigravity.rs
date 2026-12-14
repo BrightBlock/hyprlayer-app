@@ -12,8 +12,8 @@ use regex::Regex;
 
 use super::pty_agents::ANTIGRAVITY_ENGINE;
 use super::pty_controls::NumberedPrompt;
-use crate::runtime::terminals::capture_antigravity;
 use crate::runtime::HyprlayerRuntime;
+use crate::runtime::terminals::capture_antigravity;
 use crate::store::now_ms;
 use crate::terminal::PtySession;
 
@@ -480,9 +480,10 @@ fn fold_generic_task(v: &serde_json::Value, pending: &mut Vec<AgentTask>) {
             for line in content.lines() {
                 if let Some(rest) = line.trim().strip_prefix("Task \"")
                     && let Some((id, tail)) = rest.split_once('"')
-                        && matches!(tail.trim(), "cancelled." | "canceled.") {
-                            pending.retain(|t| t.id != id);
-                        }
+                    && matches!(tail.trim(), "cancelled." | "canceled.")
+                {
+                    pending.retain(|t| t.id != id);
+                }
             }
         }
         _ => {}
@@ -535,19 +536,18 @@ pub fn latest_reply_from_transcript(path: &Path) -> Option<String> {
                 .and_then(serde_json::Value::as_str)
                 .map(str::trim)
                 .filter(|c| !c.is_empty())
-            {
-                let truncated = v
-                    .get("truncated_fields")
-                    .and_then(serde_json::Value::as_array)
-                    .is_some_and(|arr| arr.iter().any(|f| f.as_str() == Some("content")));
-                last = Some((idx, content.to_string(), truncated));
-            }
+        {
+            let truncated = v
+                .get("truncated_fields")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|arr| arr.iter().any(|f| f.as_str() == Some("content")));
+            last = Some((idx, content.to_string(), truncated));
+        }
     }
     let (idx, content, truncated) = last?;
-    if truncated
-        && let Some(full) = full_transcript_content(path, idx) {
-            return Some(full);
-        }
+    if truncated && let Some(full) = full_transcript_content(path, idx) {
+        return Some(full);
+    }
     Some(content)
 }
 

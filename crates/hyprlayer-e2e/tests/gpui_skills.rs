@@ -10,22 +10,20 @@ use std::time::Duration;
 
 use hyprlayer_core::skill_sources::SkillLockStatus;
 use hyprlayer_core::skills::SkillFile;
-use hyprlayer_desktop::features::workshop::bundle::Chip;
 use hyprlayer_desktop::features::workshop::Section;
+use hyprlayer_desktop::features::workshop::bundle::Chip;
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{painted, Shell};
+use hyprlayer_e2e::desktop::{Shell, painted};
 use hyprlayer_e2e::flows::onboard_and_import;
-use hyprlayer_e2e::{json, Journey, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json};
 use hyprlayer_server::client::RpcClient;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 const SETTLE: Duration = Duration::from_secs(30);
 const LINK_BASE: &str = "https://github.com/code/skill-src/tree/main/skills";
-const DEMO: &str =
-    "---\nname: demo\ndescription: Demo skill.\nallowed-tools: Bash(git:*), Read\n---\n\nDemo body.\n";
-const DEMO_V2: &str =
-    "---\nname: demo\ndescription: Demo skill.\nallowed-tools: Bash(git:*), Read\n---\n\nDemo body, version two.\n";
+const DEMO: &str = "---\nname: demo\ndescription: Demo skill.\nallowed-tools: Bash(git:*), Read\n---\n\nDemo body.\n";
+const DEMO_V2: &str = "---\nname: demo\ndescription: Demo skill.\nallowed-tools: Bash(git:*), Read\n---\n\nDemo body, version two.\n";
 
 fn skill(name: &str) -> String {
     format!("---\nname: {name}\ndescription: Source skill {name}.\n---\n\nBody.\n")

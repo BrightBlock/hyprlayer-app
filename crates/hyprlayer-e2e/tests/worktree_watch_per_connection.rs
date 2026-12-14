@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{
-    events_until, eventually, json, text, Journey, Request, RuntimeEvent, Sandbox, Server,
+    Journey, Request, RuntimeEvent, Sandbox, Server, events_until, eventually, json, text,
 };
 use hyprlayer_server::client::RpcClient;
 use tokio::sync::mpsc::Receiver;

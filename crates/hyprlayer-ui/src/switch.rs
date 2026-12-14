@@ -2,13 +2,13 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, Div, ElementId, InteractiveElement as _, ParentElement as _, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _,
+    App, Div, ElementId, InteractiveElement as _, ParentElement as _, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, div,
 };
 
 use crate::button::Click;
 use crate::scale::zpx;
-use crate::theme::{mode, tokens, Mode};
+use crate::theme::{Mode, mode, tokens};
 use crate::track::tracked;
 use crate::type_scale::{Type, Typed as _};
 

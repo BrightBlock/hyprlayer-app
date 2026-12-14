@@ -8,44 +8,44 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, FocusHandle,
-    FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+    AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
 };
-use gpui_component::tooltip::Tooltip;
 use gpui_component::FocusTrapElement as _;
+use gpui_component::tooltip::Tooltip;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::agents::AgentFile;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_core::skills::SkillFile;
 use hyprlayer_ui::button::click;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::popover::{bar_panel, end_aligned};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{pick, segmented};
-use hyprlayer_ui::select::{select, Choice, Menus};
+use hyprlayer_ui::select::{Choice, Menus, select};
 use hyprlayer_ui::switch::track;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{chord_hint, Type, Typed as _};
-use serde_json::{json, Value};
+use hyprlayer_ui::type_scale::{Type, Typed as _, chord_hint};
+use serde_json::{Value, json};
 
 use crate::appearance::ThemeMode;
 use crate::connection::{Connection, Status};
 use crate::error::error_note;
 use crate::events::Topic;
 use crate::features::archive::ArchivePanel;
-use crate::features::hosts::domain::{server_rows, RowState};
+use crate::features::hosts::domain::{RowState, server_rows};
 use crate::features::settings::DEFAULT_HARNESSES;
 use crate::io::Io;
 use crate::keymap::{self, Dismiss, NavSettings, OpenSettings};
 use crate::navigation::{Navigation, Overlay};
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 use crate::settings_store::Settings;
 use crate::state::Toggles;
 
-pub use links::{register, Destination};
-use links::{Link, ALL_SETTINGS, HELP, PLACES};
+use links::{ALL_SETTINGS, HELP, Link, PLACES};
+pub use links::{Destination, register};
 
 const ID: &str = "quick-settings";
 const PANEL: &str = "quick-settings:panel";

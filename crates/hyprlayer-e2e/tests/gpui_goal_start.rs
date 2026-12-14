@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 use hyprlayer_core::models::goal::{GoalSource, GoalStatus, GoalStep};
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{mac, painted, Shell, PLAN_SESSION_TITLE};
+use hyprlayer_e2e::desktop::{PLAN_SESSION_TITLE, Shell, mac, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub::{self, clear, control, control_for};
-use hyprlayer_e2e::plans::{plan_session, shared_thoughts, PLAN};
-use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::plans::{PLAN, plan_session, shared_thoughts};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
 
@@ -127,11 +127,7 @@ fn attach(io: &Io, j: &mut Journey, client: &RpcClient, ws: &str, path: &str) {
 }
 
 fn select_all() -> &'static str {
-    if mac() {
-        "cmd-a"
-    } else {
-        "ctrl-a"
-    }
+    if mac() { "cmd-a" } else { "ctrl-a" }
 }
 
 fn working(io: &Io, client: &RpcClient, session: &str) -> bool {
@@ -657,9 +653,10 @@ fn gpui_goal_start() {
         }
         for active in client.list_active_sessions().await.unwrap_or_default() {
             if (active.workstream.id == ws_a || active.workstream.id == ws_b)
-                && let Err(e) = client.kill_session(active.session.id).await {
-                    failures.push(format!("kill_session: {}", e.code));
-                }
+                && let Err(e) = client.kill_session(active.session.id).await
+            {
+                failures.push(format!("kill_session: {}", e.code));
+            }
         }
         failures
     });

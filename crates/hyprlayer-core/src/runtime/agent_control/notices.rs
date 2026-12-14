@@ -12,18 +12,18 @@ use hyprlayer_models::{
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Instant;
 
+use super::AgentControlService;
 use super::prompts::shown_prompt;
-use super::pty_agents::{asking, PtySnapshot};
+use super::pty_agents::{PtySnapshot, asking};
 use super::spawn::session_label;
 use super::wake::author;
-use super::AgentControlService;
 use crate::agent::{AgentDriver, AskReply, AskTaken};
 use crate::claude::SessionEvent;
 use crate::error::{CoreError, Result};
-use crate::runtime::sessions::wake::open_background_tasks;
-use crate::runtime::sessions::OnCut;
-use crate::runtime::shutdown::TrackedTask;
 use crate::runtime::HyprlayerRuntime;
+use crate::runtime::sessions::OnCut;
+use crate::runtime::sessions::wake::open_background_tasks;
+use crate::runtime::shutdown::TrackedTask;
 use crate::store::SessionLogEntry;
 
 /// A wait that just returned already handed its caller the turn's end.
@@ -858,9 +858,15 @@ enum Settled {
 impl Settled {
     fn body(self) -> &'static str {
         match self {
-            Settled::Answered => "was answered in its own tab. Drop any relay of that ask; there is nothing left to answer.",
-            Settled::ChildGone => "exited before its ask was answered. Drop any relay of that ask; there is nothing left to answer.",
-            Settled::Cut => "was stopped before its ask was answered. Drop any relay of that ask; there is nothing left to answer.",
+            Settled::Answered => {
+                "was answered in its own tab. Drop any relay of that ask; there is nothing left to answer."
+            }
+            Settled::ChildGone => {
+                "exited before its ask was answered. Drop any relay of that ask; there is nothing left to answer."
+            }
+            Settled::Cut => {
+                "was stopped before its ask was answered. Drop any relay of that ask; there is nothing left to answer."
+            }
         }
     }
 
@@ -868,7 +874,9 @@ impl Settled {
         let label = notice_label(label);
         match self {
             Settled::Answered => {
-                format!("\"{label}\" was answered in its own tab, so hyprlayer withdrew this question.")
+                format!(
+                    "\"{label}\" was answered in its own tab, so hyprlayer withdrew this question."
+                )
             }
             Settled::ChildGone => format!(
                 "\"{label}\" exited before its ask was answered, so hyprlayer withdrew this question."

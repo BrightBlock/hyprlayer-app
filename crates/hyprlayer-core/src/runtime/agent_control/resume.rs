@@ -16,19 +16,19 @@ use super::antigravity;
 use super::links::AgentLinks;
 use super::notices::fenced;
 use super::pty_agents::{
-    is_cut_reply, truncate_last_reply, ANTIGRAVITY_ENGINE, CLAUDE_ENGINE, LAST_REPLY_BYTES,
+    ANTIGRAVITY_ENGINE, CLAUDE_ENGINE, LAST_REPLY_BYTES, is_cut_reply, truncate_last_reply,
 };
 use super::spawn::{SPAWN_COLS, SPAWN_ROWS};
-use super::{blocking, denied, AgentControlService};
+use super::{AgentControlService, blocking, denied};
 use crate::claude::driver::permission_mode_flag;
 use crate::error::{CoreError, Result};
+use crate::runtime::HyprlayerRuntime;
 use crate::runtime::goals::OVERLAY_WAIT;
 use crate::runtime::terminals::{
-    claude_session_path, LaunchAgentRequest, PtyLineage, SessionExistsRequest,
+    LaunchAgentRequest, PtyLineage, SessionExistsRequest, claude_session_path,
 };
-use crate::runtime::HyprlayerRuntime;
 use crate::store::{Db, PtyAgentRow, PtyAgentSync};
-use crate::terminal::{engines, text, PtySession};
+use crate::terminal::{PtySession, engines, text};
 
 /// Restart resumes an agent gets without finishing a turn before it stays exited.
 pub(crate) const MAX_PTY_RESUMES: u32 = 3;

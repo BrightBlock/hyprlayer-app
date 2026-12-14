@@ -15,23 +15,23 @@ use tokio::time::Instant;
 use super::antigravity;
 use super::notices::{ChildTurn, Cut};
 use super::pty_agents::{
-    asking, hookable, PtyAgents, PtySnapshot, ANTIGRAVITY_ENGINE, OPENCODE_ENGINE,
+    ANTIGRAVITY_ENGINE, OPENCODE_ENGINE, PtyAgents, PtySnapshot, asking, hookable,
 };
 use super::pty_controls::{self, composing};
 use super::resume::{ResumeCause, Resumed};
-use super::{blocking, denied, in_project, AgentControlService, AgentIdentity};
+use super::{AgentControlService, AgentIdentity, blocking, denied, in_project};
 use crate::capability::launch_policy;
 use crate::claude::driver::permission_mode_flag;
 use crate::error::{CoreError, Result};
 use crate::pipeline::{self, Stage};
 use crate::runtime::goals::{GoalTarget, StartGoalRequest};
-use crate::runtime::sessions::goal_loop::{is_idle, Watch};
+use crate::runtime::sessions::goal_loop::{Watch, is_idle};
 use crate::runtime::sessions::{
     MessageSender, SendContext, SessionLineage, StartStageSessionRequest,
 };
 use crate::runtime::terminals::{CloseTerminalRequest, LaunchAgentRequest, PtyLineage};
-use crate::store::{now_ms, PtyAgentRow, Session, Workstream};
-use crate::terminal::{engines, text, PtySession, RingReader};
+use crate::store::{PtyAgentRow, Session, Workstream, now_ms};
+use crate::terminal::{PtySession, RingReader, engines, text};
 
 /// A wait's caller may be gone; the request task still runs to its end, so the end is bounded.
 const WAIT_CAP: Duration = Duration::from_secs(600);
@@ -367,9 +367,10 @@ impl AgentControlService<'_> {
             .start_detached(launch, Some(author(identity, label)))
             .await?;
         if title.is_some()
-            && let Err(e) = sessions.set_title(&session.id, title).await {
-                tracing::warn!("session {}: its title was not set: {e}", session.id);
-            }
+            && let Err(e) = sessions.set_title(&session.id, title).await
+        {
+            tracing::warn!("session {}: its title was not set: {e}", session.id);
+        }
         // The launched mode, not the asked one: the launch policy may have resolved it differently.
         let launched = sessions.permission_mode(&session.id).await;
         let _ = self.runtime.events.send(RuntimeEvent::UiRequested {
@@ -846,17 +847,19 @@ impl AgentControlService<'_> {
             .pty_agents
             .snapshot(&launched.terminal_id)
             .is_some_and(|s| s.mode_held);
-        if prompted && (!launched.hooked || !mode_held)
-            && let Err(e) = self.check_unhooked_input(identity, false).await {
-                let _ = self
-                    .runtime
-                    .terminals()
-                    .close(CloseTerminalRequest {
-                        terminal_id: launched.terminal_id.clone(),
-                    })
-                    .await;
-                return if session_fallback { Ok(None) } else { Err(e) };
-            }
+        if prompted
+            && (!launched.hooked || !mode_held)
+            && let Err(e) = self.check_unhooked_input(identity, false).await
+        {
+            let _ = self
+                .runtime
+                .terminals()
+                .close(CloseTerminalRequest {
+                    terminal_id: launched.terminal_id.clone(),
+                })
+                .await;
+            return if session_fallback { Ok(None) } else { Err(e) };
+        }
         let snapshot = self.runtime.pty_agents.snapshot(&launched.terminal_id);
         let mut agent = snapshot.as_ref().map_or_else(
             || PtyAgent {
@@ -952,9 +955,10 @@ impl AgentControlService<'_> {
     ) -> Result<MessageDelivery> {
         self.require_full(identity).await?;
         if let Some(row) = self.stored(terminal_id).await?
-            && let Some(delivery) = self.resume_with(identity, &row, text).await? {
-                return Ok(delivery);
-            }
+            && let Some(delivery) = self.resume_with(identity, &row, text).await?
+        {
+            return Ok(delivery);
+        }
         let target = self.pty_target(identity, terminal_id).await?;
         self.check_descendant(identity, terminal_id, false).await?;
         self.check_unhooked_input(identity, holds_mode(&target))
@@ -1120,19 +1124,19 @@ impl AgentControlService<'_> {
         timeout_ms: u32,
     ) -> Result<WaitOutcome> {
         if self.runtime.pty_agents.snapshot(terminal_id).is_none()
-            && let Some(row) = self.stored(terminal_id).await? {
-                self.check_workstream(identity, &row.workstream_id).await?;
-                let last_reply = self.whole_last_reply(&row).await;
-                let last_reply_stale =
-                    last_reply.is_some() && (row.last_reply_stale || row.working);
-                return Ok(WaitOutcome {
-                    state: Observed::Exited.as_str().to_string(),
-                    last_reply,
-                    last_reply_stale,
-                    stalled: false,
-                    timed_out: false,
-                });
-            }
+            && let Some(row) = self.stored(terminal_id).await?
+        {
+            self.check_workstream(identity, &row.workstream_id).await?;
+            let last_reply = self.whole_last_reply(&row).await;
+            let last_reply_stale = last_reply.is_some() && (row.last_reply_stale || row.working);
+            return Ok(WaitOutcome {
+                state: Observed::Exited.as_str().to_string(),
+                last_reply,
+                last_reply_stale,
+                stalled: false,
+                timed_out: false,
+            });
+        }
         let first = self.pty_target(identity, terminal_id).await?;
         if !first.agent.hooked {
             return Err(denied(
@@ -1769,11 +1773,7 @@ fn asks_after(asking: bool, event: &SessionEvent) -> bool {
 }
 
 pub(super) fn lower(a: PermissionMode, b: PermissionMode) -> PermissionMode {
-    if rank(b) < rank(a) {
-        b
-    } else {
-        a
-    }
+    if rank(b) < rank(a) { b } else { a }
 }
 
 /// Plan < DontAsk < Default < AcceptEdits < Auto < Bypass: a child never runs above its parent.

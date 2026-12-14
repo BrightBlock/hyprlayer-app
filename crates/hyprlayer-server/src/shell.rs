@@ -639,10 +639,12 @@ fn push_lit(parts: &mut Vec<Part>, add: &str, quoted: bool) {
 fn tilde_starts(parts: &[Part]) -> bool {
     match parts {
         [] => true,
-        [Part::Lit {
-            text,
-            quoted: false,
-        }] => text.strip_suffix('=').is_some_and(is_name),
+        [
+            Part::Lit {
+                text,
+                quoted: false,
+            },
+        ] => text.strip_suffix('=').is_some_and(is_name),
         _ => false,
     }
 }

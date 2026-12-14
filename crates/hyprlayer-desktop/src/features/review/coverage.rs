@@ -6,21 +6,21 @@ use std::collections::{HashMap, HashSet};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity,
+    AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, div,
 };
 use hyprlayer_core::review::diff::ReviewFile;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::attribution::{tasks_for_file, Attribution};
+use super::ReviewTab;
+use super::attribution::{Attribution, tasks_for_file};
 use super::model::basename;
 use super::slots::act;
-use super::ReviewTab;
 use crate::plan_doc::{CheckGroup, PlanDoc, RowKind};
 
 pub struct Chip {
@@ -179,11 +179,12 @@ pub fn coverage(
 }
 
 fn files_json(f: &Files) -> Value {
-    json!(f
-        .chips
-        .iter()
-        .map(|c| json!({ "path": c.path, "viewed": c.viewed }))
-        .collect::<Vec<_>>())
+    json!(
+        f.chips
+            .iter()
+            .map(|c| json!({ "path": c.path, "viewed": c.viewed }))
+            .collect::<Vec<_>>()
+    )
 }
 
 pub fn dump(cards: &[PhaseCard]) -> Value {

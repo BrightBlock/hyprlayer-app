@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use hyprlayer_core::pr::MergeMethod;
 use hyprlayer_core::{Harness, SessionEvent, Stage};
-use hyprlayer_e2e::fake_gh::{self, set_pr, FakePr};
+use hyprlayer_e2e::fake_gh::{self, FakePr, set_pr};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{
-    events_until, json, text, Journey, Request, RuntimeEvent, Sandbox, Server, Value,
+    Journey, Request, RuntimeEvent, Sandbox, Server, Value, events_until, json, text,
 };
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;

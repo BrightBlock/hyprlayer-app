@@ -3,17 +3,17 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, Entity, FontWeight, Global, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, StrikethroughStyle, Styled as _,
+    AnyElement, App, Entity, FontWeight, Global, InteractiveElement as _, IntoElement,
+    ParentElement as _, StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, div,
 };
 use hyprlayer_client::session::transcript::{ItemKind, ToolResult, TranscriptItem};
 use hyprlayer_core::task_list;
-use hyprlayer_ui::icon::{icon, spinner, work_pulse, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon, spinner, work_pulse};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::model::SessionModel;
 use super::store;

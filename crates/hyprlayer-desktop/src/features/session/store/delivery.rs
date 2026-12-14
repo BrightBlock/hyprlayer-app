@@ -1,16 +1,16 @@
 use std::collections::{HashMap, HashSet};
 
-use hyprlayer_client::session::transcript::{add_user_message, ItemKind};
+use hyprlayer_client::session::transcript::{ItemKind, add_user_message};
 use hyprlayer_core::{SessionEvent, SessionState};
 use hyprlayer_proto::WireError;
 
-use super::super::sync::{author_of, SyncInput, SyncState, TurnAuthor};
+use super::super::sync::{SyncInput, SyncState, TurnAuthor, author_of};
 use super::controls::{open_failed_start, restart};
 use super::restore::resume;
 use super::sync::{pull_now, sync_input};
 use super::{
-    is_busy, is_working, stamp, Ctx, Deferred, Effect, Fold, HandBack, Later, Link, Outgoing, Pull,
-    QueuedMessage, Relaunch, SendBase, SendHow, SessionEntry, Until,
+    Ctx, Deferred, Effect, Fold, HandBack, Later, Link, Outgoing, Pull, QueuedMessage, Relaunch,
+    SendBase, SendHow, SessionEntry, Until, is_busy, is_working, stamp,
 };
 
 pub fn handed_back_by(event: &SessionEvent) -> Option<HandBack> {

@@ -4,23 +4,23 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, img, relative, AnyElement, App, Div, Entity, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _,
+    AnyElement, App, Div, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, div, img,
+    relative,
 };
 use gpui_component::hover_card::HoverCard;
 use hyprlayer_client::session::transcript::{Attachment, AttachmentKind, ItemKind};
 use hyprlayer_models::{GoalCheckOutcome, GoalIteration};
-use hyprlayer_ui::icon::{icon, shimmer, spinner, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon, shimmer, spinner};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use hyprlayer_ui::{elevation, fonts};
 
 use super::super::model::SessionModel;
 use super::super::rows::{Body, Row, Status};
-use super::super::tools::{base_name, DiffCache, DiffKind, DiffLine, EditDiff};
+use super::super::tools::{DiffCache, DiffKind, DiffLine, EditDiff, base_name};
 
 /// `gapForKinds`: space above a row by what it and the row before it are.
 pub(super) fn gap(prev: Option<&Row>, row: &Row) -> f32 {

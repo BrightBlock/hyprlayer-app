@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -19,7 +19,7 @@ use crate::store::{
     SessionRowMutation, StoredEvent,
 };
 
-use super::delivery::{LiveAttachment, SessionAttachment, SessionDelivery, INGRESS_CAPACITY};
+use super::delivery::{INGRESS_CAPACITY, LiveAttachment, SessionAttachment, SessionDelivery};
 use super::glance::{GlanceFold, Glances};
 use super::service::blocking;
 use super::workflow_bridge::{self, WorkflowChannel};
@@ -1028,17 +1028,18 @@ impl ActorState {
             ..
         } = &event
             && let Some(launch) = crate::claude::workflow::workflow_launch_from_result(content)
-                && let Some(workflow) = &self.workflow {
-                    workflow_bridge::arm_workflow_run(
-                        workflow,
-                        launch,
-                        tool_use_id.clone(),
-                        self.seq,
-                        Default::default(),
-                        Default::default(),
-                    )
-                    .await;
-                }
+            && let Some(workflow) = &self.workflow
+        {
+            workflow_bridge::arm_workflow_run(
+                workflow,
+                launch,
+                tool_use_id.clone(),
+                self.seq,
+                Default::default(),
+                Default::default(),
+            )
+            .await;
+        }
         self.track_writes(&event);
 
         // The log never holds a mode, so the row keeps the one a relaunch must ask for.
@@ -1237,10 +1238,12 @@ impl ActorState {
         } = event
         else {
             // A parked message's turn opens with its first item, if the harness didn't merge it.
-            if !self.in_turn && event.turn_kind().is_some()
-                && let Some(parked) = self.next_turn.take() {
-                    self.open_turn(parked);
-                }
+            if !self.in_turn
+                && event.turn_kind().is_some()
+                && let Some(parked) = self.next_turn.take()
+            {
+                self.open_turn(parked);
+            }
             return self.current_author();
         };
         // Follow-ups are reserved like sends; an unmatched message is author-less, nonce or not.
@@ -1281,9 +1284,10 @@ impl ActorState {
                 ..
             } => {
                 if let Some(paths) = self.pending_writes.remove(tool_use_id)
-                    && !is_error {
-                        tokio::spawn(attribution.clone().record(self.session_id.clone(), paths));
-                    }
+                    && !is_error
+                {
+                    tokio::spawn(attribution.clone().record(self.session_id.clone(), paths));
+                }
             }
             SessionEvent::Exited { .. } => self.pending_writes.clear(),
             _ => {}

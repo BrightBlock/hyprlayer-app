@@ -5,12 +5,12 @@ use std::collections::HashSet;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _,
+    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, div, relative,
 };
 use hyprlayer_core::runtime::reviews::ReviewView;
-use hyprlayer_models::review::{ReviewCommentState, ReviewStatus, ReviewVerdict};
 use hyprlayer_models::Harness;
+use hyprlayer_models::review::{ReviewCommentState, ReviewStatus, ReviewVerdict};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;

@@ -8,27 +8,27 @@ use std::pin::Pin;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use tokio::sync::{broadcast, mpsc, Notify};
+use tokio::sync::{Notify, broadcast, mpsc};
 use tokio::time::Instant;
 use xxhash_rust::xxh3::Xxh3;
 
+use hyprlayer_models::RuntimeEvent;
 use hyprlayer_models::goal::{
     Goal, GoalCheckOutcome, GoalCheckResult, GoalEndReason, GoalIterationNote, GoalPauseReason,
     GoalSpec, GoalStatus, GoalStep,
 };
-use hyprlayer_models::RuntimeEvent;
 
 use crate::agent::{AgentDriver, Harness, UsageSoFar};
 use crate::claude::{ExitOutcome, PermissionMode, SessionEvent, TurnStatus};
 use crate::error::Result;
-use crate::pipeline::{goal_iteration_prompt, implement_notes_suffix, GOAL_PROMPT_NAME};
-use crate::runtime::goals::checks::{run_checks, CheckContext, CheckRun};
-use crate::runtime::goals::decide::{
-    decide_boundary, remaining_active, spend_limit, spend_reached, stall_count_after,
-    token_cap_reached, usage_delta, Boundary, BoundaryInput, StallKey,
-};
-use crate::runtime::goals::{announce, Conclusion, Lease, RunnerControl};
+use crate::pipeline::{GOAL_PROMPT_NAME, goal_iteration_prompt, implement_notes_suffix};
 use crate::runtime::HyprlayerRuntime;
+use crate::runtime::goals::checks::{CheckContext, CheckRun, run_checks};
+use crate::runtime::goals::decide::{
+    Boundary, BoundaryInput, StallKey, decide_boundary, remaining_active, spend_limit,
+    spend_reached, stall_count_after, token_cap_reached, usage_delta,
+};
+use crate::runtime::goals::{Conclusion, Lease, RunnerControl, announce};
 use crate::store::{
     ControlRequest, Db, FieldOp, GoalRow, GoalStateUpdate, IterationEnd as ClosedIteration,
     Session, Workstream,
@@ -882,7 +882,7 @@ impl Run {
                 Gate::Pause => {
                     return Err(self
                         .conclude(Conclusion::Pause(GoalPauseReason::User, None))
-                        .await)
+                        .await);
                 }
                 Gate::End(reason) => return Err(self.conclude(Conclusion::End(reason)).await),
                 Gate::RelaunchFailed(detail) => {
@@ -891,7 +891,7 @@ impl Run {
                             GoalPauseReason::RelaunchFailed,
                             Some(detail),
                         ))
-                        .await)
+                        .await);
                 }
                 Gate::Busy => {
                     self.wait_idle().await?;

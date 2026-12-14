@@ -5,16 +5,16 @@
 //! sshd's shell on both is cmd.exe, started in %USERPROFILE%, which is also where scp's relative paths land.
 
 use crate::cleanup::on_exit;
-use crate::cmd::{dry_run, Cmd};
+use crate::cmd::{Cmd, dry_run};
 use crate::config::env;
 use crate::files;
 use crate::names::Names;
 use crate::ui;
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use base64::Engine;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 fn need_host(var: &str) -> Result<String> {
     env(var).or_else(|| env("HL_WINDOWS_HOST")).with_context(|| {
@@ -84,7 +84,9 @@ fn logged_sha(log: &str, file: &str) -> Option<String> {
 pub fn compile(root: &Path, features: &str, tarball: &Path, stage: &Path) -> Result<()> {
     let host = build_host()?;
     if !dry_run() && !reachable(&host) {
-        bail!("the Windows build host {host} is unreachable over ssh. The Windows release compiles only there: start it, or point HL_WIN_BUILD_HOST at another (docs/RELEASING.md)");
+        bail!(
+            "the Windows build host {host} is unreachable over ssh. The Windows release compiles only there: start it, or point HL_WIN_BUILD_HOST at another (docs/RELEASING.md)"
+        );
     }
     let jobs = env("CARGO_BUILD_JOBS").unwrap_or_default();
     // Both reach cmd.exe on the host unquoted.

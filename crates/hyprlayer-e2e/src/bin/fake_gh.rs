@@ -174,7 +174,9 @@ fn graphql(dir: &Path, args: &[String]) -> Reply {
                 with_oid(&node, &oid)
             )),
             None => fail(
-                &format!("{{\"data\":{{\"repository\":{{\"pullRequest\":null}}}},\"errors\":[{{\"type\":\"NOT_FOUND\",\"path\":[\"repository\",\"pullRequest\"],\"message\":\"Could not resolve to a PullRequest with the number of {number}.\"}}]}}\n"),
+                &format!(
+                    "{{\"data\":{{\"repository\":{{\"pullRequest\":null}}}},\"errors\":[{{\"type\":\"NOT_FOUND\",\"path\":[\"repository\",\"pullRequest\"],\"message\":\"Could not resolve to a PullRequest with the number of {number}.\"}}]}}\n"
+                ),
                 &format!("gh: Could not resolve to a PullRequest with the number of {number}.\n"),
             ),
         };

@@ -9,10 +9,10 @@ use hyprlayer_client::autostart::Status;
 use hyprlayer_client::hosts::Host;
 use hyprlayer_client::provision::{self, StopFor};
 use hyprlayer_client::server_version::SERVER_VERSION;
-use hyprlayer_client::ssh::{Ssh, SshSetup, PROMPT_TIMEOUT};
+use hyprlayer_client::ssh::{PROMPT_TIMEOUT, Ssh, SshSetup};
 use hyprlayer_client::supervisor;
-use hyprlayer_e2e::containers::{HostOptions, Platform, RemoteHost};
 use hyprlayer_e2e::Sandbox;
+use hyprlayer_e2e::containers::{HostOptions, Platform, RemoteHost};
 
 const FISH: &str = "/usr/bin/fish";
 const TRIPLE: &str = "x86_64-unknown-linux-gnu";

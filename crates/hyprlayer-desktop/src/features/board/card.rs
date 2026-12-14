@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, AnyElement, App, Context, Entity, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription,
+    AnyElement, App, Context, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, div, relative,
 };
 use gpui_component::menu::ContextMenuExt as _;
 use hyprlayer_client::client::RpcClient;
@@ -18,14 +18,14 @@ use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::workstream::PrState;
 use hyprlayer_models::{Harness, ProjectSource, SessionState, WorktreeMode};
 use hyprlayer_server::rpc::WorkstreamView;
-use hyprlayer_ui::badge::{badge, Tone};
+use hyprlayer_ui::badge::{Tone, badge};
 use hyprlayer_ui::dot;
 use hyprlayer_ui::elevation;
 use hyprlayer_ui::fonts;
-use hyprlayer_ui::icon::{icon, Key, Size};
-use hyprlayer_ui::rows::{row, Tier};
+use hyprlayer_ui::icon::{Key, Size, icon};
+use hyprlayer_ui::rows::{Tier, row};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
@@ -34,13 +34,13 @@ use crate::events::Topic;
 use crate::features::agents::model::model_display_name;
 use crate::features::dashboard::{fleet, model::compact_age};
 use crate::features::projects::activity_fill;
-use crate::features::review::flow::{known_pr, pr_query, PrQuery};
+use crate::features::review::flow::{PrQuery, known_pr, pr_query};
 use crate::features::session::live;
 use crate::features::session_extras::sessions::stage_label;
 use crate::format::{compact_count, now_ms};
 use crate::navigation::Navigation;
 use crate::plan_doc;
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 
 type PlanProgress = (u64, usize, Option<(usize, usize)>);
 
@@ -76,9 +76,10 @@ impl Cards {
     fn cached_progress(&self, path: &str, mtime_ms: f64, content: &str) -> Option<(usize, usize)> {
         let key = (mtime_ms.to_bits(), content.len());
         if let Some(&(cached_mtime, cached_len, cached)) = self.plan_progress.borrow().get(path)
-            && (cached_mtime, cached_len) == key {
-                return cached;
-            }
+            && (cached_mtime, cached_len) == key
+        {
+            return cached;
+        }
         let parsed = progress(content, path);
         self.plan_progress
             .borrow_mut()

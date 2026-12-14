@@ -29,7 +29,7 @@ mod version;
 mod windows;
 mod zig;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use config::Config;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

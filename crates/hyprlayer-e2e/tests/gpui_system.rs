@@ -14,8 +14,8 @@ use hyprlayer_desktop::config::{Config, DiskAccess};
 use hyprlayer_desktop::effects::{self, Op};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::navigation::{Toast, Tone};
-use hyprlayer_e2e::desktop::{mac, painted, Shell};
-use hyprlayer_e2e::{json, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::desktop::{Shell, mac, painted};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_ui::track::Tracker;
 

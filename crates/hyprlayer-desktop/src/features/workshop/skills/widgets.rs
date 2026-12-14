@@ -3,14 +3,14 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, Div, FontWeight, IntoElement, ParentElement as _, SharedString,
-    Styled as _,
+    AnyElement, App, Div, FontWeight, IntoElement, ParentElement as _, SharedString, Styled as _,
+    div,
 };
 use hyprlayer_models::StepStatus;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
+use hyprlayer_ui::type_scale::{PROSE, Type, Typed as _};
 
 pub fn step_list(rows: impl IntoIterator<Item = AnyElement>, cx: &App) -> Div {
     let t = tokens(cx);

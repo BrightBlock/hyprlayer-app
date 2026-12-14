@@ -10,8 +10,8 @@ use hyprlayer_core::{SessionEvent, SessionState};
 use serde::{Deserialize, Serialize};
 
 use super::text::{
-    compact_summary_body, is_interrupt_notice, js_trim, native_continuation, skill_body_name,
-    split_inline_thinking, NativeKind,
+    NativeKind, compact_summary_body, is_interrupt_notice, js_trim, native_continuation,
+    skill_body_name, split_inline_thinking,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -493,7 +493,7 @@ fn streamed_assistant_index(items: &[TranscriptItem], text: &str) -> Option<usiz
                 parent_id,
                 ..
             } if !truthy(parent_id) && !held.is_empty() && text.starts_with(held.as_str()) => {
-                return Some(i)
+                return Some(i);
             }
             _ => return None,
         }
@@ -551,9 +551,9 @@ pub fn close_open_assistant(view: &mut SessionView) {
     if let Some(i) = view.open_assistant_idx.take()
         && let Some(ItemKind::Assistant { streaming, .. }) =
             view.items.get_mut(i).map(|it| &mut it.kind)
-        {
-            *streaming = false;
-        }
+    {
+        *streaming = false;
+    }
 }
 
 fn append(view: &mut SessionView, kind: ItemKind, close_assistant: bool, seq: Option<i64>) {
@@ -610,10 +610,11 @@ fn flag_auth_text(view: &mut SessionView) -> bool {
             auth_required,
             ..
         } = &mut it.kind
-            && !truthy(parent_id) {
-                *auth_required = true;
-                return true;
-            }
+            && !truthy(parent_id)
+        {
+            *auth_required = true;
+            return true;
+        }
     }
     false
 }
@@ -634,9 +635,11 @@ pub fn reduce_event(view: &mut SessionView, event: &SessionEvent, seq: Option<i6
         parent_id,
         ..
     } = event
-        && !truthy(parent_id) && flag_auth_text(view) {
-            changed = true;
-        }
+        && !truthy(parent_id)
+        && flag_auth_text(view)
+    {
+        changed = true;
+    }
     if view.state == SessionState::Starting && view.streaming {
         view.state = SessionState::Running;
         changed = true;
@@ -1120,38 +1123,38 @@ fn reduce_assistant_text(
                 summary: slot @ None,
                 ..
             } = &mut view.items[at].kind
-            {
-                *slot = Some(summary.to_string());
-                if let Some(open) = view.open_assistant_idx.take() {
-                    view.items.remove(open);
-                }
-                view.streaming = true;
-                return true;
-            }
-    }
-    let skill = skill_body_name(text);
-    if (skill.is_some() || injected)
-        && let Some(i) = first_skill_tool_awaiting_body(&view.items, parent_id.as_deref()) {
-            if let ItemKind::Tool { skill_body, .. } = &mut view.items[i].kind {
-                *skill_body = Some(text.to_string());
+        {
+            *slot = Some(summary.to_string());
+            if let Some(open) = view.open_assistant_idx.take() {
+                view.items.remove(open);
             }
             view.streaming = true;
             return true;
         }
+    }
+    let skill = skill_body_name(text);
+    if (skill.is_some() || injected)
+        && let Some(i) = first_skill_tool_awaiting_body(&view.items, parent_id.as_deref())
+    {
+        if let ItemKind::Tool { skill_body, .. } = &mut view.items[i].kind {
+            *skill_body = Some(text.to_string());
+        }
+        view.streaming = true;
+        return true;
+    }
     if let Some(name) = skill {
         let make = ItemKind::Skill {
             name,
             body: text.to_string(),
             parent_id: parent_id.clone(),
         };
-        if !child
-            && let Some(open) = view.open_assistant_idx.take() {
-                // Takes the open block's place and id; the row's seq is not stamped.
-                view.items[open].kind = make;
-                view.items[open].seq = None;
-                view.streaming = true;
-                return true;
-            }
+        if !child && let Some(open) = view.open_assistant_idx.take() {
+            // Takes the open block's place and id; the row's seq is not stamped.
+            view.items[open].kind = make;
+            view.items[open].seq = None;
+            view.streaming = true;
+            return true;
+        }
         append(view, make, !child, seq);
         view.streaming = true;
         return true;
@@ -1325,12 +1328,14 @@ fn close_ask(view: &mut SessionView, request_id: &str, decision: PermissionDecis
             decision: d,
             ..
         } = &mut it.kind
-            && r == request_id && matches!(d, None | Some(PermissionDecision::Withdrawn)) {
-                if d.is_none() {
-                    view.open_permissions = view.open_permissions.saturating_sub(1);
-                }
-                *d = Some(decision);
+            && r == request_id
+            && matches!(d, None | Some(PermissionDecision::Withdrawn))
+        {
+            if d.is_none() {
+                view.open_permissions = view.open_permissions.saturating_sub(1);
             }
+            *d = Some(decision);
+        }
     }
     if view
         .pending_permission
@@ -1368,10 +1373,11 @@ pub fn settle_unwaited_asks(view: &mut SessionView, open: &HashSet<String>) {
                 decision: d @ None,
                 ..
             } = &mut it.kind
-                && !open.contains(request_id) {
-                    *d = Some(PermissionDecision::Allow);
-                    view.open_permissions = view.open_permissions.saturating_sub(1);
-                }
+                && !open.contains(request_id)
+            {
+                *d = Some(PermissionDecision::Allow);
+                view.open_permissions = view.open_permissions.saturating_sub(1);
+            }
         }
     }
     let kept = open_questions(view)

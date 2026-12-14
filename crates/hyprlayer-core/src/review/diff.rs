@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
 use crate::gitops::{
-    delta_old_path, git_err, is_excluded, open_repo, renamed_from, safe_join, MAX_FILE_BYTES,
+    MAX_FILE_BYTES, delta_old_path, git_err, is_excluded, open_repo, renamed_from, safe_join,
 };
 
 const DELETED_OID: &str = "deleted";

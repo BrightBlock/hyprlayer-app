@@ -14,7 +14,7 @@ use tokio::task::AbortHandle;
 
 use crate::connection::{Connection, Focused, Notice};
 use crate::error::UiError;
-use crate::events::{topics_for, Topic};
+use crate::events::{Topic, topics_for};
 use crate::io::Io;
 
 pub type Fetched<T> = Pin<Box<dyn Future<Output = Result<T, UiError>> + Send>>;

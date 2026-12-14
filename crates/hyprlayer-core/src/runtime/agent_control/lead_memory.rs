@@ -4,9 +4,9 @@ use std::io::{ErrorKind, Write};
 use std::path::Path;
 
 use hyprlayer_models::LeadMemoryRequest;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::{blocking, denied, AgentControlService, AgentIdentity};
+use super::{AgentControlService, AgentIdentity, blocking, denied};
 use crate::claude::memory::{self, INDEX_FILE};
 use crate::error::{CoreError, Result};
 
@@ -121,7 +121,9 @@ fn replace_file(dir: &Path, path: &Path, text: &str) -> Result<()> {
 /// The `MEMORY.md` line for a memory, from the frontmatter claude requires of it.
 fn index_entry(name: &str, content: &str) -> Result<String> {
     let invalid = || {
-        denied("a memory needs frontmatter with a name, a description and a metadata.type of user, feedback, project or reference")
+        denied(
+            "a memory needs frontmatter with a name, a description and a metadata.type of user, feedback, project or reference",
+        )
     };
     let content = content.replace("\r\n", "\n");
     let header = content

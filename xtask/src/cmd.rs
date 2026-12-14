@@ -1,7 +1,7 @@
 //! External tools, run with explicit arguments (never through a shell), so an error names the command that
 //! failed and what it printed to stderr, and a dry run prints what it would have run.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -267,7 +267,7 @@ impl Cmd {
                 return (
                     Err(anyhow::anyhow!("could not start `{}`: {e}", self.display())),
                     String::new(),
-                )
+                );
             }
         };
         let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));

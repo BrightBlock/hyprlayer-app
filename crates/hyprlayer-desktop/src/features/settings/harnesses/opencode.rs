@@ -6,19 +6,19 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement as _, Render,
-    Styled as _, WeakEntity, Window,
+    App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement as _, Render,
+    Styled as _, WeakEntity, Window, div,
 };
 use hyprlayer_core::opencode::catalog::OpencodeCatalog;
 use hyprlayer_core::opencode::config::{OpencodeAuthEntry, OpencodeSignInMethod};
 use hyprlayer_core::opencode::support::opencode_provider_is_supported as is_supported_provider;
 use hyprlayer_core::process::binaries::BinaryKind;
-use hyprlayer_ui::badge::{badge, Tone};
+use hyprlayer_ui::badge::{Tone, badge};
 use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::super::binaries::BinaryCard;
 use super::super::ui::{self, Choice};
@@ -27,9 +27,9 @@ use super::models_dialog::{self, Group, OnSave, Picker, Row, Spec};
 use super::providers_dialog::{self, ProviderPicker};
 use super::sign_in::{self, Settles, SignIn};
 use super::{
-    binary, binary_card, commit_ship, commit_ship_dump, counted_title, disclosure, docs,
+    Op, binary, binary_card, commit_ship, commit_ship_dump, counted_title, disclosure, docs,
     error_note, install_badge, installed, intro, is_free_model, item_row, link, loading, on,
-    on_pick, patch, primary, providers, query, query_dump, refresh_settings, reveal_binary, Op,
+    on_pick, patch, primary, providers, query, query_dump, refresh_settings, reveal_binary,
 };
 use crate::catalog::{opencode_catalog, unique};
 use crate::query::Query;

@@ -2,7 +2,7 @@
 //! choices.
 
 use super::super::ui::Choice;
-use crate::catalog::{self, ModelOption, EFFORTS};
+use crate::catalog::{self, EFFORTS, ModelOption};
 
 /// The list's and the picker's name: `Opus 5 1M`.
 pub fn name(m: &ModelOption) -> String {

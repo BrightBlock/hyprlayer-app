@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::config::ConfigService;
 use crate::docs::lifecycle::{self, Milestone};
-use crate::docs::{frontmatter, pr_record, DocType};
+use crate::docs::{DocType, frontmatter, pr_record};
 use crate::index::roots::{canon_roots, thoughts_roots};
 use crate::pr::PrState;
 use crate::store::Db;
@@ -203,9 +203,10 @@ pub(crate) async fn unsettled_records(db: Arc<Db>, config: &ConfigService) -> Ve
     let mut dirs: Vec<(String, PathBuf)> = Vec::new();
     for project in projects {
         if let Some(dir) = records_dir(config, &project.path).await
-            && !dirs.iter().any(|(_, d)| *d == dir) {
-                dirs.push((project.path, dir));
-            }
+            && !dirs.iter().any(|(_, d)| *d == dir)
+        {
+            dirs.push((project.path, dir));
+        }
     }
     tokio::task::spawn_blocking(move || {
         dirs.into_iter()

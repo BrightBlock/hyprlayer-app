@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
 };
 use hyprlayer_models::{
     Goal, GoalCheck, GoalCheckKind, GoalCheckOutcome, GoalCheckResult, GoalIteration, GoalSource,
@@ -17,15 +17,15 @@ use hyprlayer_models::{
 };
 use hyprlayer_ui::action_button::{self as widgets, Btn};
 use hyprlayer_ui::fonts;
-use hyprlayer_ui::icon::{icon, spinner, Key, Size};
-use hyprlayer_ui::rows::{row, Tier};
+use hyprlayer_ui::icon::{Key, Size, icon, spinner};
+use hyprlayer_ui::rows::{Tier, row};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::display::{self, active_since, iteration_spend, status_label, step_label, Control};
+use super::display::{self, Control, active_since, iteration_spend, status_label, step_label};
 use super::session_goal::SessionGoal;
 use crate::format::doc_title;
 use crate::format::{self, elapsed, now_ms};
@@ -140,10 +140,12 @@ pub fn retick<V: 'static>(
     let ticking = (source.read(cx).goal(cx)).is_some_and(|g| active_since(g).is_some());
     match (ticking, ticker.is_some()) {
         (true, false) => {
-            *ticker = Some(cx.spawn(async move |this, cx| loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
-                    return;
+            *ticker = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        return;
+                    }
                 }
             }))
         }
@@ -481,11 +483,13 @@ impl GoalAside {
                 mono(56., elapsed(end - it.started_at)).into_any_element(),
                 mono(64., iteration_spend(goal, it).unwrap_or_default()).into_any_element(),
             ],
-            None => vec![div()
-                .flex_none()
-                .text_color(t.ink_dim)
-                .child(row_text(goal, it))
-                .into_any_element()],
+            None => vec![
+                div()
+                    .flex_none()
+                    .text_color(t.ink_dim)
+                    .child(row_text(goal, it))
+                    .into_any_element(),
+            ],
         };
         let (goal_id, n, checked) = (goal.id.clone(), it.n, !it.results.is_empty());
         let message = it.client_message_id.clone();

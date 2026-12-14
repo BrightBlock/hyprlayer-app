@@ -34,9 +34,10 @@ pub fn detect_port(line: &str) -> Option<u16> {
                 .take_while(|c| c.is_ascii_digit())
                 .collect();
             if let Ok(port) = digits.parse::<u16>()
-                && port != 0 {
-                    return Some(port);
-                }
+                && port != 0
+            {
+                return Some(port);
+            }
             from = start.max(from + 1);
             if from >= line.len() {
                 break;

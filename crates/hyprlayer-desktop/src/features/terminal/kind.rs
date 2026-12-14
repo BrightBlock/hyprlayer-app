@@ -6,7 +6,7 @@ use hyprlayer_core::settings::Engine;
 use hyprlayer_models::{PtyAgent, ScriptKind};
 use serde_json::Value;
 
-use super::view::{close_if_stopped, Kind, TerminalView};
+use super::view::{Kind, TerminalView, close_if_stopped};
 use crate::appearance::TERMINAL_FONT_DEFAULT;
 use crate::connection::Connection;
 use crate::io::Io;

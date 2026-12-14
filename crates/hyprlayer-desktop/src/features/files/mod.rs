@@ -5,7 +5,7 @@ pub(crate) mod diff;
 pub(crate) mod editor;
 mod viewer;
 
-use gpui::{actions, App, Context, KeyBinding};
+use gpui::{App, Context, KeyBinding, actions};
 
 use crate::navigation::Navigation;
 use crate::tabs::kinds;

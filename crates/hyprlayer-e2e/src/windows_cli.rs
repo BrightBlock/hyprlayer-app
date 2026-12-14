@@ -4,7 +4,7 @@
 
 use std::path::{Component, Path};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Where a Windows sandbox seeds the agent bundle, under the CLI's config dir. Not the CLI's own
 /// `agents` store: finding a bundle there, its startup repair links it into the real profile.
@@ -53,9 +53,11 @@ pub fn route(args: &[&str], appdata: &Path) -> Route {
         ["thoughts", "profile", "create", ..] if !has(&["--repo"]) => Route::Refuse,
         ["ai", "versions", ..]
         | ["storage", "info", ..]
-        | ["thoughts", "init" | "uninit" | "sync" | "status" | "config" | "profile", ..] => {
-            Route::Forward
-        }
+        | [
+            "thoughts",
+            "init" | "uninit" | "sync" | "status" | "config" | "profile",
+            ..,
+        ] => Route::Forward,
         _ => Route::Refuse,
     }
 }

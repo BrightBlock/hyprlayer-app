@@ -5,19 +5,19 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, canvas, deferred, div, point, px, Anchor, AnyElement, App, AvailableSpace, Bounds,
-    BoxShadow, Context, Deferred, Div, Edges, ElementId, Entity, EntityId, FocusHandle, Global,
-    Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, PathBuilder, Pixels, Rems,
-    RenderOnce, SharedString, Stateful, StatefulInteractiveElement as _, Styled, Window,
+    Anchor, AnyElement, App, AvailableSpace, Bounds, BoxShadow, Context, Deferred, Div, Edges,
+    ElementId, Entity, EntityId, FocusHandle, Global, Hsla, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, PathBuilder, Pixels, Rems, RenderOnce, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled, Window, anchored, canvas, deferred, div, point, px,
 };
 use gpui_base::{GlobalState, TextSelection};
+use gpui_component::Selectable;
 use gpui_component::popover::Popover;
 use gpui_component::window_paddings;
-use gpui_component::Selectable;
 
 use crate::elevation;
-use crate::scale::{zpx, BASE_REM};
-use crate::theme::{tokens, Mode};
+use crate::scale::{BASE_REM, zpx};
+use crate::theme::{Mode, tokens};
 use crate::track::tracked;
 use crate::type_scale::{Type, Typed as _};
 

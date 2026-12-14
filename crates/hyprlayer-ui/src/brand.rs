@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use gpui::{
-    div, svg, Easing, Hsla, IntoElement, ParentElement as _, Rems, Styled as _,
-    TimedTransformation, Transformation,
+    Easing, Hsla, IntoElement, ParentElement as _, Rems, Styled as _, TimedTransformation,
+    Transformation, div, svg,
 };
 
 use crate::icon::{Glyph, Size};

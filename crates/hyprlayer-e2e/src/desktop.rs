@@ -23,12 +23,12 @@ use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::keymap;
 use hyprlayer_desktop::navigation::Navigation;
 use hyprlayer_desktop::shell;
-use hyprlayer_desktop::tabs::tree::{TabSpec, SESSION};
+use hyprlayer_desktop::tabs::tree::{SESSION, TabSpec};
 use hyprlayer_ui::track::Tracker;
 use serde_json::Value;
 
-use crate::proxy::Proxy;
 use crate::Sandbox;
+use crate::proxy::Proxy;
 
 /// The desktop's tour store, in its config dir.
 pub const TOUR_FILE: &str = "native-tour.json";

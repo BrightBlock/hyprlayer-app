@@ -1,7 +1,7 @@
 use hyprlayer_models::{LeadQueueItem, LeadQueueState};
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use super::{now_ms, Db};
+use super::{Db, now_ms};
 use crate::error::Result;
 
 const COLUMNS: &str =

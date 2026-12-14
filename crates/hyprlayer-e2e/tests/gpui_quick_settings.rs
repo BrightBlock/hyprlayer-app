@@ -11,12 +11,12 @@ use gpui::AssetSource as _;
 use gpui_component::{IconName, IconNamed as _, Theme};
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{page, painted, Shell};
+use hyprlayer_e2e::desktop::{Shell, page, painted};
 use hyprlayer_e2e::flows::onboard_and_import;
-use hyprlayer_e2e::{json, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_ui::elevation;
-use hyprlayer_ui::icon::{svg_data, Assets, Key, Size};
+use hyprlayer_ui::icon::{Assets, Key, Size, svg_data};
 use hyprlayer_ui::popover;
 use hyprlayer_ui::theme::tokens;
 

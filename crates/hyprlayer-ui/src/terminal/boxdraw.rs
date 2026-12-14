@@ -1,11 +1,10 @@
 //! Box-drawing and block glyphs as geometry: a font's glyphs leave gaps between cells.
 
-use gpui::{fill, point, px, size, Bounds, Hsla, PathBuilder, Pixels, Point, Window};
+use gpui::{Bounds, Hsla, PathBuilder, Pixels, Point, Window, fill, point, px, size};
 
 /// U+2500..U+257F as left, right, up, down weights: 0 none, 1 light, 2 heavy, 3 double.
 /// Dashes are drawn solid; `-` marks the arcs and diagonals, drawn as paths.
-const LINES: &str =
-    "1100 2200 0011 0022 1100 2200 0011 0022 1100 2200 0011 0022 0101 0201 0102 0202 \
+const LINES: &str = "1100 2200 0011 0022 1100 2200 0011 0022 1100 2200 0011 0022 0101 0201 0102 0202 \
 1001 2001 1002 2002 0110 0210 0120 0220 1010 2010 1020 2020 0111 0211 0121 0112 \
 0122 0221 0212 0222 1011 2011 1021 1012 1022 2021 2012 2022 1101 2101 1201 2201 \
 1102 2102 1202 2202 1110 2110 1210 2210 1120 2120 1220 2220 1111 2111 1211 2211 \

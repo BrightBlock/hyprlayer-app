@@ -14,10 +14,10 @@ use hyprlayer_core::account::loopback::Loopback;
 use hyprlayer_desktop::config::Config;
 use hyprlayer_desktop::effects::{self, Op};
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::cloud::{location, query, spawn_browse, Stub, CLIENT_ID, SUCCESS_PAGE};
-use hyprlayer_e2e::desktop::{painted, Shell};
+use hyprlayer_e2e::cloud::{CLIENT_ID, SUCCESS_PAGE, Stub, location, query, spawn_browse};
+use hyprlayer_e2e::desktop::{Shell, painted};
 use hyprlayer_e2e::flows::onboard_and_import;
-use hyprlayer_e2e::{eventually, json, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, eventually, json};
 use hyprlayer_server::client::RpcClient;
 use tokio::sync::Notify;
 

@@ -2,15 +2,15 @@
 //! limits. The Lead Engineer's defaults are on their own page (`lead.rs`).
 
 use gpui::{
-    div, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
-    Styled as _, Subscription, WeakEntity, Window,
+    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+    Subscription, WeakEntity, Window, div,
 };
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_models::AgentControlLevel;
 use hyprlayer_ui::scale::zpx;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::ui::{self, pick, Choice, Committed, Field, Spin};
+use super::ui::{self, Choice, Committed, Field, Spin, pick};
 use super::{Ctx, Tab};
 
 const LEVELS: [(AgentControlLevel, &str); 3] = [

@@ -4,13 +4,13 @@
 use std::path::Path;
 
 use gpui::{
-    actions, point, px, size, App, AppContext as _, AsyncApp, Bounds, Decorations, Edges, Entity,
-    KeyBinding, Menu, MenuItem, OsAction, Pixels, PlatformDisplay, Size, SystemMenuType,
-    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions,
+    App, AppContext as _, AsyncApp, Bounds, Decorations, Edges, Entity, KeyBinding, Menu, MenuItem,
+    OsAction, Pixels, PlatformDisplay, Size, SystemMenuType, TitlebarOptions, Window, WindowBounds,
+    WindowHandle, WindowOptions, actions, point, px, size,
 };
 use gpui_component::{Root, TitleBar};
 use hyprlayer_client::geometry::{
-    self, MonitorDesc, SavedWindow, DEFAULT_H, DEFAULT_W, MIN_H, MIN_W,
+    self, DEFAULT_H, DEFAULT_W, MIN_H, MIN_W, MonitorDesc, SavedWindow,
 };
 use hyprlayer_client::supervisor;
 use hyprlayer_server::APP_IDENTIFIER;

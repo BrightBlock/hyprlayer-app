@@ -3,7 +3,7 @@
 //! the repo holds no defaults, and the preflight names each one a run lacks.
 
 use crate::names::parse_env;
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 
 /// Who needs a variable.
@@ -33,7 +33,11 @@ pub const VARS: &[Var] = &[
         need: Need::MacPublish,
         what: "the App Store Connect API key id; its key file is <config dir>/AuthKey_<id>.p8",
     },
-    Var { name: "APPLE_API_ISSUER", need: Need::MacPublish, what: "the App Store Connect issuer id (a UUID)" },
+    Var {
+        name: "APPLE_API_ISSUER",
+        need: Need::MacPublish,
+        what: "the App Store Connect issuer id (a UUID)",
+    },
     Var {
         name: "HYPRLAYER_WEBSITE_REPO",
         need: Need::Publish,

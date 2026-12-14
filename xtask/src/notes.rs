@@ -1,7 +1,7 @@
 //! The GitHub release body for a desktop release: changelog.json's entry, then how to install each asset.
 
 use crate::names::Names;
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 

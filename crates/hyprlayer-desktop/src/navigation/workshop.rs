@@ -1,6 +1,6 @@
 //! The shell's side of the Workshop route and the prompt palette overlay.
 
-use gpui::{actions, App, AppContext as _, Context, Entity, Subscription, Window};
+use gpui::{App, AppContext as _, Context, Entity, Subscription, Window, actions};
 use serde_json::Value;
 
 use super::{Navigation, Overlay, Route};

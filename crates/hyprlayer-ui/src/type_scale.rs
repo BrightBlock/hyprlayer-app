@@ -2,12 +2,12 @@
 //! Tracking lives in each tracked token's face (`fonts`). GPUI has no text transform, so
 //! `label`/`tag` callers uppercase their text.
 
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use gpui::{
-    div, App, DefiniteLength, Div, FontFeatures, FontWeight, ParentElement, Pixels, Rems, Styled,
-    Window,
+    App, DefiniteLength, Div, FontFeatures, FontWeight, ParentElement, Pixels, Rems, Styled,
+    Window, div,
 };
 
 use crate::scale::zpx;

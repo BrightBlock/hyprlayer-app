@@ -74,9 +74,10 @@ fn resolve_one(
     }
 
     if looks_like_path(&normalised)
-        && let Some(target) = resolve_path_forms(source, root, &normalised, docs, resolve_abs) {
-            return target;
-        }
+        && let Some(target) = resolve_path_forms(source, root, &normalised, docs, resolve_abs)
+    {
+        return target;
+    }
 
     let last_segment = normalised.rsplit('/').next().unwrap_or(&normalised);
     let stem_key = strip_md_suffix(last_segment);
@@ -152,15 +153,16 @@ fn resolve_path_forms(
         candidates.push(root.root.join(&root.global_dir).join(rest));
     } else if let Some(rest) = with_ext.strip_prefix("thoughts/")
         && let Some((seg, rest)) = rest.split_once('/')
-            && let Some(project) = &source.project {
-                candidates.push(
-                    root.root
-                        .join(&root.repos_dir)
-                        .join(project)
-                        .join(seg)
-                        .join(rest),
-                );
-            }
+        && let Some(project) = &source.project
+    {
+        candidates.push(
+            root.root
+                .join(&root.repos_dir)
+                .join(project)
+                .join(seg)
+                .join(rest),
+        );
+    }
     if let Some(dir) = Path::new(&source.id).parent() {
         candidates.push(dir.join(&with_ext));
     }
@@ -168,9 +170,10 @@ fn resolve_path_forms(
 
     for candidate in candidates {
         if let Some(id) = resolve_abs(&candidate)
-            && let Some(d) = docs.iter().find(|d| d.id == id) {
-                return Some(doc_target(d));
-            }
+            && let Some(d) = docs.iter().find(|d| d.id == id)
+        {
+            return Some(doc_target(d));
+        }
     }
     None
 }

@@ -2,9 +2,9 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
+    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, WeakEntity, Window,
+    Subscription, WeakEntity, Window, div,
 };
 use gpui_component::button::Button;
 use gpui_component::{Disableable as _, Sizable as _};
@@ -16,11 +16,11 @@ use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
+use super::ReviewTab;
 use super::model;
 use super::slots::act;
-use super::ReviewTab;
 use crate::error::UiError;
 
 pub struct Submit {
@@ -180,7 +180,9 @@ impl Submit {
                 if busy {
                     format!("{agent} is still working")
                 } else {
-                    format!("Send your comments to {agent} as a fix task in this session. Files it touches go back to unviewed.")
+                    format!(
+                        "Send your comments to {agent} as a fix task in this session. Files it touches go back to unviewed."
+                    )
                 },
                 busy,
             ),

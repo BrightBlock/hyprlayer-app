@@ -92,13 +92,15 @@ impl ThoughtsIndex {
                 *authors.entry(author.to_string()).or_default() += 1;
             }
             if search::passes_filters(&any_type, meta)
-                && let Some(t) = meta.fm.doc_type.as_deref().and_then(DocType::try_parse) {
-                    *types.entry(t).or_default() += 1;
-                }
+                && let Some(t) = meta.fm.doc_type.as_deref().and_then(DocType::try_parse)
+            {
+                *types.entry(t).or_default() += 1;
+            }
             if search::passes_filters(&any_status, meta)
-                && let Some(s) = meta.fm.status.as_deref().and_then(DocStatus::try_parse) {
-                    *statuses.entry(s).or_default() += 1;
-                }
+                && let Some(s) = meta.fm.status.as_deref().and_then(DocStatus::try_parse)
+            {
+                *statuses.entry(s).or_default() += 1;
+            }
             if !search::passes_filters(&filtered, meta) {
                 continue;
             }

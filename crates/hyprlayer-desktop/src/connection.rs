@@ -14,10 +14,10 @@ use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_models::TerminalTheme;
 use hyprlayer_server::client::GapPacer;
 use hyprlayer_server::events::{REVISIONS_IN_STREAM, TARGETED_EVENTS, TRANSCRIPT_SYNC};
-use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
 
-use crate::config::{colorfgbg, env_overlay, Config};
+use crate::config::{Config, colorfgbg, env_overlay};
 use crate::error::UiError;
 use crate::io::Io;
 

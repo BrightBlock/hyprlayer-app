@@ -1,25 +1,25 @@
 //! `LibraryNav` and `ProjectPicker`: New thought, the project scope, the smart, type and status
 //! boxes, and the pinned and busiest projects.
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, div, AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window,
+    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    anchored, div,
 };
 use gpui_component::Sizable as _;
 use hyprlayer_ui::elevation;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::input::Input;
-use hyprlayer_ui::rows::{row, Tier};
+use hyprlayer_ui::rows::{Tier, row};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::model::{Group, BOXES};
+use super::model::{BOXES, Group};
 use super::page::{Anchor, LibraryPage, Popup, Target};
 use super::{anchor_point, probe, scroll_area, spine};
 use crate::features::search::fuzzy;

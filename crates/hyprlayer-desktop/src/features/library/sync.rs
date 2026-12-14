@@ -7,25 +7,25 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, div, AnyElement, App, AppContext as _, Context, Entity, Global, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
+    AnyElement, App, AppContext as _, Context, Entity, Global, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, WeakEntity, anchored, div,
 };
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::gitops::ThoughtsRepoStatus;
-use hyprlayer_ui::icon::{icon, spinner, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon, spinner};
 use hyprlayer_ui::popover::bar_panel;
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::error::UiError;
 use crate::events::Topic;
 use crate::navigation::ShellServices;
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 
 /// Codes whose repo never syncs through git, so the control hides.
 const HIDDEN: [&str; 3] = [
@@ -153,19 +153,21 @@ impl ThoughtsSync {
         if self._poll.is_some() {
             return;
         }
-        self._poll = Some(cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(POLL).await;
-            let alive = this.update(cx, |this, cx| {
-                if let Some((q, _)) = &this.status {
-                    if q.read(cx).error().is_none() {
-                        q.update(cx, |q, cx| q.invalidate(cx));
-                    } else {
-                        this._poll = None;
+        self._poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(POLL).await;
+                let alive = this.update(cx, |this, cx| {
+                    if let Some((q, _)) = &this.status {
+                        if q.read(cx).error().is_none() {
+                            q.update(cx, |q, cx| q.invalidate(cx));
+                        } else {
+                            this._poll = None;
+                        }
                     }
+                });
+                if alive.is_err() {
+                    break;
                 }
-            });
-            if alive.is_err() {
-                break;
             }
         }));
     }

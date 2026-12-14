@@ -6,32 +6,32 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement as _, Render,
-    Styled as _, WeakEntity, Window,
+    App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement as _, Render,
+    Styled as _, WeakEntity, Window, div,
 };
 use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_core::codex::{CodexModel, CodexProbe};
 use hyprlayer_core::process::binaries::BinaryKind;
 use hyprlayer_core::settings::CodexSettings;
-use hyprlayer_ui::badge::{badge, Tone};
+use hyprlayer_ui::badge::{Tone, badge};
 use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::super::binaries::BinaryCard;
-use super::super::ui::{self, Choice, Pick};
 use super::super::Ctx;
 use super::super::HarnessTab;
+use super::super::binaries::BinaryCard;
+use super::super::ui::{self, Choice, Pick};
 use super::models::codex_efforts;
 use super::models_dialog::{self, Group, OnSave, Picker, Row, Spec};
 use super::{
-    auth_card, auth_section, binary, binary_card, call_in, commit_ship, commit_ship_dump,
+    Op, auth_card, auth_section, binary, binary_card, call_in, commit_ship, commit_ship_dump,
     counted_title, detail_rows, disclosure, error_note, install_badge, installed, intro, item_row,
     link, loading, login, login_button, on, patch, primary, providers, query_dump, reauth,
-    refresh_settings, reveal_binary, spinning, Op,
+    refresh_settings, reveal_binary, spinning,
 };
 use crate::catalog::unique;
 use crate::query::Query;

@@ -12,9 +12,9 @@ use std::time::Duration;
 use crate::hint::hint;
 use crate::scale::{device_pixels, zpx};
 use gpui::{
-    px, svg, AbsoluteLength, App, AssetSource, DefiniteLength, Easing, Hsla, IntoElement, Length,
-    Pixels, Radians, Rems, RenderOnce, SharedString, StyleRefinement, Styled, Svg,
-    TimedTransformation, Transformation, Window,
+    AbsoluteLength, App, AssetSource, DefiniteLength, Easing, Hsla, IntoElement, Length, Pixels,
+    Radians, Rems, RenderOnce, SharedString, StyleRefinement, Styled, Svg, TimedTransformation,
+    Transformation, Window, px, svg,
 };
 use gpui_component::{Icon, IconName, IconNamed as _};
 
@@ -559,10 +559,11 @@ impl Glyph {
     /// control gives it in `window`, keeping this glyph's stroke.
     pub fn for_control(mut self, drawn: Size, window: &Window) -> Icon {
         if self.hinted
-            && let GlyphData::Static(raw) = self.data {
-                let side = device_pixels(drawn.px().to_pixels(window.rem_size()), window);
-                self.data = hinted(raw, side as u32);
-            }
+            && let GlyphData::Static(raw) = self.data
+        {
+            let side = device_pixels(drawn.px().to_pixels(window.rem_size()), window);
+            self.data = hinted(raw, side as u32);
+        }
         self.into()
     }
 }
@@ -642,9 +643,10 @@ fn hinted(data: &'static [u8], side: u32) -> GlyphData {
             GlyphData::Owned(Rc::from(svg.into_boxed_slice()))
         });
         if cache.map.len() >= MAX_HINTED
-            && let Some(old) = cache.order.pop_front() {
-                cache.map.remove(&old);
-            }
+            && let Some(old) = cache.order.pop_front()
+        {
+            cache.map.remove(&old);
+        }
         cache.order.push_back(key);
         cache.map.insert(key, built.clone());
         built

@@ -15,11 +15,10 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, linear_color_stop, linear_gradient, point, relative, rems, AnyElement, App,
-    AppContext as _, BoxShadow, Context, Div, Entity, EntityId, FontWeight, HighlightStyle, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, WeakEntity,
-    Window,
+    AnyElement, App, AppContext as _, BoxShadow, Context, Div, Entity, EntityId, FontWeight,
+    HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription,
+    Task, WeakEntity, Window, div, linear_color_stop, linear_gradient, point, relative, rems,
 };
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_client::client::RpcClient;
@@ -27,12 +26,12 @@ use hyprlayer_core::index::indexer::{QueryResult, SortKey, ThoughtQuery};
 use hyprlayer_core::runtime::projects::BootstrapResult;
 use hyprlayer_models::{PtyAgent, Stage};
 use hyprlayer_ui::dot::pulsing as dot;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use self::discover::{Discover, Recents};
 use self::fleet::{Activity, Picked};
@@ -47,7 +46,7 @@ use crate::features::session::tab::SessionTab;
 use crate::io::Io;
 use crate::keymap;
 use crate::navigation::{Navigation, Route};
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 use crate::settings_store::Settings;
 
 const GRAPH_DOC_LIMIT: u32 = 200;
@@ -236,15 +235,17 @@ impl Dashboard {
         if self._tick.is_some() {
             return;
         }
-        self._tick = Some(cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(SLOW_NOW).await;
-            let ticked = this.update(cx, |this, cx| {
-                this.now = now_ms();
-                this.ticks += 1;
-                cx.notify();
-            });
-            if ticked.is_err() {
-                return;
+        self._tick = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(SLOW_NOW).await;
+                let ticked = this.update(cx, |this, cx| {
+                    this.now = now_ms();
+                    this.ticks += 1;
+                    cx.notify();
+                });
+                if ticked.is_err() {
+                    return;
+                }
             }
         }));
     }

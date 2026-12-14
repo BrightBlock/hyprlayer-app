@@ -9,11 +9,11 @@ use std::time::Duration;
 
 use hyprlayer_core::models::AgentControlLevel;
 use hyprlayer_core::{Harness, SessionEvent, Stage};
-use hyprlayer_e2e::agent_stub::{agent_env, env_var, set_level, tool_failed, tool_text, McpDriver};
+use hyprlayer_e2e::agent_stub::{McpDriver, agent_env, env_var, set_level, tool_failed, tool_text};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub::{self, clear, control};
 use hyprlayer_e2e::{
-    events_until, eventually, json, text, Journey, Request, RuntimeEvent, Sandbox, Server, Value,
+    Journey, Request, RuntimeEvent, Sandbox, Server, Value, events_until, eventually, json, text,
 };
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::events::TARGETED_EVENTS;

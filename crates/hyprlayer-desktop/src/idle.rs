@@ -4,11 +4,11 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    canvas, App, DispatchPhase, Global, IntoElement, MouseDownEvent, MouseEvent, MouseMoveEvent,
-    ScrollEvent, Styled as _, Task, Window,
+    App, DispatchPhase, Global, IntoElement, MouseDownEvent, MouseEvent, MouseMoveEvent,
+    ScrollEvent, Styled as _, Task, Window, canvas,
 };
-use gpui_component::input::CursorBlink;
 use gpui_component::Theme;
+use gpui_component::input::CursorBlink;
 
 pub const AFTER: Duration = Duration::from_secs(10);
 
@@ -47,18 +47,20 @@ pub fn wake_caret(cx: &mut App) {
 }
 
 fn rest_when_idle(cx: &mut App) -> Task<()> {
-    cx.spawn(async move |cx| loop {
-        let left = cx.update(|cx| {
-            (cx.global::<Caret>().last_input + AFTER)
-                .saturating_duration_since(cx.background_executor().now())
-        });
-        if left.is_zero() {
-            break cx.update(|cx| {
-                blink(CursorBlink::steady(), cx);
-                cx.global_mut::<Caret>().rest = None;
+    cx.spawn(async move |cx| {
+        loop {
+            let left = cx.update(|cx| {
+                (cx.global::<Caret>().last_input + AFTER)
+                    .saturating_duration_since(cx.background_executor().now())
             });
+            if left.is_zero() {
+                break cx.update(|cx| {
+                    blink(CursorBlink::steady(), cx);
+                    cx.global_mut::<Caret>().rest = None;
+                });
+            }
+            cx.background_executor().timer(left).await;
         }
-        cx.background_executor().timer(left).await;
     })
 }
 

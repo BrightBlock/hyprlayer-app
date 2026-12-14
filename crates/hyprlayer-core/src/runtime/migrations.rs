@@ -86,9 +86,10 @@ fn write_ledger(path: &Path, ledger: &Ledger) -> Result<()> {
     drop(file);
     std::fs::rename(&tmp, path)?;
     if let Some(parent) = path.parent()
-        && let Ok(dir) = std::fs::File::open(parent) {
-            let _ = dir.sync_all();
-        }
+        && let Ok(dir) = std::fs::File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
     Ok(())
 }
 

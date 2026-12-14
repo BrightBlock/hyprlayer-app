@@ -1,18 +1,18 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, Anchor, Context, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window,
+    Anchor, Context, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    relative,
 };
+use gpui_component::Disableable as _;
 use gpui_component::scroll::{Scrollbar, ScrollbarMode, ScrollbarThumbStyle};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::Disableable as _;
 use hyprlayer_models::Stage;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, Textarea};
 use hyprlayer_ui::popover::trigger as menu_tile;
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
@@ -22,7 +22,7 @@ use super::super::store;
 use super::super::sync::SyncPhase;
 use super::super::transcript::attachments;
 use super::activity_bar::Notice;
-use super::menus::{mode_icon, mode_tone, Popup};
+use super::menus::{Popup, mode_icon, mode_tone};
 use super::{Composer, ComposerEvent, DocChip};
 use crate::format;
 use crate::navigation::toast::keep_clear;

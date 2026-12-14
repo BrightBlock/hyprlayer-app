@@ -2,16 +2,16 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, Context, Div, ElementId, FontWeight, Hsla, InteractiveElement as _,
+    AnyElement, App, Context, Div, ElementId, FontWeight, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, StyledText, TextRun, Window,
+    StatefulInteractiveElement as _, Styled as _, StyledText, TextRun, Window, div,
 };
+use gpui_component::WindowExt as _;
 use gpui_component::dialog::Cancel;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::WindowExt as _;
-use hyprlayer_ui::dialog::{sized, title, Size};
+use hyprlayer_ui::dialog::{Size, sized, title};
 use hyprlayer_ui::fonts::MONO;
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::input::Input;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -23,7 +23,7 @@ use crate::format::basename;
 use hyprlayer_ui::button::Click;
 use hyprlayer_ui::select::Choice;
 
-use super::{change_count, non_empty, on, CreateWorkstream, Form, Pick, Place, TypePick};
+use super::{CreateWorkstream, Form, Pick, Place, TypePick, change_count, non_empty, on};
 
 impl CreateWorkstream {
     /// `Discard`'s confirm, then the discard and the same create again.

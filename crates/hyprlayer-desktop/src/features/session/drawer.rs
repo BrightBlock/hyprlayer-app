@@ -7,22 +7,21 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, AppContext as _, Context, Entity, EventEmitter, Global, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task as GpuiTask, WeakEntity,
-    Window,
+    App, AppContext as _, Context, Entity, EventEmitter, Global, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task as GpuiTask, WeakEntity, Window, div,
 };
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::{Harness, PtyAgent, Session, SessionOrigin, SessionState};
 use hyprlayer_server::client::RpcClient;
-use hyprlayer_ui::button::{button, sm, Variant};
+use hyprlayer_ui::button::{Variant, button, sm};
 use hyprlayer_ui::fonts;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::live;
 use super::model::SessionModel;
@@ -35,8 +34,8 @@ use crate::format;
 use crate::format::session_title;
 use crate::io::Io;
 use crate::navigation::Navigation;
-use crate::query::{fetch, Query};
-use crate::tabs::tree::{TabSpec, SESSION};
+use crate::query::{Query, fetch};
+use crate::tabs::tree::{SESSION, TabSpec};
 
 /// The sessions whose drawer is expanded, which the shell seeds from and saves to the host's state.
 #[derive(Clone, Debug, Default)]
@@ -429,10 +428,12 @@ impl Drawer {
             !self.rows.is_empty() && self.session_id(cx).is_some_and(|s| is_expanded(&s, cx));
         match (ticking, self._tick.is_some()) {
             (true, false) => {
-                self._tick = Some(cx.spawn(async move |this, cx| loop {
-                    cx.background_executor().timer(Duration::from_secs(1)).await;
-                    if this.update(cx, |_, cx| cx.notify()).is_err() {
-                        return;
+                self._tick = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor().timer(Duration::from_secs(1)).await;
+                        if this.update(cx, |_, cx| cx.notify()).is_err() {
+                            return;
+                        }
                     }
                 }))
             }

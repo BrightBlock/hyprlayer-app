@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::claude::SessionEvent;
 use crate::models::session::{Question, QuestionAnswers, QuestionOption};
@@ -437,9 +437,10 @@ fn content_text(content: Option<&Value>) -> String {
 pub fn normalize_tool(tool: &str, mut input: Value) -> (String, Value) {
     fn rename(input: &mut Value, from: &str, to: &str) {
         if let Some(obj) = input.as_object_mut()
-            && let Some(v) = obj.remove(from) {
-                obj.insert(to.to_string(), v);
-            }
+            && let Some(v) = obj.remove(from)
+        {
+            obj.insert(to.to_string(), v);
+        }
     }
     let name = match tool {
         "read" => {

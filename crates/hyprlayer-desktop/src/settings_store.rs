@@ -16,7 +16,7 @@ use hyprlayer_core::branch_prefix;
 use hyprlayer_core::runtime::projects::BootstrapResult;
 use hyprlayer_core::settings::{AppSettings, GitSettings};
 use hyprlayer_proto::WireError;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::connection::Connection;
 use crate::error::UiError;
@@ -159,9 +159,10 @@ impl Settings {
         let (patch, base) = match (self.queue.front(), self.confirmed.clone()) {
             (Some(Op::Rpc(_)), _) => {
                 if let Some(client) = self.connection.read(cx).client()
-                    && let Some(Op::Rpc(job)) = self.queue.pop_front() {
-                        self.run(job, client, cx);
-                    }
+                    && let Some(Op::Rpc(job)) = self.queue.pop_front()
+                {
+                    self.run(job, client, cx);
+                }
                 return;
             }
             (Some(Op::Patch(patch, _)), Some(base)) => (patch.clone(), base),

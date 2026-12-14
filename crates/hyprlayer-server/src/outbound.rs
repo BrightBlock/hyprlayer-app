@@ -12,12 +12,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use hyprlayer_proto::frame::Frame;
-use hyprlayer_proto::{frame, Features};
+use hyprlayer_proto::{Features, frame};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::{oneshot, watch, Notify, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, oneshot, watch};
 
 use crate::link::LinkWindow;
-use crate::transport::{encode_control, encode_event, Body, Control, FrameReader, FrameWriter};
+use crate::transport::{Body, Control, FrameReader, FrameWriter, encode_control, encode_event};
 
 /// The most a small frame waits behind a large one once that one has started.
 pub const PART_BYTES: usize = 16 * 1024;
@@ -286,12 +286,13 @@ impl Lanes {
         }
         let waiting = !self.bulk.flows.is_empty() || !self.data.flows.is_empty();
         if (!waiting || self.events_ahead < PART_BYTES)
-            && let Some(unit) = self.next_event(flow_control) {
-                if waiting {
-                    self.events_ahead += unit.bytes.len();
-                }
-                return Some(unit);
+            && let Some(unit) = self.next_event(flow_control)
+        {
+            if waiting {
+                self.events_ahead += unit.bytes.len();
             }
+            return Some(unit);
+        }
         if !room {
             return None;
         }
@@ -738,7 +739,7 @@ impl Heartbeat {
                     return Err(io::Error::new(
                         io::ErrorKind::TimedOut,
                         format!("the peer sent nothing for {}s", DEAD_AFTER.as_secs()),
-                    ))
+                    ));
                 }
                 Err(_) => {
                     self.pinged = true;

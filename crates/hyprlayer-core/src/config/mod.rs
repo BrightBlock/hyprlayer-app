@@ -228,9 +228,12 @@ impl ConfigService {
         let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
 
         if let Some(cached) = self.cache.read().await.as_ref()
-            && cached.mtime.is_some() && cached.mtime == mtime && cached.len == len {
-                return Ok(cached.clone());
-            }
+            && cached.mtime.is_some()
+            && cached.mtime == mtime
+            && cached.len == len
+        {
+            return Ok(cached.clone());
+        }
 
         let raw = tokio::fs::read_to_string(&self.path).await.map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {

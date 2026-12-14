@@ -8,18 +8,18 @@ use tokio::sync::broadcast;
 use hyprlayer_models::RuntimeEvent;
 
 use crate::error::{CoreError, Result};
-use crate::process::login_shell::LoginCommand;
 use crate::process::Exec;
+use crate::process::login_shell::LoginCommand;
 use crate::repo_settings::{self, ScriptSettings};
 use crate::scripts::{self, ScriptKind};
 use crate::store::Workstream;
 use crate::terminal::{PtySession, RingReader, SpawnTerminal, TerminalChunk};
 
-use super::agent_control::lead_scripts::{ScriptSandbox, NOTICE_ENV};
+use super::HyprlayerRuntime;
 use super::agent_control::AgentIdentity;
+use super::agent_control::lead_scripts::{NOTICE_ENV, ScriptSandbox};
 use super::script_registry::{RunPhase, ScriptRegistry, ScriptRuntime};
 use super::terminals::login_command;
-use super::HyprlayerRuntime;
 
 const SETUP_TIMEOUT_SECS: u64 = 600;
 const ARCHIVE_TIMEOUT_SECS: u64 = 300;
@@ -326,9 +326,10 @@ impl ScriptService<'_> {
                 .clear_output(&workstream_id, kind)
                 .await;
             if let Some(id) = terminal_id
-                && let Some(session) = self.runtime.terminals.get(&id).await {
-                    session.clear_scrollback();
-                }
+                && let Some(session) = self.runtime.terminals.get(&id).await
+            {
+                session.clear_scrollback();
+            }
             return Ok(None);
         }
         Ok(self.runtime.scripts.get_output(&workstream_id, kind).await)
@@ -520,21 +521,23 @@ fn spawn_monitor(
         while let Some(chunk) = rx.recv().await {
             match chunk {
                 TerminalChunk::Output { bytes, .. } => {
-                    if kind == ScriptKind::Run && !port_found
-                        && let Some(port) = scan_for_port(&bytes) {
-                            port_found = true;
-                            scripts
-                                .set_run_port(&workstream_id, &terminal_id, port)
-                                .await;
-                            emit_changed(
-                                &events,
-                                &workstream_id,
-                                kind,
-                                RunPhase::Running,
-                                None,
-                                Some(port),
-                            );
-                        }
+                    if kind == ScriptKind::Run
+                        && !port_found
+                        && let Some(port) = scan_for_port(&bytes)
+                    {
+                        port_found = true;
+                        scripts
+                            .set_run_port(&workstream_id, &terminal_id, port)
+                            .await;
+                        emit_changed(
+                            &events,
+                            &workstream_id,
+                            kind,
+                            RunPhase::Running,
+                            None,
+                            Some(port),
+                        );
+                    }
                 }
                 TerminalChunk::Resized { .. } => {}
                 TerminalChunk::Exited { code } => {

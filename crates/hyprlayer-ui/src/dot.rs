@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use gpui::{
-    bounce, div, ease_in_out, Animation, AnimationExt as _, AnyElement, Div, ElementId, Hsla,
-    IntoElement as _, SharedString, Styled as _,
+    Animation, AnimationExt as _, AnyElement, Div, ElementId, Hsla, IntoElement as _, SharedString,
+    Styled as _, bounce, div, ease_in_out,
 };
 
 use crate::scale::zpx;

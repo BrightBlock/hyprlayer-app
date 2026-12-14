@@ -1,12 +1,12 @@
 //! Data-driven buttons (`Btn<A>`) so a view's `dump()` lists the exact buttons a render draws.
 
 use gpui::{
-    div, AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
+    AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
     MouseButton, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Window,
+    Styled as _, Window, div,
 };
 
-use crate::icon::{icon, spinner, Key, Size};
+use crate::icon::{Key, Size, icon, spinner};
 use crate::scale::zpx;
 use crate::theme::tokens;
 use crate::track::{tracked, tracked_with};

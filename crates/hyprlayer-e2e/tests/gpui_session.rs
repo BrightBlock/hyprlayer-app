@@ -8,14 +8,14 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    point, px, AnyWindowHandle, AppContext as _, ClipboardItem, Entity, Image, ImageFormat,
-    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
-    TestAppContext, VisualTestContext,
+    AnyWindowHandle, AppContext as _, ClipboardItem, Entity, Image, ImageFormat, Keystroke,
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
+    TestAppContext, VisualTestContext, point, px,
 };
 use gpui_component::Root;
 use hyprlayer_client::client_identity::NATIVE_CLIENT_ID;
@@ -44,14 +44,14 @@ use hyprlayer_desktop::keymap;
 use hyprlayer_desktop::navigation::Route;
 use hyprlayer_desktop::shell;
 use hyprlayer_e2e::agent_stub::{
-    agent_env, env_var, set_level, tool_text, update_settings, McpDriver,
+    McpDriver, agent_env, env_var, set_level, tool_text, update_settings,
 };
 use hyprlayer_e2e::desktop::{panes, settle};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::plans::{shared_thoughts, PLAN};
+use hyprlayer_e2e::plans::{PLAN, shared_thoughts};
 use hyprlayer_e2e::proxy::Proxy;
 use hyprlayer_e2e::{
-    claude_stubs, eventually, json, text, Journey, Request, Sandbox, Server, Value,
+    Journey, Request, Sandbox, Server, Value, claude_stubs, eventually, json, text,
 };
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::events::TARGETED_EVENTS;

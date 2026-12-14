@@ -8,14 +8,14 @@ use std::time::Duration;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{div, AnyView, App, AppContext as _, Context, IntoElement, Render, Window};
+use gpui::{AnyView, App, AppContext as _, Context, IntoElement, Render, Window, div};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::navigation::Route;
 use hyprlayer_desktop::tabs::kinds::{self, TabKind, TabPlace, TabUpdate};
 use hyprlayer_desktop::tabs::tree::{Dir, TabSpec};
-use hyprlayer_e2e::desktop::{active_title, page, painted, panes, Shell};
+use hyprlayer_e2e::desktop::{Shell, active_title, page, painted, panes};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json, text};
 
 const SETTLE: Duration = Duration::from_secs(30);
 

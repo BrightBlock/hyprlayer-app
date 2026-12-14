@@ -6,11 +6,11 @@
 
 use std::time::Duration;
 
-use hyprlayer_core::repo_settings::ScriptSettings;
 use hyprlayer_core::ScriptKind;
+use hyprlayer_core::repo_settings::ScriptSettings;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{
-    events_until, json, read_until, text, Journey, Request, RuntimeEvent, Sandbox, Server, Value,
+    Journey, Request, RuntimeEvent, Sandbox, Server, Value, events_until, json, read_until, text,
 };
 
 const IO: Duration = Duration::from_secs(20);
@@ -244,9 +244,10 @@ async fn wait_output(client: &hyprlayer_server::client::RpcClient, ws: &str) -> 
         if let Ok(Some(out)) = client
             .get_script_output(ws.to_string(), ScriptKind::Run)
             .await
-            && !out.is_empty() {
-                return out;
-            }
+            && !out.is_empty()
+        {
+            return out;
+        }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
     String::new()

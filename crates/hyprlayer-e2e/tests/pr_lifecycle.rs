@@ -15,7 +15,7 @@ use std::path::Path;
 
 use hyprlayer_core::pr::MergeMethod;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
 
 /// `--ignored` alone is not enough to opt in. `cargo xtask gate` runs
 /// `cargo nextest run --run-ignored all` as its gate, and this scenario would

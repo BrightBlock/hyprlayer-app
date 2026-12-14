@@ -12,11 +12,11 @@ use hyprlayer_core::runtime::reviews::SetReviewFileViewedRequest;
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::features::session::model;
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{painted, Shell};
+use hyprlayer_e2e::desktop::{Shell, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub::{self, clear, control, control_for};
 use hyprlayer_e2e::plans::shared_thoughts;
-use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
 
@@ -786,9 +786,10 @@ fn gpui_ready_validate() {
         let mut failures = Vec::new();
         for active in client.list_active_sessions().await.unwrap_or_default() {
             if active.workstream.id == ws
-                && let Err(e) = client.kill_session(active.session.id).await {
-                    failures.push(format!("kill_session: {}", e.code));
-                }
+                && let Err(e) = client.kill_session(active.session.id).await
+            {
+                failures.push(format!("kill_session: {}", e.code));
+            }
         }
         failures
     });

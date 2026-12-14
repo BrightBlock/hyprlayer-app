@@ -5,8 +5,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use gpui::{
-    canvas, px, AnyElement, App, Corners, Global, Image, IntoElement, ParentElement as _, Rems,
-    RenderImage, RenderOnce, Styled as _, Window,
+    AnyElement, App, Corners, Global, Image, IntoElement, ParentElement as _, Rems, RenderImage,
+    RenderOnce, Styled as _, Window, canvas, px,
 };
 use image::imageops::{self, FilterType};
 use image::{Frame, RgbaImage};

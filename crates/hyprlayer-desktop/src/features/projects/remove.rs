@@ -5,21 +5,21 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    actions, div, App, AppContext as _, Context, Div, ElementId, FocusHandle, FontWeight,
-    HighlightStyle, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent,
-    ParentElement as _, Render, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, StyledText, WeakEntity, Window,
+    App, AppContext as _, Context, Div, ElementId, FocusHandle, FontWeight, HighlightStyle,
+    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, ParentElement as _, Render,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, WeakEntity,
+    Window, actions, div,
 };
 use gpui_component::WindowExt as _;
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_models::ProjectSource;
-use hyprlayer_ui::dialog::{sized, title, Size};
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::dialog::{Size, sized, title};
+use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::error::UiError;
 use crate::navigation::{Navigation, Route};

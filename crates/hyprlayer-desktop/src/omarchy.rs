@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 use hyprlayer_core::omarchy::{self, OmarchyMode, OmarchyStatus, OmarchyTheme};
 use hyprlayer_models::{Rgb, TerminalTheme};
 use hyprlayer_ui::theme::{self, Mode, Tokens};
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::io::Io;
 
@@ -92,22 +92,34 @@ pub fn mode(theme: &OmarchyTheme) -> Mode {
 /// knowledge graph's doc types as `typeColor` reads them.
 pub fn tokens(theme: &OmarchyTheme) -> Tokens {
     let p = Palette::new(theme);
-    let [surface, panel, panel_2, edge, ink, ink_dim, accent, accent_ink, ok, warn, brand, brand_soft] =
-        [
-            "surface",
-            "panel",
-            "panel-2",
-            "edge",
-            "ink",
-            "ink-dim",
-            "accent",
-            "accent-ink",
-            "ok",
-            "warn",
-            "brand",
-            "brand-soft",
-        ]
-        .map(|name| p.get(&format!("--color-{name}")));
+    let [
+        surface,
+        panel,
+        panel_2,
+        edge,
+        ink,
+        ink_dim,
+        accent,
+        accent_ink,
+        ok,
+        warn,
+        brand,
+        brand_soft,
+    ] = [
+        "surface",
+        "panel",
+        "panel-2",
+        "edge",
+        "ink",
+        "ink-dim",
+        "accent",
+        "accent-ink",
+        "ok",
+        "warn",
+        "brand",
+        "brand-soft",
+    ]
+    .map(|name| p.get(&format!("--color-{name}")));
     let palette = theme::Palette {
         surface,
         panel,

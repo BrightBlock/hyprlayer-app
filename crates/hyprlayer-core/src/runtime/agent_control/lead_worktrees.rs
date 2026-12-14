@@ -8,10 +8,10 @@ use hyprlayer_models::{AgentCaller, LeadWriteScope, PermissionMode, Workstream, 
 
 use super::commit_sandbox::{CommitSandbox, Worktree};
 use super::commit_signing::Signing;
-use super::{blocking, denied, AgentControlService, AgentIdentity};
+use super::{AgentControlService, AgentIdentity, blocking, denied};
 use crate::claude::memory;
 use crate::error::{CoreError, Result};
-use crate::process::{binaries::BinaryKind, Exec};
+use crate::process::{Exec, binaries::BinaryKind};
 use crate::runtime::lead_dirs;
 use crate::runtime::scripts::StartedBy;
 use crate::runtime::workstreams::{CreateWorkstreamRequest, CreateWorkstreamResult};

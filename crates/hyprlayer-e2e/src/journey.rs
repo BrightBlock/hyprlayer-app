@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::rpc::Request;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::sandbox::Sandbox;
 
@@ -287,9 +287,10 @@ impl Journey {
 impl Drop for Journey {
     fn drop(&mut self) {
         if !self.finished
-            && let Ok(dir) = self.write(false) {
-                eprintln!("incomplete E2E run; partial artifact at {}", dir.display());
-            }
+            && let Ok(dir) = self.write(false)
+        {
+            eprintln!("incomplete E2E run; partial artifact at {}", dir.display());
+        }
     }
 }
 
@@ -397,7 +398,7 @@ fn first_difference(expected: &str, actual: &str) -> Option<(usize, String, Stri
                     line,
                     w.unwrap_or("<end>").to_string(),
                     g.unwrap_or("<end>").to_string(),
-                ))
+                ));
             }
         }
     }

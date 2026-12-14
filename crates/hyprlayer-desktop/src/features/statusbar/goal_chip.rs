@@ -3,23 +3,23 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, Anchor, AnyElement, App, AppContext as _, Context, Entity, EventEmitter,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
-    Subscription, Task, Window,
+    Anchor, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
+    Task, Window, div, relative,
 };
 use hyprlayer_models::Goal;
 use hyprlayer_ui::action_button::{self as widgets, Btn};
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::popover::{self, popover};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::cluster::meter_colors;
 use crate::features::goals::aside::retick;
-use crate::features::goals::display::{self, status_label, step_label, Control};
+use crate::features::goals::display::{self, Control, status_label, step_label};
 use crate::features::goals::session_goal::SessionGoal;
 use crate::format::now_ms;
 

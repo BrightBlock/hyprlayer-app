@@ -10,17 +10,17 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-use serde_json::{json, Value};
-use tokio::sync::{broadcast, mpsc, watch, Mutex};
+use serde_json::{Value, json};
+use tokio::sync::{Mutex, broadcast, mpsc, watch};
 
-use crate::agent::{declined_message, AgentDriver, AskReply, AskTaken, KillFlag, UsageSoFar};
+use crate::agent::{AgentDriver, AskReply, AskTaken, KillFlag, UsageSoFar, declined_message};
 use crate::claude::{ExitOutcome, SessionEvent};
 use crate::error::Result as CoreResult;
-use crate::models::session::{ClientRef, QuestionAnswers};
 use crate::models::Harness;
+use crate::models::session::{ClientRef, QuestionAnswers};
 use crate::opencode::runtime::OpenCodeServer;
 use crate::opencode::translate::{
-    failure_text, form_answer, form_ask, form_fields, permission_ask, OcEvent, Outcome, Translator,
+    OcEvent, Outcome, Translator, failure_text, form_answer, form_ask, form_fields, permission_ask,
 };
 use crate::slash::{self, Protocol};
 
@@ -270,10 +270,12 @@ impl Core {
     }
 
     fn settle_owed(&mut self) {
-        if self.turn.done_owed.is_some() && !self.withdrawals_pending()
-            && let Some(status) = self.turn.done_owed.take() {
-                self.emit(self.xlate.ended_as(&status));
-            }
+        if self.turn.done_owed.is_some()
+            && !self.withdrawals_pending()
+            && let Some(status) = self.turn.done_owed.take()
+        {
+            self.emit(self.xlate.ended_as(&status));
+        }
     }
 
     fn emit_all(&self, events: impl IntoIterator<Item = SessionEvent>) {
@@ -863,9 +865,10 @@ impl OpenCodeDriver {
             let _ = done.send(true);
         });
         if let Ok(mut guard) = self.filter_task.try_lock()
-            && let Some(handle) = guard.take() {
-                handle.abort();
-            }
+            && let Some(handle) = guard.take()
+        {
+            handle.abort();
+        }
         let _ = self.events.send(SessionEvent::Exited {
             outcome,
             code: None,

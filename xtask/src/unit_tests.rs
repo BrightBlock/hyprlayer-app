@@ -2,7 +2,7 @@
 //! models. Only crates/hyprlayer-e2e/tests/ (the scenarios) and third-party vendor/ may hold tests; everything
 //! else, the e2e crate's own src/ included, may not.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use regex::Regex;
 use std::collections::HashSet;
 use std::path::Path;

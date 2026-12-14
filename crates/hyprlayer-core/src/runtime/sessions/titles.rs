@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use hyprlayer_models::RuntimeEvent;
 use tokio::sync::Notify;
 
-use crate::runtime::shutdown::TrackedTask;
 use crate::runtime::HyprlayerRuntime;
+use crate::runtime::shutdown::TrackedTask;
 
 /// Sessions awaiting a generated title, worked one at a time since each is a
 /// model call. An id is tried once per server lifetime, plus one retry after a

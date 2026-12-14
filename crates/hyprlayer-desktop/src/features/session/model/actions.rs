@@ -12,7 +12,7 @@ use hyprlayer_proto::WireError;
 
 use super::super::question::QuestionDraft;
 use super::super::store::{self, Ctx, Effect, Link, Logins, Outgoing, QueuedMessage, SessionEntry};
-use super::{mint, now_ms, Ack, Delivery, Msg, SessionModel, SessionNotice, AUTH_POLL};
+use super::{AUTH_POLL, Ack, Delivery, Msg, SessionModel, SessionNotice, mint, now_ms};
 use crate::error::UiError;
 use crate::navigation::{HarnessTab, SignIns};
 

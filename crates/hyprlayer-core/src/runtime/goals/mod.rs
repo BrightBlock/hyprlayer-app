@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, watch, Mutex as AsyncMutex, OwnedMutexGuard};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, mpsc, watch};
 
 use hyprlayer_models::goal::{
     Goal, GoalCheck, GoalCheckKind, GoalDetail, GoalEndReason, GoalLimits, GoalPauseReason,
@@ -22,17 +22,17 @@ use hyprlayer_models::{ClientRef, RuntimeEvent};
 use crate::agent::{AgentDriver, Harness};
 use crate::claude::PermissionMode;
 use crate::docs::frontmatter;
-use crate::docs::plan_outline::{plan_outline, BoxSection, PlanOutline, PlanPhase};
+use crate::docs::plan_outline::{BoxSection, PlanOutline, PlanPhase, plan_outline};
 use crate::error::{CoreError, Result};
-use crate::pipeline::{fix_findings_prompt, goal_check_kind, Stage};
+use crate::pipeline::{Stage, fix_findings_prompt, goal_check_kind};
 use crate::repo_settings;
 use crate::runtime::sessions::goal_loop::{self, StartMode};
 use crate::runtime::sessions::{LaunchSessionParams, SessionLineage, StartStageSessionRequest};
 use crate::settings::GoalSettings;
-use crate::store::{now_ms, ControlRequest, FieldOp, GoalRow, GoalStateUpdate, NewGoal};
+use crate::store::{ControlRequest, FieldOp, GoalRow, GoalStateUpdate, NewGoal, now_ms};
 
-use super::shutdown::{self, TrackedTask};
 use super::HyprlayerRuntime;
+use super::shutdown::{self, TrackedTask};
 
 const MAX_ITERATIONS: u32 = 200;
 const MIN_ACTIVE_SECS: u32 = 60;
@@ -741,7 +741,7 @@ impl GoalService<'_> {
                 _ => {
                     return Err(CoreError::GoalFinished {
                         goal_id: goal_id.to_string(),
-                    })
+                    });
                 }
             }
         };

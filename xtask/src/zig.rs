@@ -4,7 +4,7 @@
 
 use crate::cmd::Cmd;
 use crate::config::env;
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
 pub fn setup(root: &Path) -> Result<()> {

@@ -13,13 +13,13 @@ use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::tabs::tree::TabSpec;
 use hyprlayer_e2e::agent_stub::{
-    agent_env, env_var, install, launch_log, set_engine, set_level, tool_text, type_line,
-    update_settings, McpDriver, PTY_CLAUDE,
+    McpDriver, PTY_CLAUDE, agent_env, env_var, install, launch_log, set_engine, set_level,
+    tool_text, type_line, update_settings,
 };
-use hyprlayer_e2e::desktop::{notified, notified_since, painted, Shell};
+use hyprlayer_e2e::desktop::{Shell, notified, notified_since, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
-use hyprlayer_e2e::{json, keystrokes, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, keystrokes, text};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
 

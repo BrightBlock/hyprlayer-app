@@ -240,10 +240,11 @@ pub fn parse(content: &str, path: &str) -> PlanDoc {
             let level = heading[1].len();
             let text = heading.get(2).map_or("", |m| m.as_str());
             if let Some((at, kept)) = &overview
-                && level <= *at {
-                    overview_text = kept.join("\n").trim().to_string();
-                    overview = None;
-                }
+                && level <= *at
+            {
+                overview_text = kept.join("\n").trim().to_string();
+                overview = None;
+            }
             let phase_match = if level <= 3 {
                 PHASE.captures(text)
             } else {

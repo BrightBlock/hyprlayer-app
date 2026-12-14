@@ -160,7 +160,7 @@ async fn next_turn(events: &mut broadcast::Receiver<SessionEvent>) -> Turn {
                 return Turn {
                     status: turn_status,
                     cost_usd,
-                }
+                };
             }
             Ok(Ok(SessionEvent::Exited { outcome, .. })) => {
                 panic!("session exited mid-turn: {outcome:?}")

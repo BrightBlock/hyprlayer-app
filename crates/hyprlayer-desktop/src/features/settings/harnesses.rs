@@ -17,22 +17,22 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, AnyView, App, AppContext as _, Context, Div, ElementId, Entity,
+    AnyElement, AnyView, App, AppContext as _, Context, Div, ElementId, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::process::binaries::{BinaryKind, BinaryState, BinaryStatus};
 use hyprlayer_core::settings::ProviderSettings;
 use hyprlayer_proto::WireError;
-use hyprlayer_ui::badge::{badge, Tone};
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::badge::{Tone, badge};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::note::callout;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::binaries::BinaryCard;
 use super::reauth;
@@ -41,7 +41,7 @@ use super::{Ctx, HarnessTab, Section, Tab};
 use crate::effects::{self, Effect};
 use crate::error::UiError;
 use crate::events::Topic;
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 use crate::settings_store::disconnected;
 
 const TABS: [(HarnessTab, &str, &str); 4] = [

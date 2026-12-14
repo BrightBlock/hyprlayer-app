@@ -5,19 +5,19 @@ use std::collections::HashMap;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, AppContext as _, Context, Div, Entity, FontWeight, InteractiveElement as _,
+    AnyElement, AppContext as _, Context, Div, Entity, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window,
+    Styled as _, Subscription, Window, div,
 };
 use gpui_component::Sizable as _;
 use hyprlayer_core::docs::vocab::{DocScope, DocStatus, DocType};
 use hyprlayer_ui::brand::mark;
-use hyprlayer_ui::button::{web_button, Look, Scale};
+use hyprlayer_ui::button::{Look, Scale, web_button};
 use hyprlayer_ui::fonts;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 

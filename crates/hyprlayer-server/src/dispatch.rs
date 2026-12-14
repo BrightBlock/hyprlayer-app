@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
 use hyprlayer_core::agents::{
     AgentContextFile, AgentFile, AgentMcpServer, AgentOverlay, HarnessCounts,
 };
@@ -22,9 +22,9 @@ use hyprlayer_core::gitops::{
 };
 use hyprlayer_core::hyprcli::{AiStatus, AiVersions, CliUpdateCheck};
 use hyprlayer_core::index::{DocCounts, DocMeta, QueryResult, ThoughtQuery};
+use hyprlayer_core::models::AgentCaller;
 use hyprlayer_core::models::goal::{Goal, GoalDetail, GoalSpec};
 use hyprlayer_core::models::session::QuestionAnswers;
-use hyprlayer_core::models::AgentCaller;
 use hyprlayer_core::models::{ReleaseNotes, SkillScope, SkillTarget};
 use hyprlayer_core::opencode::catalog::OpencodeCatalog;
 use hyprlayer_core::opencode::config::{
@@ -68,9 +68,9 @@ use hyprlayer_core::runtime::settings_service::{
     CliInstallMethod, CliInstallMethodId, CliUpdateResult,
 };
 use hyprlayer_core::runtime::terminals::{
-    default_shell, CaptureSessionRequest, CloseTerminalRequest, FocusTerminalRequest,
-    MintCodexSessionRequest, ResizeAgentTerminalRequest, ResizeTerminalRequest,
-    SessionExistsRequest, WriteTerminalRequest,
+    CaptureSessionRequest, CloseTerminalRequest, FocusTerminalRequest, MintCodexSessionRequest,
+    ResizeAgentTerminalRequest, ResizeTerminalRequest, SessionExistsRequest, WriteTerminalRequest,
+    default_shell,
 };
 use hyprlayer_core::runtime::workstreams::{
     ArchiveCleanupReport, ArchiveWorkstreamRequest, BranchRename, CreateWorkstreamRequest,
@@ -364,8 +364,7 @@ where
 }
 
 const WORKTREE_GONE: &str = "The worktree may have been deleted; archive this workstream.";
-const COMMIT_GONE: &str =
-    "This commit may no longer be on the branch after a rebase or squash-merge; \
+const COMMIT_GONE: &str = "This commit may no longer be on the branch after a rebase or squash-merge; \
      reopen the file from the Commits tab.";
 
 /// Base64 decoded over itself, a quad-aligned chunk at a time: decoding never outgrows its input.
@@ -1602,9 +1601,10 @@ impl Dispatch for Server {
         blocking("worktree_write_file", move || -> Result<f64, WireError> {
             if base_mtime_ms > 0.0
                 && let Ok(current) = gitops::file_mtime_ms(&worktree, &path)
-                    && (current - base_mtime_ms).abs() > 0.5 {
-                        return Err(file_conflict());
-                    }
+                && (current - base_mtime_ms).abs() > 0.5
+            {
+                return Err(file_conflict());
+            }
             gitops::write_text_file(&worktree, &path, &content).wire()?;
             gitops::file_mtime_ms(&worktree, &path).wire()
         })

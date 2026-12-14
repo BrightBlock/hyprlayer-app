@@ -8,24 +8,24 @@ use hyprlayer_models::{
     SessionState, WaitUntil, Wake, WakeCondition,
 };
 use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::{broadcast, oneshot, OwnedMutexGuard};
+use tokio::sync::{OwnedMutexGuard, broadcast, oneshot};
 use tokio::time::{Instant, MissedTickBehavior};
 
 use super::notices::{self, NoticeGuard, RelayedAsk};
 use super::pty_agents::asking;
 use super::spawn::{
-    holds_mode, observe_pty, paste, paste_refusal, quiet_spell, session_label, Observed, PROMPT_ACK,
+    Observed, PROMPT_ACK, holds_mode, observe_pty, paste, paste_refusal, quiet_spell, session_label,
 };
-use super::{blocking, denied, AgentControlService, AgentIdentity};
+use super::{AgentControlService, AgentIdentity, blocking, denied};
 use crate::error::{CoreError, Result};
 use crate::gitops;
 use crate::pr::{ChecksState, PrLookup, PrState, PrStatus};
 use crate::process::binaries::BinaryKind;
-use crate::runtime::pr_watcher::{cached_age, cached_lookup, PrCache};
-use crate::runtime::sessions::{held, SendContext};
-use crate::runtime::workstreams::{current_pr_ref, pr_dir};
 use crate::runtime::HyprlayerRuntime;
-use crate::store::{now_ms, Workstream};
+use crate::runtime::pr_watcher::{PrCache, cached_age, cached_lookup};
+use crate::runtime::sessions::{SendContext, held};
+use crate::runtime::workstreams::{current_pr_ref, pr_dir};
+use crate::store::{Workstream, now_ms};
 use crate::worktree;
 
 const MAX_PENDING: usize = 8;
@@ -264,7 +264,9 @@ impl AgentControlService<'_> {
                 let baseline = match ls_remote(rt, &repo, &remote, branch).await {
                     Ok(tip) => Baseline::Tip(tip),
                     Err(e) => {
-                        tracing::debug!("wake on {remote}/{branch}: ls-remote failed, so the next one sets the baseline: {e}");
+                        tracing::debug!(
+                            "wake on {remote}/{branch}: ls-remote failed, so the next one sets the baseline: {e}"
+                        );
                         Baseline::Unread
                     }
                 };
@@ -1238,9 +1240,10 @@ impl Waiter {
                         .send(session_id, text, &[], None, None, ctx)
                         .await;
                     if let Err(e) = &sent
-                        && !self.is_stale().await {
-                            keep_notice(&rt, session_id, text, e).await;
-                        }
+                        && !self.is_stale().await
+                    {
+                        keep_notice(&rt, session_id, text, e).await;
+                    }
                     self.relayed(&rt, relayed, sent.is_ok()).await;
                     return true;
                 }
@@ -1414,11 +1417,10 @@ impl Waiter {
             return true;
         };
         let session_id = self.caller.id();
-        if !ready
-            && let Err(e) = rt.agent_control().revive_spawner(session_id).await {
-                tracing::warn!("session {session_id}: not resumed for its held notices: {e}");
-                return false;
-            }
+        if !ready && let Err(e) = rt.agent_control().revive_spawner(session_id).await {
+            tracing::warn!("session {session_id}: not resumed for its held notices: {e}");
+            return false;
+        }
         held::send_notices(&rt, session_id).await
     }
 

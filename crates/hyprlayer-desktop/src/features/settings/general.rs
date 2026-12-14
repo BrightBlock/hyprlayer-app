@@ -3,8 +3,8 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, Context, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
+    App, Context, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
 };
 use hyprlayer_client::editors::{self, EditorTarget};
 use hyprlayer_client::error::AppError;
@@ -17,11 +17,11 @@ use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::models;
 use super::ui::{self, click, pick};
-use super::{Ctx, Tab, DEFAULT_HARNESSES};
+use super::{Ctx, DEFAULT_HARNESSES, Tab};
 use crate::config::Editors;
 use crate::error::UiError;
 use crate::navigation::NavEvent;

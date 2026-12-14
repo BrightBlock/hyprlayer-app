@@ -6,14 +6,14 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    point, px, size, AnyWindowHandle, App, Entity, Modifiers, PlatformInput, ScrollDelta, Window,
+    AnyWindowHandle, App, Entity, Modifiers, PlatformInput, ScrollDelta, Window, point, px, size,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use crate::desktop::Desktop;

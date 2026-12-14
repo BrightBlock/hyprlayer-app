@@ -16,7 +16,7 @@ use gpui::{App, Bounds, Context, Entity, FocusHandle, Pixels, Size, Subscription
 use hyprlayer_core::process::binaries::{BinaryKind, BinaryState, BinaryStatus};
 use hyprlayer_core::runtime::projects::{BootstrapResult, ConfigSummary};
 use hyprlayer_models::Session;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::connection::{Connection, Status as Link};
 use crate::io::Io;
@@ -113,7 +113,9 @@ pub struct Unmet {
 pub fn first_unmet(needs: &[Need], met: impl Fn(Need) -> bool) -> Option<Unmet> {
     let need = needs.iter().copied().find(|n| !met(*n))?;
     let notice = match need {
-        Need::Server => "The server isn’t answering. The tour waits here and picks up when it’s back.",
+        Need::Server => {
+            "The server isn’t answering. The tour waits here and picks up when it’s back."
+        }
         Need::Project => "This step needs a project, and none is open yet.",
         Need::Lead => {
             "This project has no Lead Engineer yet. Turn it on under Settings → Lead Engineer."

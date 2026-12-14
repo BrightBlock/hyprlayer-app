@@ -25,7 +25,7 @@ use hyprlayer_client::server_version::{self, SERVER_VERSION};
 use hyprlayer_client::ssh::SshPrompt;
 use hyprlayer_client::supervisor::{self, LocalServer};
 use hyprlayer_models::PtyAgent;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::mpsc::unbounded_channel;
 
 use crate::connection::{Connection, Halt, Notice, Status};

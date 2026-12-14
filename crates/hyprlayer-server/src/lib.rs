@@ -23,8 +23,8 @@ pub mod transport;
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use hyprlayer_core::{
@@ -33,7 +33,7 @@ use hyprlayer_core::{
 };
 use hyprlayer_proto::frame::Frame;
 use hyprlayer_proto::{
-    check_version, Features, Outcome, WireError, PROTOCOL_VERSION, STREAM_WINDOW,
+    Features, Outcome, PROTOCOL_VERSION, STREAM_WINDOW, WireError, check_version,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Notify;
@@ -49,8 +49,8 @@ use rpc::Response;
 use statusline::StatuslineEngine;
 use streams::StreamRegistry;
 use transport::{
-    encode_answer, encode_control, label, parse_control, reject_undecodable, undecodable_id,
-    Control, FrameReader, FrameWriter,
+    Control, FrameReader, FrameWriter, encode_answer, encode_control, label, parse_control,
+    reject_undecodable, undecodable_id,
 };
 
 /// The bundle identifier the desktop derives its app dirs from; a
@@ -803,13 +803,14 @@ where
             // an equal-or-older client's `Shutdown` here is ignored, or two
             // mismatched clients could evict each other in a loop.
             if protocol_version > PROTOCOL_VERSION
-                && let Ok(Some(Control::Shutdown)) = reader.next_control().await {
-                    tracing::warn!(
-                        "conn {conn}: stepping aside for a newer client; every session and \
+                && let Ok(Some(Control::Shutdown)) = reader.next_control().await
+            {
+                tracing::warn!(
+                    "conn {conn}: stepping aside for a newer client; every session and \
                          terminal on this server ends"
-                    );
-                    stop.notify_one();
-                }
+                );
+                stop.notify_one();
+            }
             refused.map(|()| None)
         }
         Some(other) => {

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use hyprlayer_client::session::transcript::{
-    has_pending_permission, is_terminal, Attachment, SessionView,
+    Attachment, SessionView, has_pending_permission, is_terminal,
 };
 use hyprlayer_core::models::{LogCursor, QuestionAnswers, SessionLogEntry};
 use hyprlayer_core::{Harness, PermissionMode, SessionState, Stage};
@@ -511,10 +511,10 @@ mod restore;
 mod sync;
 
 pub use controls::{
-    allow_for_session, answer_question, apply_model, apply_permission_mode, interrupt_session,
-    is_auto_allowed, kill_session, message_stopped_by_auth, open_auth_prompt, open_failed_start,
-    reopen_ask, respond_permission, restarted, retry_auth, rewind, rewound, stop_check,
-    stop_session, user_turn, withdrawn, AuthWatch, Logins,
+    AuthWatch, Logins, allow_for_session, answer_question, apply_model, apply_permission_mode,
+    interrupt_session, is_auto_allowed, kill_session, message_stopped_by_auth, open_auth_prompt,
+    open_failed_start, reopen_ask, respond_permission, restarted, retry_auth, rewind, rewound,
+    stop_check, stop_session, user_turn, withdrawn,
 };
 pub use delivery::{
     cancel_queued_message, cancelled, deliver_message, flush_queued_message, forwarded, hand_back,
@@ -522,8 +522,8 @@ pub use delivery::{
 };
 pub use dispatch::{apply_event, apply_held, dispatch, trim_held};
 pub use restore::{
-    attach_failed, attached, fold_log, fold_onto, follow, read_failed, read_landed, restore,
-    resume, resync, Attached, Folded,
+    Attached, Folded, attach_failed, attached, fold_log, fold_onto, follow, read_failed,
+    read_landed, restore, resume, resync,
 };
 pub use sync::{
     gone, lifecycle, note_composer_input, polled, pull_failed, pull_now, pull_once, pull_page,

@@ -25,11 +25,11 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const VERSION: &str = "2.4.1";
 const MODELS: [&str; 2] = ["stub-free", "stub-other-free"];
@@ -114,10 +114,12 @@ fn main() {
 #[cfg(unix)]
 fn exit_with_parent() {
     let parent = std::os::unix::process::parent_id();
-    std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_millis(200));
-        if std::os::unix::process::parent_id() != parent {
-            std::process::exit(0);
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_millis(200));
+            if std::os::unix::process::parent_id() != parent {
+                std::process::exit(0);
+            }
         }
     });
 }
@@ -631,7 +633,7 @@ impl Stub {
                     return Asked::Stopped;
                 }
                 Err(RecvTimeoutError::Timeout) if Instant::now() > deadline => {
-                    return Asked::Stopped
+                    return Asked::Stopped;
                 }
                 Err(RecvTimeoutError::Timeout) => {}
             }

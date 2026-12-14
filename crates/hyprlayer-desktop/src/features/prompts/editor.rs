@@ -6,23 +6,24 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, Keystroke,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, Keystroke,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    relative,
 };
 use gpui_component::WindowExt as _;
 use hyprlayer_core::settings::AppSettings;
-use hyprlayer_ui::badge::{badge, Tone};
-use hyprlayer_ui::dialog::{sized, Size as DialogSize};
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::badge::{Tone, badge};
+use hyprlayer_ui::dialog::{Size as DialogSize, sized};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
-use serde_json::{json, Value};
+use hyprlayer_ui::type_scale::{PROSE, Type, Typed as _};
+use serde_json::{Value, json};
 
 use super::chord;
 use super::library::{Menu, PromptLibrary, Recording, Selected};
-use super::model::{is_builtin_modified, slug, BuiltinId, PROMPT_INPUT_TOKEN, PROMPT_VARS};
+use super::model::{BuiltinId, PROMPT_INPUT_TOKEN, PROMPT_VARS, is_builtin_modified, slug};
 use super::parts::{chord_pill, code_chip, label, mac};
 use crate::error::error_note_raw as error_note;
 use hyprlayer_ui::button::Btn;

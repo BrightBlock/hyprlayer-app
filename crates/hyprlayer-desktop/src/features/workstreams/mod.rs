@@ -11,15 +11,15 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
 use gpui::{
-    div, AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, Styled as _, Window,
+    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, Styled as _, Window, div,
 };
-use gpui_component::menu::PopupMenuItem;
 use gpui_component::WindowExt as _;
+use gpui_component::menu::PopupMenuItem;
 use hyprlayer_core::docs::vocab::DocType;
 use hyprlayer_models::{RuntimeEvent, Stage};
 use hyprlayer_ui::button::Variant;
-use hyprlayer_ui::dialog::{confirm_footer as footer, sized, Size};
+use hyprlayer_ui::dialog::{Size, confirm_footer as footer, sized};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::{tracked, tracked_with};
@@ -28,7 +28,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
 
 use crate::features::plan;
-use crate::features::session::composer::{suggested_doc_kind, DocChip};
+use crate::features::session::composer::{DocChip, suggested_doc_kind};
 use crate::features::session::{live, tools, written};
 use crate::navigation::{Navigation, Route, Toast, Tone};
 

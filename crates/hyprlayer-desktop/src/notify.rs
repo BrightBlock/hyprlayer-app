@@ -82,13 +82,13 @@ fn workstream_from_request_id(id: &str) -> Option<&str> {
 
 #[cfg(target_os = "macos")]
 mod imp {
-    use std::sync::{mpsc, Once};
+    use std::sync::{Once, mpsc};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use block2::{DynBlock, RcBlock};
     use objc2::rc::Retained;
     use objc2::runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject};
-    use objc2::{define_class, msg_send, AllocAnyThread};
+    use objc2::{AllocAnyThread, define_class, msg_send};
     use objc2_foundation::{NSBundle, NSError, NSString};
     use objc2_user_notifications::{
         UNAuthorizationOptions, UNMutableNotificationContent, UNNotification,
@@ -226,9 +226,9 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use windows::{
-        core::HSTRING,
         Data::Xml::Dom::XmlDocument,
         UI::Notifications::{ToastNotification, ToastNotificationManager},
+        core::HSTRING,
     };
 
     use super::Refused;
