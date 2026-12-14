@@ -169,8 +169,12 @@ fn parse_prompt(engine_id: &str, rows: &[String]) -> Option<NumberedPrompt> {
 }
 
 /// An ask signal can arrive before the TUI paints the prompt, so a read right after it waits for one.
-async fn painted_prompt(screen: &Screen, engine_id: &str) -> Option<NumberedPrompt> {
-    let deadline = Instant::now() + PAINT_WAIT;
+async fn painted_prompt(
+    screen: &Screen,
+    engine_id: &str,
+    wait: Duration,
+) -> Option<NumberedPrompt> {
+    let deadline = Instant::now() + wait;
     loop {
         let shown = screen
             .rows()
@@ -182,7 +186,16 @@ async fn painted_prompt(screen: &Screen, engine_id: &str) -> Option<NumberedProm
     }
 }
 
-fn screen_ask(target: &PtySnapshot) -> ScreenAsk {
+/// agy draws menus of its own (folder trust, its survey) that no hook reports, so its screen alone
+/// says whether it asks; another engine's prompt is read only while its hooks say it asks.
+fn shows_prompts(target: &PtySnapshot) -> bool {
+    target.agent.engine_id == ANTIGRAVITY_ENGINE || asking(target.agent.state)
+}
+
+fn screen_ask(target: &PtySnapshot, shown: &NumberedPrompt) -> ScreenAsk {
+    if target.agent.engine_id == ANTIGRAVITY_ENGINE {
+        return antigravity::ask_kind(shown);
+    }
     match (target.agent.state, target.asks.last().map(String::as_str)) {
         (PtyAgentState::AwaitingQuestion, _) | (_, Some(QUESTION_TOOL)) => ScreenAsk::Question,
         _ => ScreenAsk::Permission,
@@ -368,7 +381,7 @@ impl AgentControlService<'_> {
         let ask = now.ask;
         let agents = &self.runtime.pty_agents;
         let engine_id = now.agent.engine_id.clone();
-        let shown = asking(now.agent.state)
+        let shown = shows_prompts(&now)
             .then(|| screen.rows())
             .flatten()
             .and_then(|rows| parse_prompt(&engine_id, &rows))
@@ -385,7 +398,7 @@ impl AgentControlService<'_> {
                     shown.options.len()
                 ))
             })?;
-        if screen_ask(&now) == ScreenAsk::Permission {
+        if screen_ask(&now, &shown) == ScreenAsk::Permission {
             match choice(&engine_id, &label) {
                 Choice::Allow => {
                     let tool = if engine_id == ANTIGRAVITY_ENGINE {
@@ -439,21 +452,34 @@ impl AgentControlService<'_> {
     }
 }
 
-/// The numbered prompt a hooked claude or Antigravity screen shows while it asks.
+/// The numbered prompt a hooked claude shows while it asks, or any menu an Antigravity screen shows.
 pub(super) async fn shown_prompt(target: &PtySnapshot) -> Result<ScreenPrompt> {
     let screen = readable(target)?;
-    if !asking(target.agent.state) {
+    if !shows_prompts(target) {
         return Err(not_found("that agent isn't asking anything"));
     }
-    let shown = painted_prompt(&screen, &target.agent.engine_id)
+    let asked = asking(target.agent.state);
+    let wait = if asked { PAINT_WAIT } else { Duration::ZERO };
+    let shown = painted_prompt(&screen, &target.agent.engine_id, wait)
         .await
-        .ok_or_else(|| {
-            not_found("that agent's prompt has no numbered options; look with read_terminal")
+        .ok_or_else(|| match asked {
+            true => {
+                not_found("that agent's prompt has no numbered options; look with read_terminal")
+            }
+            false => not_found("that agent isn't asking anything"),
         })?;
+    let kind = screen_ask(target, &shown);
+    let tool = match target.agent.engine_id.as_str() {
+        ANTIGRAVITY_ENGINE => match kind {
+            ScreenAsk::Permission => antigravity::permission_tool(&shown.text).map(str::to_string),
+            ScreenAsk::Question => None,
+        },
+        _ => target.asks.last().cloned(),
+    };
     Ok(ScreenPrompt {
-        kind: screen_ask(target),
+        kind,
         prompt_id: shown.id(),
-        tool: target.asks.last().cloned(),
+        tool,
         text: shown.text,
         options: shown
             .options

@@ -327,7 +327,8 @@ pub fn antigravity_hooks(ctl: &Path) -> serde_json::Value {
 }
 
 /// Antigravity's `--settings` JSON: wraps `statusLine` (preserving any user statusLine config),
-/// merges read-tool MCP allow rules with user permissions, and enforces non-bypass permission mode.
+/// merges read-tool MCP allow rules with user permissions, turns the feedback survey off, and
+/// enforces non-bypass permission mode.
 pub fn antigravity_settings(
     ctl: &Path,
     home: &Path,
@@ -398,6 +399,8 @@ pub fn antigravity_settings(
         }),
     );
     obj.insert("permissions".into(), serde_json::Value::Object(permissions));
+    // Its feedback survey covers the input box, and no one is there to fill it in.
+    obj.insert("showFeedbackSurvey".into(), false.into());
 
     if !bypass {
         match permission_mode {
