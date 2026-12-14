@@ -612,10 +612,10 @@ pub fn spawn_supervised(cmd: &mut tokio::process::Command) -> std::io::Result<Su
             }
         };
         let child = cmd.spawn()?;
-        if let Some(j) = &job {
-            if let Err(e) = j.adopt(&child) {
-                tracing::warn!("could not join child to job, tree may outlive us: {e}");
-            }
+        if let Some(j) = &job
+            && let Err(e) = j.adopt(&child)
+        {
+            tracing::warn!("could not join child to job, tree may outlive us: {e}");
         }
         Ok(SupervisedChild { child, job })
     }

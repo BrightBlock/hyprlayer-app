@@ -50,10 +50,10 @@ static INTENT: std::sync::Mutex<Option<(String, std::time::Instant)>> = std::syn
 /// `onFocusChanged`: on Windows, the window gaining focus opens the last post's workstream.
 pub fn window_focused() {
     #[cfg(windows)]
-    if let Some((ws, at)) = INTENT.lock().ok().and_then(|mut intent| intent.take()) {
-        if at.elapsed() <= ROUTE_WINDOW {
-            click_workstream(ws);
-        }
+    if let Some((ws, at)) = INTENT.lock().ok().and_then(|mut intent| intent.take())
+        && at.elapsed() <= ROUTE_WINDOW
+    {
+        click_workstream(ws);
     }
 }
 

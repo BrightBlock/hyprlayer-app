@@ -420,10 +420,9 @@ fn which_in_augmented(name: &str, augmented_path: &OsString, cwd: &Path) -> Opti
     #[cfg(windows)]
     {
         if let Ok(mut hits) = which::which_in_all(format!("{name}.exe"), Some(augmented_path), cwd)
+            && let Some(exe) = hits.find(|p| !is_build_artifact(p))
         {
-            if let Some(exe) = hits.find(|p| !is_build_artifact(p)) {
-                return Some(exe);
-            }
+            return Some(exe);
         }
     }
 
