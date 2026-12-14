@@ -51,6 +51,7 @@ export const colors = { settled: "teal", busy: "orange", split: "pink" };
 const labels: Record<string, string> = {
   MessageLead: "you message the project's Lead",
   PersonResumes: "you reopen a Lead's chat to send to it",
+  RestartLead: "you restart the Lead that sits",
   PersonSends: "the server takes your send",
   Redirect: "your message goes to the Lead that sits (it may fail)",
   MarkPrevStopped: "the old Lead is marked stopped",

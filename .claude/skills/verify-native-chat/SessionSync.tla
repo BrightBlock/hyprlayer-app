@@ -2,8 +2,8 @@
 (* One desktop following one session's event log: the actor storing events under
    consecutive seqs and fanning them out (handle_event, LiveAttachment::deliver with
    its one free slot for Lagged), forward_session's re-attach after a lag
-   (attach_after + send_replay), and sessionStore's dispatch/route (apply, hold,
-   flush, skip), pullNow over list_turns pages, mergeEntries and trimHeld; and the
+   (attach_after + send_replay), and the session store's dispatch/route (apply, hold,
+   flush, skip), pull_now over list_turns pages, merge_entries and trim_held; and the
    actor's lifetime: the harness ending and resuming, the desktop closing and
    reopening the session (attach_from its cursor), and an idle actor retiring.
    Rows open and close turns: the actor's in_turn follows them, and the view's working
@@ -35,7 +35,7 @@ VARIABLES
   lastQueued, \* LiveAttachment.last_persisted_seq
   detached,
   wire,       \* frames on their way to the desktop, in order
-  applied,    \* entry.appliedSeq
+  applied,    \* entry.applied_seq
   appliedSet, \* every seq the view folded in (to catch a skip or a repeat)
   held,       \* the held queue: other devices' items waiting on a pull
   pull,       \* "none", or the page a list_turns read returned: <<seqs..., remaining>>
@@ -150,7 +150,7 @@ Receive ==
   /\ UNCHANGED <<next, author, att, lastQueued, detached, pull, lags, lifeVars, kind, inTurn,
                  tabVars>>
 
-\* pullNow: list_turns after the view's cursor, one page; the read is one actor turn. An
+\* pull_now: list_turns after the view's cursor, one page; the read is one actor turn. An
 \* attached tab pulls when you ask; a detached one also when a revision owes it.
 PullRead ==
   /\ open /\ ~cut /\ pull = "none" /\ (held /= <<>> \/ applied < next - 1)
@@ -159,7 +159,7 @@ PullRead ==
   /\ UNCHANGED <<next, author, att, lastQueued, detached, wire, applied, appliedSet,
                  held, lags, skipped, lifeVars, turnVars, tabVars>>
 
-\* mergeEntries keeps rows past appliedSeq; trimHeld drops held items it covered; a page
+\* merge_entries keeps rows past applied_seq; trim_held drops held items it covered; a page
 \* with rows remaining pulls again. A page that reaches the last row a revision named clears
 \* the strip (local_rev catches remote_rev).
 PullApply ==

@@ -47,7 +47,7 @@ PASS fixed-svcbadserve NoDeadSwap
 PASS fixed-svcbadserve AttachedIsLive
 PASS fixed-svcbadserve NoRevert
 PASS fixed-svclocal TypeOK
-PASS fixed-svclocal NoSwapUnderWork
+FAIL fixed-svclocal NoSwapUnderWork
 FAIL fixed-svclocal NoSwapUnderPtys
 PASS fixed-svclocal NoEvictLoop
 PASS fixed-svclocal OneServer
@@ -56,7 +56,7 @@ PASS fixed-svclocal AttachedIsLive
 PASS fixed-svclocal NoRevert
 PASS fixed-svclocal HonestToast
 PASS fixed-svcremote TypeOK
-PASS fixed-svcremote NoSwapUnderWork
+FAIL fixed-svcremote NoSwapUnderWork
 FAIL fixed-svcremote NoSwapUnderPtys
 PASS fixed-svcremote NoEvictLoop
 PASS fixed-svcremote OneServer

@@ -35,7 +35,7 @@ const labels: Record<string, string> = {
   PassCheck: "the startup pass looks at the row",
   PassLock: "the startup pass takes the terminal's lock",
   PassRecheck: "the startup pass checks again under the lock",
-  PassLaunch: "the startup pass resumes it in place",
+  PassLaunch: "the startup pass brings it back in place (an idle one with no first turn)",
   MsgWant: "its spawner messages the exited agent",
   MsgLock: "the message takes the terminal's lock",
   MsgRecheck: "the message checks again under the lock",

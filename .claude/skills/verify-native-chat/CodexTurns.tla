@@ -3,7 +3,7 @@
    interrupt, CodexDriver (send_user_turn, steer, interrupt, the Translator's
    active_turn / requested_turn / steering / pending_approvals, read_and_wait), codex
    itself as JSON-RPC requests in and responses and notifications out, the relay and
-   the forwarder actor, and one desktop's sessionStore. The service, relay, actor and
+   the forwarder actor, and one desktop's session store. The service, relay, actor and
    desktop steps are SessionTurns' (claude); SKILL.md maps every action to the code. *)
 EXTENDS Integers, Sequences, FiniteSets
 
@@ -107,7 +107,7 @@ Outcome(m, result, kept) ==
   /\ accepted' = IF result = "ok" THEN accepted \cup {m} ELSE accepted
   /\ failed' = IF result = "err" \/ (result = "gone" /\ ~kept) THEN failed \cup {m} ELSE failed
 
-(* ---- the desktop's sends: deliverMessage (direct) and steerMessage ---- *)
+(* ---- the desktop's sends: deliver_message (direct) and steer_message ---- *)
 
 ClientSend(m) ==
   /\ m \in Composer /\ vLive /\ sends[m] < 2
@@ -403,7 +403,7 @@ Relay ==
      /\ stored' = IF ev[1] \in {"echo", "ask"} THEN stored \cup {ev[2]} ELSE stored
      /\ live' = IF ev[1] = "exited" THEN FALSE ELSE live
      /\ bus' = IF ev[1] = "exited" THEN <<>> ELSE Tail(bus)
-     \* each ask names the call it gates (tool_use_id), so settleAnsweredPrompt decides
+     \* each ask names the call it gates (tool_use_id), so settle_answered_prompt decides
      \* only that call's card; a result for a call that asked nothing decides none
      /\ streaming' = CASE ev[1] \in {"echo", "ask"} -> TRUE
                       [] ev[1] = "toolResult" /\ InSeq(ev[2], vSeq) -> TRUE
@@ -448,10 +448,10 @@ RelayResend ==
                    exits, inTurn, stored, viewVars, resent, toldSet, accepted, delivered,
                    interrupts, droppedStop, dropped, stopped, checking, checkProc, restarts>>
 
-\* A tail read: list_turns re-sends the stored asks pending_requests names; settleUnwaitedAsks
+\* A tail read: list_turns re-sends the stored asks pending_requests names; settle_unwaited_asks
 \* closes the rest.
 \* The attach's reply says whether the forwarder's turn is open (turn_started_at); the view
-\* shows it working unless an ask parks it, as restoredView does.
+\* shows it working unless an ask parks it, as restored_view does.
 ClientReload ==
   /\ vLive /\ live
   /\ vSeq' = SetToSeq(pending \cap stored)
@@ -460,7 +460,7 @@ ClientReload ==
                  vLive, clicked, chip, sends, accepted, failed, delivered,
                  interrupts, droppedStop>>
 
-\* The desktop window reloads, as in SessionTurns: the view refolds and the kept sends come back.
+\* The app relaunches or the tab reopens, as in SessionTurns: the view refolds and the kept sends come back.
 ClientRestart ==
   /\ restarts < MaxRestarts
   /\ restarts' = restarts + 1
