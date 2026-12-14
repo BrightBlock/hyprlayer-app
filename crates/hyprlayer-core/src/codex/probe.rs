@@ -14,7 +14,6 @@ use crate::error::{CoreError, Result};
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct CodexAuthStatus {
     pub method: Option<String>,
@@ -29,7 +28,6 @@ impl CodexAuthStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct CodexModel {
     pub id: String,
@@ -38,7 +36,6 @@ pub struct CodexModel {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct CodexProbe {
     pub auth: CodexAuthStatus,

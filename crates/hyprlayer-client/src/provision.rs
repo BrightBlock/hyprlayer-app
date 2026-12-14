@@ -28,7 +28,7 @@ const DOWNLOAD_TIMEOUT: &str = "600";
 
 /// Where a local binary for another platform came from. The UI reports one
 /// fewer step for `Cache`/`Beside` — there is nothing to download or verify.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BinarySource {
     Cache,
@@ -37,7 +37,7 @@ pub enum BinarySource {
 }
 
 /// Whether the host already holds the binary this client is about to run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum HostServerState {
     /// Same path, and the same bytes wherever we could compare them.
@@ -50,7 +50,7 @@ pub enum HostServerState {
     Stale,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostProvisioning {
     pub version: String,
@@ -67,7 +67,7 @@ pub struct HostProvisioning {
     pub source: BinarySource,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ProvisionStep {
     Probe,

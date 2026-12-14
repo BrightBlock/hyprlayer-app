@@ -2,9 +2,8 @@
 //! shells (ADR-0008).
 //!
 //! Every type here is supported API, re-exported at the crate root and reached
-//! by core consumers as `hyprlayer_core::models`. `serde` is the only normal
-//! dependency; `specta` is optional and derives the TypeScript bindings the
-//! desktop shell generates.
+//! by core consumers as `hyprlayer_core::models`. `serde` is the only
+//! dependency.
 
 pub mod agent;
 pub mod agent_control;

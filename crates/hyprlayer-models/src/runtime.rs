@@ -7,7 +7,6 @@ use crate::script::{RunPhase, ScriptKind};
 use crate::session::{ClientRef, RevisedTurn, SessionGlance, SessionState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub enum ThoughtsIndexUpdateKind {
     Updated,
@@ -17,7 +16,6 @@ pub enum ThoughtsIndexUpdateKind {
 
 /// Why a doc's Library state changed: a read toggle, or an agent wrote it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub enum DocStateChange {
     Read,
@@ -25,7 +23,6 @@ pub enum DocStateChange {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum RuntimeEvent {
     ConfigChanged,

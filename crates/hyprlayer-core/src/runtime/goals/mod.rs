@@ -46,7 +46,6 @@ pub(crate) const MAX_RESTART_RESUMES: u32 = 3;
 const DERIVED_TIMEOUT_SECS: u32 = 600;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct StartGoalRequest {
     pub target: GoalTarget,
@@ -54,7 +53,6 @@ pub struct StartGoalRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -81,7 +79,6 @@ pub enum GoalTarget {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct GoalPatch {
     #[serde(default)]
@@ -97,7 +94,6 @@ pub struct GoalPatch {
 /// A source to propose a goal from. `phases` is the plan's scope: empty for the whole plan,
 /// one id for a phase, several for a range.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct DeriveGoalRequest {
     pub workstream_id: String,

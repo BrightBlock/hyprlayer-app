@@ -12,7 +12,6 @@ use crate::error::Result;
 use crate::process::Exec;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "lowercase")]
 pub enum BinaryKind {
     Hyprlayer,
@@ -75,7 +74,6 @@ impl BinaryKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", tag = "state")]
 pub enum BinaryState {
     Ok,
@@ -84,7 +82,6 @@ pub enum BinaryState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct BinaryStatus {
     pub kind: BinaryKind,

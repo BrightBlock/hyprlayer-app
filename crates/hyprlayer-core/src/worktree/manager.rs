@@ -74,7 +74,6 @@ pub enum CreateMode {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct CreatedWorktree {
     pub path: String,
@@ -84,7 +83,6 @@ pub struct CreatedWorktree {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeStatus {
     pub exists: bool,
@@ -101,14 +99,12 @@ pub struct WorktreeStatus {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct Divergence {
     pub ahead: u32,
     pub behind: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct Upstream {
     pub name: String,
     pub ahead: u32,
@@ -828,7 +824,6 @@ fn git_in(git: &Path, repo: &Path, args: &[&str], overlay: &[(String, String)]) 
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum PullOutcome {
     UpToDate,

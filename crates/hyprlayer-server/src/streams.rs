@@ -1537,7 +1537,7 @@ struct HeldPartial {
     parent_id: Option<String>,
 }
 
-/// `SessionEvent` keeps its null fields for specta; a partial is sent often enough to drop them.
+/// `SessionEvent` keeps its null fields; a partial is sent often enough to drop them.
 #[derive(Serialize)]
 #[serde(tag = "kind", rename = "partialText", rename_all = "camelCase")]
 struct PartialEvent<'a> {

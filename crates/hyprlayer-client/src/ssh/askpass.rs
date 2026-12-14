@@ -21,7 +21,7 @@ const TOKEN_ENV: &str = "HYPRLAYER_ASKPASS_TOKEN";
 const MAX_REQUEST: u64 = 64 * 1024;
 const REQUEST_READ: Duration = Duration::from_secs(5);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SshPromptKind {
     /// First contact: trust this host's key?
@@ -34,7 +34,7 @@ pub enum SshPromptKind {
     Notice,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SshPrompt {
     pub id: String,

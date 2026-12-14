@@ -4,7 +4,6 @@ use super::frontmatter::{patch_frontmatter, FmPatch, FmValue};
 use super::vocab::DocType;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct DocTemplate {
     pub title: String,
@@ -19,7 +18,6 @@ pub struct DocTemplate {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct NewDoc {
     pub file_name: String,

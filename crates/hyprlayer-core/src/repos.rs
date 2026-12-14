@@ -175,7 +175,6 @@ pub async fn stage_all(git: &Path, repo: &Path, overlay: &[(String, String)]) ->
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub enum GitignoreTemplate {
     Node,
@@ -200,7 +199,6 @@ impl GitignoreTemplate {
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct Scaffold {
     pub readme: bool,
@@ -228,7 +226,6 @@ pub fn write_scaffold(dir: &Path, project: &str, scaffold: &Scaffold) -> Result<
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub enum GithubOwnerKind {
     User,
@@ -236,7 +233,6 @@ pub enum GithubOwnerKind {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct GithubOwner {
     pub login: String,
@@ -549,7 +545,6 @@ pub fn is_git_repo(path: &Path) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub enum RepoPathStatus {
     Missing,
@@ -599,7 +594,6 @@ pub fn unreadable_repo(path: &Path) -> Option<CoreError> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct GithubRepo {
     pub name_with_owner: String,

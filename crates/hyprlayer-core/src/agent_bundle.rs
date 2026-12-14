@@ -26,7 +26,6 @@ pub fn parse_master_sha(body: &str) -> Option<String> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub enum BundleSource {
     ReleaseAsset,
@@ -187,7 +186,6 @@ fn link_unit(rel: &str) -> String {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct CollisionReport {
     /// Units removed because every file in them matched the bundle byte for byte.

@@ -285,7 +285,7 @@ pub fn here(root: &Path) -> Result<()> {
     }
     let tiers = [
         nextest(&gate),
-        // Specta-less: the app enables it, embedders don't.
+        // Verify the library crates build on their own without desktop features.
         cargo(&[
             "check",
             "-p",

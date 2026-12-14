@@ -17,7 +17,6 @@ use crate::settings::AppSettings;
 use super::HyprlayerRuntime;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub enum CliInstallMethodId {
     Homebrew,
@@ -28,7 +27,6 @@ pub enum CliInstallMethodId {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct CliInstallMethod {
     pub id: CliInstallMethodId,
@@ -41,7 +39,6 @@ pub struct CliInstallMethod {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct CliUpdateResult {
     pub ok: bool,

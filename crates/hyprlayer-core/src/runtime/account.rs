@@ -26,7 +26,6 @@ const TRANSIENT_BACKOFF: Duration = Duration::from_secs(60);
 pub(crate) const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum AccountStatus {
     SignedOut,

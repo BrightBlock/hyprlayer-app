@@ -6,7 +6,6 @@ use crate::agent::{Harness, PermissionMode, Stage};
 use crate::session::{Session, TaskProgress};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum AgentControlLevel {
     Off,
@@ -38,7 +37,6 @@ impl AgentControlLevel {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct LeadView {
     pub project_path: String,
@@ -61,7 +59,6 @@ pub struct LeadView {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum LeadQueueState {
     Queued,
@@ -93,7 +90,6 @@ impl LeadQueueState {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct LeadQueueItem {
     pub id: String,
@@ -107,7 +103,6 @@ pub struct LeadQueueItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct HostStats {
     pub load: Option<[f64; 3]>,
@@ -129,7 +124,6 @@ pub struct HostStats {
 
 /// The agent a control call speaks for: a composer session or a PTY terminal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -151,7 +145,6 @@ impl AgentCaller {
 
 /// A hooked PTY agent's state, folded from its hook signals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum PtyAgentState {
     Starting,
@@ -196,7 +189,6 @@ pub const TOOL_TARGET_CHARS: usize = 80;
 
 /// A server-launched PTY agent whose engine reports through hooks.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct PtyAgent {
     pub terminal_id: String,
@@ -233,7 +225,6 @@ pub struct PtyAgent {
 
 /// What a hooked PTY agent's own CLI last reported about its settings; never an app-side estimate.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct PtyAgentStatus {
     pub model: Option<String>,
@@ -250,7 +241,6 @@ pub struct PtyAgentStatus {
 
 /// A model change from the bar: applied in the running TUI, or unconfirmed while idle, so the desktop relaunches with `--resume` and `--model`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub enum PtyControlOutcome {
     Applied,
@@ -259,7 +249,6 @@ pub enum PtyControlOutcome {
 
 /// Context use as the CLI reported it; `None` on the agent until it reports any.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct PtyAgentContext {
     pub tokens: u32,
@@ -270,7 +259,6 @@ pub struct PtyAgentContext {
 
 /// One statusLine run: model, effort, context, and (for Antigravity) conversation id and cycle mode.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct AgentStatusReport {
     pub model: Option<String>,
@@ -287,7 +275,6 @@ fn listed_hooked() -> bool {
 
 /// A background task an agent started that has not finished yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentTask {
     pub id: String,
@@ -296,7 +283,6 @@ pub struct AgentTask {
 
 /// One step of a codex `update_plan` call, as its hook payload carries it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct PlanStep {
     pub step: String,
     pub status: String,
@@ -304,7 +290,6 @@ pub struct PlanStep {
 
 /// One hook call's payload, already trimmed by the `hook` face.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct AgentSignal {
     pub event: String,
@@ -365,7 +350,6 @@ pub enum ClaudeWorktreeAnswer {
 
 /// What `announce_agent` tells an agent about itself.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentWhoami {
     pub caller: AgentCaller,
@@ -405,7 +389,6 @@ pub enum LeadMemoryRequest {
 
 /// An agent's ask of every attached desktop.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -453,7 +436,6 @@ pub enum UiRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -467,7 +449,6 @@ pub enum RevealTarget {
 
 /// What a wait on another agent stops at; each also stops at the ones after it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum WaitUntil {
     Idle,
@@ -500,7 +481,6 @@ impl WaitUntil {
 
 /// Where a wait left its target; `state` is `idle`, `needs_you`, `exited` or `working`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct WaitOutcome {
     pub state: String,
@@ -514,7 +494,6 @@ pub struct WaitOutcome {
 
 /// An agent's ask for a new composer session; unset fields follow the caller.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SpawnSessionRequest {
     pub workstream_id: String,
@@ -537,7 +516,6 @@ pub struct SpawnSessionRequest {
 
 /// What an agent's spawn started: a composer session, or a PTY agent where app actions open.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SpawnedAgent {
     Session { session: Session },
@@ -546,7 +524,6 @@ pub enum SpawnedAgent {
 
 /// An agent's ask for a PTY agent; `bypass` only from a bypass caller.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SpawnPtyAgentRequest {
     pub workstream_id: String,
@@ -570,7 +547,6 @@ pub struct SpawnPtyAgentRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -608,7 +584,6 @@ pub enum WakeCondition {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum PrWakeUntil {
     Opened,
@@ -619,7 +594,6 @@ pub enum PrWakeUntil {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct Wake {
     pub id: String,

@@ -6,18 +6,16 @@ use serde::{Deserialize, Serialize};
 /// `AppError::server_busy`'s code.
 pub const SERVER_BUSY: &str = "server_busy";
 
-#[derive(Debug, Clone, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppError {
     pub code: String,
     pub message: String,
     pub remedy: Option<String>,
     #[serde(default)]
-    #[specta(optional)]
     pub stale_transcript: Option<StaleTranscriptDto>,
 }
 
-// Hand-written: `skip_serializing_if` makes specta split the binding in two.
 // Omitting a `None` detail keeps every other envelope byte-identical.
 impl Serialize for AppError {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -37,8 +35,8 @@ impl Serialize for AppError {
     }
 }
 
-/// `StaleTranscript` across Tauri: specta exports no `u64`.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, specta::Type)]
+/// Client-side DTO for `StaleTranscript` with JSON-safe `f64` counters.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StaleTranscriptDto {
     pub rev: f64,

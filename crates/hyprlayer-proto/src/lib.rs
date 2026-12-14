@@ -1,7 +1,7 @@
 //! Wire contracts between `hyprlayer-server` and its clients (ADR-0009).
 //!
-//! `serde` is the only normal dependency. Nothing here reaches TypeScript, so
-//! there is no `specta`; the desktop keeps its own `AppError` and converts.
+//! `serde` is the only normal dependency; the desktop keeps its own `AppError`
+//! and converts.
 
 pub mod commands;
 pub mod frame;

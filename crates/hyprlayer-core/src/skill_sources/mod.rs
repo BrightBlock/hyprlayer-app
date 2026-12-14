@@ -16,7 +16,6 @@ pub mod skillfish;
 pub mod skills_sh;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SkillSourceInput {
     #[serde(rename_all = "camelCase")]
@@ -38,7 +37,6 @@ pub struct SkillSourceRef {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SkillPreviewFile {
     pub rel_path: String,
@@ -48,7 +46,6 @@ pub struct SkillPreviewFile {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SkillTrustFlags {
     pub scripts: bool,
@@ -57,7 +54,6 @@ pub struct SkillTrustFlags {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub enum SkillConflictReason {
     Reserved,
@@ -66,7 +62,6 @@ pub enum SkillConflictReason {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SkillConflict {
     pub scope: SkillScope,
@@ -74,7 +69,6 @@ pub struct SkillConflict {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SkillInstallPreview {
     pub token: String,
@@ -102,7 +96,6 @@ pub struct SkillInstallPreview {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub enum SkillInstallStepKind {
     Verify,
@@ -112,7 +105,6 @@ pub enum SkillInstallStepKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SkillInstallStep {
     pub kind: SkillInstallStepKind,
@@ -123,7 +115,6 @@ pub struct SkillInstallStep {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SkillInstallReport {
     pub name: String,
@@ -132,7 +123,6 @@ pub struct SkillInstallReport {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SkillOrigin {
     pub source: SkillSourceKind,
@@ -144,7 +134,6 @@ pub struct SkillOrigin {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SkillChanges {
     pub added: Vec<String>,
@@ -153,7 +142,6 @@ pub struct SkillChanges {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub enum SkillLockState {
     Ok,
@@ -162,7 +150,6 @@ pub enum SkillLockState {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SkillLockStatus {
     /// The folder name.
@@ -172,7 +159,6 @@ pub struct SkillLockStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SkillUpdate {
     /// The folder name.
@@ -186,7 +172,6 @@ pub struct SkillUpdate {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub enum SkillRestoreOutcome {
     Ok,
@@ -198,7 +183,6 @@ pub enum SkillRestoreOutcome {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SkillRestoreEntry {
     /// The folder name.
@@ -209,7 +193,6 @@ pub struct SkillRestoreEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SkillRestoreReport {
     pub scope: SkillScope,
@@ -217,7 +200,6 @@ pub struct SkillRestoreReport {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SkillfishCandidate {
     pub scope: SkillScope,

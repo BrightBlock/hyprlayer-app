@@ -18,7 +18,6 @@ const FRONTMATTER_READ_CAP: usize = 64 * 1024;
 const MAX_SCAN_DEPTH: usize = 12;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(
     rename_all = "camelCase",
     tag = "kind",
@@ -31,7 +30,6 @@ pub enum Area {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct DocMeta {
     pub id: String,
@@ -50,14 +48,12 @@ pub struct DocMeta {
     pub excerpt: String,
     #[serde(default)]
     pub unread: bool,
-    // No `skip_serializing_if`: specta would split every type holding a DocMeta into ser/de variants.
     #[serde(default)]
     pub agent: Option<DocAgent>,
 }
 
 /// The newest harness session that wrote a doc.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct DocAgent {
     pub harness: Harness,
@@ -75,7 +71,6 @@ impl DocMeta {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "lowercase")]
 pub enum TagMode {
     And,
@@ -84,7 +79,6 @@ pub enum TagMode {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "lowercase")]
 pub enum SortKey {
     Relevance,
@@ -95,7 +89,6 @@ pub enum SortKey {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", default)]
 pub struct ThoughtQuery {
     pub text: Option<String>,
@@ -115,7 +108,6 @@ pub struct ThoughtQuery {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct QueryResult {
     pub total: u32,
@@ -129,7 +121,6 @@ pub struct QueryResult {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ScanStats {
     pub indexed: u32,

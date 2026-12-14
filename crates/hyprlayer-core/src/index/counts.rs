@@ -7,7 +7,6 @@ use super::search;
 use crate::docs::vocab::{DocStatus, DocType};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct DocCounts {
     pub total: u32,
@@ -21,7 +20,6 @@ pub struct DocCounts {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct TypeCount {
     pub doc_type: DocType,
@@ -29,7 +27,6 @@ pub struct TypeCount {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct StatusCount {
     pub status: DocStatus,
@@ -37,7 +34,6 @@ pub struct StatusCount {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct NameCount {
     pub name: String,

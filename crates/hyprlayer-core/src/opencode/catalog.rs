@@ -13,7 +13,6 @@ const CATALOG_SNAPSHOT: &str = include_str!("opencode_catalog_snapshot.json");
 pub const CATALOG_CACHE_FILE: &str = "opencode-catalog.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogModel {
     pub id: String,
@@ -21,7 +20,6 @@ pub struct CatalogModel {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogProvider {
     pub id: String,
@@ -34,7 +32,6 @@ pub struct CatalogProvider {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct OpencodeCatalog {
     pub providers: Vec<CatalogProvider>,

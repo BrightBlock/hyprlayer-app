@@ -16,7 +16,6 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 const REQUEST_ID: &str = "hyprlayer-list-models";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ClaudeModel {
     pub flag: Option<String>,
@@ -29,7 +28,6 @@ pub struct ClaudeModel {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ClaudeProbe {
     pub models: Vec<ClaudeModel>,

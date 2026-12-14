@@ -9,7 +9,6 @@ pub const HYPRLAYER_DIR: &str = ".hyprlayer";
 pub const SETTINGS_FILE: &str = "settings.toml";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "kebab-case", default)]
 pub struct RepoSettings {
     pub worktree: WorktreeSettings,
@@ -19,14 +18,12 @@ pub struct RepoSettings {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "kebab-case", default)]
 pub struct WorktreeSettings {
     pub copy: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "kebab-case", default)]
 pub struct ScriptSettings {
     pub setup: String,
@@ -35,7 +32,6 @@ pub struct ScriptSettings {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "kebab-case", default)]
 pub struct BranchSettings {
     pub prefixes: Vec<BranchPrefix>,
@@ -43,7 +39,6 @@ pub struct BranchSettings {
 
 /// Commands a goal sheet proposes for this repo; nothing in the app writes them.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "kebab-case", default)]
 pub struct GoalRepoSettings {
     pub checks: Vec<String>,
