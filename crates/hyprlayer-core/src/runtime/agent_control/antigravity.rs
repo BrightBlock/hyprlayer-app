@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::Duration;
 
-use hyprlayer_models::{AgentSignal, AgentTask, PtyAgentState};
+use hyprlayer_models::{AgentSignal, AgentTask, PtyAgentState, ScreenAsk};
 use regex::Regex;
 
 use super::pty_agents::ANTIGRAVITY_ENGINE;
@@ -19,6 +19,10 @@ use crate::terminal::PtySession;
 
 static AGY_OPTION_ROW: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(>)?\s*(\d+)\.\s+(\S.*?)\s*$").expect("a valid antigravity option pattern")
+});
+/// An unnumbered menu row: `> ` on the highlighted one, two spaces on the rest.
+static AGY_PLAIN_ROW: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(>| ) (\S.*?)\s*$").expect("a valid antigravity menu row pattern")
 });
 
 // Antigravity CLI 1.5.24's footer and menu text.
@@ -50,6 +54,8 @@ pub(super) enum Seen {
     Working,
     Permission,
     Question,
+    /// Any other menu over the input box: folder trust, the feedback survey, a picker.
+    Choice,
 }
 
 impl Seen {
@@ -58,14 +64,23 @@ impl Seen {
     }
 }
 
-/// `None` for a screen that says nothing about the turn: starting up, folder trust, a command menu.
-pub(super) fn classify(rows: &[String]) -> Option<Seen> {
-    let rows: Vec<&str> = rows
+/// What the screen shows, and for a menu its options: `None` for a screen that shows neither the
+/// input box nor a menu, such as one starting up or mid-repaint. Every reader of an agy prompt
+/// (a message's refusal, `read_prompt`, `answer_prompt`, the watcher) reads it from here.
+fn shown(rows: &[String]) -> Option<(Seen, Option<NumberedPrompt>)> {
+    let kept: Vec<&str> = rows
         .iter()
         .map(|r| r.trim_end())
         .filter(|r| !r.is_empty())
         .collect();
-    input_box(&rows).or_else(|| prompt(&rows))
+    match input_box(&kept) {
+        Some(seen) => Some((seen, None)),
+        None => menu(rows).map(|(seen, prompt)| (seen, Some(prompt))),
+    }
+}
+
+pub(super) fn classify(rows: &[String]) -> Option<Seen> {
+    shown(rows).map(|(seen, _)| seen)
 }
 
 fn is_rule(row: &str) -> bool {
@@ -109,21 +124,22 @@ fn has_input_text(lines: &[&str]) -> bool {
             .is_some_and(|l| !l.trim_start_matches('>').trim().is_empty())
 }
 
-fn prompt(rows: &[&str]) -> Option<Seen> {
-    let keys = rows
-        .iter()
-        .rposition(|r| r.contains(MENU_KEYS) && !r.contains(COMPLETION_KEY))?;
-    rows[..keys].iter().rev().find_map(|r| {
-        let r = r.trim();
-        if r == PERMISSION_TITLE {
-            Some(Seen::Permission)
-        } else {
-            r.strip_prefix(QUESTION_PREFIX)
-                .and_then(|rest| rest.split_once(": "))
-                .filter(|(count, _)| count.contains('/'))
-                .map(|_| Seen::Question)
-        }
-    })
+/// A permission, a question, or any other menu, by the title over its options.
+fn menu_kind(text: &str) -> Seen {
+    text.lines()
+        .rev()
+        .find_map(|line| {
+            let line = line.trim();
+            if line == PERMISSION_TITLE {
+                Some(Seen::Permission)
+            } else {
+                line.strip_prefix(QUESTION_PREFIX)
+                    .and_then(|rest| rest.split_once(": "))
+                    .filter(|(count, _)| count.contains('/'))
+                    .map(|_| Seen::Question)
+            }
+        })
+        .unwrap_or(Seen::Choice)
 }
 
 /// Why a paste now would not land as a message of its own; `None` when it may go.
@@ -133,67 +149,97 @@ pub(super) fn paste_refusal(rows: &[String]) -> Option<&'static str> {
         Some(Seen::Drafting) => {
             Some("the agent's input holds a person's draft, which a message would send")
         }
-        Some(Seen::Permission | Seen::Question) | None => Some("the agent is showing a prompt"),
+        Some(Seen::Permission | Seen::Question | Seen::Choice) => {
+            Some("the agent is showing a prompt; read_prompt shows it and answer_prompt answers it")
+        }
+        None => Some(
+            "the agent's screen shows neither its input box nor a prompt yet; look with read_terminal",
+        ),
     }
 }
 
 /// The input box is up with nothing over it, so Enter sends what it holds.
 pub(super) fn composing(rows: &[String]) -> bool {
-    classify(rows).is_some_and(|seen| !matches!(seen, Seen::Permission | Seen::Question))
+    classify(rows)
+        .is_some_and(|seen| !matches!(seen, Seen::Permission | Seen::Question | Seen::Choice))
 }
 
 struct AgyOption {
-    number: u32,
+    /// `None` on an unnumbered menu, whose options are counted from the top.
+    number: Option<u32>,
     label: String,
     highlighted: bool,
 }
 
 fn agy_option_row(row: &str) -> Option<AgyOption> {
-    let caps = AGY_OPTION_ROW.captures(row)?;
-    Some(AgyOption {
-        number: caps[2].parse().ok()?,
-        label: caps[3].to_string(),
-        highlighted: caps.get(1).is_some(),
-    })
+    match AGY_OPTION_ROW.captures(row) {
+        Some(caps) => Some(AgyOption {
+            number: Some(caps[2].parse().ok()?),
+            label: caps[3].to_string(),
+            highlighted: caps.get(1).is_some(),
+        }),
+        None => AGY_PLAIN_ROW.captures(row).map(|caps| AgyOption {
+            number: None,
+            label: caps[2].to_string(),
+            highlighted: &caps[1] == ">",
+        }),
+    }
 }
 
-/// Parses an Antigravity numbered permission or question prompt on screen.
-pub(super) fn numbered_prompt(rows: &[String]) -> Option<NumberedPrompt> {
-    let trimmed: Vec<&str> = rows
-        .iter()
-        .map(|r| r.trim_end())
-        .filter(|r| !r.is_empty())
-        .collect();
-    if input_box(&trimmed).is_some() || prompt(&trimmed).is_none() {
-        return None;
-    }
+/// A wrapped label's rest, indented past an unnumbered menu's own two columns.
+fn continues_label(row: &str) -> bool {
+    row.starts_with("   ") && !row.trim().is_empty() && !AGY_OPTION_ROW.is_match(row)
+}
+
+/// The menu over agy's `↑/↓ Navigate` footer, numbered (`> 1. Yes`) or not (`> Yes, I trust this
+/// folder`): its kind, the text over it up to a rule, and its options.
+fn menu(rows: &[String]) -> Option<(Seen, NumberedPrompt)> {
+    let rows: Vec<&str> = rows.iter().map(|r| r.trim_end()).collect();
     let keys = rows
         .iter()
         .rposition(|r| r.contains(MENU_KEYS) && !r.contains(COMPLETION_KEY))?;
-    let start = rows[..keys]
+    let end = rows[..keys].iter().rposition(|r| !r.is_empty())? + 1;
+    let after = rows[..end]
         .iter()
-        .rposition(|r| agy_option_row(r).is_some_and(|o| o.number == 1))?;
-    let (options, highlighted) = rows[start..keys]
-        .iter()
-        .map(|r| r.trim())
-        .take_while(|r| !r.is_empty())
-        .fold(
-            (Vec::<(u32, String)>::new(), None),
-            |(mut options, lit), row| match (agy_option_row(row), options.last_mut()) {
-                (Some(o), _) => {
-                    let lit = lit.or(o.highlighted.then_some(o.number));
-                    options.push((o.number, o.label));
-                    (options, lit)
-                }
-                (None, Some((_, label))) => {
-                    label.push(' ');
-                    label.push_str(row);
-                    (options, lit)
-                }
-                (None, None) => (options, lit),
-            },
-        );
-    if options.is_empty() {
+        .rposition(|r| agy_option_row(r).is_none() && !continues_label(r))
+        .map_or(0, |at| at + 1);
+    let numbered = rows[after..end].iter().any(|r| AGY_OPTION_ROW.is_match(r));
+    // The options start at the first one: what sits over it belongs to the prompt's text.
+    let start = after
+        + rows[after..end]
+            .iter()
+            .take_while(|r| match numbered {
+                true => !AGY_OPTION_ROW.is_match(r),
+                false => continues_label(r),
+            })
+            .count();
+    let block = &rows[start..end];
+    // A numbered menu's every other row, and an unnumbered one's deeper rows, wrap a label.
+    let option = |row: &str| {
+        agy_option_row(row).filter(|o| o.number.is_some() == numbered && !continues_label(row))
+    };
+    let (options, highlighted) = block.iter().fold(
+        (Vec::<(u32, String)>::new(), None),
+        |(mut options, lit), row| match (option(row), options.last_mut()) {
+            (Some(o), _) => {
+                let number = o.number.unwrap_or(options.len() as u32 + 1);
+                let lit = lit.or(o.highlighted.then_some(number));
+                options.push((number, o.label));
+                (options, lit)
+            }
+            (None, Some((_, label))) => {
+                label.push(' ');
+                label.push_str(row.trim());
+                (options, lit)
+            }
+            (None, None) => (options, lit),
+        },
+    );
+    let well_formed = match numbered {
+        true => options.first().is_some_and(|(n, _)| *n == 1),
+        false => options.len() >= 2 && highlighted.is_some(),
+    };
+    if !well_formed {
         return None;
     }
     let top = rows[..start]
@@ -203,11 +249,28 @@ pub(super) fn numbered_prompt(rows: &[String]) -> Option<NumberedPrompt> {
     let lines: Vec<&str> = rows[top..start].iter().map(|r| r.trim()).collect();
     let first = lines.iter().position(|l| !l.is_empty())?;
     let last = lines.iter().rposition(|l| !l.is_empty())?;
-    Some(NumberedPrompt {
-        text: lines[first..=last].join("\n"),
-        options,
-        highlighted,
-    })
+    let text = lines[first..=last].join("\n");
+    Some((
+        menu_kind(&text),
+        NumberedPrompt {
+            text,
+            options,
+            highlighted,
+        },
+    ))
+}
+
+/// The menu agy shows over its input box: a permission, a question, or any other choice.
+pub(super) fn numbered_prompt(rows: &[String]) -> Option<NumberedPrompt> {
+    shown(rows).and_then(|(_, prompt)| prompt)
+}
+
+/// A permission prompt approves a tool; any other menu is a question for whoever answers it.
+pub(super) fn ask_kind(prompt: &NumberedPrompt) -> ScreenAsk {
+    match menu_kind(&prompt.text) {
+        Seen::Permission => ScreenAsk::Permission,
+        _ => ScreenAsk::Question,
+    }
 }
 
 /// Tool implied by an Antigravity permission prompt's question line (the last non-empty line of
@@ -424,7 +487,12 @@ pub fn transcript_stop_state(path: &Path) -> Option<(Option<String>, Vec<AgentTa
                 }
             }
             Some("GENERIC") => fold_generic_task(&v, &mut pending),
-            Some("SYSTEM_MESSAGE") => fold_system_task(&v, &mut pending),
+            // agy wakes itself on one (a background task ended), starting a turn no one typed:
+            // a reply from before it is an earlier turn's.
+            Some("SYSTEM_MESSAGE") => {
+                last = None;
+                fold_system_task(&v, &mut pending);
+            }
             _ => {}
         }
     }
@@ -578,6 +646,7 @@ fn events(last: Option<Seen>, now: Seen) -> &'static [(&'static str, Option<&'st
         (_, Seen::Working) => &[("UserPromptSubmit", None)],
         (_, Seen::Permission) => &[("PermissionRequest", None)],
         (_, Seen::Question) => &[("PreToolUse", Some("AskUserQuestion"))],
+        (_, Seen::Choice) => &[],
     }
 }
 
@@ -600,9 +669,11 @@ pub(crate) fn watch(
     let mut reader = pty.subscribe();
     let launched_at = now_ms();
     drop(pty);
+    // A menu of agy's own (folder trust, the survey, a picker) is no turn's: once it goes, the
+    // screen is back to what it covered, so it must not read as that turn ending or starting.
     let seen_now = move || {
         let rows = screen.rows()?;
-        let seen = classify(&rows)?;
+        let seen = classify(&rows).filter(|seen| *seen != Seen::Choice)?;
         Some((seen, rows))
     };
     tokio::spawn(async move {

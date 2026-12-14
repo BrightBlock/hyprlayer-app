@@ -91,7 +91,7 @@ EOF
 ## Expanded dock and Lead panel
 - **Drive.**
   - Open: `lead-dock-expand`. Close: `lead-dock-minimize`. Resize: drag `lead-panel-edge` by 80 px.
-  - Keys: `ctrl-shift-l` toggles the panel and `ctrl-shift-e` opens the Lead's tab.
+  - Keys: `ctrl-shift-l` toggles the panel. `ctrl-shift-e` toggles the chat on the board; from a workstream it opens the board expanded, and a second press goes back.
   - Queue: `$C rpc $R add_lead_queue_item '{"project_path":"<p>","title":"t","summary":"s"}'`.
   - Remote Control: `lead-dock-remote`, then `lead-dock-open` and `lead-dock-copy` under record.
 - **Pass.**
