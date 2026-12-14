@@ -178,7 +178,7 @@ Two related, harness-aware seams sit alongside it:
   nobody "fixes" that inconsistency.
 
 - **The Prompt Library is harness-unaware.** `PromptDefaults::commit`
-  (`src-tauri/src/commands/projects.rs`) shows Claude's wording to every harness, and
+  shows Claude's wording to every harness, and
   saving any custom body — including that default text verbatim — sets
   `builtin_bodies.commit` and reverts codex Commit to a single prose turn carrying a
   tool name codex does not have. This predates the two-phase work and is recorded,

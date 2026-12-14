@@ -23,18 +23,18 @@ These rules name pstack skills for this project's recurring work, so naming one 
   - removes a guard, a check or a retry.
 
   Don't run it just because a file sits in core, on a diff a validator already promoted, or on a diff whose triggered TLA+ check passed. A diff too wide for one fact goes to an interrogate validator instead. The Lead still reads every diff itself.
-- **Live checks of the app.** Use the project's `verify-hyprlayer` skill. Before an RC, if GPUI features changed since the last pass, run `/pstack:maintain-verification-skill` on the GPUI client's feature map. Don't drive Tauri for it.
+- **Live checks of the app.** Use the project's `verify-hyprlayer` skill. Before an RC, if GPUI features changed since the last pass, run `/pstack:maintain-verification-skill` on the GPUI client's feature map.
 
 ### Bugs
 
 - Bug briefs include `/pstack:principle-fix-root-causes`. The PR body names the first place the system went wrong and every other place with the same fault. A guard is a fix only when the state it handles is legitimate.
 - If two fixes built on the same premise both fail the same check, the next brief opens with `/pstack:principle-attack-the-premise`: test the premise before writing a third fix.
-- The repo keeps no unit or crate tests (`pnpm lint` refuses them), so don't brief `/pstack:tdd`. A fix's proof is an E2E scenario that fails without it, a TLA+ rule, or a live verify-hyprlayer check; the PR body names which one and shows it run.
+- The repo keeps no unit or crate tests (`cargo xtask lint` refuses them), so don't brief `/pstack:tdd`. A fix's proof is an E2E scenario that fails without it, a TLA+ rule, or a live verify-hyprlayer check; the PR body names which one and shows it run.
 - A concurrency bug with no model also gets `/pstack:principle-separate-before-serializing-shared-state` or `/pstack:principle-make-operations-idempotent`, whichever fits.
 
 ### Recurring mistakes
 
-- When the user corrects the same kind of mistake twice, spawn a workstream with `/pstack:correct` and `/pstack:principle-encode-lessons-in-structure` on it. Make the mistake impossible with a script, type, lint or test before writing more text, and wire the check into `pnpm lint` or a gate script, since there is no CI. Examples: the release preflight, E2E runs nobody asked for, attribution trailers.
+- When the user corrects the same kind of mistake twice, spawn a workstream with `/pstack:correct` and `/pstack:principle-encode-lessons-in-structure` on it. Make the mistake impossible with a script, type, lint or test before writing more text, and wire the check into `cargo xtask lint` or a gate script, since there is no CI. Examples: the release preflight, E2E runs nobody asked for, attribution trailers.
 
 ### Performance
 
@@ -52,6 +52,6 @@ These rules name pstack skills for this project's recurring work, so naming one 
 
 ### Not used here
 
-- `typescript-best-practices`: Tauri is being retired.
+- `typescript-best-practices`: no TypeScript app remains.
 - `poteto-mode`, `automate-me`, `reframe`, `sharpen`, `ketchup-video`, `make-bot-ui`, `reflect`, `teach`, `recall` and `no-comments`: personal, user-phrased or interactive. `in-your-own-words` and `bro` run only inside interrogate and ketchup.
 - `unslop` and `technical-writing`: prose keeps using stop-slop, and GitHub replies use yanni-write.

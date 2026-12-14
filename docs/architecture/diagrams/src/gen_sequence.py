@@ -6,8 +6,8 @@ BOUNDARY = [BLUE, ACCENT, TEAL, VIOLET]   # colour by the boundary a message cro
 ZONE = [BLUE, BLUE, TEAL, TEAL, VIOLET]   # colour by where a participant runs
 
 PARTS = [
-    ("Webview", "React 19"),
-    ("Tauri shell", "AppState · RpcClient"),
+    ("GPUI Views", "hyprlayer-desktop"),
+    ("Client layer", "Connection · RpcClient"),
     ("Server connection", "reader · writer · tasks"),
     ("HyprlayerRuntime", "the facade"),
     ("Child process", "PTY · claude · codex"),
@@ -48,7 +48,7 @@ SCRIPT = [
     ("msg", 4, 3, "output bytes", None),
     ("msg", 3, 2, "TerminalEvent::Output", None),
     ("msg", 2, 1, "Data frame { stream_id, event }", None),
-    ("msg", 1, 0, "Channel message  →  xterm.js", None),
+    ("msg", 1, 0, "FrameScreen  →  GPUI terminal grid", None),
     ("endframe",),
     ("msg", 0, 1, "terminalWrite(terminal_id, base64)", None),
     ("msg", 1, 2, "Request { id, TerminalWrite }", None),
@@ -84,7 +84,7 @@ SCRIPT = [
     ("phase", "Runtime events", "one subscription to the runtime, fanned out to every attached client"),
     ("msg", 3, 2, "RuntimeEvent  (broadcast)", None),
     ("msg", 2, 1, "Event { event }", None),
-    ("msg", 1, 0, "Tauri event  →  react-query invalidation", None),
+    ("msg", 1, 0, "RuntimeEvent  →  Query<K, T> invalidation", None),
 
     ("phase", "Disconnect and reconnect", "the sessions and terminals keep running on the far side"),
     ("msg", 2, 1, "connection closed", BAD),

@@ -516,8 +516,8 @@ alternates listed under Appearance scaling. Prose line height is
 `leading-[22px]` gutter, inline code's relative `0.85em`, the harness-tab letter
 avatars' `font-bold`, and the terminal's user-zoomable size.
 
-The GPUI client mirrors the twelve tokens one to one in `hyprlayer-ui`'s `Type`, with the same
-faces embedded (ADR-0013, Consequences). A GPUI element takes the token its Tauri counterpart uses.
+The GPUI client implements the twelve tokens one to one in `hyprlayer-ui`'s `Type`, with the
+same embedded faces (ADR-0013, Consequences).
 
 ### v4 dark (2026-09-25)
 
@@ -545,12 +545,7 @@ Tailwind inlines a literal `--shadow-*` into its utility, so each maps to a per-
 - `--text-scale` is set on `documentElement` by `src/lib/appearance.ts`, with presets
   0.9 / 1 / 1.12 / 1.25.
 - Spacing and row tiers don't scale with text; app zoom scales everything.
-- On macOS the traffic lights follow app zoom: `appearance.ts` sends `TRAFFIC_LIGHTS × zoom` to
-  `set_traffic_light_inset`, and `src-tauri/src/traffic_lights.rs` re-applies it after AppKit relayouts.
-  The header's left inset is `titlebarInsetLights(zoom)`, so the gap after the lights stays fixed.
-  `tauri.conf.json` no longer sets `trafficLightPosition`; tao would re-pin it on every redraw.
-- `--font-sans` and `--font-mono` may be overridden at runtime, but only with the six
-  bundled families listed in `src/lib/appearance.ts`.
+- `--font-sans` and `--font-mono` may be overridden at runtime, but only with the bundled families.
 - The terminal family follows the Code font selection.
 - No system fonts are allowed.
 
@@ -595,14 +590,6 @@ clearest symptom). This ADR is the answer key: it is a description of a
 converged app, not a proposal, and every claim above was checked against the
 current tree at the file:line cited rather than transcribed from an
 implementation plan.
-
-`CheckStatus::Warn` (`src-tauri/src/commands/projects.rs:109-121`) is worth
-one line here even though it's a backend, not a visual, change: the same
-pass removed the four global `binary.*` health checks from the per-project
-`ProjectSettingsDialog` (they duplicated Settings → Binaries and never
-varied by project), which took `Warn`'s only constructor with it. The variant
-stays, `#[allow(dead_code)]`, because it's part of the specta-exported
-`CheckStatus` binding the frontend still switches on.
 
 ## Consequences
 
@@ -697,11 +684,8 @@ other animated property still repaints on the main thread each frame.
   `HyprlayerMark` is its own `<svg>`.
 - **No motion in text.** Streaming text shows as it arrives, a running clock ticks once a
   second (`formatRunningElapsed`), and a new tab title fades in rather than typing out.
-- **Endless indicators** also pause while the window is in the background
-  (`data-window-blurred`), and hold a static look where the GPU renderer is off
-  (`data-still-motion`, set from `src-tauri/src/webkit_env.rs`).
-- **Nothing enforces this.** `src/lib/animationPolicy.test.ts` did until the unit tests went
-  (2026-12-12); with Tauri retired it stays a review rule.
+- **Endless indicators** also pause while the window is in the background.
+- **Review rule.** Motion limits stay a review rule for `hyprlayer-ui` and `hyprlayer-desktop`.
 
 ### Workshop: three-pane shell (2026-10)
 
@@ -771,15 +755,6 @@ other animated property still repaints on the main thread each frame.
 
 ### Native alerts (2026-10-16)
 
-- **None.** Confirms, warnings and messages are `ConfirmDialog` or `Dialog`: never
-  `@tauri-apps/plugin-dialog`'s `confirm`, `ask` or `message`, and never `app.dialog()` in Rust.
-  The file and folder pickers (`open`, `save`) are not alerts.
-- **Enforced twice.** ESLint's `no-restricted-imports` bans those three imports, and the main
-  window's capability grants only `dialog:allow-open` and `dialog:allow-save`, so the webview cannot
-  raise a message box past the lint either. A launch that cannot connect opens into `HostsDialog`'s
-  recovery screen, `runtime_in_use` included (ADR-0009).
-- **`useConfirm`** (`ui.tsx`) replaces an awaited `confirm()`: render the `dialog` it returns, then
-  `await confirm({ title, message, confirmLabel, confirmVariant })`. Only the confirm button answers
-  `true`; Cancel, Escape, the backdrop, a newer request and unmounting answer `false`. The confirm
-  button takes focus, as the native default button did, and focus returns to a keyboard user on
-  close. Destructive confirms take `danger`.
+- **None.** Confirms, warnings and messages are in-app `Dialog` / confirm modals — never OS
+  native alert/message boxes. File and folder pickers (`open`, `save`) are not alerts. A launch
+  that cannot connect opens into the hosts recovery dialog, `runtime_in_use` included (ADR-0009).

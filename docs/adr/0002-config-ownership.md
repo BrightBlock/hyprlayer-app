@@ -47,12 +47,9 @@ sentinels, unsafe charset) and reads the created entry back from the config the 
   compared against the CLI's own `agentsInstalledSha` — not a new exception to the
   single-writer rule.
 
-  The fetch used to live in `src-tauri/src/commands/agents.rs` because ADR-0001 kept core
-  dependency-light. ADR-0008 reverses that: core owns `reqwest` and every service's network
-  calls, and the desktop shell no longer has an HTTP client of its own — `tauri-plugin-updater`
-  still reaches the network from inside the shell, as a carve-out ADR-0008 keeps there
-  deliberately. Where the probe runs does not change what it does — it still writes nothing
-  and reads no config.
+  Core owns `reqwest` and every service's network calls, and the desktop shell has no
+  general-purpose HTTP client of its own (only the self-updater reaches the update feed
+  from `hyprlayer-client`). The probe writes nothing and reads no config.
 
   The split is not an optimisation: 1.6.0's `AgentTool::install` records `fetch_master_sha()`
   as `agentsInstalledSha` regardless of which release asset it unpacked, so there the SHA

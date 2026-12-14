@@ -169,8 +169,8 @@ out.append(zone(KX, RY, KW, RH, "Client", "the desktop", BLUE))
 ky = RY + 66
 for tag, title, lines, kind in [("tokio task", "read_loop", ["split by", "stream id"], "task"),
                                 (None, "EventStream", ["unbounded", "per stream"], "plain"),
-                                ("tokio task", "pump", ["forward to", "the Channel"], "task"),
-                                (None, "xterm.js", ["Tauri", "Channel"], "plain")]:
+                                ("tokio task", "stream", ["feed", "FrameScreen"], "task"),
+                                (None, "GPUI Grid", ["ghostty-vt", "viewport"], "plain")]:
     s, h = unit(KX + 14, ky, KW - 28, tag, title, lines, BLUE, kind=kind)
     out.append(s)
     if ky + h + 22 < RY + RH - 20:

@@ -1,10 +1,9 @@
 # Releasing the desktop app
 
-The GPUI desktop (`crates/hyprlayer-desktop`) replaces the Tauri app under the Tauri app's names: the same
-bundle id, install dirs, Linux package, AUR package, cask and `updates/latest.json`. Its first stable
-release is the switch. Tauri users update to it through their own updater or package manager, with no
-bridge release. Tauri 0.9.4 adds the way to try its release candidates early: the Dev channel in its
-settings reads `rc.json`, so publish 0.9.4 before the first rc. Every user-facing name lives in
+The GPUI desktop (`crates/hyprlayer-desktop`) ships under the product names in
+`packaging/desktop/names.env`: the same bundle id, install dirs, Linux package, AUR package,
+cask, and `updates/latest.json` used by 0.9.x installs so existing users upgrade in place
+through their updater or package manager. Every user-facing name lives in
 `packaging/desktop/names.env`.
 
 One command does the work, from the release Mac, in a terminal or over plain ssh:
@@ -19,14 +18,10 @@ cargo xtask release resume          # carry on a release that stopped, from the 
 `cargo xtask help` lists every command and every variable it reads. The one-time setup of the Mac is
 [Release configuration](#release-configuration).
 
-**After the first desktop stable, never run `scripts/release.sh` or `scripts/release-local.sh`.** They
-would publish a Tauri build to `updates/latest.json`. `scripts/release.sh` refuses once a `v*` tag at or
-above 0.10.0 exists, and `release-local.sh` only publishes a tag `release.sh` made.
-
 ## Versions and channels
 
 The desktop crate has its own version line, apart from the workspace's, starting at `0.10.0-rc.1`.
-Tags are `v<version>`, shared with the Tauri line's past tags, and the newest one decides the next cut.
+Tags are `v<version>`, continuing from the 0.9.x tags, and the newest one decides the next cut.
 
 | Where | A release candidate is spelled |
 | --- | --- |
@@ -109,13 +104,14 @@ To see a draft without cutting anything:
 cargo xtask --dry-run changelog-entry 9.9.9 --since v0.9.4   # add --promote to condense rc entries
 ```
 
-Then it runs `cargo xtask lint` (no unit tests, the private-names check and `check-server-compat`) and the
+Then it runs `cargo xtask lint` (no unit tests, the private-names check, `affected.toml`, and `check-server-compat`) and the
 gate (`cargo xtask gate` runs it alone): `cargo fmt --check`, clippy for `hyprlayer-client`, `hyprlayer-ui`
 and `hyprlayer-desktop`, one `cargo nextest run` of hyprlayer-e2e's scenarios with the container tier and the
-desktop's ssh sign-in (so it needs Docker), a `packaged` build check, and the GPUI E2E scenarios. Tauri stays
-out. Every check and test tier runs to the end whatever the others did (the nextest runs take
-`--no-fail-fast`), and the gate then fails naming each one that failed, so one attempt shows every failing
-test; only a build the tiers need stops it early. One gate runs per host at a time, Tauri's `scripts/gate-lock.pl` included: a second one exits at once
+desktop's ssh sign-in (so it needs Docker), a `packaged` build check, and the GPUI E2E scenarios. Every check
+and test tier runs to the end whatever the others did (the nextest runs take `--no-fail-fast`), and the gate
+then fails naming each one that failed, so one attempt shows every failing test; only a build the tiers need
+stops it early. One gate runs per host at a time (`scripts/gate-lock.pl` shares the same lock): a second one
+exits at once
 with the running gate's pid; re-run it once that gate finishes. On the Mac the gate runs on the Linux test
 host (`GATE_HOST=local` runs it here): xtask checks that host's gate lock is free, copies the tree there with
 rsync (git's tracked and unignored files, pruning the rest but the host's own builds) and runs `cargo xtask
@@ -152,7 +148,7 @@ ships that server.
 
 ## Server releases
 
-The desktop pipeline owns `server-v*` now that Tauri releases stop. The server keeps its own version
+The desktop pipeline owns `server-v*`. The server keeps its own version
 (ADR-0009) and never takes a release candidate. When `crates/hyprlayer-server`'s version has no tag yet,
 the cut tags `server-v<version>` on the release commit. That release, rc or stable, then publishes the
 server's GitHub release (never marked latest) with all three binaries and `hyprlayer-server-sha256sums.txt`,
@@ -173,9 +169,9 @@ resume` (or the same `release` command again) skips them and starts where it sto
    ([RELEASING.md](RELEASING.md#build-containers)). It builds the macOS leg here, Developer ID signed, with the app and the dmg
    each notarized and stapled. `cargo xtask build <linux|windows>` and `cargo xtask build-macos` build one
    leg alone;
-2. minisigns the updater tarball and the setup exe with the updater key, as `tauri signer sign` does (the
-   same minisign crate and version, the same comments, base64 like Tauri's `.sig`), and stops if the key
-   is not the one the apps trust. `cargo xtask sign-updater <file>` signs one by hand;
+2. minisigns the updater tarball and the setup exe with the updater key (base64-encoded minisign
+   signature over BLAKE2b-512 into `<file>.sig`), and stops if the key is not the one the apps trust.
+   `cargo xtask sign-updater <file>` signs one by hand;
 3. writes `updates/latest.json` or `updates/rc.json` and `changelog.json` into a clone of the website;
 4. pushes main, the tag and a new `server-v` tag in one atomic push ([When main moves](#when-main-moves));
 5. creates the GitHub release (`--prerelease` for an rc), and the server's when it is new;
@@ -192,8 +188,7 @@ release, its gate and its lint (`cargo xtask lint`) are Rust and shell.
 xtask drives everything outside the containers and the Windows hosts itself: the builder images, the
 containers, the ssh and scp to the Windows hosts, the checksums. The scripts inside the images
 (`scripts/builders/<platform>/`), the PowerShell halves on Windows (`compile-native.ps1`, `windows-host.ps1`)
-and the smoke test's in-container `smoke-linux-host.sh` stay as they are. `scripts/builders/run.sh`,
-`compile-native.sh` and `smoke/windows.sh` remain for Tauri's release. The Windows ssh connections never share
+and the smoke test's in-container `smoke-linux-host.sh` stay as they are. The Windows ssh connections never share
 a ControlMaster, whose keepalives would come from another ssh. Whatever stops a run, a failure or SIGHUP,
 SIGINT or SIGTERM, it removes its containers (they carry a `hyprlayer-builder.run` label), kills its build
 on the Windows build host, deletes its temporary files, puts back the Windows test host's install, and locks
@@ -212,8 +207,7 @@ another; a rejected one prints Apple's log. So a release that failed halfway is 
 
 The manifest's platforms are `darwin-aarch64` and `windows-x86_64` with their signatures, and
 `linux-x86_64-deb` and `linux-x86_64-rpm`, which the app reads for its update notice. The Linux entries
-carry an empty `signature`: Tauri's updater rejects a whole manifest with any platform lacking one, and
-Tauri builds read `latest.json` until their users move over.
+carry an empty `signature` so 0.9.x installs reading `latest.json` accept the manifest.
 
 **Windows signing.** With none of the six variables set, a release candidate builds Windows unsigned and
 warns. A stable release stops before building anything, because everyone on Windows would update to a build
@@ -277,7 +271,7 @@ and this repo (it reads origin's tags). The version may be written with or witho
 1. takes the previous release's manifest from the website's git history, byte for byte, so nothing is built
    or signed again, and checks that its assets are still downloadable. The first release candidate has none
    before it, so `rc.json` is removed;
-2. drops the retracted version from the website's `changelog.json`, which the home page banner and Tauri's
+2. drops the retracted version from the website's `changelog.json`, which the home page banner and 0.9.x
    Linux builds read, and adds it to `updates/retracted.json`. The repo's `changelog.json` is history and
    stays as it is: a release leaves retracted entries out of what it uploads, and refuses to publish a
    retracted version again;
@@ -294,8 +288,7 @@ stopped halfway), or must not come back, pass `--skip <version>`. A run whose pu
 deployment did not is re-run as is.
 
 **Nobody is downgraded.** Every app installs only a version above its own: the GPUI client
-(`hyprlayer-client`'s `update/offer.rs`), Tauri's updater on macOS and Windows, and Tauri's Linux builds
-reading the changelog. An app already on the retracted release sees the lower manifest and reports it is up
+(`hyprlayer-client`'s `update/offer.rs`) and 0.9.x installs on macOS, Windows, and Linux. An app already on the retracted release sees the lower manifest and reports it is up
 to date. A removed `rc.json` reads as no candidate. An app that had already found the retracted release can
 still install it until it checks again. So retracting stops the spread; **to fix those who have it, publish a
 higher version.** Cut it from the fix, and do not `promote` a retracted candidate.
@@ -328,7 +321,8 @@ refuses a secret file others can read. A CI runner sets the same variables from 
 | `release.env` | `KEY=value` lines for the variables below; the environment wins over it |
 | `gh-token` | the GitHub token the release pushes with (GH_TOKEN); git gets it through `gh auth git-credential`, never osxkeychain |
 | `keychain-password` | the release keychain's password, random |
-| `AuthKey_<APPLE_API_KEY>.p8` | the App Store Connect API key (`~/.tauri/` is still read when it is not here) |
+| `AuthKey_<APPLE_API_KEY>.p8` | the App Store Connect API key |
+| `hyprlayer_updater.key` | the updater's minisign private key (override with `HYPRLAYER_UPDATER_KEY_PATH` or `HYPRLAYER_UPDATER_KEY`) |
 
 | Variable | Needed for | What |
 | --- | --- | --- |
@@ -339,7 +333,8 @@ refuses a secret file others can read. A CI runner sets the same variables from 
 | `GH_TOKEN` | a release, a retract | a token that can push to the releases, website and tap repos (`gh-token` sets it) |
 | `HYPRLAYER_AUR_MAINTAINER` | optional | the AUR packages' `# Maintainer:` line, as `Name <address>` |
 | `HYPRLAYER_RELEASE_AUTHOR_NAME`, `HYPRLAYER_RELEASE_AUTHOR_EMAIL` | optional | the website, tap and AUR commits' author; git's own without them |
-| `TAURI_SIGNING_PRIVATE_KEY_PATH` or `TAURI_SIGNING_PRIVATE_KEY` | optional | the updater key, as a file or its text; `~/.tauri/hyprlayer_updater.key` by default |
+| `HYPRLAYER_UPDATER_KEY_PATH` or `HYPRLAYER_UPDATER_KEY` | optional | the updater key, as a file or its text; `<config dir>/hyprlayer_updater.key` by default |
+| `HYPRLAYER_UPDATER_KEY_PASSWORD` | optional | password for an encrypted updater key |
 | the six `AZURE_*` / `HYPRLAYER_SIGNING_*` | a stable release | Authenticode for Windows ([setup](RELEASING.md#windows-authenticode-through-azure-artifact-signing)) |
 | `HYPRLAYER_RELEASE_CONFIG`, `HYPRLAYER_RELEASE_KEYCHAIN` | optional | the config dir and the release keychain, moved |
 | `HYPRLAYER_NOTARY_TIMEOUT` | optional | how long one run waits on Apple's notary (default 2h) |
@@ -365,7 +360,7 @@ Set it up once, on the Mac, at its desk:
 2. Run, with the `.p12`'s password in `HYPRLAYER_P12_PASSWORD` or typed when asked:
 
    ```sh
-   cargo xtask setup-mac-signing --p12 <file>.p12 --notary-key ~/.tauri/AuthKey_<id>.p8 \
+   cargo xtask setup-mac-signing --p12 <file>.p12 --notary-key /path/to/AuthKey_<id>.p8 \
      --issuer <issuer id> --website-repo <owner/name> --gh-account <publishing account>
    ```
 
@@ -380,24 +375,21 @@ Set it up once, on the Mac, at its desk:
 4. From an ssh session, run `cargo xtask preflight rc`: the signing, notary and gh lines should pass.
 
 
-## The switch from Tauri
+## Upgrading from 0.9.x installs
 
-What each Tauri install does at the first desktop stable:
+What each existing 0.9.x install does at the first 0.10.0 stable:
 
 | Install | What happens |
 | --- | --- |
-| macOS | Tauri's updater reads `latest.json`, unpacks the tarball over `Hyprlayer.app` and relaunches `Contents/MacOS/Hyprlayer`, which is now the GPUI binary. Same bundle id and team, so permissions carry over. |
-| Windows | Tauri's updater runs the setup exe with `/P /R /UPDATE /ARGS …`. The installer waits for `Hyprlayer.exe` to exit, installs over Tauri's dir and uninstall key, and relaunches. The GPUI updater runs it with the same flags. |
-| deb, rpm | Package `hyprlayer` upgrades in place: `/usr/bin/hyprlayer-server` and the Tauri desktop file go, `/usr/bin/Hyprlayer` stays as a link. |
+| macOS | The updater reads `latest.json`, unpacks the tarball over `Hyprlayer.app` and relaunches `Contents/MacOS/Hyprlayer`. Same bundle id and team, so permissions carry over. |
+| Windows | The updater runs the setup exe with `/P /R /UPDATE /ARGS …`. The installer waits for `Hyprlayer.exe` to exit, installs over the existing dir and uninstall key, and relaunches. |
+| deb, rpm | Package `hyprlayer` upgrades in place: `/usr/bin/hyprlayer-server` and the old desktop file go, `/usr/bin/Hyprlayer` stays as a link. |
 | AUR | `paru -Syu` takes the new `hyprlayer-desktop-bin`, which no longer conflicts with `hyprlayer-server`. |
 | Homebrew | The cask keeps `app "Hyprlayer.app"`, with `auto_updates true`. |
 
-Settings, projects, hosts and the running server carry over, since both apps use the same per-identifier
-dirs. The webview's own state (theme, zoom, dismissed tours) does not, and the release notes should say so.
+Settings, projects, hosts and the running server carry over, since both use the same per-identifier
+dirs. Previous client-local UI state (theme, zoom, dismissed tours) does not, and the release notes
+should say so.
 
-The first stable publish rewrites the cask from the template and empties `hyprlayer-desktop-bin`'s AUR
-repo of the Tauri package's unit file. The first rc publish creates `hyprlayer-desktop-rc-bin` on the AUR.
-
-Not testable before the real release: Tauri's own updater installing the GPUI build from the live
-`latest.json` (its endpoint and key are compiled in), notarization, and permissions carrying over on a
-signed bundle.
+The first stable publish rewrites the cask from the template and cleans `hyprlayer-desktop-bin`'s AUR
+repo of the old unit file. The first rc publish creates `hyprlayer-desktop-rc-bin` on the AUR.

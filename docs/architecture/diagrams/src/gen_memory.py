@@ -312,8 +312,8 @@ def architecture():
                      family=SANS, weight="600", anchor="start"))
     body.append(text(CX + 24, by + 55, "the save takes the same route, ending in save_project_memory_file",
                      size=12, fill=DIM, family=SANS, anchor="start"))
-    chain = [("useProjectMemory", "src/lib/queries.ts", BLUE),
-             ("list_project_memory", "src-tauri command", BLUE),
+    chain = [("ChangesAside", "hyprlayer-desktop", BLUE),
+             ("list_project_memory", "RpcClient call", BLUE),
              ("ListProjectMemory", "hyprlayer-server rpc", TEAL),
              ("project_memory", "WorkstreamService", TEAL),
              ("resolve · list_files", "claude::memory", TEAL)]

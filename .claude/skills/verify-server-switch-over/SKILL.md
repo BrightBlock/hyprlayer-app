@@ -123,8 +123,8 @@ numbers in findings 1–4 are at `70f3bc0e`.
    reads `Fit::Older` as outdated (supervisor.rs:236), and once `retry_after` passes
    (mod.rs:757, `RETRY` update.rs:25) it updates again. The handshake stops this loop
    between protocol versions (server lib.rs:751) but nothing stops it between release
-   versions. Two desktops at different versions on one profile (the Tauri app beside the
-   GPUI one) or on one host (two machines) are enough. An old desktop against a newer
+   versions. Two desktops at different versions on one profile (e.g. a dev build beside a
+   release build) or on one host (two machines) are enough. An old desktop against a newer
    server settles: it reads `Fit::Current` (server_version.rs:72) and never updates.
    **Fixed:** the swap record (`SpawnNewest`), and `may_update` declines to replace a
    version the record says was already replaced.

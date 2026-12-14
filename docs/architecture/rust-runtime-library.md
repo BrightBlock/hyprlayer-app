@@ -1,9 +1,10 @@
 # The `hyprlayer-core` runtime library
 
-The supported Rust API for embedding Hyprlayer without a webview. It is the
+The supported Rust API for embedding Hyprlayer. It is the
 facade ADR-0008 describes: `hyprlayer-models` (dependency-light contracts) →
 `hyprlayer-core` (all application logic, exposed through `HyprlayerRuntime`) →
-`hyprlayer-app` (Tauri transport and desktop carve-outs).
+`hyprlayer-server`, with the GPUI desktop (`hyprlayer-client → hyprlayer-ui →
+hyprlayer-desktop`) connecting as a client (ADR-0009, ADR-0013).
 
 `hyprlayer-server` is the one complete embedder: `crates/hyprlayer-server/src/lib.rs`
 opens, starts and shuts down a runtime on the paths it resolves, and every E2E
@@ -23,8 +24,8 @@ remotely as `ssh <host> hyprlayer-server relay`.
 
 What that consumer needed, and therefore what this surface gained:
 
-- **`RuntimeEnvironment::detect` and `RuntimePaths::detect`** (`env.rs`). A server
-  has no Tauri to hand it paths, so the desktop's resolution moved into core. It is
+- **`RuntimeEnvironment::detect` and `RuntimePaths::detect`** (`env.rs`). A standalone
+  server resolves its own profile paths, so path resolution lives in core. It is
   the one place core may read `dirs::`/`env::var_os` for those paths, and only an
   embedder at construction time may call it — see ADR-0009 on why that does not
   breach ADR-0008's hermeticity contract, whose subject is what core reads *during
@@ -777,9 +778,8 @@ The lifecycle-specific codes: `runtime_in_use`, `runtime_already_started`,
 
 ## Models
 
-`hyprlayer_core::models` is `hyprlayer-models` re-exported whole. Its `serde` is
-the only normal dependency, with `specta` optional (the desktop shell turns it
-on to derive TypeScript bindings). The principal durable values are also
+`hyprlayer_core::models` is `hyprlayer-models` re-exported whole. `serde` is
+its only dependency. The principal durable values are also
 re-exported at the core crate root for convenience: `Harness`, `PermissionMode`,
 `Stage`, `ProjectRecord`, `ProjectSource`, `RuntimeEvent`, `ScriptKind`,
 `Session`, `SessionEvent`, `SessionLogEntry`, `SessionState`, `Workstream`,

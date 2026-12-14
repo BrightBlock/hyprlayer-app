@@ -1,6 +1,6 @@
 ---
 name: verify-native-chat
-description: Model-check the native chat (composer) session protocol in TLA+ per provider (claude, codex app-server, OpenCode): messages reaching the harness exactly once, asks clearing, turns ending, interrupts, restart wakes, and a desktop converging on the event log. Use before merging a change to the desktop's session store, Tauri's src/features/session (sessionStore.ts's dispatch, applyEvent, handedBackBy, deliverMessage, steerMessage, stopSession, pullNow; transcriptSync.ts's route, mergeEntries; transcript.ts's asks) or GPUI's hyprlayer-desktop/src/features/session (store/: dispatch.rs's dispatch, apply_event; delivery.rs's hand_back, deliver_message, steer_message; restore.rs's attached, restore, resync; controls.rs's stop_session; sync.rs's pull_page, revised; mod.rs's unsent; sync.rs's route; model/; tab.rs's SessionTabs::close and SessionTab::build; kept.rs), and hyprlayer-client's session/transcript.rs, sync.rs (merge_entries); to claude/driver.rs (Inbox, send_user_turn, write_loop, read_and_wait) or claude/protocol.rs's control lines; codex/driver.rs or codex/protocol.rs's Translator (active_turn, requested_turn, steering, pending_approvals); opencode/driver.rs (Core's send/take/stop/resync, spawn_posts, read_back) or opencode/runtime.rs (spawn_sse, watch_exit); runtime/sessions/ service.rs (send, launch_driver, spawn_relay, list_turns), forwarder.rs, held.rs, delivery.rs, wake.rs; store/sessions.rs's settle_stale_sessions; WorkstreamService::archive; or forward_session; and whenever a message is lost or sent twice, an ask won't clear, a session stays working, or a restart wakes one it should not.
+description: Model-check the native chat (composer) session protocol in TLA+ per provider (claude, codex app-server, OpenCode): messages reaching the harness exactly once, asks clearing, turns ending, interrupts, restart wakes, and a desktop converging on the event log. Use before merging a change to the desktop's session store in hyprlayer-desktop/src/features/session (store/: dispatch.rs's dispatch, apply_event; delivery.rs's hand_back, deliver_message, steer_message; restore.rs's attached, restore, resync; controls.rs's stop_session; sync.rs's pull_page, revised; mod.rs's unsent; sync.rs's route; model/; tab.rs's SessionTabs::close and SessionTab::build; kept.rs), and hyprlayer-client's session/transcript.rs, sync.rs (merge_entries); to claude/driver.rs (Inbox, send_user_turn, write_loop, read_and_wait) or claude/protocol.rs's control lines; codex/driver.rs or codex/protocol.rs's Translator (active_turn, requested_turn, steering, pending_approvals); opencode/driver.rs (Core's send/take/stop/resync, spawn_posts, read_back) or opencode/runtime.rs (spawn_sse, watch_exit); runtime/sessions/ service.rs (send, launch_driver, spawn_relay, list_turns), forwarder.rs, held.rs, delivery.rs, wake.rs; store/sessions.rs's settle_stale_sessions; WorkstreamService::archive; or forward_session; and whenever a message is lost or sent twice, an ask won't clear, a session stays working, or a restart wakes one it should not.
 ---
 
 # Verify the native chat
@@ -18,8 +18,8 @@ the same) and the same rule names, so each rule is checked per provider.
   `lifecycle`, held echoes), `write_loop` and `read_and_wait`; the claude
   process (its stdin, its queue of messages sent mid-turn, its asks, its
   exit, and the `control_cancel_request` and tool result it writes when it
-  settles an ask itself); `spawn_relay` and the forwarder actor; and one
-  desktop's session store, `sessionStore.ts` or the GPUI client's `store/`
+  settles an ask itself); `spawn_relay` and the forwarder actor; and the
+  desktop's session store in `crates/hyprlayer-desktop/src/features/session/store/`
   (direct sends, steered chips, the hand-back on
   exit, asks closed by an answer or by their tool's result, reloads, resume).
 - `CodexTurns.tla` covers one codex app-server session: `CodexDriver`'s
@@ -587,7 +587,7 @@ the subagent's (`Ask.owner`); OpenCode answers 404 to a reply under another.
     non-terminal lifecycle makes a detached tab check again and attach
     (`follow`). With either half undone the model fails the rule it covers.
     e2e: `gpui_session_restart`, which fails its last three guards without
-    the fix. Tauri's `onRevised` and `reattachSessions` have the same gap.
+    the fix.
 
 When one of these is fixed in the code, change the model to match, run
 `check.sh`, and change that rule's line in `expected.txt` to `PASS`.
@@ -640,14 +640,12 @@ When one of these is fixed in the code, change the model to match, run
 
 ## The GPUI client's desktop side
 
-Until G15 two desktops implement the models' desktop steps: the Tauri webview's
-`sessionStore.ts`, which the models follow, and the GPUI client's Rust port in
+The GPUI client implements the models' desktop steps in
 `crates/hyprlayer-desktop/src/features/session/` (pure steps in `store/` and
 `sync.rs` that return effects, run by `model/`) over `hyprlayer-client`'s
-`session/` reducer. The tables below cite both; a "GPUI" line number is at the
-Rust commit (the second `git diff` below). `store.rs`, `model.rs` and
+`session/` reducer. `store.rs`, `model.rs` and
 `composer.rs` became the `store/`, `model/` and `composer/` directories in
-#349 (c50c3fd48), a move with no change to a modelled step. Where the port differs, walked
+#349 (c50c3fd48), a move with no change to a modelled step. Key details walked
 against the models at that commit:
 
 - A send while a resume is in flight waits for the stream to attach
@@ -672,7 +670,7 @@ against the models at that commit:
   lands after the sends: the server answers the resume before it replays, and
   marks no end to the replay. The models' `ClientResume` and `Reopen` are one
   step each, so that window is outside them for both clients.
-- A closed tab ends its session, as Tauri's `endOrDetach` does: `SessionTabs::close`
+- A closed tab ends its session: `SessionTabs::close`
   (tab.rs:108) kills it through the server (`Shared::end`, 198), and `tab.archive`
   also archives it, retrying while the server reports it busy. An agent-spawned
   session detaches, as does one the tab adopted (`TabSpec.adopted`: running before
@@ -686,8 +684,7 @@ against the models at that commit:
   to `native-unsent.json` (`Kept`, kept.rs) after every step and the open read
   (`SessionModel::keep_unsent`, model/actions.rs:495), dropping them once both lists are empty, and
   `Desktop`'s quit handler flushes a pending write. A close of either kind
-  leaves that copy, as Tauri's `closeShell` leaves the `localStorage` key. As
-  `unsentFromLastLoad`, the session's next tab (`SessionTab::open`, tab.rs:800,
+  leaves that copy. The session's next tab (`SessionTab::open`, tab.rs:800,
   after a close, a relaunch or a failed open) hands the saved sends to `restore`
   (store/restore.rs:127) in `Meta.unsent`, whose `settle_folded` settles each against
   the folded log. That is `ClientRestart`, which `NoLostUserMessage` covers. A
@@ -708,8 +705,7 @@ against the models at that commit:
   does. It dispatches the new stream's frames, whose `Rewound` boundary routes
   to a reset and a whole reload, and resolves the waiting sends. A failure is
   a failed restart (`attach_failed`, attempt 0). Rewinding to the first message
-  ends the session and unbinds the tab (`SessionTab::reset`); Tauri only
-  unbinds it.
+  ends the session and unbinds the tab (`SessionTab::reset`).
 
 ## Does a change touch the verified code?
 
@@ -740,15 +736,6 @@ git diff --stat ad230052d7b44842c25a5e50485f38dd185bb54b -- \
   crates/hyprlayer-core/src/runtime/agent_control/leads.rs \
   crates/hyprlayer-core/src/runtime/agent_control/prompts.rs \
   crates/hyprlayer-server/src/streams.rs \
-  src/features/session/sessionStore.ts \
-  src/features/session/transcriptSync.ts \
-  src/features/session/transcript.ts
-```
-
-and, for the GPUI client, against the same commit:
-
-```sh
-git diff --stat ad230052d7b44842c25a5e50485f38dd185bb54b -- \
   crates/hyprlayer-desktop/src/features/session/store \
   crates/hyprlayer-desktop/src/features/session/sync.rs \
   crates/hyprlayer-desktop/src/features/session/model \
@@ -1127,5 +1114,5 @@ wrong: fix the action, re-run, and say what you changed.
    confirmed the models describe it. The Rust commit moves the same way, for
    the GPUI client's files.
 
-Last confirmed against: `ad230052d7b44842c25a5e50485f38dd185bb54b`, the Tauri and server side and the GPUI
+Last confirmed against: `ad230052d7b44842c25a5e50485f38dd185bb54b`, the server side and the GPUI
 client's desktop side alike.
