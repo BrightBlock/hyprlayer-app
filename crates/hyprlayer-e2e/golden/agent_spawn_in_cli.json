@@ -45,7 +45,7 @@
           "ok": true
         }
       ],
-      "step": "read_prompt shows a PTY child's permission prompt as the screen draws it"
+      "step": "read_prompt shows a PTY child's permission prompt as its hook holds it"
     },
     {
       "guards": [
@@ -69,9 +69,10 @@
             "again": "prompt_answered",
             "answered": "\"answered\"",
             "idle": true,
+            "keyless": true,
             "ran": true
           },
-          "guard": "the answer lands as Enter on Yes, the approved tool's hooks idle the agent, and a second answer finds it already answered",
+          "guard": "the answer reaches the held hook as allow with no key typed, the approved tool's hooks idle the agent, and a second answer finds it already answered",
           "ok": true
         }
       ],
@@ -99,7 +100,7 @@
             "denied": true,
             "settled": true
           },
-          "guard": "the cursor moves to No before Enter, and the agent leaves awaiting_permission",
+          "guard": "the deny reaches the held hook, and the agent leaves awaiting_permission",
           "ok": true
         }
       ],
@@ -127,7 +128,7 @@
           "ok": true
         }
       ],
-      "step": "the spawner answers its PTY child's question"
+      "step": "the spawner answers its PTY child's question, which no hook holds"
     },
     {
       "guards": [

@@ -27,10 +27,11 @@
         {
           "evidence": {
             "lastHook": "PreToolUse exit=0",
+            "released": true,
             "state": "idle",
             "stopped": "\"stopped\""
           },
-          "guard": "with no hook after the Esc, the agent's input box on screen settles it idle",
+          "guard": "with no hook after the Esc, the agent's input box on screen settles it idle, which lets go of a held ask's hook",
           "ok": true
         },
         {
@@ -57,11 +58,12 @@
         },
         {
           "evidence": {
-            "lastHook": "PermissionRequest exit=0",
+            "lastHook": "PermissionRequest held",
+            "released": true,
             "state": "idle",
             "stopped": "\"stopped\""
           },
-          "guard": "with no hook after the Esc, the agent's input box on screen settles it idle",
+          "guard": "with no hook after the Esc, the agent's input box on screen settles it idle, which lets go of a held ask's hook",
           "ok": true
         },
         {
@@ -94,9 +96,10 @@
         {
           "evidence": {
             "afterBoth": "working",
-            "afterOne": "awaiting_permission"
+            "afterOne": true,
+            "released": true
           },
-          "guard": "the first answer leaves it asking, the second reads working",
+          "guard": "the first answer leaves it asking, the second reads working, and both asks' held hooks end",
           "ok": true
         }
       ],

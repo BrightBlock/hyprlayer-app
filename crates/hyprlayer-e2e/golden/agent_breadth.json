@@ -152,13 +152,13 @@
         {
           "evidence": {
             "banner": true,
-            "echoedMessage": true,
             "escapes": false,
+            "inputBox": true,
             "spaced": true,
             "title": false,
-            "widest": 124
+            "widest": 120
           },
-          "guard": "the agent's colored banner reads as plain text, its column moves as spaces up to the terminal's edge, with no escape sequence or title left",
+          "guard": "the agent's colored banner reads as plain text in its history, its column moves as spaces up to the terminal's edge, with no escape sequence or title left, down to the input box it draws now",
           "ok": true
         },
         {

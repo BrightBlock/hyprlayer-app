@@ -27,7 +27,7 @@ use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
 use hyprlayer_e2e::{
     Journey, Request, RuntimeEvent, Sandbox, Server, Value, events_until, eventually, json,
-    server_binary, text,
+    keystrokes, server_binary, text,
 };
 use hyprlayer_proto::WireError;
 use hyprlayer_server::client::{EventStream, RpcClient, TerminalStream};
@@ -336,7 +336,11 @@ async fn agent_control_read() {
         roles == ["user", "assistant"] && text(&turns, "/1/text") == "counter is 1",
         json!({ "roles": roles, "reply": text(&turns, "/1/text") }),
     );
-    type_line(&c, &pty, "hello-from-the-desktop").await;
+    // read_terminal reads the screen as drawn, and the stub repaints its box after each line, so the
+    // line is checked while it still sits in the input box, then sent.
+    c.terminal_write(pty.clone(), keystrokes("hello-from-the-desktop"))
+        .await
+        .expect("terminal_write");
     let mut screen = String::new();
     for _ in 0..300 {
         let read = mcp
@@ -348,6 +352,9 @@ async fn agent_control_read() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    c.terminal_write(pty.clone(), keystrokes("\r"))
+        .await
+        .expect("terminal_write");
     j.guard(
         "read_terminal returns the PTY agent's screen, without escape codes",
         screen.contains("hello-from-the-desktop") && !screen.contains('\x1b'),
