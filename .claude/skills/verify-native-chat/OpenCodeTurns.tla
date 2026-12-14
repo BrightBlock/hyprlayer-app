@@ -5,7 +5,7 @@
    cancels) and its filter task over the server's event stream (Core::take: inbox delivered
    and cancelled, a run's start and end, asks; the read-back after a gap in the stream), OpenCode
    itself (its inbox, runs, asks, death), the relay and the forwarder actor, and one desktop's
-   sessionStore, which steers a message sent mid-turn. The relay, actor and desktop steps are
+   session store, which steers a message sent mid-turn. The relay, actor and desktop steps are
    SessionTurns' (claude); SKILL.md maps every action to the code. *)
 EXTENDS Integers, Sequences, FiniteSets
 
@@ -98,7 +98,7 @@ SendServer(m) ==
   /\ ocDelivered' = ocDelivered \ {m}
   /\ woken' = woken \ {m} /\ posted' = posted \ {m} /\ stopTargets' = stopTargets \ {m}
 
-\* The composer steers OpenCode: mid-turn its message goes out at once (`steerMessage`) and stays
+\* The composer steers OpenCode: mid-turn its message goes out at once (`steer_message`) and stays
 \* `unechoed` until its echo; a handed-back one is sent again once the view is idle.
 ClientSend(m) ==
   /\ m \in Composer /\ vLive /\ sends[m] < 2
@@ -555,7 +555,7 @@ RelayResend ==
                    live, inTurn, nextTurn, stored, failed, held, dropped, viewVars, ruleVars>>
 
 \* The attach's reply says whether the forwarder's turn is open (turn_started_at); the view
-\* shows it working unless an ask parks it, as restoredView does.
+\* shows it working unless an ask parks it, as restored_view does.
 ClientReload ==
   /\ vLive /\ live
   /\ vOpen' = pending \cap stored

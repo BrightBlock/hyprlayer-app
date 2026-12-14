@@ -6,15 +6,15 @@ description: Model-check a project's Lead seat with TLA+. Checks which Lead row 
 # Verify Lead handoff
 
 Each project has one Lead seat. The code decides who sits with `sitting_lead`
-(`leads.rs:551`): of the Lead rows that are neither archived nor taken over from
+(`leads.rs:592`): of the Lead rows that are neither archived nor taken over from
 (`replaced_leads`), the one with the latest `started_at`. When the next message
 finds that row on an engine other than the Lead engine setting, `deliver_lead`
-(`leads.rs:338`) starts a new row on the configured engine and, in the same
+(`leads.rs:339`) starts a new row on the configured engine and, in the same
 transaction, marks the old one person-stopped and moves its agents, worktrees and
 held reports across, then launches. A row on the wrong engine that never ran is
 retired first and the seat goes back to the Lead it took over from. With no Lead
 sitting, the new row takes over from the newest archived Lead that still holds
-something (`archived_lead`, `:558`). `LeadHandoff.tla` models one project's Lead rows through those steps and
+something (`archived_lead`, `:599`). `LeadHandoff.tla` models one project's Lead rows through those steps and
 everything else that touches them.
 
 ## The rules
@@ -61,7 +61,7 @@ a person stopping a Lead, a Lead spawning an agent, and an agent reporting.
 |---|---|---|
 | `current-calm` | nothing | all PASS |
 | `current-launchfail` | launch failures with the server up | all PASS |
-| `current-resume` | a person reopening any Lead's chat and sending to it | all PASS |
+| `current-resume` | a person reopening any Lead's chat and sending to it, or restarting the Lead that sits | all PASS |
 | `current-resume_launchfail` | both | all PASS |
 | `current-archive` | a person or an agent archiving an exited Lead (a running one is refused) | FAIL `HoldingsFollowSeat` only: the gap before the next message (finding A, by design) |
 | `current-archive_launchfail` | archiving and launch failures | FAIL `HoldingsFollowSeat` only (finding A) |
@@ -70,7 +70,7 @@ a person stopping a Lead, a Lead spawning an agent, and an agent reporting.
 | `archive_live-archive` | a running Lead can be archived, as before the fix | FAIL `OneLiveLead`, `SeatedLeadHolds` |
 | `no_adopt-archive` | a new Lead takes over nothing from an archived one, as before the fix | FAIL `SeatedLeadHolds` |
 | `no_retire-resume_launchfail` | a failed redirect leaves the replaced row running and unmarked, as before the fix | FAIL `OneLiveLead`, `SeatedLeadHolds` |
-| `keep_from-calm` | the old Lead is not stopped after a handoff (`leads.rs:440`) | FAIL `OneLiveLead` |
+| `keep_from-calm` | the old Lead is not stopped after a handoff (`leads.rs:427`) | FAIL `OneLiveLead` |
 | `no_move-calm` | `move_holdings` moves nothing (`lead_handoffs.rs:183`) | FAIL `HoldingsFollowSeat`, `SeatedLeadHolds` |
 | `split_start-crash` | the new row is written before the handoff, two awaits apart, as before the fix | FAIL `OneLiveLead`, `HoldingsFollowSeat`, `SeatedLeadHolds` |
 | `from_unlaunched-archive_launchfail` | a row that never ran on the wrong engine is handed over from, as before the fix | FAIL `NoUnaskedHandoff`, `HoldingsFollowSeat` |
@@ -91,21 +91,21 @@ are fixed and guarded by `from_unlaunched`, `split_start` and `drop_stopped`.
   message seats a Lead that takes over, the agents still belong to the archived row
   (`HoldingsFollowSeat`, by design: nothing seats a Lead without a message). A
   report that finds it `revive_session` refuses used to be dropped by `keep_notice`
-  (`runtime/agent_control/wake.rs:902`) if a person stopped that Lead, which the
+  (`runtime/agent_control/wake.rs:896`) if a person stopped that Lead, which the
   desktop's stop does. `keep_notice` now holds it for any Lead row, and the handoff
   moves held reports with the agents (`move_holdings`), so the next Lead to sit reads
   them (`ReportsKept`).
 - **B. A failed first start stayed seated.** A start with no Lead to take over from
-  is not undone when it fails (`leads.rs:451`), so its never-launched row sits and the
+  is not undone when it fails (`leads.rs:433`), so its never-launched row sits and the
   next message on the same engine retries it. If the setting changed meanwhile, the
   next message used to hand over from that row, a Lead that never ran
-  (`NoUnaskedHandoff`). `deliver_lead` now retires such a row (`retire`, `leads.rs:522`)
+  (`NoUnaskedHandoff`). `deliver_lead` now retires such a row (`retire`, `leads.rs:563`)
   and reads the seat again.
 - **C. A crash inside a handoff stranded the new row in the seat.** `prepare_start_with`
   inserted the new row, and only after two awaits did `hand_over_lead` mark the old row
   and move the holdings. After a crash the never-launched row sat while the old row held
   everything and, not person-stopped, was revived by a restart wake next to the new one.
-  `insert_started_session` (`store/sessions.rs:463`) now writes the row, its Lead mark
+  `insert_started_session` (`store/sessions.rs:451`) now writes the row, its Lead mark
   and the handoff in one transaction (`take_over`, `lead_handoffs.rs:139`). A crash
   after it leaves the new row seated and holding, which the next message launches, or
   retires if the setting has moved on.
@@ -116,30 +116,30 @@ Paths are under `crates/hyprlayer-core/src/` unless they name another crate.
 
 | Model | Code |
 |---|---|
-| `NewestLead` | `sitting_lead`, `runtime/agent_control/leads.rs:551` → `newest_lead` `:626` over `replaced_leads` (`store/lead_handoffs.rs:79`). `started_at` is `now_ms()` at insert (`store/sessions.rs:395`), so the latest row is the highest. |
+| `NewestLead` | `sitting_lead`, `runtime/agent_control/leads.rs:592` → `newest_lead` `:669` over `replaced_leads` (`store/lead_handoffs.rs:79`). `started_at` is `now_ms()` at insert (`store/sessions.rs:383`), so the latest row is the highest. |
 | `Successor`, `Replacement` | `lead_successor` and `lead_replacement`, `store/lead_handoffs.rs:106`, `:71` |
-| `Adoptee`, `Holds` | `archived_lead`, `leads.rs:558`; `lead_holds`, `lead_handoffs.rs:93` |
-| `MessageLead` | `message_lead`, `leads.rs:202` (seat at `:225`), under `lock_lead` (`:464`). `pc = "idle"` stands for the lock. |
-| `Deliver`, retire branch, `Redeliver` | `deliver_lead` `:358`–`:367`: a previous Lead on another engine with no conversation and no harness is retired (`retire`, `:522` → `retire_unlaunched_lead`, `lead_handoffs.rs:49`, one transaction: the handoff into it taken back, the row archived), then the seat is read again (`:366`). |
-| `Deliver`, resume branch | `deliver_lead` `:369`–`:381` → `resume_exited_lead` (`:439`). The relaunch with `resume: true` (`:460`) clears person_stopped (`sessions/service.rs`, `launch_driver`). |
-| `Deliver`, new-row branch | the takeover source (`:402`), `prepare_start_with` (`:408` → `sessions/service.rs:1676`) → `insert_started_session` (`store/sessions.rs:463`): the row, its Lead mark and `take_over` (`lead_handoffs.rs:139`: the old row person-stopped, `move_holdings` `:183` moves agents, worktrees and hyprlayer's held reports, the record) in one transaction. `relink` (`:429`) changes no modeled state. |
+| `Adoptee`, `Holds` | `archived_lead`, `leads.rs:599`; `lead_holds`, `lead_handoffs.rs:93` |
+| `MessageLead` | `message_lead`, `leads.rs:203` (seat at `:226`), under `lock_lead` (`:505`). `pc = "idle"` stands for the lock. |
+| `Deliver`, retire branch, `Redeliver` | `deliver_lead` `:359`–`:368`: a previous Lead on another engine with no conversation and no harness is retired (`retire`, `:563` → `retire_unlaunched_lead`, `lead_handoffs.rs:49`, one transaction: the handoff into it taken back, the row archived), then the seat is read again (`:367`). |
+| `Deliver`, resume branch | `deliver_lead` `:369`–`:382` → `resume_exited_lead` (`:439`). The relaunch with `resume: true` (`:460`) clears person_stopped (`sessions/service.rs`, `launch_driver` :2325), under the row's op lock. |
+| `Deliver`, new-row branch | the takeover source (`:384`), `prepare_start_with` (`:390` → `sessions/service.rs:1674`) → `insert_started_session` (`store/sessions.rs:451`): the row, its Lead mark and `take_over` (`lead_handoffs.rs:139`: the old row person-stopped, `move_holdings` `:183` moves agents, worktrees and hyprlayer's held reports, the record) in one transaction. `relink` (`:411`) changes no modeled state. |
 | `MarkPrevStopped`, `MoveHoldings`, `TakeBack` | `split_start` only: the two writes and the two-step take back the code made before the transaction. |
-| `Launched` | `launch_and_converse` Ok at `leads.rs:438`, the stop of `handoff.from` at `:445`, `deliver_held_notices` at `:449`, and send_session_message's stop of the replaced row at `:319` unless the delivery seated it again (`:314`) |
-| `LaunchFailed` | `leads.rs:442` → `retire` (`:522`); a failure with no handoff undoes nothing (`:451`); send_session_message still stops the replaced row (`:319`) |
+| `Launched` | `launch_and_converse` Ok at `leads.rs:420`, the stop of `handoff.from` at `:427`, `deliver_held_notices` at `:431`, and send_session_message's stop of the replaced row at `:320` unless the delivery seated it again (`:315`) |
+| `LaunchFailed` | `leads.rs:424` → `retire` (`:563`); a failure with no handoff undoes nothing (`:433`); send_session_message still stops the replaced row (`:320`) |
 | `PersonResumes` | the client's ResumeSession, `hyprlayer-server/src/streams.rs:961` |
-| `PersonSends`, `Redirect` | `send_session_message`, `leads.rs:242`–`:332`: the seat (`:256`), the replaced row marked person-stopped before delivery (`:283`), delivery (`:289`), its stop on either outcome unless it sits again (`:314`). A plain send unarchives the row (`sessions/service.rs:381`). |
-| `Crash`, `RestartWake` | `settle_stale_sessions`, `store/sessions.rs:814`; `check` and `wake_one`, `runtime/sessions/wake.rs:159`, `:197` |
-| `ChangeSetting` | `set_lead_harness`, `leads.rs:136`, or the global harness it falls back to |
-| (no action) `RestartLead`, the reload | `restart_lead`, `leads.rs` (under `lock_lead`, the Lead that sits only), and the relaunch a send makes for changed rules (`live_on_current_settings`, `sessions/service.rs`). A running row relaunches in place under its op lock and the Lead lock every send to a Lead holds (`send_session_message`, `message_lead`, the notice `Waiter`'s `wait_out_lead_switch`): a stutter step when it comes back, `LeadExits` when its launch fails. An exited row resumes as `Deliver`'s resume branch does (`resume_exited_lead`). |
-| `PersonStops`, `LeadExits` | `stop_by_person`, `sessions/service.rs:651`; `kill_session`, `hyprlayer-server/src/dispatch.rs:1851` |
-| `Archive` | `set_archived`, `sessions/service.rs:809`, for a person (dispatch) or an agent (MCP `archive_agent`). A starting row is working (`store/sessions.rs:401`) and a running Lead is refused (`:817`). |
-| `LeadSpawns` | `hold_lead_seat`, `leads.rs:473` (`:487`) |
-| `ChildReports` | `Waiter::run`, `runtime/agent_control/wake.rs:950` (lock `:968`, successor `:977`) → `revive_with` `:1362` → `revive_session`, `runtime/agent_control/spawn.rs:534`; a refusal → `keep_notice` `:902` → `held::keep_for_relaunch`. `held` is the rows with such a report. |
+| `PersonSends`, `Redirect` | `send_session_message`, `leads.rs:243`–`:337`: the seat (`:258`), the replaced row marked person-stopped before delivery (`:286`), delivery (`:290`), its stop on either outcome unless it sits again (`:315`). A plain send unarchives the row (`sessions/service.rs:428`). |
+| `Crash`, `RestartWake` | `settle_stale_sessions`, `store/sessions.rs:826`; `check` and `wake_one`, `runtime/sessions/wake.rs:159`, `:197` |
+| `ChangeSetting` | `set_lead_harness`, `leads.rs:137`, or the global harness it falls back to |
+| `RestartLead`; (no action) the reload | `restart_lead`, `leads.rs:472`, under `lock_lead` (`:473`) and the row's op lock, for the Lead that sits only (`:485`). An exited row resumes on its own engine whatever the setting says (`resume_exited_lead` `:439`; the launch clears person_stopped and resends its held reports), which `RestartLead` models, under `Resumes`. A running row relaunches in place (`SessionService::restart_lead`, `sessions/service.rs:390`), as does a send that finds the rules changed (`live_on_current_settings`, `:292`), under its op lock and the Lead lock every send to a Lead holds (`send_session_message`, `message_lead`, the notice `Waiter`'s `wait_out_lead_switch`): a stutter step when it comes back, `LeadExits` when its launch fails. |
+| `PersonStops`, `LeadExits` | `stop_by_person`, `sessions/service.rs:698`; `kill_session`, `hyprlayer-server/src/dispatch.rs:1852` |
+| `Archive` | `set_archived`, `sessions/service.rs:856`, for a person (dispatch) or an agent (MCP `archive_agent`). A starting row is working (`store/sessions.rs:397`) and a running Lead is refused (`:864`). |
+| `LeadSpawns` | `hold_lead_seat`, `leads.rs:514` (`:528`) |
+| `ChildReports` | `Waiter::run`, `runtime/agent_control/wake.rs:944` (lock `:962`, successor `:971`) → `revive_with` `:1356` → `revive_session`, `runtime/agent_control/spawn.rs:536`; a refusal → `keep_notice` `:896` → `held::keep_for_relaunch`. `held` is the rows with such a report. |
 
 ## Bounds and what it leaves out
 
 - Bounds: 4 Lead rows, 1 child, 2 setting changes, 1 crash, both engines. The model
-  covers one project and its main workstream, with `settings.enabled` on.
+  covers one project and its Lead workstream (the one marked `lead`, never a user's in-place one), with `settings.enabled` on.
 - Each config turns on one or two actors. All actors at once (archives, crashes,
   launch failures and resumes) was about 126 million states and 9 minutes before
   the fixes, too slow for `check.sh`. TLC gives one path per rule, so a cause that
@@ -160,7 +160,7 @@ Paths are under `crates/hyprlayer-core/src/` unless they name another crate.
 Run this from the repo root and read anything it lists against the table above:
 
 ```sh
-git diff --stat 92678d90a6317e54aa7b7a9578d6b89cd56b3c10 -- \
+git diff --stat b1e24dfde9fc76f40b9d8eeb0de6b93bc0dba30b -- \
   crates/hyprlayer-core/src/runtime/agent_control/leads.rs \
   crates/hyprlayer-core/src/runtime/agent_control/wake.rs \
   crates/hyprlayer-core/src/runtime/agent_control/spawn.rs \
@@ -184,4 +184,4 @@ git diff --stat 92678d90a6317e54aa7b7a9578d6b89cd56b3c10 -- \
 4. Move the commit in the `git diff` above and the line below forward only once
    the model describes the code at the new commit.
 
-Last confirmed against: `92678d90a6317e54aa7b7a9578d6b89cd56b3c10`.
+Last confirmed against: `b1e24dfde9fc76f40b9d8eeb0de6b93bc0dba30b`.

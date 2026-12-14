@@ -34,8 +34,10 @@ CONSTANTS
     SvcRestartsCleanExit, \* mutation TRUE: it also restarts a server that stopped cleanly, as a swap stops it
     SvcFollowsSwap,     \* TRUE: its launcher is re-pointed with every swap record write, so it starts
                         \* what server_to_start would; FALSE: only when a desktop keeps the server it runs
-    OffStopsIfIdle      \* TRUE: turning autostart off removes the service and stops the server it
-                        \* started only through the server's idle check; FALSE: stops it outright
+    SvcOffStops,        \* TRUE: switching "Start servers at login" off stops the server the service
+                        \* started (systemctl disable --now, launchctl bootout); FALSE: it keeps running
+    OffStopsIfIdle      \* TRUE: that stop goes through the server's idle check (shutdown_when_idle)
+                        \* and is refused while an agent is in progress
 
 AppVer(c) == IF c = A THEN VerA ELSE VerB
 Max(x, y) == IF x > y THEN x ELSE y
@@ -67,14 +69,14 @@ VARIABLES
     svcStart,    \* the service is about to start its server: at boot, or after a crash it restarts
     boots,       \* reboots of the host
     crashes,     \* crashes of its server
-    svcOn        \* the service is installed: the person has not turned autostart off
+    svcOff       \* the person switched the service off: it is removed and starts nothing again
 
 srvVars   == <<srv, srvVer, stopping, newest, replaced, failed, kept>>
 envVars   == <<work, shell>>
 cliVars   == <<conn, ver, phase, held, announce>>
 cntVars   == <<updates, restarts>>
 ghostVars == <<killedWork, killedShell, badToast, deadEnd, reverted>>
-svcVars   == <<unit, svcRan, svcStart, boots, crashes, svcOn>>
+svcVars   == <<unit, svcRan, svcStart, boots, crashes, svcOff>>
 vars      == <<srvVars, envVars, cliVars, cntVars, ghostVars, svcVars>>
 
 Versions == {0, InitVer, VerA, VerB}
@@ -94,7 +96,7 @@ Init ==
     /\ killedWork = FALSE /\ killedShell = FALSE
     /\ badToast = FALSE /\ deadEnd = FALSE /\ reverted = FALSE
     /\ unit = InitVer /\ svcRan = FALSE /\ svcStart = FALSE /\ boots = 0 /\ crashes = 0
-    /\ svcOn = Service
+    /\ svcOff = FALSE
 
 (* is_idle, update.rs:75: no session working, starting or asking, no terminal *)
 (* agent at work, no running goal. Scripts and plain shells do not count.    *)
@@ -126,7 +128,7 @@ StopServer(confirmed) ==
     \* A clean exit: a service restarts it only if it restarts every exit.
     /\ svcStart' = (svcStart \/ (Service /\ svcRan /\ SvcRestartsCleanExit))
     /\ svcRan' = FALSE
-    /\ UNCHANGED <<srvVer, failed, kept, unit, boots, crashes, reverted, svcOn>>
+    /\ UNCHANGED <<srvVer, failed, kept, unit, boots, crashes, svcOff, reverted>>
 
 ServerExits == stopping > 0 /\ stopping' = stopping - 1
                /\ UNCHANGED <<srv, srvVer, newest, replaced, failed, kept, envVars, cliVars, cntVars,
@@ -208,7 +210,7 @@ Attach(c) ==
     /\ announce' = [announce EXCEPT ![c] = FALSE]
     /\ UNCHANGED <<srv, srvVer, stopping, newest, replaced, failed, envVars, phase, held, cntVars,
                    killedWork, killedShell, deadEnd, reverted, svcRan, svcStart, boots, crashes,
-                   svcOn>>
+                   svcOff>>
 
 (* connect for Target::Own on a server below MIN_SERVER_VERSION (connect_own):     *)
 (* replace_own_server stops it with no look at what runs. A host's relay refuses it *)
@@ -273,23 +275,22 @@ Reboot ==
     /\ srv' = "down" /\ stopping' = 0
     /\ work' = FALSE /\ shell' = FALSE
     /\ conn' = [d \in Clients |-> IF conn[d] = "attached" THEN "closed" ELSE conn[d]]
-    /\ svcRan' = FALSE /\ svcStart' = svcOn
+    /\ svcRan' = FALSE /\ svcStart' = ~svcOff
     /\ boots' = boots + 1
     /\ UNCHANGED <<srvVer, newest, replaced, failed, kept, ver, phase, held, announce, cntVars,
-                   ghostVars, unit, crashes, svcOn>>
+                   ghostVars, unit, crashes, svcOff>>
 
 (* The server dies on a signal. The service restarts it only if it started it    *)
-(* (Restart=on-abnormal, KeepAlive Crashed) and is still installed: a turned-off *)
-(* service's launcher is gone, so a unit or job still loaded starts nothing.     *)
+(* (Restart=on-abnormal, KeepAlive Crashed).                                     *)
 Crash ==
     /\ Service /\ srv = "up"
     /\ srv' = "down"
     /\ work' = FALSE /\ shell' = FALSE
     /\ conn' = [d \in Clients |-> IF conn[d] = "attached" THEN "closed" ELSE conn[d]]
-    /\ svcStart' = (svcStart \/ (svcRan /\ svcOn)) /\ svcRan' = FALSE
+    /\ svcStart' = (svcStart \/ svcRan) /\ svcRan' = FALSE
     /\ crashes' = crashes + 1
     /\ UNCHANGED <<srvVer, stopping, newest, replaced, failed, kept, ver, phase, held, announce,
-                   cntVars, ghostVars, unit, boots, svcOn>>
+                   cntVars, ghostVars, unit, boots, svcOff>>
 
 (* The service starts its launcher's target. While another server holds the      *)
 (* profile lock the start exits with runtime_in_use, which no service restarts,  *)
@@ -298,43 +299,45 @@ Crash ==
 ServiceStart ==
     /\ svcStart
     /\ svcStart' = FALSE
-    /\ IF svcOn /\ srv = "down" /\ (stopping = 0 \/ ~SpawnTakesLock) /\ UnitVer \notin {0, BadVer}
+    /\ IF srv = "down" /\ (stopping = 0 \/ ~SpawnTakesLock) /\ UnitVer \notin {0, BadVer}
        THEN /\ srv' = "up" /\ srvVer' = UnitVer /\ newest' = Max(newest, UnitVer)
             /\ svcRan' = TRUE
             /\ reverted' = (reverted \/ Reverts(UnitVer))
        ELSE UNCHANGED <<srv, srvVer, newest, svcRan, reverted>>
     /\ UNCHANGED <<stopping, replaced, failed, kept, envVars, cliVars, cntVars,
-                   killedWork, killedShell, badToast, deadEnd, unit, boots, crashes, svcOn>>
+                   killedWork, killedShell, badToast, deadEnd, unit, boots, crashes, svcOff>>
 
-(* Settings' switch turned off (Hosts::set_autostart, apply_autostart): the unit, *)
-(* plist or task goes (Autostart::apply's remove, or a host's off script), and    *)
-(* nothing starts the server again. With OffStopsIfIdle a server the service      *)
-(* started is stopped only by shutdown_when_idle over c's connection (stop_if_idle *)
-(* in hosts mod.rs), which refuses while an agent is in progress; without it,     *)
-(* `systemctl --user disable --now` or `launchctl bootout` stops it outright.     *)
-ServiceOff(c) ==
-    /\ Service /\ svcOn
-    /\ svcOn' = FALSE
-    /\ IF svcRan /\ srv = "up"
-          /\ (~OffStopsIfIdle \/ (conn[c] = "attached" /\ Idle))
-       THEN /\ srv' = "down" /\ stopping' = stopping + 1
+(* Settings' "Start servers at login" switched off (Hosts::set_autostart, then   *)
+(* apply_autostart on every connect after): Autostart::remove on this machine,   *)
+(* autostart::remote::script's off branch on a host. The service is removed, and *)
+(* with SvcOffStops its running server is stopped with it: with OffStopsIfIdle   *)
+(* only through shutdown_when_idle (stop_if_idle in hosts mod.rs), which refuses *)
+(* while an agent is in progress and leaves the server running with nothing to  *)
+(* start it again; without it outright (systemctl --user disable --now,          *)
+(* launchctl bootout). The desktop then finds no server and spawns one. No swap  *)
+(* record is written. Task Scheduler's /Delete leaves a running server alone.    *)
+ServiceOff ==
+    /\ Service /\ ~svcOff
+    /\ svcOff' = TRUE /\ svcStart' = FALSE
+    /\ IF SvcOffStops /\ svcRan /\ srv = "up" /\ (~OffStopsIfIdle \/ Idle)
+       THEN /\ srv' = "down"
+            /\ stopping' = stopping + 1
             /\ killedWork' = (killedWork \/ work)
             /\ killedShell' = (killedShell \/ shell)
             /\ work' = FALSE /\ shell' = FALSE
             /\ conn' = [d \in Clients |->
                           IF conn[d] = "attached" /\ ConnClosesOnStop THEN "closed" ELSE conn[d]]
             /\ svcRan' = FALSE
-            /\ UNCHANGED <<srvVer, newest, replaced, failed, kept, ver, phase, held, announce,
-                           cntVars, badToast, deadEnd, reverted, unit, svcStart, boots, crashes>>
-       ELSE UNCHANGED <<srvVars, envVars, cliVars, cntVars, ghostVars, unit, svcRan, svcStart,
-                        boots, crashes>>
+       ELSE UNCHANGED <<srv, stopping, killedWork, killedShell, envVars, conn, svcRan>>
+    /\ UNCHANGED <<srvVer, newest, replaced, failed, kept, ver, phase, held, announce, cntVars,
+                   badToast, deadEnd, reverted, unit, boots, crashes>>
 
 Next ==
     \/ StartWork \/ EndWork \/ StartShell \/ EndShell \/ ServerExits
-    \/ Reboot \/ Crash \/ ServiceStart
+    \/ Reboot \/ Crash \/ ServiceStart \/ ServiceOff
     \/ \E c \in Clients :
         \/ Check(c) \/ Swap(c) \/ Confirmed(c) \/ Ended(c) \/ RetryElapses(c)
-        \/ Attach(c) \/ ReplaceTooOld(c) \/ Spawn(c) \/ ServiceOff(c)
+        \/ Attach(c) \/ ReplaceTooOld(c) \/ Spawn(c)
 
 Spec == Init /\ [][Next]_vars
 
@@ -351,7 +354,7 @@ TypeOK ==
     /\ phase \in [Clients -> {"idle", "checked"}]
     /\ held \in [Clients -> BOOLEAN] /\ announce \in [Clients -> BOOLEAN]
     /\ unit \in Versions /\ svcRan \in BOOLEAN /\ svcStart \in BOOLEAN
-    /\ boots \in 0..2 /\ crashes \in 0..2 /\ svcOn \in BOOLEAN
+    /\ boots \in 0..2 /\ crashes \in 0..2 /\ svcOff \in BOOLEAN
 
 (* A server is never stopped under an agent in progress unless the person confirmed. *)
 NoSwapUnderWork == ~killedWork
