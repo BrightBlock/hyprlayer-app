@@ -308,7 +308,7 @@ static TOKEN: LazyLock<Regex> =
 
 fn command_name(token: &str) -> &str {
     let bare = token.trim_start_matches(['\'', '"']);
-    let bare = bare.strip_suffix(['\'', '"']).unwrap_or(bare);
+    let bare = bare.trim_suffix(['\'', '"']);
     base_name(bare)
 }
 
@@ -602,7 +602,7 @@ fn heredoc_end(body: &str, dash: bool, delim: &str) -> Option<usize> {
             Some((start, line))
         })
         .find(|(_, line)| {
-            let line = line.strip_suffix('\n').unwrap_or(line);
+            let line = line.trim_suffix('\n');
             let line = if dash {
                 line.trim_start_matches('\t')
             } else {

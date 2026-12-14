@@ -339,7 +339,7 @@ fn run(raw: Vec<String>) -> Result<()> {
         "retract" => {
             args.only(&["--skip", "--yes", "--fixtures"])?;
             args.at_most(2)?;
-            let parse = |v: &str| v.strip_prefix('v').unwrap_or(v).parse::<version::Version>();
+            let parse = |v: &str| v.trim_prefix('v').parse::<version::Version>();
             let version = parse(
                 args.word(1)
                     .context("retract needs the version to retract")?,

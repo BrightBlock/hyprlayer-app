@@ -130,7 +130,7 @@ pub fn select(
 }
 
 /// `select` whose trigger shows `label` rather than the chosen option's (`triggerLabel`).
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub fn select_as(
     id: impl Into<SharedString>,
     value: &str,

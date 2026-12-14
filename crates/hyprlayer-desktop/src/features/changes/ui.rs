@@ -122,7 +122,7 @@ pub(super) fn tail_first(text: impl Into<SharedString>) -> Div {
 }
 
 pub(super) fn short_branch(r: &str) -> &str {
-    r.strip_prefix("origin/").unwrap_or(r)
+    r.trim_prefix("origin/")
 }
 
 pub(super) fn plural(n: usize) -> &'static str {

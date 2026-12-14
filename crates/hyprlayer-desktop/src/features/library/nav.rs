@@ -57,7 +57,7 @@ pub(super) fn repo_tile(name: &str, size: f32, t: Tokens) -> impl IntoElement {
 }
 
 /// `NavRow`: a compact row with the spine when active.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn nav_row(
     id: impl Into<SharedString>,
     active: bool,

@@ -60,7 +60,7 @@ pub fn chip_label(path: &str) -> String {
             }
         });
     let rest = match dated {
-        true => stem[10..].strip_prefix('-').unwrap_or(&stem[10..]),
+        true => stem[10..].trim_prefix('-'),
         false => stem,
     };
     if rest.is_empty() { stem } else { rest }.to_string()

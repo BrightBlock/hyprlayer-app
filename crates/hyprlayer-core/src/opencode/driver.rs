@@ -974,7 +974,7 @@ async fn send_post(
     };
     let post_json =
         |path: String, body: Value| server.request(reqwest::Method::POST, &path).json(&body);
-    let sent = |request: reqwest::RequestBuilder| async move {
+    let sent = async |request: reqwest::RequestBuilder| {
         request
             .timeout(RESYNC_WAIT)
             .send()
@@ -1121,7 +1121,7 @@ fn spawn_filter(
 }
 
 async fn read_back(server: &OpenCodeServer, root: &str, family: &HashSet<String>) -> ReadBack {
-    let get = |path: String| async move {
+    let get = async |path: String| {
         let response = server
             .request(reqwest::Method::GET, &path)
             .timeout(RESYNC_WAIT)

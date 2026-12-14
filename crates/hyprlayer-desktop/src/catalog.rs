@@ -180,7 +180,7 @@ fn preset_option(&(key, label, hint, flag): &Preset) -> ModelOption {
 /// `claude-opus-4-8-20260101[1m]` → `Opus 4.8`; `None` for an id that isn't family-version.
 pub fn model_display_name(resolved: &str) -> Option<String> {
     let bare = bare_model_id(resolved);
-    let bare = bare.strip_prefix("claude-").unwrap_or(bare);
+    let bare = bare.trim_prefix("claude-");
     let mut parts = bare.split('-');
     let family = parts.next()?;
     let version: Vec<&str> = parts.collect();

@@ -86,7 +86,7 @@ impl Log {
     }
 }
 
-fn find<'a>(hay: &'a [u8], needle: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
+fn find<'a>(hay: &'a [u8], needle: &'a [u8]) -> impl Iterator<Item = usize> {
     hay.windows(needle.len())
         .enumerate()
         .filter(move |(_, window)| *window == needle)

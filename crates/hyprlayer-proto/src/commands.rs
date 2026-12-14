@@ -19,7 +19,7 @@ macro_rules! commands {
     ) => {
         // One variant per command means the largest body sizes the enum; both
         // are transient values that are never boxed into anything long-lived.
-        #[allow(clippy::large_enum_variant)]
+        #[expect(clippy::large_enum_variant)]
         #[derive(::serde::Serialize, ::serde::Deserialize)]
         #[serde(rename_all = "snake_case")]
         pub enum Request {
@@ -34,7 +34,7 @@ macro_rules! commands {
             }
         }
 
-        #[allow(clippy::large_enum_variant)]
+        #[expect(clippy::large_enum_variant)]
         #[derive(::serde::Serialize, ::serde::Deserialize)]
         #[serde(rename_all = "snake_case")]
         pub enum Response {

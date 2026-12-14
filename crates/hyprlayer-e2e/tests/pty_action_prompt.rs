@@ -34,7 +34,7 @@ async fn pty_action_prompt() {
     let view = create_workstream(&mut j, &c, &project, "Actions").await;
     let ws = text(&view, "/item/id");
     let base = text(&view, "/item/baseBranch");
-    let base = base.strip_prefix("origin/").unwrap_or(&base).to_string();
+    let base = base.trim_prefix("origin/").to_string();
     set_engine(&mut j, &c, "claude-code", &pty_claude, &[]).await;
     set_engine(&mut j, &c, "gemini", &pty_claude, &[]).await;
 

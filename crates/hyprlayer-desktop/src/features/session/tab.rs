@@ -73,7 +73,7 @@ struct Shared {
 pub struct SessionTabs(Rc<Shared>);
 
 impl SessionTabs {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn new(
         connection: Entity<Connection>,
         io: Io,

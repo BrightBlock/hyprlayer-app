@@ -1315,7 +1315,7 @@ fn split_unified_diff(diff: &str) -> (String, String) {
                 old.push('\n');
             }
             _ => {
-                let body = line.strip_prefix(' ').unwrap_or(line);
+                let body = line.trim_prefix(' ');
                 old.push_str(body);
                 old.push('\n');
                 new.push_str(body);

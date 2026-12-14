@@ -632,7 +632,7 @@ impl WorkstreamService<'_> {
                     .cloned(),
                 (None, None) => None,
             };
-            let short = base.strip_prefix("origin/").unwrap_or(&base);
+            let short = base.trim_prefix("origin/");
             if let Some(pr) =
                 known.filter(|pr| pr.state == PrState::Open && pr.base_ref_name != short)
             {

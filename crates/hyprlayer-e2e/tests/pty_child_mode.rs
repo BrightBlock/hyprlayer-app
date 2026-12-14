@@ -186,7 +186,7 @@ async fn start_lead(j: &mut Journey, c: &RpcClient, sandbox: &Sandbox, ws: &str)
     )
     .await
     .expect("launch_and_converse");
-    let done = || async {
+    let done = async || {
         c.get_session_log(session.id.clone())
             .await
             .expect("get_session_log")

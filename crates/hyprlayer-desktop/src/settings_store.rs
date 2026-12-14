@@ -4,7 +4,6 @@
 //! the server's side (`write`) wait in the same queue, so a patch never resends what they replaced.
 
 use std::collections::VecDeque;
-use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;

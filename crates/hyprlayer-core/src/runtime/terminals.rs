@@ -875,7 +875,7 @@ impl TerminalService<'_> {
     }
 
     /// Hooks plus the MCP server, ahead of the engine's own args; `None` leaves it on the regex detector.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     async fn injected_args(
         &self,
         engine: &Engine,
@@ -977,7 +977,7 @@ impl TerminalService<'_> {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     async fn hook_args(
         &self,
         engine: &Engine,
@@ -1641,7 +1641,7 @@ fn workspace_uris_match(uris_json: &str, want: &str) -> bool {
         return false;
     };
     uris.iter().any(|uri| {
-        let raw = uri.strip_prefix("file://").unwrap_or(uri);
+        let raw = uri.trim_prefix("file://");
         let decoded = percent_decode(raw);
         let stripped = decoded.trim_end_matches('/');
         stripped == want || canonical_workspace(stripped) == want

@@ -335,7 +335,7 @@ fn failures(steps: impl IntoIterator<Item = Cmd>) -> Vec<String> {
 /// One release gate per host: two at once share the host's Docker, caches and binaries, and one's build can
 /// rewrite a binary the other is running. Uses the same flock(2) on the same file as scripts/gate-lock.pl.
 /// Released when this drops or the process ends.
-struct GateLock(#[allow(dead_code)] std::fs::File);
+struct GateLock(#[expect(dead_code)] std::fs::File);
 
 fn lock_path() -> PathBuf {
     env("XDG_CACHE_HOME")

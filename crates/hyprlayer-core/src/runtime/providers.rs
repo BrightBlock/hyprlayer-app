@@ -189,7 +189,7 @@ pub fn parse_model_tag(tag: &str) -> TitleModel<'_> {
     } else if let Some(rest) = tag.strip_prefix("codex:") {
         TitleModel::Codex(rest)
     } else {
-        TitleModel::Claude(tag.strip_prefix("claude:").unwrap_or(tag))
+        TitleModel::Claude(tag.trim_prefix("claude:"))
     }
 }
 

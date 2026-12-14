@@ -28,11 +28,11 @@ pub fn send(
     imp::send(identifier, title, body, workstream_id)
 }
 
-static CLICKS: std::sync::OnceLock<tokio::sync::broadcast::Sender<String>> =
-    std::sync::OnceLock::new();
+static CLICKS: std::sync::LazyLock<tokio::sync::broadcast::Sender<String>> =
+    std::sync::LazyLock::new(|| tokio::sync::broadcast::channel(16).0);
 
 fn click_tx() -> &'static tokio::sync::broadcast::Sender<String> {
-    CLICKS.get_or_init(|| tokio::sync::broadcast::channel(16).0)
+    &CLICKS
 }
 
 /// Subscribes to clicked notifications carrying a workstream id.

@@ -1,5 +1,5 @@
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use ghostty_vt::{
     CellColor, CellWide, CursorVisualStyle, Dirty, RenderCursor, RenderState, RgbColor,
@@ -106,8 +106,9 @@ fn hsla(c: RgbColor) -> Hsla {
 }
 
 fn default_hsla_palette() -> &'static [Hsla; 256] {
-    static PALETTE: OnceLock<[Hsla; 256]> = OnceLock::new();
-    PALETTE.get_or_init(|| ghostty_vt::default_palette().map(hsla))
+    static PALETTE: LazyLock<[Hsla; 256]> =
+        LazyLock::new(|| ghostty_vt::default_palette().map(hsla));
+    &PALETTE
 }
 
 fn palette_for(colors: &Colors) -> [Hsla; 256] {

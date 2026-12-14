@@ -771,11 +771,7 @@ fn written_paths(payload: &serde_json::Map<String, Value>) -> Vec<String> {
 
 fn truncate(mut s: String, max_bytes: usize) -> String {
     if s.len() > max_bytes {
-        let cut = (0..=max_bytes)
-            .rev()
-            .find(|&i| s.is_char_boundary(i))
-            .unwrap_or(0);
-        s.truncate(cut);
+        s.truncate(s.floor_char_boundary(max_bytes));
     }
     s
 }

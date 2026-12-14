@@ -328,7 +328,7 @@ impl SessionModel {
 
     /// Opens a session model, adopting an already-opened `StartStageSession` stream directly when
     /// provided instead of cancelling and re-opening via `ResumeSession`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn open_with_stream(
         session: &Session,
         unsent: Unsent,

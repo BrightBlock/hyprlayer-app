@@ -664,7 +664,7 @@ async fn connection_backpressure() {
     }
     slow_link.bps.store(SLOW_BPS, Relaxed);
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let timed_read = |client: Arc<RpcClient>, path: String| async move {
+    let timed_read = async |client: Arc<RpcClient>, path: String| {
         let started = Instant::now();
         let read =
             tokio::time::timeout(Duration::from_secs(120), client.read_attachment(path)).await;

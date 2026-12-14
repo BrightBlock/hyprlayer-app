@@ -100,10 +100,7 @@ pub fn terminal_frame(bytes: &[u8]) {
         }
         *guard = None;
     } else if wait.tail.len() > 256 {
-        let keep = wait.tail.len() - 128;
-        let cut = (keep..wait.tail.len())
-            .find(|i| wait.tail.is_char_boundary(*i))
-            .unwrap_or(wait.tail.len());
+        let cut = wait.tail.ceil_char_boundary(wait.tail.len() - 128);
         wait.tail.drain(..cut);
     }
 }

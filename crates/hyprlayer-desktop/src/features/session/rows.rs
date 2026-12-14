@@ -1394,7 +1394,7 @@ pub(crate) fn referenced_plan(items: &[TranscriptItem]) -> Option<String> {
     }
     let docs = text.split("\n\nRelevant documents:\n").nth(1).unwrap_or("");
     let listed = docs.lines().find_map(|line| {
-        let path = line.strip_prefix("- ").unwrap_or(line).trim();
+        let path = line.trim_prefix("- ").trim();
         tools::is_plan_path(path).then(|| path.to_string())
     });
     listed.or_else(|| {

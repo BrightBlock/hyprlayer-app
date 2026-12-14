@@ -1,7 +1,6 @@
 //! One generic cached read. Its fetch runs on the io thread; a reconnect, an `EventsMissed`, or
 //! a runtime event whose topic it lists (`events::topics_for`) re-reads it.
 
-use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

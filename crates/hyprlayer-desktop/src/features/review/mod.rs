@@ -25,7 +25,6 @@ mod widgets;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::future::Future;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;

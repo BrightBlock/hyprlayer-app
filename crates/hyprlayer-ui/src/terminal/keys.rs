@@ -175,7 +175,7 @@ pub enum MouseAction {
 }
 
 /// A pointer event as the program's mouse mode reports it; `None` when it reports none.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub fn encode_mouse(
     t: &Terminal,
     action: MouseAction,

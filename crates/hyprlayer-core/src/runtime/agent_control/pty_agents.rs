@@ -2007,10 +2007,10 @@ pub fn truncate_last_reply(text: &str, max_bytes: usize) -> String {
     let total = text.len();
     let marker = format!("\n…(truncated, {total} bytes total)");
     let Some(budget) = max_bytes.checked_sub(marker.len()).filter(|&b| b > 0) else {
-        let cut = floor_char_boundary(text, max_bytes);
+        let cut = text.floor_char_boundary(max_bytes);
         return text[..cut].to_string();
     };
-    let limit = floor_char_boundary(text, budget);
+    let limit = text.floor_char_boundary(budget);
     let prefix = &text[..limit];
     let min_boundary = budget / 2;
     let next_byte = text.as_bytes().get(limit).copied();
@@ -2041,13 +2041,6 @@ pub(crate) fn is_cut_reply(text: &str) -> bool {
     text.rsplit_once("\n…(truncated, ")
         .and_then(|(_, tail)| tail.strip_suffix(" bytes total)"))
         .is_some_and(|total| total.parse::<usize>().is_ok())
-}
-
-fn floor_char_boundary(s: &str, max_bytes: usize) -> usize {
-    (0..=max_bytes.min(s.len()))
-        .rev()
-        .find(|&i| s.is_char_boundary(i))
-        .unwrap_or(0)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

@@ -112,10 +112,7 @@ fn strip_rust(src: &str) -> String {
             while j < bytes.len() && at(j) != b'"' {
                 j += if at(j) == b'\\' { 2 } else { 1 };
             }
-            let stop = (j + 1).min(src.len());
-            let stop = (stop..=src.len())
-                .find(|&k| src.is_char_boundary(k))
-                .unwrap_or(src.len());
+            let stop = src.ceil_char_boundary(j + 1);
             blank(&mut out, &src[i..stop]);
             i = stop;
         } else if let Some(len) = char_literal(rest) {

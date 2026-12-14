@@ -725,7 +725,7 @@ static RESOLVED_DATE: LazyLock<Regex> =
 pub fn model_display_name(resolved: Option<&str>) -> Option<String> {
     let resolved = resolved.filter(|r| !r.is_empty())?;
     let bare = RESOLVED_SUFFIX.replace(resolved, "");
-    let bare = bare.strip_prefix("claude-").unwrap_or(&bare);
+    let bare = bare.trim_prefix("claude-");
     let bare = RESOLVED_DATE.replace(bare, "");
     let mut parts = bare.split('-');
     let family = parts.next().filter(|f| !f.is_empty())?;

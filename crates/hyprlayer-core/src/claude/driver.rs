@@ -819,7 +819,7 @@ fn asked_questions<'a>(tool_name: &str, input: &'a Value) -> Option<&'a Value> {
         .filter(|q| q.as_array().is_some_and(|a| !a.is_empty()))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 async fn read_and_wait(
     mut child: crate::process::SupervisedChild,
     stdout: tokio::process::ChildStdout,

@@ -321,7 +321,7 @@ fn parse(reply: &str) -> Result<(String, Vec<String>)> {
         .strip_prefix("```json")
         .or_else(|| trimmed.strip_prefix("```"))
         .unwrap_or(trimmed);
-    let unfenced = unfenced.strip_suffix("```").unwrap_or(unfenced).trim();
+    let unfenced = unfenced.trim_suffix("```").trim();
     let json: Value = serde_json::from_str(unfenced).map_err(|e| anyhow!("{e}"))?;
     let summary = text(&json["summary"]);
     let notes = bullets(&json["notes"]);
