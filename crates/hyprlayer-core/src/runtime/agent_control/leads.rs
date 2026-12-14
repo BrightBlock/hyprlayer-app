@@ -587,6 +587,46 @@ impl AgentControlService<'_> {
         });
     }
 
+    /// Every Lead row of the caller's project when the caller is the Lead that sits there, so
+    /// what an earlier Lead spawned is the seat's; empty for any other caller.
+    pub(super) async fn seat_leads(&self, caller: &AgentCaller) -> Result<HashSet<String>> {
+        let AgentCaller::Session { session_id } = caller else {
+            return Ok(HashSet::new());
+        };
+        let Some(lead) = self
+            .runtime
+            .sessions()
+            .get(session_id)
+            .await?
+            .filter(|s| s.lead)
+        else {
+            return Ok(HashSet::new());
+        };
+        let project = self
+            .runtime
+            .workstreams()
+            .find(&lead.workstream_id)
+            .await?
+            .project_path;
+        let main = self
+            .active_workstreams(&project)
+            .await?
+            .into_iter()
+            .find(|w| w.lead);
+        let sits = match main {
+            Some(main) if main.id == lead.workstream_id => self
+                .sitting_lead(&main.id)
+                .await?
+                .is_some_and(|s| s.id == lead.id),
+            _ => false,
+        };
+        if !sits {
+            return Ok(HashSet::new());
+        }
+        let db = self.runtime.db.clone();
+        blocking(move || db.project_lead_ids(&project)).await
+    }
+
     /// The Lead that sits in a project's main workstream.
     async fn sitting_lead(&self, main: &str) -> Result<Option<Session>> {
         let (rows, replaced) = self.lead_rows(main).await?;

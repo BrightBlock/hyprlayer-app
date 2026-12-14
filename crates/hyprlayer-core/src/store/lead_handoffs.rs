@@ -89,6 +89,18 @@ impl Db {
         })
     }
 
+    /// Every Lead row a project ever had, in any workstream: archived, stopped or replaced.
+    pub fn project_lead_ids(&self, project_path: &str) -> Result<HashSet<String>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT s.id FROM sessions s JOIN workstreams w ON w.id = s.workstream_id
+                  WHERE w.project_path = ?1 AND s.origin = 'lead'",
+            )?;
+            let rows = statement.query_map([project_path], |row| row.get(0))?;
+            rows.collect()
+        })
+    }
+
     /// Whether a Lead still holds an agent it spawned or a worktree it owns.
     pub fn lead_holds(&self, session_id: &str) -> Result<bool> {
         self.with(|conn| {
