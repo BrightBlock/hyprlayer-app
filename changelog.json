@@ -1,6 +1,19 @@
 {
   "versions": [
     {
+      "version": "0.10.0-rc.3.3",
+      "date": "2026-12-14",
+      "summary": "Fixes for agent permission prompts, restarts, notices and autostart, plus the Tauri app's removal.",
+      "notes": [
+        "Permission asks from Claude, Codex and opencode agents can now be read and answered by the agent that spawned them. A held ask is released when the ask ends, and questions are never held as Yes/No.",
+        "A spawned opencode agent now asks before running shell commands and edits in its spawner's mode. It never runs looser than your own opencode rules.",
+        "Restart now resumes a spawned agent that exited on its own, with its conversation and last reply. Codex and opencode agents show their last reply right away after a restart.",
+        "A child agent's turn-end notices arrive in order, and the Lead no longer hears about a turn it already read. The current Lead controls agents spawned by its earlier Leads.",
+        "Turning off Start servers at login no longer stops a server while an agent is working. The Lead shortcut now opens or collapses the Lead chat in the board's dock.",
+        "Fixed agy agents working in the wrong folder, and agy prompts such as folder trust can now be answered. The web preview tab is removed."
+      ]
+    },
+    {
       "version": "0.10.0-rc.3.2",
       "date": "2026-12-13",
       "summary": "Many fixes for servers, chat tabs, the Lead dock, Library, settings and agent startup.",
