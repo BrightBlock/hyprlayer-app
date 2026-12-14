@@ -232,12 +232,11 @@ fn type_and_wait(request: &Value, desktop: &Entity<Desktop>, cx: &mut App) -> Re
     view.update(cx, |v, cx| v.type_text(text, cx));
     cx.spawn(async move |cx| {
         cx.background_executor().timer(timeout).await;
-        if let Ok(mut guard) = WAIT.lock() {
-            if guard.as_ref().is_some_and(|w| w.id == id) {
-                if let Some(done) = guard.take().and_then(|mut w| w.done.take()) {
-                    let _ = done.send(json!({ "ok": false, "error": format!("no frame showed {needle:?} within {timeout:?}") }));
-                }
-            }
+        if let Ok(mut guard) = WAIT.lock()
+            && guard.as_ref().is_some_and(|w| w.id == id)
+            && let Some(done) = guard.take().and_then(|mut w| w.done.take())
+        {
+            let _ = done.send(json!({ "ok": false, "error": format!("no frame showed {needle:?} within {timeout:?}") }));
         }
     })
     .detach();

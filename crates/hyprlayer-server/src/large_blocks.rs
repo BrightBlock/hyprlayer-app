@@ -18,16 +18,20 @@ fn mapped(layout: Layout) -> bool {
 unsafe impl GlobalAlloc for LargeBlocks {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if !mapped(layout) {
-            return System.alloc(layout);
+            // SAFETY: the caller's contract for `alloc` is `System`'s.
+            return unsafe { System.alloc(layout) };
         }
-        let block = libc::mmap(
-            std::ptr::null_mut(),
-            layout.size(),
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_PRIVATE | libc::MAP_ANON,
-            -1,
-            0,
-        );
+        // SAFETY: an anonymous private mapping of `layout.size()` bytes names no existing memory.
+        let block = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                layout.size(),
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANON,
+                -1,
+                0,
+            )
+        };
         if block == libc::MAP_FAILED {
             std::ptr::null_mut()
         } else {
@@ -38,29 +42,40 @@ unsafe impl GlobalAlloc for LargeBlocks {
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         if mapped(layout) {
             // Fresh anonymous pages are zero.
-            self.alloc(layout)
+            // SAFETY: the caller's contract for `alloc_zeroed` is `alloc`'s.
+            unsafe { self.alloc(layout) }
         } else {
-            System.alloc_zeroed(layout)
+            // SAFETY: the caller's contract for `alloc_zeroed` is `System`'s.
+            unsafe { System.alloc_zeroed(layout) }
         }
     }
 
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
         if mapped(layout) {
-            libc::munmap(block.cast(), layout.size());
+            // SAFETY: a mapped layout's block came from `alloc`'s mmap of the same size.
+            unsafe { libc::munmap(block.cast(), layout.size()) };
         } else {
-            System.dealloc(block, layout);
+            // SAFETY: an unmapped layout's block came from `System` with this layout.
+            unsafe { System.dealloc(block, layout) };
         }
     }
 
     unsafe fn realloc(&self, block: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let new_layout = Layout::from_size_align_unchecked(new_size, layout.align());
+        // SAFETY: `realloc`'s caller guarantees `new_size` rounded to `layout.align()` fits an isize.
+        let new_layout = unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
         if !mapped(layout) && !mapped(new_layout) {
-            return System.realloc(block, layout, new_size);
+            // SAFETY: both layouts are `System`'s, and the caller's contract is its `realloc`'s.
+            return unsafe { System.realloc(block, layout, new_size) };
         }
-        let moved = self.alloc(new_layout);
+        // SAFETY: `new_layout` has a non-zero size, as `realloc`'s caller guarantees `new_size` does.
+        let moved = unsafe { self.alloc(new_layout) };
         if !moved.is_null() {
-            std::ptr::copy_nonoverlapping(block, moved, layout.size().min(new_size));
-            self.dealloc(block, layout);
+            // SAFETY: `block` holds `layout.size()` bytes, `moved` holds `new_size`, and they are
+            // distinct allocations; `block` is then freed with the layout it was allocated with.
+            unsafe {
+                std::ptr::copy_nonoverlapping(block, moved, layout.size().min(new_size));
+                self.dealloc(block, layout);
+            }
         }
         moved
     }
