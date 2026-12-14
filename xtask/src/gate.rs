@@ -251,12 +251,14 @@ pub fn here(root: &Path) -> Result<()> {
         std::fs::copy(target.join("debug/hyprlayer-server"), &tmp)?;
         std::fs::rename(&tmp, &server)?;
     }
-    // --no-fail-fast whatever the profile: a tier stopped at its first failure hides the rest until the next run.
-    let nextest = |extra: &[&str]| {
-        cargo(&["nextest", "run", "-p", "hyprlayer-e2e", "--no-fail-fast"])
+    let build = |extra: &[&str]| {
+        cargo(&["nextest", "run", "-p", "hyprlayer-e2e"])
             .args(extra)
             .env("HYPRLAYER_E2E_SERVER_BIN", &server)
     };
+    // --no-fail-fast whatever the profile: a tier stopped at its first failure hides the rest until the next run.
+    // nextest refuses it alongside --no-run, so the build step goes without.
+    let nextest = |extra: &[&str]| build(&[&["--no-fail-fast"], extra].concat());
     let gate = [
         "--profile",
         "gate",
@@ -265,7 +267,7 @@ pub fn here(root: &Path) -> Result<()> {
         "-E",
         GATE_FILTER,
     ];
-    step(nextest(&[&gate[..], &["--no-run"]].concat()))?;
+    step(build(&[&gate[..], &["--no-run"]].concat()))?;
     if !dry_run() {
         let ignored = matching(root, &["--run-ignored", "only", "-E", GATE_FILTER])?;
         if ignored != EXPECTED_IGNORED {
