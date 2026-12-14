@@ -122,15 +122,19 @@ fn systemd_main_pid(name: &str) -> Option<u32> {
 }
 
 fn launchd_pid(name: &str) -> Option<u32> {
+    launchd_job(name)?.1
+}
+
+/// The loaded job's domain target and the pid it runs; `None` when no job is loaded.
+fn launchd_job(name: &str) -> Option<(String, Option<u32>)> {
     let uid = command_output("id", &["-u"]).ok()?;
-    command_output(
-        "launchctl",
-        &["print", &format!("gui/{}/{name}", uid.trim())],
-    )
-    .ok()?
-    .lines()
-    .find_map(|line| line.trim().strip_prefix("pid = "))
-    .and_then(|pid| pid.trim().parse().ok())
+    let job = format!("gui/{}/{name}", uid.trim());
+    let printed = command_output("launchctl", &["print", &job]).ok()?;
+    let pid = printed
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("pid = "))
+        .and_then(|pid| pid.trim().parse().ok());
+    Some((job, pid))
 }
 
 fn parent_pid(pid: u32) -> Option<u32> {
@@ -523,7 +527,11 @@ pub struct Autostart {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
     On,
-    Off,
+    /// `server_left`: the server the service started still runs, since stopping it could end
+    /// an agent's turn. Nothing starts it again once it exits; `Hosts` stops it if it is idle.
+    Off {
+        server_left: bool,
+    },
     /// It is on, but the service couldn't be installed; the reason.
     Unavailable(String),
     /// A host's service is installed but starts only when the person logs in there: a macOS
@@ -562,20 +570,23 @@ impl Autostart {
 
     /// Installs or removes this machine's service to match `on`. `point` writes the launcher's
     /// first target once the launcher exists. Installing never starts a server (the service runs
-    /// at the next login); removing stops the service's running server so no loaded unit or job is
-    /// left pointing at a deleted launcher, and the client reconnects by spawning its own.
+    /// at the next login). Removing never stops one: a server the service started keeps running
+    /// with nothing to start it again, since only the server itself can tell whether an agent
+    /// is mid-turn (`shutdown_when_idle`).
     pub fn apply(&self, paths: &AppPaths, on: bool, point: impl FnOnce(&Path)) -> Status {
         static APPLYING: Mutex<()> = Mutex::new(());
         let _one_at_a_time = APPLYING.lock().unwrap_or_else(PoisonError::into_inner);
         let done = match on {
             true => self.install(paths, point).map(|()| Status::On),
-            false => self.remove(&paths.data).map(|()| Status::Off),
+            false => self
+                .remove(&paths.data)
+                .map(|server_left| Status::Off { server_left }),
         };
         done.unwrap_or_else(|e| {
             log::warn!("autostart for this machine's server: {e}");
             match on {
                 true => Status::Unavailable(e),
-                false => Status::Off,
+                false => Status::Off { server_left: false },
             }
         })
     }
@@ -670,36 +681,39 @@ impl Autostart {
         Ok(())
     }
 
-    fn remove(&self, app_data_dir: &Path) -> Result<(), String> {
+    /// Returns whether the server the service started still runs. On Windows deleting the task
+    /// leaves its server running too, but nothing there reports it.
+    fn remove(&self, app_data_dir: &Path) -> Result<bool, String> {
         let name = self.service.clone()?;
-        match self.manager {
+        let server_left = match self.manager {
             Manager::Systemd => {
                 let unit = self.unit_path(&name);
                 if unit.exists() {
                     let unit_file = format!("{name}.service");
-                    // Stop as well as disable so the active unit doesn't outlive its deleted
-                    // launcher (matching launchd's `bootout`); the client spawns its own server.
-                    if let Err(e) =
-                        (self.run)("systemctl", &["--user", "disable", "--now", &unit_file])
-                    {
-                        log::warn!("could not disable and stop {unit_file}: {e}");
+                    if let Err(e) = (self.run)("systemctl", &["--user", "disable", &unit_file]) {
+                        log::warn!("could not disable {unit_file}: {e}");
                     }
                     std::fs::remove_file(&unit).map_err(|e| e.to_string())?;
                     let _ = (self.run)("systemctl", &["--user", "daemon-reload"]);
                 }
+                systemd_main_pid(&name).is_some()
             }
             Manager::Launchd => {
-                let plist = self.definitions.join(format!("{name}.plist"));
-                if plist.exists() {
-                    // A loaded job outlives its plist and would restart a launcher that is gone.
-                    let job = format!("gui/{}/{name}", command_output("id", &["-u"])?.trim());
-                    if let Err(e) = (self.run)("launchctl", &["bootout", &job]) {
-                        log::info!("{job} was not loaded: {e}");
+                // `bootout` stops a running job, so only a job with nothing running is unloaded
+                // now; a later `remove` unloads one whose server has since exited.
+                let running = match launchd_job(&name) {
+                    Some((_, Some(_))) => true,
+                    Some((job, None)) => {
+                        if let Err(e) = (self.run)("launchctl", &["bootout", &job]) {
+                            log::info!("could not unload {job}: {e}");
+                        }
+                        false
                     }
-                }
-                match std::fs::remove_file(plist) {
+                    None => false,
+                };
+                match std::fs::remove_file(self.definitions.join(format!("{name}.plist"))) {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
-                    _ => {}
+                    _ => running,
                 }
             }
             Manager::TaskScheduler => {
@@ -709,11 +723,12 @@ impl Autostart {
                 if dir(app_data_dir).join(RUN_WRITTEN).exists() {
                     (self.run)("reg", &["delete", RUN_KEY, "/v", &name, "/f"])?;
                 }
+                false
             }
-        }
+        };
         match std::fs::remove_dir_all(dir(app_data_dir)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
-            _ => Ok(()),
+            _ => Ok(server_left),
         }
     }
 }

@@ -29,11 +29,12 @@ Each `ServerSwap-<config>.cfg` sets where the host is and which design runs:
 | `fixed-badserve` | The code at the sync commit on this machine, with one v2 desktop whose server answers `--version` and then fails to serve, so the preflight passes it. |
 | `mut-nolock`, `mut-relay` | `fixed` with the profile lock or the relay's hang-up removed, so `OneServer` and `AttachedIsLive`, which the code keeps, are shown able to fail. |
 | `mut-nokeep` | `fixed-badserve` with no kept copy of the replaced server (`KeepReplaced = FALSE`), the code before it: `NoDeadSwap` fails (finding 7). |
-| `fixed-svclocal`, `fixed-svcremote`, `fixed-svcbadserve`, `fixed-svcbadremote` | The matching `fixed-*` config with the autostart service installed: one reboot, one crash and one switch-off, anywhere, including mid-swap. The switch-off stops the service's server, as on Linux and macOS (`SvcOffStops`): `NoSwapUnderWork` fails in `fixed-svclocal` and `fixed-svcremote` (finding 9). |
+| `fixed-svclocal`, `fixed-svcremote`, `fixed-svcbadserve`, `fixed-svcbadremote` | The matching `fixed-*` config with the autostart service installed: one reboot, one crash and one switch-off, anywhere, including mid-swap. The switch-off stops the service's server only through its idle check, as on Linux and macOS (`SvcOffStops`, `OffStopsIfIdle`). |
 | `mut-svcrace` | `fixed-svclocal` with a service that restarts every exit (`Restart=always`, `KeepAlive` true) and points at the server it last saw kept: `NoRevert` fails (finding 8). |
 | `mut-svcpinned` | The same with the shipped restart policy, so only a reboot or a crash during a swap brings the old server back: `NoRevert` fails (finding 8). |
+| `mut-svcoffnow` | `fixed-svclocal` with `OffStopsIfIdle = FALSE`: the switch-off stops the service's server outright, as #480 and #493 did. `NoSwapUnderWork` fails (finding 9). |
 
-Both `mut-svc*` configs set `SvcOffStops = FALSE`, so their `NoSwapUnderWork` line shows only their own mutation.
+`mut-svcrace` and `mut-svcpinned` set `SvcOffStops = FALSE`, so their `NoSwapUnderWork` line shows only their own mutation.
 
 The design constants. `shipped-*` sets the first six `FALSE`; `fixed-*` sets all but
 `IdleCountsShells` `TRUE`, as the code now is; both set the last two `TRUE`. Two more
@@ -51,14 +52,15 @@ and `BadPassesVersion`, whether that binary still answers `--version`:
 | `SpawnTakesLock` | A new server cannot start while a stopping one still holds the profile lock (`runtime_in_use`, supervisor.rs:1748). |
 | `ConnClosesOnStop` | A stopped server hangs up its connections (`SocketServer::run`, server lib.rs:640) and the relay ends when either side does (relay.rs:65). |
 
-Three more describe the service manager. Configs without a service set `Service = FALSE`,
+Four more describe the service manager. Configs without a service set `Service = FALSE`,
 and `Reboot`, `Crash` and `ServiceStart` never run there:
 
 | Constant | When `TRUE` | Where the code does it |
 |---|---|---|
 | `Service` | The host starts its server at login, and restarts one it started that died on a signal. | `Hosts::apply_autostart` on each connect. This machine: `Autostart::apply` (autostart/mod.rs), a systemd user unit (`WantedBy=default.target`, `Restart=on-abnormal`), a LaunchAgent (`RunAtLoad`, `KeepAlive` `SuccessfulExit` false, its launcher exiting non-zero only when the server died on a signal) or a Task Scheduler logon task whose `start.cmd` restarts the server itself (Task Scheduler restarts only a failed launch), each running `<app data>/server-autostart/start`. A host: `autostart::remote::apply` over ssh, the same unit with lingering or a LaunchAgent, running `~/.hyprlayer/server/autostart/start`. |
 | `SvcRestartsCleanExit` | Mutation only: the service also restarts a server that exited 0, as a swap's stop does. | Not done: `on-abnormal` and the macOS launcher's exit mapping leave a clean exit, and a start that exits 1 on `runtime_in_use`, alone. |
-| `SvcOffStops` | Switching "Start servers at login" off stops the server the service started, with no look at what runs on it. The desktop then finds no server and spawns its own. | `Hosts::set_autostart` (hosts mod.rs:410) → `apply_autostart` (mod.rs:422, and on every connect after) → `Autostart::apply(false)` → `remove` (autostart/mod.rs:673): `systemctl --user disable --now` (mod.rs:683, #493) or `launchctl bootout` (mod.rs:696, #480). A host: `autostart::remote::script`'s off branch (remote.rs:57), the same two commands; connected to a host, this machine's service is switched off too (hosts mod.rs:453). Task Scheduler's `/Delete` (mod.rs:707) leaves a running server alone (`FALSE`). |
+| `SvcOffStops` | Switching "Start servers at login" off stops the server the service started; with `OffStopsIfIdle` only when it is idle. The desktop then finds no server and spawns its own. | `Hosts::set_autostart` → `apply_autostart` → `Autostart::apply(false)` → `remove` (autostart/mod.rs), then `stop_if_idle` (hosts mod.rs). A host: `autostart::remote::script`'s off branch, then the same `stop_if_idle` over the relay. Before the fix `remove` ran `systemctl --user disable --now` (#493) or `launchctl bootout` (#480), here and on a host. Task Scheduler's `/Delete` leaves a running server alone (`FALSE`). |
+| `OffStopsIfIdle` | The switch-off's stop goes through the server's idle check, so a server with an agent in progress keeps running, and nothing starts it again once it exits. | `Autostart::remove` (autostart/mod.rs) runs `systemctl --user disable` without `--now`, and `launchctl bootout` only for a job with no pid; a host's off branch (`remote::script`) does the same and prints `@autostart off left` while the service's server runs. Both give `Status::Off { server_left }`, and `Hosts::set_autostart` then calls `stop_if_idle` (hosts mod.rs), which sends `shutdown_when_idle` over the connection; a server without `idle_shutdown` is left running. A later connect's `remove` unloads a launchd job whose server has exited. Connected to a host, this machine's service is no longer touched. |
 | `SvcFollowsSwap` | The launcher starts whatever `server_to_start` would: the target from the moment the record is written, the kept server once that target failed. | `point_autostart` (supervisor.rs) from `record_swap`, `restore_local_swap`, `preflight_local_swap`, `start_own` after `mark_failed`, and `keep_own_server`; `autostart_target` takes the kept copy of the chosen version over the app's own path. On a host, `stop_script` (`point_before_stop`, `RESTORE_LAUNCHER`) and `mark_failed_script` (`POINT_AT_REPLACED`). |
 
 ## The rules
@@ -94,8 +96,7 @@ Read every result that fails, or that differs from `expected.txt`, with the psta
 path in plain words.
 
 `expected.txt` has the findings below as `FAIL shipped-*` lines, and the code as
-`fixed-*` lines: every one passes but `NoSwapUnderPtys`, and `NoSwapUnderWork` in `fixed-svclocal` and
-`fixed-svcremote` (finding 9). A change that moves a `fixed-*`
+`fixed-*` lines: every one passes but `NoSwapUnderPtys`. A change that moves a `fixed-*`
 or `mut-*` line is a regression unless it meant to change the design; then update the
 `fixed-*` constants, the tables here and `expected.txt` together.
 
@@ -197,9 +198,10 @@ numbers in findings 1–4 are at `70f3bc0e`.
    host). TLC's trace (`fixed-svclocal`): `Reboot`, `ServiceStart` (the service's server is
    up), `StartWork` (an agent mid-turn), `ServiceOff` (the server is down, `killedWork`).
    With `SvcOffStops = FALSE` the rule passes again, and guarding the stop with `~work`
-   puts every verdict back where `expected.txt` had it before. Not fixed here: the fix,
-   stopping on switch-off only when `idle_for_swap` says the server is idle, lands in its
-   own PR and moves both verdicts back to PASS.
+   puts every verdict back where `expected.txt` had it before. **Fixed:** `OffStopsIfIdle`.
+   Removing the service never stops its server; the person's switch then asks it to stop
+   through `shutdown_when_idle`, which refuses while an agent is in progress. Connected to a
+   host, this machine's service is no longer touched. `mut-svcoffnow` keeps the old stop.
 
 `OneServer` and `AttachedIsLive` hold in the code; `mut-nolock` and `mut-relay` show each
 failing without the mechanism that keeps it.

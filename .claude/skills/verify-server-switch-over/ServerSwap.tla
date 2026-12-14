@@ -34,8 +34,10 @@ CONSTANTS
     SvcRestartsCleanExit, \* mutation TRUE: it also restarts a server that stopped cleanly, as a swap stops it
     SvcFollowsSwap,     \* TRUE: its launcher is re-pointed with every swap record write, so it starts
                         \* what server_to_start would; FALSE: only when a desktop keeps the server it runs
-    SvcOffStops         \* TRUE: switching "Start servers at login" off stops the server the service
+    SvcOffStops,        \* TRUE: switching "Start servers at login" off stops the server the service
                         \* started (systemctl disable --now, launchctl bootout); FALSE: it keeps running
+    OffStopsIfIdle      \* TRUE: that stop goes through the server's idle check (shutdown_when_idle)
+                        \* and is refused while an agent is in progress
 
 AppVer(c) == IF c = A THEN VerA ELSE VerB
 Max(x, y) == IF x > y THEN x ELSE y
@@ -308,14 +310,16 @@ ServiceStart ==
 (* Settings' "Start servers at login" switched off (Hosts::set_autostart, then   *)
 (* apply_autostart on every connect after): Autostart::remove on this machine,   *)
 (* autostart::remote::script's off branch on a host. The service is removed, and *)
-(* with SvcOffStops its running server is stopped with it (systemctl --user      *)
-(* disable --now, launchctl bootout), with no look at what runs; the desktop     *)
-(* then finds no server and spawns one. No swap record is written. Task          *)
-(* Scheduler's /Delete leaves a running server alone.                            *)
+(* with SvcOffStops its running server is stopped with it: with OffStopsIfIdle   *)
+(* only through shutdown_when_idle (stop_if_idle in hosts mod.rs), which refuses *)
+(* while an agent is in progress and leaves the server running with nothing to  *)
+(* start it again; without it outright (systemctl --user disable --now,          *)
+(* launchctl bootout). The desktop then finds no server and spawns one. No swap  *)
+(* record is written. Task Scheduler's /Delete leaves a running server alone.    *)
 ServiceOff ==
     /\ Service /\ ~svcOff
     /\ svcOff' = TRUE /\ svcStart' = FALSE
-    /\ IF SvcOffStops /\ svcRan /\ srv = "up"
+    /\ IF SvcOffStops /\ svcRan /\ srv = "up" /\ (~OffStopsIfIdle \/ Idle)
        THEN /\ srv' = "down"
             /\ stopping' = stopping + 1
             /\ killedWork' = (killedWork \/ work)

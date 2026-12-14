@@ -47,7 +47,7 @@ PASS fixed-svcbadserve NoDeadSwap
 PASS fixed-svcbadserve AttachedIsLive
 PASS fixed-svcbadserve NoRevert
 PASS fixed-svclocal TypeOK
-FAIL fixed-svclocal NoSwapUnderWork
+PASS fixed-svclocal NoSwapUnderWork
 FAIL fixed-svclocal NoSwapUnderPtys
 PASS fixed-svclocal NoEvictLoop
 PASS fixed-svclocal OneServer
@@ -56,7 +56,7 @@ PASS fixed-svclocal AttachedIsLive
 PASS fixed-svclocal NoRevert
 PASS fixed-svclocal HonestToast
 PASS fixed-svcremote TypeOK
-FAIL fixed-svcremote NoSwapUnderWork
+PASS fixed-svcremote NoSwapUnderWork
 FAIL fixed-svcremote NoSwapUnderPtys
 PASS fixed-svcremote NoEvictLoop
 PASS fixed-svcremote OneServer
@@ -73,6 +73,15 @@ PASS mut-nolock TypeOK
 FAIL mut-nolock OneServer
 PASS mut-relay TypeOK
 FAIL mut-relay AttachedIsLive
+PASS mut-svcoffnow TypeOK
+FAIL mut-svcoffnow NoSwapUnderWork
+FAIL mut-svcoffnow NoSwapUnderPtys
+PASS mut-svcoffnow NoEvictLoop
+PASS mut-svcoffnow OneServer
+PASS mut-svcoffnow NoDeadSwap
+PASS mut-svcoffnow AttachedIsLive
+PASS mut-svcoffnow NoRevert
+PASS mut-svcoffnow HonestToast
 PASS mut-svcpinned TypeOK
 PASS mut-svcpinned NoSwapUnderWork
 FAIL mut-svcpinned NoSwapUnderPtys
