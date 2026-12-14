@@ -725,7 +725,7 @@ impl AgentControlService<'_> {
         let before = agents.snapshot(&terminal_id).map(|s| s.agent.state);
         agents.apply(&terminal_id, signal);
         let tool = signal.tool_name.clone().unwrap_or_default();
-        let held = agents.hold_permission(&terminal_id, tool, input);
+        let held = agents.hold_permission(&terminal_id, tool, signal.tool_target.clone(), input);
         // After the hold opens, so a notice of this ask reads it.
         if let Some(before) = before {
             notices::on_pty_signal(self.runtime, &terminal_id, before, signal);

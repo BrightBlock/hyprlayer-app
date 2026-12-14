@@ -250,18 +250,29 @@ pub fn opencode_plugin(ctl: &Path) -> String {
 }
 
 /// `OPENCODE_CONFIG_CONTENT`, which opencode merges over the user's own config: the plugin's
-/// directory and the `hyprlayer` MCP server, added to whatever content the env already set.
+/// directory, the `hyprlayer` MCP server and a spawned agent's permission rules (appended last,
+/// so they come after every rule of the user's), added to whatever content the env already set.
 pub fn opencode_config_content(
     existing: Option<&str>,
     plugin_dir: &Path,
     ctl: &Path,
     identity_env: &[(String, String)],
     read_only: bool,
+    permissions: Vec<serde_json::Value>,
 ) -> String {
     let mut config = existing
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
         .filter(serde_json::Value::is_object)
         .unwrap_or_else(|| serde_json::json!({}));
+    if !permissions.is_empty() {
+        let listed = &mut config["permissions"];
+        if !listed.is_array() {
+            *listed = serde_json::json!([]);
+        }
+        if let Some(list) = listed.as_array_mut() {
+            list.extend(permissions);
+        }
+    }
     let environment: serde_json::Map<String, serde_json::Value> = mcp_env(identity_env)
         .map(|(k, v)| (k.clone(), v.clone().into()))
         .collect();

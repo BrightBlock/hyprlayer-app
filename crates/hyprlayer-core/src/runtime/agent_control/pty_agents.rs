@@ -16,7 +16,7 @@ use super::TokenGuard;
 use super::claude_tasks::ClaudeTaskTail;
 use super::codex_remote::CodexRemote;
 use super::links::AgentLinks;
-use super::permission_holds::{self, HeldAsk, Hold};
+use super::permission_holds::{self, Call, HeldAsk, Hold};
 use super::pty_controls::{
     codex_dialog, codex_open_elsewhere, codex_ready, covered, folder_trust, footer_mode, ready,
 };
@@ -827,13 +827,14 @@ impl PtyAgents {
         &self,
         terminal_id: &str,
         tool: String,
+        target: Option<String>,
         input: serde_json::Value,
     ) -> Option<(String, tokio::sync::oneshot::Receiver<PermissionDecision>)> {
         let mut entries = lock(&self.entries);
         let entry = entries
             .get_mut(terminal_id)
             .filter(|e| asking(e.agent.state))?;
-        let (hold, decided) = Hold::open(entry.ask, tool, input);
+        let (hold, decided) = Hold::open(entry.ask, Call { tool, target }, input);
         let id = hold.id().to_string();
         entry.holds.push(hold);
         Some((id, decided))
@@ -1094,8 +1095,12 @@ impl PtyAgents {
             signal,
         );
         let finished = (signal.event == "PostToolUse")
-            .then_some(signal.tool_name.as_deref())
-            .flatten();
+            .then(|| signal.tool_name.clone())
+            .flatten()
+            .map(|tool| Call {
+                tool,
+                target: signal.tool_target.clone(),
+            });
         tracing::debug!(
             "terminal {terminal_id}: {} {} folded {:?} -> {:?}",
             signal.event,
@@ -1104,7 +1109,7 @@ impl PtyAgents {
             entry.agent.state
         );
         let asking_in = asking(entry.agent.state).then_some(entry.ask);
-        permission_holds::settle(&mut entry.holds, asking_in, finished);
+        permission_holds::settle(&mut entry.holds, asking_in, finished.as_ref());
         // A new conversation is titled from its own first prompt.
         if before.title.is_some() && entry.agent.title.is_none() {
             entry.title_tries = 0;

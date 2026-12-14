@@ -26,8 +26,17 @@ pub(super) struct Hold {
     id: String,
     /// The ask it opened in; a later ask means the agent moved past it.
     ask: u64,
+    /// The call it asks for, as its hook signal names it: a finish takes only its own call's hold.
+    call: Call,
     pub(super) ask_view: HeldAsk,
     reply: oneshot::Sender<PermissionDecision>,
+}
+
+/// A tool call as a hook signal names it: its tool and its target (a command, a path).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Call {
+    pub tool: String,
+    pub target: Option<String>,
 }
 
 /// What the hook says the agent asks.
@@ -41,20 +50,21 @@ pub(crate) struct HeldAsk {
 impl Hold {
     pub(super) fn open(
         ask: u64,
-        tool: String,
+        call: Call,
         input: Value,
     ) -> (Self, oneshot::Receiver<PermissionDecision>) {
         let id = format!("hook-{}", NEXT_HOLD.fetch_add(1, Ordering::Relaxed));
         let (reply, decided) = oneshot::channel();
         let ask_view = HeldAsk {
             id: id.clone(),
-            tool,
+            tool: call.tool.clone(),
             input,
         };
         (
             Self {
                 id,
                 ask,
+                call,
                 ask_view,
                 reply,
             },
@@ -77,10 +87,12 @@ impl Hold {
 }
 
 /// The holds still open once the fold settled: only the current ask's, and none once the agent
-/// stopped asking; a finished call takes the oldest hold for its tool with it.
-pub(super) fn settle(holds: &mut Vec<Hold>, asking: Option<u64>, finished: Option<&str>) {
+/// stopped asking. A finished call, answered on screen, takes its own call's hold with it, never
+/// another call's: opencode asks for parallel calls at once, and reports a call a spawner decided
+/// as finished twice (its reply, then its result).
+pub(super) fn settle(holds: &mut Vec<Hold>, asking: Option<u64>, finished: Option<&Call>) {
     holds.retain(|h| asking == Some(h.ask) && h.live());
-    if let Some(at) = finished.and_then(|tool| holds.iter().position(|h| h.ask_view.tool == tool)) {
+    if let Some(at) = finished.and_then(|call| holds.iter().position(|h| h.call == *call)) {
         holds.remove(at);
     }
 }
