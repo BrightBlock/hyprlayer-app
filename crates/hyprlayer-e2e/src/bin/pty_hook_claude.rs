@@ -5,7 +5,7 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Put ConPTY's input into raw VT mode so bracketed paste (`\x1b[200~…\x1b[201~`) and `\n` reach stdin verbatim.
 #[cfg(windows)]
@@ -13,16 +13,16 @@ fn enable_vt_input() {
     const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
     const ENABLE_VIRTUAL_TERMINAL_INPUT: u32 = 0x0200;
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn GetStdHandle(nStdHandle: u32) -> *mut core::ffi::c_void;
         fn SetConsoleMode(hConsoleHandle: *mut core::ffi::c_void, dwMode: u32) -> i32;
     }
-    // SAFETY: GetStdHandle and SetConsoleMode take OS-owned console handles and plain u32 flags.
-    unsafe {
-        let handle = GetStdHandle(STD_INPUT_HANDLE);
-        if !handle.is_null() && handle as isize != -1 {
-            SetConsoleMode(handle, ENABLE_VIRTUAL_TERMINAL_INPUT);
-        }
+    // SAFETY: GetStdHandle takes a plain u32 and returns a handle the process owns, or null or
+    // INVALID_HANDLE_VALUE; it touches no memory of ours.
+    let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+    if !handle.is_null() && handle as isize != -1 {
+        // SAFETY: `handle` is the live stdin handle just checked, and the mode is a plain u32.
+        unsafe { SetConsoleMode(handle, ENABLE_VIRTUAL_TERMINAL_INPUT) };
     }
 }
 
@@ -139,7 +139,9 @@ fn main() -> io::Result<()> {
                 json!({"error": "authentication_failed", "error_details": "Login expired"}),
             )?,
             "ask" => {
-                print!("\x1b[2J\x1b[H Bash command\r\n echo e2e\r\n\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. No\r\n");
+                print!(
+                    "\x1b[2J\x1b[H Bash command\r\n echo e2e\r\n\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. No\r\n"
+                );
                 io::stdout().flush()?;
                 hook(
                     "PermissionRequest",

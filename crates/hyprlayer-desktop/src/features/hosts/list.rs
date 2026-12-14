@@ -8,22 +8,22 @@ use std::collections::{HashMap, VecDeque};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, div, Anchor, AnyElement, App, AppContext as _, Context, Entity,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    Anchor, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, anchored, div,
 };
 use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_client::hosts::{Host, HostsFile};
 use hyprlayer_ui::dot::dot;
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::domain::{self, to_host, validate_destination, validate_host_list, NO_SERVER};
-use super::widgets::{field, icon_button, label, spinner, work_status};
 use super::Hosts;
+use super::domain::{self, NO_SERVER, to_host, validate_destination, validate_host_list};
+use super::widgets::{field, icon_button, label, spinner, work_status};
 
 type Row = (String, String);
 

@@ -13,55 +13,76 @@ fn mapped(layout: Layout) -> bool {
     layout.size() >= THRESHOLD && layout.align() <= 4096
 }
 
-// SAFETY: a block goes back to whichever of `System` and the VM it came from, decided by the
-// same `Layout` on both sides.
-unsafe impl GlobalAlloc for LargeBlocks {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if !mapped(layout) {
-            return System.alloc(layout);
-        }
-        let block = libc::mmap(
+/// Fresh anonymous pages for `size` bytes, or null. They are zero.
+fn map(size: usize) -> *mut u8 {
+    // SAFETY: a null hint with MAP_PRIVATE | MAP_ANON asks for new pages and touches no
+    // existing memory; failure comes back as MAP_FAILED.
+    let block = unsafe {
+        libc::mmap(
             std::ptr::null_mut(),
-            layout.size(),
+            size,
             libc::PROT_READ | libc::PROT_WRITE,
             libc::MAP_PRIVATE | libc::MAP_ANON,
             -1,
             0,
-        );
-        if block == libc::MAP_FAILED {
-            std::ptr::null_mut()
-        } else {
-            block.cast()
+        )
+    };
+    if block == libc::MAP_FAILED {
+        std::ptr::null_mut()
+    } else {
+        block.cast()
+    }
+}
+
+// SAFETY: a block goes back to whichever of `System` and the VM it came from, decided by the
+// same `Layout` on both sides.
+unsafe impl GlobalAlloc for LargeBlocks {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if mapped(layout) {
+            return map(layout.size());
         }
+        // SAFETY: `layout` has a non-zero size, as `alloc`'s caller guarantees.
+        unsafe { System.alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         if mapped(layout) {
-            // Fresh anonymous pages are zero.
-            self.alloc(layout)
-        } else {
-            System.alloc_zeroed(layout)
+            return map(layout.size());
         }
+        // SAFETY: `layout` has a non-zero size, as `alloc_zeroed`'s caller guarantees.
+        unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
         if mapped(layout) {
-            libc::munmap(block.cast(), layout.size());
+            // SAFETY: a mapped layout's `block` is a live `map` of `layout.size()` bytes, and
+            // `dealloc`'s caller gives it up.
+            unsafe { libc::munmap(block.cast(), layout.size()) };
         } else {
-            System.dealloc(block, layout);
+            // SAFETY: an unmapped layout's `block` came from `System` with this same layout.
+            unsafe { System.dealloc(block, layout) };
         }
     }
 
     unsafe fn realloc(&self, block: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let new_layout = Layout::from_size_align_unchecked(new_size, layout.align());
+        let Ok(new_layout) = Layout::from_size_align(new_size, layout.align()) else {
+            return std::ptr::null_mut();
+        };
         if !mapped(layout) && !mapped(new_layout) {
-            return System.realloc(block, layout, new_size);
+            // SAFETY: `block` came from `System` with `layout`, and `new_size` is non-zero, as
+            // `realloc`'s caller guarantees.
+            return unsafe { System.realloc(block, layout, new_size) };
         }
-        let moved = self.alloc(new_layout);
-        if !moved.is_null() {
-            std::ptr::copy_nonoverlapping(block, moved, layout.size().min(new_size));
-            self.dealloc(block, layout);
+        // SAFETY: `new_layout`'s size is `new_size`, non-zero as `realloc`'s caller guarantees.
+        let moved = unsafe { self.alloc(new_layout) };
+        if moved.is_null() {
+            return moved;
         }
+        // SAFETY: `block` holds `layout.size()` bytes and `moved` holds `new_size`, and a fresh
+        // allocation cannot overlap a live one.
+        unsafe { std::ptr::copy_nonoverlapping(block, moved, layout.size().min(new_size)) };
+        // SAFETY: `block` came from this allocator with `layout`, and the caller gives it up.
+        unsafe { self.dealloc(block, layout) };
         moved
     }
 }

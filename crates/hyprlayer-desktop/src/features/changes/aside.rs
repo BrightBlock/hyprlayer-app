@@ -2,9 +2,9 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
+    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
     IntoElement, MouseButton, MouseDownEvent, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use hyprlayer_models::{LeadView, Stage, WorktreeMode};
 use hyprlayer_ui::scale::zpx;
@@ -12,9 +12,9 @@ use hyprlayer_ui::splitter::{self, Axis, Extent};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::{checks as pr_checks, ChangesPanel};
+use super::{ChangesPanel, checks as pr_checks};
 use crate::features::plan;
 use crate::features::session::rows;
 use crate::features::session::tab::SessionTab;

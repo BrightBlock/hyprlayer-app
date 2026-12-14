@@ -1,12 +1,12 @@
 //! `ServersSettings.tsx`: add, test, install, edit, remove and choose servers. Settings' Servers
 //! section; `summary` is `ServerSummary`, which the status-bar menu shares.
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
 };
 use gpui_component::Sizable as _;
 use hyprlayer_client::autostart::Status as AutostartStatus;
@@ -14,7 +14,7 @@ use hyprlayer_client::hosts::{Host, HostsFile};
 use hyprlayer_ui::button::click;
 use hyprlayer_ui::card::row;
 use hyprlayer_ui::dot::dot;
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 
 use hyprlayer_ui::scale::zpx;
@@ -22,15 +22,15 @@ use hyprlayer_ui::switch::switch;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::domain::{
-    self, destination_problem, server_rows, short_failure, sign_in_action, to_host, Check, Link,
-    LinkState, RowState, ServerRow, HOST_KEY_CHANGED, NO_SERVER,
+    self, Check, HOST_KEY_CHANGED, Link, LinkState, NO_SERVER, RowState, ServerRow,
+    destination_problem, server_rows, short_failure, sign_in_action, to_host,
 };
 use super::widgets::{
-    card, error_note, field, icon_button, label, remedy, spinner, text, work_status, Button,
-    Variant,
+    Button, Variant, card, error_note, field, icon_button, label, remedy, spinner, text,
+    work_status,
 };
 use super::{AutostartState, AutostartTarget, Hosts};
 use crate::keymap::Dismiss;

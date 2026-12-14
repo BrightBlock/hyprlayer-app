@@ -2,19 +2,19 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, Anchor, App, Context, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
+    Anchor, App, Context, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, Point, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, WeakEntity, Window,
+    Styled as _, WeakEntity, Window, div,
 };
 use gpui_component::popover::Popover;
 use hyprlayer_client::session::transcript::{Attachment, AttachmentKind};
 use hyprlayer_core::settings::CustomPrompt;
 use hyprlayer_core::skills::SlashCommand;
 use hyprlayer_models::{Harness, Stage, WorktreeMode};
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::popover::{self, popover};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 

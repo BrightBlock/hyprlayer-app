@@ -2,20 +2,21 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    actions, deferred, div, AnyElement, App, Context, ElementId, FocusHandle, Focusable as _,
-    FontWeight, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, ParentElement as _,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
+    AnyElement, App, Context, ElementId, FocusHandle, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, ParentElement as _,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, actions,
+    deferred, div,
 };
 use gpui_component::spinner::Spinner;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{FocusTrapElement as _, Sizable as _};
-use hyprlayer_ui::dialog::{modal, Modal, Size};
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::dialog::{Modal, Size, modal};
+use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{self, tokens, Mode};
+use hyprlayer_ui::theme::{self, Mode, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::System;
 use crate::effects::{self, Effect};

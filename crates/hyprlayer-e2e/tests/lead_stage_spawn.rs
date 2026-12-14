@@ -12,12 +12,12 @@ use hyprlayer_core::pipeline::policy_for;
 use hyprlayer_core::runtime::library::CreateDocumentRequest;
 use hyprlayer_core::{SessionEvent, Stage};
 use hyprlayer_e2e::agent_stub::{
-    agent_env, env_var, install, launch_log, lines, set_engine, set_level, tool_failed, tool_text,
-    update_settings, McpDriver, PTY_CLAUDE,
+    McpDriver, PTY_CLAUDE, agent_env, env_var, install, launch_log, lines, set_engine, set_level,
+    tool_failed, tool_text, update_settings,
 };
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
-use hyprlayer_e2e::{eventually, json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, eventually, json, text};
 use hyprlayer_server::client::RpcClient;
 
 const IO: Duration = Duration::from_secs(30);

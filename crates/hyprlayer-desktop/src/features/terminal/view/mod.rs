@@ -16,9 +16,9 @@ use std::time::Instant;
 use ghostty_vt::{ActiveScreen, FocusEvent};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight,
+    App, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
 };
 use hyprlayer_client::terminal::FrameScreen;
 use hyprlayer_models::{PtyAgentState, PtyLaunchSession, ScriptKind, TerminalTheme};
@@ -26,18 +26,18 @@ use hyprlayer_server::client::RpcClient;
 use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::terminal::{
-    grid, select, Colors, Highlight, Metrics, PaintLog, Point, ShapeCache, SnapshotCache,
+    Colors, Highlight, Metrics, PaintLog, Point, ShapeCache, SnapshotCache, grid, select,
 };
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
-use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
+use serde_json::{Value, json};
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::sync::{oneshot, watch};
 
 use self::agent::watches;
 use self::input::program_wins;
-use self::stream::{drain, end, Link, Msg};
+use self::stream::{Link, Msg, drain, end};
 use super::detect::AgentState;
 use super::swap::Swap;
 use crate::connection::{Connection, Notice};

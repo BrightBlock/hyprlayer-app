@@ -3,9 +3,9 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use gpui::{
-    canvas, fill, font, outline, point, px, size, App, Bounds, Font, FontStyle, FontWeight, Hsla,
-    IntoElement, Pixels, ShapedLine, SharedString, Size, StrikethroughStyle, Styled as _,
-    TextAlign, TextRun, UnderlineStyle, Window,
+    App, Bounds, Font, FontStyle, FontWeight, Hsla, IntoElement, Pixels, ShapedLine, SharedString,
+    Size, StrikethroughStyle, Styled as _, TextAlign, TextRun, UnderlineStyle, Window, canvas,
+    fill, font, outline, point, px, size,
 };
 
 use super::boxdraw;

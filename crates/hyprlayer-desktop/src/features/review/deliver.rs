@@ -16,12 +16,12 @@ use hyprlayer_models::{Session, SessionState, Stage};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::StreamStartOpts;
 
-use super::flow::{harness_label, newest_implement};
 use super::ReviewTab;
+use super::flow::{harness_label, newest_implement};
 use crate::error::UiError;
-use crate::features::terminal::{launch_in_cli, runs_in_cli, ActionAgent};
-use crate::navigation::toast::{Toast, Tone};
+use crate::features::terminal::{ActionAgent, launch_in_cli, runs_in_cli};
 use crate::navigation::ShellServices;
+use crate::navigation::toast::{Toast, Tone};
 
 const REVIEW_PROMPT: &str = "hyprlayer:review";
 /// How long a relaunched failed start has to replay its first turn.
@@ -442,7 +442,7 @@ pub fn deliver(
                     harness,
                     error: None,
                     cli: Some(message),
-                }
+                };
             }
             Reached::Nothing(id) => {
                 fresh(&client, ws.clone(), implement.as_ref(), id, message).await

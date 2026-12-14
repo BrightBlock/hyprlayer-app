@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    div, App, Div, Entity, ParentElement as _, PathPromptOptions, Styled as _, WeakEntity, Window,
+    App, Div, Entity, ParentElement as _, PathPromptOptions, Styled as _, WeakEntity, Window, div,
 };
 use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_client::hosts::Target;

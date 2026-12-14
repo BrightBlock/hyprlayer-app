@@ -5,11 +5,11 @@ use std::collections::HashMap;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, FontStyle, FontWeight, HighlightStyle, Hsla, IntoElement, ParentElement as _,
-    Styled as _, StyledText,
+    App, FontStyle, FontWeight, HighlightStyle, Hsla, IntoElement, ParentElement as _, Styled as _,
+    StyledText, div,
 };
 use hyprlayer_client::session::transcript::{
-    has_pending_permission, is_terminal, ItemKind, TranscriptItem,
+    ItemKind, TranscriptItem, has_pending_permission, is_terminal,
 };
 use hyprlayer_core::models::RelaunchReason;
 use hyprlayer_core::{Harness, SessionState};
@@ -23,10 +23,10 @@ use serde_json::Value;
 
 use super::background::{self, Kind, Task};
 use super::rows::is_top_level;
-use super::store::{is_busy, SessionEntry};
+use super::store::{SessionEntry, is_busy};
 use super::sync::TurnAuthor;
 use super::tools::{
-    base_name, display_name, file_path, is_hidden, parse_input, subagent_type, summary, Naming,
+    Naming, base_name, display_name, file_path, is_hidden, parse_input, subagent_type, summary,
 };
 use crate::format;
 

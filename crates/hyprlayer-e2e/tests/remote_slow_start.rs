@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use hyprlayer_e2e::containers::{Build, RemoteHost};
-use hyprlayer_e2e::{eventually, json, Journey, Sandbox};
+use hyprlayer_e2e::{Journey, Sandbox, eventually, json};
 
 const SERVE: &str = "hyprlayer-server serve";
 const IO: Duration = Duration::from_secs(60);

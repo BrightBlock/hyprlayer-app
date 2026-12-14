@@ -18,7 +18,7 @@ use hyprlayer_core::runtime::projects::{
     BootstrapResult, ConfigSummary, ThoughtsProbe, ThoughtsSource,
 };
 use hyprlayer_core::runtime::settings_service::{CliInstallMethod, CliInstallMethodId};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::error::UiError;
 use crate::features::terminal::{Kind, SetupCommand, TerminalView};

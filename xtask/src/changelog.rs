@@ -5,9 +5,9 @@
 //! reuses the draft when HEAD is the commit it was drafted from, and drafts again when main moved, since the
 //! kept one does not cover the new commits. A dry run prints a draft and writes nothing.
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use indexmap::IndexMap;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 const TIMEOUT_SECS: u64 = 180;
@@ -237,6 +237,7 @@ pub fn claude() -> Option<PathBuf> {
 fn commits(root: &Path, since: &str) -> Result<String> {
     // Untrimmed, as the prompt has always had it.
     let out = std::process::Command::new("git")
+        .envs(crate::config::child_env())
         .args([
             "log",
             "--no-merges",
@@ -351,6 +352,7 @@ fn ask_claude(input: &str) -> Result<String> {
         "the claude CLI is not on PATH, nor in ~/.local/bin: install it, or put it on PATH",
     )?;
     let mut child = match Command::new(&program)
+        .envs(crate::config::child_env())
         .args([
             "-p",
             "--model",

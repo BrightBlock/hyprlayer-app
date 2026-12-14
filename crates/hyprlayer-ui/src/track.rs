@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui::{
-    canvas, div, AnyElement, AnyView, App, Bounds, Global, InteractiveElement, IntoElement,
-    ParentElement, Pixels, SharedString, Styled, Window,
+    AnyElement, AnyView, App, Bounds, Global, InteractiveElement, IntoElement, ParentElement,
+    Pixels, SharedString, Styled, Window, canvas, div,
 };
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;

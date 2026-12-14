@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use hyprlayer_models::{AgentControlLevel, Harness, PermissionMode, RuntimeEvent};
 use serde::{Deserialize, Deserializer, Serialize};
-use tokio::sync::{broadcast, RwLock};
+use tokio::sync::{RwLock, broadcast};
 
 use crate::agents::AgentOverlay;
 use crate::branch_prefix::BranchPrefix;
@@ -754,10 +754,10 @@ impl SettingsStore {
     pub fn load(dir: PathBuf) -> Self {
         let path = dir.join("settings.json");
         let mut settings = read_or_move_aside(&path);
-        if settings.normalize() {
-            if let Err(error) = persist_sync(&path, &settings) {
-                tracing::warn!("could not persist normalized settings: {error}");
-            }
+        if settings.normalize()
+            && let Err(error) = persist_sync(&path, &settings)
+        {
+            tracing::warn!("could not persist normalized settings: {error}");
         }
         Self {
             path,

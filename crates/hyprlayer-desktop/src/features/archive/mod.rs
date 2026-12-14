@@ -6,29 +6,29 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, uniform_list, AnyElement, App, AppContext as _, Context, Entity, FocusHandle,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ListSizingBehavior,
-    ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, UniformListScrollHandle, WeakEntity, Window,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ListSizingBehavior, ParentElement as _,
+    Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, UniformListScrollHandle, WeakEntity, Window, div, px, uniform_list,
 };
-use gpui_component::dialog::DialogId;
 use gpui_component::WindowExt as _;
+use gpui_component::dialog::DialogId;
 use hyprlayer_core::runtime::workstreams::ArchivedPr;
 use hyprlayer_server::rpc::ArchivedWorkstreamView;
-use hyprlayer_ui::button::{bare, button, Variant};
-use hyprlayer_ui::dialog::{sized, Size};
-use hyprlayer_ui::icon::{icon, spinner, Key, Size as IconSize};
+use hyprlayer_ui::button::{Variant, bare, button};
+use hyprlayer_ui::dialog::{Size, sized};
+use hyprlayer_ui::icon::{Key, Size as IconSize, icon, spinner};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::note;
 use hyprlayer_ui::popover;
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::{self, tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::error::UiError;
 use crate::format::{basename, compact_age_at, now_ms, plural};

@@ -54,7 +54,7 @@ impl PlanKeys {
                 let turns = match result {
                     Ok(turns) => turns,
                     Err(e) => {
-                        return log::warn!("reading session {id}'s plan failed: {}", e.message)
+                        return log::warn!("reading session {id}'s plan failed: {}", e.message);
                     }
                 };
                 let read = Read {

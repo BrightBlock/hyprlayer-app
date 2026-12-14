@@ -3,17 +3,17 @@
 use std::rc::Rc;
 
 use gpui::{
-    div, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window,
+    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Styled as _, Subscription, Window, div,
 };
 use gpui_component::WindowExt as _;
-use hyprlayer_ui::dialog::{sized, Size};
+use hyprlayer_ui::dialog::{Size, sized};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 
-use super::super::ui;
 use super::super::Ctx;
+use super::super::ui;
 use crate::features::terminal::{Kind, SetupCommand, TerminalView};
 
 pub struct Spec {

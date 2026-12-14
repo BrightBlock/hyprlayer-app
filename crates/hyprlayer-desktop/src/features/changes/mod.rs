@@ -15,8 +15,8 @@ pub(crate) mod ship;
 mod ui;
 
 pub use aside::{
-    aside, aside_lead_project, checks, dump, follow_plan, panel, plan_available, resize, shows,
-    toggle, PlanAsideKey,
+    PlanAsideKey, aside, aside_lead_project, checks, dump, follow_plan, panel, plan_available,
+    resize, shows, toggle,
 };
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -24,9 +24,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui::{
-    div, App, AppContext as _, Context, Entity, Global, InteractiveElement as _, IntoElement,
+    App, AppContext as _, Context, Entity, Global, InteractiveElement as _, IntoElement,
     ListAlignment, ListState, ParentElement as _, Render, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window,
+    Styled as _, Subscription, Window, div,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::gitops::{CommitEntry, DirEntry, GitFileEntry, WorktreeGitStatus};
@@ -40,7 +40,7 @@ use hyprlayer_models::{Session, WorkstreamDoc};
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use self::aside::shown;
 use self::changes_pane::{CachedTrees, ChangeRow};
@@ -51,7 +51,7 @@ use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::files::diff::DiffKey;
 use crate::navigation::{Navigation, ShellServices};
-use crate::query::{fetch, Fetch, Query};
+use crate::query::{Fetch, Query, fetch};
 use crate::settings_store::Settings;
 use crate::tabs::tree::TabSpec;
 

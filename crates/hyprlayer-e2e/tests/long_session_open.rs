@@ -3,14 +3,14 @@
 #![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
 use hyprlayer_core::models::SessionTurns;
 use hyprlayer_core::{Harness, LogCursor, SessionEvent, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{json, text, Journey, Sandbox, Server};
+use hyprlayer_e2e::{Journey, Sandbox, Server, json, text};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::events::TARGETED_EVENTS;

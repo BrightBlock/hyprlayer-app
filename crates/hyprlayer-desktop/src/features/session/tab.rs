@@ -7,21 +7,21 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, AnyView, App, AppContext as _, Context, Entity, FocusHandle,
+    AnyElement, AnyView, App, AppContext as _, Context, Entity, FocusHandle,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
-    Task, WeakEntity, Window,
+    Task, WeakEntity, Window, div,
 };
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::{LeadView, PtyAgent, Session, SessionOrigin, SessionState, Stage};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::rpc::WorkstreamView;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use gpui_component::button::Button;
 use gpui_component::{Sizable as _, WindowExt as _};
 use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_ui::button::Variant;
-use hyprlayer_ui::dialog::{confirm_footer as footer, sized, Size as DialogSize};
+use hyprlayer_ui::dialog::{Size as DialogSize, confirm_footer as footer, sized};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -45,8 +45,8 @@ use crate::keymap::{
     SessionScrollBottomIfEmpty, SessionScrollPageDown, SessionScrollPageUp, SessionScrollTop,
     SessionScrollTopIfEmpty, SessionStop, SessionTogglePlan, When,
 };
-use crate::navigation::toast::{Toast, Tone};
 use crate::navigation::HarnessTab;
+use crate::navigation::toast::{Toast, Tone};
 use crate::navigation::{Navigation, Route};
 use crate::notifications;
 use crate::query::Query;
@@ -951,14 +951,13 @@ impl SessionTab {
     }
 
     pub fn stop_active(&mut self, cx: &mut Context<Self>) {
-        if let Some(model) = &self.model {
-            if model
+        if let Some(model) = &self.model
+            && model
                 .read(cx)
                 .entry()
                 .is_some_and(|e| store::is_busy(&e.view))
-            {
-                model.update(cx, |m, cx| m.stop(cx));
-            }
+        {
+            model.update(cx, |m, cx| m.stop(cx));
         }
     }
 
@@ -1062,10 +1061,10 @@ impl SessionTab {
             (None, Some(model)) => model.read(cx).dump(),
             (None, None) => Value::Null,
         };
-        if let (Some(model), Value::Object(fields)) = (&self.model, &mut dump) {
-            if let Value::Object(panel) = tasks::dump(model, cx) {
-                fields.extend(panel);
-            }
+        if let (Some(model), Value::Object(fields)) = (&self.model, &mut dump)
+            && let Value::Object(panel) = tasks::dump(model, cx)
+        {
+            fields.extend(panel);
         }
         dump
     }

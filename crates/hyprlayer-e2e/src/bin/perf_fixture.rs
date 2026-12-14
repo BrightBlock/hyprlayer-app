@@ -18,7 +18,7 @@ mod fixture {
     use hyprlayer_core::{Harness, SessionEvent, Stage};
     use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
     use hyprlayer_e2e::plans::shared_thoughts;
-    use hyprlayer_e2e::{json, text, Journey, Sandbox, Server};
+    use hyprlayer_e2e::{Journey, Sandbox, Server, json, text};
     use hyprlayer_proto::Features;
     use hyprlayer_server::streams::{
         SessionEvents, SessionFrame, StreamRequest, StreamResponse, StreamStartOpts,

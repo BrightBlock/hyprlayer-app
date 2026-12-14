@@ -3,18 +3,18 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, PathPromptOptions,
-    Render, Styled as _, Window,
+    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, PathPromptOptions,
+    Render, Styled as _, Window, div,
 };
 use hyprlayer_client::error::AppError;
 use hyprlayer_client::hosts::Target;
-use hyprlayer_core::process::binaries::{BinaryKind, BinaryState, BinaryStatus};
 use hyprlayer_core::CoreError;
-use hyprlayer_ui::badge::{badge, Tone};
+use hyprlayer_core::process::binaries::{BinaryKind, BinaryState, BinaryStatus};
+use hyprlayer_ui::badge::{Tone, badge};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::ui::{self, click};
 use super::{Ctx, Tab};

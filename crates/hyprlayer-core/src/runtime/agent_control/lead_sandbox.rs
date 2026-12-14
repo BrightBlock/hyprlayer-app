@@ -63,9 +63,16 @@ impl Unconfined {
     pub fn remedy(&self) -> String {
         let ask = "or ask the user to run the script";
         match self {
-            Self::NoCodex => format!("Install codex on this machine so the script runs in its sandbox, {ask}."),
-            Self::Windows => "Windows has no sandbox for a Lead's scripts; ask the user to run the script.".into(),
-            Self::NoBubblewrap { .. } => format!("Install bubblewrap (`bwrap`) on this machine, {ask}."),
+            Self::NoCodex => {
+                format!("Install codex on this machine so the script runs in its sandbox, {ask}.")
+            }
+            Self::Windows => {
+                "Windows has no sandbox for a Lead's scripts; ask the user to run the script."
+                    .into()
+            }
+            Self::NoBubblewrap { .. } => {
+                format!("Install bubblewrap (`bwrap`) on this machine, {ask}.")
+            }
             Self::DoesNotConfine { .. } => format!(
                 "codex's sandbox does not work on this machine; update codex or fix what the error names, {ask}."
             ),

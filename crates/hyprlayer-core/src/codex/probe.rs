@@ -4,11 +4,11 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
-use super::protocol::{decode_line, Incoming};
+use super::protocol::{Incoming, decode_line};
 use crate::error::{CoreError, Result};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);

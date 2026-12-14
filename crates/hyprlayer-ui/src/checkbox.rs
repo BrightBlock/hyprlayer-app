@@ -1,9 +1,9 @@
 //! A checkbox as `accent-accent` draws a native one.
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::{div, App, Div, ParentElement as _, Styled as _};
+use gpui::{App, Div, ParentElement as _, Styled as _, div};
 
-use crate::icon::{icon, Key, Size};
+use crate::icon::{Key, Size, icon};
 use crate::scale::zpx;
 use crate::theme::tokens;
 

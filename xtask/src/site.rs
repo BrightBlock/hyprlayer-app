@@ -1,10 +1,10 @@
 //! The website side of a publish or retract: its manifests, its changelog, its build and its deployment.
 
-use crate::cmd::{dry_run, Cmd};
+use crate::cmd::{Cmd, dry_run};
 use crate::config::env;
 use crate::files;
 use crate::ui;
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::path::Path;
 
@@ -123,7 +123,9 @@ pub fn wait_live(url: &str, file: &Path) -> Result<()> {
                 _ => format!("HTTP {code}"),
             };
             let _ = std::fs::remove_file(&served);
-            bail!("the website didn't deploy: check its host. After {timeout}s {url} serves {got}, not {want}");
+            bail!(
+                "the website didn't deploy: check its host. After {timeout}s {url} serves {got}, not {want}"
+            );
         }
         std::thread::sleep(std::time::Duration::from_secs(poll));
     }

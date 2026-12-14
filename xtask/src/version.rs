@@ -1,7 +1,7 @@
 //! The desktop's version spellings, as scripts/desktop/version.sh (which the builder containers run) has them:
 //! x.y.z, x.y.z-rc.N and x.y.z-rc.N.M, a point release of rc.N.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::cmp::Ordering;
 use std::fmt;
 use std::path::Path;

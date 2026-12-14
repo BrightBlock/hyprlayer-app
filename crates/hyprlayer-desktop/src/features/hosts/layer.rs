@@ -1,30 +1,30 @@
 //! What floats above the shell: `HostsDialog`, its confirms, `ServerUpdateConfirm` and
 //! `SshPromptDialog`, highest last, so signing in resolves the dialog it sits above.
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    deferred, div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window,
+    Styled as _, Subscription, Window, deferred, div,
 };
 use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_client::hosts::HostsFile;
 use hyprlayer_client::provision::HostServerState;
 use hyprlayer_client::ssh::{SshPrompt, SshPromptKind};
-use hyprlayer_ui::badge::{badge, Tone};
+use hyprlayer_ui::badge::{Tone, badge};
 use hyprlayer_ui::dialog::Size;
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::domain::{self, host_name, sign_in_action, LinkState, NO_SERVER, SERVER_OUTDATED};
-use super::list::{local_servers, HostList};
+use super::domain::{self, LinkState, NO_SERVER, SERVER_OUTDATED, host_name, sign_in_action};
+use super::list::{HostList, local_servers};
 use super::widgets::{
-    error_note, field, modal, remedy, rich, spinner, text, work_status, Button, Modal, Variant,
+    Button, Modal, Variant, error_note, field, modal, remedy, rich, spinner, text, work_status,
 };
 use super::{Confirm, Hosts};
 
@@ -505,16 +505,16 @@ impl HostsLayer {
                     .map(|h| host_name(h).to_string())
                     .unwrap_or_else(|| destination.clone());
                 (
-                        "servers-remove",
-                        "Remove server?".into(),
-                        "Remove",
-                        true,
-                        vec![named(
-                            "Hyprlayer forgets ",
-                            &name,
-                            ". Nothing on it is stopped or deleted; adding it again brings its layout back.",
-                        )],
-                    )
+                    "servers-remove",
+                    "Remove server?".into(),
+                    "Remove",
+                    true,
+                    vec![named(
+                        "Hyprlayer forgets ",
+                        &name,
+                        ". Nothing on it is stopped or deleted; adding it again brings its layout back.",
+                    )],
+                )
             }
             Confirm::Update | Confirm::BarUpdate => {
                 let remote = link.as_ref().is_some_and(|l| l.host.is_some());
@@ -813,12 +813,10 @@ impl HostsLayer {
                         .child(spinner(cx))
                         .child(message(&prompt.message)),
                 )
-                .child(actions(vec![Button::new(
-                    "ssh-prompt-cancel",
-                    "Cancel",
-                    Variant::Ghost,
-                )
-                .render(Some(send(None, cx)), cx)]))
+                .child(actions(vec![
+                    Button::new("ssh-prompt-cancel", "Cancel", Variant::Ghost)
+                        .render(Some(send(None, cx)), cx),
+                ]))
                 .into_any_element(),
         };
         let title_el = div()

@@ -1,11 +1,11 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Weak};
 
-use tokio::sync::{mpsc, Mutex, Notify};
+use tokio::sync::{Mutex, Notify, mpsc};
 use tokio::task::JoinHandle;
 
-use crate::claude::workflow::{self, SessionWorkflows, WorkflowLaunch};
 use crate::claude::SessionEvent;
+use crate::claude::workflow::{self, SessionWorkflows, WorkflowLaunch};
 use crate::store::Db;
 
 #[derive(Clone)]
@@ -163,10 +163,10 @@ pub(crate) async fn recover_workflow_runs(db: &Arc<Db>, session_id: &str, w: &Wo
                 content,
                 ..
             } => {
-                if workflow_tool_ids.contains(tool_use_id) {
-                    if let Some(launch) = workflow::workflow_launch_from_result(content) {
-                        launches.push((launch, tool_use_id.clone(), stored.seq));
-                    }
+                if workflow_tool_ids.contains(tool_use_id)
+                    && let Some(launch) = workflow::workflow_launch_from_result(content)
+                {
+                    launches.push((launch, tool_use_id.clone(), stored.seq));
                 }
                 seen_results.insert(tool_use_id.clone());
             }

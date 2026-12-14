@@ -3,15 +3,14 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, ClickEvent, Div, ElementId, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement, Rems, SharedString, StatefulInteractiveElement as _, Styled,
-    Window,
+    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement, Rems, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
 };
-use gpui_component::dialog::{Dialog, DialogEntrance, DialogId};
 use gpui_component::WindowExt as _;
+use gpui_component::dialog::{Dialog, DialogEntrance, DialogId};
 
-use crate::button::{button, Variant};
-use crate::icon::{icon, Key, Size as IconSize};
+use crate::button::{Variant, button};
+use crate::icon::{Key, Size as IconSize, icon};
 use crate::scale::zpx;
 use crate::theme::tokens;
 use crate::track::tracked;

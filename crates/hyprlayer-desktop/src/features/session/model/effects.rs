@@ -4,8 +4,8 @@ use std::task::Poll;
 
 use gpui::Context;
 use hyprlayer_client::client::RpcClient;
-use hyprlayer_core::models::{QuestionAnswers, SessionRev};
 use hyprlayer_core::SessionEvent;
+use hyprlayer_core::models::{QuestionAnswers, SessionRev};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::WatchedSession;
 use hyprlayer_server::streams::{SessionEvents, SessionFrame, StreamRequest, StreamResponse};
@@ -13,11 +13,11 @@ use hyprlayer_server::streams::{SessionEvents, SessionFrame, StreamRequest, Stre
 use super::super::store::{
     self, Attached, Effect, Fetched, Fold, QueuedMessage, ReadFor, Relaunch,
 };
-use super::pagination::{read_open as read_open_log, read_turns, read_whole, PULL_PAGE};
 #[cfg(feature = "test-support")]
 use super::HOLD_STOP_CHECKS;
+use super::pagination::{PULL_PAGE, read_open as read_open_log, read_turns, read_whole};
 use super::{
-    now_ms, refused, Answered, Msg, Opened, SessionModel, SessionNotice, Stream, SYNCED_FLASH,
+    Answered, Msg, Opened, SYNCED_FLASH, SessionModel, SessionNotice, Stream, now_ms, refused,
 };
 
 impl SessionModel {
@@ -104,10 +104,8 @@ impl SessionModel {
                     && self
                         .client(cx)
                         .is_some_and(|client| client.server_features().lead_chat_handoff);
-                if may_hand_over {
-                    if let Some(entry) = self.entry.as_mut() {
-                        entry.send_receipts.insert(cmid.clone(), false);
-                    }
+                if may_hand_over && let Some(entry) = self.entry.as_mut() {
+                    entry.send_receipts.insert(cmid.clone(), false);
                 }
                 if let Some(t) = send.message.ticket {
                     self.sending.insert(t);

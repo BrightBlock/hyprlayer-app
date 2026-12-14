@@ -8,11 +8,11 @@ use gpui::{AppContext as _, Focusable as _};
 use hyprlayer_core::models::AgentControlLevel;
 use hyprlayer_desktop::features::tour::steps::SAFE_FIRST_TASK;
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::agent_stub::{agent_env, env_var, set_level, tool_text, McpDriver};
-use hyprlayer_e2e::desktop::{painted, Shell};
+use hyprlayer_e2e::agent_stub::{McpDriver, agent_env, env_var, set_level, tool_text};
+use hyprlayer_e2e::desktop::{Shell, painted};
 use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::goal_stub;
-use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
 use hyprlayer_ui::track::Tracker;
 
 const SETTLE: Duration = Duration::from_secs(30);

@@ -3,20 +3,19 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, Context, FocusHandle, InteractiveElement as _, IntoElement, Keystroke,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
-    WeakEntity, Window,
+    App, Context, FocusHandle, InteractiveElement as _, IntoElement, Keystroke, ParentElement as _,
+    Render, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
 };
-use hyprlayer_ui::button::{button, Variant};
+use hyprlayer_ui::button::{Variant, button};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::ui::{self, click};
 use super::{Ctx, Section, Tab};
-use crate::keymap::{self, Category, Command, Overrides, When, COMMANDS};
+use crate::keymap::{self, COMMANDS, Category, Command, Overrides, When};
 use crate::navigation::Route;
 
 const CATEGORIES: [(Category, &str); 7] = [

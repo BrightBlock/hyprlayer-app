@@ -449,7 +449,9 @@ pub enum CoreError {
     #[error("Couldn't install OpenCode via npm. {detail}")]
     OpencodeInstallFailed { detail: String },
 
-    #[error("`opencode` {found} is not supported; hyprlayer runs OpenCode 2 (@opencode/cli 2.4 or later).")]
+    #[error(
+        "`opencode` {found} is not supported; hyprlayer runs OpenCode 2 (@opencode/cli 2.4 or later)."
+    )]
     OpencodeUnsupported { found: String },
 
     #[error("That install method isn't available on this platform.")]
@@ -467,7 +469,9 @@ pub enum CoreError {
     #[error(fmt = fmt_pr_not_found)]
     PrNotFound { pr_number: u32, detail: String },
 
-    #[error("HEAD is detached and this workstream's PR isn't known yet, so there is nothing to merge. Finish or abort the rebase first.")]
+    #[error(
+        "HEAD is detached and this workstream's PR isn't known yet, so there is nothing to merge. Finish or abort the rebase first."
+    )]
     PrUnknownWhileDetached,
 
     #[error("No review comment with id {id}")]

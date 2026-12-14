@@ -1,18 +1,18 @@
 use std::path::{Path, PathBuf};
 
-use hyprlayer_models::runtime::{DocStateChange, ThoughtsIndexUpdateKind};
 use hyprlayer_models::RuntimeEvent;
+use hyprlayer_models::runtime::{DocStateChange, ThoughtsIndexUpdateKind};
 
 use crate::config::{BackendConfig, EffectiveConfig};
-use crate::docs::frontmatter::{patch_frontmatter, FmPatch};
+use crate::docs::frontmatter::{FmPatch, patch_frontmatter};
 use crate::docs::parts::{self, compose};
-use crate::docs::templates::{new_doc, DocTemplate};
+use crate::docs::templates::{DocTemplate, new_doc};
 use crate::docs::vocab::DocType;
 use crate::error::{CoreError, Result};
 use crate::gitops::{self, ThoughtsRepoStatus};
 use crate::index::related;
 use crate::index::{
-    thoughts_roots, unindexed_meta, DocCounts, DocMeta, QueryResult, ThoughtQuery, ThoughtsRoot,
+    DocCounts, DocMeta, QueryResult, ThoughtQuery, ThoughtsRoot, thoughts_roots, unindexed_meta,
 };
 use serde::{Deserialize, Serialize};
 
@@ -278,28 +278,28 @@ impl LibraryService<'_> {
 
     pub async fn get(&self, id: &str) -> Result<Document> {
         ensure_running(self.runtime)?;
-        if let Some(resolved) = self.runtime.index.resolve_id(id) {
-            if let Some(mut meta) = self.runtime.index.get(&resolved) {
-                let hash = self.runtime.index.content_hash(&resolved);
-                let db = self.runtime.db.clone();
-                let doc = meta.clone();
-                let (unread, agent) = blocking(move || {
-                    let unread = match hash {
-                        Some(hash) => db.doc_read_state()?.is_unread(&doc, hash),
-                        None => false,
-                    };
-                    Ok((unread, db.doc_agents()?.remove(&doc.id)))
-                })
-                .await?;
-                meta.unread = unread;
-                meta.agent = agent;
-                let path = PathBuf::from(&resolved);
-                let content = tokio::fs::read_to_string(&path)
-                    .await
-                    .map_err(|e| io_context("read doc", e))?;
-                let mtime_ms = file_mtime_ms(&path);
-                return Ok(document_from(meta, content, mtime_ms));
-            }
+        if let Some(resolved) = self.runtime.index.resolve_id(id)
+            && let Some(mut meta) = self.runtime.index.get(&resolved)
+        {
+            let hash = self.runtime.index.content_hash(&resolved);
+            let db = self.runtime.db.clone();
+            let doc = meta.clone();
+            let (unread, agent) = blocking(move || {
+                let unread = match hash {
+                    Some(hash) => db.doc_read_state()?.is_unread(&doc, hash),
+                    None => false,
+                };
+                Ok((unread, db.doc_agents()?.remove(&doc.id)))
+            })
+            .await?;
+            meta.unread = unread;
+            meta.agent = agent;
+            let path = PathBuf::from(&resolved);
+            let content = tokio::fs::read_to_string(&path)
+                .await
+                .map_err(|e| io_context("read doc", e))?;
+            let mtime_ms = file_mtime_ms(&path);
+            return Ok(document_from(meta, content, mtime_ms));
         }
 
         let abs = PathBuf::from(id);
@@ -485,7 +485,7 @@ impl LibraryService<'_> {
             other => {
                 return Err(CoreError::BackendNotGit {
                     backend: other.kind().as_str().to_string(),
-                })
+                });
             }
         }
         // `hyprlayer thoughts sync` refuses a repository that was never mapped.

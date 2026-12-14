@@ -13,9 +13,9 @@ use hyprlayer_desktop::features::tour::APP_VERSION;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::keymap;
 use hyprlayer_desktop::navigation::Route;
-use hyprlayer_e2e::desktop::{mac, page, painted, Shell};
-use hyprlayer_e2e::fake_gh::{self, repo_calls, set_repos, FakeRepo};
-use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::desktop::{Shell, mac, page, painted};
+use hyprlayer_e2e::fake_gh::{self, FakeRepo, repo_calls, set_repos};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
 
 const SETTLE: Duration = Duration::from_secs(30);
 

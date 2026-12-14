@@ -463,7 +463,7 @@ pub(crate) async fn authorize(
             return Err(denied(format!(
                 "{} has no target to scope",
                 request.command()
-            )))
+            )));
         }
         Access::Full(scope) => {
             control.require_full(identity).await?;
@@ -473,13 +473,13 @@ pub(crate) async fn authorize(
             return Err(denied(format!(
                 "{} is never open to agents: {reason}",
                 request.command()
-            )))
+            )));
         }
         Access::Denied => {
             return Err(denied(format!(
                 "{} is not open to agents",
                 request.command()
-            )))
+            )));
         }
     };
     match scope {
@@ -578,7 +578,7 @@ pub(crate) fn filter(response: Response, filter: Filter) -> Result<Response> {
             return Err(denied(format!(
                 "{} has no project filter for agents",
                 other.command()
-            )))
+            )));
         }
     })
 }

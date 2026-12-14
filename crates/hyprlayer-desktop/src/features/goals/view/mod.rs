@@ -9,31 +9,31 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::{
-    div, AnyView, App, AppContext as _, Context, Entity, FontWeight, HighlightStyle,
+    AnyView, App, AppContext as _, Context, Entity, FontWeight, HighlightStyle,
     InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Window,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Window, div,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::goals::DeriveGoalRequest;
 use hyprlayer_core::runtime::library::Document;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::{GoalCheck, GoalDetail, GoalSource, GoalSpec, Stage};
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use self::form::{Editor, Field};
 use super::sheet::{
-    check_kind_label, default_page, manual_items, on_count, resolve_page, sheet_phases, GoalForm,
-    ManualItem, Page, RunIn, SheetPhase, Unit,
+    GoalForm, ManualItem, Page, RunIn, SheetPhase, Unit, check_kind_label, default_page,
+    manual_items, on_count, resolve_page, sheet_phases,
 };
 use super::{GoalRequest, StartRequest, Target};
-use crate::error::{error_banner as error_note, UiError};
+use crate::error::{UiError, error_banner as error_note};
 use crate::events::Topic;
 use crate::plan_doc::{self as doc, PlanDoc};
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 use crate::services::Services;
 use crate::tabs::kinds::{self, Change, TabKind, TabPlace};
 

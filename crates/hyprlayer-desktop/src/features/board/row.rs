@@ -10,7 +10,7 @@ use hyprlayer_models::{PtyAgent, PtyAgentState, TaskProgress};
 
 use super::Live;
 use crate::features::agents::model::model_display_name;
-use crate::features::dashboard::fleet::{pty_activity, registry_activity, Activity};
+use crate::features::dashboard::fleet::{Activity, pty_activity, registry_activity};
 use crate::features::terminal::engine_label;
 use crate::format::{harness_brand, harness_short_name};
 use hyprlayer_ui::brand::Brand;

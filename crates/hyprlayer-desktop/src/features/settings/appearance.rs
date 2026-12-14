@@ -3,22 +3,22 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, Context, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement,
+    App, Context, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    WeakEntity, Window,
+    WeakEntity, Window, div,
 };
 use hyprlayer_core::omarchy::OmarchyTheme;
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{rgb_hex, tokens, Named, Tokens};
+use hyprlayer_ui::theme::{Named, Tokens, rgb_hex, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::ui::{self, pick};
 use super::{Ctx, Tab};
 use crate::appearance::{
-    Appearance, MonoFont, SansFont, TextSize, ThemeMode, TERMINAL_FONT_DEFAULT, TERMINAL_FONT_MAX,
-    TERMINAL_FONT_MIN,
+    Appearance, MonoFont, SansFont, TERMINAL_FONT_DEFAULT, TERMINAL_FONT_MAX, TERMINAL_FONT_MIN,
+    TextSize, ThemeMode,
 };
 use crate::navigation::Navigation;
 

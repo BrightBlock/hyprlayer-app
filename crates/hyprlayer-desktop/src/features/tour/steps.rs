@@ -212,7 +212,9 @@ pub static STEPS: &[Step] = &[
             "the work done through other agents.\n\nIt never writes code itself. It plans the work, starts an agent for ",
             "each piece, keeps an eye on them, and comes to you when it needs a decision."
         ),
-        note: Some("If you’ve only run one agent at a time before, you’ll now ask for outcomes and leave the agents to the Lead."),
+        note: Some(
+            "If you’ve only run one agent at a time before, you’ll now ask for outcomes and leave the agents to the Lead.",
+        ),
         ..STEP
     },
     Step {
@@ -220,7 +222,10 @@ pub static STEPS: &[Step] = &[
         feature: "lead.how",
         title: "What the Lead does for you",
         points: &[
-            Point { title: "Plans", text: "Breaks your request into pieces. Work it hasn’t started waits in a queue you can reorder." },
+            Point {
+                title: "Plans",
+                text: "Breaks your request into pieces. Work it hasn’t started waits in a queue you can reorder.",
+            },
             Point {
                 title: "Starts the work",
                 text: concat!(
@@ -228,8 +233,14 @@ pub static STEPS: &[Step] = &[
                     "written brief, on your default engine."
                 ),
             },
-            Point { title: "Watches", text: "Follows every agent. When one has a question, the Lead brings it to you." },
-            Point { title: "Lands it", text: "Checks the result, merges the PR once it validates, and archives the workstream." },
+            Point {
+                title: "Watches",
+                text: "Follows every agent. When one has a question, the Lead brings it to you.",
+            },
+            Point {
+                title: "Lands it",
+                text: "Checks the result, merges the PR once it validates, and archives the workstream.",
+            },
         ],
         note: Some(concat!(
             "Next you’ll open the Lead, give it one small read-only job, and watch it start an agent, follow it and ",
@@ -262,7 +273,10 @@ pub static STEPS: &[Step] = &[
         id: "fr.prompt",
         feature: "lead.prompt",
         anchor: Some(Anchor::LeadDock),
-        also: Some(Also { anchor: Anchor::LeadDockHeader, label: "Click the title line or the arrow to expand" }),
+        also: Some(Also {
+            anchor: Anchor::LeadDockHeader,
+            label: "Click the title line or the arrow to expand",
+        }),
         side: Side::Top,
         reveal: Reveal::ProjectBoard,
         needs: &[Need::Server, Need::Project, Need::Lead, Need::Engine],
@@ -309,7 +323,13 @@ pub static STEPS: &[Step] = &[
         anchor: Some(Anchor::LeadPanelRunning),
         side: Side::Left,
         reveal: Reveal::LeadExpanded,
-        needs: &[Need::Server, Need::Project, Need::Lead, Need::Task, Need::LeadPanel],
+        needs: &[
+            Need::Server,
+            Need::Project,
+            Need::Lead,
+            Need::Task,
+            Need::LeadPanel,
+        ],
         title: "It plans, then hands off",
         body: concat!(
             "The Lead opens a workstream and spawns an agent into it. Running shows each piece and how far it has got: ",
@@ -344,7 +364,10 @@ pub static STEPS: &[Step] = &[
         id: "fr.stats",
         feature: "lead.panel.host",
         anchor: Some(Anchor::LeadPanelHost),
-        also: Some(Also { anchor: Anchor::StatusbarServer, label: "The same numbers, a click away" }),
+        also: Some(Also {
+            anchor: Anchor::StatusbarServer,
+            label: "The same numbers, a click away",
+        }),
         side: Side::Left,
         reveal: Reveal::LeadExpanded,
         needs: &[
@@ -370,7 +393,13 @@ pub static STEPS: &[Step] = &[
         anchor: Some(Anchor::LeadPanelRunning),
         side: Side::Left,
         reveal: Reveal::LeadExpanded,
-        needs: &[Need::Server, Need::Project, Need::Lead, Need::Task, Need::LeadPanel],
+        needs: &[
+            Need::Server,
+            Need::Project,
+            Need::Lead,
+            Need::Task,
+            Need::LeadPanel,
+        ],
         title: "It reports back, then tidies up",
         body: concat!(
             "When the agent finishes, the Lead reads its result and sums it up in the chat. Then it archives the ",

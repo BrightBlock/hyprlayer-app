@@ -9,9 +9,9 @@ use gpui::AppContext as _;
 use hyprlayer_client::client_identity::LEGACY_CLIENT_ID;
 use hyprlayer_desktop::features::tour::release_notes::{self, Release};
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{page, painted, release, Shell, RELEASE_NOTES_FILE};
+use hyprlayer_e2e::desktop::{RELEASE_NOTES_FILE, Shell, page, painted, release};
 use hyprlayer_e2e::flows::onboard_and_import;
-use hyprlayer_e2e::{json, Journey, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json};
 use hyprlayer_ui::track::Tracker;
 
 const SETTLE: Duration = Duration::from_secs(30);
@@ -189,11 +189,13 @@ fn gpui_whats_new() {
             && shown["label"] == json!(label(RC1))
             && shown["summary"] == json!(entry.summary)
             && shown["notes"]
-                == json!(entry
-                    .notes
-                    .iter()
-                    .take(release_notes::SHOWN_NOTES)
-                    .collect::<Vec<_>>()),
+                == json!(
+                    entry
+                        .notes
+                        .iter()
+                        .take(release_notes::SHOWN_NOTES)
+                        .collect::<Vec<_>>()
+                ),
         json!({ "opened": opened }),
     );
     j.guard(

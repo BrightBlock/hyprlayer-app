@@ -1,7 +1,7 @@
 //! Settings-specific controls (`nav_group_heading`, `note`, `stepper`), re-exporting shared
 //! `hyprlayer-ui` primitives for settings sections.
 
-use gpui::{div, App, Div, ParentElement as _, SharedString, Styled as _};
+use gpui::{App, Div, ParentElement as _, SharedString, Styled as _, div};
 use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -10,15 +10,15 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 pub use crate::error::{dismiss_error, error_note};
 pub use hyprlayer_ui::button::{
-    click, ghost_button as button, icon_label_button, inline_icon_button as icon_button,
-    primary_button as primary, small_button as small, Click,
+    Click, click, ghost_button as button, icon_label_button, inline_icon_button as icon_button,
+    primary_button as primary, small_button as small,
 };
 pub use hyprlayer_ui::card::{
     card, card_desc, card_head, card_title, copy, divided, row, row_with, rows,
 };
-pub use hyprlayer_ui::field::{field, input, number, Committed, Field, Spin};
-pub use hyprlayer_ui::segmented::{pick, segmented, Pick};
-pub use hyprlayer_ui::select::{select, select_as, Choice, Menus};
+pub use hyprlayer_ui::field::{Committed, Field, Spin, field, input, number};
+pub use hyprlayer_ui::segmented::{Pick, pick, segmented};
+pub use hyprlayer_ui::select::{Choice, Menus, select, select_as};
 pub use hyprlayer_ui::switch::switch;
 
 /// `SettingsNav`'s group heading: the label token in bold ink, uppercased, with the first group's

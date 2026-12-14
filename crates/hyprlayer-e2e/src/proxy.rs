@@ -2,8 +2,8 @@
 //! desktop), so a scenario can stall or cut that client's link while the server runs on.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Duration;
 
 use hyprlayer_server::socket;

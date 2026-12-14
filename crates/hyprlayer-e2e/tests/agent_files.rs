@@ -10,7 +10,7 @@
 
 use hyprlayer_core::agents::{AgentFile, AgentOverlay};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agent_files() {

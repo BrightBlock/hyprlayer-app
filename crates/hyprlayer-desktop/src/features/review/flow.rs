@@ -16,23 +16,23 @@ use hyprlayer_models::{Harness, Session, Stage};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
 
-use super::reads::SessionRead;
-use super::report::{FoundReport, FIX_VALIDATION_PROMPT, VALIDATE_PROMPT};
-use super::steps::{linked_step, Steps, ValidateStep};
 use super::Review;
+use super::reads::SessionRead;
+use super::report::{FIX_VALIDATION_PROMPT, FoundReport, VALIDATE_PROMPT};
+use super::steps::{Steps, ValidateStep, linked_step};
 use crate::connection::Notice;
 use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::changes::{self, ship};
 use crate::features::session::model::Ack;
 use crate::features::session::{live, rows};
-use crate::features::terminal::{launch_in_cli, ActionAgent};
+use crate::features::terminal::{ActionAgent, launch_in_cli};
 use crate::navigation::toast::{self, Toast, Tone};
 use crate::plan_doc::{self as doc, tracker};
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 use crate::services::Services;
 use crate::tabs::kinds::{self, Change, TabPlace};
-use crate::tabs::tree::{TabSpec, SESSION};
+use crate::tabs::tree::{SESSION, TabSpec};
 
 const POLL: Duration = Duration::from_millis(1500);
 /// The send may land a beat before the turn shows as working, so idle right after it isn't the end.
@@ -803,11 +803,13 @@ impl ValidateFlow {
             return;
         }
         self.polling = true;
-        cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(POLL).await;
-            let going = this.update(cx, |this, cx| this.tick(cx));
-            if !matches!(going, Ok(true)) {
-                return;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(POLL).await;
+                let going = this.update(cx, |this, cx| this.tick(cx));
+                if !matches!(going, Ok(true)) {
+                    return;
+                }
             }
         })
         .detach();

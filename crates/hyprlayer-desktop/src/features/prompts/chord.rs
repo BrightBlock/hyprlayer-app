@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use gpui::Keystroke;
 pub use hyprlayer_core::runtime::prompts::normalize_chord as normalize;
 
-use crate::keymap::{Command, COMMANDS};
+use crate::keymap::{COMMANDS, Command};
 
 pub type Overrides = HashMap<String, Option<String>>;
 

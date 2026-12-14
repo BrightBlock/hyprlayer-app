@@ -9,24 +9,24 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _,
-    Subscription, WeakEntity, Window,
+    Subscription, WeakEntity, Window, div,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_models::{RunPhase, ScriptKind};
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::connection::{Connection, Notice};
 use crate::io::Io;
 use crate::keymap::{ScriptsRun, TerminalOpen, TerminalToggleFullscreen};
 use crate::navigation::Navigation;
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 use dock::DockView;
 use state::{Dock, DockTab, Position};
 

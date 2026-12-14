@@ -8,32 +8,32 @@ use std::rc::Rc;
 
 use gpui::Focusable as _;
 use gpui::{
-    div, App, AppContext as _, Context, Entity, Global, InteractiveElement as _, KeyDownEvent,
-    KeystrokeEvent, ParentElement as _, Styled as _, Window,
+    App, AppContext as _, Context, Entity, Global, InteractiveElement as _, KeyDownEvent,
+    KeystrokeEvent, ParentElement as _, Styled as _, Window, div,
 };
-use gpui_component::input::{InputEvent, InputState};
 use gpui_component::WindowExt as _;
+use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_models::Stage;
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::{PromptContext as Resolved, WorkstreamView};
 use hyprlayer_server::streams::{SessionEvents, StreamRequest, StreamResponse, StreamStartOpts};
-use hyprlayer_ui::dialog::{sized, Size};
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::dialog::{Size, sized};
+use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::chord;
-use super::model::{is_runnable, PromptInput, RunPlan};
 use super::PromptContext;
+use super::chord;
+use super::model::{PromptInput, RunPlan, is_runnable};
 use crate::features::goals::Launch;
 use crate::features::terminal::ActionAgent;
 use crate::navigation::Navigation;
 use crate::tabs::kinds::TabPlace;
-use crate::tabs::tree::{TabSpec, SESSION};
+use crate::tabs::tree::{SESSION, TabSpec};
 use hyprlayer_ui::button::Btn;
 use hyprlayer_ui::field::text_input;
 
@@ -229,10 +229,10 @@ impl Navigation {
         let shell = cx.entity().downgrade();
         hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
             let _keep = &subscriptions;
-            if first.replace(false) {
-                if let Some(input) = &focus {
-                    input.read(cx).focus_handle(cx).focus(window, cx);
-                }
+            if first.replace(false)
+                && let Some(input) = &focus
+            {
+                input.read(cx).focus_handle(cx).focus(window, cx);
             }
             let t = tokens(cx);
             let rows = fields.iter().enumerate().map(|(n, (i, input))| {

@@ -8,9 +8,9 @@ use crate::config::EffectiveConfig;
 use crate::error::{CoreError, Result};
 use crate::hyprcli::{CliUpdateCheck, HyprCli};
 use crate::pr;
+use crate::process::Exec;
 use crate::process::binaries::{BinaryKind, BinaryStatus};
 use crate::process::login_shell::LoginCommand;
-use crate::process::Exec;
 use crate::runtime::terminals::login_command;
 use crate::settings::AppSettings;
 

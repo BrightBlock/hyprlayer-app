@@ -1,12 +1,13 @@
 use std::cell::{Cell, RefCell};
 
 use gpui::{
-    div, App, Bounds, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    App, Bounds, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     ScrollEvent, ScrollHandle, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
+    div,
 };
 use hyprlayer_client::session::transcript::ItemKind;
 use hyprlayer_ui::elevation;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;

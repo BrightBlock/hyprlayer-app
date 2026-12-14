@@ -3,18 +3,19 @@
 use std::sync::Arc;
 
 use gpui::{
-    canvas, div, linear_color_stop, linear_gradient, relative, size, AnyElement, AppContext as _,
-    Context, Corners, DevicePixels, Div, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderImage, Stateful, Styled as _, SvgSize, Task, WeakEntity, Window,
+    AnyElement, AppContext as _, Context, Corners, DevicePixels, Div, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, RenderImage, Stateful, Styled as _,
+    SvgSize, Task, WeakEntity, Window, canvas, div, linear_color_stop, linear_gradient, relative,
+    size,
 };
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::Tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::model::FirstRun;
-use super::{add_project, kbd, on_click, open_onboarding, Dashboard, Go, Mode};
+use super::{Dashboard, Go, Mode, add_project, kbd, on_click, open_onboarding};
 use crate::navigation::Navigation;
 use crate::navigation::SettingsSection as Section;
 

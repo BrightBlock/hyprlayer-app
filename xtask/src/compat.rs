@@ -29,6 +29,7 @@ fn re(pattern: &str) -> Regex {
 
 fn git(root: &Path, args: &[&str]) -> Option<String> {
     Command::new("git")
+        .envs(crate::config::child_env())
         .args(args)
         .current_dir(root)
         .stdin(Stdio::null())
@@ -299,7 +300,9 @@ pub fn check(root: &Path) -> Result<String, Failures> {
     }
     if cmp_version(&min_version, &server_version) == Ordering::Greater {
         return Err(vec![vec![
-            format!("MIN_SERVER_VERSION {min_version} is above the server crate's version {server_version}."),
+            format!(
+                "MIN_SERVER_VERSION {min_version} is above the server crate's version {server_version}."
+            ),
             format!("Lower it in {MIN_FILE}, or bump the version in {SERVER_TOML}."),
         ]]);
     }
@@ -316,7 +319,9 @@ pub fn check(root: &Path) -> Result<String, Failures> {
     if min_released || cmp_version(&min_version, &server_version) == Ordering::Less {
         if !min_released {
             return Err(vec![vec![
-                format!("tag {min_tag} (MIN_SERVER_VERSION) is not in this clone, so its command table can't be compared."),
+                format!(
+                    "tag {min_tag} (MIN_SERVER_VERSION) is not in this clone, so its command table can't be compared."
+                ),
                 "Run `git fetch --tags` and re-run.".into(),
             ]]);
         }
@@ -369,9 +374,13 @@ pub fn check(root: &Path) -> Result<String, Failures> {
             .any(|(method, _)| sig_of(released, method) != sig_of(&head, method));
         if !broken.is_empty() {
             let fix = if needs_bump {
-                format!("Bump the version in {SERVER_TOML}, then raise MIN_SERVER_VERSION in {MIN_FILE} to it.")
+                format!(
+                    "Bump the version in {SERVER_TOML}, then raise MIN_SERVER_VERSION in {MIN_FILE} to it."
+                )
             } else {
-                format!("Raise MIN_SERVER_VERSION in {MIN_FILE} to {server_version}, the crates/hyprlayer-server version.")
+                format!(
+                    "Raise MIN_SERVER_VERSION in {MIN_FILE} to {server_version}, the crates/hyprlayer-server version."
+                )
             };
             failures.push(
                 std::iter::once(format!("the app calls commands that server {min_version} (MIN_SERVER_VERSION) lacks or has with another signature:"))
@@ -402,7 +411,9 @@ pub fn check(root: &Path) -> Result<String, Failures> {
     } else {
         String::new()
     };
-    Ok(format!("✓ server compat: app RPCs match server {min_version} (MIN_SERVER_VERSION); server {server_version}{gated_note}"))
+    Ok(format!(
+        "✓ server compat: app RPCs match server {min_version} (MIN_SERVER_VERSION); server {server_version}{gated_note}"
+    ))
 }
 
 /// A report as the check prints it: `✗ ` before the first line, two spaces before the rest.

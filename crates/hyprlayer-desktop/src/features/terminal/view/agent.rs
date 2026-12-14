@@ -74,16 +74,15 @@ impl TerminalView {
             provider_session_id,
             ..
         } = event
+            && self.terminal.as_deref() == Some(terminal_id.as_str())
         {
-            if self.terminal.as_deref() == Some(terminal_id.as_str()) {
-                if let Some(session) = provider_session_id {
-                    self.follow_session(session, cx);
-                }
-                if *state != PtyAgentState::Exited {
-                    self.come_back(cx);
-                }
-                self.reported_state(engine_id, *state, cx);
+            if let Some(session) = provider_session_id {
+                self.follow_session(session, cx);
             }
+            if *state != PtyAgentState::Exited {
+                self.come_back(cx);
+            }
+            self.reported_state(engine_id, *state, cx);
         }
     }
 

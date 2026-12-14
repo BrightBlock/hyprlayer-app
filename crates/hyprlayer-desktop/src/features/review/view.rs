@@ -6,31 +6,31 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, div, list, relative, Anchor, AnyElement, App, Context, Div, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
+    Anchor, AnyElement, App, Context, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, WeakEntity, Window, anchored, div, list, relative,
 };
-use gpui_component::tooltip::Tooltip;
 use gpui_component::Sizable as _;
+use gpui_component::tooltip::Tooltip;
 use hyprlayer_core::review::diff::ReviewFile;
 use hyprlayer_core::runtime::reviews::ReviewView;
 use hyprlayer_models::FileChangeKind;
 use hyprlayer_server::rpc::WorkstreamView;
-use hyprlayer_ui::badge::{soft as badge, tag, Tone};
-use hyprlayer_ui::button::{button, sm, web_button, Look, Scale, Variant};
+use hyprlayer_ui::badge::{Tone, soft as badge, tag};
+use hyprlayer_ui::button::{Look, Scale, Variant, button, sm, web_button};
 use hyprlayer_ui::checkbox::checkbox;
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::input::Input;
-use hyprlayer_ui::rows::{row, Tier};
+use hyprlayer_ui::rows::{Tier, row};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::segmented::{segmented, segmented_with, Pick};
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::segmented::{Pick, segmented, segmented_with};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
-use super::model::{self, basename, dirname, Chip, GroupBy, GroupKind};
+use super::model::{self, Chip, GroupBy, GroupKind, basename, dirname};
 use super::slots::{act, item};
-use super::{coverage, ReviewTab, Showing};
+use super::{ReviewTab, Showing, coverage};
 use crate::effects::{self, Effect};
 use crate::features::changes::{self, ship};
 use crate::list::changed_span;

@@ -13,8 +13,8 @@ use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, ParentElement as _, Styled as _,
     Subscription, WeakEntity, Window,
 };
-use gpui_component::input::{InputEvent, InputState};
 use gpui_component::WindowExt as _;
+use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::branch_prefix::BranchPrefix;
 use hyprlayer_core::gitops::local_name_for_remote;
@@ -23,17 +23,17 @@ use hyprlayer_core::worktree::slug_stem;
 use hyprlayer_models::{ProjectSource, Workstream, WorktreeMode};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, ResolvedBranchPrefixes, WorkstreamView};
-use hyprlayer_ui::dialog::{sized, title, Size};
+use hyprlayer_ui::dialog::{Size, sized, title};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::connection::Connection;
 use crate::error::UiError;
 use crate::io::Io;
 use crate::navigation::Navigation;
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 use hyprlayer_ui::button::Click;
 use hyprlayer_ui::select::Menus;
 

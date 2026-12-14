@@ -10,35 +10,35 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, Context, Entity, FontWeight, Global, InteractiveElement as _, IntoElement,
+    App, Context, Entity, FontWeight, Global, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, WeakEntity, Window,
+    Subscription, WeakEntity, Window, div,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::library::Document;
 use hyprlayer_models::{Goal, GoalDetail, GoalStatus, SessionState, Stage};
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use self::until::{commands, Build, Until};
+use self::until::{Build, Until, commands};
 use super::tracker::{
-    self, approval, phase_line, progress_label, Approval, Mode, PhaseState, Signal, Tracked,
+    self, Approval, Mode, PhaseState, Signal, Tracked, approval, phase_line, progress_label,
 };
 use super::widgets::error_note;
 use crate::error::UiError;
 use crate::events::Topic;
-use crate::features::goals::checks::{command_outcomes, criterion_outcome, CommandOutcome};
 use crate::features::goals::Launch;
+use crate::features::goals::checks::{CommandOutcome, command_outcomes, criterion_outcome};
 use crate::features::session::model::SessionModel;
 use crate::features::session::rows::{self, Plan};
 use crate::features::session::transcript::Transcript;
 use crate::plan_doc::{self as doc, CheckGroup, PlanDoc, RowKind};
-use crate::query::{fetch, Query};
-use crate::seams::{new_plan_lifecycle, PlanLifecycle};
+use crate::query::{Query, fetch};
+use crate::seams::{PlanLifecycle, new_plan_lifecycle};
 use crate::services::Services;
 use crate::tabs::kinds::TabPlace;
 

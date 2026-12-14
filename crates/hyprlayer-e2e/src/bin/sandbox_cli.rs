@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use hyprlayer_e2e::windows_cli::{config_file, isolate, route, Route, STORE_DIR};
-use serde_json::{json, Value};
+use hyprlayer_e2e::windows_cli::{Route, STORE_DIR, config_file, isolate, route};
+use serde_json::{Value, json};
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();

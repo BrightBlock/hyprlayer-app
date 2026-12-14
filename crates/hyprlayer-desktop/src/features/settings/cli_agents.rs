@@ -1,26 +1,26 @@
 //! CLI agents (`CliAgentsSettings.tsx`): multiplexer mode and its engines. Each multiplexer write
 //! sends the whole resolved object, as `patchMux` does.
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, AppContext as _, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
+    App, AppContext as _, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    WeakEntity, Window,
+    WeakEntity, Window, div,
 };
-use gpui_component::input::InputState;
 use gpui_component::WindowExt as _;
-use hyprlayer_core::settings::{Engine, MultiplexerSettings, DEFAULT_ENGINE_ID};
-use hyprlayer_ui::button::{button, Variant};
-use hyprlayer_ui::dialog::{sized, Size};
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use gpui_component::input::InputState;
+use hyprlayer_core::settings::{DEFAULT_ENGINE_ID, Engine, MultiplexerSettings};
+use hyprlayer_ui::button::{Variant, button};
+use hyprlayer_ui::dialog::{Size, sized};
+use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::ui::{self, click, pick, Choice};
+use super::ui::{self, Choice, click, pick};
 use super::{Ctx, Tab};
 
 /// The Add CLI dialog's fields, kept until the engine they describe is saved.

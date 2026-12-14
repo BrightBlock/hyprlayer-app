@@ -3,11 +3,11 @@
 //! with software Vulkan until it reaches its server. The Windows one is `windows::smoke`.
 
 use crate::cleanup::on_exit;
-use crate::cmd::{dry_run, Cmd};
+use crate::cmd::{Cmd, dry_run};
 use crate::names::Names;
 use crate::ui;
 use crate::version::{Asset, Version};
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use std::path::Path;
 
 /// name, base image, how it installs

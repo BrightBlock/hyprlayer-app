@@ -1,7 +1,7 @@
 //! External tools, run with explicit arguments (never through a shell), so an error names the command that
 //! failed and what it printed to stderr, and a dry run prints what it would have run.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -114,7 +114,7 @@ impl Cmd {
     fn command(&self) -> Command {
         crate::cleanup::yield_to_signal();
         let mut cmd = Command::new(&self.program);
-        cmd.args(&self.args);
+        cmd.envs(crate::config::child_env()).args(&self.args);
         if let Some(dir) = &self.dir {
             cmd.current_dir(dir);
         }
@@ -267,7 +267,7 @@ impl Cmd {
                 return (
                     Err(anyhow::anyhow!("could not start `{}`: {e}", self.display())),
                     String::new(),
-                )
+                );
             }
         };
         let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -340,7 +340,7 @@ impl Cmd {
 
 /// Whether `program` is on PATH.
 pub fn have(program: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| {
+    crate::config::env_os("PATH").is_some_and(|paths| {
         std::env::split_paths(&paths).any(|dir| {
             let exe = dir.join(program);
             exe.is_file() || exe.with_extension("exe").is_file()

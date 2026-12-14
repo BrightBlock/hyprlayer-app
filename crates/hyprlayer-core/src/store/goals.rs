@@ -4,9 +4,9 @@ use hyprlayer_models::goal::{
 };
 use hyprlayer_models::session::ClientRef;
 use rusqlite::types::Type;
-use rusqlite::{params, Connection, OptionalExtension, Row, ToSql};
+use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 
-use super::{now_ms, Db, FieldOp};
+use super::{Db, FieldOp, now_ms};
 use crate::error::{CoreError, Result};
 
 /// A goal with the counters only its runner reads.

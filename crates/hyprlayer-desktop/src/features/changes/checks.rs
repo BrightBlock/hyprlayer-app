@@ -2,23 +2,23 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
+    AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, WeakEntity, Window,
+    Styled as _, WeakEntity, Window, div, relative,
 };
 use hyprlayer_core::pr::{
     CheckBucket, ChecksState, MergeState, PrChecks, PrState, PrStatus, ReviewDecision,
 };
 use hyprlayer_ui::dot::pulsing as dot;
 use hyprlayer_ui::fonts;
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
-use serde_json::{json, Value};
+use hyprlayer_ui::type_scale::{PROSE, Type, Typed as _};
+use serde_json::{Value, json};
 
-use super::{spinner, tip, ChangesPanel};
+use super::{ChangesPanel, spinner, tip};
 use crate::effects;
 
 const ROW: &str = "checks-row";
@@ -369,7 +369,10 @@ fn conflict_row(url: &str, t: &Tokens) -> AnyElement {
     block_row(
         "changes-checks-conflict",
         t.bad,
-        ("Merge conflict", "Open the PR on GitHub to resolve the conflict"),
+        (
+            "Merge conflict",
+            "Open the PR on GitHub to resolve the conflict",
+        ),
         "This branch conflicts with its base branch and must be resolved before it can be merged. Open the PR on GitHub to resolve the conflicts.",
         url,
         t,

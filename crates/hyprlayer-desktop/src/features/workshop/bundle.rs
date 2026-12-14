@@ -6,29 +6,29 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, ClickEvent, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window,
+    AnyElement, App, ClickEvent, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div,
 };
-use gpui_component::tooltip::Tooltip;
 use gpui_component::WindowExt as _;
+use gpui_component::tooltip::Tooltip;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::agent_bundle::BundleSource;
 use hyprlayer_core::runtime::agents::{BundleReport, BundleStatus};
-use hyprlayer_ui::dialog::{sized, Size};
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::dialog::{Size, sized};
+use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
+use super::Scope;
 use super::chrome::Btn;
 use super::skills::{call_in, relative_time, short_sha};
-use super::Scope;
 use crate::error::UiError;
 use crate::navigation::OpenSettingsPage;
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 use crate::services::Services;
 
 /// `bundleChipState`.

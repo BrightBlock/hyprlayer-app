@@ -25,10 +25,10 @@ use std::collections::BTreeSet;
 
 pub use hyprlayer_core::RuntimeEvent;
 pub use hyprlayer_server::rpc::Request;
-pub use journey::{artifact_dir, Journey};
+pub use journey::{Journey, artifact_dir};
 pub use sandbox::Sandbox;
-pub use serde_json::{json, Value};
-pub use server::{server_binary, Server, Stopped};
+pub use serde_json::{Value, json};
+pub use server::{Server, Stopped, server_binary};
 pub use terminal::{keystrokes, next_output, read_until, wait_for_exit};
 
 /// What a desktop from before screen frames announces. A test that reads the lines a shell

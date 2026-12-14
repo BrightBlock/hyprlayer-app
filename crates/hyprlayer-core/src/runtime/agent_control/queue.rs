@@ -1,6 +1,6 @@
 use hyprlayer_models::{LeadQueueItem, LeadQueueState, RuntimeEvent};
 
-use super::{blocking, AgentControlService};
+use super::{AgentControlService, blocking};
 use crate::error::{CoreError, Result};
 
 fn one_line(field: &str, text: &str) -> Result<String> {
@@ -58,7 +58,7 @@ impl AgentControlService<'_> {
                 Some(item) => {
                     return Err(CoreError::LeadQueueInvalid {
                         detail: format!("item {item_id} is {}, not queued", item.state.as_str()),
-                    })
+                    });
                 }
                 None => return Err(CoreError::LeadQueueItemGone { id: item_id }),
             }

@@ -3,8 +3,8 @@
 
 use gpui::{AppContext as _, Context, Entity, Subscription};
 
-use super::drawer::Drawer;
 use super::Navigation;
+use super::drawer::Drawer;
 use crate::features::goals::aside::{GoalAside, GoalPick, Jump};
 use crate::features::goals::session_goal::SessionGoal;
 use crate::features::session::tab::SessionTab;

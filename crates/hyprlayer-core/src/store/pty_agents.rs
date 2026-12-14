@@ -1,7 +1,7 @@
 use hyprlayer_models::{
     AgentCaller, AgentTask, PermissionMode, PtyAgentStatus, PtyLaunchSession, TaskProgress,
 };
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{OptionalExtension, Row, params};
 
 use super::Db;
 use crate::error::Result;

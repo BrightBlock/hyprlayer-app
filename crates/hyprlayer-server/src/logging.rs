@@ -12,7 +12,7 @@ use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
-use tracing_subscriber::{fmt, EnvFilter, Layer};
+use tracing_subscriber::{EnvFilter, Layer, fmt};
 
 /// The desktop passes its own log dir, so a local server logs beside it.
 pub const LOG_DIR_ENV: &str = "HYPRLAYER_APP_LOG_DIR";
@@ -138,12 +138,12 @@ pub fn stderr_file(dir: &Path) -> std::io::Result<(File, u64)> {
 /// What the spawned server wrote to its stderr file since `start`.
 pub fn stderr_since(dir: &Path, start: u64) -> String {
     let mut text = String::new();
-    if let Ok(mut file) = File::open(dir.join(STDERR_FILE)) {
-        if file.seek(SeekFrom::Start(start)).is_ok() {
-            let mut bytes = Vec::new();
-            if file.read_to_end(&mut bytes).is_ok() {
-                text = String::from_utf8_lossy(&bytes).into_owned();
-            }
+    if let Ok(mut file) = File::open(dir.join(STDERR_FILE))
+        && file.seek(SeekFrom::Start(start)).is_ok()
+    {
+        let mut bytes = Vec::new();
+        if file.read_to_end(&mut bytes).is_ok() {
+            text = String::from_utf8_lossy(&bytes).into_owned();
         }
     }
     text

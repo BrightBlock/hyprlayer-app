@@ -17,7 +17,7 @@ use hyprlayer_client::provision;
 use hyprlayer_client::ssh::{Ssh, SshPrompt, SshPromptKind, SshSetup};
 use hyprlayer_client::supervisor::{self, HostProbe, Outcome};
 use hyprlayer_e2e::containers::{HostOptions, Platform, RemoteHost};
-use hyprlayer_e2e::{json, Journey, Sandbox, Value};
+use hyprlayer_e2e::{Journey, Sandbox, Value, json};
 
 const PASSWORD: &str = "correct-horse-battery";
 const WRONG: &str = "battery-staple-horse";

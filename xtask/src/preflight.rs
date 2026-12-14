@@ -3,16 +3,16 @@
 //! be published.
 
 use crate::cmd::Cmd;
-use crate::config::{self, env, Config, Need};
+use crate::config::{self, Config, Need, env};
 use crate::files;
 use crate::gate::{self, GateState};
-use crate::git::{self, ServerState, CUT_FILES};
+use crate::git::{self, CUT_FILES, ServerState};
 use crate::legs::{self, WindowsSigning};
 use crate::names::Names;
 use crate::site;
 use crate::ui;
 use crate::version::Version;
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use std::io::IsTerminal;
 
 #[derive(Clone)]
@@ -237,17 +237,33 @@ fn check_tree(ctx: &Ctx) -> (Check, bool) {
     let check = match (ctx.real, &ctx.opts.mode) {
         (false, _) => pass(
             "tree",
-            format!("dry run of {short} on {branch}{}", if dirty.is_empty() { "" } else { ", with uncommitted changes" }),
+            format!(
+                "dry run of {short} on {branch}{}",
+                if dirty.is_empty() {
+                    ""
+                } else {
+                    ", with uncommitted changes"
+                }
+            ),
         ),
-        (true, Mode::Cut { .. }) if branch != "main" => fail("tree", format!("on {branch}"), "releases come from main: git switch main"),
-        (true, Mode::Cut { .. }) if git::rev(root, "origin/main").ok().as_deref() != Some(head.as_str()) => fail(
+        (true, Mode::Cut { .. }) if branch != "main" => fail(
             "tree",
-            "HEAD is not origin/main",
-            "git pull --ff-only, or finish the release already cut at HEAD: cargo xtask release resume",
+            format!("on {branch}"),
+            "releases come from main: git switch main",
         ),
+        (true, Mode::Cut { .. })
+            if git::rev(root, "origin/main").ok().as_deref() != Some(head.as_str()) =>
+        {
+            fail(
+                "tree",
+                "HEAD is not origin/main",
+                "git pull --ff-only, or finish the release already cut at HEAD: cargo xtask release resume",
+            )
+        }
         // Once the release commit is on main, main may move on: the release still finishes.
         (true, Mode::Publish)
-            if !git::is_ancestor(root, "origin/main", "HEAD") && !git::is_ancestor(root, "HEAD", "origin/main") =>
+            if !git::is_ancestor(root, "origin/main", "HEAD")
+                && !git::is_ancestor(root, "HEAD", "origin/main") =>
         {
             fail(
                 "tree",
@@ -301,7 +317,10 @@ fn check_config(ctx: &Ctx) -> Check {
         fail(
             "config",
             format!("unset: {}", missing.join(", ")),
-            format!("set them in {}/release.env or the environment; `cargo xtask help` says what each is", ctx.config.dir.display()),
+            format!(
+                "set them in {}/release.env or the environment; `cargo xtask help` says what each is",
+                ctx.config.dir.display()
+            ),
         )
     }
 }
@@ -315,7 +334,7 @@ fn check_version(ctx: &Ctx) -> Check {
                 "version",
                 format!("{e:#}"),
                 "fix crates/hyprlayer-desktop/Cargo.toml's version",
-            )
+            );
         }
     };
     match &ctx.opts.mode {
@@ -334,7 +353,7 @@ fn check_version(ctx: &Ctx) -> Check {
                         "version",
                         format!("cannot cut '{bump}' after v{newest}: {e:#}"),
                         "after an rc use rc or promote; name a point release as x.y.z-rc.N.M",
-                    )
+                    );
                 }
             };
             if current != newest && current != new {
@@ -351,7 +370,14 @@ fn check_version(ctx: &Ctx) -> Check {
                     .unwrap_or_default();
                 let code: Vec<&str> = changed.lines().filter(|f| !CUT_FILES.contains(f)).collect();
                 if let Some(first) = code.first() {
-                    return fail("version", format!("promote ships v{newest}'s code, but {} file(s) changed since, such as {first}", code.len()), "cut another rc");
+                    return fail(
+                        "version",
+                        format!(
+                            "promote ships v{newest}'s code, but {} file(s) changed since, such as {first}",
+                            code.len()
+                        ),
+                        "cut another rc",
+                    );
                 }
             }
             if *ungated && !new.is_rc() {
@@ -512,13 +538,27 @@ fn check_server(ctx: &Ctx) -> Check {
         Ok(ServerState::Unchanged) => {
             let repo = ctx.names.get("RELEASES_REPO");
             match crate::github::server_released(repo, &format!("server-v{version}")) {
-                Ok(true) => pass("server", format!("hyprlayer-server {version} shipped before")),
+                Ok(true) => pass(
+                    "server",
+                    format!("hyprlayer-server {version} shipped before"),
+                ),
                 Ok(false) => pass(
                     "server",
-                    format!("server-v{version} is tagged but was never released: this release ships it"),
+                    format!(
+                        "server-v{version} is tagged but was never released: this release ships it"
+                    ),
                 ),
-                Err(_) if !ctx.real => pass("server", format!("hyprlayer-server {version} is tagged (gh could not say if it was released)")),
-                Err(e) => fail("server", format!("cannot tell whether server-v{version} was released: {e:#}"), "check gh's token (see the gh line)"),
+                Err(_) if !ctx.real => pass(
+                    "server",
+                    format!(
+                        "hyprlayer-server {version} is tagged (gh could not say if it was released)"
+                    ),
+                ),
+                Err(e) => fail(
+                    "server",
+                    format!("cannot tell whether server-v{version} was released: {e:#}"),
+                    "check gh's token (see the gh line)",
+                ),
             }
         }
     }
@@ -708,7 +748,14 @@ fn check_gh(ctx: &Ctx) -> Check {
         .timeout(20)
         .read()
     else {
-        return fail("gh", format!("no working GitHub token ({source})"), format!("put a token for the publishing account in {}/gh-token, mode 600 (cargo xtask setup-mac-signing does)", ctx.config.dir.display()));
+        return fail(
+            "gh",
+            format!("no working GitHub token ({source})"),
+            format!(
+                "put a token for the publishing account in {}/gh-token, mode 600 (cargo xtask setup-mac-signing does)",
+                ctx.config.dir.display()
+            ),
+        );
     };
     let website = ctx
         .opts
@@ -801,7 +848,11 @@ fn check_aur(ctx: &Ctx) -> Check {
     {
         pass("aur", format!("ssh as {target} works"))
     } else {
-        fail("aur", format!("no AUR ssh access as {target}"), "an on-disk key with `IdentityAgent none` for aur.archlinux.org in ~/.ssh/config, so no agent prompt can block it")
+        fail(
+            "aur",
+            format!("no AUR ssh access as {target}"),
+            "an on-disk key with `IdentityAgent none` for aur.archlinux.org in ~/.ssh/config, so no agent prompt can block it",
+        )
     }
 }
 
@@ -814,7 +865,7 @@ fn check_signing(ctx: &Ctx) -> Check {
                 "signing",
                 "this is not a Mac",
                 "a real publish runs on the Mac: it signs and notarizes the macOS leg",
-            )
+            );
         }
         (false, false) => return skip("signing", "not a Mac"),
         (true, false) => return skip("signing", "a dry run signs nothing"),
@@ -894,8 +945,18 @@ fn probe_signing(keychain: &std::path::Path, identity: &str) -> Check {
         });
     let _ = std::fs::remove_file(&probe);
     match signed {
-        Ok(_) => pass("signing", format!("codesign signs with '{identity}' from {}, no prompt", keychain.display())),
-        Err(e) => fail("signing", format!("{e:#}"), "cargo xtask setup-mac-signing --recreate: it sets the key's partition list so codesign never prompts"),
+        Ok(_) => pass(
+            "signing",
+            format!(
+                "codesign signs with '{identity}' from {}, no prompt",
+                keychain.display()
+            ),
+        ),
+        Err(e) => fail(
+            "signing",
+            format!("{e:#}"),
+            "cargo xtask setup-mac-signing --recreate: it sets the key's partition list so codesign never prompts",
+        ),
     }
 }
 
@@ -948,7 +1009,13 @@ fn check_notary(ctx: &Ctx) -> Check {
         .read();
     let history = match history {
         Ok(h) => h,
-        Err(e) => return fail("notary", format!("Apple refused the API key {id}: {e:#}"), "check APPLE_API_KEY and APPLE_API_ISSUER, and that the key is active in App Store Connect"),
+        Err(e) => {
+            return fail(
+                "notary",
+                format!("Apple refused the API key {id}: {e:#}"),
+                "check APPLE_API_KEY and APPLE_API_ISSUER, and that the key is active in App Store Connect",
+            );
+        }
     };
     let pending = serde_json::from_str::<serde_json::Value>(&history)
         .ok()
@@ -960,8 +1027,19 @@ fn check_notary(ctx: &Ctx) -> Check {
         .unwrap_or(0);
     let loose = config::mode(std::path::Path::new(&key)).is_some_and(|m| m & 0o077 != 0);
     match (loose, pending) {
-        (true, _) => warn("notary", format!("key {id} works, but others can read {key}"), format!("chmod 600 it, or let setup-mac-signing copy it into {}", ctx.config.dir.display())),
-        (false, n) if n > 0 => warn("notary", format!("key {id} works; Apple has {n} submission(s) still in progress"), "a slow queue: the build waits up to HYPRLAYER_NOTARY_TIMEOUT, and a re-run resumes the same submission"),
+        (true, _) => warn(
+            "notary",
+            format!("key {id} works, but others can read {key}"),
+            format!(
+                "chmod 600 it, or let setup-mac-signing copy it into {}",
+                ctx.config.dir.display()
+            ),
+        ),
+        (false, n) if n > 0 => warn(
+            "notary",
+            format!("key {id} works; Apple has {n} submission(s) still in progress"),
+            "a slow queue: the build waits up to HYPRLAYER_NOTARY_TIMEOUT, and a re-run resumes the same submission",
+        ),
         _ => pass("notary", format!("key {id} works")),
     }
 }
@@ -1063,23 +1141,30 @@ fn check_windows(ctx: &Ctx) -> Check {
         WindowsSigning::Half(missing) => {
             return fail(
                 "windows",
-                format!("Windows signing is half configured: {} unset", missing.join(", ")),
+                format!(
+                    "Windows signing is half configured: {} unset",
+                    missing.join(", ")
+                ),
                 "set all six or none (docs/RELEASING.md)",
-            )
+            );
         }
-        WindowsSigning::Unsigned if stable && env("HYPRLAYER_ALLOW_UNSIGNED_WINDOWS").as_deref() != Some("1") => {
+        WindowsSigning::Unsigned
+            if stable && env("HYPRLAYER_ALLOW_UNSIGNED_WINDOWS").as_deref() != Some("1") =>
+        {
             return fail(
                 "windows",
                 "a stable release needs Authenticode signing, and none is configured",
                 "set the six signing variables (docs/RELEASING.md), or HYPRLAYER_ALLOW_UNSIGNED_WINDOWS=1 to ship it unsigned on purpose",
-            )
+            );
         }
-        WindowsSigning::Signed { .. } if ctx.opts.smoke && env("HYPRLAYER_SIGNING_PUBLISHER").is_none() => {
+        WindowsSigning::Signed { .. }
+            if ctx.opts.smoke && env("HYPRLAYER_SIGNING_PUBLISHER").is_none() =>
+        {
             return fail(
                 "windows",
                 "the signed smoke test checks the publisher, and HYPRLAYER_SIGNING_PUBLISHER is unset",
                 "set it to the certificate's publisher name (docs/RELEASING.md), or drop --smoke",
-            )
+            );
         }
         _ => {}
     }

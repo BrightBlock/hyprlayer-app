@@ -1,7 +1,7 @@
 //! packaging/desktop/names.env: every user-facing name the desktop ships under, and the templates filled
 //! from it (what scripts/desktop/render.sh does for the builder containers).
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
 use std::path::Path;
 

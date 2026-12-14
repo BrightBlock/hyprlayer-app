@@ -229,10 +229,10 @@ impl BinaryResolver {
 
     pub async fn status(&self, kind: BinaryKind) -> BinaryStatus {
         let cached = self.cache.read().await.get(&kind).cloned();
-        if let Some(hit) = cached {
-            if self.still_holds(kind, &hit).await {
-                return hit.status;
-            }
+        if let Some(hit) = cached
+            && self.still_holds(kind, &hit).await
+        {
+            return hit.status;
         }
         let generation = self.generation.load(Ordering::SeqCst);
         let file = self.fingerprint(kind).await;
@@ -420,17 +420,15 @@ fn which_in_augmented(name: &str, augmented_path: &OsString, cwd: &Path) -> Opti
     #[cfg(windows)]
     {
         if let Ok(mut hits) = which::which_in_all(format!("{name}.exe"), Some(augmented_path), cwd)
+            && let Some(exe) = hits.find(|p| !is_build_artifact(p))
         {
-            if let Some(exe) = hits.find(|p| !is_build_artifact(p)) {
-                return Some(exe);
-            }
+            return Some(exe);
         }
     }
 
-    let found = which::which_in_all(name, Some(augmented_path), cwd)
+    which::which_in_all(name, Some(augmented_path), cwd)
         .ok()?
-        .find(|p| !is_build_artifact(p));
-    found
+        .find(|p| !is_build_artifact(p))
 }
 
 // XDG_DATA_HOME/APPDATA/LOCALAPPDATA are read from the supplied `RuntimeEnvironment`
@@ -501,7 +499,7 @@ fn well_known_dirs(environment: &crate::env::RuntimeEnvironment) -> Vec<PathBuf>
 
 #[cfg(unix)]
 async fn capture_login_shell_path(shell: Option<&std::ffi::OsStr>) -> Option<OsString> {
-    use super::login_shell::{login_command, speaks_sh, LoginCommand};
+    use super::login_shell::{LoginCommand, login_command, speaks_sh};
     /// What a non-sh shell's profile prints comes before it, as sh prints it after the exec.
     const MARK: &str = "hyprlayer-login-path:";
     let shell = shell

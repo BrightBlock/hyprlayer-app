@@ -1,6 +1,6 @@
 //! `place.ts`: where the coach mark goes beside its anchor.
 
-use gpui::{point, size, Bounds, Pixels, Size};
+use gpui::{Bounds, Pixels, Size, point, size};
 
 use super::steps::Side;
 

@@ -1,20 +1,20 @@
 use std::collections::HashSet;
 
 use hyprlayer_client::session::transcript::{
-    cancel_pending_prompts, is_terminal, parked_state, reduce_event, resolve_permission,
-    resolve_question, ItemKind, PermissionDecision, SessionView, TranscriptItem,
+    ItemKind, PermissionDecision, SessionView, TranscriptItem, cancel_pending_prompts, is_terminal,
+    parked_state, reduce_event, resolve_permission, resolve_question,
 };
 use hyprlayer_core::models::{ExitOutcome, QuestionAnswers};
 use hyprlayer_core::{Harness, PermissionMode, SessionEvent, SessionState};
 use hyprlayer_server::streams::SessionFrame;
 
-use super::super::rows::{is_auth_exit, GOAL_PROMPT};
+use super::super::rows::{GOAL_PROMPT, is_auth_exit};
 use super::delivery::resolve;
 use super::dispatch::dispatch;
-use super::restore::{attached, resume, Attached};
+use super::restore::{Attached, attached, resume};
 use super::{
-    is_busy, is_working, stamp, Ctx, Decline, Effect, Fold, Link, Owed, QueuedMessage, Relaunch,
-    SessionEntry, Undo, Until,
+    Ctx, Decline, Effect, Fold, Link, Owed, QueuedMessage, Relaunch, SessionEntry, Undo, Until,
+    is_busy, is_working, stamp,
 };
 
 pub fn respond_permission(
@@ -119,10 +119,11 @@ fn open_permission_request_ids(entry: &SessionEntry, tool: Option<&str>) -> Vec<
             _ => None,
         })
         .collect();
-    if let Some(p) = &entry.view.pending_permission {
-        if !ids.contains(&p.request_id) && tool.is_none_or(|t| t == p.tool_name) {
-            ids.push(p.request_id.clone());
-        }
+    if let Some(p) = &entry.view.pending_permission
+        && !ids.contains(&p.request_id)
+        && tool.is_none_or(|t| t == p.tool_name)
+    {
+        ids.push(p.request_id.clone());
     }
     ids
 }
@@ -310,7 +311,7 @@ pub fn message_stopped_by_auth(items: &[TranscriptItem]) -> Option<QueuedMessage
             } => {
                 return prompted.then(|| {
                     QueuedMessage::new(text.clone(), attachments.clone(), prompt_name.clone())
-                })
+                });
             }
             _ => {}
         }

@@ -1,12 +1,12 @@
 //! `ErrorNote` and `Callout`: failed call notes, inline error banners, and toned callouts.
 
 use gpui::{
-    div, AnyElement, App, ClickEvent, Div, ElementId, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
+    AnyElement, App, ClickEvent, Div, ElementId, InteractiveElement, IntoElement, ParentElement,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
 };
 
 use crate::badge::Tone;
-use crate::icon::{icon, Key, Size};
+use crate::icon::{Key, Size, icon};
 use crate::scale::zpx;
 use crate::theme::tokens;
 use crate::track::{tracked, tracked_with};

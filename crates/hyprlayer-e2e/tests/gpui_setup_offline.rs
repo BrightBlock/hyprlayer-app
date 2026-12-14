@@ -7,8 +7,8 @@ use gpui::Entity;
 use hyprlayer_desktop::desktop::Setup;
 use hyprlayer_desktop::features::onboarding::Onboarding;
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{painted, Shell};
-use hyprlayer_e2e::{json, Journey, Sandbox, Server, Value};
+use hyprlayer_e2e::desktop::{Shell, painted};
+use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json};
 
 const SETTLE: Duration = Duration::from_secs(30);
 const AGENTS: Duration = Duration::from_secs(120);

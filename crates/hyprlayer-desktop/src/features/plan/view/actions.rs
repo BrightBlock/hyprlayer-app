@@ -11,10 +11,10 @@ use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
 use super::{PlanView, Source};
 use crate::error::UiError;
 use crate::features::goals::{GoalRequest, StartRequest, Target};
-use crate::features::terminal::{launch_in_cli, runs_in_cli, ActionAgent};
+use crate::features::terminal::{ActionAgent, launch_in_cli, runs_in_cli};
 use crate::plan_doc::{self as doc, stem};
 use crate::tabs::kinds::{self, Change};
-use crate::tabs::tree::{TabSpec, DOC, SESSION};
+use crate::tabs::tree::{DOC, SESSION, TabSpec};
 
 fn status_patch() -> FmPatch {
     FmPatch {

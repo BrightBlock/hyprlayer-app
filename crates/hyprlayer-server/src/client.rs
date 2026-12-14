@@ -11,12 +11,12 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
-use hyprlayer_models::terminal::TerminalEvent;
+use base64::engine::general_purpose::STANDARD as B64;
 use hyprlayer_models::RuntimeEvent;
+use hyprlayer_models::terminal::TerminalEvent;
 use hyprlayer_proto::frame::{self, Frame};
-use hyprlayer_proto::{check_version, Features, WireError, PROTOCOL_VERSION, STREAM_WINDOW};
+use hyprlayer_proto::{Features, PROTOCOL_VERSION, STREAM_WINDOW, WireError, check_version};
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc::error::TrySendError;
@@ -28,8 +28,8 @@ use crate::rpc::{Request, Response};
 use crate::socket;
 use crate::streams::{StreamRequest, StreamResponse};
 use crate::transport::{
-    encode_control, label, parse_control, undecodable_event, undecodable_id, Control, FrameReader,
-    FrameWriter,
+    Control, FrameReader, FrameWriter, encode_control, label, parse_control, undecodable_event,
+    undecodable_id,
 };
 
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Response, WireError>>>>>;
@@ -217,7 +217,7 @@ impl RpcClient {
             // A remote shell's startup files can print to stdout ahead of the
             // relay; say what arrived, since the frame error alone cannot.
             Ok(Err(e)) if e.kind() == io::ErrorKind::InvalidData => {
-                return Err(ConnectError::Protocol(format!("{e}{}", stray(&reader))))
+                return Err(ConnectError::Protocol(format!("{e}{}", stray(&reader))));
             }
             Ok(Err(e)) => return Err(ConnectError::Io(e)),
             Err(_) => {
@@ -225,7 +225,7 @@ impl RpcClient {
                     "no hello from the server within {}s{}",
                     HANDSHAKE_TIMEOUT.as_secs(),
                     stray(&reader)
-                )))
+                )));
             }
         };
         let (server_version, server_build, server_semver, server_features, credit_batch) =
@@ -250,7 +250,7 @@ impl RpcClient {
                     return Err(ConnectError::Protocol(format!(
                         "expected hello, got {}",
                         label(&other)
-                    )))
+                    )));
                 }
                 None => return Err(ConnectError::Protocol("closed before hello".into())),
             };

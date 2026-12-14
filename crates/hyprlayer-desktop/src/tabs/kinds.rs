@@ -6,10 +6,10 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    div, AnyView, App, AppContext as _, Context, EntityId, Global, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, Window,
+    AnyView, App, AppContext as _, Context, EntityId, Global, IntoElement, ParentElement as _,
+    Render, SharedString, Styled as _, Window, div,
 };
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::Value;

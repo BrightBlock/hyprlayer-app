@@ -5,26 +5,26 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla, InteractiveElement as _,
+    AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window,
+    Window, div,
 };
 use hyprlayer_models::{Stage, TaskProgress};
 use hyprlayer_ui::brand::mark;
 use hyprlayer_ui::button::icon_button;
 use hyprlayer_ui::fonts;
-use hyprlayer_ui::icon::{icon, Key, Size};
-use hyprlayer_ui::meter::{meter, segments, Fill, Palette};
-use hyprlayer_ui::rows::{row, Tier};
+use hyprlayer_ui::icon::{Key, Size, icon};
+use hyprlayer_ui::meter::{Fill, Palette, meter, segments};
+use hyprlayer_ui::rows::{Tier, row};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{bordered, segment};
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::{tip, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
-use super::row::{agent_rows, workstream_rows, ContextUse, Inputs, RowState, TableRow, Ws};
+use super::row::{ContextUse, Inputs, RowState, TableRow, Ws, agent_rows, workstream_rows};
 use super::{BoardFrame, BoardView, TableRows};
-use crate::format::{clock_time, now_ms, running_elapsed, Hour};
+use crate::format::{Hour, clock_time, now_ms, running_elapsed};
 
 /// Column widths in px, in the order the table shows them. The heading and every row take the same
 /// flex inputs, never sized from a cell's content, so cells line up under their headings: fixed
@@ -804,10 +804,12 @@ impl BoardView {
     fn retick_table(&mut self, ticking: bool, cx: &mut Context<Self>) {
         match (ticking, self.table_tick.is_some()) {
             (true, false) => {
-                self.table_tick = Some(cx.spawn(async move |this, cx| loop {
-                    cx.background_executor().timer(Duration::from_secs(1)).await;
-                    if this.update(cx, |_, cx| cx.notify()).is_err() {
-                        return;
+                self.table_tick = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor().timer(Duration::from_secs(1)).await;
+                        if this.update(cx, |_, cx| cx.notify()).is_err() {
+                            return;
+                        }
                     }
                 }));
             }

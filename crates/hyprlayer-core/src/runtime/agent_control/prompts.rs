@@ -12,10 +12,10 @@ use tokio::time::Instant;
 
 use super::antigravity;
 use super::notices::RelayedAsk;
-use super::pty_agents::{asking, PtySnapshot, ANTIGRAVITY_ENGINE};
-use super::pty_controls::{choose_with, numbered_prompt, NumberedPrompt};
+use super::pty_agents::{ANTIGRAVITY_ENGINE, PtySnapshot, asking};
+use super::pty_controls::{NumberedPrompt, choose_with, numbered_prompt};
 use super::spawn::author;
-use super::{denied, AgentControlService, AgentIdentity};
+use super::{AgentControlService, AgentIdentity, denied};
 use crate::agent::{AskReply, AskTaken};
 use crate::error::{CoreError, Result};
 use crate::terminal::screen::Screen;
@@ -414,7 +414,7 @@ impl AgentControlService<'_> {
                 Choice::Standing => {
                     return Err(denied(&format!(
                         "option {option}, \"{label}\", grants more than this one call, which only the user gives"
-                    )))
+                    )));
                 }
             }
         }

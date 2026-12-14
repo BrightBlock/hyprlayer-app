@@ -10,9 +10,9 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, AnyView, App, AppContext as _, Context, Div, Entity, EventEmitter, Global,
+    AnyView, App, AppContext as _, Context, Div, Entity, EventEmitter, Global,
     InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, relative,
 };
 use gpui_component::input::{EditorState, InputEvent};
 use gpui_component::text::TextViewState;
@@ -20,14 +20,14 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::index::DocMeta;
 use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_core::runtime::library::FrontmatterEdit;
-use hyprlayer_ui::button::{button, Variant};
+use hyprlayer_ui::button::{Variant, button};
 use hyprlayer_ui::editor::Look;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::Save;
 use crate::connection::Notice;

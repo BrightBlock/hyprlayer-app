@@ -9,10 +9,10 @@ use std::time::Duration;
 use hyprlayer_desktop::features::settings::{HarnessTab, Section};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::navigation::Route;
-use hyprlayer_e2e::desktop::{painted, Shell};
-use hyprlayer_e2e::fake_gh::{self, set_repos, FakeRepo};
+use hyprlayer_e2e::desktop::{Shell, painted};
+use hyprlayer_e2e::fake_gh::{self, FakeRepo, set_repos};
 use hyprlayer_e2e::flows::onboard_and_import;
-use hyprlayer_e2e::{json, Journey, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json};
 
 const SETTLE: Duration = Duration::from_secs(30);
 

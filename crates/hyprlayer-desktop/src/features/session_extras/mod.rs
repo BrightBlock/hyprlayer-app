@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Entity, Global, IntoElement, WeakEntity};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::connection::Connection;
 use crate::desktop::Desktop;

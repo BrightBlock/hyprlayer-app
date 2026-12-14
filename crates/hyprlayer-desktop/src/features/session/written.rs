@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use gpui::{App, Global};
 
-use super::tools::{doc_kind_for_path, WrittenDocs};
+use super::tools::{WrittenDocs, doc_kind_for_path};
 
 /// Observe it to hear of a doc the index credits to a workstream.
 #[derive(Default)]

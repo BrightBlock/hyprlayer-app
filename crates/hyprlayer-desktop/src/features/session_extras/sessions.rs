@@ -9,39 +9,39 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, list, uniform_list, AbsoluteLength, AnyElement, App, AppContext as _, Bounds,
-    Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ListAlignment, ListOffset, ListSizingBehavior, ListState, ParentElement as _,
-    Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    UniformListScrollHandle, WeakEntity, Window,
+    AbsoluteLength, AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ListAlignment,
+    ListOffset, ListSizingBehavior, ListState, ParentElement as _, Pixels, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle,
+    WeakEntity, Window, canvas, div, list, uniform_list,
 };
 use gpui::{Anchor, Focusable as _};
-use gpui_component::input::MoveDown;
 use gpui_component::WindowExt as _;
+use gpui_component::input::MoveDown;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::SessionState;
 use hyprlayer_models::{PtyAgent, PtyAgentState, Session};
 use hyprlayer_proto::WireError;
-use hyprlayer_ui::button::{button as ui_button, Variant};
-use hyprlayer_ui::dialog::{sized, Size as DialogSize};
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::button::{Variant, button as ui_button};
+use hyprlayer_ui::dialog::{Size as DialogSize, sized};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::popover::{self, popover};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::extras;
-use super::widgets::{row_action, Trigger};
+use super::widgets::{Trigger, row_action};
 use crate::connection::Connection;
 use crate::events::Topic;
 use crate::features::terminal::TERMINAL;
 use crate::io::Io;
 use crate::list::{changed_span, reveal};
 use crate::navigation::{Navigation, Toast, Tone};
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 use crate::tabs::tree::TabSpec;
 
 const ROW: &str = "agent-session-row";
@@ -488,11 +488,11 @@ impl AgentSessions {
         &self,
         what: &'static str,
         run: impl FnOnce(
-                Arc<RpcClient>,
-            ) -> std::pin::Pin<
-                Box<dyn std::future::Future<Output = Result<(), WireError>> + Send>,
-            > + Send
-            + 'static,
+            Arc<RpcClient>,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<(), WireError>> + Send>,
+        > + Send
+        + 'static,
         cx: &mut Context<Self>,
     ) {
         let Some(client) = self.connection.read(cx).client() else {

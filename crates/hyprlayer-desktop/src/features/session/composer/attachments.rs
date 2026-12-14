@@ -7,8 +7,8 @@ use hyprlayer_client::session::transcript::{Attachment, AttachmentKind};
 use hyprlayer_proto::WireError;
 
 use super::super::tools::base_name;
-use super::menus::Popup;
 use super::Composer;
+use super::menus::Popup;
 
 const CLIPBOARD_IMAGE: &str = "pasted-image.png";
 const IMAGE_EXTENSIONS: [&str; 12] = [

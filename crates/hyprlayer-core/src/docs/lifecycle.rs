@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use super::frontmatter::{self, FmPatch, FmValue};
-use super::plan_outline::{plan_outline, BoxSection};
+use super::plan_outline::{BoxSection, plan_outline};
 use super::vocab::{DocStatus, DocType};
 use crate::error::Result;
 

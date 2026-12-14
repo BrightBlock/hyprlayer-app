@@ -165,18 +165,16 @@ async fn fetch_catalog() -> Result<Vec<CatalogProvider>, String> {
 }
 
 pub async fn load(cache: Option<&Path>, force: bool) -> Result<OpencodeCatalog, String> {
-    if !force {
-        if let Some(p) = cache {
-            if let Some(c) = read_cache(p) {
-                let fresh =
-                    now_ms().saturating_sub(c.fetched_at_ms) < CATALOG_TTL.as_millis() as u64;
-                if fresh {
-                    return Ok(OpencodeCatalog {
-                        providers: c.providers,
-                        source: "cache".into(),
-                    });
-                }
-            }
+    if !force
+        && let Some(p) = cache
+        && let Some(c) = read_cache(p)
+    {
+        let fresh = now_ms().saturating_sub(c.fetched_at_ms) < CATALOG_TTL.as_millis() as u64;
+        if fresh {
+            return Ok(OpencodeCatalog {
+                providers: c.providers,
+                source: "cache".into(),
+            });
         }
     }
 
@@ -191,13 +189,13 @@ pub async fn load(cache: Option<&Path>, force: bool) -> Result<OpencodeCatalog, 
             })
         }
         Err(net_err) => {
-            if let Some(p) = cache {
-                if let Some(c) = read_cache(p) {
-                    return Ok(OpencodeCatalog {
-                        providers: c.providers,
-                        source: "cache".into(),
-                    });
-                }
+            if let Some(p) = cache
+                && let Some(c) = read_cache(p)
+            {
+                return Ok(OpencodeCatalog {
+                    providers: c.providers,
+                    source: "cache".into(),
+                });
             }
             match parse_snapshot(CATALOG_SNAPSHOT) {
                 Ok(providers) => Ok(OpencodeCatalog {

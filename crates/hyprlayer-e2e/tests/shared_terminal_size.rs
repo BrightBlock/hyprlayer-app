@@ -9,9 +9,9 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use hyprlayer_e2e::{eventually, json, keystrokes, Journey, Sandbox, Server, Value, RAW_DESKTOP};
+use base64::engine::general_purpose::STANDARD;
+use hyprlayer_e2e::{Journey, RAW_DESKTOP, Sandbox, Server, Value, eventually, json, keystrokes};
 use hyprlayer_proto::Features;
 use hyprlayer_server::client::TerminalStream;
 use tokio::time::Instant;

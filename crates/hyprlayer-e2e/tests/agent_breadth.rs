@@ -15,13 +15,13 @@ use hyprlayer_core::runtime::goals::GoalPatch;
 use hyprlayer_core::runtime::library::CreateDocumentRequest;
 use hyprlayer_core::{Harness, ScriptKind, SessionEvent, Stage};
 use hyprlayer_e2e::agent_stub::{
-    agent_env, env_var, install, launch_log, lines, set_engine, set_level, tool_failed, tool_text,
-    update_settings, McpDriver, PTY_CLAUDE,
+    McpDriver, PTY_CLAUDE, agent_env, env_var, install, launch_log, lines, set_engine, set_level,
+    tool_failed, tool_text, update_settings,
 };
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
 use hyprlayer_e2e::{
-    events_until, eventually, json, text, Journey, Request, RuntimeEvent, Sandbox, Server, Value,
+    Journey, Request, RuntimeEvent, Sandbox, Server, Value, events_until, eventually, json, text,
 };
 use hyprlayer_proto::WireError;
 use hyprlayer_server::client::RpcClient;

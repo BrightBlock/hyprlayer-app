@@ -1,8 +1,8 @@
 //! `--elevation-*` from `src/index.css`, per mode.
 
-use gpui::{hsla, point, App, BoxShadow};
+use gpui::{App, BoxShadow, hsla, point};
 
-use crate::theme::{mode, Mode};
+use crate::theme::{Mode, mode};
 
 fn shadow_for(mode: Mode, y: f32, blur: f32, dark: f32, light: f32) -> Vec<BoxShadow> {
     let alpha = match mode {

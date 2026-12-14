@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
-use similar::{capture_diff_slices, capture_diff_slices_deadline, Algorithm, DiffOp, DiffTag};
+use similar::{Algorithm, DiffOp, DiffTag, capture_diff_slices, capture_diff_slices_deadline};
 
 const MARGIN: usize = 3;
 const MIN_COLLAPSED: usize = 6;

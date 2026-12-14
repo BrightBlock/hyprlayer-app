@@ -4,15 +4,15 @@ use std::sync::Arc;
 
 use tokio::sync::broadcast;
 
-use hyprlayer_models::runtime::DocStateChange;
 use hyprlayer_models::RuntimeEvent;
+use hyprlayer_models::runtime::DocStateChange;
 
 use crate::agent::Harness;
 use crate::config::ConfigService;
 use crate::error::{CoreError, Result};
-use crate::index::roots::{canon_roots, rebase_onto_roots, thoughts_roots, RootCanon};
 use crate::index::ThoughtsIndex;
-use crate::store::{now_ms, write_tool_paths, Db, DocAgentRow};
+use crate::index::roots::{RootCanon, canon_roots, rebase_onto_roots, thoughts_roots};
+use crate::store::{Db, DocAgentRow, now_ms, write_tool_paths};
 
 const BACKFILL_WINDOW: i64 = 2000;
 

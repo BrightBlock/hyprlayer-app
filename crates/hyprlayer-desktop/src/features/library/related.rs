@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, div, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _,
-    IntoElement, KeyDownEvent, MouseDownEvent, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    KeyDownEvent, MouseDownEvent, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, anchored, div,
 };
 use gpui_component::Sizable as _;
 use hyprlayer_client::client::RpcClient;
@@ -15,14 +15,14 @@ use hyprlayer_core::index::indexer::ThoughtQuery;
 use hyprlayer_core::index::{DocMeta, QueryResult};
 use hyprlayer_core::runtime::library::{RelatedLink, RelatedTarget};
 use hyprlayer_ui::elevation;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::note::dismissible;
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value as Json};
+use serde_json::{Value as Json, json};
 
 use super::detail::DocDetail;
 use super::draft::{Field, Value};
@@ -32,7 +32,7 @@ use super::{anchor_point, probe};
 use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::search::fuzzy;
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 
 const MAX_RESULTS: usize = 20;
 const LINK: &str = "fm-related-link";
@@ -466,13 +466,15 @@ impl DocDetail {
         );
         let results = self.results(cx);
         let rows: Vec<AnyElement> = if results.is_empty() {
-            vec![div()
-                .px(zpx(12.0))
-                .py(zpx(8.0))
-                .typed(Type::Ui)
-                .text_color(t.ink_dim)
-                .child("No matches")
-                .into_any_element()]
+            vec![
+                div()
+                    .px(zpx(12.0))
+                    .py(zpx(8.0))
+                    .typed(Type::Ui)
+                    .text_color(t.ink_dim)
+                    .child("No matches")
+                    .into_any_element(),
+            ]
         } else {
             results
                 .into_iter()

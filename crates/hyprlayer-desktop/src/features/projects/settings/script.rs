@@ -4,13 +4,13 @@
 use std::sync::LazyLock;
 
 use gpui::{
-    div, App, AppContext as _, Context, Div, Entity, FontStyle, HighlightStyle, Hsla, IntoElement,
-    ParentElement as _, Styled as _, Window,
+    App, AppContext as _, Context, Div, Entity, FontStyle, HighlightStyle, Hsla, IntoElement,
+    ParentElement as _, Styled as _, Window, div,
 };
 use gpui_component::input::TextDecoration;
 use hyprlayer_ui::input::{Textarea, TextareaState};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use regex::Regex;

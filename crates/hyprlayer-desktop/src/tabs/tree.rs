@@ -251,11 +251,7 @@ impl Layout {
             Self::Leaf(_) => PANE_MIN,
             Self::Split { dir, a, b, .. } => {
                 let (a, b) = (a.min_extent(along), b.min_extent(along));
-                if *dir == along {
-                    a + b
-                } else {
-                    a.max(b)
-                }
+                if *dir == along { a + b } else { a.max(b) }
             }
         }
     }
@@ -489,10 +485,10 @@ impl WsTabs {
         let siblings: Vec<u32> = self.in_pane(tab.pane).iter().map(|t| t.id).collect();
         if siblings.is_empty() {
             self.active.remove(&tab.pane);
-            if let Some(heir) = self.layout.remove(tab.pane) {
-                if self.focused == tab.pane {
-                    self.focused = heir;
-                }
+            if let Some(heir) = self.layout.remove(tab.pane)
+                && self.focused == tab.pane
+            {
+                self.focused = heir;
             }
         } else if self.active.get(&tab.pane) == Some(&id) {
             let index = self.tabs[..at]

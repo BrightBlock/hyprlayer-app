@@ -4,27 +4,27 @@
 
 use std::time::Duration;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
     KeyDownEvent, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, WeakEntity, Window,
+    Styled as _, Subscription, Task, WeakEntity, Window, div,
 };
 use hyprlayer_core::index::indexer::{DocMeta, SortKey, ThoughtQuery};
 use hyprlayer_models::{Session, SessionState};
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::keymap;
 use crate::navigation::{Navigation, Route};
-use crate::tabs::tree::TabSpec;
 use crate::tabs::tree::DOC;
+use crate::tabs::tree::TabSpec;
 
 const PER_GROUP: usize = 8;
 const DEBOUNCE: Duration = Duration::from_millis(120);

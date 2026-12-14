@@ -6,18 +6,18 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    canvas, div, point, px, AnyElement, App, Bounds, Context, Element, ElementId, FontWeight,
-    Global, GlobalElementId, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId,
-    ParentElement, Pixels, SharedString, StatefulInteractiveElement as _, Styled, Task, Window,
+    AnyElement, App, Bounds, Context, Element, ElementId, FontWeight, Global, GlobalElementId,
+    InspectorElementId, InteractiveElement as _, IntoElement, LayoutId, ParentElement, Pixels,
+    SharedString, StatefulInteractiveElement as _, Styled, Task, Window, canvas, div, point, px,
 };
 use hyprlayer_ui::button::{ActionButton as Button, Look as Variant};
 use hyprlayer_ui::elevation;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::Navigation;
 

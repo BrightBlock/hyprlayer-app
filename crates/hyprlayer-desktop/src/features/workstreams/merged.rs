@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use gpui::{Context, Subscription, Window};
 use hyprlayer_core::pr::{PrLookup, PrState};
 
-use crate::features::review::flow::{pr_query, PrQuery};
+use crate::features::review::flow::{PrQuery, pr_query};
 use crate::navigation::Navigation;
 
 /// Only an archive that went through holds off another: a

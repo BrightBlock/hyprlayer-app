@@ -3,9 +3,9 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use hyprlayer_core::CoreError;
 use hyprlayer_core::account::loopback::{Callback, Loopback};
 use hyprlayer_core::runtime::account::AccountStatus;
-use hyprlayer_core::CoreError;
 use tokio::sync::Notify;
 
 use crate::client::RpcClient;
@@ -105,7 +105,7 @@ async fn finish(
                     .clone()
                     .unwrap_or_else(|| "no authorization code".into()),
             }
-            .into())
+            .into());
         }
     };
     current_client()?

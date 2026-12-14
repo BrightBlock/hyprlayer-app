@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use hyprlayer_core::models::{ClientRef, SessionLogEntry, SessionStreamItem, TurnKind};
 use hyprlayer_core::SessionEvent;
+use hyprlayer_core::models::{ClientRef, SessionLogEntry, SessionStreamItem, TurnKind};
 use serde::Serialize;
 
 /// Only this client reads it, so it is not core vocabulary.

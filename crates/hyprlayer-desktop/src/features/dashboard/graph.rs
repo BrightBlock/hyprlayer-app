@@ -83,11 +83,7 @@ pub struct Layout {
 
 /// JS's `x || fallback` on a number: zero and NaN fall back.
 fn or(v: f64, fallback: f64) -> f64 {
-    if v == 0.0 || v.is_nan() {
-        fallback
-    } else {
-        v
-    }
+    if v == 0.0 || v.is_nan() { fallback } else { v }
 }
 
 fn clamp(v: f64, min: f64, max: f64) -> f64 {
@@ -340,11 +336,7 @@ impl Layout {
     }
 
     pub fn node_opacity(&self, node: usize, hovered: Option<usize>) -> f64 {
-        if self.lit(node, hovered) {
-            1.0
-        } else {
-            0.18
-        }
+        if self.lit(node, hovered) { 1.0 } else { 0.18 }
     }
 
     pub fn edge_opacity(&self, edge: usize, hovered: Option<usize>) -> f64 {

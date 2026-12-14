@@ -8,19 +8,19 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::Entity;
+use hyprlayer_core::Harness;
 use hyprlayer_core::omarchy;
 use hyprlayer_core::process::binaries::BinaryKind;
 use hyprlayer_core::settings::AppSettings;
-use hyprlayer_core::Harness;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::navigation::Navigation;
 use hyprlayer_desktop::settings_store::{self as store, Settings};
 use hyprlayer_desktop::{omarchy as desktop_omarchy, terminal_theme};
-use hyprlayer_e2e::desktop::{mac, page, painted, Shell};
+use hyprlayer_e2e::desktop::{Shell, mac, page, painted};
 use hyprlayer_e2e::flows::onboard_and_import;
-use hyprlayer_e2e::{json, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json};
 use hyprlayer_server::client::RpcClient;
-use hyprlayer_ui::theme::{mode as ui_mode, rgb_hex, tokens as ui_tokens, Mode as UiMode, Tokens};
+use hyprlayer_ui::theme::{Mode as UiMode, Tokens, mode as ui_mode, rgb_hex, tokens as ui_tokens};
 
 const SETTLE: Duration = Duration::from_secs(30);
 
@@ -143,11 +143,7 @@ fn os_fallback_report(shell: &Shell, mode_name: &str) -> (bool, Value) {
 }
 
 fn select_all() -> &'static str {
-    if mac() {
-        "cmd-a"
-    } else {
-        "ctrl-a"
-    }
+    if mac() { "cmd-a" } else { "ctrl-a" }
 }
 
 fn theme(d: &Value) -> &Value {

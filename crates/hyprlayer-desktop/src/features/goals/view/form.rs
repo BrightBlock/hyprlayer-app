@@ -1,8 +1,8 @@
 //! Form fields, input editors and submit mutations for `GoalView`.
 
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _,
-    Styled as _, Window,
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _,
+    Styled as _, Window, div,
 };
 use hyprlayer_core::runtime::goals::{GoalPatch, GoalTarget, StartGoalRequest};
 use hyprlayer_models::{GoalCheck, Harness, Stage};
@@ -13,9 +13,9 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use super::GoalView;
 use crate::features::goals::checks::home_of;
 use crate::features::goals::sheet::{CommandField, GoalForm, RunIn};
-use crate::features::goals::{claude_flag, default_effort, GoalRequest, Target};
+use crate::features::goals::{GoalRequest, Target, claude_flag, default_effort};
 use crate::tabs::kinds::{self, Change};
-use crate::tabs::tree::{TabSpec, SESSION};
+use crate::tabs::tree::{SESSION, TabSpec};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Field {

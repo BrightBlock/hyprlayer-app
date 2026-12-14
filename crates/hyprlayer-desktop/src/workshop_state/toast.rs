@@ -4,17 +4,17 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task,
-    Window,
+    Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task,
+    Window, div,
 };
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::connection::{Connection, Status};
-use crate::navigation::toast::{card, dismiss_pill, Tone};
+use crate::navigation::toast::{Tone, card, dismiss_pill};
 
 const SHOWN_FOR: Duration = Duration::from_millis(5000);
 const COUNTDOWN_TICK: Duration = Duration::from_secs(1);
@@ -129,19 +129,21 @@ impl ToastView {
         let shown = self.toast.read(cx).current.is_some();
         match (shown, self.tick.is_some()) {
             (true, false) => {
-                self.tick = Some(cx.spawn(async move |this, cx| loop {
-                    cx.background_executor().timer(COUNTDOWN_TICK).await;
-                    let live = this.update(cx, |this, cx| {
-                        let shown = this.toast.read(cx).current.is_some();
-                        if shown {
-                            cx.notify();
-                        } else {
-                            this.tick = None;
+                self.tick = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor().timer(COUNTDOWN_TICK).await;
+                        let live = this.update(cx, |this, cx| {
+                            let shown = this.toast.read(cx).current.is_some();
+                            if shown {
+                                cx.notify();
+                            } else {
+                                this.tick = None;
+                            }
+                            shown
+                        });
+                        if !live.unwrap_or(false) {
+                            return;
                         }
-                        shown
-                    });
-                    if !live.unwrap_or(false) {
-                        return;
                     }
                 }));
             }

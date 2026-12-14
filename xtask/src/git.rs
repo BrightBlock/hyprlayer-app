@@ -1,8 +1,8 @@
 //! The repo's state, through the git binary.
 
 use crate::cmd::Cmd;
-use crate::version::{version_line, Version};
-use anyhow::{bail, Result};
+use crate::version::{Version, version_line};
+use anyhow::{Result, bail};
 use std::path::Path;
 
 pub fn git(root: &Path) -> Cmd {
@@ -120,7 +120,9 @@ pub fn server_state(root: &Path) -> Result<ServerState> {
     let version = server_version(root)?;
     let parsed: Version = version.parse()?;
     if parsed.is_rc() {
-        bail!("crates/hyprlayer-server's version {version} is a release candidate: the server never takes one");
+        bail!(
+            "crates/hyprlayer-server's version {version} is a release candidate: the server never takes one"
+        );
     }
     let tag = format!("server-v{version}");
     if commit_of(root, &format!("refs/tags/{tag}")).is_none() {

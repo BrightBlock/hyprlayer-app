@@ -15,8 +15,8 @@ use hyprlayer_core::models::{ClientRef, LogCursor, Session, SessionTurns};
 use hyprlayer_core::{Harness, PermissionMode, SessionState};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::{SessionEvents, SessionFrame};
-use serde_json::{json, Value};
-use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
+use serde_json::{Value, json};
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
 
 use super::drafts;
@@ -30,8 +30,8 @@ use super::sync::SyncPhase;
 use crate::connection::{Connection, Notice};
 use crate::error::UiError;
 use crate::io::Io;
-use crate::navigation::toast::Tone;
 use crate::navigation::SignIns;
+use crate::navigation::toast::Tone;
 
 mod actions;
 mod effects;

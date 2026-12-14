@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use hyprlayer_client::client::RpcClient;
-use hyprlayer_core::pipeline::{substitute_vars, PromptVars, COMMIT_PROMPT_DEFAULT};
+use hyprlayer_core::pipeline::{COMMIT_PROMPT_DEFAULT, PromptVars, substitute_vars};
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_proto::WireError;

@@ -3,9 +3,9 @@
 use std::collections::HashSet;
 
 use hyprlayer_models::{AgentCaller, ClientRef};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{now_ms, Db};
+use super::{Db, now_ms};
 use crate::error::Result;
 
 /// Longer than any chain of engine switches a project sees; ends a walk over corrupt rows.

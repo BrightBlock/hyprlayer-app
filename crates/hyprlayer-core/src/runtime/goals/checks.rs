@@ -3,26 +3,26 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::{Notify, mpsc};
 
-use hyprlayer_models::goal::{GoalCheck, GoalCheckKind, GoalCheckOutcome, GoalCheckResult};
 use hyprlayer_models::ClientRef;
+use hyprlayer_models::goal::{GoalCheck, GoalCheckKind, GoalCheckOutcome, GoalCheckResult};
 
 use crate::agent::{AgentDriver, Harness};
 use crate::claude::SessionEvent;
-use crate::docs::plan_outline::{plan_outline, BoxSection};
+use crate::docs::plan_outline::{BoxSection, plan_outline};
 use crate::pipeline::{
-    goal_check_label, validate_allow_rules, validation_goal_note, Stage, EVALUATOR_SYSTEM,
+    EVALUATOR_SYSTEM, Stage, goal_check_label, validate_allow_rules, validation_goal_note,
 };
-use crate::process::login_shell::LoginCommand;
 use crate::process::Exec;
+use crate::process::login_shell::LoginCommand;
 use crate::review::validation_report::{find_validation_report, parse_validation_report};
+use crate::runtime::HyprlayerRuntime;
 use crate::runtime::providers::CheckOutcome;
 use crate::runtime::scripts::script_env;
-use crate::runtime::sessions::goal_loop::{idle_probe, IterationWatch, Progress, Watch, QUIET};
+use crate::runtime::sessions::goal_loop::{IterationWatch, Progress, QUIET, Watch, idle_probe};
 use crate::runtime::sessions::{SessionLineage, StartStageSessionRequest};
 use crate::runtime::terminals::login_command;
-use crate::runtime::HyprlayerRuntime;
 use crate::scripts::build_block;
 use crate::store::Workstream;
 

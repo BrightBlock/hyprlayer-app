@@ -1,19 +1,19 @@
 use std::collections::HashSet;
 
-use hyprlayer_client::session::transcript::{reduce_event, ItemKind, TranscriptItem};
-use hyprlayer_core::models::{LogCursor, SessionStreamItem};
+use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem, reduce_event};
 use hyprlayer_core::SessionEvent;
+use hyprlayer_core::models::{LogCursor, SessionStreamItem};
 use hyprlayer_server::streams::SessionFrame;
 
 use super::super::sync::{
-    held_summary, route, turn_author_after, Arrival, Route, RouteContext, SyncInput, TurnAuthor,
+    Arrival, Route, RouteContext, SyncInput, TurnAuthor, held_summary, route, turn_author_after,
 };
 use super::controls::respond_permission;
 use super::delivery::{
     flush_queued_message, hand_back, handed_back_by, settle_delivered, settle_unechoed,
 };
 use super::sync::{pull_now, sync_input};
-use super::{is_awaiting, stamp, Ctx, Effect, Link, Pull, SessionEntry};
+use super::{Ctx, Effect, Link, Pull, SessionEntry, is_awaiting, stamp};
 
 pub fn dispatch(entry: &mut SessionEntry, frame: SessionFrame, ctx: &Ctx) -> Vec<Effect> {
     // A server without sync sends no rev: everything applies as it arrives.
@@ -131,10 +131,9 @@ pub fn apply_held(entry: &mut SessionEntry, ctx: &Ctx) -> (Vec<Arrival>, Vec<Eff
                 },
             ..
         }) = entry.view.items.last_mut()
+            && *seq == arrival.item.seq
         {
-            if *seq == arrival.item.seq {
-                *at = Some(arrival.received_at);
-            }
+            *at = Some(arrival.received_at);
         }
     }
     (queue, effects)
@@ -164,11 +163,10 @@ pub fn apply_event(
         client_message_id: Some(id),
         ..
     } = event
+        && !id.is_empty()
     {
-        if !id.is_empty() {
-            settle_delivered(entry, id, ctx.now);
-            settle_unechoed(entry, &HashSet::from([id.as_str()]));
-        }
+        settle_delivered(entry, id, ctx.now);
+        settle_unechoed(entry, &HashSet::from([id.as_str()]));
     }
     let mut effects = Vec::new();
     let handed = handed_back_by(event);

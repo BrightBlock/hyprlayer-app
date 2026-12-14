@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use hyprlayer_e2e::{events_until, json, text, Journey, Request, RuntimeEvent, Sandbox, Server};
+use hyprlayer_e2e::{Journey, Request, RuntimeEvent, Sandbox, Server, events_until, json, text};
 use hyprlayer_server::client::RpcClient;
 
 /// A few of the server's checks for a missing tool, then a full reprobe.

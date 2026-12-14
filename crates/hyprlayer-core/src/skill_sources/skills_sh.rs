@@ -2,7 +2,7 @@ use std::sync::Once;
 
 use serde::{Deserialize, Serialize};
 
-use crate::env::{https_or_loopback_http, RuntimeEnvironment};
+use crate::env::{RuntimeEnvironment, https_or_loopback_http};
 use crate::error::{CoreError, Result};
 
 use super::github::parse_owner_repo;

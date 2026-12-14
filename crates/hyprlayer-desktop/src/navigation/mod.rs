@@ -13,9 +13,10 @@ use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    deferred, div, AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Global,
+    AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Global,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
-    SharedString, StyleRefinement, Styled as _, Subscription, Task, WeakEntity, Window,
+    SharedString, StyleRefinement, Styled as _, Subscription, Task, WeakEntity, Window, deferred,
+    div,
 };
 use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
@@ -27,8 +28,8 @@ use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::{tracked, Anchors, Carry};
-use serde_json::{json, Value};
+use hyprlayer_ui::track::{Anchors, Carry, tracked};
+use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
 use crate::appearance::Appearance;
@@ -47,7 +48,7 @@ use crate::features::library::{Leave, Library};
 use crate::features::open_in::OpenIn;
 use crate::features::projects::add::{AddProject, Mode as AddMode};
 use crate::features::projects::settings::ProjectSettings;
-use crate::features::projects::{Sidebar, SidebarDrawer, SidebarProps, RAIL_W};
+use crate::features::projects::{RAIL_W, Sidebar, SidebarDrawer, SidebarProps};
 use crate::features::quick_settings::QuickSettings;
 use crate::features::scripts::Scripts;
 use crate::features::search::SearchPalette;
@@ -61,7 +62,7 @@ use crate::features::system::System;
 use crate::features::terminal::{AgentState, Detected, Lifecycle, RestartAsked, TerminalView};
 use crate::io::Io;
 use crate::keymap::*;
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 use crate::state::{ClientState, HostState, Toggles};
 use crate::tabs::kinds::{self, Change, TabPlace};
 use crate::tabs::seed::{self, Seeds};
@@ -726,21 +727,23 @@ impl Navigation {
             cx,
         );
         let mut clicks = crate::notify::clicks();
-        cx.spawn(async move |this, cx| loop {
-            let workstream_id = match clicks.recv().await {
-                Ok(id) => id,
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(broadcast::error::RecvError::Closed) => return,
-            };
-            let opened = this.update(cx, |this, cx| {
-                this.open_workstream(&workstream_id, cx);
-                cx.activate(true);
-                if let Some(win) = cx.active_window() {
-                    let _ = win.update(cx, |_, window, _| window.activate_window());
+        cx.spawn(async move |this, cx| {
+            loop {
+                let workstream_id = match clicks.recv().await {
+                    Ok(id) => id,
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => return,
+                };
+                let opened = this.update(cx, |this, cx| {
+                    this.open_workstream(&workstream_id, cx);
+                    cx.activate(true);
+                    if let Some(win) = cx.active_window() {
+                        let _ = win.update(cx, |_, window, _| window.activate_window());
+                    }
+                });
+                if opened.is_err() {
+                    return;
                 }
-            });
-            if opened.is_err() {
-                return;
             }
         })
         .detach();
@@ -862,12 +865,14 @@ impl Navigation {
                 self.toast = None;
             }
             // The bar's seconds count ticks while the link is down.
-            self._tick = Some(cx.spawn(async move |this, cx| loop {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(1))
-                    .await;
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
-                    return;
+            self._tick = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(1))
+                        .await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        return;
+                    }
                 }
             }));
         }
@@ -1166,10 +1171,9 @@ impl Navigation {
                 path,
                 item: Some(id),
             } = &route
+                && self.workstream(id, cx).is_none()
             {
-                if self.workstream(id, cx).is_none() {
-                    route = Route::project(path);
-                }
+                route = Route::project(path);
             }
             self.set_route(route, cx);
             let kept = self.drawer.filter(|d| self.route.shows_drawer(*d));
@@ -1213,12 +1217,14 @@ impl Navigation {
         self.sidebar.update(cx, |s, cx| s.sync(props, cx));
         let sidebar = self.sidebar.clone();
         let body: Vec<gpui::AnyElement> = if Anchors::active(cx) {
-            vec![div()
-                .w(zpx(total_w))
-                .h_full()
-                .flex_none()
-                .child(sidebar)
-                .into_any_element()]
+            vec![
+                div()
+                    .w(zpx(total_w))
+                    .h_full()
+                    .flex_none()
+                    .child(sidebar)
+                    .into_any_element(),
+            ]
         } else {
             let renders = sidebar.clone();
             self.sidebar_carry

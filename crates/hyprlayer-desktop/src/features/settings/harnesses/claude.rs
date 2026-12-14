@@ -5,25 +5,25 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement as _, Render,
-    Styled as _, WeakEntity, Window,
+    App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement as _, Render,
+    Styled as _, WeakEntity, Window, div,
 };
 use hyprlayer_core::claude::ClaudeProbe;
 use hyprlayer_core::process::binaries::BinaryKind;
 use hyprlayer_core::runtime::providers::ClaudeAuthStatus;
 use hyprlayer_core::settings::{ClaudeSettings, ProviderSettings};
-use hyprlayer_ui::badge::{badge, Tone};
+use hyprlayer_ui::badge::{Tone, badge};
 use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
+use super::super::Ctx;
+use super::super::HarnessTab;
 use super::super::binaries::BinaryCard;
 use super::super::ui::Click;
 use super::super::ui::{self, Committed, Field, Pick};
-use super::super::Ctx;
-use super::super::HarnessTab;
 use super::models::{detail, effort_choices, model_choices, name};
 use super::models_dialog::{self, Group, OnSave, Picker, Row, Spec};
 use super::{
@@ -32,11 +32,11 @@ use super::{
     on_pick, patch, patch_sign_in, primary, providers, query, query_dump, reauth, spinning,
 };
 use crate::catalog::{
-    claude_models, claude_probe, known_model_keys, model_option, normalize_visible_model_keys,
-    ModelOption, DEFAULT_EFFORT_KEY, DEFAULT_MODEL_KEY,
+    DEFAULT_EFFORT_KEY, DEFAULT_MODEL_KEY, ModelOption, claude_models, claude_probe,
+    known_model_keys, model_option, normalize_visible_model_keys,
 };
 use crate::effects::Effect;
-use crate::query::{sign_in_stale, Query};
+use crate::query::{Query, sign_in_stale};
 
 const CHROME_DOCS: &str = "https://code.claude.com/docs/en/chrome";
 const CLAUDE_SETTINGS_REL: &str = ".claude/settings.json";

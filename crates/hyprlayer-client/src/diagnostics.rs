@@ -108,7 +108,7 @@ async fn server_logs(
                         return format!(
                             "could not inspect the server on {}: {}: {}\n",
                             host.destination, e.code, e.message
-                        )
+                        );
                     }
                 };
             let Some(version) = version else {

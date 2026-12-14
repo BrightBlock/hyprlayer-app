@@ -11,13 +11,13 @@ use hyprlayer_core::pipeline::{self, ActionPromptBodies};
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::agent_stub::{
-    delivered, install, launch_log, lines, set_engine, update_settings, PTY_CLAUDE,
+    PTY_CLAUDE, delivered, install, launch_log, lines, set_engine, update_settings,
 };
-use hyprlayer_e2e::desktop::{painted, Shell};
-use hyprlayer_e2e::fake_gh::{self, set_pr, FakePr};
+use hyprlayer_e2e::desktop::{Shell, painted};
+use hyprlayer_e2e::fake_gh::{self, FakePr, set_pr};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
-use hyprlayer_e2e::{eventually, json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, eventually, json, text};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
 

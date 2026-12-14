@@ -2,23 +2,23 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _,
+    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div,
 };
-use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::Stage;
-use hyprlayer_models::workstream::PrState;
+use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::LeadView;
+use hyprlayer_models::workstream::PrState;
 use hyprlayer_server::rpc::WorkstreamView;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::{anchor, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::dock::LeadDockView;
 use super::meters::{host_meters, host_rows};
-use crate::navigation::{column_of, BoardColumn as Column};
+use crate::navigation::{BoardColumn as Column, column_of};
 
 const STEPS: [&str; 4] = ["plan", "build", "validate", "merged"];
 

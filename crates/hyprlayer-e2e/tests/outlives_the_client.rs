@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{
-    eventually, json, keystrokes, read_until, text, Journey, Request, Sandbox, Server, RAW_DESKTOP,
+    Journey, RAW_DESKTOP, Request, Sandbox, Server, eventually, json, keystrokes, read_until, text,
 };
 use hyprlayer_server::client::RpcClient;
 

@@ -3,7 +3,7 @@
 //! the app-server listens on a unix socket.
 
 #[cfg(unix)]
-pub(crate) use unix::{hook_review, skip_hook_review, AppServerSpec, CodexRemote, MAX_SOCKET_PATH};
+pub(crate) use unix::{AppServerSpec, CodexRemote, MAX_SOCKET_PATH, hook_review, skip_hook_review};
 
 #[cfg(unix)]
 mod unix {
@@ -16,9 +16,9 @@ mod unix {
 
     use futures_util::{SinkExt, StreamExt};
     use hyprlayer_models::{PtyAgentContext, PtyAgentStatus};
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use tokio::io::{AsyncBufReadExt, BufReader};
-    use tokio::sync::{mpsc, oneshot, watch, OwnedMutexGuard};
+    use tokio::sync::{OwnedMutexGuard, mpsc, oneshot, watch};
     use tokio::time::Instant;
     use tokio_tungstenite::client_async;
     use tokio_tungstenite::tungstenite::Message;
@@ -406,13 +406,13 @@ mod unix {
                     if let Some(agents) = self.agents.upgrade().filter(|_| resumed) {
                         agents.thread_started(&self.terminal_id, &thread);
                     }
-                    if std::mem::take(&mut self.lock().owe_bypass) {
-                        if let Err(e) = self.update(&thread, bypass_pair()).await {
-                            tracing::warn!(
-                                "terminal {}: resumed without bypass: {e}",
-                                self.terminal_id
-                            );
-                        }
+                    if std::mem::take(&mut self.lock().owe_bypass)
+                        && let Err(e) = self.update(&thread, bypass_pair()).await
+                    {
+                        tracing::warn!(
+                            "terminal {}: resumed without bypass: {e}",
+                            self.terminal_id
+                        );
                     }
                     if !self.lock().turned {
                         return;

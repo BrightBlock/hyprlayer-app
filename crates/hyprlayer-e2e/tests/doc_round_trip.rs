@@ -12,7 +12,7 @@ use hyprlayer_core::docs::parts::split;
 use hyprlayer_core::index::indexer::ThoughtQuery;
 use hyprlayer_core::runtime::library::{CreateDocumentRequest, FrontmatterEdit};
 use hyprlayer_e2e::flows::onboard_and_import;
-use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
 use hyprlayer_server::client::RpcClient;
 
 const PLAIN: &str = "---\ntitle: Plain\ntype: note\ndate: 2026-01-01\nstatus: active\ntags: [alpha, beta]\nrelated: []\n---\n\n# Plain\n\nBody text.\n";
@@ -32,8 +32,7 @@ const BOM: &str = "\u{FEFF}---\ntitle: Bom\ntype: note\n---\n\nBody after BOM.\n
 
 const EMPTY_BLOCK: &str = "---\n---\n\nEmpty block body.\n";
 
-const MIXED_EOL: &str =
-    "---\r\ntitle: Mixed eol\r\ntype: note\r\n---\r\nLine one (LF)\nLine two (CRLF)\r\nLine three (LF)\n";
+const MIXED_EOL: &str = "---\r\ntitle: Mixed eol\r\ntype: note\r\n---\r\nLine one (LF)\nLine two (CRLF)\r\nLine three (LF)\n";
 
 fn related_forms(mapped_other: &str) -> String {
     format!(

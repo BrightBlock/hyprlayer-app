@@ -5,29 +5,29 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    AnyElement, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_server::rpc::PromptContext;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
-use serde_json::{json, Value};
+use hyprlayer_ui::type_scale::{PROSE, Type, Typed as _};
+use serde_json::{Value, json};
 
 use super::library::{Menu, PromptLibrary, Selected};
 use super::model::{
-    body_has_vars, default_preview_target, effective_builtin_body, effective_custom_body,
-    is_builtin_modified, preview_args, preview_candidates, prompt_inputs, resolve_body, slug,
-    used_vars, worktree_status_line, BuiltinId,
+    BuiltinId, body_has_vars, default_preview_target, effective_builtin_body,
+    effective_custom_body, is_builtin_modified, preview_args, preview_candidates, prompt_inputs,
+    resolve_body, slug, used_vars, worktree_status_line,
 };
 use super::parts::code_chip;
 use crate::error::error_note_raw as error_note;
 use crate::events::Topic;
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 use hyprlayer_ui::card::panel as card;
 use hyprlayer_ui::popover::menu;
 use hyprlayer_ui::popover::menu_item;

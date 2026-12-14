@@ -3,10 +3,10 @@
 
 use std::sync::LazyLock;
 
+use hyprlayer_core::Harness;
 use hyprlayer_core::settings::CustomPrompt;
 use hyprlayer_core::skills::{SlashCommand, SlashKind};
 use hyprlayer_core::slash::{self, Action, Builtin};
-use hyprlayer_core::Harness;
 use hyprlayer_server::rpc::PromptContext;
 use regex::Regex;
 

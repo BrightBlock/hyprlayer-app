@@ -2,21 +2,21 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, Animation, AnimationExt as _, AnyElement, Context, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window,
+    Animation, AnimationExt as _, AnyElement, Context, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, relative,
 };
+use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::scroll::{Scrollbar, ScrollbarMode, ScrollbarThumbStyle};
-use gpui_component::Sizable as _;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 
 use super::super::rows::Body;
-use super::scroll::{center, hold_place, latest_pill, read_past, redraw, turns_label, Follow};
-use super::widgets::{boundary, gap, held_placeholder};
 use super::Transcript;
+use super::scroll::{Follow, center, hold_place, latest_pill, read_past, redraw, turns_label};
+use super::widgets::{boundary, gap, held_placeholder};
 
 impl Render for Transcript {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

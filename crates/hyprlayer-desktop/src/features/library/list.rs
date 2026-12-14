@@ -4,12 +4,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, div, list, AnyElement, App, Context, FontWeight, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ListState, MouseButton, MouseDownEvent, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
+    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ListState, MouseButton, MouseDownEvent, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, anchored, div, list,
 };
 use gpui_component::Sizable as _;
 use hyprlayer_client::client::RpcClient;
@@ -18,18 +18,18 @@ use hyprlayer_core::index::{DocMeta, QueryResult};
 use hyprlayer_ui::brand::mark;
 use hyprlayer_ui::button::icon_button;
 use hyprlayer_ui::elevation;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::input::Input;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::pick;
-use hyprlayer_ui::select::{select, Choice};
-use hyprlayer_ui::theme::{mode, tokens, Mode, Tokens};
+use hyprlayer_ui::select::{Choice, select};
+use hyprlayer_ui::theme::{Mode, Tokens, mode, tokens};
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::model::{
-    date_group, doc_title, from_label, initials, mail_time, row_stamp, status_label, ticket_label,
-    type_icon, type_label, Filters, Owns, Sort,
+    Filters, Owns, Sort, date_group, doc_title, from_label, initials, mail_time, row_stamp,
+    status_label, ticket_label, type_icon, type_label,
 };
 use super::page::{LibraryPage, Popup, RowMenu};
 use super::{anchor_point, list_scroll_area, probe, spine};

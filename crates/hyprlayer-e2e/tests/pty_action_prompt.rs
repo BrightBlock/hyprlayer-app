@@ -8,13 +8,13 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use hyprlayer_core::Stage;
 use hyprlayer_core::models::{PtyFirstPrompt, PtyLaunchSession};
 use hyprlayer_core::pipeline;
 use hyprlayer_core::runtime::library::CreateDocumentRequest;
-use hyprlayer_core::Stage;
-use hyprlayer_e2e::agent_stub::{delivered, install, launch_log, lines, set_engine, PTY_CLAUDE};
+use hyprlayer_e2e::agent_stub::{PTY_CLAUDE, delivered, install, launch_log, lines, set_engine};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{eventually, json, text, Journey, Request, Sandbox, Server};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, eventually, json, text};
 use hyprlayer_server::client::RpcClient;
 
 const IO: Duration = Duration::from_secs(30);

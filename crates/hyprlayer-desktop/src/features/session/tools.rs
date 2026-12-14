@@ -7,8 +7,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::LazyLock;
 
 use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
-use hyprlayer_core::docs::vocab::DocType;
 use hyprlayer_core::Harness;
+use hyprlayer_core::docs::vocab::DocType;
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -907,11 +907,7 @@ pub fn base_name(path: &str) -> &str {
     let trimmed = path.trim_end_matches(['/', '\\']);
     let cut = trimmed.rfind(['/', '\\']).map_or(0, |i| i + 1);
     let base = &trimmed[cut..];
-    if base.is_empty() {
-        trimmed
-    } else {
-        base
-    }
+    if base.is_empty() { trimmed } else { base }
 }
 
 fn result_preview(content: &str, is_error: bool) -> String {

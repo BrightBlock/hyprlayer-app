@@ -13,12 +13,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    div, list, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, IntoElement,
-    ListAlignment, ListState, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, IntoElement, ListAlignment,
+    ListState, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, WeakEntity, Window, div, list,
 };
-use gpui_component::input::{InputEvent, InputState};
 use gpui_component::WindowExt as _;
+use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::agents::AgentFile;
 use hyprlayer_core::skill_sources::{
@@ -28,29 +28,29 @@ use hyprlayer_core::skill_sources::{
 use hyprlayer_core::skills::SkillFile;
 use hyprlayer_models::{SkillScope, SkillTarget, StepStatus};
 use hyprlayer_proto::WireError;
-use hyprlayer_ui::badge::{badge, Tone};
-use hyprlayer_ui::dialog::{sized, Size};
+use hyprlayer_ui::badge::{Tone, badge};
+use hyprlayer_ui::dialog::{Size, sized};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use self::browse::SkillSourceBrowse;
 use self::detail::{DetailEvent, SkillDetail};
 use self::install::{AddEvent, AddSkill, FlowEvent, InstallFlow, Mode};
 use self::widgets::{empty_note, spinner, step_list, step_row};
 use super::chrome::{
-    empty_state, error_note, frame, list_card_row, list_header, nav_filter_row, nav_group_label,
-    text_input, Btn, Card,
+    Btn, Card, empty_state, error_note, frame, list_card_row, list_header, nav_filter_row,
+    nav_group_label, text_input,
 };
 use super::toast::Toast;
 use super::{AgentSkills, Scope, SkillFiles, WorkshopRequest};
 use crate::error::UiError;
-use crate::features::agents::{is_system, AgentTab};
+use crate::features::agents::{AgentTab, is_system};
 use crate::format::compact_count;
 use crate::list::changed_span;
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 use crate::services::Services;
 
 /// `SkillFilter`.

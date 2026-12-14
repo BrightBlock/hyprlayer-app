@@ -5,25 +5,25 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, WeakEntity, Window,
+    App, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, WeakEntity, Window, div,
 };
 use gpui_component::input::InputEvent;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::branch_prefix::builtin_prefixes;
-use hyprlayer_core::settings::{AppSettings, GitSettings, DEFAULT_BRANCH_PREFIX};
+use hyprlayer_core::settings::{AppSettings, DEFAULT_BRANCH_PREFIX, GitSettings};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::branch_types::{BranchTypes, Commit, Look, Scope};
-use super::ui::{self, click, Committed, Field};
+use super::ui::{self, Committed, Field, click};
 use super::{Ctx, Tab};
-use crate::query::{fetch, sign_in_stale, Query};
+use crate::query::{Query, fetch, sign_in_stale};
 
 const SAMPLE_SLUG: &str = "add-login";
 const CUSTOM_SEED: &str = "feature/";
@@ -416,12 +416,15 @@ impl Tab for Git {
         let username = self.username.read(cx);
         let gh = self.gh_prefix(cx);
         let mut types = self.types.read(cx).dump(cx);
-        types["stored"] = json!(git.prefixes.as_ref().map(|p| p
-            .iter()
-            .map(|b| json!({
-                "label": b.label, "prefix": b.prefix, "keywords": b.keywords,
-            }))
-            .collect::<Vec<_>>()));
+        types["stored"] = json!(git.prefixes.as_ref().map(|p| {
+            p.iter()
+                .map(|b| {
+                    json!({
+                        "label": b.label, "prefix": b.prefix, "keywords": b.keywords,
+                    })
+                })
+                .collect::<Vec<_>>()
+        }));
         json!({
             "prefix": {
                 "mode": mode(git, gh.as_deref()).id(),

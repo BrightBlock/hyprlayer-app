@@ -5,13 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, list, AnyElement, App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    AnyElement, App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, list,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use hyprlayer_core::gitops::GitFileEntry;
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
-use hyprlayer_ui::rows::{row, Tier};
+use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
+use hyprlayer_ui::rows::{Tier, row};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -24,7 +24,7 @@ use crate::features::files::diff::{At, DiffKey};
 use crate::features::files::renamed_label;
 use crate::format::doc_title;
 use crate::list::changed_span;
-use crate::tabs::tree::{TabSpec, DOC};
+use crate::tabs::tree::{DOC, TabSpec};
 
 /// `TreeLevel`'s order: folders first, then `localeCompare`, which ignores case first and puts
 /// lowercase before uppercase.

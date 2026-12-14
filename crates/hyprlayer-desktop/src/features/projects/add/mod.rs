@@ -9,17 +9,17 @@ use std::time::Duration;
 
 use gpui::Focusable as _;
 use gpui::{
-    div, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, ParentElement as _,
-    Styled as _, Subscription, Task, WeakEntity, Window,
+    App, AppContext as _, Context, Entity, FocusHandle, FontWeight, ParentElement as _,
+    Styled as _, Subscription, Task, WeakEntity, Window, div,
 };
-use gpui_component::input::{InputEvent, InputState};
 use gpui_component::WindowExt as _;
+use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::config::ThoughtsProfile;
 use hyprlayer_core::models::{CreateStep, RuntimeEvent, StepStatus};
 use hyprlayer_core::repos::{
-    github_repo_name, is_reserved_repo_name, GithubOwner, GithubRepo, GitignoreTemplate,
-    RepoPathStatus, Scaffold,
+    GithubOwner, GithubRepo, GitignoreTemplate, RepoPathStatus, Scaffold, github_repo_name,
+    is_reserved_repo_name,
 };
 use hyprlayer_core::runtime::projects::{
     BootstrapResult, ConfigSummary, CreateProjectRequest, GithubOwnersOutcome, GithubTarget,
@@ -27,13 +27,13 @@ use hyprlayer_core::runtime::projects::{
 };
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::CreatedProject;
-use hyprlayer_ui::dialog::{sized, Size};
+use hyprlayer_ui::dialog::{Size, sized};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use regex::Regex;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::connection::{Connection, Notice};
 use crate::error::UiError;
@@ -41,7 +41,7 @@ use crate::events::Topic;
 use crate::format::basename;
 use crate::io::Io;
 use crate::navigation::{Navigation, Route};
-use crate::query::{fetch, Fetch, Query};
+use crate::query::{Fetch, Query, fetch};
 use hyprlayer_ui::button::Click;
 use hyprlayer_ui::select::Menus;
 
@@ -746,16 +746,15 @@ impl AddProject {
             cx.observe(&owners, |_, _, cx| cx.notify()),
             cx.observe(&profiles, |_, _, cx| cx.notify()),
             cx.subscribe(&connection, |this, _, notice: &Notice, cx| {
-                if let Notice::Runtime(event) = notice {
-                    if let RuntimeEvent::ProjectCreateProgress {
+                if let Notice::Runtime(event) = notice
+                    && let RuntimeEvent::ProjectCreateProgress {
                         op_id,
                         step,
                         status,
                         detail,
                     } = &**event
-                    {
-                        this.progress(op_id, *step, *status, detail.clone(), cx);
-                    }
+                {
+                    this.progress(op_id, *step, *status, detail.clone(), cx);
                 }
             }),
         ]);
@@ -1297,11 +1296,11 @@ impl AddProject {
     }
 
     fn open_stalled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Phase::Stalled { outcome, retry, .. } = &self.phase {
-            if !retry.publishing {
-                let project = outcome.project.clone();
-                self.succeed(project, window, cx);
-            }
+        if let Phase::Stalled { outcome, retry, .. } = &self.phase
+            && !retry.publishing
+        {
+            let project = outcome.project.clone();
+            self.succeed(project, window, cx);
         }
     }
 

@@ -8,8 +8,8 @@ use std::sync::LazyLock;
 use hyprlayer_client::session::transcript::{
     Attachment, ItemKind, PermissionDecision, ToolResult, TranscriptItem,
 };
-use hyprlayer_core::models::session::ExitOutcome;
 use hyprlayer_core::Stage;
+use hyprlayer_core::models::session::ExitOutcome;
 use regex::Regex;
 use serde::Serialize;
 

@@ -6,7 +6,7 @@ use std::process::Command;
 
 use gpui::{App, ClipboardItem, Global, Task};
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub use crate::notify::Refused;
 

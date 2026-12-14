@@ -15,12 +15,12 @@ use hyprlayer_core::models::{
 use hyprlayer_core::runtime::library::CreateDocumentRequest;
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_e2e::agent_stub::{
-    agent_env, delivered, env_var, install, launch_log, launch_pty, lines, set_engine, set_level,
-    tool_failed, tool_text, type_line, update_settings, McpDriver, PTY_CLAUDE,
+    McpDriver, PTY_CLAUDE, agent_env, delivered, env_var, install, launch_log, launch_pty, lines,
+    set_engine, set_level, tool_failed, tool_text, type_line, update_settings,
 };
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
-use hyprlayer_e2e::{eventually, json, keystrokes, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, eventually, json, keystrokes, text};
 use hyprlayer_proto::PROTOCOL_VERSION;
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
@@ -28,8 +28,7 @@ use hyprlayer_server::transport::{Control, FrameReader, FrameWriter};
 use tokio::net::UnixStream;
 
 const IO: Duration = Duration::from_secs(30);
-const PLAN: &str =
-    "---\ntitle: Spawned plan\ntype: plan\nstatus: draft\nauthor: e2e\n---\n\n# Spawned plan\n\n## Phase 1\n";
+const PLAN: &str = "---\ntitle: Spawned plan\ntype: plan\nstatus: draft\nauthor: e2e\n---\n\n# Spawned plan\n\n## Phase 1\n";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agent_spawn_in_cli() {
@@ -636,7 +635,9 @@ impl OtherFilesystem {
             let ok = |cmd: &mut std::process::Command| cmd.status().is_ok_and(|s| s.success());
             assert!(
                 ok(std::process::Command::new("hdiutil")
-                    .args(["create", "-quiet", "-size", "64m", "-fs", "HFS+", "-volname", "hl-e2e"])
+                    .args([
+                        "create", "-quiet", "-size", "64m", "-fs", "HFS+", "-volname", "hl-e2e"
+                    ])
                     .arg(&image))
                     && ok(std::process::Command::new("hdiutil")
                         .args(["attach", "-quiet", "-nobrowse", "-mountpoint"])

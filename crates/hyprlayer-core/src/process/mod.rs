@@ -303,10 +303,10 @@ impl Exec {
             let mut stdout = Vec::new();
             let mut stderr = Vec::new();
             let write_stdin = async {
-                if let Some(mut pipe) = stdin_pipe.take() {
-                    if let Some(data) = &stdin_data {
-                        pipe.write_all(data).await?;
-                    }
+                if let Some(mut pipe) = stdin_pipe.take()
+                    && let Some(data) = &stdin_data
+                {
+                    pipe.write_all(data).await?;
                 }
                 Ok::<(), std::io::Error>(())
             };
@@ -331,10 +331,12 @@ impl Exec {
             Ok(result) => Ok(result?),
             Err(_) => {
                 #[cfg(unix)]
-                if self.own_process_group {
-                    if let Some(pid) = child_pid {
-                        unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
-                    }
+                if self.own_process_group
+                    && let Some(pid) = child_pid
+                {
+                    // SAFETY: killpg takes two integers and touches no memory; `pid` leads the group
+                    // this command was spawned into.
+                    unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
                 }
                 Err(CoreError::ExecTimeout {
                     program: program_name(&self.program_display()),
@@ -612,10 +614,10 @@ pub fn spawn_supervised(cmd: &mut tokio::process::Command) -> std::io::Result<Su
             }
         };
         let child = cmd.spawn()?;
-        if let Some(j) = &job {
-            if let Err(e) = j.adopt(&child) {
-                tracing::warn!("could not join child to job, tree may outlive us: {e}");
-            }
+        if let Some(j) = &job
+            && let Err(e) = j.adopt(&child)
+        {
+            tracing::warn!("could not join child to job, tree may outlive us: {e}");
         }
         Ok(SupervisedChild { child, job })
     }

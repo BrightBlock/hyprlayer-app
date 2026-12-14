@@ -4,9 +4,9 @@
 
 use std::path::Path;
 
+use super::ReleaseChannel;
 use super::manifest::{DARWIN_AARCH64, LINUX_DEB, LINUX_RPM, WINDOWS_X86_64};
 use super::names::{AUR_RC, AUR_STABLE};
-use super::ReleaseChannel;
 
 const FILE: &str = "install-source";
 

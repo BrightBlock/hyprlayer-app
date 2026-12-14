@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
-use hyprlayer_client::session::transcript::{is_terminal, ItemKind, TranscriptItem};
+use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem, is_terminal};
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::{
     GoalBrief, GoalPauseReason, GoalStatus, GoalStep, PtyAgent, PtyAgentState, Session,
@@ -341,11 +341,7 @@ fn fold_item<'a>(
     ]
     .into_iter()
     .fold((store, Source::Store), |(cur, src), (next, from)| {
-        if next > cur {
-            (next, from)
-        } else {
-            (cur, src)
-        }
+        if next > cur { (next, from) } else { (cur, src) }
     });
     let activity = activity?;
     let base = FleetItem {

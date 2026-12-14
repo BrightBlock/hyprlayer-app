@@ -6,7 +6,7 @@
 //! skips them and carries on with the first one that has not finished.
 
 use crate::cmd::dry_run;
-use crate::config::{env, Config};
+use crate::config::{Config, env};
 use crate::files;
 use crate::gate::{self, GateState};
 use crate::git::{self, ServerState};
@@ -17,7 +17,7 @@ use crate::preflight::{self, Mode};
 use crate::publish::{self, Release};
 use crate::ui::{self, Timer};
 use crate::version::Version;
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::IsTerminal;
@@ -148,7 +148,9 @@ pub fn run(config: &Config, opts: &Options) -> Result<()> {
     let result = run_phases(config, opts, &mut timer, &mut cut_done);
     timer.summary(result.is_err());
     if result.is_err() && !dry_run() && cut_done && resumable(config) {
-        eprintln!("  Re-run with `cargo xtask release resume`: finished phases are reused, nothing is rebuilt or re-uploaded.");
+        eprintln!(
+            "  Re-run with `cargo xtask release resume`: finished phases are reused, nothing is rebuilt or re-uploaded."
+        );
     }
     result
 }
@@ -184,7 +186,12 @@ fn run_phases(
         (None, false) => bail!("{}", nothing_to_resume(config, current)),
         (None, true) => {
             timer.begin("preflight");
-            run_preflight(config, opts, Mode::Publish, windows_cached(config, opts, current)?)?;
+            run_preflight(
+                config,
+                opts,
+                Mode::Publish,
+                windows_cached(config, opts, current)?,
+            )?;
             current
         }
         (Some(bump), false) => {
@@ -260,7 +267,9 @@ fn nothing_to_resume(config: &Config, current: Version) -> String {
             "HEAD is not {}'s commit, where the unfinished release is: `git switch --detach {}`, then resume",
             state.tag, state.tag
         ),
-        None => format!("HEAD carries no v{current} tag, so there is nothing to resume: cargo xtask release <bump>"),
+        None => format!(
+            "HEAD carries no v{current} tag, so there is nothing to resume: cargo xtask release <bump>"
+        ),
     }
 }
 
@@ -390,7 +399,10 @@ fn cut(config: &Config, opts: &Options, bump: &str, timer: &mut Timer) -> Result
     let headless = opts.yes || !std::io::stdin().is_terminal();
     let rerun = format!("cargo xtask release {bump}");
     let prepared = if dry_run() {
-        println!("  \x1b[2mwould check changelog.json's v{new} entry, else reuse the draft kept at {} if HEAD is its commit, else draft one with claude (cargo xtask --dry-run changelog-entry {new} --since v{newest} shows a draft)\x1b[0m", crate::changelog::draft_path(root, &new.to_string()).display());
+        println!(
+            "  \x1b[2mwould check changelog.json's v{new} entry, else reuse the draft kept at {} if HEAD is its commit, else draft one with claude (cargo xtask --dry-run changelog-entry {new} --since v{newest} shows a draft)\x1b[0m",
+            crate::changelog::draft_path(root, &new.to_string()).display()
+        );
         crate::changelog::Prepared::InTree
     } else {
         crate::changelog::ensure(
@@ -539,7 +551,9 @@ fn tag_cut(
 /// The desktop's version in its Cargo.toml (the [package] line, the first) and in Cargo.lock.
 fn set_desktop_version(root: &Path, version: Version) -> Result<()> {
     if dry_run() {
-        println!("  \x1b[2mwould set crates/hyprlayer-desktop's version to {version} in its Cargo.toml and Cargo.lock\x1b[0m");
+        println!(
+            "  \x1b[2mwould set crates/hyprlayer-desktop's version to {version} in its Cargo.toml and Cargo.lock\x1b[0m"
+        );
         return Ok(());
     }
     let line = format!("version = \"{version}\"");
@@ -609,7 +623,7 @@ fn publish_phases(
             Ok(released) => !released,
             Err(_) if dry_run() => false,
             Err(e) => {
-                return Err(e.context(format!("cannot tell whether {server_tag} was released")))
+                return Err(e.context(format!("cannot tell whether {server_tag} was released")));
             }
         },
         None if dry_run() => git::server_state(root)? == ServerState::New,
@@ -667,7 +681,9 @@ fn publish_phases(
     );
     if tracker.frozen() {
         if opts.rebuild {
-            bail!("{tag} is on GitHub already: --rebuild would publish a website and packages for other bytes than GitHub serves. Drop --rebuild");
+            bail!(
+                "{tag} is on GitHub already: --rebuild would publish a website and packages for other bytes than GitHub serves. Drop --rebuild"
+            );
         }
         // In a dry run too: it only reads the kept builds' stamps.
         refuse_rebuild(&tag, "Linux", &out.join("linux"), &source)?;
@@ -854,8 +870,16 @@ fn confirm(release: &Release) -> Result<()> {
         "\nAbout to publish {}: push main and the tags, the GitHub release{}, updates/{}, and the AUR.\nWindows: {}.",
         release.tag,
         if release.ship_server { "s" } else { "" },
-        if release.tag_is_rc() { "rc.json" } else { "latest.json, the cask" },
-        if legs::built_signed(&release.out.join("windows")) { "Authenticode signed" } else { "unsigned" }
+        if release.tag_is_rc() {
+            "rc.json"
+        } else {
+            "latest.json, the cask"
+        },
+        if legs::built_signed(&release.out.join("windows")) {
+            "Authenticode signed"
+        } else {
+            "unsigned"
+        }
     );
     print!("Proceed? [y/N] ");
     std::io::Write::flush(&mut std::io::stdout())?;

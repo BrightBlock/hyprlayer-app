@@ -23,10 +23,10 @@ use hyprlayer_core::{CoreError, ScriptKind};
 use hyprlayer_models::{Harness, LeadView};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::ResolvedBranchPrefixes;
-use hyprlayer_ui::dialog::{sized, Size};
+use hyprlayer_ui::dialog::{Size, sized};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::connection::Connection;
 use crate::error::UiError;

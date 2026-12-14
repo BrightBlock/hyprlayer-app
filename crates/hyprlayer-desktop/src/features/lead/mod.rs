@@ -10,19 +10,19 @@ pub use crate::state::lead as state;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, Focusable as _, IntoElement,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, IntoElement,
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity,
-    Window,
+    Window, div,
 };
 use hyprlayer_models::{LeadQueueItem, LeadQueueState, LeadView};
-use hyprlayer_ui::button::{web_button_state, Look, Scale};
+use hyprlayer_ui::button::{Look, Scale, web_button_state};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub use dock::{LeadDockOverlay, LeadDockProps, LeadDockView, LeadPanelView};
 

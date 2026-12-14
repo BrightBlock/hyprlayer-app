@@ -9,11 +9,11 @@ use hyprlayer_core::models::{AgentControlLevel, PtyLaunchSession, PtyLaunched};
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_server::client::{RpcClient, TerminalStream};
 use hyprlayer_server::rpc::Request;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
-use crate::{server_binary, Journey, Sandbox};
+use crate::{Journey, Sandbox, server_binary};
 
 const FACE_TIMEOUT: Duration = Duration::from_secs(30);
 const MCP_REPLY: Duration = Duration::from_secs(30);

@@ -1,18 +1,18 @@
 //! `NoWorktreeBlank` on `BlankState` and `BlankArt`: the board of a project with no workstream.
 
 use gpui::{
-    div, AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
+    AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Window,
+    Window, div,
 };
 use hyprlayer_models::ProjectSource;
 use hyprlayer_ui::art::{self, blank_art};
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::BoardView;
 use crate::keymap::{self, COMMANDS};

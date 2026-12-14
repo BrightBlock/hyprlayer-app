@@ -146,18 +146,18 @@ pub fn plan_outline(content: &str) -> PlanOutline {
             box_awaits_block = false;
             let level = heading[1].len();
             let text = &heading[2];
-            if level <= 3 {
-                if let Some(found) = PHASE.captures(text) {
-                    phase = Some(level);
-                    criteria = None;
-                    (criteria_dir, group_dir) = (None, None);
-                    phases.push(PlanPhase {
-                        id: found[1].to_string(),
-                        name: found[2].trim().to_string(),
-                        boxes: Vec::new(),
-                    });
-                    continue;
-                }
+            if level <= 3
+                && let Some(found) = PHASE.captures(text)
+            {
+                phase = Some(level);
+                criteria = None;
+                (criteria_dir, group_dir) = (None, None);
+                phases.push(PlanPhase {
+                    id: found[1].to_string(),
+                    name: found[2].trim().to_string(),
+                    boxes: Vec::new(),
+                });
+                continue;
             }
             if level == 1 && title.is_none() {
                 title = Some(text.to_string());

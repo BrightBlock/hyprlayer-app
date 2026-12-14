@@ -1,7 +1,7 @@
 //! GitHub releases, made idempotent: an existing release gets this notes body and only the assets it lacks or
 //! holds with other bytes. Matching assets stay, so an updater never meets a half-replaced release.
 
-use crate::cmd::{dry_run, Cmd};
+use crate::cmd::{Cmd, dry_run};
 use crate::files;
 use crate::macos::file_name;
 use crate::ui;

@@ -1,26 +1,26 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use super::protocol::{
-    approval_reply, decode_line, question_reply, CodexPosture, CollabMode, Incoming, Translator,
+    CodexPosture, CollabMode, Incoming, Translator, approval_reply, decode_line, question_reply,
 };
 use crate::agent::{
-    declined_message, rewind_unsupported, AskReply, AskTaken, KillFlag, UsageSoFar,
+    AskReply, AskTaken, KillFlag, UsageSoFar, declined_message, rewind_unsupported,
 };
 use crate::claude::events::{ExitOutcome, SessionEvent};
 use crate::error::{CoreError, Result};
 use crate::slash::{self, Protocol};
-use hyprlayer_models::session::{ClientRef, QuestionAnswers};
 use hyprlayer_models::Harness;
+use hyprlayer_models::session::{ClientRef, QuestionAnswers};
 
 const STDERR_RING_LINES: usize = 200;
 const EVENT_CHANNEL_CAP: usize = 1024;

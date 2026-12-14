@@ -7,31 +7,31 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    deferred, div, AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, FontWeight, Hsla,
+    AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, deferred, div,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_core::settings::Engine;
 use hyprlayer_models::{PtyAgent, PtyAgentState, SessionState, Stage};
-use hyprlayer_ui::icon::{dot, icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, dot, icon};
 use hyprlayer_ui::popover::context_menu_trigger;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::splitter::{self, Axis};
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::{anchor, menu_item, menu_row, sized_menu, tracked, tracked_with};
-use hyprlayer_ui::type_scale::{chord_hint, Type, Typed as _};
+use hyprlayer_ui::type_scale::{Type, Typed as _, chord_hint};
 
 use crate::features::session::composer;
 use crate::features::terminal::{self as terminal, AgentState, TERMINAL};
 use crate::features::{goals, settings};
 use crate::keymap;
-use crate::navigation::drawer::css;
 use crate::navigation::Navigation;
+use crate::navigation::drawer::css;
 use crate::tabs::seed;
-use crate::tabs::tree::{can_split_extent, split_floor, Dir, Layout, Tab, SESSION};
+use crate::tabs::tree::{Dir, Layout, SESSION, Tab, can_split_extent, split_floor};
 
 /// Pane sizes by pane id.
 pub(crate) type PaneSizes = Rc<RefCell<HashMap<u32, gpui::Size<Pixels>>>>;

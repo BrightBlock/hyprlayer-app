@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use hyprlayer_core::{Harness, LogCursor, SessionEvent, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{
-    events_until, json, text, Journey, Request, RuntimeEvent, Sandbox, Server, Value,
+    Journey, Request, RuntimeEvent, Sandbox, Server, Value, events_until, json, text,
 };
 use hyprlayer_proto::{StaleTranscript, WireError};
 use hyprlayer_server::client::{EventStream, RpcClient};

@@ -7,8 +7,8 @@ use std::time::Duration;
 use gpui::AppContext as _;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::keymap::HelpTour;
-use hyprlayer_e2e::desktop::{painted, Shell};
-use hyprlayer_e2e::{json, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::desktop::{Shell, painted};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json};
 use hyprlayer_ui::input::focus_ring;
 
 const SETTLE: Duration = Duration::from_secs(30);

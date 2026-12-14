@@ -8,27 +8,27 @@ use std::time::{Duration, Instant};
 
 use gpui::Focusable as _;
 use gpui::{
-    point, px, size, AnyWindowHandle, AppContext as _, ClipboardItem, Entity,
-    EntityInputHandler as _, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, TestAppContext,
+    AnyWindowHandle, AppContext as _, ClipboardItem, Entity, EntityInputHandler as _, Keystroke,
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
+    ScrollDelta, ScrollEvent, TestAppContext, point, px, size,
 };
 use gpui_component::Root;
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::paths::AppPaths;
+use hyprlayer_core::ScriptKind;
 use hyprlayer_core::models::TerminalEvent;
 use hyprlayer_core::repo_settings::ScriptSettings;
 use hyprlayer_core::settings::DEFAULT_ENGINE_ID;
-use hyprlayer_core::ScriptKind;
 use hyprlayer_desktop::config::Config;
 use hyprlayer_desktop::desktop::Desktop;
 use hyprlayer_desktop::features::terminal::{self, Kind};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::tabs::tree::TabSpec;
 use hyprlayer_desktop::{keymap, shell};
-use hyprlayer_e2e::agent_stub::{install, set_engine, SCREEN_TUI};
+use hyprlayer_e2e::agent_stub::{SCREEN_TUI, install, set_engine};
 use hyprlayer_e2e::desktop::settle;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{json, keystrokes, text, Journey, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json, keystrokes, text};
 use hyprlayer_ui::track::Tracker;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -397,19 +397,47 @@ fn ruler_spans(t: &Value) -> bool {
         .is_some_and(|row| cols > 0 && row.len() == cols && row.bytes().all(|b| b.is_ascii_digit()))
 }
 
+const UTF8: &str = "en_US.UTF-8";
+
+fn lc_vars() -> Vec<std::ffi::OsString> {
+    std::env::vars_os()
+        .map(|(key, _)| key)
+        .filter(|key| key.to_string_lossy().starts_with("LC_"))
+        .collect()
+}
+
+/// The IME step's shell echoes UTF-8 only under a UTF-8 locale, and the desktop forwards its own
+/// LANG and LC_* to PTYs: a caller with any other locale reruns this test in a child that has it.
+fn rerun_under_utf8() -> bool {
+    if std::env::var("LANG").as_deref() == Ok(UTF8) && lc_vars().is_empty() {
+        return false;
+    }
+    let exe = std::env::current_exe().expect("the test binary");
+    let mut rerun = std::process::Command::new(exe);
+    rerun
+        .args(["gpui_terminal", "--exact", "--nocapture"])
+        .env("LANG", UTF8);
+    lc_vars().into_iter().for_each(|key| {
+        rerun.env_remove(key);
+    });
+    let status = rerun.status().expect("rerun gpui_terminal");
+    assert!(
+        status.success(),
+        "gpui_terminal under {UTF8} failed ({status})"
+    );
+    true
+}
+
 #[test]
 fn gpui_terminal() {
-    // The IME step's shell echoes UTF-8 only under a UTF-8 locale. The desktop forwards its own
-    // LANG and LC_* to PTYs, so the caller's are replaced before any thread starts.
-    for (key, _) in std::env::vars().filter(|(k, _)| k.starts_with("LC_")) {
-        std::env::remove_var(key);
+    if rerun_under_utf8() {
+        return;
     }
-    std::env::set_var("LANG", "en_US.UTF-8");
     // A copy needs a press in its tab, never a press within 5 s of a loaded host's clock.
     terminal::HOLD_USER_GESTURE.store(true, std::sync::atomic::Ordering::Relaxed);
     let io = Io::start();
     let mut sandbox = Sandbox::new();
-    sandbox.set_env("LANG", "en_US.UTF-8");
+    sandbox.set_env("LANG", UTF8);
     let mut j = Journey::new("gpui_terminal", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let server = io.handle().block_on(Server::start(&sandbox));

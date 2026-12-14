@@ -2,22 +2,23 @@ use std::collections::HashMap;
 
 use hyprlayer_client::session::sync::merge_entries;
 use hyprlayer_client::session::transcript::{
-    close_open_assistant, has_pending_permission, is_terminal, parked_state, reduce_event,
-    restored_view, settle_unwaited_asks, Attachment, ItemKind, SessionView, TranscriptItem,
+    Attachment, ItemKind, SessionView, TranscriptItem, close_open_assistant,
+    has_pending_permission, is_terminal, parked_state, reduce_event, restored_view,
+    settle_unwaited_asks,
 };
 use hyprlayer_core::models::LogCursor;
 use hyprlayer_core::{Harness, PermissionMode, SessionEvent, SessionState};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::SessionFrame;
 
-use super::super::sync::{turn_openers, SyncInput, TurnAuthor};
+use super::super::sync::{SyncInput, TurnAuthor, turn_openers};
 use super::controls::settle_owed;
 use super::delivery::{abandon_resumed, flush_queued_message, resolve, settle_folded};
 use super::dispatch::dispatch;
 use super::sync::{finish_reload, sync_input};
 use super::{
-    epoch_advanced, stamp, truthy, Ctx, Effect, Fetched, Fold, Link, Meta, Pull, Read, ReadFor,
-    Revs, SessionEntry, Until,
+    Ctx, Effect, Fetched, Fold, Link, Meta, Pull, Read, ReadFor, Revs, SessionEntry, Until,
+    epoch_advanced, stamp, truthy,
 };
 
 /// Who opened a fold's turns, and where it ended.
@@ -205,7 +206,7 @@ pub fn read_landed(
                 return vec![Effect::ReadLog {
                     fold: Fold::Whole,
                     purpose,
-                }]
+                }];
             }
         },
         Fetched::Whole(read) => (fold_log(&read, &entry.view.items, 0, ctx.self_id), read),

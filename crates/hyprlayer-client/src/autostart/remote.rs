@@ -9,7 +9,7 @@
 
 use hyprlayer_server::APP_IDENTIFIER;
 
-use super::{render_launchd_plist, render_systemd_unit, sh_quote, Status, LAUNCHD_EXIT};
+use super::{LAUNCHD_EXIT, Status, render_launchd_plist, render_systemd_unit, sh_quote};
 use crate::hosts::Host;
 use crate::ssh::{RemoteScript, Ssh};
 use crate::supervisor;
@@ -46,8 +46,7 @@ pub(crate) fn point_before_stop(version: &str) -> String {
 }
 
 /// Puts the launcher back on the version it named before a stop that did not happen.
-pub(crate) const RESTORE_LAUNCHER: &str =
-    "if [ -f \"$r/autostart/target.prev\" ]; then mv \"$r/autostart/target.prev\" \"$r/autostart/target\"; fi";
+pub(crate) const RESTORE_LAUNCHER: &str = "if [ -f \"$r/autostart/target.prev\" ]; then mv \"$r/autostart/target.prev\" \"$r/autostart/target\"; fi";
 
 /// After a target failed, points an installed launcher at the version it replaced.
 pub(crate) const POINT_AT_REPLACED: &str = "p=\"$(sed -n 's/^replaced=//p' \"$r/swap\")\"; \

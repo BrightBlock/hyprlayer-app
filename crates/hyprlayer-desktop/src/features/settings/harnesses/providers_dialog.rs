@@ -5,27 +5,27 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement as _,
+    App, AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, WeakEntity, Window,
+    Styled as _, Subscription, WeakEntity, Window, div,
 };
 use gpui_component::WindowExt as _;
 use hyprlayer_core::opencode::catalog::CatalogProvider;
 use hyprlayer_core::opencode::config::OpencodeSignInMethod;
-use hyprlayer_ui::dialog::{sized, Size};
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::dialog::{Size, sized};
+use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::super::ui;
 use super::super::Ctx;
 use super::super::HarnessTab;
+use super::super::ui;
 use super::sign_in::{self, Settles, SignIn};
-use super::{call_in, error_note, is_free_model, link, on, primary, Op};
+use super::{Op, call_in, error_note, is_free_model, link, on, primary};
 
 const FEATURED: usize = 7;
 const ID: &str = "settings:harness:opencode:providers";

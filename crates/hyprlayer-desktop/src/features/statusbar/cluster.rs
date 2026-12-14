@@ -6,37 +6,37 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, Anchor, AnyElement, App, Context, Div, Entity, EntityId, FocusHandle,
-    FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels,
-    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Subscription, WeakEntity, Window,
+    Anchor, AnyElement, App, Context, Div, Entity, EntityId, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity,
+    Window, div, relative,
 };
+use gpui_component::WindowExt as _;
 use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::WindowExt as _;
 use hyprlayer_core::claude::ClaudeProbe;
 use hyprlayer_core::codex::CodexProbe;
 use hyprlayer_core::opencode::catalog::OpencodeCatalog;
 use hyprlayer_core::process::binaries::{BinaryKind, BinaryState};
 use hyprlayer_core::{PermissionMode, Stage};
 use hyprlayer_models::LeadView;
-use hyprlayer_ui::brand::{mark, Brand};
+use hyprlayer_ui::brand::{Brand, mark};
 use hyprlayer_ui::button::Variant;
-use hyprlayer_ui::dialog::{confirm_footer as footer, sized, Size as DialogSize};
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::dialog::{Size as DialogSize, confirm_footer as footer, sized};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::popover::{self, popover};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
+use super::Drops;
 use super::controls::{
-    self, permission_items, permission_short, Choice, Confirm, ContextUse, Controls, Facts, Item,
-    Op, Permission, Pick, Picks, Plan, Resolved, Sources,
+    self, Choice, Confirm, ContextUse, Controls, Facts, Item, Op, Permission, Pick, Picks, Plan,
+    Resolved, Sources, permission_items, permission_short,
 };
 use super::goal_chip::GoalChip;
-use super::Drops;
 use crate::catalog;
 use crate::error::UiError;
 use crate::features::goals::permission_label;
@@ -411,7 +411,7 @@ fn on_act(
     controls: &ControlsRef,
     tab: &Target,
     act: Act,
-) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) {
+) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + use<> {
     let (controls, tab) = (controls.clone(), tab.clone());
     move |_, window, cx| {
         let _ = controls.update(cx, |this, cx| this.act(&tab, act.clone(), window, cx));
@@ -844,10 +844,12 @@ impl SessionControls {
             ("codex", self.controls.codex.is_some()),
             ("opencode", self.controls.opencode.is_some()),
         ];
-        dump["probes"] = json!(probes
-            .iter()
-            .filter_map(|(name, read)| read.then_some(*name))
-            .collect::<Vec<_>>());
+        dump["probes"] = json!(
+            probes
+                .iter()
+                .filter_map(|(name, read)| read.then_some(*name))
+                .collect::<Vec<_>>()
+        );
         let Target::Chat(tab) = target else {
             return dump;
         };

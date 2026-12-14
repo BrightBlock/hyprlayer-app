@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, Result};
 
-use super::{BackendConfig, GitConfig, ThoughtsConfig, DEFAULT_THOUGHTS_REPO};
+use super::{BackendConfig, DEFAULT_THOUGHTS_REPO, GitConfig, ThoughtsConfig};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

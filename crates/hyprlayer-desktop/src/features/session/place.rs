@@ -1,7 +1,7 @@
 //! A scrolled-up reader's place, kept by row: a scroll offset in pixels points elsewhere once a
 //! new width reflows the rows above it.
 
-use gpui::{px, Bounds, Pixels};
+use gpui::{Bounds, Pixels, px};
 
 /// The row on the view's top edge, as last painted at `width`.
 pub struct Place {

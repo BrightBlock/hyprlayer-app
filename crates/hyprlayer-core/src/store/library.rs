@@ -1,9 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use rusqlite::{params, params_from_iter, OptionalExtension};
+use rusqlite::{OptionalExtension, params, params_from_iter};
 
-use super::{now_ms, Db};
+use super::{Db, now_ms};
 use crate::agent::Harness;
 use crate::error::Result;
 use crate::index::{DocAgent, DocMeta};

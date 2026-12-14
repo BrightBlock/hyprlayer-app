@@ -2,15 +2,15 @@
 //! Hyprlayer CLI and agent bundle, and the logs.
 
 use gpui::{
-    div, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
-    Styled as _, Window,
+    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+    Window, div,
 };
 use hyprlayer_models::ReleaseNotes;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::bundle::HyprlayerCard;
 use super::ui::{self, click};
@@ -105,7 +105,7 @@ impl Render for About {
 }
 
 /// `UpdatesCard` with nothing pending: where the release notes card's See all changes lands.
-fn notes_card(entry: &ReleaseNotes, cx: &App) -> impl IntoElement {
+fn notes_card(entry: &ReleaseNotes, cx: &App) -> impl IntoElement + use<> {
     let t = tokens(cx);
     let summary = Some(entry.summary.as_str()).filter(|s| !s.is_empty());
     tracked(

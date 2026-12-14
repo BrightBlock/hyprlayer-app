@@ -4,9 +4,9 @@ use hyprlayer_models::agent_control::AgentCaller;
 use hyprlayer_models::session::ClientRef;
 
 use crate::agent::AgentDriver;
+use crate::runtime::HyprlayerRuntime;
 use crate::runtime::agent_control::notice_author;
 use crate::runtime::agent_control::notices::is_stale_notice;
-use crate::runtime::HyprlayerRuntime;
 use crate::store::HeldMessage;
 
 use super::service::blocking;

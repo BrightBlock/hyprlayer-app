@@ -5,13 +5,13 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, FontWeight, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    AnyElement, App, AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::goals::DeriveGoalRequest;
 use hyprlayer_models::{GoalCheck, GoalSource, GoalSpec, Stage};
-use hyprlayer_ui::button::{button, Variant};
+use hyprlayer_ui::button::{Variant, button};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{compact as segmented, compact_segment as segment};
@@ -22,11 +22,11 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use super::PlanView;
 use crate::error::UiError;
 use crate::features::goals::sheet::Unit;
-use crate::features::goals::{harness_label, permission_label, stage_permission, Launch};
+use crate::features::goals::{Launch, harness_label, permission_label, stage_permission};
 use crate::features::plan::tracker::{PhaseState, Tracked, TrackedPhase};
 use crate::format::plural;
 use crate::plan_doc::{CheckGroup, RowKind};
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Build {

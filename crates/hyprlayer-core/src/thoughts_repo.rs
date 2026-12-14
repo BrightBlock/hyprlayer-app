@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use crate::error::{CoreError, Result};
 use crate::process::Exec;
-use crate::repos::{classify_repo_path, commit_empty_initial, RepoPathStatus};
+use crate::repos::{RepoPathStatus, classify_repo_path, commit_empty_initial};
 
 const GITIGNORE: &str = "# OS files\n.DS_Store\nThumbs.db\n\n# Editor files\n\
                          .vscode/\n.idea/\n*.swp\n*.swo\n*~\n\n# Temporary files\n*.tmp\n*.bak\n";

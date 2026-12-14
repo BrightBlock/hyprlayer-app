@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::endpoint;
 use crate::io::Io;

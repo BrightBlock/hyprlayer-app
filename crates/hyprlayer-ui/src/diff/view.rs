@@ -11,19 +11,19 @@ use crate::scale::zpx;
 #[cfg(any(debug_assertions, feature = "drive-bridge"))]
 use gpui::canvas;
 use gpui::{
-    combine_highlights, div, list, prelude::FluentBuilder as _, transparent_black, AnyElement,
-    AnyView, App, Context, Div, ElementId, FontWeight, HighlightStyle, Hsla,
+    AnyElement, AnyView, App, Context, Div, ElementId, FontWeight, HighlightStyle, Hsla,
     InteractiveElement as _, IntoElement, ListAlignment, ListOffset, ListState, ParentElement as _,
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Window,
+    combine_highlights, div, list, prelude::FluentBuilder as _, transparent_black,
 };
 use gpui_component::highlighter::SyntaxHighlighter;
 use gpui_component::{ActiveTheme as _, Rope};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::model::{self, Diff, Kind, Line, Row, Side, SplitRow};
 use crate::editor::language_for_path;
 use crate::fonts;
-use crate::theme::{tokens, Tokens};
+use crate::theme::{Tokens, tokens};
 use crate::track::tracked_with;
 use crate::type_scale::{Type, Typed as _};
 
@@ -223,10 +223,10 @@ impl DiffView {
     /// Puts the row showing this side's line at the top, opening its region first.
     pub fn scroll_to(&mut self, side: Side, line: u32, cx: &mut Context<Self>) {
         let line = self.clamp(side, line);
-        if let Some(id) = self.diff.region_of(side, line) {
-            if self.expanded.insert(id) {
-                self.rebuild(false);
-            }
+        if let Some(id) = self.diff.region_of(side, line)
+            && self.expanded.insert(id)
+        {
+            self.rebuild(false);
         }
         if let Some(ix) = self.row_of(side, line) {
             self.list.scroll_to(ListOffset {

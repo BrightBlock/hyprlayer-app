@@ -16,7 +16,7 @@ use hyprlayer_core::Harness;
 use hyprlayer_models::GoalCheckOutcome;
 use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::markdown;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::cards::{GoalCardSlot, ReadyCard};
 use super::drawer;

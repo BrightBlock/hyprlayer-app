@@ -2,13 +2,13 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _,
+    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div,
 };
 use hyprlayer_ui::art::{self, blank_art};
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
@@ -93,11 +93,13 @@ impl LibraryPage {
             .chain(prompts)
             .collect::<Vec<_>>()
         } else {
-            vec![tracked(
-                "library-blank-setup",
-                cta("library-blank-setup", true, t).child("Set up thoughts"),
-            )
-            .into_any_element()]
+            vec![
+                tracked(
+                    "library-blank-setup",
+                    cta("library-blank-setup", true, t).child("Set up thoughts"),
+                )
+                .into_any_element(),
+            ]
         };
         let chord = command("doc.new")
             .and_then(|c| {

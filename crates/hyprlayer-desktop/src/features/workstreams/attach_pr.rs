@@ -6,16 +6,16 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, Window, div,
 };
-use gpui_component::input::{InputEvent, InputState};
 use gpui_component::WindowExt as _;
+use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_core::pr::PrSummary;
-use hyprlayer_ui::dialog::{sized, title, Size};
+use hyprlayer_ui::dialog::{Size, sized, title};
 use hyprlayer_ui::field::input;
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::{tracked, tracked_with};
@@ -110,7 +110,7 @@ pub fn attach_pr_dialog(services: Services, workstream: &str, window: &mut Windo
 }
 
 /// The title and `Dialog`'s `closable` button, which does nothing while attaching.
-fn header(view: &Entity<AttachPr>, cx: &App) -> impl IntoElement {
+fn header(view: &Entity<AttachPr>, cx: &App) -> impl IntoElement + use<> {
     let t = tokens(cx);
     let view = view.clone();
     div()
@@ -232,11 +232,11 @@ impl AttachPr {
                 self.services.call(
                     move |c| async move { c.preview_workstream_pr(id, number).await },
                     move |this, result, cx| {
-                        if let Lookup::Number { number: n, found } = &mut this.lookup {
-                            if *n == number {
-                                *found = Loaded::of(result);
-                                cx.notify();
-                            }
+                        if let Lookup::Number { number: n, found } = &mut this.lookup
+                            && *n == number
+                        {
+                            *found = Loaded::of(result);
+                            cx.notify();
                         }
                     },
                     cx,
@@ -248,11 +248,11 @@ impl AttachPr {
                 self.services.call(
                     move |c| async move { c.list_workstream_open_prs(id, query).await },
                     move |this, result, cx| {
-                        if let Lookup::Search { query, found } = &mut this.lookup {
-                            if *query == asked {
-                                *found = Loaded::of(result);
-                                cx.notify();
-                            }
+                        if let Lookup::Search { query, found } = &mut this.lookup
+                            && *query == asked
+                        {
+                            *found = Loaded::of(result);
+                            cx.notify();
                         }
                     },
                     cx,

@@ -2,13 +2,13 @@
 //! plain rows shown until the server has a CPU sample.
 
 use gpui::{
-    canvas, div, fill, AnyElement, App, Bounds, Corners, IntoElement, ParentElement as _, Pixels,
-    Styled as _, Window,
+    AnyElement, App, Bounds, Corners, IntoElement, ParentElement as _, Pixels, Styled as _, Window,
+    canvas, div, fill,
 };
 use hyprlayer_models::HostStats;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::meter::{
-    device_edges, device_per_css, logical_rect, meter, slot_spans, tone, Fill, Palette,
+    Fill, Palette, device_edges, device_per_css, logical_rect, meter, slot_spans, tone,
 };
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;

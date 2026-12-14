@@ -8,8 +8,8 @@ use crate::hyprcli::{AiVersions, BundleSelection, HyprCli};
 use crate::skills::AgentSkill;
 use serde::{Deserialize, Serialize};
 
-use super::ports::ProviderHttpRequest;
 use super::HyprlayerRuntime;
+use super::ports::ProviderHttpRequest;
 
 const BUNDLE_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 /// A ref advertisement is a few KB; the cap keeps a hostile or runaway response
@@ -268,22 +268,21 @@ impl AgentService<'_> {
 
         // the CLI refuses to overwrite an occupied path, so clear what blocks it and retry once
         let mut resolved: Option<CollisionReport> = None;
-        if output.exit_code != Some(0) {
-            if let Ok(status) = cli.ai_status(&home).await {
-                let stamp = agent_bundle::backup_stamp(
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0),
-                );
-                let report =
-                    agent_bundle::clear_link_collisions(&status, &stamp, Some(home.as_path()));
-                if !report.is_empty() {
-                    output = cli
-                        .ai_reinstall_selected(&home, BundleSelection::Force)
-                        .await?;
-                    resolved = Some(report);
-                }
+        if output.exit_code != Some(0)
+            && let Ok(status) = cli.ai_status(&home).await
+        {
+            let stamp = agent_bundle::backup_stamp(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0),
+            );
+            let report = agent_bundle::clear_link_collisions(&status, &stamp, Some(home.as_path()));
+            if !report.is_empty() {
+                output = cli
+                    .ai_reinstall_selected(&home, BundleSelection::Force)
+                    .await?;
+                resolved = Some(report);
             }
         }
 

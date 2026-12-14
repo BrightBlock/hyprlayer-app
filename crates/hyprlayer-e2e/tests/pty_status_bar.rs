@@ -16,12 +16,12 @@ use std::time::Duration;
 
 use hyprlayer_core::models::{PtyAgentState, PtyAgentStatus, PtyLaunchSession};
 use hyprlayer_e2e::agent_stub::{
-    agent_env, appears, install, launch_log, launch_pty, lines, run_face, set_engine, type_line,
-    update_settings, PTY_CLAUDE, PTY_CODEX,
+    PTY_CLAUDE, PTY_CODEX, agent_env, appears, install, launch_log, launch_pty, lines, run_face,
+    set_engine, type_line, update_settings,
 };
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{
-    events_until, json, keystrokes, text, Journey, Request, RuntimeEvent, Sandbox, Server, Value,
+    Journey, Request, RuntimeEvent, Sandbox, Server, Value, events_until, json, keystrokes, text,
 };
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::events::TARGETED_EVENTS;

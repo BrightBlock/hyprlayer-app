@@ -12,19 +12,18 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    canvas, fill, font, linear_color_stop, linear_gradient, point, quad, size, App, Background,
-    BorderStyle, Bounds, BoxShadow, ContentMask, Context, Corners, CursorStyle, DispatchPhase,
-    Edges, Hitbox, HitboxBehavior, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseExitEvent,
-    MouseMoveEvent, MouseUpEvent, Path, PathBuilder, Pixels, Render, RenderImage, Rgba,
-    ScrollEvent, SharedString, Styled as _, Subscription, Task, TextAlign, TextRun, WeakEntity,
-    Window,
+    App, Background, BorderStyle, Bounds, BoxShadow, ContentMask, Context, Corners, CursorStyle,
+    DispatchPhase, Edges, Hitbox, HitboxBehavior, Hsla, IntoElement, MouseButton, MouseDownEvent,
+    MouseExitEvent, MouseMoveEvent, MouseUpEvent, Path, PathBuilder, Pixels, Render, RenderImage,
+    Rgba, ScrollEvent, SharedString, Styled as _, Subscription, Task, TextAlign, TextRun,
+    WeakEntity, Window, canvas, fill, font, linear_color_stop, linear_gradient, point, quad, size,
 };
 use hyprlayer_ui::fonts::SANS;
-use hyprlayer_ui::theme::{tokens, Nebula, Tokens};
+use hyprlayer_ui::theme::{Nebula, Tokens, tokens};
 use hyprlayer_ui::track;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::graph::{self, clamp_to_stage, control, Fit, Layout, Point, Tone, View};
+use super::graph::{self, Fit, Layout, Point, Tone, View, clamp_to_stage, control};
 use super::model::Graph;
 use crate::idle;
 use crate::navigation::Navigation;
@@ -399,10 +398,10 @@ impl KnowledgeGraph {
             let _ = window.drop_image(old);
         }
         let key = [t.nebula.bg_0, t.nebula.bg_1, t.surface];
-        if let Some((k, image)) = &self.backdrop {
-            if *k == key {
-                return Some(image.clone());
-            }
+        if let Some((k, image)) = &self.backdrop
+            && *k == key
+        {
+            return Some(image.clone());
         }
         if self
             .backdrop_pending
@@ -780,23 +779,23 @@ impl Frame {
                         window,
                     );
                 }
-                if layout.hub == Some(i) {
-                    if let Some(ring) = self.ring {
-                        let (grow, opacity) = match ring {
-                            Ring::Still => (1.0, 0.3),
-                            Ring::Phase(p) => (1.0 + 1.4 * p, 0.55 * (1.0 - p)),
-                        };
-                        let width = g.len(grow);
-                        let radius = g.len((r + 4.0) * grow) + width / 2.0;
-                        window.paint_quad(quad(
-                            Bounds::centered_at(centre, size(radius * 2.0, radius * 2.0)),
-                            Corners::all(radius),
-                            gpui::transparent_black(),
-                            Edges::all(width),
-                            color.opacity((opacity * group) as f32),
-                            BorderStyle::Solid,
-                        ));
-                    }
+                if layout.hub == Some(i)
+                    && let Some(ring) = self.ring
+                {
+                    let (grow, opacity) = match ring {
+                        Ring::Still => (1.0, 0.3),
+                        Ring::Phase(p) => (1.0 + 1.4 * p, 0.55 * (1.0 - p)),
+                    };
+                    let width = g.len(grow);
+                    let radius = g.len((r + 4.0) * grow) + width / 2.0;
+                    window.paint_quad(quad(
+                        Bounds::centered_at(centre, size(radius * 2.0, radius * 2.0)),
+                        Corners::all(radius),
+                        gpui::transparent_black(),
+                        Edges::all(width),
+                        color.opacity((opacity * group) as f32),
+                        BorderStyle::Solid,
+                    ));
                 }
                 let dot = g.len(r);
                 window.paint_quad(
@@ -1182,11 +1181,7 @@ impl Turbulence {
         const M: i64 = 2_147_483_647;
         let random = |s: i64| {
             let r = 16807 * (s % 127_773) - 2836 * (s / 127_773);
-            if r <= 0 {
-                r + M
-            } else {
-                r
-            }
+            if r <= 0 { r + M } else { r }
         };
         let mut seed = if seed <= 0 {
             -(seed % (M - 1)) + 1

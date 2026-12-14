@@ -3,13 +3,13 @@
 
 use std::path::Path;
 
-use hyprlayer_core::runtime::projects::ThoughtsSource;
 use hyprlayer_core::WorktreeMode;
+use hyprlayer_core::runtime::projects::ThoughtsSource;
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::rpc::Request;
 use serde_json::Value;
 
-use crate::{text, Journey, Sandbox};
+use crate::{Journey, Sandbox, text};
 
 /// Onboards a fresh profile the way the desktop's onboarding screen does, then
 /// imports `repo`. Returns the registered project path.

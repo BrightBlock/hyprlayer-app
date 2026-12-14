@@ -7,9 +7,9 @@ use std::time::Duration;
 use gpui::{Bounds, Pixels};
 use hyprlayer_core::WorktreeMode;
 use hyprlayer_desktop::state::AsideWidth;
-use hyprlayer_e2e::desktop::{painted, Shell};
+use hyprlayer_e2e::desktop::{Shell, painted};
 use hyprlayer_e2e::flows::onboard_and_import;
-use hyprlayer_e2e::{fake_gh, json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, fake_gh, json, text};
 
 const SETTLE: Duration = Duration::from_secs(30);
 const BRANCH: &str =

@@ -15,18 +15,18 @@ use hyprlayer_core::{Harness, PermissionMode, SessionState, Stage};
 use hyprlayer_ui::brand::Brand;
 
 use crate::catalog::{
-    claude_model_key, codex_efforts, effective_effort, efforts_for, model_display_name,
-    model_option, resolve_codex_effort, resume_flag, supports_ultracode, visible_models,
-    ModelOption, ULTRACODE,
+    ModelOption, ULTRACODE, claude_model_key, codex_efforts, effective_effort, efforts_for,
+    model_display_name, model_option, resolve_codex_effort, resume_flag, supports_ultracode,
+    visible_models,
 };
-use crate::features::goals::{permission_label, stage_permission, Launch, PERMISSIONS};
-use crate::features::session::store::{is_busy, SessionEntry};
+use crate::features::goals::{Launch, PERMISSIONS, permission_label, stage_permission};
+use crate::features::session::store::{SessionEntry, is_busy};
 
 const LOCKED: &str =
     "Locked to this session's provider. Start a new agent to use a different provider";
 
-use crate::status_controls::{default_harness, NONE_LISTED, NONE_PICKED, NOT_INSTALLED, NO_MODELS};
 pub use crate::status_controls::{Choice, ContextUse, Controls, Group, Item, Permission, Pick};
+use crate::status_controls::{NO_MODELS, NONE_LISTED, NONE_PICKED, NOT_INSTALLED, default_harness};
 pub use crate::tabs::tree::Picks;
 
 /// What the tab knows of its session: its row while listed and its entry once read.

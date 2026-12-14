@@ -13,7 +13,7 @@
 use crate::agent::Harness;
 use crate::claude::PermissionMode;
 use crate::codex::CodexPosture;
-use crate::pipeline::{agent_for, policy_for, SessionAgent, Stage};
+use crate::pipeline::{SessionAgent, Stage, agent_for, policy_for};
 
 /// A stage's guardrails, lowered onto the primitive the chosen harness enforces.
 pub enum LaunchPolicy {

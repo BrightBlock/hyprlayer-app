@@ -2,7 +2,7 @@ pub mod driver;
 pub mod probe;
 pub mod protocol;
 
-pub use driver::{config_sets_developer_instructions, CodexDriver, LeadSandbox, SpawnConfig};
+pub use driver::{CodexDriver, LeadSandbox, SpawnConfig, config_sets_developer_instructions};
 pub use probe::{CodexAuthStatus, CodexModel, CodexProbe};
 pub use protocol::{CodexPosture, CollabMode};
 

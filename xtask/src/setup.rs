@@ -6,11 +6,11 @@
 //! certificate is changed or deleted: --recreate deletes the release keychain alone.
 
 use crate::cleanup;
-use crate::cmd::{dry_run, Cmd};
-use crate::config::{env, Config};
+use crate::cmd::{Cmd, dry_run};
+use crate::config::{Config, env};
 use crate::keychain;
 use crate::ui;
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use std::collections::BTreeMap;
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
