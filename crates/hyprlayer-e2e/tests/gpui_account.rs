@@ -104,7 +104,7 @@ fn face(d: &Value) -> Value {
 
 /// The server can still read the account while its parent directory blocks deletion.
 #[cfg(unix)]
-fn block_delete(config: &Path) -> impl FnOnce() + '_ {
+fn block_delete(config: &Path) -> impl FnOnce() {
     use std::os::unix::fs::PermissionsExt;
     let before = std::fs::metadata(config)
         .expect("read configuration directory permissions")
