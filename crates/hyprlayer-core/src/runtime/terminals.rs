@@ -538,6 +538,7 @@ impl TerminalService<'_> {
                     identity_env,
                     &env,
                     mode,
+                    req.lineage.is_some(),
                     &req.session,
                     &gate,
                 )
@@ -885,6 +886,7 @@ impl TerminalService<'_> {
         identity_env: &[(String, String)],
         env: &[(String, String)],
         mode: PermissionMode,
+        spawned: bool,
         session: &PtyLaunchSession,
         gate: &CodexGateCell,
     ) -> Option<Injected> {
@@ -894,7 +896,15 @@ impl TerminalService<'_> {
         let endpoint = self.runtime.agent_control_endpoint.as_ref()?;
         let ctl = &endpoint.ctl;
         if engine.id == OPENCODE_ENGINE {
-            return self.opencode_injection(engine, terminal_id, ctl, identity_env, env, mode);
+            return self.opencode_injection(
+                engine,
+                terminal_id,
+                ctl,
+                identity_env,
+                env,
+                mode,
+                spawned,
+            );
         }
         self.hook_args(
             engine,
@@ -916,6 +926,7 @@ impl TerminalService<'_> {
 
     /// The plugin that pipes opencode's events to its hook, and the config that loads it with
     /// the MCP server. `None` when the engine's args pick a server of their own.
+    #[expect(clippy::too_many_arguments)]
     fn opencode_injection(
         &self,
         engine: &Engine,
@@ -924,6 +935,7 @@ impl TerminalService<'_> {
         identity_env: &[(String, String)],
         env: &[(String, String)],
         mode: PermissionMode,
+        spawned: bool,
     ) -> Option<Injected> {
         if engine
             .args
@@ -966,6 +978,7 @@ impl TerminalService<'_> {
             ctl,
             identity_env,
             mode != PermissionMode::BypassPermissions,
+            spawned.then_some(mode),
         );
         // The todo tool is what fills an opencode agent's Tasks; opencode leaves it off by default.
         let flags = crate::opencode::runtime::flags_with_todo(existing("OPENCODE_FLAGS"));
