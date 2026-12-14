@@ -32,6 +32,7 @@ Each `ServerSwap-<config>.cfg` sets where the host is and which design runs:
 | `fixed-svclocal`, `fixed-svcremote`, `fixed-svcbadserve`, `fixed-svcbadremote` | The matching `fixed-*` config with the autostart service installed: one reboot and one crash, anywhere, including mid-swap. |
 | `mut-svcrace` | `fixed-svclocal` with a service that restarts every exit (`Restart=always`, `KeepAlive` true) and points at the server it last saw kept: `NoRevert` fails (finding 8). |
 | `mut-svcpinned` | The same with the shipped restart policy, so only a reboot or a crash during a swap brings the old server back: `NoRevert` fails (finding 8). |
+| `mut-svcoffnow` | `fixed-svclocal` with `OffStopsIfIdle = FALSE`: turning autostart off stops the service's server outright, as #480 and #493 did. `NoSwapUnderWork` fails (finding 9). |
 
 The design constants. `shipped-*` sets the first six `FALSE`; `fixed-*` sets all but
 `IdleCountsShells` `TRUE`, as the code now is; both set the last two `TRUE`. Two more
@@ -49,13 +50,14 @@ and `BadPassesVersion`, whether that binary still answers `--version`:
 | `SpawnTakesLock` | A new server cannot start while a stopping one still holds the profile lock (`runtime_in_use`, supervisor.rs:1290). |
 | `ConnClosesOnStop` | A stopped server hangs up its connections (`SocketServer::run`, server lib.rs:615) and the relay ends when either side does (relay.rs:65). |
 
-Three more describe the service manager. Configs without a service set `Service = FALSE`,
-and `Reboot`, `Crash` and `ServiceStart` never run there:
+Four more describe the service manager. Configs without a service set `Service = FALSE`,
+and `Reboot`, `Crash`, `ServiceStart` and `ServiceOff` never run there:
 
 | Constant | When `TRUE` | Where the code does it |
 |---|---|---|
 | `Service` | The host starts its server at login, and restarts one it started that died on a signal. | `Hosts::apply_autostart` on each connect. This machine: `Autostart::apply` (autostart/mod.rs), a systemd user unit (`WantedBy=default.target`, `Restart=on-abnormal`), a LaunchAgent (`RunAtLoad`, `KeepAlive` `SuccessfulExit` false, its launcher exiting non-zero only when the server died on a signal) or a Task Scheduler logon task whose `start.cmd` restarts the server itself (Task Scheduler restarts only a failed launch), each running `<app data>/server-autostart/start`. A host: `autostart::remote::apply` over ssh, the same unit with lingering or a LaunchAgent, running `~/.hyprlayer/server/autostart/start`. |
 | `SvcRestartsCleanExit` | Mutation only: the service also restarts a server that exited 0, as a swap's stop does. | Not done: `on-abnormal` and the macOS launcher's exit mapping leave a clean exit, and a start that exits 1 on `runtime_in_use`, alone. |
+| `OffStopsIfIdle` | Turning autostart off removes the service and stops the server it started only through the server's own idle check. | `Autostart::remove` (autostart/mod.rs) runs `systemctl --user disable` without `--now`, and `launchctl bootout` only for a job with no pid; a host's off script (`remote::script`) does the same and prints `@autostart off left` when the service's server still runs. `Hosts::set_autostart` then calls `stop_if_idle` (hosts mod.rs), which sends `shutdown_when_idle` over the connection and leaves a server without `idle_shutdown` running. A later connect's `remove` unloads a job whose server has exited. |
 | `SvcFollowsSwap` | The launcher starts whatever `server_to_start` would: the target from the moment the record is written, the kept server once that target failed. | `point_autostart` (supervisor.rs) from `record_swap`, `restore_local_swap`, `preflight_local_swap`, `start_own` after `mark_failed`, and `keep_own_server`; `autostart_target` takes the kept copy of the chosen version over the app's own path. On a host, `stop_script` (`point_before_stop`, `RESTORE_LAUNCHER`) and `mark_failed_script` (`POINT_AT_REPLACED`). |
 
 ## The rules
@@ -177,6 +179,16 @@ numbers in findings 1–4 are at `70f3bc0e`.
    the revert isn't declined. The code writes no swap record on a restart, and `may_update`
    declines that update, which leaves the host stuck on v1 (`NoRevert`).
 
+9. **Bug: turning autostart off stops the server under a working agent** (`NoSwapUnderWork`,
+   `mut-svcoffnow`; the code at `b1e24dfde`). Path: `Hosts::set_autostart` → `apply_autostart`
+   → `Autostart::apply(false)` → `remove`, which ran `systemctl --user disable --now` (#493) or
+   `launchctl bootout` (#480). Either stops a server the service started, with no look at what
+   runs. A host's off script did the same, and while connected to a host, off also removed
+   this machine's service the same way. Trace: `Reboot` → `ServiceStart` → `StartWork` →
+   `ServiceOff`, ending with the server down and the agent's turn cut. #418 had said off
+   "leaves the running server alone". **Fixed:** `OffStopsIfIdle`, and a host's off no longer
+   touches this machine's service; this machine's own connect applies the choice there.
+
 `OneServer` and `AttachedIsLive` hold in the code; `mut-nolock` and `mut-relay` show each
 failing without the mechanism that keeps it.
 
@@ -196,6 +208,7 @@ failing without the mechanism that keeps it.
 | `Reboot` | the host restarting: every process ends, and the service is due to start its server |
 | `Crash` | the server dying on a signal; the service restarts it if it started it |
 | `ServiceStart` | systemd, launchd or the scheduled task running the launcher: the binary in `server-autostart/target`. One that loses the profile lock exits 1 and is not restarted |
+| `ServiceOff(c)` | Settings' switch turned off: `Hosts::set_autostart` → `apply_autostart` → `Autostart::apply(false)` or `remote::apply`, then `stop_if_idle` over `c`'s connection |
 | `Spawn(c)` | `connect_or_spawn` → `spawn_and_connect` → `start_own` (supervisor.rs:1436) of `server_to_start` (supervisor.rs:1096), or a relay at the version `ssh_relay_connect` picks (supervisor.rs:551); a target that does not serve (exits, refuses the handshake, or does not answer within `SPAWN_LISTEN_RETRIES`) is marked failed and, here, the kept server it replaced starts in its place; `runtime_in_use` retries |
 
 ## What it leaves out
@@ -237,6 +250,9 @@ failing without the mechanism that keeps it.
   target with the record and puts it back with the record when the stop is refused;
   `mark_failed_script` points it at the replaced version. A host without lingering starts
   its service at the person's login, not at boot; the model's `Reboot` is that start.
+- The switch is turned off once and never back on. A crash of a server a turned-off service left
+  running starts nothing: its launcher is gone, though on macOS the loaded job tries it until the
+  next connect's `remove` unloads it.
 - Bounds: two versions, at most two desktops, two auto-update stops, one confirmed
   stop, one reboot and one crash.
 

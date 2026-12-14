@@ -29,6 +29,8 @@ fn launcher() -> String {
 }
 
 const MARK: &str = "@autostart";
+/// After `off`: the server the service started still runs.
+const LEFT: &str = "left";
 
 fn name() -> String {
     format!("{APP_IDENTIFIER}.server")
@@ -58,15 +60,20 @@ pub fn script(on: bool, running: Option<&str>) -> String {
     let n = name();
     let unit_dir = "u=\"${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user\"";
     if !on {
+        // Never `bootout` a job that runs, nor `disable --now`: either would stop a server
+        // mid-turn. A job left loaded is unloaded by a later run, once its server has exited.
         return format!(
-            "r=\"$HOME/.hyprlayer/server\"; n='{n}'; {unit_dir}; \
-             if [ \"$(uname -s)\" = Darwin ]; then for d in gui user; do \
-             launchctl bootout \"$d/$(id -u)/$n\" >/dev/null 2>&1; done; \
+            "r=\"$HOME/.hyprlayer/server\"; n='{n}'; {unit_dir}; s=''; \
+             if [ \"$(uname -s)\" = Darwin ]; then for d in gui user; do j=\"$d/$(id -u)/$n\"; \
+             if p=\"$(launchctl print \"$j\" 2>/dev/null)\"; then \
+             if printf '%s\\n' \"$p\" | grep -Eq '^[[:space:]]*pid = '; then s=' {LEFT}'; \
+             else launchctl bootout \"$j\" >/dev/null 2>&1; fi; fi; done; \
              elif command -v systemctl >/dev/null 2>&1; then \
-             systemctl --user disable --now \"$n.service\" >/dev/null 2>&1; fi; \
+             systemctl --user disable \"$n.service\" >/dev/null 2>&1; \
+             systemctl --user is-active --quiet \"$n.service\" && s=' {LEFT}'; fi; \
              rm -f \"$HOME/Library/LaunchAgents/$n.plist\" \"$u/default.target.wants/$n.service\" \"$u/$n.service\"; \
              command -v systemctl >/dev/null 2>&1 && systemctl --user daemon-reload >/dev/null 2>&1; \
-             rm -rf \"$r/autostart\"; echo '{MARK} off'"
+             rm -rf \"$r/autostart\"; echo \"{MARK} off$s\""
         );
     }
     let unit = render_systemd_unit(
@@ -122,7 +129,9 @@ pub fn parse(stdout: &str) -> Status {
         .map(str::trim);
     match said.map(|s| s.split_once(' ').unwrap_or((s, ""))) {
         Some(("boot", _)) => Status::On,
-        Some(("off", _)) => Status::Off,
+        Some(("off", left)) => Status::Off {
+            server_left: left == LEFT,
+        },
         Some(("login", "")) => Status::AtLogin { remedy: None },
         Some(("login", user)) => Status::AtLogin {
             remedy: Some(format!("sudo loginctl enable-linger {user}")),
@@ -133,8 +142,8 @@ pub fn parse(stdout: &str) -> Status {
     }
 }
 
-/// Installs or removes `host`'s service to match `on`, pointed at `running`. Installing never
-/// starts a server; removing stops the service's running server (matching local autostart).
+/// Installs or removes `host`'s service to match `on`, pointed at `running`. Neither starts or
+/// stops a server: as on this machine, a server the service started is left running.
 pub async fn apply(host: &Host, ssh: &Ssh, on: bool, running: Option<&str>) -> Status {
     let running = running.filter(|v| crate::provision::shell_safe(v));
     match supervisor::ssh_capture(host, &RemoteScript::sh(&script(on, running)), ssh).await {
@@ -143,7 +152,7 @@ pub async fn apply(host: &Host, ssh: &Ssh, on: bool, running: Option<&str>) -> S
             log::warn!("autostart on {}: {}", host.destination, e.message);
             match on {
                 true => Status::Unavailable(e.message),
-                false => Status::Off,
+                false => Status::Off { server_left: false },
             }
         }
     }

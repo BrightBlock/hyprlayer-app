@@ -73,6 +73,15 @@ PASS mut-nolock TypeOK
 FAIL mut-nolock OneServer
 PASS mut-relay TypeOK
 FAIL mut-relay AttachedIsLive
+PASS mut-svcoffnow TypeOK
+FAIL mut-svcoffnow NoSwapUnderWork
+FAIL mut-svcoffnow NoSwapUnderPtys
+PASS mut-svcoffnow NoEvictLoop
+PASS mut-svcoffnow OneServer
+PASS mut-svcoffnow NoDeadSwap
+PASS mut-svcoffnow AttachedIsLive
+PASS mut-svcoffnow NoRevert
+PASS mut-svcoffnow HonestToast
 PASS mut-svcpinned TypeOK
 PASS mut-svcpinned NoSwapUnderWork
 FAIL mut-svcpinned NoSwapUnderPtys

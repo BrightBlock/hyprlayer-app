@@ -12,6 +12,7 @@ pub(crate) mod widgets;
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Task};
@@ -401,7 +402,7 @@ impl Hosts {
             cx.emit(HostsEvent::Toast { message, bad });
         }
         self.resume_agents(cx);
-        self.apply_autostart(cx);
+        self.apply_autostart(false, cx);
         cx.notify();
     }
 
@@ -413,25 +414,28 @@ impl Hosts {
             return;
         }
         self.autostart_on = on;
-        self.apply_autostart(cx);
+        self.apply_autostart(true, cx);
         cx.notify();
     }
 
     /// Makes the connected server's service, on this machine or its host, match the person's
     /// choice, pointed at the server running. Another profile's server is left to its owner.
-    fn apply_autostart(&mut self, cx: &mut Context<Self>) {
-        let (service, config, running) = {
+    /// `switched`: the person just turned it off, so a server the service started is stopped
+    /// too, but only if the server finds no agent in progress.
+    fn apply_autostart(&mut self, switched: bool, cx: &mut Context<Self>) {
+        let (service, config, client) = {
             let c = self.connection.read(cx);
             let config = c.config().clone();
             let Some(service) = config.autostart.clone() else {
                 return;
             };
-            let running = c
-                .client()
-                .and_then(|client| client.server_semver().map(str::to_string));
-            (service, config, running)
+            (service, config, c.client())
         };
+        let running = client
+            .as_ref()
+            .and_then(|client| client.server_semver().map(str::to_string));
         let on = self.autostart_on;
+        let stop_left = (switched && !on).then_some(client).flatten();
         let applied = match config.target.clone() {
             Target::Own => {
                 let paths = config.paths.clone();
@@ -443,22 +447,17 @@ impl Hosts {
                     })
                     .await
                     .ok()?;
+                    stop_if_idle(stop_left, &status).await;
                     Some(AutostartState { host: None, status })
                 })
             }
+            // This machine's service is left alone: its own connect applies the choice there.
             Target::Remote(host) => {
                 let ssh = config.ssh.batch();
-                let paths = config.paths.clone();
                 self.io.spawn(async move {
-                    // Off is off everywhere: this machine's service goes too.
-                    if !on {
-                        let _ = tokio::task::spawn_blocking(move || {
-                            service.apply(&paths, false, |_| {})
-                        })
-                        .await;
-                    }
                     let status =
                         autostart::remote::apply(&host, &ssh, on, running.as_deref()).await;
+                    stop_if_idle(stop_left, &status).await;
                     Some(AutostartState {
                         host: Some(host.label),
                         status,
@@ -1145,6 +1144,29 @@ async fn shut_down(client: &RpcClient, when_idle: bool) -> Result<(), UiError> {
     match client.shutdown_when_idle().await.map_err(UiError::from)? {
         true => Ok(()),
         false => Err(UiError::from(AppError::server_busy())),
+    }
+}
+
+/// Stops the server a removed service left running, through the server's own idle check, so
+/// an agent mid-turn keeps it running; with nothing to start it again, it is gone once it
+/// exits. A server before `idle_shutdown` can't check, so it is left running.
+async fn stop_if_idle(client: Option<Arc<RpcClient>>, status: &autostart::Status) {
+    let Some(client) =
+        client.filter(|_| matches!(status, autostart::Status::Off { server_left: true }))
+    else {
+        return;
+    };
+    if !client.server_features().idle_shutdown {
+        log::info!("autostart off: the server can't check for agents, so it keeps running");
+        return;
+    }
+    // server-compat: gated on idle_shutdown
+    match client.shutdown_when_idle().await {
+        Ok(true) => log::info!("autostart off: the service's server was idle and stops"),
+        Ok(false) => {
+            log::info!("autostart off: an agent is in progress, so the server keeps running")
+        }
+        Err(e) => log::warn!("autostart off: could not stop the server: {}", e.message),
     }
 }
 
