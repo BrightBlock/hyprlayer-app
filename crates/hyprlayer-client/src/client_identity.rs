@@ -63,7 +63,7 @@ fn save(path: &Path, id: &str) -> std::io::Result<()> {
 fn device_name() -> String {
     let host = gethostname::gethostname().to_string_lossy().to_lowercase();
     let host = host.trim();
-    let name = host.strip_suffix(".local").unwrap_or(host);
+    let name = host.trim_suffix(".local");
     if name.is_empty() {
         "this-device".to_string()
     } else {

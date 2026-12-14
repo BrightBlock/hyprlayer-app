@@ -836,7 +836,7 @@ pub async fn pull_base(
     base: &str,
     overlay: &[(String, String)],
 ) -> Result<PullOutcome> {
-    let branch = base.strip_prefix("origin/").unwrap_or(base);
+    let branch = base.trim_prefix("origin/");
 
     if let Err(e) = git_in(git, worktree, &["fetch", "origin", branch], overlay)
         .timeout(Duration::from_secs(60))
@@ -1132,7 +1132,7 @@ pub fn folder_status(dir: &Path) -> WorktreeStatus {
 }
 
 fn update_ref(repo: &git2::Repository, base: &str) -> String {
-    let remote = format!("origin/{}", base.strip_prefix("origin/").unwrap_or(base));
+    let remote = format!("origin/{}", base.trim_prefix("origin/"));
     if repo
         .find_reference(&format!("refs/remotes/{remote}"))
         .is_ok()

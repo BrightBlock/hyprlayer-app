@@ -97,7 +97,7 @@ fn prefix_rule(prefix: &str, look: Look) -> Option<String> {
             other => other.to_string(),
         };
         let lead = format!("branch prefix {prefix:?} ");
-        let rule = detail.strip_prefix(&lead).unwrap_or(&detail);
+        let rule = detail.trim_prefix(&lead);
         let rule = match rule {
             "has a path segment starting with '.'" => "a path segment must not start with '.'",
             "has a path segment ending in '.lock'" => "a path segment must not end in '.lock'",

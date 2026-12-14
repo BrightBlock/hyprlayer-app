@@ -1051,7 +1051,7 @@ fn legacy_updater_vars(config_dir: &std::path::Path) -> Vec<String> {
             text.lines()
                 .filter_map(|line| {
                     let line = line.trim();
-                    let line = line.strip_prefix("export ").unwrap_or(line).trim_start();
+                    let line = line.trim_prefix("export ").trim_start();
                     let (key, _) = line.split_once('=')?;
                     let key = key.trim();
                     key.starts_with("TAURI_SIGNING_").then(|| key.to_string())

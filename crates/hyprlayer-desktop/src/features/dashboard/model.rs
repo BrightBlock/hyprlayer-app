@@ -648,8 +648,8 @@ fn doc_keys(doc: &DocMeta) -> Vec<String> {
 
 fn related_candidates(related: &str) -> Vec<String> {
     let lower = related.trim().to_lowercase();
-    let n = lower.strip_prefix("[[").unwrap_or(&lower);
-    let n = n.strip_suffix("]]").unwrap_or(n);
+    let n = lower.trim_prefix("[[");
+    let n = n.trim_suffix("]]");
     let name = base(n);
     unique([n.to_string(), name.to_string(), strip_md(name).to_string()])
 }

@@ -22,18 +22,16 @@ pub fn parse(input: &str) -> Result<SkillSourceRef> {
 
     // A scheme-less `github.com/...` paste is a URL, not the `owner/repo/path` shorthand.
     let url = strip_scheme(trimmed).or_else(|| {
-        let bare = trimmed.strip_prefix("www.").unwrap_or(trimmed);
+        let bare = trimmed.trim_prefix("www.");
         bare.starts_with("github.com/").then_some(trimmed)
     });
     let (repo, ref_and_path, path) = if let Some(rest) = url {
         let rest = rest.split(['#', '?']).next().unwrap_or_default();
-        let rest = rest.strip_prefix("www.").unwrap_or(rest);
+        let rest = rest.trim_prefix("www.");
         let rest = rest.strip_prefix("github.com/").ok_or_else(invalid)?;
         let mut segments = segments(rest).ok_or_else(invalid)?.into_iter();
         let (owner, repo) = (segments.next(), segments.next());
-        let repo = repo
-            .map(|r| r.strip_suffix(".git").unwrap_or(r))
-            .ok_or_else(invalid)?;
+        let repo = repo.map(|r| r.trim_suffix(".git")).ok_or_else(invalid)?;
         let slug = format!("{}/{repo}", owner.ok_or_else(invalid)?);
         let mut rest: Vec<&str> = match segments.next() {
             None => Vec::new(),
@@ -67,7 +65,7 @@ pub fn parse(input: &str) -> Result<SkillSourceRef> {
         }
     };
 
-    let repo = repo.strip_suffix(".git").unwrap_or(&repo).to_string();
+    let repo = repo.trim_suffix(".git").to_string();
     if parse_owner_repo(&repo).is_none() {
         return Err(invalid());
     }
@@ -116,7 +114,7 @@ fn strip_scheme(s: &str) -> Option<&str> {
 
 /// Splits on `/`, tolerating one trailing slash; any empty, `.` or `..` segment refuses.
 fn segments(path: &str) -> Option<Vec<&str>> {
-    let path = path.strip_suffix('/').unwrap_or(path);
+    let path = path.trim_suffix('/');
     let segs: Vec<&str> = path.split('/').collect();
     segs.iter()
         .all(|s| !s.is_empty() && *s != "." && *s != "..")

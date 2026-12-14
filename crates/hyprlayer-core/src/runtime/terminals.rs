@@ -1634,7 +1634,7 @@ fn workspace_uris_match(uris_json: &str, want: &str) -> bool {
         return false;
     };
     uris.iter().any(|uri| {
-        let raw = uri.strip_prefix("file://").unwrap_or(uri);
+        let raw = uri.trim_prefix("file://");
         let decoded = percent_decode(raw);
         let stripped = decoded.trim_end_matches('/');
         stripped == want || canonical_workspace(stripped) == want

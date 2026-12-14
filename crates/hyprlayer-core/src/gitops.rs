@@ -567,7 +567,7 @@ pub fn remote_to_web_url(raw: &str) -> Option<String> {
         return None;
     }
     let path = path.trim_start_matches('/').trim_end_matches('/');
-    let path = path.strip_suffix(".git").unwrap_or(path);
+    let path = path.trim_suffix(".git");
     if path.is_empty() {
         return None;
     }

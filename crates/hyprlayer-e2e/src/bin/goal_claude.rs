@@ -500,7 +500,7 @@ impl Session {
         let Ok(content) = fs::read_to_string(plan) else {
             return;
         };
-        let body = content.strip_suffix('\n').unwrap_or(&content);
+        let body = content.trim_suffix('\n');
         let ticked: String = if content.is_empty() {
             String::new()
         } else {

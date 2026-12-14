@@ -722,7 +722,7 @@ fn doc_title(path: &str, doc: &Document) -> String {
         .find_map(|l| l.strip_prefix("# ").map(|h| h.trim().to_string()));
     h1.or_else(|| doc.meta.fm.title.clone()).unwrap_or_else(|| {
         let file = tools::base_name(path);
-        let stem = file.strip_suffix(".md").unwrap_or(file);
+        let stem = file.trim_suffix(".md");
         if stem.is_empty() { "Plan" } else { stem }.to_string()
     })
 }

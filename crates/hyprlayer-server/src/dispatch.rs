@@ -1340,11 +1340,7 @@ impl Dispatch for Server {
     async fn workstream_prompt_context(&self, id: String) -> Result<PromptContext, WireError> {
         let item = self.runtime.workstreams().find(&id).await.wire()?;
         let branch = item.branch.clone();
-        let base_branch = item
-            .base_branch
-            .strip_prefix("origin/")
-            .unwrap_or(&item.base_branch)
-            .to_string();
+        let base_branch = item.base_branch.trim_prefix("origin/").to_string();
         let git = blocking("workstream_prompt_context", move || {
             gitops::prompt_git_vars(Path::new(&item.worktree_path), true, true, true)
         })
