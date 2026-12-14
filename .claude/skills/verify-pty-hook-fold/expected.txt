@@ -158,20 +158,69 @@ PASS PtyReopen.OpenTabsComeBack
 PASS PtyReopen.ClosedStaysDown
 PASS PtyReopen.ResumesItsConversation
 PASS PtyReopen.KeepsItsReply
+PASS PtyReopen.ExitedStaysDown
+PASS PtyReopen.RestartAnswers
+PASS PtyReopen.RestartResumes
 FAIL PtyReopen.NeverBack                                # not a rule: must FAIL (an agent runs again after a restart)
+PASS PtyReopen-adopted-drops.TypeOK
+PASS PtyReopen-adopted-drops.OneAgent
+PASS PtyReopen-adopted-drops.OpenTabsComeBack
+PASS PtyReopen-adopted-drops.ClosedStaysDown
+PASS PtyReopen-adopted-drops.ResumesItsConversation
+PASS PtyReopen-adopted-drops.KeepsItsReply
+PASS PtyReopen-adopted-drops.ExitedStaysDown
+PASS PtyReopen-adopted-drops.RestartAnswers
+FAIL PtyReopen-adopted-drops.RestartResumes             # finding 23: release dropped an exited agent's row, so its Restart was refused
+FAIL PtyReopen-adopted-drops.NeverBack                  # not a rule: must FAIL (an agent runs again after a restart)
+PASS PtyReopen-adopted-main.TypeOK
+PASS PtyReopen-adopted-main.OneAgent
+PASS PtyReopen-adopted-main.OpenTabsComeBack
+PASS PtyReopen-adopted-main.ClosedStaysDown
+PASS PtyReopen-adopted-main.ResumesItsConversation
+PASS PtyReopen-adopted-main.KeepsItsReply
+PASS PtyReopen-adopted-main.ExitedStaysDown
+FAIL PtyReopen-adopted-main.RestartAnswers              # finding 23: an adopted tab whose agent is listed nowhere did nothing on Restart
+PASS PtyReopen-adopted-main.RestartResumes
+FAIL PtyReopen-adopted-main.NeverBack                   # not a rule: must FAIL (an agent runs again after a restart)
+PASS PtyReopen-adopted.TypeOK
+PASS PtyReopen-adopted.OneAgent
+PASS PtyReopen-adopted.OpenTabsComeBack
+PASS PtyReopen-adopted.ClosedStaysDown
+PASS PtyReopen-adopted.ResumesItsConversation
+PASS PtyReopen-adopted.KeepsItsReply
+PASS PtyReopen-adopted.ExitedStaysDown
+PASS PtyReopen-adopted.RestartAnswers
+PASS PtyReopen-adopted.RestartResumes
+FAIL PtyReopen-adopted.NeverBack                        # not a rule: must FAIL (an agent runs again after a restart)
 PASS PtyReopen-close-first.TypeOK
 PASS PtyReopen-close-first.OneAgent
 FAIL PtyReopen-close-first.OpenTabsComeBack             # finding 13: the Restart closed the old PTY, which dropped its row
 PASS PtyReopen-close-first.ClosedStaysDown
 PASS PtyReopen-close-first.ResumesItsConversation
 PASS PtyReopen-close-first.KeepsItsReply
+PASS PtyReopen-close-first.ExitedStaysDown
+PASS PtyReopen-close-first.RestartAnswers
+PASS PtyReopen-close-first.RestartResumes
 FAIL PtyReopen-close-first.NeverBack                    # not a rule: must FAIL (an agent runs again after a restart)
+PASS PtyReopen-exit-reopens.TypeOK
+PASS PtyReopen-exit-reopens.OneAgent
+PASS PtyReopen-exit-reopens.OpenTabsComeBack
+PASS PtyReopen-exit-reopens.ClosedStaysDown
+PASS PtyReopen-exit-reopens.ResumesItsConversation
+PASS PtyReopen-exit-reopens.KeepsItsReply
+FAIL PtyReopen-exit-reopens.ExitedStaysDown             # finding 23: a kept exited row the restarted server does not skip comes back
+PASS PtyReopen-exit-reopens.RestartAnswers
+PASS PtyReopen-exit-reopens.RestartResumes
+FAIL PtyReopen-exit-reopens.NeverBack                   # not a rule: must FAIL (an agent runs again after a restart)
 PASS PtyReopen-idle-stays.TypeOK
 PASS PtyReopen-idle-stays.OneAgent
 FAIL PtyReopen-idle-stays.OpenTabsComeBack              # finding 14: an idle agent stayed down after a restart
 PASS PtyReopen-idle-stays.ClosedStaysDown
 PASS PtyReopen-idle-stays.ResumesItsConversation
 PASS PtyReopen-idle-stays.KeepsItsReply
+PASS PtyReopen-idle-stays.ExitedStaysDown
+PASS PtyReopen-idle-stays.RestartAnswers
+PASS PtyReopen-idle-stays.RestartResumes
 FAIL PtyReopen-idle-stays.NeverBack                     # not a rule: must FAIL (an agent runs again after a restart)
 PASS PtyReopen-launch-session.TypeOK
 FAIL PtyReopen-launch-session.OneAgent                  # finding 12: a Restart resumed the pre-/clear session, so supersede missed the agent
@@ -179,6 +228,9 @@ PASS PtyReopen-launch-session.OpenTabsComeBack
 FAIL PtyReopen-launch-session.ClosedStaysDown           # finding 12: a Restart resumed the pre-/clear session, so supersede missed the agent
 FAIL PtyReopen-launch-session.ResumesItsConversation    # finding 12: a Restart resumed the pre-/clear session, so supersede missed the agent
 PASS PtyReopen-launch-session.KeepsItsReply
+FAIL PtyReopen-launch-session.ExitedStaysDown           # finding 12: the second agent its Restart missed
+PASS PtyReopen-launch-session.RestartAnswers
+PASS PtyReopen-launch-session.RestartResumes
 FAIL PtyReopen-launch-session.NeverBack                 # not a rule: must FAIL (an agent runs again after a restart)
 PASS PtyReopen-main.TypeOK
 PASS PtyReopen-main.OneAgent
@@ -186,6 +238,9 @@ FAIL PtyReopen-main.OpenTabsComeBack                    # findings 12-14 and 18-
 PASS PtyReopen-main.ClosedStaysDown
 FAIL PtyReopen-main.ResumesItsConversation              # findings 12-14 and 18-20: main before these fixes
 FAIL PtyReopen-main.KeepsItsReply                       # findings 12-14 and 18-20: main before these fixes
+PASS PtyReopen-main.ExitedStaysDown
+PASS PtyReopen-main.RestartAnswers
+PASS PtyReopen-main.RestartResumes
 FAIL PtyReopen-main.NeverBack                           # not a rule: must FAIL (an agent runs again after a restart)
 PASS PtyReopen-no-transcript.TypeOK
 PASS PtyReopen-no-transcript.OneAgent
@@ -193,6 +248,9 @@ PASS PtyReopen-no-transcript.OpenTabsComeBack
 PASS PtyReopen-no-transcript.ClosedStaysDown
 PASS PtyReopen-no-transcript.ResumesItsConversation
 FAIL PtyReopen-no-transcript.KeepsItsReply              # finding 20: a Restart of a conversation no row holds showed no reply
+PASS PtyReopen-no-transcript.ExitedStaysDown
+PASS PtyReopen-no-transcript.RestartAnswers
+PASS PtyReopen-no-transcript.RestartResumes
 FAIL PtyReopen-no-transcript.NeverBack                  # not a rule: must FAIL (an agent runs again after a restart)
 PASS PtyReopen-opencode.TypeOK
 PASS PtyReopen-opencode.OneAgent
@@ -200,6 +258,9 @@ PASS PtyReopen-opencode.OpenTabsComeBack
 PASS PtyReopen-opencode.ClosedStaysDown
 PASS PtyReopen-opencode.ResumesItsConversation
 PASS PtyReopen-opencode.KeepsItsReply
+PASS PtyReopen-opencode.ExitedStaysDown
+PASS PtyReopen-opencode.RestartAnswers
+PASS PtyReopen-opencode.RestartResumes
 FAIL PtyReopen-opencode.NeverBack                       # not a rule: must FAIL (an agent runs again after a restart)
 PASS PtyReopen-tab-forgets.TypeOK
 FAIL PtyReopen-tab-forgets.OneAgent                     # finding 18: a desktop restart forgot a stopped agent's session, so Restart started fresh
@@ -207,6 +268,9 @@ PASS PtyReopen-tab-forgets.OpenTabsComeBack
 FAIL PtyReopen-tab-forgets.ClosedStaysDown              # finding 18: a desktop restart forgot a stopped agent's session, so Restart started fresh
 FAIL PtyReopen-tab-forgets.ResumesItsConversation       # finding 18: a desktop restart forgot a stopped agent's session, so Restart started fresh
 PASS PtyReopen-tab-forgets.KeepsItsReply
+FAIL PtyReopen-tab-forgets.ExitedStaysDown              # finding 18: the row the fresh Restart left comes back after a restart
+PASS PtyReopen-tab-forgets.RestartAnswers
+PASS PtyReopen-tab-forgets.RestartResumes
 FAIL PtyReopen-tab-forgets.NeverBack                    # not a rule: must FAIL (an agent runs again after a restart)
 PASS PtyReopen-unlocked.TypeOK
 FAIL PtyReopen-unlocked.OneAgent                        # finding 15: the server's relaunch and the tab's Restart, unlocked
@@ -214,6 +278,9 @@ PASS PtyReopen-unlocked.OpenTabsComeBack
 FAIL PtyReopen-unlocked.ClosedStaysDown                 # finding 15: the server's relaunch and the tab's Restart, unlocked
 FAIL PtyReopen-unlocked.ResumesItsConversation          # finding 15: the server's relaunch and the tab's Restart, unlocked
 FAIL PtyReopen-unlocked.KeepsItsReply                   # finding 15: the server's relaunch and the tab's Restart, unlocked
+FAIL PtyReopen-unlocked.ExitedStaysDown                 # finding 15
+PASS PtyReopen-unlocked.RestartAnswers
+PASS PtyReopen-unlocked.RestartResumes
 FAIL PtyReopen-unlocked.NeverBack                       # not a rule: must FAIL (an agent runs again after a restart)
 PASS PtyReopen-unseen-fresh.TypeOK
 FAIL PtyReopen-unseen-fresh.OneAgent                    # finding 19: the server relaunched an opencode agent in a fresh conversation
@@ -221,4 +288,7 @@ PASS PtyReopen-unseen-fresh.OpenTabsComeBack
 FAIL PtyReopen-unseen-fresh.ClosedStaysDown             # finding 19: the server relaunched an opencode agent in a fresh conversation
 FAIL PtyReopen-unseen-fresh.ResumesItsConversation      # finding 19: the server relaunched an opencode agent in a fresh conversation
 PASS PtyReopen-unseen-fresh.KeepsItsReply
+FAIL PtyReopen-unseen-fresh.ExitedStaysDown             # finding 19: the row the fresh relaunch left
+PASS PtyReopen-unseen-fresh.RestartAnswers
+PASS PtyReopen-unseen-fresh.RestartResumes
 FAIL PtyReopen-unseen-fresh.NeverBack                   # not a rule: must FAIL (an agent runs again after a restart)

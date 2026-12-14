@@ -544,10 +544,12 @@ impl PtyAgents {
         if self.stopping.load(Ordering::SeqCst) {
             return;
         }
-        if entry.saved.is_some() {
-            self.store.send(StoreOp::Delete(terminal_id.to_string()));
+        // An agent that ended on its own keeps its row and its spawner, so its tab's Restart (or
+        // its spawner's message) resumes it; only closing the tab or killing it drops them.
+        match entry.saved {
+            Some(_) => self.store.send(StoreOp::Exited(terminal_id.to_string())),
+            None => self.links.unlink(terminal_id),
         }
-        self.links.unlink(terminal_id);
     }
 
     /// Hooked agents, and unhooked ones an agent spawned so a desktop can still adopt them.
@@ -1605,6 +1607,7 @@ fn next_saved(
 enum StoreOp {
     Upsert(Box<PtyAgentRow>),
     Sync(String, Box<PtyAgentSync>),
+    Exited(String),
     Delete(String),
     Flush(mpsc::SyncSender<()>),
 }
@@ -1635,6 +1638,10 @@ impl PtyStore {
                         }
                         (StoreOp::Sync(id, sync), Some(db)) => {
                             let written = db.sync_pty_agent(&id, &sync);
+                            (id, written)
+                        }
+                        (StoreOp::Exited(id), Some(db)) => {
+                            let written = db.mark_pty_agent_exited(&id);
                             (id, written)
                         }
                         (StoreOp::Delete(id), Some(db)) => {

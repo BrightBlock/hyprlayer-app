@@ -738,6 +738,7 @@ impl TerminalService<'_> {
                 },
                 pending_tasks: superseded_tasks,
                 tasks: tasks.clone(),
+                exited: false,
             },
         });
         if let Some(lineage) = req.lineage {

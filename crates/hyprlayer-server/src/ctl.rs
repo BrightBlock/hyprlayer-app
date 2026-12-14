@@ -349,9 +349,13 @@ fn human(tool: &str, value: &Value) -> String {
         "start_goal" | "stop_goal" => text(value, "goalId"),
         "wait_agent" | "prompt_and_wait" => {
             let mut state = text(value, "state");
-            for flag in ["stalled", "timedOut"] {
+            for (flag, shown) in [
+                ("stalled", "stalled"),
+                ("timedOut", "timedOut"),
+                ("lastReplyStale", "stale reply, from an earlier turn"),
+            ] {
                 if value[flag].as_bool() == Some(true) {
-                    state.push_str(&format!(" ({flag})"));
+                    state.push_str(&format!(" ({shown})"));
                 }
             }
             match value["lastReply"].as_str() {
