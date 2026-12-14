@@ -409,7 +409,7 @@ impl GoalRunners {
             generation,
         };
         let id = goal_id.to_string();
-        let task = TrackedTask::spawn(move |stop| async move {
+        let task = TrackedTask::spawn(async move |stop| {
             let _done = done;
             let _registration = registration;
             if let Some(mut earlier) = earlier {

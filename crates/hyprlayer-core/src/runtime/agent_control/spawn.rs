@@ -415,7 +415,7 @@ impl AgentControlService<'_> {
         // Lost or ended, the watch only stops waking the loop early; the poll still runs.
         let mut watch = Watch::attach(actors.clone(), session_id).await.ok();
         let mut asking = self.last_turn(session_id).await?.asking;
-        let rev_of = || async { actors.rev_state(session_id, None).await.map(|s| s.rev) };
+        let rev_of = async || actors.rev_state(session_id, None).await.map(|s| s.rev);
         let mut rev = rev_of().await;
         let mut moved = Instant::now();
         loop {
@@ -535,7 +535,7 @@ impl AgentControlService<'_> {
     /// Resumes an exited session in place so a message can reach it.
     pub(super) async fn revive_session(&self, session_id: &str) -> Result<()> {
         let sessions = self.runtime.sessions();
-        let found = || async {
+        let found = async || {
             sessions
                 .get(session_id)
                 .await?
@@ -1612,7 +1612,7 @@ async fn first_prompt(
 ) -> bool {
     let terminal_id = launch.agent.terminal_id.clone();
     let screen = launch.session.screen();
-    let send = || async {
+    let send = async || {
         agents.owe_prompt(&terminal_id, PROMPT_ACK);
         paste(&agents, &terminal_id, &launch.session, &text).await
     };
@@ -1624,7 +1624,7 @@ async fn first_prompt(
         answers += u32::from(ours);
         Some(ours)
     };
-    let accept = || async {
+    let accept = async || {
         let _input = launch.input.lock().await;
         match pty_controls::accept_folder_trust(&screen, &launch.session).await {
             Ok(true) => {}

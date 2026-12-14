@@ -432,7 +432,7 @@ pub(crate) fn spawn_worker(
 ) -> TrackedTask {
     let mut events = runtime.events.subscribe();
     let runtime = Arc::downgrade(runtime);
-    TrackedTask::spawn(move |stop| async move {
+    TrackedTask::spawn(async move |stop| {
         let mut children: HashMap<String, Child> = HashMap::new();
         loop {
             let event = tokio::select! {

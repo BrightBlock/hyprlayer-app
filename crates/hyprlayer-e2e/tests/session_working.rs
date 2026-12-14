@@ -144,7 +144,7 @@ async fn start_lead(j: &mut Journey, c: &RpcClient, ws: &str) -> String {
     .await
     .expect("launch_and_converse");
     let id = session.id.clone();
-    let turn_done = || async {
+    let turn_done = async || {
         c.get_session_log(id.clone()).await.is_ok_and(|log| {
             log.iter()
                 .any(|e| matches!(e.event, SessionEvent::TurnDone { .. }))

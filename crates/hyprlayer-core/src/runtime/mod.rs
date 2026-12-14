@@ -408,7 +408,7 @@ impl HyprlayerRuntime {
         let startup_binaries = self.binaries.clone();
         let startup_events = self.events.clone();
         let startup = Arc::downgrade(self);
-        let startup_task = TrackedTask::spawn(move |stop| async move {
+        let startup_task = TrackedTask::spawn(async move |stop| {
             let work = async move {
                 if startup_binaries.enrich_with_login_shell().await {
                     let _ = startup_events.send(RuntimeEvent::BinariesChanged);
@@ -431,7 +431,7 @@ impl HyprlayerRuntime {
         });
 
         let config_poll = self.clone();
-        let config_task = TrackedTask::spawn(move |stop| async move {
+        let config_task = TrackedTask::spawn(async move |stop| {
             let path = config_poll.config.path().to_path_buf();
             let key = |p: &Path| {
                 std::fs::metadata(p)
@@ -472,7 +472,7 @@ impl HyprlayerRuntime {
         // A `Weak` for the same reason as startup; a stop mid-sweep drops it
         // between steps, and the next sweep finishes whatever was left.
         let sweeper = Arc::downgrade(self);
-        let sweep_task = TrackedTask::spawn(move |stop| async move {
+        let sweep_task = TrackedTask::spawn(async move |stop| {
             loop {
                 {
                     let Some(runtime) = sweeper.upgrade() else {
@@ -497,7 +497,7 @@ impl HyprlayerRuntime {
 
         // A `Weak` like startup; a stored session is checked off the open path, then on a timer.
         let account_check = Arc::downgrade(self);
-        let account_task = TrackedTask::spawn(move |stop| async move {
+        let account_task = TrackedTask::spawn(async move |stop| {
             loop {
                 let Some(runtime) = account_check.upgrade() else {
                     return;
@@ -532,7 +532,7 @@ impl HyprlayerRuntime {
         let rescanner = Arc::downgrade(self);
         let focused = self.focused.clone();
         let focus_changed = self.focus_changed.clone();
-        let rescan_task = TrackedTask::spawn(move |stop| async move {
+        let rescan_task = TrackedTask::spawn(async move |stop| {
             let mut was_focused = focused.load(Ordering::Relaxed);
             let mut seen = HashMap::new();
             loop {
@@ -566,7 +566,7 @@ impl HyprlayerRuntime {
         let fetcher = Arc::downgrade(self);
         let focused = self.focused.clone();
         let focus_changed = self.focus_changed.clone();
-        let fetch_task = TrackedTask::spawn(move |stop| async move {
+        let fetch_task = TrackedTask::spawn(async move |stop| {
             let mut was_focused = focused.load(Ordering::Relaxed);
             let mut last_fetch = Instant::now();
             let mut history = workstreams::FetchHistory::default();
@@ -597,7 +597,7 @@ impl HyprlayerRuntime {
         });
 
         let host = self.host.clone();
-        let host_task = TrackedTask::spawn(move |stop| async move {
+        let host_task = TrackedTask::spawn(async move |stop| {
             let Some(host) = host else { return };
             loop {
                 // Registered before the tick: `notify_waiters` keeps no permit for a late listener.

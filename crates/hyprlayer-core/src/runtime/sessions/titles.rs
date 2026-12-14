@@ -61,7 +61,7 @@ pub(crate) fn spawn_worker(
     titler: Arc<SessionTitler>,
     runtime: Weak<HyprlayerRuntime>,
 ) -> TrackedTask {
-    TrackedTask::spawn(move |stop| async move {
+    TrackedTask::spawn(async move |stop| {
         loop {
             while let Some(session_id) = titler.pop() {
                 let Some(runtime) = runtime.upgrade() else {
