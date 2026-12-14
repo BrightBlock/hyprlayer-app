@@ -78,6 +78,7 @@ impl TerminalView {
         {
             if let Some(session) = provider_session_id {
                 self.follow_session(session, cx);
+                self.conversed |= past_start(*state);
             }
             if *state != PtyAgentState::Exited {
                 self.come_back(cx);
@@ -104,6 +105,7 @@ impl TerminalView {
                 let _ = this.update(cx, |this, cx| {
                     if let Some(session) = &a.provider_session_id {
                         this.follow_session(session, cx);
+                        this.conversed |= past_start(a.state);
                     }
                     this.come_back(cx);
                     if a.hooked {
@@ -123,6 +125,7 @@ impl TerminalView {
             return;
         }
         self.session = Some(session.to_string());
+        self.conversed = false;
         if let Some(place) = self.place.as_mut() {
             place.spec.session = self.session.clone();
             kinds::update(
@@ -206,4 +209,9 @@ impl TerminalView {
     pub fn detected(&self) -> Option<AgentState> {
         self.detected
     }
+}
+
+/// A state after the agent's start and before its exit: it is running its conversation.
+fn past_start(state: PtyAgentState) -> bool {
+    !matches!(state, PtyAgentState::Starting | PtyAgentState::Exited)
 }
