@@ -3,7 +3,6 @@
 use std::path::Path;
 
 use crate::runtime::terminals::sh_quote;
-use hyprlayer_models::PermissionMode;
 
 pub const CLAUDE_HOOK_EVENTS: [&str; 14] = [
     "SessionStart",
@@ -250,70 +249,29 @@ pub fn opencode_plugin(ctl: &Path) -> String {
     include_str!("opencode_plugin.js").replace("__HYPRLAYER_CTL__", &ctl)
 }
 
-/// What a spawned opencode may run unasked in its spawner's mode. opencode runs its shell and
-/// edits without asking unless a config says so, so a child would run above its spawner.
-fn opencode_permissions(mode: PermissionMode) -> &'static [(&'static str, &'static str)] {
-    match mode {
-        PermissionMode::Plan => &[("bash", "ask"), ("edit", "deny")],
-        PermissionMode::DontAsk => &[("bash", "deny"), ("edit", "deny")],
-        PermissionMode::Default => &[("bash", "ask"), ("edit", "ask")],
-        PermissionMode::AcceptEdits => &[("bash", "ask"), ("edit", "allow")],
-        PermissionMode::Auto | PermissionMode::BypassPermissions => &[],
-    }
-}
-
-fn strictness(action: &str) -> Option<u8> {
-    match action {
-        "allow" => Some(0),
-        "ask" => Some(1),
-        "deny" => Some(2),
-        _ => None,
-    }
-}
-
-/// The mode's permissions over whatever the content already sets: the stricter action of a
-/// tool's two wins, and a rule of the content's own that isn't one action (patterns) stays.
-fn merge_permissions(config: &mut serde_json::Value, mode: PermissionMode) {
-    let rules = opencode_permissions(mode);
-    if rules.is_empty() {
-        return;
-    }
-    let permission = &mut config["permission"];
-    if !permission.is_object() {
-        if !permission.is_null() {
-            return;
-        }
-        *permission = serde_json::json!({});
-    }
-    for (tool, action) in rules {
-        let set = &mut permission[*tool];
-        let stricter = match set.as_str().and_then(strictness) {
-            Some(now) => strictness(action).is_some_and(|mine| mine > now),
-            None => set.is_null(),
-        };
-        if stricter {
-            *set = (*action).into();
-        }
-    }
-}
-
 /// `OPENCODE_CONFIG_CONTENT`, which opencode merges over the user's own config: the plugin's
-/// directory, the `hyprlayer` MCP server and a spawned agent's permissions (`spawned`, its
-/// spawner's mode), added to whatever content the env already set.
+/// directory, the `hyprlayer` MCP server and a spawned agent's permission rules (appended last,
+/// so they come after every rule of the user's), added to whatever content the env already set.
 pub fn opencode_config_content(
     existing: Option<&str>,
     plugin_dir: &Path,
     ctl: &Path,
     identity_env: &[(String, String)],
     read_only: bool,
-    spawned: Option<PermissionMode>,
+    permissions: Vec<serde_json::Value>,
 ) -> String {
     let mut config = existing
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
         .filter(serde_json::Value::is_object)
         .unwrap_or_else(|| serde_json::json!({}));
-    if let Some(mode) = spawned {
-        merge_permissions(&mut config, mode);
+    if !permissions.is_empty() {
+        let listed = &mut config["permissions"];
+        if !listed.is_array() {
+            *listed = serde_json::json!([]);
+        }
+        if let Some(list) = listed.as_array_mut() {
+            list.extend(permissions);
+        }
     }
     let environment: serde_json::Map<String, serde_json::Value> = mcp_env(identity_env)
         .map(|(k, v)| (k.clone(), v.clone().into()))

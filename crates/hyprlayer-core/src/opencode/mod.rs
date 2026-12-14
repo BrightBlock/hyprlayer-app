@@ -1,6 +1,7 @@
 pub mod catalog;
 pub mod config;
 mod driver;
+pub mod permissions;
 pub mod runtime;
 pub mod support;
 mod translate;

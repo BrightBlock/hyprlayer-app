@@ -1,0 +1,308 @@
+//! A spawned opencode's permission rules for its spawner's mode, never looser than the user's own.
+//!
+//! opencode turns each config document into a list of rules (action, resource, effect) and
+//! concatenates the lists in its load order; the last rule that matches a call wins. Inline
+//! `OPENCODE_CONFIG_CONTENT` loads after every config file, so the rules a launch adds there
+//! override the user's, and have to carry the user's stricter choices with them.
+
+use std::path::{Path, PathBuf};
+
+use hyprlayer_models::PermissionMode;
+use serde::Deserialize;
+use serde::de::{IgnoredAny, MapAccess, Visitor};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Effect {
+    Allow,
+    Ask,
+    Deny,
+}
+
+impl Effect {
+    fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "allow" => Some(Self::Allow),
+            "ask" => Some(Self::Ask),
+            "deny" => Some(Self::Deny),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Ask => "ask",
+            Self::Deny => "deny",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Rule {
+    action: String,
+    resource: String,
+    effect: Effect,
+}
+
+const ANY: &str = "*";
+const SHELL: &str = "shell";
+const EDIT: &str = "edit";
+
+/// What a spawned opencode may do unasked in its spawner's mode, per action.
+fn mode_effects(mode: PermissionMode) -> &'static [(&'static str, Effect)] {
+    match mode {
+        PermissionMode::Plan => &[(SHELL, Effect::Ask), (EDIT, Effect::Deny)],
+        PermissionMode::DontAsk => &[(SHELL, Effect::Deny), (EDIT, Effect::Deny)],
+        PermissionMode::Default => &[(SHELL, Effect::Ask), (EDIT, Effect::Ask)],
+        PermissionMode::AcceptEdits => &[(SHELL, Effect::Ask), (EDIT, Effect::Allow)],
+        PermissionMode::Auto | PermissionMode::BypassPermissions => &[],
+    }
+}
+
+/// The config files opencode reads for a launch in `cwd`, in its load order: the global
+/// `opencode.json(c)`, `OPENCODE_CONFIG`, then every ancestor's `opencode.json(c)` from the root
+/// down (past the git root), then every ancestor's `.opencode/opencode.json(c)` from the root down.
+pub fn config_files(config_home: &Path, custom: Option<PathBuf>, cwd: &Path) -> Vec<PathBuf> {
+    let names = ["opencode.json", "opencode.jsonc"];
+    let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    let mut dirs: Vec<&Path> = cwd.ancestors().collect();
+    dirs.reverse();
+    let global = config_home.join("opencode");
+    names
+        .iter()
+        .map(|name| global.join(name))
+        .chain(custom)
+        .chain(
+            dirs.iter()
+                .flat_map(|dir| names.iter().map(move |name| dir.join(name))),
+        )
+        .chain(dirs.iter().flat_map(|dir| {
+            names
+                .iter()
+                .map(move |name| dir.join(".opencode").join(name))
+        }))
+        .collect()
+}
+
+/// The rules a spawned opencode's inline config appends, as opencode's `permissions` entries.
+/// Per action the mode names: one `*` rule at the stricter of the mode's effect and the user's
+/// own last `*`, then the user's patterns after that `*`, unchanged, so their own denies (and
+/// allows) for a pattern still win. A file that can't be read or parsed counts for nothing.
+pub fn spawn_rules(
+    mode: PermissionMode,
+    files: &[PathBuf],
+    inline: Option<&str>,
+) -> Vec<serde_json::Value> {
+    let effects = mode_effects(mode);
+    if effects.is_empty() {
+        return Vec::new();
+    }
+    let user: Vec<Rule> = files
+        .iter()
+        .filter_map(|path| read_doc(path))
+        .chain(inline.and_then(|raw| parse_doc(raw, "OPENCODE_CONFIG_CONTENT")))
+        .flatten()
+        .collect();
+    effects
+        .iter()
+        .flat_map(|&(action, effect)| over_user(&user, action, effect))
+        .map(|rule| {
+            serde_json::json!({
+                "action": rule.action,
+                "resource": rule.resource,
+                "effect": rule.effect.as_str(),
+            })
+        })
+        .collect()
+}
+
+fn over_user(user: &[Rule], action: &str, effect: Effect) -> Vec<Rule> {
+    let relevant: Vec<&Rule> = user
+        .iter()
+        .filter(|r| r.action == action || r.action == ANY)
+        .collect();
+    let last_any = relevant.iter().rposition(|r| r.resource == ANY);
+    let theirs = last_any.map_or(Effect::Allow, |at| relevant[at].effect);
+    let after = last_any.map_or(0, |at| at + 1);
+    std::iter::once(Rule {
+        action: action.to_string(),
+        resource: ANY.to_string(),
+        effect: effect.max(theirs),
+    })
+    .chain(
+        relevant[after..]
+            .iter()
+            .filter(|r| r.action == action)
+            .map(|r| (*r).clone()),
+    )
+    .collect()
+}
+
+fn read_doc(path: &Path) -> Option<Vec<Rule>> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    parse_doc(&raw, &path.display().to_string())
+}
+
+fn parse_doc(raw: &str, from: &str) -> Option<Vec<Rule>> {
+    match serde_json::from_str::<Doc>(&strip_jsonc(raw)) {
+        Ok(doc) => Some(doc.rules()),
+        Err(e) => {
+            tracing::warn!(
+                "opencode config {from} doesn't parse, so its permissions count for nothing: {e}"
+            );
+            None
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Doc {
+    #[serde(default)]
+    permission: Option<Permission>,
+    #[serde(default)]
+    permissions: Vec<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Permission {
+    All(String),
+    Tools(Ordered<ToolPermission>),
+    Other(IgnoredAny),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ToolPermission {
+    All(String),
+    Patterns(Ordered<String>),
+    Other(IgnoredAny),
+}
+
+impl Doc {
+    /// Its `permission` rules in key order, then its `permissions` list, as opencode reads them.
+    fn rules(self) -> Vec<Rule> {
+        let rule = |action: &str, resource: &str, effect: &str| {
+            Effect::parse(effect).map(|effect| Rule {
+                action: action.to_string(),
+                resource: resource.to_string(),
+                effect,
+            })
+        };
+        let keyed = match self.permission {
+            Some(Permission::All(effect)) => rule(ANY, ANY, &effect).into_iter().collect(),
+            Some(Permission::Tools(Ordered(tools))) => tools
+                .into_iter()
+                .flat_map(|(key, value)| {
+                    let action = if key == "bash" { SHELL } else { key.as_str() };
+                    match value {
+                        ToolPermission::All(effect) => {
+                            rule(action, ANY, &effect).into_iter().collect()
+                        }
+                        ToolPermission::Patterns(Ordered(patterns)) => patterns
+                            .iter()
+                            .filter_map(|(resource, effect)| rule(action, resource, effect))
+                            .collect(),
+                        ToolPermission::Other(_) => Vec::new(),
+                    }
+                })
+                .collect(),
+            Some(Permission::Other(_)) | None => Vec::new(),
+        };
+        let listed = self.permissions.iter().filter_map(|entry| {
+            let field = |name| entry.get(name).and_then(serde_json::Value::as_str);
+            rule(field("action")?, field("resource")?, field("effect")?)
+        });
+        keyed.into_iter().chain(listed).collect()
+    }
+}
+
+/// A JSON object's entries in their written order: a rule's place in it decides whether it wins.
+struct Ordered<V>(Vec<(String, V)>);
+
+impl<'de, V: Deserialize<'de>> Deserialize<'de> for Ordered<V> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Entries<V>(std::marker::PhantomData<V>);
+        impl<'de, V: Deserialize<'de>> Visitor<'de> for Entries<V> {
+            type Value = Ordered<V>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut entries = Vec::new();
+                while let Some(entry) = map.next_entry()? {
+                    entries.push(entry);
+                }
+                Ok(Ordered(entries))
+            }
+        }
+        deserializer.deserialize_map(Entries(std::marker::PhantomData))
+    }
+}
+
+/// JSONC as opencode reads it: `//` and `/* */` comments and trailing commas dropped, strings kept.
+fn strip_jsonc(raw: &str) -> String {
+    drop_trailing_commas(&drop_comments(raw))
+}
+
+/// Copies one string literal from `chars` (its opening quote already in `out`), escapes included.
+fn copy_string(chars: &mut impl Iterator<Item = char>, out: &mut String) {
+    while let Some(c) = chars.next() {
+        out.push(c);
+        match c {
+            '\\' => out.extend(chars.next()),
+            '"' => break,
+            _ => {}
+        }
+    }
+}
+
+fn drop_comments(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, chars.peek()) {
+            ('"', _) => {
+                out.push(c);
+                copy_string(&mut chars, &mut out);
+            }
+            ('/', Some('/')) => {
+                chars.by_ref().find(|&n| n == '\n');
+                out.push('\n');
+            }
+            ('/', Some('*')) => {
+                chars.next();
+                let mut last = ' ';
+                chars
+                    .by_ref()
+                    .find(|&n| std::mem::replace(&mut last, n) == '*' && n == '/');
+                out.push(' ');
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn drop_trailing_commas(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                out.push(c);
+                copy_string(&mut chars, &mut out);
+            }
+            ',' => {
+                let gap: String =
+                    std::iter::from_fn(|| chars.next_if(|n| n.is_whitespace())).collect();
+                if !matches!(chars.peek(), Some('}' | ']')) {
+                    out.push(c);
+                }
+                out.push_str(&gap);
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}

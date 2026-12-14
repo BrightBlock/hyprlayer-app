@@ -904,6 +904,7 @@ impl TerminalService<'_> {
                 env,
                 mode,
                 spawned,
+                Path::new(&ws.worktree_path),
             );
         }
         self.hook_args(
@@ -936,6 +937,7 @@ impl TerminalService<'_> {
         env: &[(String, String)],
         mode: PermissionMode,
         spawned: bool,
+        cwd: &Path,
     ) -> Option<Injected> {
         if engine
             .args
@@ -972,13 +974,33 @@ impl TerminalService<'_> {
                 .find(|(k, _)| k == key)
                 .map(|(_, v)| v.as_str())
         };
+        let permissions = if spawned {
+            let var = |key: &str| {
+                existing(key)
+                    .map(PathBuf::from)
+                    .or_else(|| self.runtime.environment.var(key).map(PathBuf::from))
+            };
+            let config_home = var("XDG_CONFIG_HOME").unwrap_or_else(|| self.home().join(".config"));
+            let files = crate::opencode::permissions::config_files(
+                &config_home,
+                var("OPENCODE_CONFIG"),
+                cwd,
+            );
+            crate::opencode::permissions::spawn_rules(
+                mode,
+                &files,
+                existing("OPENCODE_CONFIG_CONTENT"),
+            )
+        } else {
+            Vec::new()
+        };
         let config = inject::opencode_config_content(
             existing("OPENCODE_CONFIG_CONTENT"),
             &plugin_dir,
             ctl,
             identity_env,
             mode != PermissionMode::BypassPermissions,
-            spawned.then_some(mode),
+            permissions,
         );
         // The todo tool is what fills an opencode agent's Tasks; opencode leaves it off by default.
         let flags = crate::opencode::runtime::flags_with_todo(existing("OPENCODE_FLAGS"));
