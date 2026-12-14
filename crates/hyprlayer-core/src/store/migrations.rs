@@ -401,6 +401,7 @@ const MIGRATIONS: &[&str] = &[
        AND id IN (SELECT workstream_id FROM sessions WHERE origin = 'lead');
     ",
     "ALTER TABLE sessions ADD COLUMN instructions_hash TEXT;",
+    "ALTER TABLE pty_agents ADD COLUMN exited INTEGER NOT NULL DEFAULT 0;",
 ];
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {

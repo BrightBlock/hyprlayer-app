@@ -36,7 +36,9 @@ forwards, one at a time, and `trim_opencode` makes each into claude's hook. They
   new terminal (`stream.rs` `relaunch`), that launch replacing the stored
   agent holding the conversation (`terminals.rs` `supersede`, under the same
   lock), `/clear`, and a person closing the tab (`close`). It also models the
-  agent exiting on its own (`release` drops its row), the desktop restarting
+  agent exiting on its own (`release` keeps its row, marked `exited`), an
+  adopted tab (an agent another agent spawned) whose Restart relaunches it in
+  place on the server (`restart_pty_agent`), the desktop restarting
   with its tabs (`TabSpec`), an engine whose conversations the server's disk
   check can't find (opencode), and a Restart resuming a conversation no row
   holds. The hook fold and the row writer are `PtySessionRow`'s; here the row
@@ -61,6 +63,8 @@ Each model runs in several configs, one `.cfg` each:
 | `PtyReopen-tab-forgets`, `-unseen-fresh`, `-no-transcript` | The code with one of findings 18, 19 or 20 put back. |
 | `PtyReopen-launch-session`, `-close-first`, `-idle-stays` | The code with one of findings 12, 13 or 14 put back. |
 | `PtyReopen-unlocked` | The code without the resume lock: the server's relaunch and the tab's Restart race (finding 15). |
+| `PtyReopen-adopted` | The code for an adopted tab (`Adopted`): an agent another agent spawned, whose Restart the server runs in place. An agent that exits on its own keeps its row (`ExitKeeps`), a restarted server leaves it down (`SkipsExited`), and the tab's Restart reaches the server once the agent is listed nowhere (`Reaches`). |
+| `PtyReopen-adopted-drops`, `-adopted-main`, `-exit-reopens` | Finding 23: `release` dropping the exited row (`ExitKeeps = FALSE`), that with the silent click too (`Reaches = FALSE`, main before the fix), and a kept row the restarted server does not skip (`SkipsExited = FALSE`). `PtyReopen-main` and `-no-transcript` keep `ExitKeeps = FALSE`, as before the fix. |
 
 ## The rules
 
@@ -84,6 +88,9 @@ Each model runs in several configs, one `.cfg` each:
 | `PtyReopen.ClosedStaysDown` | A closed tab's agent never comes back. | An agent the person closed runs on unseen. |
 | `PtyReopen.ResumesItsConversation` | Every agent that runs is in the conversation the person last had it in. | A Restart after `/clear` resumes the conversation before it. |
 | `PtyReopen.KeepsItsReply` | Once settled, a running agent shows its conversation's last reply. | A Restart blanks the tab's reply. |
+| `PtyReopen.ExitedStaysDown` | An agent that exited on its own stays down until a Restart brings it back. | A server restart reopens an agent the person or its spawner saw quit. |
+| `PtyReopen.RestartAnswers` | A Restart click always does something the person sees: the agent comes back, or the tab says why. | The person clicks Restart and nothing happens. |
+| `PtyReopen.RestartResumes` | A Restart on an agent that exited on its own resumes it, rather than refusing. | A spawned agent that quit can't be brought back in its own tab and conversation. |
 | `*.TypeOK` | The variables stay in their domains. | None, it only guards the model. |
 | `PtyAskFold.NeverAnswered`, `PtySessionRow.NeverResumed`, `PtySessionRow.NeverReopened`, `PtyReopen.NeverBack` | Not rules. Each must FAIL, which shows the model reaches an answered ask, a restart resume, an idle agent's reopen, or an agent back after a restart, so the rules above can't pass for want of one. | A rule that passes because nothing reaches what it checks. |
 
@@ -425,6 +432,20 @@ The GPUI feature map's spot check of `2d32b3520` (`PtyReopen`):
     `relaunch` resumes on that too. The model's `Click` already resumed the
     tab's session; the code now does. Proved live on opencode 2.5.1: the
     restarted tab came back in its session, `lastReply` set within 0.5 s.
+23. **Was a bug (server and desktop): Restart on a spawned agent that exited
+    on its own did nothing.** `release` dropped the agent's row when it
+    exited on its own, so `restart_pty_agent` had nothing to relaunch; and
+    the adopted tab's agent was then listed nowhere, so `pty.rs`
+    `tab_controls` found no engine and the click returned without a word.
+    Now `release` keeps the row and the spawner's link, marked `exited`
+    (`StoreOp::Exited`, `pty_agents.exited`): `resume_after_restart` leaves
+    it down, a person's Restart (or its spawner's message) resumes it in
+    place in its own conversation, and `close`, a kill, a supersede or the
+    workstream's archive drops it. `tab_controls` keeps an adopted tab's
+    controls with no engine, so the Restart reaches the server, which says
+    why in a toast when it can't. `PtyReopen-adopted-main` fails
+    `RestartAnswers`, `-adopted-drops` fails `RestartResumes`, and
+    `-exit-reopens` fails `ExitedStaysDown`.
 
 Suggested fixes for what is left. `Fixed = TRUE` in `PtySessionRow-claude-fixed`
 models the one for 7 and passes:
@@ -522,12 +543,13 @@ it ends the old PTY.
 |---|---|
 | `Turn`, `Clear` | a turn's reply and `/clear`'s new session, as `PtySessionRow` folds them; the tab hears `PtyAgentChanged` (`agent.rs` `follow_agent` → `follow_session`) |
 | `CloseTab` | `terminals.rs` `close` → `end_agent(Ended::Closed)`, under the resume lock: kills the PTY, drops the row |
-| `Exit` | the agent exits on its own: the exit watcher's `release` drops the row |
+| `Exit` | the agent exits on its own: the exit watcher's `release` keeps the row, marked `exited` (`StoreOp::Exited`); before finding 23 it dropped it |
 | `ClientRestart` | the desktop quits and reopens its tabs: `TerminalView::new` takes `TabSpec.session`; a running agent's tab hears its session again (`reconcile_agent`) |
 | `Down` | `shutdown` → `server_stopping`, or a crash: every PTY dies, rows stay |
-| `Up`, `ServerReads(t)` | `resume_after_restart` (resume.rs:760) → `restart_skip` (:72; `None` → Restart, `Skip::Idle` → Reopen) → `resume_pty` (:155) takes the lock and reads the row |
+| `Up`, `ServerReads(t)` | `resume_after_restart` (resume.rs:760, which drops `exited` rows first) → `restart_skip` (:72; `None` → Restart, `Skip::Idle` → Reopen) → `resume_pty` (:155) takes the lock and reads the row |
 | `ServerLaunches(t)` | `relaunch` (:267; `resumable` decides resume or fresh) → `launch_agent` under the same id, then the lock goes; the tab follows (`follow_agent`, `come_back`) |
 | `Click` | the tab's Restart: `pty.rs` `restart` → `stream.rs` `relaunch` (:96), resuming the tab's session (for an engine checked nowhere on disk, once `conversed`); `hands_over` (:90) keeps the old PTY, else `close` first |
+| `ClickInPlace` | an adopted tab's Restart: `pty.rs` `tab_controls` (an engine-less `Focused` for an agent listed nowhere) → `restart_in_place` → `resume.rs` `restart_pty_agent` under the resume lock → `relaunch`; a refusal toasts `Agent not restarted: <reason>` |
 | `DeskLaunches` | `launch_agent` (terminals.rs:471) → `supersede` (:378) under the holder's lock, taking its row, or with none `rebuild_last_reply`; then `launch_replacing` (stream.rs:148) ends the old PTY |
 
 Granularity: an action is one step only where the code makes it one. That

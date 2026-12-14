@@ -172,7 +172,7 @@ const TOOLS: [Tool; 42] = [
     },
     Tool {
         name: READ_TOOLS[2],
-        description: "Live composer sessions and PTY agents in this project, and under stoppedPtyAgents the PTY agents a server restart or crash left exited, which message_agent resumes. A PTY agent's lastReply is cut to 4 KiB, ending in a `…(truncated, N bytes total)` line, and lastReplyStale marks one from an earlier turn; wait_agent returns the reply whole.",
+        description: "Live composer sessions and PTY agents in this project, and under stoppedPtyAgents the PTY agents that exited (on their own, or cut off by a server restart or crash), which message_agent resumes. A PTY agent's lastReply is cut to 4 KiB, ending in a `…(truncated, N bytes total)` line, and lastReplyStale marks one from an earlier turn; wait_agent returns the reply whole.",
         read_only: true,
         schema: no_args,
     },

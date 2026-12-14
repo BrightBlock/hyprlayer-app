@@ -8,7 +8,7 @@ use crate::error::Result;
 
 const COLUMNS: &str = "terminal_id, workstream_id, engine_id, launch, spawned_by, depth, mode, \
                        provider_session_id, title, working, resumes, last_reply, \
-                       last_reply_stale, status, pending_tasks, tasks";
+                       last_reply_stale, status, pending_tasks, tasks, exited";
 
 /// A server-launched PTY agent as the next server needs it to resume one in place.
 #[derive(Debug, Clone, PartialEq)]
@@ -35,6 +35,9 @@ pub struct PtyAgentRow {
     pub pending_tasks: Vec<AgentTask>,
     /// Its task list's progress when last heard from.
     pub tasks: Option<TaskProgress>,
+    /// It exited on its own: a server restart leaves it down, and only a Restart or its
+    /// spawner's message brings it back.
+    pub exited: bool,
 }
 
 impl PtyAgentRow {
@@ -97,6 +100,7 @@ fn row(r: &Row) -> rusqlite::Result<PtyAgentRow> {
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default(),
         tasks: tasks.and_then(|s| serde_json::from_str(&s).ok()),
+        exited: r.get(16)?,
     })
 }
 
@@ -135,14 +139,16 @@ impl Db {
             conn.execute(
                 "INSERT INTO pty_agents (terminal_id, workstream_id, engine_id, launch, spawned_by,
                                          depth, mode, provider_session_id, title, working, resumes,
-                                         last_reply, last_reply_stale, status, pending_tasks, tasks)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                                         last_reply, last_reply_stale, status, pending_tasks, tasks,
+                                         exited)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 0)
                  ON CONFLICT(terminal_id) DO UPDATE SET
                     launch = excluded.launch,
                     provider_session_id = COALESCE(excluded.provider_session_id, provider_session_id),
                     last_reply = excluded.last_reply,
                     status = COALESCE(excluded.status, status),
-                    tasks = excluded.tasks",
+                    tasks = excluded.tasks,
+                    exited = 0",
                 params![
                     agent.terminal_id,
                     agent.workstream_id,
@@ -210,6 +216,27 @@ impl Db {
                 params![terminal_id, last_reply],
             )?;
             Ok(())
+        })
+    }
+
+    /// Its process ended on its own: the row stays for a Restart, out of a restart's resume.
+    pub fn mark_pty_agent_exited(&self, terminal_id: &str) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE pty_agents SET exited = 1 WHERE terminal_id = ?1",
+                params![terminal_id],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// An archived workstream's agents: nothing resumes them, so their rows go.
+    pub fn delete_workstream_pty_agents(&self, workstream_id: &str) -> Result<Vec<String>> {
+        self.with(|conn| {
+            let mut stmt = conn
+                .prepare("DELETE FROM pty_agents WHERE workstream_id = ?1 RETURNING terminal_id")?;
+            let ids = stmt.query_map(params![workstream_id], |r| r.get(0))?;
+            ids.collect()
         })
     }
 

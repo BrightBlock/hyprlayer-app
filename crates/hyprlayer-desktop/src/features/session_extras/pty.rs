@@ -120,6 +120,7 @@ pub fn tab_controls(
         .as_deref()
         .and_then(|k| k.strip_prefix("attach@"))
         .map(str::to_string);
+    let adopted = attached.is_some();
     let terminal = launch
         .as_ref()
         .and_then(|l| l.terminal.clone())
@@ -127,10 +128,13 @@ pub fn tab_controls(
     let agent = terminal
         .as_deref()
         .and_then(|t| sessions::pty_agent(ws, t, cx));
+    // An adopted agent that exited is listed nowhere, yet its Restart still goes to the server
+    // by the tab's terminal, which says why when it can't.
     let engine = launch
         .as_ref()
         .map(|l| l.engine.clone())
-        .or_else(|| agent.as_ref().map(|a| a.engine_id.clone()))?;
+        .or_else(|| agent.as_ref().map(|a| a.engine_id.clone()))
+        .or_else(|| adopted.then(String::new))?;
     Some(Focused {
         view: launch.is_some().then(|| view.clone()).flatten(),
         shown: view,

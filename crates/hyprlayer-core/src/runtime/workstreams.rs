@@ -2188,6 +2188,7 @@ impl WorkstreamService<'_> {
         for agent in self.runtime.pty_agents.list(Some(id)) {
             self.runtime.pty_agents.release(&agent.terminal_id);
         }
+        self.drop_stored_agents(id).await;
         killed.extend(self.runtime.scripts.clear_workstream(id).await);
         // A process still running in the worktree makes Windows refuse the archive's move.
         let released = || killed.iter().all(|s| s.released());
@@ -2214,6 +2215,28 @@ impl WorkstreamService<'_> {
             .await;
         }
         (pr_ref, pr)
+    }
+
+    /// Nothing resumes an archived workstream's agents, so their rows and spawner links go,
+    /// stopped or exited ones too.
+    async fn drop_stored_agents(&self, id: &str) {
+        let (agents, db, ws) = (
+            self.runtime.pty_agents.clone(),
+            self.runtime.db.clone(),
+            id.to_string(),
+        );
+        let dropped = blocking(move || {
+            agents.flush_store();
+            db.delete_workstream_pty_agents(&ws)
+        })
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("archive of {id}: its stored agents stay until the next restart: {e}");
+            Vec::new()
+        });
+        for terminal_id in dropped {
+            self.runtime.pty_agents.forget(&terminal_id);
+        }
     }
 
     async fn archive_pr_status(

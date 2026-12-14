@@ -758,15 +758,16 @@ fn watch_start(runtime: Weak<HyprlayerRuntime>, row: PtyAgentRow, session: Arc<P
 }
 
 /// After a restart, once a client's environment is back so binaries resolve as they did: every
-/// stored agent comes back, since a closed tab or a killed agent keeps no row. One cut off
-/// mid-turn resumes its turn; an idle one comes back with none.
+/// stored agent the stop cut off comes back, since a closed tab or a killed agent keeps no row and
+/// one that exited on its own stays down. One cut off mid-turn resumes its turn; an idle one comes
+/// back with none.
 pub(crate) async fn resume_after_restart(runtime: &Weak<HyprlayerRuntime>) {
     let Some(rt) = runtime.upgrade() else {
         return;
     };
     let db = rt.db.clone();
     let rows = match blocking(move || db.pty_agents()).await {
-        Ok(rows) => rows,
+        Ok(rows) => rows.into_iter().filter(|r| !r.exited).collect::<Vec<_>>(),
         Err(e) => {
             tracing::warn!("could not read the PTY agents the last server stopped: {e}");
             return;
