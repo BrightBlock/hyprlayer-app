@@ -13,7 +13,7 @@ fn enable_vt_input() {
     const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
     const ENABLE_VIRTUAL_TERMINAL_INPUT: u32 = 0x0200;
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn GetStdHandle(nStdHandle: u32) -> *mut core::ffi::c_void;
         fn SetConsoleMode(hConsoleHandle: *mut core::ffi::c_void, dwMode: u32) -> i32;
     }

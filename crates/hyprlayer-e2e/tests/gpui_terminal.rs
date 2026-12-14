@@ -401,10 +401,12 @@ fn ruler_spans(t: &Value) -> bool {
 fn gpui_terminal() {
     // The IME step's shell echoes UTF-8 only under a UTF-8 locale. The desktop forwards its own
     // LANG and LC_* to PTYs, so the caller's are replaced before any thread starts.
+    // SAFETY: this binary's only test, run before it starts a thread; libtest's main thread only waits for it.
     for (key, _) in std::env::vars().filter(|(k, _)| k.starts_with("LC_")) {
-        std::env::remove_var(key);
+        unsafe { std::env::remove_var(key) };
     }
-    std::env::set_var("LANG", "en_US.UTF-8");
+    // SAFETY: as above, no other thread is running yet.
+    unsafe { std::env::set_var("LANG", "en_US.UTF-8") };
     // A copy needs a press in its tab, never a press within 5 s of a loaded host's clock.
     terminal::HOLD_USER_GESTURE.store(true, std::sync::atomic::Ordering::Relaxed);
     let io = Io::start();

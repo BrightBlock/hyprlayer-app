@@ -380,7 +380,7 @@ impl SettingsPage {
         label: &'static str,
         key: Key,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let t = tokens(cx);
         let (name, selected) = match entry {
             NavEntry::Section(section) => (section.id(), section == self.section),

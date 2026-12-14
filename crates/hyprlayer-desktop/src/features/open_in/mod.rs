@@ -480,7 +480,7 @@ impl OpenIn {
         .into_any_element()
     }
 
-    fn render_panel(&mut self, dir: &str, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_panel(&mut self, dir: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = tokens(cx);
         let header = tracked(
             "open-in:header",
@@ -529,7 +529,7 @@ impl OpenIn {
         .focus_trap("open-in:trap", &self.focus)
     }
 
-    fn render_trigger(&self, dir: &str, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_trigger(&self, dir: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = tokens(cx);
         let open = self.open;
         let title: SharedString = title(dir).into();

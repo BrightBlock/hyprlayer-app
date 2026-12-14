@@ -427,7 +427,7 @@ fn spinner(cx: &App) -> impl IntoElement {
 }
 
 impl AccountButton {
-    fn heading(&self, cx: &App) -> impl IntoElement {
+    fn heading(&self, cx: &App) -> impl IntoElement + use<> {
         tracked(
             "account:heading",
             div()
@@ -590,7 +590,7 @@ impl AccountButton {
         std::iter::once(action).chain(error).collect()
     }
 
-    fn render_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let heading = self.heading(cx);
         let body = self.body(cx);
         tracked(
@@ -605,7 +605,7 @@ impl AccountButton {
         .focus_trap("account:trap", &self.focus)
     }
 
-    fn render_button(&self, face: &Face, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_button(&self, face: &Face, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = tokens(cx);
         let shown = self.shown(cx);
         let title: SharedString = face.title.clone().into();

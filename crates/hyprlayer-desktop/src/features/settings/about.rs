@@ -105,7 +105,7 @@ impl Render for About {
 }
 
 /// `UpdatesCard` with nothing pending: where the release notes card's See all changes lands.
-fn notes_card(entry: &ReleaseNotes, cx: &App) -> impl IntoElement {
+fn notes_card(entry: &ReleaseNotes, cx: &App) -> impl IntoElement + use<> {
     let t = tokens(cx);
     let summary = Some(entry.summary.as_str()).filter(|s| !s.is_empty());
     tracked(

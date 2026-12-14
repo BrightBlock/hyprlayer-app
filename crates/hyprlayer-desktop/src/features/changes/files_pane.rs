@@ -28,11 +28,11 @@ impl ChangesPanel {
     pub(super) fn open_dir(&mut self, path: String, cx: &mut Context<Self>) {
         if !self.open_dirs.remove(&path) {
             self.open_dirs.insert(path.clone());
-            let gen = self.dir_gen;
+            let generation = self.dir_gen;
             if let Some(existing) = self.dirs.get(&path) {
-                if self.dir_seen_gen.get(&path).copied().unwrap_or(0) < gen {
+                if self.dir_seen_gen.get(&path).copied().unwrap_or(0) < generation {
                     existing.update(cx, |q, cx| q.invalidate(cx));
-                    self.dir_seen_gen.insert(path, gen);
+                    self.dir_seen_gen.insert(path, generation);
                 }
             } else {
                 let key = (self.workstream.clone(), path.clone());
@@ -43,7 +43,7 @@ impl ChangesPanel {
                 );
                 let q = read(&self.services, key, list, &mut self._subscriptions, cx);
                 self.dirs.insert(path.clone(), q);
-                self.dir_seen_gen.insert(path, gen);
+                self.dir_seen_gen.insert(path, generation);
             }
         }
         cx.notify();

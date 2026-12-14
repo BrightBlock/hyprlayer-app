@@ -110,7 +110,7 @@ pub fn attach_pr_dialog(services: Services, workstream: &str, window: &mut Windo
 }
 
 /// The title and `Dialog`'s `closable` button, which does nothing while attaching.
-fn header(view: &Entity<AttachPr>, cx: &App) -> impl IntoElement {
+fn header(view: &Entity<AttachPr>, cx: &App) -> impl IntoElement + use<> {
     let t = tokens(cx);
     let view = view.clone();
     div()

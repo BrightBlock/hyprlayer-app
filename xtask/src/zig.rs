@@ -36,7 +36,9 @@ pub fn setup(root: &Path) -> Result<()> {
             let joined = std::env::join_paths(
                 std::iter::once(bin.clone()).chain(std::env::split_paths(&path)),
             )?;
-            std::env::set_var("PATH", joined);
+            // SAFETY: xtask's worker threads are scoped or joined before their command returns, so the only other
+            // thread that can be alive is cleanup's signal thread, blocked in read(2); neither reads the environment.
+            unsafe { std::env::set_var("PATH", joined) };
             bin.join("zig")
         }
     };

@@ -566,7 +566,7 @@ fn role_icon(role: &str) -> Key {
 }
 
 /// `WorkstreamDocChips`' chip. Tests click a plan's by `plan-chip:<path>`.
-fn doc_chip(chip: DocChip, t: &Tokens, cx: &mut Context<Composer>) -> impl IntoElement {
+fn doc_chip(chip: DocChip, t: &Tokens, cx: &mut Context<Composer>) -> impl IntoElement + use<> {
     let DocChip {
         path,
         title,

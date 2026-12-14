@@ -411,7 +411,7 @@ fn on_act(
     controls: &ControlsRef,
     tab: &Target,
     act: Act,
-) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) {
+) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + use<> {
     let (controls, tab) = (controls.clone(), tab.clone());
     move |_, window, cx| {
         let _ = controls.update(cx, |this, cx| this.act(&tab, act.clone(), window, cx));

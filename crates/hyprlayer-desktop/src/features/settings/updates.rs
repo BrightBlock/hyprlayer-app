@@ -89,7 +89,7 @@ fn retry(
     log: String,
     on: ui::Click,
     cx: &App,
-) -> impl IntoElement {
+) -> impl IntoElement + use<> {
     div()
         .flex()
         .flex_col()

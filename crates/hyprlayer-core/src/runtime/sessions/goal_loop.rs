@@ -1759,7 +1759,7 @@ impl Run {
         read(&self.db, f).await
     }
 
-    fn idle_probe(&self) -> impl Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Sync {
+    fn idle_probe(&self) -> impl Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Sync + use<> {
         idle_probe(self.actors.clone(), self.session.id.clone())
     }
 }

@@ -148,7 +148,7 @@ impl Config {
 
     /// Loads release.env into this process's environment (a variable already set wins), GH_TOKEN from
     /// gh-token, the notary key's path from its id, and git's GitHub credential from GH_TOKEN, so every
-    /// child process sees them.
+    /// child process sees them. It writes the environment, so it runs from `run` before any thread starts.
     pub fn load_env(&self) -> Result<()> {
         // The test hosts, as scripts/hosts.sh loads them, so the checks can name them.
         let hosts = env("HL_HOSTS_ENV").map(PathBuf::from).unwrap_or_else(|| {
@@ -161,7 +161,8 @@ impl Config {
             parse_env(&text)
                 .into_iter()
                 .filter(|(k, _)| k.starts_with("HL_") && env(k).is_none())
-                .for_each(|(k, v)| std::env::set_var(k, v));
+                // SAFETY: load_env runs on the main thread before any other thread starts.
+                .for_each(|(k, v)| unsafe { std::env::set_var(k, v) });
         }
         let file = self.dir.join("release.env");
         if let Ok(text) = std::fs::read_to_string(&file) {
@@ -169,13 +170,15 @@ impl Config {
             parse_env(&text)
                 .into_iter()
                 .filter(|(k, _)| env(k).is_none())
-                .for_each(|(k, v)| std::env::set_var(k, v));
+                // SAFETY: load_env runs on the main thread before any other thread starts.
+                .for_each(|(k, v)| unsafe { std::env::set_var(k, v) });
         }
         if env("GH_TOKEN").is_none() {
             let token_file = self.dir.join("gh-token");
             if let Ok(token) = std::fs::read_to_string(&token_file) {
                 check_private(&token_file)?;
-                std::env::set_var("GH_TOKEN", token.trim());
+                // SAFETY: load_env runs on the main thread before any other thread starts.
+                unsafe { std::env::set_var("GH_TOKEN", token.trim()) };
             }
         }
         // An ssh session's PATH lacks Docker Desktop's bin, and docker then cannot find its credential helper.
@@ -187,10 +190,14 @@ impl Config {
             let path = std::env::var_os("PATH").unwrap_or_default();
             let paths =
                 std::iter::once(docker_bin.to_path_buf()).chain(std::env::split_paths(&path));
-            std::env::set_var("PATH", std::env::join_paths(paths)?);
+            let joined = std::env::join_paths(paths)?;
+            // SAFETY: load_env runs on the main thread before any other thread starts.
+            unsafe { std::env::set_var("PATH", joined) };
         }
         if let (None, Some(id)) = (env("APPLE_API_KEY_PATH"), env("APPLE_API_KEY")) {
-            std::env::set_var("APPLE_API_KEY_PATH", self.notary_key_path(&id));
+            let key = self.notary_key_path(&id);
+            // SAFETY: load_env runs on the main thread before any other thread starts.
+            unsafe { std::env::set_var("APPLE_API_KEY_PATH", key) };
         }
         if env("GH_TOKEN").is_some() {
             // For this process tree only: the empty helper drops osxkeychain, which an ssh session cannot open.
@@ -203,7 +210,8 @@ impl Config {
                 ("GIT_CONFIG_VALUE_1", "!gh auth git-credential"),
             ]
             .into_iter()
-            .for_each(|(k, v)| std::env::set_var(k, v));
+            // SAFETY: load_env runs on the main thread before any other thread starts.
+            .for_each(|(k, v)| unsafe { std::env::set_var(k, v) });
         }
         Ok(())
     }

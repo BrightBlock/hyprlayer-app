@@ -1435,7 +1435,7 @@ impl HyprlayerCard {
     }
 
     /// `EditorPicker`'s menu: Default app, then each detected app beside what it opens with.
-    fn editor_menu(&self, path: &str, cx: &mut Context<Self>) -> impl IntoElement {
+    fn editor_menu(&self, path: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = tokens(cx);
         let targets: Vec<EditorTarget> = self
             .ctx

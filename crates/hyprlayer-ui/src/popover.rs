@@ -276,15 +276,15 @@ pub fn pop_shadow(dark: bool) -> Vec<BoxShadow> {
 /// `Layer::Page`: every caller opens it from the shell's bars or a page. A panel taller than the
 /// room below the trigger scrolls, so a zoomed or short window still reaches all of it: the panel
 /// takes presses with `block_mouse_except_scroll`, since `occlude` would hide the wheel from it.
-pub fn end_aligned(
+pub fn end_aligned<P: IntoElement, D: Fn(&mut Window, &mut App) + 'static>(
     id: &str,
     caret: Option<Rems>,
     offset: Rems,
-    panel: impl IntoElement,
-    dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    panel: P,
+    dismiss: D,
     window: &Window,
     cx: &App,
-) -> impl IntoElement {
+) -> impl IntoElement + use<P, D> {
     let t = tokens(cx);
     let rem = window.rem_size();
     let margin = px(MARGIN) * (rem / px(BASE_REM));

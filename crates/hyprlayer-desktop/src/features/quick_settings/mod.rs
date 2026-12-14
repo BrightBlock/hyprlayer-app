@@ -660,7 +660,7 @@ impl QuickSettings {
         tracked(id, el).into_any_element()
     }
 
-    fn render_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let toggles = self.toggles(cx);
         let server_rows = self.server_rows(cx);
         let places: Vec<AnyElement> = PLACES.iter().map(|l| self.link(l, false, cx)).collect();
