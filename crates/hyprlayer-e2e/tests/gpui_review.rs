@@ -617,7 +617,7 @@ fn gpui_review() {
     shell.click("review-submit-cancel");
     let (_, _) = shell.wait(SETTLE, |d| review(d)["submit"].is_null());
     j.guard(
-        "disabled primary submit button uses Tauri accent and dark ink",
+        "disabled primary submit button uses accent fill and dark ink",
         reopened && button_fg_dark && button_bg_accent,
         json!({ "fgDark": button_fg_dark, "bgAccent": button_bg_accent }),
     );

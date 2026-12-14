@@ -148,7 +148,7 @@
               "title": "Meet the Lead Engineer"
             }
           },
-          "guard": "it lists Tauri's three steps, with the walkthrough on top",
+          "guard": "it lists the three help steps, with the walkthrough on top",
           "ok": true
         },
         {
@@ -309,7 +309,7 @@
           "ok": true
         }
       ],
-      "step": "a user coming from the Tauri app is upgrading, so the first launch shows the card"
+      "step": "a user upgrading from a 0.9.x install sees the release notes card on first launch"
     }
   ]
 }

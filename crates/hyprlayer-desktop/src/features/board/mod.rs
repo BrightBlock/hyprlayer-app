@@ -103,7 +103,7 @@ impl Column {
     fn header_dot(self, count: usize, t: Tokens) -> AnyElement {
         let dot = div().size(zpx(8.0)).rounded_full().bg(self.dot(t));
         match self == Self::Implementing && count > 0 {
-            // The ring is a shadow in Tauri, so it takes no room.
+            // Painted as a shadow ring so it takes no layout room.
             true => div()
                 .flex_none()
                 .m(zpx(-3.0))

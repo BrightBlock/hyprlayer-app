@@ -44,7 +44,7 @@ overrides:
       - mesa-vulkan-drivers
 
 # The real binary sits beside its server in its own dir, where the supervisor's sibling lookup finds it.
-# /usr/bin/Hyprlayer keeps the Tauri app's launchers and keybinds working after the upgrade.
+# /usr/bin/Hyprlayer keeps 0.9.x launchers and keybinds working after an upgrade.
 contents:
   - src: hyprlayer-desktop
     dst: @LINUX_LIB_DIR@/@LINUX_BIN@

@@ -2,7 +2,7 @@
 //! labels, then hover, drag, pan, wheel zoom and a click that opens the doc. The layout runs once
 //! per graph on the background executor. Frames come only from input, a new graph, the 160 ms hover
 //! fade and the hub's `kg-pulse`, which rests after ten seconds without input or in an inactive
-//! window (Tauri's runs for as long as the window is active).
+//! window (pauses automatically when the window is inactive).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -86,7 +86,7 @@ pub struct KnowledgeGraph {
     gesture: Gesture,
     fade: Option<Fade>,
     pulse_origin: Instant,
-    /// The hub the pulse runs under; Tauri keys `kg-pulse` to it, so another hub restarts it.
+    /// The hub the pulse runs under; changing the hub restarts the pulse.
     pulse_hub: Option<String>,
     /// When this view was made; the dump measures `pulse_origin` from it.
     born: Instant,
@@ -210,7 +210,7 @@ impl KnowledgeGraph {
         cx.notify();
     }
 
-    /// Coming back to Home remounts Tauri's graph: the same layout, without drags, pan or zoom.
+    /// Returning to Home resets the graph to its default layout without drags, pan or zoom.
     pub fn remount(&mut self, cx: &mut Context<Self>) {
         self.overrides.clear();
         self.view = View::default();
@@ -325,7 +325,7 @@ impl KnowledgeGraph {
         let _ = self.nav.update(cx, |nav, cx| super::open_doc(nav, &id, cx));
     }
 
-    /// Tauri drops a drag on blur. Coming back counts as input.
+    /// Drop any in-progress drag on blur; returning counts as input.
     fn activation(&mut self, active: bool, cx: &mut Context<Self>) {
         if active {
             self.wake(cx);

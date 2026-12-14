@@ -47,7 +47,7 @@ impl BuiltinId {
         }
     }
 
-    /// Tauri's `PromptDefaults`.
+    /// Built-in default prompt bodies.
     pub fn stock(self) -> &'static str {
         match self {
             Self::Commit => COMMIT_PROMPT_DEFAULT,

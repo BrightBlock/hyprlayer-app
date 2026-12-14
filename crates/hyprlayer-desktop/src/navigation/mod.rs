@@ -168,7 +168,7 @@ impl From<hyprlayer_core::Harness> for HarnessTab {
     }
 }
 
-/// The latest successful sign-in, which an open sign-in card retries on, as Tauri's count does:
+/// Monotonic counter of successful sign-ins, triggering open sign-in cards to retry:
 /// a login that replaces an expired one gains nothing the auth poll could see.
 #[derive(Default)]
 pub struct SignIns {
@@ -371,7 +371,7 @@ pub struct Navigation {
     pub goal_pick: Option<Entity<crate::features::goals::aside::GoalPick>>,
     /// `claimGoalAutoOpen`'s goals, each opened once.
     pub goal_auto_opened: HashSet<String>,
-    /// Tauri's `review` search param: the workstream whose review replaces its panes and aside.
+    /// The workstream whose review workspace replaces its panes and aside.
     pub reviewing: Option<String>,
     pub review: Option<Entity<crate::features::review::ReviewTab>>,
     /// `narrowDrawer`, open only while the window is narrow. Written through `set_drawer`.
@@ -382,7 +382,7 @@ pub struct Navigation {
     viewport: (f32, bool, bool),
     /// The client frame's shadow insets and border, left plus right, in CSS px: zero when tiled.
     frame_sides: f32,
-    /// The page outlet's scroll: Tauri's `<main overflow-y-auto>`.
+    /// The main page outlet's scroll handle.
     page_scroll: gpui::ScrollHandle,
     pub route: Route,
     back: Vec<Route>,
@@ -1948,7 +1948,7 @@ impl Navigation {
     }
 
     /// Every write to `drawer`, stamping it when it opens. Switching an open drawer's side does
-    /// not re-stamp, as Tauri's handler does not re-register on a `narrowDrawer` change.
+    /// do not re-stamp on a `narrowDrawer` change.
     pub fn set_drawer(&mut self, drawer: Option<Drawer>) {
         if self.drawer.is_none() && drawer.is_some() {
             self.layer_seq += 1;
@@ -1966,7 +1966,7 @@ impl Navigation {
         self.overlay = overlay;
     }
 
-    /// The open layer that opened last, which `useEscape` closes first: Tauri runs the handler
+    /// The open layer that opened last, closed first on Escape:
     /// registered last (`registry.ts:44-49`), and a layer registers one when it opens.
     fn newest_layer(&self) -> Option<Layer> {
         [
@@ -2003,7 +2003,7 @@ impl Navigation {
                 self.set_drawer(None);
                 return cx.notify();
             }
-            // A route change took focus from the popover; Tauri's window listener still closes it.
+            // A route change took focus from the popover; the window handler still closes it.
             Some(Layer::Popover) => {
                 self.quick_settings
                     .update(cx, |q, cx| q.dismiss(window, cx));
@@ -2209,7 +2209,7 @@ impl Render for Navigation {
         let overlay = match &self.overlay {
             Some(Overlay::Search(p)) => Some(p.clone().into_any_element()),
             Some(Overlay::Prompts(p, _)) => Some(p.clone().into_any_element()),
-            // Hangs off the settings gear, as Tauri's does: `QuickSettings` draws it.
+            // Hangs off the settings gear; `QuickSettings` draws it.
             Some(Overlay::Archive(_)) | None => None,
         };
         div()
@@ -2255,7 +2255,7 @@ impl Render for Navigation {
             .on_action(cx.listener(|this, _: &WsNew, window, cx| this.new_workstream(window, cx)))
             .on_action(cx.listener(Self::on_dismiss))
             // A drawer opened over a popover is the newer layer, and the popover holds focus, so
-            // its own handler would take Escape first; Tauri's registry gives it to the drawer.
+            // the drawer takes Escape ahead of inner view handlers.
             .capture_action(cx.listener(|this, _: &Dismiss, _, cx| {
                 this.follow_popovers(cx);
                 if this.popover && this.newest_layer() == Some(Layer::Drawer) {

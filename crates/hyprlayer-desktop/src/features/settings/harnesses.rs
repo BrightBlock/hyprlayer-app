@@ -468,7 +468,7 @@ fn docs(id: impl Into<SharedString>, url: &'static str, cx: &App) -> Stateful<Di
     )
 }
 
-/// Runs `effect`; Tauri's `.catch(() => {})` swallows a failure, so it's only logged and kept
+/// Runs `effect`; logs any failure and keeps it
 /// for the state dump.
 fn attempt(effect: Effect, cx: &mut App) -> Option<String> {
     effects::try_run(effect, cx)
@@ -476,7 +476,7 @@ fn attempt(effect: Effect, cx: &mut App) -> Option<String> {
         .inspect(|e| log::warn!("{e}"))
 }
 
-/// "Open in Finder" (on every platform, as Tauri words it): reveals an installed binary.
+/// "Open in Finder": reveals an installed binary in the file manager.
 fn reveal_binary<T: 'static>(
     id: impl Into<SharedString>,
     status: Option<&BinaryStatus>,
@@ -856,7 +856,7 @@ fn commit_ship(
         )
 }
 
-/// Tauri's inline `<button className="text-accent hover:underline">`.
+/// Inline accent-colored link button with hover underline.
 fn change_in_general(harness: HarnessTab, on: Click, cx: &App) -> Stateful<Div> {
     let t = tokens(cx);
     let id: SharedString = format!("settings:harness:{}:commit-ship:general", slug(harness)).into();

@@ -39,7 +39,7 @@
             "uneven": true,
             "uneven_rows": false
           },
-          "guard": "the grid fits inside Tauri's 8px inset, centred: left gap equals right, top equals bottom",
+          "guard": "the grid fits inside the 8px inset, centred: left gap equals right, top equals bottom",
           "ok": true
         },
         {

@@ -110,7 +110,7 @@ impl DocDetail {
                                 Size::Xs,
                             )),
                     )
-                    // `.text-label` is uppercase in Tauri; the token leaves casing to the caller.
+                    // Label headers are uppercase; the type token leaves casing to the caller.
                     .child(
                         div()
                             .typed(Type::Label)

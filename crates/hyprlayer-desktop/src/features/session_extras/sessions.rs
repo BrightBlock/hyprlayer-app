@@ -1182,7 +1182,7 @@ impl AgentSessions {
                 .flex()
                 .flex_col()
                 .child(
-                    // Flex, so the segments hug their labels like Tauri's `inline-flex`.
+                    // Flex so the segments hug their labels.
                     div()
                         .flex()
                         .px(zpx(12.))

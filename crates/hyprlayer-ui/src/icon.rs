@@ -18,7 +18,7 @@ use gpui::{
 };
 use gpui_component::{Icon, IconName, IconNamed as _};
 
-/// Wraps `gpui_kit_assets::Assets` so `gpui_component` controls default to Tauri's 1.5 stroke
+/// Wraps `gpui_kit_assets::Assets` so `gpui_component` controls default to a 1.5 stroke
 /// width instead of Lucide's bundled 2.
 pub struct Assets;
 

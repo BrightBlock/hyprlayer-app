@@ -1035,7 +1035,7 @@ impl Onboarding {
                 .items_start()
                 .typed(Type::Ui)
                 .text_color(t.ink)
-                // Tauri's `align-[-2px]` puts the inline icon 1px below the first line's top.
+                // Offset the inline icon 1px below the first line's top.
                 .child(
                     div()
                         .mt(zpx(1.0))

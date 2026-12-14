@@ -233,7 +233,7 @@ On the host:
 
 The Linux leg cross-compiles against a Debian **bookworm** sysroot, so the ELF
 needs glibc 2.34 at most, and packages `.deb`, `.rpm`, and AUR files from
-`packaging/desktop/linux/` (`nfpm.yaml`, `PKGBUILD.in`, `PKGBUILD-rc.in`). The
+`packaging/desktop/linux/nfpm.yaml` and `packaging/desktop/aur/PKGBUILD.in`. The
 packages install on Ubuntu 24.04, Debian 13, Fedora and Arch (checked by
 `cargo xtask smoke-linux`), and the standalone server also starts on Ubuntu
 22.04, Debian 12 and RHEL 9 remote hosts.

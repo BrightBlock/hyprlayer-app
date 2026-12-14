@@ -92,11 +92,11 @@ therefore asked every user to restart their server and lose its sessions.
   version at or above the minimum, so an app update never blocks on an install.
 - **Bump rule.** `PROTOCOL_VERSION` covers the frame format and envelope. Any change
   under `crates/hyprlayer-{server,core,models,proto}` bumps the server version, and an
-  app that depends on that change raises `MIN_SERVER_VERSION` to it. `release.sh`
+  app that depends on that change raises `MIN_SERVER_VERSION` to it. `cargo xtask preflight`
   refuses a release whose server code changed since the last `server-v<version>` tag
   without a bump.
 - **Publishing.** A new server version is tagged `server-v<version>` beside the app
-  tag, and `release-local.sh` publishes its binaries, Homebrew formula, and
+  tag, and `cargo xtask release` publishes its binaries, Homebrew formula, and
   `hyprlayer-server-bin` AUR package under that tag, requiring every platform.
   An app release with an unchanged server publishes none of them; the bundled binary
   is still rebuilt, at the same version.

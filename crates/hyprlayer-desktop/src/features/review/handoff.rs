@@ -523,7 +523,7 @@ impl Render for GoalCard {
                 .text_color(t.ink_dim)
                 .child(icon(face.icon.0, Size::Xs))
                 .child(tracked("goal-card-title", div().relative()).child(face.title))
-                // Tauri's ghost Button inherits the line's dim ink.
+                // Ghost button inherits the line's dim ink.
                 .children(buttons.into_iter().map(|b| b.text_color(t.ink_dim)));
         }
         let handoff: Vec<_> = match self.handing_off(cx) {

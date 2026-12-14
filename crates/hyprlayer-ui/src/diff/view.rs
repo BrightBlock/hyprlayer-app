@@ -30,7 +30,7 @@ use crate::type_scale::{Type, Typed as _};
 /// GPUI text has no tab stops, so tabs become spaces to the next one.
 const TAB: usize = 4;
 const GUTTER: f32 = 16.;
-/// `@codemirror/merge`'s change gutter, which Tauri leaves at its light-theme colours.
+/// Diff change gutter colors.
 const BAR: f32 = 2.;
 const GROUP: &str = "diff-line";
 
@@ -526,7 +526,7 @@ impl DiffView {
                 .child(number.map(|n| n.to_string()).unwrap_or_default())
         });
         let (accent, accent_ink) = (t.accent, t.accent_ink);
-        // Tauri's unified view puts its comment gutter on the modified side only.
+        // Unified view puts its comment gutter on the modified side only.
         let offered = n <= self.commentable[side_ix(side)] && !(unified && side == Side::Original);
         let add = self.on_add.clone().map(|on_add| {
             if !offered {

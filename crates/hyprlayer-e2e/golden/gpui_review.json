@@ -286,7 +286,7 @@
             "bgAccent": true,
             "fgDark": true
           },
-          "guard": "disabled primary submit button uses Tauri accent and dark ink",
+          "guard": "disabled primary submit button uses accent fill and dark ink",
           "ok": true
         }
       ],

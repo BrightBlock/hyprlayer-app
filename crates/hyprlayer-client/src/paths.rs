@@ -1,4 +1,4 @@
-//! The per-identifier dirs the shell resolves, as Tauri's `app.path()` does, so every
+//! The per-identifier profile directories (matching 0.9.x installs), so every
 //! client of one identifier derives the same socket, `hosts.json` and `client-id`.
 
 use std::path::PathBuf;

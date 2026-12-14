@@ -241,7 +241,7 @@ fn gpui_account() {
         json!({ "escape": gone, "button": toggled, "outside": outside }),
     );
 
-    j.step("app chords run while the popover holds focus, as Tauri's window listener does");
+    j.step("app chords run while the popover holds focus");
     let before = sidebar(&shell.dump());
     let sidebar_ran = chord_while_open(&mut shell, "view.toggleProjectSidebar", |d| {
         sidebar(d) != before

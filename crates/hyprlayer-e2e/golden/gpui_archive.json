@@ -57,7 +57,7 @@
           "ok": true
         }
       ],
-      "step": "the board's header has no Archived button, as Tauri's; quick settings lists them"
+      "step": "the board's header has no Archived button; quick settings lists them"
     },
     {
       "guards": [

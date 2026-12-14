@@ -384,7 +384,7 @@ fn gpui_quick_settings() {
             "gearOpen": qs(&d)["expanded"],
         }),
     );
-    j.step("icons, muted text, input placeholders and shadows match Tauri");
+    j.step("icons, muted text, input placeholders and shadows match design tokens");
     let (
         asset_stroke_15,
         icon_xs_18,

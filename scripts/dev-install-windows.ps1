@@ -112,6 +112,13 @@ if ($Uninstall) {
       if (Test-Path $p) { RemoveWithRetry $p }
     }
   }
+  $oldDir = Join-Path $Prefix 'Hyprlayer-Dev-GPUI'
+  $oldShortcut = Join-Path $StartMenu 'Hyprlayer Dev GPUI.lnk'
+  if (Test-Path $oldDir) {
+    StopProcessesUnder $oldDir
+    RemoveWithRetry $oldDir
+  }
+  if (Test-Path $oldShortcut) { RemoveWithRetry $oldShortcut }
   foreach ($p in @($Manifest, $Stamp, (Join-Path $CacheDir 'installed'))) {
     if (Test-Path $p) { Remove-Item -Force $p }
   }
@@ -319,7 +326,7 @@ foreach ($pair in @(@('hyprlayer-native.exe', $exe), @('hyprlayer-server.exe', (
   Remove-Item "$target.old" -Force -ErrorAction SilentlyContinue
   if (Test-Path "$target.old") { Warn "$target is running; the old exe is parked at $target.old and clears on the next run" }
 }
-$iconSrc = if (Test-Path 'packaging\desktop\icons\icon.ico') { 'packaging\desktop\icons\icon.ico' } else { 'src-tauri\icons\icon.ico' }
+$iconSrc = 'packaging\desktop\icons\icon.ico'
 Copy-Item -Force $iconSrc $icon
 
 New-Item -Force -Path $aumidKey | Out-Null

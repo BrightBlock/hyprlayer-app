@@ -497,7 +497,7 @@ impl Navigation {
 
     /// Off the Library its own sync follows nothing, as `Root.tsx` mounts `LibrarySyncButton`
     /// only there: an off-page read that recovers would auto-sync a project nobody is looking at.
-    /// The status bar's form keeps following the shown project, which is Tauri's app-wide hook.
+    /// Keeps the status bar form tracking the shown project.
     pub(crate) fn pause_library_sync(&mut self, cx: &mut Context<Self>) {
         if self.route != Route::Library {
             if let Some(page) = self.library.page.clone() {

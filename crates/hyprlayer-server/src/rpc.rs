@@ -3,7 +3,7 @@
 //! methods on `RpcClient`. It lives here rather than in `hyprlayer-proto`
 //! because its types are core's (ADR-0009, Phase 2 note).
 //!
-//! Arguments mirror the Tauri command's; results are the core service's own
+//! Arguments mirror the RPC wire contract; results are the core service's own
 //! DTOs where one exists, or one of the mirror structs below where the desktop
 //! used to assemble the view itself.
 

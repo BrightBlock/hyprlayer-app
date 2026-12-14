@@ -165,7 +165,7 @@ fn gpui_workspace_extras() {
     let (on, _) = shell.wait(SETTLE, |d| lead(d)["remoteControl"] == json!(true));
     let waiting = hover_tips(&mut shell, "lead-dock-remote");
     j.guard(
-        "off, then on with no link yet, in Tauri's words",
+        "off, then on with no link yet, with the expected status copy",
         docked
             && on
             && off == ["Turn on Remote Control to reach this Lead from the Claude app"]
@@ -374,7 +374,7 @@ fn gpui_workspace_extras() {
     );
 
     j.step(
-        "the scripts dock's buttons carry Tauri's titles, docked at the bottom and on the right",
+        "the scripts dock's buttons carry the expected titles, docked at the bottom and on the right",
     );
     shell.chord("terminal.open");
     let (opened, _) = shell.wait(SETTLE, |d| painted(d, "scripts-dock:minimize"));
@@ -393,7 +393,7 @@ fn gpui_workspace_extras() {
         ("scripts-dock:minimize", &["Minimize to sidebar"]),
         ("scripts-dock:position", &["Dock to right sidebar"]),
         ("scripts-dock:new-terminal", &["New terminal"]),
-        // Disabled with no output: Tauri's `disabled:pointer-events-none` shows no title.
+        // Disabled with no output shows no hover title.
         ("scripts-dock:clear", &[]),
         ("scripts-dock:run", &[]),
         ("scripts-dock:options", &["Script options"]),
@@ -426,7 +426,7 @@ fn gpui_workspace_extras() {
     let run_titled =
         compact.len() == 1 && compact[0].starts_with("Run (") && compact[0].ends_with(')');
     j.guard(
-        "minimize, position, new terminal, clear, Run and options read as Tauri's",
+        "minimize, position, new terminal, clear, Run and options carry the expected labels",
         bottom_ok
             && ran
             && clear == ["Clear output"]

@@ -473,7 +473,7 @@ fn gpui_add_project() {
         json!({ "route": d["shell"]["route"], "pushed": has_branch(&sandbox, &renamed, "main") }),
     );
 
-    j.step("Enter in the stalled panel's name submits the form again, as Tauri's does");
+    j.step("Enter in the stalled panel's name submits the form again");
     shell.click("projects-add");
     shell.wait(SETTLE, |d| painted(d, "add-mode-create"));
     shell.click("add-mode-create");

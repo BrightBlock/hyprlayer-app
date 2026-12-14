@@ -698,7 +698,7 @@ fn gpui_lead_ask() {
             && notified(d).len() > from
     });
     let posted = notified_since(&d, from);
-    // Tauri's leadNoteBridge and agentControlBridge both take it: strip note and notification.
+    // Both the Lead strip note and desktop notification handle it.
     j.guard(
         "the Lead's own notify_user reaches the dock's strip and posts once",
         noted

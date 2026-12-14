@@ -61,7 +61,7 @@
           "ok": true
         }
       ],
-      "step": "a second Fix CI goes to the live Revise session, as Tauri's Ship tab holds it"
+      "step": "a second Fix CI goes to the live Revise session in the Ship tab"
     },
     {
       "guards": [

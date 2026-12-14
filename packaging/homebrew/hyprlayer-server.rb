@@ -1,6 +1,6 @@
 # Formula, not a cask: this is a CLI-shaped binary, not an .app bundle.
 # Lives in BrightBlock/homebrew-tap. The version, both sha256 values and the
-# launchd plist body are substituted by scripts/release-local.sh, which takes
+# launchd plist body are substituted by `cargo xtask release`, which takes
 # the plist from packaging/launchd/ so the two can never drift. Placeholders
 # are spelled only where they are substituted, never in prose -- a mention in
 # a comment would be rewritten too.

@@ -699,7 +699,7 @@ impl DocDetail {
             .min_h_0()
             .flex()
             .flex_col()
-            // The doc scroller keeps its scrollbar's width in Tauri's edit mode too.
+            // Keep consistent scrollbar width in edit mode too.
             .when(self.gutter, |el| el.mr(zpx(8.0)))
             .child(
                 self.column(memory).flex_1().min_h_0().child(tracked(

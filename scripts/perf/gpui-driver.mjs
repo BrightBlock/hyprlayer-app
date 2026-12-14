@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Runs a perf scenario against the GPUI client over its drive bridge and writes the client report
-// the Tauri probe writes. The client is built with `--features perf-probe`.
+// Writes the perf probe CSV. The client is built with `--features perf-probe`.
 // Env: HYPRLAYER_PERF_SCENARIO (file), HYPRLAYER_PERF_REPORT, HYPRLAYER_PERF_PHASE_DIR,
 // HYPRLAYER_PERF_BIGFILE, HYPRLAYER_PERF_TERMINALS (csv), PERF_DATA_DIR (the client's data dir),
 // PERF_FIXTURE (fixture.json).

@@ -77,7 +77,7 @@ pub fn lock(path: &Path) {
     let _ = Cmd::new("security").arg("lock-keychain").arg(path).read();
 }
 
-/// Takes the release keychain off the search list, where an earlier release (Tauri's, or one killed
+/// Takes the release keychain off the search list, where an earlier release (or one killed
 /// before its cleanup) can have left it. Returns whether it was there.
 pub fn unlist(path: &Path) -> Result<bool> {
     let me = path.to_string_lossy().to_string();

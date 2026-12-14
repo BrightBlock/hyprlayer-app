@@ -346,7 +346,7 @@ impl Navigation {
         self.fail(&shown, cx);
     }
 
-    /// The workstream's focused tab, which Tauri reads at send time, not at open.
+    /// The workstream's focused tab, resolved at send time rather than at dialog open.
     fn focused_tab(&self, view: &WorkstreamView) -> TabPlace {
         let tab = self
             .state
@@ -532,7 +532,7 @@ impl Navigation {
         );
     }
 
-    /// Launches after the tab shows, as Tauri's start command spawns its launch.
+    /// Launches the session after its tab is shown.
     fn launch_prompt_session(
         &mut self,
         name: String,

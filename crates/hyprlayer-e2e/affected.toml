@@ -160,7 +160,6 @@
 # outside the Rust tiers
 "scripts/gpui-fonts.py" = []
 "scripts/perf/*" = []
-"scripts/live-upgrade/*" = []
 "scripts/desktop/*" = []
 "scripts/dev-install*" = []
 "scripts/check-server-compat.golden.txt" = []

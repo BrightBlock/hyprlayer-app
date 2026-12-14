@@ -362,7 +362,7 @@ fn gaps(cx: &mut TestAppContext, outer: gpui::Bounds<gpui::Pixels>, t: &Value) -
     ])
 }
 
-/// Tauri's 8px inset in `outer`, the grid fitted to the box it leaves, and what no whole cell
+/// The 8px inset in `outer`, the grid fitted to the box it leaves, and what no whole cell
 /// fills split evenly each way. `uneven` and `uneven_rows` say the box leaves over 1px across and
 /// down, so a grid left at the inset's corner would fail.
 fn padded(cx: &mut TestAppContext, outer: gpui::Bounds<gpui::Pixels>, t: &Value) -> Value {
@@ -507,7 +507,7 @@ fn gpui_terminal() {
     let body = pane_body(&mut cx, &dump).expect("the pane is painted");
     let pad = padded(&mut cx, body, t);
     j.guard(
-        "the grid fits inside Tauri's 8px inset, centred: left gap equals right, top equals bottom",
+        "the grid fits inside the 8px inset, centred: left gap equals right, top equals bottom",
         holds(&pad),
         pad,
     );
@@ -1238,7 +1238,7 @@ while :; do sleep 600 & wait $!; done
     );
 
     // xterm's own keydown handler takes Escape, writes it to the PTY and stops the event, so the
-    // Tauri app's window-level `useEscape` never runs: the drawer stays open and the program hears.
+    // Window-level Escape never runs while the terminal has focus: the drawer stays open and the program hears.
     j.step("Escape in a focused terminal reaches the program and leaves an open drawer alone");
     let shell_pty = text(
         tab(&cx.read(|cx| desktop.read(cx).dump(cx)), 5),
@@ -1613,7 +1613,7 @@ while :; do sleep 600 & wait $!; done
     j.step(
         "scripts.run opens the dock on Run and starts it; the bar, the tab and the port show it",
     );
-    // Off macOS the focused shell takes ctrl+r (xterm's reverse search), as in Tauri; Run/Stop stands in.
+    // Off macOS the focused shell takes ctrl+r (reverse search); Run/Stop stands in.
     let run_or_stop = |cx: &mut TestAppContext| {
         if cfg!(target_os = "macos") {
             chord(cx, any, "scripts.run");

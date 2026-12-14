@@ -1,4 +1,4 @@
-//! First run through the GPUI shell: Help starts it, each of Tauri's nine steps finds its control,
+//! First run through the GPUI shell: Help starts it, each of the nine walkthrough steps finds its control,
 //! the Lead step sends a real message, and Esc, Resume, Start over and Skip tour keep or end its place.
 //! Needs `--features gpui`.
 
@@ -143,7 +143,7 @@ fn gpui_tour() {
         json!({ "active": active(&d), "anchored": tour(&d)["view"]["anchored"] }),
     );
     j.guard(
-        "first run is Tauri's nine steps, with none skipped",
+        "first run walks all nine steps, with none skipped",
         tour(&d)["firstRun"]["stepIds"]
             == json!([
                 "fr.intro",
@@ -353,7 +353,7 @@ fn gpui_tour() {
     };
     let (titled, d) = shell.wait(SETTLE, named);
     j.guard(
-        "the agent's tab takes the title the server gave its session, as Tauri's does",
+        "the agent's tab takes the title the server gave its session",
         titled,
         json!({ "title": active_tab(&d).map(|(t, _)| t["title"].clone()) }),
     );

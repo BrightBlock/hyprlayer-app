@@ -34,7 +34,7 @@ pub enum Effect {
         #[serde(skip_serializing_if = "Option::is_none")]
         browser: Option<String>,
     },
-    /// Tauri's `play_sound`.
+    /// Plays a named notification sound.
     Sound,
     Notify {
         title: String,
@@ -274,7 +274,7 @@ fn post(
     })
 }
 
-/// tauri-plugin-opener's `open_path(path, with)`: an app name on macOS, a program elsewhere.
+/// Opens `path` with an optional target (`with`): an app name on macOS, a program elsewhere.
 fn open_with(path: &Path, app: &str) -> Command {
     let mut command = if cfg!(target_os = "macos") {
         let mut open = Command::new("/usr/bin/open");

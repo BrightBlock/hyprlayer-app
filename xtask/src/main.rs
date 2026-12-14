@@ -75,7 +75,7 @@ cargo xtask [--dry-run] <command>
   release-notes <version> [--windows-signed] [asset]...
       Prints the GitHub release body: changelog.json's entry, then how to install each asset.
   sign-updater <file>...
-      Minisigns each file with the updater key into <file>.sig, as `tauri signer sign` does.
+      Minisigns each file with the updater key into <file>.sig.
   help
       This, and the variables below.
 
@@ -316,8 +316,8 @@ fn run(raw: Vec<String>) -> Result<()> {
         }
         "sign-updater" => {
             args.only(&[])?;
-            let key = publish::updater_key()?;
-            let password = config::env("TAURI_SIGNING_PRIVATE_KEY_PASSWORD").unwrap_or_default();
+            let key = publish::updater_key(&config.dir)?;
+            let password = config::env("HYPRLAYER_UPDATER_KEY_PASSWORD").unwrap_or_default();
             args.words[1..].iter().try_for_each(|f| {
                 let file = Path::new(f);
                 files::write(

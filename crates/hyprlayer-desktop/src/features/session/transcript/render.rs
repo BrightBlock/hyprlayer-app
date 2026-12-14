@@ -179,7 +179,7 @@ impl Render for Transcript {
         if !held_below {
             self.queued = queued;
         }
-        // The reply's last paragraph keeps its 12px `my-3` in Tauri; markdown drops it in the row.
+        // Keep 12px bottom margin below the reply's last paragraph.
         if ends_on_reply && !held_below && last_row_at == children.len().checked_sub(1) {
             children.push(div().h(zpx(12.)).into_any_element());
         }

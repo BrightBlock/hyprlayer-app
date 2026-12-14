@@ -1,14 +1,13 @@
-//! The Windows self-update, on the Tauri updater's installer contract so one `installer.nsi`
-//! serves both: the setup waits for `$INSTDIR\Hyprlayer.exe` to exit, installs, records the
-//! outcome in `update-result.txt` and relaunches the app.
+//! The Windows self-update, on the installer contract shared with 0.9.x installs so one
+//! `installer.nsi` serves every upgrade: the setup waits for `$INSTDIR\Hyprlayer.exe` to exit,
+//! installs, records the outcome in `update-result.txt` and relaunches the app.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use super::{names, UpdateError};
 
-/// Passive (progress, no prompts), relaunch when done, and update in place: Tauri's own
-/// `/P /R /UPDATE`.
+/// Passive (progress, no prompts), relaunch when done, and update in place: `/P /R /UPDATE`.
 const ARGS: [&str; 3] = ["/P", "/R", "/UPDATE"];
 
 /// Starts `setup` so it outlives this process, which must quit next: the installer waits up to

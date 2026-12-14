@@ -2,7 +2,7 @@
 //! own workstream stays off the board, the columns share the width as `PipelineBoard`'s do, the
 //! expanded Lead chat's status bar carries the Lead's session controls, sessions and scripts, Send
 //! anyway past another client's Lead turn leaves no New from line, a card opens a tab only for a
-//! working session, a restore and a first open get Tauri's first tabs, a waiting Lead gets its
+//! working session, a restore and a first open get the default first tabs, a waiting Lead gets its
 //! own card, a card weighs its PTY agents as `useFleet` does, and a first open attaches an
 //! agent-spawned PTY.
 //! Needs `--features gpui`.

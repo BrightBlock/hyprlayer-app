@@ -1,6 +1,6 @@
 //! The faces `src/index.css` and the Settings font pickers name, embedded so no platform depends
 //! on installed fonts.
-//! `scripts/gpui-fonts.py` builds them from the upstream files behind Tauri's @fontsource packages.
+//! `scripts/gpui-fonts.py` builds them from upstream fontsource TTFs.
 //! Each family carries a `Hyprlayer` prefix so a system-installed face of the same name can't win.
 
 use std::borrow::Cow;

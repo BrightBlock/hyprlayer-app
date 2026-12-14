@@ -29,7 +29,7 @@ actions!(
     [Hide, HideOthers, ShowAll, Minimize, Zoom, ToggleFullScreen]
 );
 
-/// Not the window-state plugin's `.window-state.json`: the Tauri app owns that one.
+/// Window geometry file stored in the profile config dir.
 const WINDOW_STATE: &str = "native-window.json";
 
 /// A compositor rule or launcher's `StartupWMClass` tells the builds apart. A throwaway profile
@@ -62,7 +62,7 @@ pub fn init(cx: &mut App) {
     crate::features::register(cx);
 }
 
-/// Tauri's `antialiased` turns off font smoothing. A volatile `AppleFontSmoothing = 0` stops GPUI's
+/// Disables subpixel font smoothing on macOS: a volatile `AppleFontSmoothing = 0` stops GPUI's
 /// glyph dilation without writing to disk; CoreGraphics' own smoothing only honours a persisted one.
 #[cfg(target_os = "macos")]
 fn unsmooth_fonts() {
@@ -299,7 +299,7 @@ fn with_active_window(cx: &mut App, f: impl FnOnce(&mut Window)) {
     }
 }
 
-/// The Tauri menu's items that have a feature behind them yet; Save arrives with its own. Quit and
+/// Native menu items currently wired to actions; Quit and
 /// the logs' items are `features::system`'s, which binds the quit chord.
 fn bind(cx: &mut App) {
     cx.on_action(|_: &Hide, cx| cx.hide());
@@ -351,7 +351,7 @@ fn bind(cx: &mut App) {
     ]);
 }
 
-/// Where the webview's lights sit at `zoom`: Tauri insets them by `TRAFFIC_LIGHTS` × zoom, which
+/// macOS traffic-light inset at `zoom`, scaling by `TRAFFIC_LIGHTS` × zoom, which
 /// grows AppKit's title bar container by 20px a step, so their top moves 20px a step from 11.
 pub fn traffic_lights(zoom: f32) -> gpui::Point<gpui::Pixels> {
     point(px(18.0 * zoom), px(11.0 + 20.0 * (zoom - 1.0)))

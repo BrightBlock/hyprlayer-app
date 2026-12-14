@@ -30,7 +30,7 @@
               "fr.report"
             ]
           },
-          "guard": "first run is Tauri's nine steps, with none skipped",
+          "guard": "first run walks all nine steps, with none skipped",
           "ok": true
         }
       ],
@@ -201,7 +201,7 @@
           "evidence": {
             "title": "Goal E2E"
           },
-          "guard": "the agent's tab takes the title the server gave its session, as Tauri's does",
+          "guard": "the agent's tab takes the title the server gave its session",
           "ok": true
         }
       ],

@@ -695,7 +695,7 @@ fn gpui_agent_tab() {
             })
     };
     let (seeded, _) = shell.wait(SETTLE, |d| agent(d, 1));
-    // A focused terminal consumes Ctrl+T on Linux, as xterm does in Tauri; + opens the engine menu.
+    // A focused terminal consumes Ctrl+T on Linux; + opens the engine menu.
     let requested = if cfg!(target_os = "macos") {
         shell.chord("tab.new").1
     } else {
@@ -1028,7 +1028,7 @@ fn gpui_agent_tab() {
         }),
     );
 
-    // `isTerminalShell` comes first in Tauri, so a shell tab stays one however its key reads.
+    // A shell tab stays a shell tab regardless of how its key reads.
     let shell_key = format!("shell@{terminal}");
     let spec = TabSpec {
         kind: "terminal".into(),

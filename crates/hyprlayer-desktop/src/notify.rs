@@ -1,7 +1,8 @@
 //! Desktop notifications behind one blocking `send`: `UNUserNotificationCenter` on macOS,
-//! notify-rust elsewhere. Call it off the foreground; the reply can take seconds.
+//! WinRT `ToastNotificationManager` on Windows, and `notify-rust` on Linux. Call it off the
+//! foreground; the reply can take seconds.
 
-/// Why a notification was not posted; `Denied` is Tauri's `permission_denied`.
+/// Why a notification was not posted (`Denied` means OS permission was refused).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refused {
     Denied,
@@ -224,7 +225,31 @@ mod imp {
 
 #[cfg(windows)]
 mod imp {
+    use windows::{
+        core::HSTRING,
+        Data::Xml::Dom::XmlDocument,
+        UI::Notifications::{ToastNotification, ToastNotificationManager},
+    };
+
     use super::Refused;
+
+    const POWERSHELL_AUMID: &str =
+        r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe";
+
+    fn escape_xml(text: &str) -> String {
+        text.chars()
+            .fold(String::with_capacity(text.len()), |mut out, ch| {
+                match ch {
+                    '&' => out.push_str("&amp;"),
+                    '<' => out.push_str("&lt;"),
+                    '>' => out.push_str("&gt;"),
+                    '"' => out.push_str("&quot;"),
+                    '\'' => out.push_str("&apos;"),
+                    _ => out.push(ch),
+                }
+                out
+            })
+    }
 
     pub fn send(
         identifier: &str,
@@ -235,20 +260,34 @@ mod imp {
         if let (Some(ws), Ok(mut intent)) = (workstream_id, super::INTENT.lock()) {
             *intent = Some((ws.to_string(), std::time::Instant::now()));
         }
-        let mut toast = notify_rust::Notification::new();
-        toast.summary(title).body(body);
-        // Windows drops a toast whose AUMID nothing registered, so a build no installer
-        // registered sends it as notify-rust's default (PowerShell's).
-        let registered = windows_registry::CLASSES_ROOT
+        // Windows drops a toast whose AUMID nothing registered, so an unregistered build falls back
+        // to PowerShell's AUMID.
+        let aumid = if windows_registry::CLASSES_ROOT
             .open(format!(r"AppUserModelId\{identifier}"))
-            .is_ok();
-        if registered {
-            toast.app_id(identifier);
-        }
-        toast
-            .show()
-            .map(|_| ())
-            .map_err(|e| Refused::Failed(e.to_string()))
+            .is_ok()
+        {
+            identifier
+        } else {
+            POWERSHELL_AUMID
+        };
+        let xml = format!(
+            r#"<toast duration="short"><visual><binding template="ToastGeneric"><text id="1">{}</text><text id="2"></text><text id="3">{}</text></binding></visual><audio silent="true"/></toast>"#,
+            escape_xml(title),
+            escape_xml(body),
+        );
+        let doc = XmlDocument::new().map_err(|e| Refused::Failed(e.to_string()))?;
+        doc.LoadXml(&HSTRING::from(xml))
+            .map_err(|e| Refused::Failed(e.to_string()))?;
+        let toast = ToastNotification::CreateToastNotification(&doc)
+            .map_err(|e| Refused::Failed(e.to_string()))?;
+        let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(aumid))
+            .map_err(|e| Refused::Failed(e.to_string()))?;
+        notifier
+            .Show(&toast)
+            .map_err(|e| Refused::Failed(e.to_string()))?;
+        // Give WinRT a moment to hand the toast off before the calling task finishes.
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        Ok(())
     }
 }
 

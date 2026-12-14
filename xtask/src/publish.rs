@@ -174,36 +174,34 @@ fn sig(file: &Path) -> PathBuf {
     PathBuf::from(format!("{}.sig", file.display()))
 }
 
-pub fn updater_key_path() -> PathBuf {
-    env("TAURI_SIGNING_PRIVATE_KEY_PATH")
+pub fn updater_key_path(config_dir: &Path) -> PathBuf {
+    env("HYPRLAYER_UPDATER_KEY_PATH")
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(
-                env("HOME")
-                    .or_else(|| env("USERPROFILE"))
-                    .unwrap_or_default(),
-            )
-            .join(".tauri/hyprlayer_updater.key")
-        })
+        .unwrap_or_else(|| config_dir.join("hyprlayer_updater.key"))
 }
 
-/// The updater key's text, without the newline an editor adds: the file at TAURI_SIGNING_PRIVATE_KEY_PATH
-/// (default ~/.tauri/hyprlayer_updater.key), or TAURI_SIGNING_PRIVATE_KEY, which holds the key or a path to it.
-pub fn updater_key() -> Result<String> {
-    updater_key_text().map(|k| k.trim().to_string())
+/// The updater key's text, without the newline an editor adds: the file at HYPRLAYER_UPDATER_KEY_PATH
+/// (default <config dir>/hyprlayer_updater.key), or HYPRLAYER_UPDATER_KEY, which holds the key or a path to it.
+pub fn updater_key(config_dir: &Path) -> Result<String> {
+    updater_key_text(config_dir).map(|k| k.trim().to_string())
 }
 
-fn updater_key_text() -> Result<String> {
+fn updater_key_text(config_dir: &Path) -> Result<String> {
     match (
-        env("TAURI_SIGNING_PRIVATE_KEY_PATH"),
-        env("TAURI_SIGNING_PRIVATE_KEY"),
+        env("HYPRLAYER_UPDATER_KEY_PATH"),
+        env("HYPRLAYER_UPDATER_KEY"),
     ) {
         (None, Some(key)) if Path::new(&key).is_file() => Ok(std::fs::read_to_string(key)?),
         (None, Some(key)) => Ok(key),
         _ => {
-            let path = updater_key_path();
-            std::fs::read_to_string(&path)
-                .with_context(|| format!("no updater key at {}", path.display()))
+            let path = updater_key_path(config_dir);
+            std::fs::read_to_string(&path).with_context(|| {
+                format!(
+                    "no updater key at {} (move hyprlayer_updater.key into {}, or set HYPRLAYER_UPDATER_KEY_PATH)",
+                    path.display(),
+                    config_dir.display()
+                )
+            })
         }
     }
 }
@@ -240,8 +238,8 @@ fn base64_decode(text: &str) -> Option<Vec<u8>> {
         .ok()
 }
 
-/// What `tauri signer sign` writes for `file`: a minisign signature over its BLAKE2b-512 hash, with tauri's
-/// comments, the whole text base64'd. `key` is the tauri key file's text.
+/// Minisigns `file` over its BLAKE2b-512 hash and base64-encodes the minisign signature text.
+/// `key` is the base64-encoded minisign secret key file's text.
 pub fn minisign(key: &str, password: &str, file: &Path) -> Result<String> {
     use base64::Engine as _;
     let text = base64_decode(key.trim())
@@ -250,7 +248,7 @@ pub fn minisign(key: &str, password: &str, file: &Path) -> Result<String> {
     let secret = minisign::SecretKeyBox::from_string(&text)
         .and_then(|b| b.into_secret_key(Some(password.to_string())))
         .map_err(|e| {
-            anyhow::anyhow!("the updater key: {e} (check TAURI_SIGNING_PRIVATE_KEY_PASSWORD)")
+            anyhow::anyhow!("the updater key: {e} (check HYPRLAYER_UPDATER_KEY_PASSWORD)")
         })?;
     let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
@@ -262,7 +260,7 @@ pub fn minisign(key: &str, password: &str, file: &Path) -> Result<String> {
         &secret,
         std::io::BufReader::new(data),
         Some(&trusted),
-        Some("signature from tauri secret key"),
+        Some("signature from hyprlayer release key"),
     )
     .map_err(|e| anyhow::anyhow!("signing {}: {e}", file.display()))?;
     Ok(base64::engine::general_purpose::STANDARD.encode(signature.to_string()))
@@ -280,8 +278,8 @@ pub fn sign_updater(release: &Release) -> Result<(String, String)> {
         });
         return Ok(("<signature>".into(), "<signature>".into()));
     }
-    let key = updater_key()?;
-    let password = env("TAURI_SIGNING_PRIVATE_KEY_PASSWORD").unwrap_or_default();
+    let key = updater_key(&release.config.dir)?;
+    let password = env("HYPRLAYER_UPDATER_KEY_PASSWORD").unwrap_or_default();
     let sign = |file: &Path| -> Result<String> {
         let source = format!(
             "{} {}",
@@ -301,7 +299,7 @@ pub fn sign_updater(release: &Release) -> Result<(String, String)> {
     let setup = sign(&release.setup())?;
     let trusted = trusted_pubkey(&release.config.root).and_then(|k| key_id(&k));
     if trusted.is_none() || key_id(&tarball) != trusted || key_id(&setup) != trusted {
-        bail!("the updater key is not the one the apps trust, so none of them would install this: check TAURI_SIGNING_PRIVATE_KEY(_PATH)");
+        bail!("the updater key is not the one the apps trust, so none of them would install this: check HYPRLAYER_UPDATER_KEY(_PATH)");
     }
     Ok((tarball, setup))
 }
@@ -383,8 +381,8 @@ pub fn prepare_site(release: &Release, sigs: &(String, String)) -> Result<bool> 
     .filter(|s| !s.is_empty())
     .collect();
     let base = release.base();
-    // Tauri's updater, which reads latest.json until its users move over, fails the whole manifest on any
-    // platform without a signature string; the Linux keys are read for the notice and never installed.
+    // 0.9.x installs reading latest.json reject a manifest if any platform lacks a signature string;
+    // the Linux keys are read for the notice and never self-installed.
     let body = json!({
         "version": version,
         "notes": notes.join("\n\n"),

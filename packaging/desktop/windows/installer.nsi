@@ -1,5 +1,5 @@
-; The GPUI desktop's per-user installer. It takes over the Tauri app's install: the same dir, uninstall key and
-; updater arguments, so Tauri's updater and the GPUI updater both run it as `setup.exe /P /R /UPDATE [/ARGS ...]`.
+; The Hyprlayer desktop's per-user installer. It upgrades 0.9.x installs in place: the same dir, uninstall key
+; and updater arguments, so every version runs it as `setup.exe /P /R /UPDATE [/ARGS ...]`.
 ;   /P passive (progress only), /R relaunch when done (with /P or /S), /UPDATE an update; /ARGS is ignored.
 ; scripts/builders/windows/package-desktop.sh fills the placeholders through scripts/desktop/render.sh.
 Unicode true
@@ -23,7 +23,7 @@ RequestExecutionLevel user
 !define IDENTIFIER "@IDENTIFIER@"
 !define VERSION "@VERSION@"
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\@WINDOWS_UNINSTALL_KEY@"
-; Tauri keeps the install dir here, as the default value.
+; 0.9.x installs keep the install dir here, as the default value.
 !define PRODUCTKEY "Software\@PUBLISHER@\@PRODUCT_NAME@"
 !define AUMIDKEY "Software\Classes\AppUserModelId\@IDENTIFIER@"
 !define MARKERDIR "$LOCALAPPDATA\@WINDOWS_MARKER_DIR@"
@@ -142,7 +142,7 @@ Function .onInit
   ${IfNot} ${Errors}
     StrCpy $Update 1
   ${EndIf}
-  ; Tauri's install dir, unless /D= named another.
+  ; Existing 0.9.x install dir, unless /D= named another.
   ${If} $INSTDIR == "$LOCALAPPDATA\${PRODUCT}"
     ReadRegStr $0 HKCU "${PRODUCTKEY}" ""
     ${IfThen} $0 != "" ${|} StrCpy $INSTDIR $0 ${|}
@@ -235,7 +235,7 @@ Section Install
   WriteRegStr HKCU "${AUMIDKEY}" "DisplayName" "${PRODUCT}"
   WriteRegStr HKCU "${AUMIDKEY}" "IconUri" "$INSTDIR\${ICON}"
 
-  ; An update keeps the user's shortcuts, as Tauri's does, but points them at the new icon.
+  ; An update keeps the user's shortcuts, pointing them at the new icon.
   StrCpy $Step "shortcuts"
   ${If} $Update <> 1
   ${AndIfNot} ${FileExists} "$SMPROGRAMS\${PRODUCT}.lnk"

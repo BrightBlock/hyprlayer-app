@@ -1006,7 +1006,7 @@ fn strip(
     let tab = |key: &'static str, label: String, count: Option<String>, to: Showing| {
         let id = format!("review-tab:{key}");
         let active = showing == to;
-        // Tauri parts the two with a text space, which a flex gap overshoots.
+        // Separate with a single text space; a flex gap is wider.
         let label = match count {
             Some(_) => format!("{label}\u{a0}"),
             None => label,

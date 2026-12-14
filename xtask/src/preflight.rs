@@ -619,7 +619,7 @@ fn check_gate(ctx: &Ctx) -> Check {
                         }
                     ),
                     format!(
-                        "to have the release skip it, run `cargo xtask gate` here at {short} first: only a pass it records counts (`gate --here`, scripts/gate-tests.sh and e2e.sh record none)"
+                        "to have the release skip it, run `cargo xtask gate` here at {short} first: only a pass it records counts (`gate --here` and e2e.sh record none)"
                     ),
                 ),
                 Err(e) => fail(
@@ -966,20 +966,70 @@ fn check_notary(ctx: &Ctx) -> Check {
     }
 }
 
+fn legacy_updater_vars(config_dir: &std::path::Path) -> Vec<String> {
+    let from_file = files::read(&config_dir.join("release.env"))
+        .into_iter()
+        .flat_map(|text| {
+            text.lines()
+                .filter_map(|line| {
+                    let line = line.trim();
+                    let line = line.strip_prefix("export ").unwrap_or(line).trim_start();
+                    let (key, _) = line.split_once('=')?;
+                    let key = key.trim();
+                    key.starts_with("TAURI_SIGNING_").then(|| key.to_string())
+                })
+                .collect::<Vec<_>>()
+        });
+    let from_env = std::env::vars()
+        .map(|(k, _)| k)
+        .filter(|k| k.starts_with("TAURI_SIGNING_"));
+    let mut found: Vec<String> = from_env.chain(from_file).collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
+fn replacement_for_legacy_var(name: &str) -> &'static str {
+    match name {
+        "TAURI_SIGNING_PRIVATE_KEY" => "HYPRLAYER_UPDATER_KEY",
+        "TAURI_SIGNING_PRIVATE_KEY_PATH" => "HYPRLAYER_UPDATER_KEY_PATH",
+        "TAURI_SIGNING_PRIVATE_KEY_PASSWORD" => "HYPRLAYER_UPDATER_KEY_PASSWORD",
+        _ => "HYPRLAYER_UPDATER_KEY*",
+    }
+}
+
 fn check_updater_key(ctx: &Ctx) -> Check {
+    let legacy = legacy_updater_vars(&ctx.config.dir);
+    if !legacy.is_empty() {
+        let renames: Vec<String> = legacy
+            .iter()
+            .map(|k| format!("{k} -> {}", replacement_for_legacy_var(k)))
+            .collect();
+        return fail(
+            "updater-key",
+            format!("removed variable(s) set: {}", legacy.join(", ")),
+            format!(
+                "rename {} in {}/release.env or the environment",
+                renames.join(", "),
+                ctx.config.dir.display()
+            ),
+        );
+    }
     if !ctx.real {
         return skip("updater-key", "a dry run signs nothing");
     }
-    if env("TAURI_SIGNING_PRIVATE_KEY_PATH").is_none() && env("TAURI_SIGNING_PRIVATE_KEY").is_some()
-    {
-        return pass("updater-key", "from TAURI_SIGNING_PRIVATE_KEY");
+    if env("HYPRLAYER_UPDATER_KEY_PATH").is_none() && env("HYPRLAYER_UPDATER_KEY").is_some() {
+        return pass("updater-key", "from HYPRLAYER_UPDATER_KEY");
     }
-    let path = crate::publish::updater_key_path();
+    let path = crate::publish::updater_key_path(&ctx.config.dir);
     if !path.exists() {
         return fail(
             "updater-key",
             format!("no updater key at {}", path.display()),
-            "set TAURI_SIGNING_PRIVATE_KEY_PATH",
+            format!(
+                "move hyprlayer_updater.key into {}, or set HYPRLAYER_UPDATER_KEY_PATH",
+                ctx.config.dir.display()
+            ),
         );
     }
     let Some(pub_key) = files::read(&path.with_extension("key.pub")) else {
@@ -1000,7 +1050,7 @@ fn check_updater_key(ctx: &Ctx) -> Check {
         fail(
             "updater-key",
             format!("{}.pub is not the key the apps trust", path.display()),
-            "point TAURI_SIGNING_PRIVATE_KEY_PATH at the release's updater key",
+            "point HYPRLAYER_UPDATER_KEY_PATH at the release's updater key",
         )
     }
 }

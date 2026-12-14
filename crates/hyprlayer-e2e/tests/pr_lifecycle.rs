@@ -17,7 +17,7 @@ use hyprlayer_core::pr::MergeMethod;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
 
-/// `--ignored` alone is not enough to opt in. `scripts/release.sh` runs
+/// `--ignored` alone is not enough to opt in. `cargo xtask gate` runs
 /// `cargo nextest run --run-ignored all` as its gate, and this scenario would
 /// then open a pull request on every release and demand network plus GitHub
 /// auth on the release builder.

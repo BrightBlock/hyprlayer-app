@@ -74,10 +74,12 @@ done
 
 if [[ $UNINSTALL -eq 1 ]]; then
   step "Removing the dev install"
-  if [[ -n "$APP_BUNDLE" && -e "$APP_BUNDLE" ]]; then
-    rm -rf "$APP_BUNDLE"
-    info "removed $APP_BUNDLE"
-  fi
+  for bundle in "$APP_BUNDLE" "$APPDIR/Hyprlayer Dev.app" "$APPDIR/Hyprlayer Dev GPUI.app"; do
+    if [[ -n "$bundle" && -e "$bundle" ]]; then
+      rm -rf "$bundle"
+      info "removed $bundle"
+    fi
+  done
   rm -fv "$MANIFEST" "$STAMP" "$CACHE_DIR/installed"
   info "Kept (delete by hand if you want a clean slate):"
   info "  build cache  $CACHE_DIR"

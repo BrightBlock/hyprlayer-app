@@ -101,7 +101,7 @@ pub fn install(tarball: &Path, bundle: &Path, codesign: &dyn CodeSign) -> Result
     result
 }
 
-/// The tarball holds one `<name>.app` at its root, as Tauri's updater tarball does.
+/// The updater tarball holds one `<name>.app` at its root.
 fn unpack(tarball: &Path, staging: &Path) -> Result<PathBuf, UpdateError> {
     let output = Command::new("tar")
         .arg("-xzf")

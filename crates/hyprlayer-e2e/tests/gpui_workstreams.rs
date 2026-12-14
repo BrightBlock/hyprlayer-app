@@ -116,7 +116,7 @@ fn gpui_workstreams() {
         json!({ "centered": centered, "stayedOpen": stayed_open }),
     );
     shell.type_text("GPUI tabs");
-    // Create waits for the branch types, as Tauri's does.
+    // Create waits for the branch types to load.
     shell.wait(SETTLE, |d| {
         d["shell"]["createWorkstream"]["primary"]["enabled"] == json!(true)
     });
@@ -252,7 +252,7 @@ fn gpui_workstreams() {
 
     j.step("the scrim swallows the click, Escape closes the drawer, it follows the routes that keep it, and the rail opens it off a project page");
     // Narrow first: the Diff drawer's scrim lies over the tab strip, so a click there would
-    // reach a pill but for `.occlude()`, as Tauri's own element stops it.
+    // reach a pill without `.occlude()`.
     shell.chord("view.zoomIn");
     shell.chord("view.zoomIn");
     shell.chord("tab.new");

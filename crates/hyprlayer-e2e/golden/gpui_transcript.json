@@ -26,7 +26,7 @@
           "ok": true
         }
       ],
-      "step": "a short transcript sits in Tauri's column: 90% of the pane less its 20px padding, centred, 20px under the tab strip"
+      "step": "a short transcript sits in the centred column: 90% of the pane less its 20px padding, 20px under the tab strip"
     },
     {
       "guards": [
@@ -47,7 +47,7 @@
           "ok": true
         }
       ],
-      "step": "a user message has Tauri's toolbar: copy, rewind and its time"
+      "step": "a user message has the message toolbar: copy, rewind and its time"
     },
     {
       "guards": [
@@ -97,7 +97,7 @@
             "expected": 287.0,
             "height": 287.0
           },
-          "guard": "a row of h1-h4, each over a one-line paragraph, is as tall as Tauri lays it out",
+          "guard": "a row of h1-h4, each over a one-line paragraph, matches expected markdown layout height",
           "ok": true
         },
         {
@@ -107,7 +107,7 @@
               "tableRowHover": false
             }
           },
-          "guard": "hovering a table's body row lights nothing: Tauri's table has no row hover",
+          "guard": "hovering a table's body row lights nothing: markdown tables have no row hover",
           "ok": true
         },
         {
@@ -121,7 +121,7 @@
           "ok": true
         }
       ],
-      "step": "an assistant reply's markdown keeps Tauri's .md metrics"
+      "step": "an assistant reply's markdown keeps the .md metrics"
     },
     {
       "guards": [
@@ -168,7 +168,7 @@
             "message": "Rewound the transcript only",
             "tone": "warn"
           },
-          "guard": "the rewind's warning is a warn toast with Tauri's title and body",
+          "guard": "the rewind's warning is a warn toast with the expected title and body",
           "ok": true
         }
       ],
@@ -258,7 +258,7 @@
           "ok": true
         }
       ],
-      "step": "a plan card's click to preview hint needs 340px of content, as Tauri's @container measures it"
+      "step": "a plan card's click to preview hint needs 340px of content width"
     },
     {
       "guards": [
@@ -274,7 +274,7 @@
           "ok": true
         }
       ],
-      "step": "a final assistant message leaves Tauri's 12px more under it than a final user message"
+      "step": "a final assistant message leaves 12px more under it than a final user message"
     },
     {
       "guards": [
@@ -412,7 +412,7 @@
           "ok": true
         }
       ],
-      "step": "the slash menu's row under the pointer is its active row, as Tauri's onMouseEnter makes it"
+      "step": "the slash menu's row under the pointer becomes its active row on hover"
     },
     {
       "guards": [

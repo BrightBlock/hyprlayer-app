@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use hyprlayer_client::client_identity::TAURI_CLIENT_ID;
+use hyprlayer_client::client_identity::LEGACY_CLIENT_ID;
 use hyprlayer_models::ReleaseNotes;
 use serde::{Deserialize, Serialize};
 
@@ -53,9 +53,9 @@ impl ReleaseNotesStore {
     pub fn load(config_dir: &Path, io: &Io) -> Self {
         let path = config_dir.join(FILE);
         let (state, stored) = persist::load(&path);
-        // The Tauri app keeps its seen version inside its webview, so on a profile it ran on only
-        // its client id says this is an upgrade.
-        let stored_at_launch = stored || config_dir.join(TAURI_CLIENT_ID).exists();
+        // 0.9.x installs kept their seen version outside this file, so on a profile they ran on
+        // only their client id says this is an upgrade.
+        let stored_at_launch = stored || config_dir.join(LEGACY_CLIENT_ID).exists();
         Self {
             state,
             open: None,
