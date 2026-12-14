@@ -8,8 +8,8 @@ use std::time::Duration;
 use hyprlayer_core::lead::LEAD_SCRATCH_ENV;
 use hyprlayer_core::runtime::agent_control::truncate_last_reply;
 use hyprlayer_models::{
-    AgentSignal, AgentTask, ClaudeWorktreeAnswer, ClaudeWorktreeEvent, LeadWriteScope, PlanStep,
-    TOOL_TARGET_CHARS,
+    AgentSignal, AgentTask, ClaudeWorktreeAnswer, ClaudeWorktreeEvent, LeadWriteScope,
+    PermissionDecision, PlanStep, TOOL_TARGET_CHARS,
 };
 use serde_json::Value;
 
@@ -20,6 +20,8 @@ use crate::shell::{self, Command, Item, KEYWORDS, Part, Script, Simple, Word, is
 const REPORT_BUDGET: Duration = Duration::from_millis(500);
 /// Leaves 30 s of claude's 120 s `WorktreeCreate` timeout for the local fallback.
 const CREATE_BUDGET: Duration = Duration::from_secs(90);
+/// Above the server's hold limit and below the hook timeout claude's settings give it.
+const HOLD_BUDGET: Duration = Duration::from_secs(595);
 const PROMPT_BYTES: usize = 2 * 1024;
 /// The server keeps a reply whole for `wait_agent` and cuts its own copy for lists and desktops.
 const HOOK_REPLY_BYTES: usize = 1024 * 1024;
@@ -80,10 +82,24 @@ pub async fn run_hook(engine: HookEngine, event: Option<String>) -> i32 {
         let _ = read_stdin();
         return allow_driven_switch(PathBuf::from(socket), token).await;
     }
-    let Some(signal) = read_stdin().and_then(|raw| trim(&raw, engine, event)) else {
+    let raw = read_stdin();
+    let Some(signal) = raw.as_deref().and_then(|raw| trim(raw, engine, event)) else {
         ack();
         return 0;
     };
+    if let Some(format) = decision_format(engine, &signal.event) {
+        let input = raw
+            .as_deref()
+            .and_then(|raw| serde_json::from_slice::<Value>(raw).ok())
+            .and_then(|payload| payload.get("tool_input").cloned())
+            .unwrap_or(Value::Null);
+        let held = hold(PathBuf::from(socket), token, signal, input);
+        if let Ok(Some(decision)) = tokio::time::timeout(HOLD_BUDGET, held).await {
+            let _ = writeln!(std::io::stdout(), "{}", format(&decision));
+        }
+        ack();
+        return 0;
+    }
     let _ = tokio::time::timeout(REPORT_BUDGET, report(PathBuf::from(socket), token, signal)).await;
     ack();
     0
@@ -95,6 +111,45 @@ async fn report(socket: PathBuf, token: String, signal: AgentSignal) {
     };
     drop(client.take_events());
     let _ = client.report_agent_signal(token, signal).await;
+}
+
+/// How an engine's permission hook hands back a spawner's decision; `None` for an event whose
+/// hook can't decide its ask, which the server only folds.
+fn decision_format(engine: HookEngine, event: &str) -> Option<fn(&PermissionDecision) -> String> {
+    match (engine, event) {
+        (HookEngine::Claude, "PermissionRequest") => Some(claude_decision),
+        _ => None,
+    }
+}
+
+fn claude_decision(decision: &PermissionDecision) -> String {
+    let behavior = if decision.allow { "allow" } else { "deny" };
+    let mut verdict = serde_json::json!({ "behavior": behavior });
+    if let Some(message) = &decision.message {
+        verdict["message"] = Value::String(message.clone());
+    }
+    serde_json::json!({ "hookSpecificOutput": {
+        "hookEventName": "PermissionRequest",
+        "decision": verdict,
+    } })
+    .to_string()
+}
+
+/// Reports a permission ask and waits for a spawner's decision on it; `None` leaves the dialog
+/// to whoever answers it on screen.
+async fn hold(
+    socket: PathBuf,
+    token: String,
+    signal: AgentSignal,
+    input: Value,
+) -> Option<PermissionDecision> {
+    let client = RpcClient::connect_socket(&socket).await.ok()?;
+    drop(client.take_events());
+    client
+        .hold_agent_permission(token, signal, input)
+        .await
+        .ok()
+        .flatten()
 }
 
 /// Allows only a switch the status bar is driving; silence leaves the user's own switches to claude.

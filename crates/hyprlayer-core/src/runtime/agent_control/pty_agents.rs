@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use hyprlayer_models::{
-    AgentCaller, AgentSignal, AgentStatusReport, AgentTask, PermissionMode, PlanStep, PtyAgent,
-    PtyAgentState, PtyAgentStatus, RuntimeEvent, TaskProgress, UiRequest,
+    AgentCaller, AgentSignal, AgentStatusReport, AgentTask, PermissionDecision, PermissionMode,
+    PlanStep, PtyAgent, PtyAgentState, PtyAgentStatus, RuntimeEvent, TaskProgress, UiRequest,
 };
 use tokio::sync::broadcast;
 
@@ -16,6 +16,7 @@ use super::TokenGuard;
 use super::claude_tasks::ClaudeTaskTail;
 use super::codex_remote::CodexRemote;
 use super::links::AgentLinks;
+use super::permission_holds::{self, HeldAsk, Hold};
 use super::pty_controls::{
     codex_dialog, codex_open_elsewhere, codex_ready, covered, folder_trust, footer_mode, ready,
 };
@@ -110,6 +111,8 @@ struct Entry {
     trailing: bool,
     /// An agent's paste the hooks haven't acknowledged yet; until then the agent reads as working.
     prompt_owed_until: Option<Instant>,
+    /// Permission hooks held open for a spawner's decision, oldest first.
+    holds: Vec<Hold>,
     /// At a prompt it shows before its first turn, as its folder-trust one: the state the prompt
     /// covers, which an answer goes back to.
     startup_prompt: Option<PtyAgentState>,
@@ -261,6 +264,8 @@ pub(crate) struct PtySnapshot {
     pub prompt_owed: bool,
     /// The tools whose asks are open, oldest first.
     pub asks: Vec<String>,
+    /// The oldest permission ask a hook holds open, which a decision answers without the screen.
+    pub held: Option<HeldAsk>,
     pub session: Arc<PtySession>,
     pub screen: Option<Arc<Screen>>,
     pub input: Arc<tokio::sync::Mutex<()>>,
@@ -487,6 +492,7 @@ impl PtyAgents {
                 emitted_at: None,
                 trailing: false,
                 prompt_owed_until: None,
+                holds: Vec::new(),
                 startup_prompt: None,
                 title_busy: false,
                 title_tries: 0,
@@ -588,6 +594,11 @@ impl PtyAgents {
                 reply: e.reply.clone().or_else(|| e.agent.last_reply.clone()),
                 prompt_owed,
                 asks: e.asks.iter().map(|(tool, _)| tool.clone()).collect(),
+                held: e
+                    .holds
+                    .iter()
+                    .find(|h| h.live())
+                    .map(|h| h.ask_view.clone()),
                 session: e.session.clone(),
                 screen: e.screen.clone(),
                 input: e.input.clone(),
@@ -783,6 +794,42 @@ impl PtyAgents {
         let before = entry.agent.clone();
         close_ask(entry);
         self.publish(entry, terminal_id, &before);
+    }
+
+    /// Holds a permission hook open on the ask the agent shows now; `None` unless it asks.
+    pub(crate) fn hold_permission(
+        &self,
+        terminal_id: &str,
+        tool: String,
+        input: serde_json::Value,
+    ) -> Option<(String, tokio::sync::oneshot::Receiver<PermissionDecision>)> {
+        let mut entries = lock(&self.entries);
+        let entry = entries
+            .get_mut(terminal_id)
+            .filter(|e| asking(e.agent.state))?;
+        let (hold, decided) = Hold::open(entry.ask, tool, input);
+        let id = hold.id().to_string();
+        entry.holds.push(hold);
+        Some((id, decided))
+    }
+
+    /// Hands `decision` to the hook holding `id`; `false` once the hook or the ask is gone.
+    pub(crate) fn decide(&self, terminal_id: &str, id: &str, decision: PermissionDecision) -> bool {
+        let mut entries = lock(&self.entries);
+        let Some(entry) = entries.get_mut(terminal_id) else {
+            return false;
+        };
+        let Some(at) = entry.holds.iter().position(|h| h.id() == id) else {
+            return false;
+        };
+        entry.holds.remove(at).decide(decision)
+    }
+
+    /// The hook holding `id` stopped waiting.
+    pub(crate) fn release_hold(&self, terminal_id: &str, id: &str) {
+        if let Some(entry) = lock(&self.entries).get_mut(terminal_id) {
+            entry.holds.retain(|h| h.id() != id);
+        }
     }
 
     /// The ask a codex app-server's approval request arrived in.
@@ -982,6 +1029,11 @@ impl PtyAgents {
             &mut entry.finished_task_ids,
             signal,
         );
+        let finished = (signal.event == "PostToolUse")
+            .then_some(signal.tool_name.as_deref())
+            .flatten();
+        let asking_in = asking(entry.agent.state).then_some(entry.ask);
+        permission_holds::settle(&mut entry.holds, asking_in, finished);
         // A new conversation is titled from its own first prompt.
         if before.title.is_some() && entry.agent.title.is_none() {
             entry.title_tries = 0;

@@ -14,6 +14,7 @@ mod leads;
 pub(crate) mod links;
 pub(crate) mod notices;
 mod opencode_store;
+pub(crate) mod permission_holds;
 pub mod prompts;
 pub mod pty_agents;
 pub mod pty_controls;
@@ -31,7 +32,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use hyprlayer_models::goal::GoalCheck;
 use hyprlayer_models::{
     AgentCaller, AgentControlLevel, AgentSignal, AgentStatusReport, AgentWhoami, ArchiveReport,
-    Harness, PermissionMode, RevealTarget, RuntimeEvent, Session, SessionOrigin, UiRequest,
+    Harness, PermissionDecision, PermissionMode, RevealTarget, RuntimeEvent, Session,
+    SessionOrigin, UiRequest,
 };
 
 use super::HyprlayerRuntime;
@@ -703,6 +705,38 @@ impl AgentControlService<'_> {
             }
             _ => tracing::debug!("ignored a status report: its token names no PTY agent"),
         }
+    }
+
+    /// A permission hook's signal, folded, then held until a spawner decides the ask or the agent
+    /// moves past it; `None` leaves the engine's own dialog to whoever answers it.
+    pub async fn hold_permission(
+        &self,
+        token: &str,
+        signal: &AgentSignal,
+        input: serde_json::Value,
+    ) -> Option<PermissionDecision> {
+        let Some(AgentCaller::Terminal { terminal_id }) =
+            self.runtime.agent_tokens.lookup(token).map(|i| i.caller)
+        else {
+            self.report_signal(token, signal);
+            return None;
+        };
+        let agents = &self.runtime.pty_agents;
+        let before = agents.snapshot(&terminal_id).map(|s| s.agent.state);
+        agents.apply(&terminal_id, signal);
+        let tool = signal.tool_name.clone().unwrap_or_default();
+        let held = agents.hold_permission(&terminal_id, tool, input);
+        // After the hold opens, so a notice of this ask reads it.
+        if let Some(before) = before {
+            notices::on_pty_signal(self.runtime, &terminal_id, before, signal);
+        }
+        let (id, decided) = held?;
+        let decision = tokio::time::timeout(permission_holds::HOLD_LIMIT, decided)
+            .await
+            .ok()
+            .and_then(Result::ok);
+        agents.release_hold(&terminal_id, &id);
+        decision
     }
 
     /// Whether the bar is switching this token's claude right now, so its `PreModelSwitch` hook skips the dialog.

@@ -79,10 +79,10 @@ use hyprlayer_core::{
 use hyprlayer_models::{
     AgentSignal, AgentStatusReport, AgentWhoami, ArchiveReport, ChildWorkstream,
     ClaudeWorktreeAnswer, ClaudeWorktreeEvent, HostStats, LeadMemoryRequest, LeadQueueItem,
-    LeadView, LeadWriteScope, MessageDelivery, PendingPrompt, PromptAnswer, PtyAgent,
-    PtyControlOutcome, RevealTarget, ScreenPrompt, ScriptRuntime, SessionRev, SessionTurns,
-    SpawnPtyAgentRequest, SpawnSessionRequest, SpawnedAgent, TerminalTheme, WaitOutcome, WaitUntil,
-    Wake, WakeCondition,
+    LeadView, LeadWriteScope, MessageDelivery, PendingPrompt, PermissionDecision, PromptAnswer,
+    PtyAgent, PtyControlOutcome, RevealTarget, ScreenPrompt, ScriptRuntime, SessionRev,
+    SessionTurns, SpawnPtyAgentRequest, SpawnSessionRequest, SpawnedAgent, TerminalTheme,
+    WaitOutcome, WaitUntil, Wake, WakeCondition,
 };
 use hyprlayer_proto::WireError;
 use serde::{Deserialize, Serialize};
@@ -383,6 +383,7 @@ hyprlayer_proto::commands! {
     ReportAgentSignal: report_agent_signal(token: String, signal: AgentSignal) -> ();
     ReportAgentStatus: report_agent_status(token: String, report: AgentStatusReport) -> ();
     ModelSwitchPending: model_switch_pending(token: String) -> bool;
+    HoldAgentPermission: hold_agent_permission(token: String, signal: AgentSignal, input: serde_json::Value) -> Option<PermissionDecision>;
     ClaudeWorktree: claude_worktree(token: String, event: ClaudeWorktreeEvent) -> ClaudeWorktreeAnswer;
     PtyAgentSetModel: pty_agent_set_model(terminal_id: String, model: String) -> PtyControlOutcome;
     PtyAgentSetEffort: pty_agent_set_effort(terminal_id: String, effort: String) -> ();

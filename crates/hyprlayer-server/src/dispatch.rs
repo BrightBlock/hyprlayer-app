@@ -99,10 +99,10 @@ use hyprlayer_core::{
 use hyprlayer_models::{
     AgentControlLevel, AgentSignal, AgentStatusReport, AgentWhoami, ArchiveReport, ChildWorkstream,
     ClaudeWorktreeAnswer, ClaudeWorktreeEvent, ClientRef, HostStats, LeadMemoryRequest,
-    LeadQueueItem, LeadView, LeadWriteScope, MessageDelivery, PendingPrompt, PromptAnswer,
-    PtyAgent, PtyControlOutcome, RevealTarget, ScreenPrompt, ScriptRuntime, SessionRev,
-    SessionTurns, SpawnPtyAgentRequest, SpawnSessionRequest, SpawnedAgent, TerminalTheme,
-    WaitOutcome, WaitUntil, Wake, WakeCondition,
+    LeadQueueItem, LeadView, LeadWriteScope, MessageDelivery, PendingPrompt, PermissionDecision,
+    PromptAnswer, PtyAgent, PtyControlOutcome, RevealTarget, ScreenPrompt, ScriptRuntime,
+    SessionRev, SessionTurns, SpawnPtyAgentRequest, SpawnSessionRequest, SpawnedAgent,
+    TerminalTheme, WaitOutcome, WaitUntil, Wake, WakeCondition,
 };
 use hyprlayer_proto::{StaleTranscript, WireError};
 
@@ -2547,6 +2547,19 @@ impl Dispatch for Server {
     ) -> Result<(), WireError> {
         self.runtime.agent_control().report_status(&token, report);
         Ok(())
+    }
+
+    async fn hold_agent_permission(
+        &self,
+        token: String,
+        signal: AgentSignal,
+        input: serde_json::Value,
+    ) -> Result<Option<PermissionDecision>, WireError> {
+        Ok(self
+            .runtime
+            .agent_control()
+            .hold_permission(&token, &signal, input)
+            .await)
     }
 
     async fn model_switch_pending(&self, token: String) -> Result<bool, WireError> {

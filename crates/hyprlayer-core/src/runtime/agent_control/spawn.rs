@@ -1102,7 +1102,8 @@ impl AgentControlService<'_> {
         interrupt_turn(&self.runtime.pty_agents, terminal_id, &target.session).await
     }
 
-    /// The PTY agent's screen as plain text: its last `lines` lines, at most 500.
+    /// The PTY agent's screen as plain text: its last `lines` lines, at most 500, as drawn, so a
+    /// line a TUI redraws in place (a countdown) reads once.
     pub async fn read_terminal(
         &self,
         identity: &AgentIdentity,
@@ -1112,7 +1113,11 @@ impl AgentControlService<'_> {
         let target = self.pty_target(identity, terminal_id).await?;
         let lines = lines.clamp(1, READ_LINES_CAP) as usize;
         let cols = target.session.size().1.into();
-        Ok(text::tail(&target.session.scrollback_bytes(), cols, lines))
+        Ok(target
+            .session
+            .screen()
+            .text_tail(lines)
+            .unwrap_or_else(|| text::tail(&target.session.scrollback_bytes(), cols, lines)))
     }
 
     /// `wait_session` over a hooked PTY agent's folded state.
