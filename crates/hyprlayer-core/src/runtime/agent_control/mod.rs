@@ -259,6 +259,7 @@ impl AgentControlService<'_> {
     }
 
     /// Refuses unless `target_id`, a session or terminal, was spawned at any depth by the caller (or is it, with `or_self`).
+    /// The project's sitting Lead also owns what any earlier Lead row of the project spawned.
     pub async fn check_descendant(
         &self,
         identity: &AgentIdentity,
@@ -269,6 +270,10 @@ impl AgentControlService<'_> {
         if or_self && me == target_id {
             return Ok(());
         }
+        let seat = match identity.lead {
+            true => self.seat_leads(&identity.caller).await?,
+            false => HashSet::new(),
+        };
         let (db, links, target) = (
             self.runtime.db.clone(),
             self.runtime.agent_links.clone(),
@@ -284,7 +289,7 @@ impl AgentControlService<'_> {
                         .and_then(|s| s.spawn_parent().map(str::to_string)),
                 };
                 match parent {
-                    Some(parent) if parent == me => return Ok(true),
+                    Some(parent) if parent == me || seat.contains(&parent) => return Ok(true),
                     Some(parent) => current = parent,
                     None => return Ok(false),
                 }
