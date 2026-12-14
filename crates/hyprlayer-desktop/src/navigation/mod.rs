@@ -177,6 +177,13 @@ pub struct SignIns {
 
 impl Global for SignIns {}
 
+/// What `lead.open` restores on its way back: the route is the top of `back`, which the board
+/// was pushed over, and the focused tab is the one the Lead's expand may have moved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LeadReturn {
+    tab: Option<(String, u32)>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
     Home,
@@ -386,6 +393,9 @@ pub struct Navigation {
     page_scroll: gpui::ScrollHandle,
     pub route: Route,
     back: Vec<Route>,
+    /// The page `lead.open` left for the board, which its next press returns to. Any other
+    /// route change, or collapsing the dock by hand, forgets it.
+    pub(crate) lead_return: Option<LeadReturn>,
     pub state: HostState,
     store: ClientState,
     pub appearance: Appearance,
@@ -772,6 +782,7 @@ impl Navigation {
             page_scroll: gpui::ScrollHandle::new(),
             route: Route::Home,
             back: Vec::new(),
+            lead_return: None,
             state,
             store,
             appearance,
@@ -1086,6 +1097,7 @@ impl Navigation {
     /// Every route write, so each one sets `refocus`.
     fn set_route(&mut self, route: Route, cx: &mut Context<Self>) -> Route {
         self.refocus = true;
+        self.lead_return = None;
         if let Some(id) = route.item().filter(|id| self.route.item() != Some(*id)) {
             self.route_read = self.workstreams.read(cx).fetches();
             // Only a read started from here on can say the item is gone.
@@ -1934,17 +1946,58 @@ impl Navigation {
         cx.notify();
     }
 
-    fn on_lead_open(&mut self, _: &LeadOpen, _: &mut Window, cx: &mut Context<Self>) {
+    /// The Lead's chat lives in the board's dock. On the board the shortcut toggles it; from
+    /// elsewhere in the project it brings the board up expanded, and its next press goes back.
+    fn on_lead_open(&mut self, _: &LeadOpen, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.route.project_path().map(str::to_string) else {
             return;
         };
-        let Some(lead) = self.lead_for(&path, cx) else {
+        if self
+            .lead_for(&path, cx)
+            .and_then(|l| l.session_id)
+            .is_none()
+        {
             return;
-        };
-        if let (Some(ws), Some(session)) = (lead.workstream_id, lead.session_id) {
-            self.go(Route::workstream(&path, &ws), cx);
-            self.select_agent_tab(&ws, &session, "Lead Engineer", cx);
         }
+        let expanded = matches!(
+            self.lead_dock.read(cx).phase(),
+            DockPhase::Open | DockPhase::Growing
+        );
+        match (self.route.item(), self.lead_return.take()) {
+            (None, Some(from)) if expanded => {
+                self.lead_go(DockEvent::Minimize, window, cx);
+                self.go_back(cx);
+                if let Some((ws, tab)) = from.tab {
+                    self.tabs(&ws).focus_tab(tab);
+                    self.tabs_rev += 1;
+                    self.save();
+                }
+            }
+            (None, _) if expanded => self.lead_go(DockEvent::Minimize, window, cx),
+            (None, _) => self.open_lead_chat(window, cx),
+            (Some(_), _) => {
+                let tab = self
+                    .current_tabs()
+                    .and_then(|(ws, t)| Some((ws.to_string(), *t.active.get(&t.focused)?)));
+                let board = Route::project(&path);
+                self.go(board.clone(), cx);
+                if self.route == board {
+                    self.lead_return = Some(LeadReturn { tab });
+                    self.open_lead_chat(window, cx);
+                }
+            }
+        }
+    }
+
+    fn open_lead_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.lead_panel_hidden {
+            self.set_lead_panel_hidden(false, cx);
+        }
+        let props = self.lead_dock_props();
+        self.lead_dock.update(cx, |d, cx| {
+            d.sync(props, cx);
+            d.open_chat(window, cx);
+        });
     }
 
     /// Every write to `drawer`, stamping it when it opens. Switching an open drawer's side does

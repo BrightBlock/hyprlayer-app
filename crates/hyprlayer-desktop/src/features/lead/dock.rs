@@ -565,6 +565,15 @@ impl LeadDockView {
         }
     }
 
+    /// Expands the chat as the header's chevron does; an already open chat takes focus instead.
+    pub(crate) fn open_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dock.phase == DockPhase::Open {
+            self.dock.focus_chat = true;
+            return self.focus_chat_if_ready(window, cx);
+        }
+        self.lead_go(DockEvent::Expand, window, cx);
+    }
+
     /// Board height less the docked dock's: where the sliding panel's top starts or ends.
     fn measure_rise(&self) -> f32 {
         (self.dock.board_height.get() - self.dock.dock_height.get()).max(0.0)
@@ -630,6 +639,9 @@ impl LeadDockView {
                     if let Some(expanded) = persist_expanded {
                         n.state.lead.set_expanded(&project, expanded);
                         n.save();
+                    }
+                    if persist_expanded == Some(false) {
+                        n.lead_return = None;
                     }
                     if focus_nav {
                         gpui::Focusable::focus_handle(n, cx).focus(window, cx);
