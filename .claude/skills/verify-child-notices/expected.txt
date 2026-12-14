@@ -2,18 +2,27 @@ PASS ChildTurnEnds.TypeOK
 PASS ChildTurnEnds.NoticeOnce
 PASS ChildTurnEnds.NoCutNotice
 PASS ChildTurnEnds.NoStaleHalt
+PASS ChildTurnEnds.NoWaitedNotice
+PASS ChildTurnEnds-expiry.TypeOK
+PASS ChildTurnEnds-expiry.NoticeOnce
+PASS ChildTurnEnds-expiry.NoCutNotice
+PASS ChildTurnEnds-expiry.NoStaleHalt
+FAIL ChildTurnEnds-expiry.NoWaitedNotice # broken variant: the code before finding 14 (a wait's hand-over expired after WAIT_GRACE, so a notice queued to the spawner's turn end came anyway)
 PASS ChildTurnEnds-grace.TypeOK
 PASS ChildTurnEnds-grace.NoticeOnce
 PASS ChildTurnEnds-grace.NoCutNotice
 FAIL ChildTurnEnds-grace.NoStaleHalt    # broken variant: the code before finding 4 (WAIT_GRACE covered a turn no wait returned)
+PASS ChildTurnEnds-grace.NoWaitedNotice
 PASS ChildTurnEnds-old.TypeOK
 PASS ChildTurnEnds-old.NoticeOnce
 FAIL ChildTurnEnds-old.NoCutNotice      # broken variant: the code before the fixes (finding 5)
 FAIL ChildTurnEnds-old.NoStaleHalt      # broken variant: findings 1-3
+PASS ChildTurnEnds-old.NoWaitedNotice
 PASS ChildTurnEnds-waits.TypeOK
 PASS ChildTurnEnds-waits.NoticeOnce
 PASS ChildTurnEnds-waits.NoCutNotice
 PASS ChildTurnEnds-waits.NoStaleHalt
+PASS ChildTurnEnds-waits.NoWaitedNotice
 PASS ChildRelays.TypeOK
 PASS ChildRelays.RelayClosesWithAsk
 PASS ChildRelays.NoEarlyWithdraw

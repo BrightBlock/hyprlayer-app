@@ -3,7 +3,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 
 use hyprlayer_models::session::{Question, QuestionAnswers};
 use hyprlayer_models::{
@@ -12,7 +11,6 @@ use hyprlayer_models::{
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
-use tokio::time::Instant;
 
 use super::AgentControlService;
 use super::prompts::shown_prompt;
@@ -28,13 +26,38 @@ use crate::runtime::sessions::wake::open_background_tasks;
 use crate::runtime::shutdown::TrackedTask;
 use crate::store::SessionLogEntry;
 
-/// A wait that just returned already handed its caller the turn's end.
-const WAIT_GRACE: Duration = Duration::from_secs(3);
 const REPLY_CHARS: usize = 8_000;
 
-/// `(child, waiter)` → live waits, and when the last one that saw the child idle returned, with
-/// the last turn it handed over.
-type Waits = HashMap<(String, String), (usize, Option<(Instant, ChildTurn)>)>;
+/// `(child, hearer)` → the turn ends that reached the hearer.
+type Waits = HashMap<(String, String), Told>;
+
+/// Kept past the child's end, until its last queued notice is settled: that notice must find
+/// the turn its spawner already got.
+#[derive(Default)]
+struct Told {
+    live_waits: usize,
+    /// The newest turn that reached the hearer, by a wait that returned the child idle or by its
+    /// own notice, and with it every one before: a child's notices go out in turn order, each
+    /// after the one before it (`Place`).
+    newest: Option<ChildTurn>,
+    /// The child exited or was killed.
+    gone: bool,
+}
+
+impl Told {
+    fn reached(&self, turn: ChildTurn) -> bool {
+        self.live_waits > 0 || self.newest.is_some_and(|told| told.covers(turn))
+    }
+
+    fn tell(&mut self, turn: ChildTurn) {
+        self.newest = Some(self.newest.map_or(turn, |was| was.newest(turn)));
+    }
+
+    /// Nothing it holds can still drop a notice.
+    fn spent(&self, line_open: bool) -> bool {
+        self.live_waits == 0 && (self.newest.is_none() || (self.gone && !line_open))
+    }
+}
 
 /// A child's turn, as a wait tells turns apart: a session's by when it opened (`closed_turn`),
 /// a terminal's by its count.
@@ -51,6 +74,13 @@ impl ChildTurn {
             (ChildTurn::Opened(returned), ChildTurn::Opened(opened)) => opened <= returned,
             (ChildTurn::Count(handed), ChildTurn::Count(count)) => count <= handed,
             _ => false,
+        }
+    }
+
+    fn newest(self, other: ChildTurn) -> ChildTurn {
+        match self.covers(other) {
+            true => self,
+            false => other,
         }
     }
 }
@@ -140,18 +170,40 @@ impl Awaiting {
 
 impl Drop for Awaiting {
     fn drop(&mut self) {
-        if let Some(entry) = self.notices.lock().get_mut(&self.key) {
-            entry.0 = entry.0.saturating_sub(1);
+        if let Some(told) = self.notices.lock().get_mut(&self.key) {
+            told.live_waits = told.live_waits.saturating_sub(1);
             if let Some(handed) = self.handed {
-                entry.1 = Some((Instant::now(), handed));
+                told.tell(handed);
             }
         }
     }
 }
 
 impl ChildNotices {
+    /// Every `(child, hearer)` entry left holds something a notice may still need. Locks
+    /// `awaited`, then `lines`; nothing locks them the other way round.
     fn lock(&self) -> MutexGuard<'_, Waits> {
-        locked(&self.awaited)
+        let mut waits = locked(&self.awaited);
+        let mut lines = locked(&self.lines);
+        lines.retain(|_, newest| matches!(newest.try_recv(), Err(TryRecvError::Empty)));
+        waits.retain(|(child, _), told| !told.spent(lines.contains_key(child)));
+        waits
+    }
+
+    /// `child` exited or was killed: its entries go once its last queued notice is settled.
+    pub(crate) fn child_gone(&self, child: &str) {
+        self.lock()
+            .iter_mut()
+            .filter(|((of, _), _)| of == child)
+            .for_each(|(_, told)| told.gone = true);
+    }
+
+    /// After a lag: a child whose end the worker missed counts as gone.
+    fn keep_children(&self, alive: impl Fn(&str) -> bool) {
+        self.lock()
+            .iter_mut()
+            .filter(|((child, _), _)| !alive(child))
+            .for_each(|(_, told)| told.gone = true);
     }
 
     /// The next place in `child`'s line. Take it where the notice is raised, before any await.
@@ -279,7 +331,7 @@ impl ChildNotices {
 
     pub(crate) fn awaiting(self: &Arc<Self>, child: &str, waiter: &str) -> Awaiting {
         let key = (child.to_string(), waiter.to_string());
-        self.lock().entry(key.clone()).or_default().0 += 1;
+        self.lock().entry(key.clone()).or_default().live_waits += 1;
         Awaiting {
             notices: self.clone(),
             key,
@@ -287,18 +339,25 @@ impl ChildNotices {
         }
     }
 
-    /// The end of `turn` reaches `waiter` through a wait: one still running, or one that just
-    /// returned it.
-    pub(crate) fn awaited(&self, child: &str, waiter: &str, turn: ChildTurn) -> bool {
-        let mut awaited = self.lock();
-        awaited.retain(|_, (live, ended)| {
-            *live > 0 || ended.is_some_and(|(at, _)| at.elapsed() < WAIT_GRACE)
-        });
-        awaited
-            .get(&(child.to_string(), waiter.to_string()))
-            .is_some_and(|(live, ended)| {
-                *live > 0 || ended.is_some_and(|(_, handed)| handed.covers(turn))
-            })
+    /// The end of `turn` reached `hearer` already, or reaches it through a wait still running:
+    /// a wait that returned it, or its own notice.
+    pub(crate) fn awaited(&self, child: &str, hearer: &str, turn: ChildTurn) -> bool {
+        self.lock()
+            .get(&(child.to_string(), hearer.to_string()))
+            .is_some_and(|told| told.reached(turn))
+    }
+
+    /// Takes on telling `hearer` the end of `turn`, once: false when it reached it already.
+    fn tell_turn(&self, child: &str, hearer: &str, turn: ChildTurn) -> bool {
+        let mut waits = self.lock();
+        let told = waits
+            .entry((child.to_string(), hearer.to_string()))
+            .or_default();
+        if told.reached(turn) {
+            return false;
+        }
+        told.tell(turn);
+        true
     }
 }
 
@@ -377,6 +436,50 @@ impl NoticeGuard {
                 .child_notices
                 .awaited(session_id, spawner_id, ChildTurn::Opened(*turn)),
             NoticeGuard::AskSettled { ask } => rt.child_notices.unread_settle(ask),
+        }
+    }
+
+    /// Takes on telling a turn end's notice right before it is sent: false when its turn reached
+    /// the spawner already, by a wait or by another notice. Any other notice is told as it is.
+    pub(crate) fn claim(&self, rt: &HyprlayerRuntime) -> bool {
+        match self {
+            NoticeGuard::PtyIdle {
+                terminal_id,
+                spawner_id,
+                turn,
+            } => rt
+                .child_notices
+                .tell_turn(terminal_id, spawner_id, ChildTurn::Count(*turn)),
+            NoticeGuard::SessionIdle {
+                session_id,
+                spawner_id,
+                turn,
+            } => rt
+                .child_notices
+                .tell_turn(session_id, spawner_id, ChildTurn::Opened(*turn)),
+            _ => true,
+        }
+    }
+
+    /// The same notice, heard by `hearer` in its spawner's place: what reached the spawner never
+    /// reached it.
+    pub(crate) fn heard_by(self, hearer: &str) -> NoticeGuard {
+        match self {
+            NoticeGuard::PtyIdle {
+                terminal_id, turn, ..
+            } => NoticeGuard::PtyIdle {
+                terminal_id,
+                spawner_id: hearer.to_string(),
+                turn,
+            },
+            NoticeGuard::SessionIdle {
+                session_id, turn, ..
+            } => NoticeGuard::SessionIdle {
+                session_id,
+                spawner_id: hearer.to_string(),
+                turn,
+            },
+            guard => guard,
         }
     }
 
@@ -517,6 +620,7 @@ async fn on_event(
             | SessionState::SpawnFailed
             | SessionState::Crashed => {
                 rt.child_notices.drop_halt(&session_id);
+                rt.child_notices.child_gone(&session_id);
                 children.remove(&session_id);
             }
             SessionState::Starting | SessionState::Idle => {}
@@ -526,6 +630,11 @@ async fn on_event(
             working: true,
             ..
         } => children.entry(session_id).or_default().working = true,
+        RuntimeEvent::PtyAgentChanged {
+            terminal_id,
+            state: PtyAgentState::Exited,
+            ..
+        } => rt.child_notices.child_gone(&terminal_id),
         RuntimeEvent::SessionRevised {
             session_id,
             working: false,
@@ -570,6 +679,13 @@ async fn resync(rt: &HyprlayerRuntime, children: &mut HashMap<String, Child>) {
     };
     let live: HashSet<String> = active.into_iter().map(|a| a.session.id).collect();
     children.retain(|id, _| live.contains(id));
+    rt.child_notices.keep_children(|child| {
+        live.contains(child)
+            || rt
+                .pty_agents
+                .snapshot(child)
+                .is_some_and(|now| now.agent.state != PtyAgentState::Exited)
+    });
     for id in live {
         notice_asks(rt, children, &id).await;
         withdraw_dead_relays(rt, &id).await;

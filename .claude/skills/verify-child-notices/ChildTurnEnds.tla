@@ -22,10 +22,13 @@ CONSTANTS
   MaxRestarts,  \* server restarts
   Old,          \* TRUE: the code before the fixes, a broken variant (halting stamped now_ms()
                 \* after is_idle, for any caller; take_halt matched by time)
-  OldGrace      \* TRUE: the code before finding 4's fix, a broken variant (a wait's grace
+  OldGrace,     \* TRUE: the code before finding 4's fix, a broken variant (a wait's grace
                 \* covered any turn end, not just the ones it handed)
+  OldExpiry     \* TRUE: the code before finding 14's fix, a broken variant (what a wait handed
+                \* was forgotten after WAIT_GRACE, before a queued notice was delivered)
 
 Turns == 1..MaxTurns
+Max(a, b) == IF a >= b THEN a ELSE b
 Kinds == {"interrupt", "message", "kill"}
 None == 0
 
@@ -41,10 +44,12 @@ VARIABLES
   hpc,         \* the halting call: "none", "stamp", "act", "settle", "send"
   hkind, hwho,
   wlive,       \* a wait is running (awaited's live count)
-  grace,       \* a wait returned an idle child less than WAIT_GRACE ago: the last turn then
-               \* ended (it handed that turn's end), or 0
+  grace,       \* the newest turn that reached the spawner, by a wait that returned the child
+               \* idle or by its notice, or 0 (`Told::newest`; OldExpiry: a wait's, for
+               \* WAIT_GRACE only)
   pending,     \* turns whose notice was handed to notify_spawner_guarded, not yet delivered
   heard,       \* notices the spawner read, per turn
+  late,        \* turns whose notice the spawner read after a wait had handed them over
   ended,       \* turns that ended
   cut,         \* turns the spawner's own interrupt or kill ended
   claimed,     \* turns a spawner's halting saw running (it meant to cut them)
@@ -54,19 +59,19 @@ VARIABLES
   halts, waits, idles, lags, restarts
 
 vars == <<clock, working, live, turn, interrupt, q, halted, wch, hpc, hkind, hwho,
-          wlive, grace, pending, heard, ended, cut, claimed, handed, lagged,
+          wlive, grace, pending, heard, late, ended, cut, claimed, handed, lagged,
           byRestart, halts, waits, idles, lags, restarts>>
 
-ghosts == <<heard, ended, cut, claimed, handed, lagged, byRestart>>
+ghosts == <<heard, late, ended, cut, claimed, handed, lagged, byRestart>>
 
 \* SessionRevised: `c` is closed_turn, the turn this revision closed (handle_event_inner reads
 \* turn_started_at before close_turn), or None.
 Rev(w, t, c) == [k |-> "rev", w |-> w, at |-> clock + 1, t |-> t, c |-> c]
 Exit(t) == [k |-> "exit", w |-> FALSE, at |-> clock + 1, t |-> t, c |-> None]
 
-\* ChildNotices::awaited, asked about the end of turn t: a live wait, or one that returned idle
-\* within WAIT_GRACE. The grace covers only the turns that opened before the wait returned
-\* (ChildTurn: a session's opening time, a terminal's count). OldGrace: any turn end.
+\* ChildNotices::awaited, asked about the end of turn t: a live wait, or one that returned idle.
+\* It covers only the turns that opened before the wait's last look (ChildTurn: a session's
+\* opening time, a terminal's count). OldGrace: any turn end.
 Awaited(t) == wlive \/ (grace /= 0 /\ (OldGrace \/ t <= grace))
 
 Init ==
@@ -74,7 +79,7 @@ Init ==
   /\ q = <<>> /\ halted = None /\ wch = "none"
   /\ hpc = "none" /\ hkind = "interrupt" /\ hwho = "spawner"
   /\ wlive = FALSE /\ grace = 0 /\ pending = {}
-  /\ heard = [t \in Turns |-> 0] /\ ended = {} /\ cut = {} /\ claimed = {}
+  /\ heard = [t \in Turns |-> 0] /\ late = {} /\ ended = {} /\ cut = {} /\ claimed = {}
   /\ handed = {} /\ lagged = {} /\ byRestart = {}
   /\ halts = 0 /\ waits = 0 /\ idles = 0 /\ lags = 0 /\ restarts = 0
 
@@ -100,7 +105,7 @@ EndTurn ==
   /\ ended' = ended \cup {turn}
   /\ cut' = IF interrupt = "spawner" THEN cut \cup {turn} ELSE cut
   /\ UNCHANGED <<live, turn, halted, wch, hpc, hkind, hwho, wlive, grace, pending,
-                 heard, claimed, handed, lagged, byRestart, halts, waits, idles, lags, restarts>>
+                 heard, late, claimed, handed, lagged, byRestart, halts, waits, idles, lags, restarts>>
 
 \* A commit while idle still announces a revision, with working: false.
 IdleCommit ==
@@ -121,7 +126,7 @@ HaltBegin(who, kind) ==
   /\ hpc' = IF working /\ Old THEN "stamp" ELSE "act"
   /\ claimed' = IF working /\ who = "spawner" THEN claimed \cup {turn} ELSE claimed
   /\ UNCHANGED <<clock, working, live, turn, interrupt, q, halted, wch, wlive, grace,
-                 pending, heard, ended, cut, handed, lagged, byRestart, waits, idles, lags,
+                 pending, heard, late, ended, cut, handed, lagged, byRestart, waits, idles, lags,
                  restarts>>
 
 \* Old: ChildNotices::halt stamped now_ms() after is_idle returned.
@@ -156,7 +161,7 @@ HaltAct ==
             /\ clock' = clock + 1
             /\ ended' = IF working THEN ended \cup {turn} ELSE ended
             /\ cut' = IF working /\ hwho = "spawner" THEN cut \cup {turn} ELSE cut
-  /\ UNCHANGED <<turn, wch, hkind, hwho, wlive, grace, pending, heard,
+  /\ UNCHANGED <<turn, wch, hkind, hwho, wlive, grace, pending, heard, late,
                  handed, lagged, byRestart, halts, waits, idles, lags, restarts>>
 
 \* message_session polls is_idle until the interrupted turn settles.
@@ -187,15 +192,15 @@ WaitStart ==
 \* it returns the latest reply, so it stands for every turn end before it.
 WaitReturn ==
   /\ wlive /\ ~working
-  /\ wlive' = FALSE /\ grace' = turn
+  /\ wlive' = FALSE /\ grace' = Max(grace, turn)
   /\ handed' = handed \cup ended
   /\ UNCHANGED <<clock, working, live, turn, interrupt, q, halted, wch, hpc, hkind, hwho,
-                  pending, heard, ended, cut, claimed, lagged, byRestart, halts, waits,
+                  pending, heard, late, ended, cut, claimed, lagged, byRestart, halts, waits,
                  idles, lags, restarts>>
 
-\* WAIT_GRACE passes; awaited() prunes the entry.
+\* OldExpiry: WAIT_GRACE passes and awaited() prunes the entry. The code keeps it.
 GraceEnds ==
-  /\ grace /= 0 /\ grace' = 0
+  /\ OldExpiry /\ grace /= 0 /\ grace' = 0
   /\ UNCHANGED <<clock, working, live, turn, interrupt, q, halted, wch, hpc, hkind, hwho,
                  wlive, pending, ghosts, halts, waits, idles, lags, restarts>>
 
@@ -239,18 +244,31 @@ Lag ==
   /\ lags' = lags + 1
   /\ wch' = IF live THEN wch ELSE "none"
   /\ UNCHANGED <<clock, working, live, turn, interrupt, halted, hpc, hkind, hwho, wlive,
-                 grace, pending, heard, ended, cut, claimed, handed, byRestart, halts, waits,
+                 grace, pending, heard, late, ended, cut, claimed, handed, byRestart, halts, waits,
                  idles, restarts>>
 
-\* The waiter delivers the notice once the spawner is idle; NoticeGuard::SessionIdle drops it
-\* while the spawner awaits the child.
+\* The waiter delivers the notice once the spawner is idle, often at the end of the very turn
+\* whose wait returned the child: NoticeGuard::SessionIdle drops it when a wait or an earlier
+\* notice covers its turn, and NoticeGuard::claim marks its turn as told. The child's line
+\* (Place) sends its notices oldest first, which is what lets one newest turn stand for all.
 Deliver(t) ==
-  /\ t \in pending
+  /\ t \in pending /\ \A u \in pending : t <= u
   /\ pending' = pending \ {t}
   /\ heard' = IF Awaited(t) THEN heard ELSE [heard EXCEPT ![t] = @ + 1]
+  /\ late' = IF ~Awaited(t) /\ t \in handed THEN late \cup {t} ELSE late
+  /\ grace' = IF Awaited(t) \/ OldExpiry THEN grace ELSE Max(grace, t)
   /\ UNCHANGED <<clock, working, live, turn, interrupt, q, halted, wch, hpc, hkind, hwho,
-                 wlive, grace, ended, cut, claimed, handed, lagged, byRestart, halts,
+                 wlive, ended, cut, claimed, handed, lagged, byRestart, halts,
                  waits, idles, lags, restarts>>
+
+\* ChildNotices::lock's prune: once the worker read the child's end (child_gone, or a lag's
+\* keep_children) and its line is empty, with no wait running, its entry goes.
+Prune ==
+  /\ ~OldExpiry /\ grace /= 0 /\ ~live /\ ~wlive /\ pending = {}
+  /\ \A i \in DOMAIN q : q[i].k /= "exit"
+  /\ grace' = 0
+  /\ UNCHANGED <<clock, working, live, turn, interrupt, q, halted, wch, hpc, hkind, hwho,
+                 wlive, pending, ghosts, halts, waits, idles, lags, restarts>>
 
 \* Shutdown stops the worker, then kills every session; ChildNotices is memory. The restart
 \* wake (RestartWake.tla) owns the turns it cut, and LeadNotices.tla the held rows.
@@ -263,7 +281,7 @@ Restart ==
   /\ ended' = IF working THEN ended \cup {turn} ELSE ended
   /\ working' = FALSE /\ interrupt' = "none" /\ q' = <<>> /\ halted' = None /\ wch' = "none"
   /\ hpc' = "none" /\ wlive' = FALSE /\ grace' = 0 /\ pending' = {}
-  /\ UNCHANGED <<clock, live, turn, hkind, hwho, heard, cut, claimed, handed, lagged,
+  /\ UNCHANGED <<clock, live, turn, hkind, hwho, heard, late, cut, claimed, handed, lagged,
                  halts, waits, idles, lags>>
 
 Quiet == q = <<>> /\ pending = {} /\ hpc = "none" /\ ~wlive
@@ -274,7 +292,7 @@ Next ==
   \/ StartTurn \/ EndTurn \/ IdleCommit
   \/ \E who \in Halters, kind \in Kinds : HaltBegin(who, kind)
   \/ HaltStamp \/ HaltAct \/ HaltSettle \/ HaltSend
-  \/ WaitStart \/ WaitReturn \/ GraceEnds
+  \/ WaitStart \/ WaitReturn \/ GraceEnds \/ Prune
   \/ WorkerStep \/ Lag \/ Restart
   \/ \E t \in Turns : Deliver(t)
   \/ Done
@@ -301,5 +319,10 @@ NoCutNotice == \A t \in cut : heard[t] = 0
 NoStaleHalt ==
   Quiet =>
     \A t \in ended \ (claimed \cup handed \cup lagged \cup byRestart) : heard[t] = 1
+
+\* A turn end a wait handed the spawner is never noticed to it afterwards, however late its
+\* queued notice comes due. (A notice read before a later wait returns the same turn is fine:
+\* the spawner learns nothing twice from hyprlayer.)
+NoWaitedNotice == late = {}
 
 =============================================================================
