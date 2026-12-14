@@ -414,6 +414,17 @@ The GPUI feature map's spot check of `2d32b3520` (`PtyReopen`):
     server reads. codex and opencode have no transcript reader, so theirs
     still shows none until the next turn. `PtyReopen-no-transcript` fails
     `KeepsItsReply`.
+21. **Was a bug (desktop): Restart on an opencode agent that exited on its
+    own started a fresh conversation.** For an engine the server can't check
+    on disk, `pty.rs` `relaunch` resumed only when `list_pty_agents` showed
+    the agent past `Starting`, and an agent that exited is listed nowhere, so
+    after `/exit` it launched with `resume` false and opencode opened a new
+    session. Now the tab records that its agent reported running in its
+    session (`TerminalView.conversed`, set in `agent.rs` `follow_agent` and
+    `reconcile_agent`, cleared by `follow_session` on a new session), and
+    `relaunch` resumes on that too. The model's `Click` already resumed the
+    tab's session; the code now does. Proved live on opencode 2.5.1: the
+    restarted tab came back in its session, `lastReply` set within 0.5 s.
 
 Suggested fixes for what is left. `Fixed = TRUE` in `PtySessionRow-claude-fixed`
 models the one for 7 and passes:
@@ -516,7 +527,7 @@ it ends the old PTY.
 | `Down` | `shutdown` → `server_stopping`, or a crash: every PTY dies, rows stay |
 | `Up`, `ServerReads(t)` | `resume_after_restart` (resume.rs:760) → `restart_skip` (:72; `None` → Restart, `Skip::Idle` → Reopen) → `resume_pty` (:155) takes the lock and reads the row |
 | `ServerLaunches(t)` | `relaunch` (:267; `resumable` decides resume or fresh) → `launch_agent` under the same id, then the lock goes; the tab follows (`follow_agent`, `come_back`) |
-| `Click` | the tab's Restart: `pty.rs` `restart` → `stream.rs` `relaunch` (:96), resuming the tab's session; `hands_over` (:90) keeps the old PTY, else `close` first |
+| `Click` | the tab's Restart: `pty.rs` `restart` → `stream.rs` `relaunch` (:96), resuming the tab's session (for an engine checked nowhere on disk, once `conversed`); `hands_over` (:90) keeps the old PTY, else `close` first |
 | `DeskLaunches` | `launch_agent` (terminals.rs:471) → `supersede` (:378) under the holder's lock, taking its row, or with none `rebuild_last_reply`; then `launch_replacing` (stream.rs:148) ends the old PTY |
 
 Granularity: an action is one step only where the code makes it one. That

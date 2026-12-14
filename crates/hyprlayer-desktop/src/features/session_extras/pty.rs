@@ -456,11 +456,12 @@ impl PtyControls {
         let io = extras(cx).map(|e| e.io.clone());
         let Some(io) = io else { return };
         let (engine, session) = (launch.engine.clone(), launch.session.clone());
-        // `resolveResume`: with no answer from disk, resume when the agent had started.
-        let started = f
-            .agent
-            .as_ref()
-            .is_some_and(|a| a.state != PtyAgentState::Starting);
+        // `resolveResume`: with no answer from disk, resume when the agent had started. An agent
+        // that exited is no longer listed, so the tab's own record of it counts too.
+        let started = launch.conversed
+            || f.agent
+                .as_ref()
+                .is_some_and(|a| a.state != PtyAgentState::Starting);
         // A codex with no id starts on a fresh mint; `resume --last` could pick up another tab's session.
         let mints = session.is_none() && engines::mints_via_exec(&engine);
         let resume = io.spawn(async move {

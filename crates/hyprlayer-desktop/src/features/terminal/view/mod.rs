@@ -160,6 +160,8 @@ pub struct AgentLaunch {
     pub engine: String,
     pub terminal: Option<String>,
     pub session: Option<String>,
+    /// The agent reported running in `session`, so a Restart can resume it after it exits.
+    pub conversed: bool,
     pub bypass: bool,
 }
 
@@ -171,6 +173,9 @@ pub struct TerminalView {
     launched: Option<oneshot::Sender<bool>>,
     /// The provider session its launch reported, which a relaunch resumes.
     session: Option<String>,
+    /// The server saw the agent past its start in `session`; an exited agent is listed nowhere
+    /// to say so.
+    conversed: bool,
     /// The tab it fills, which learns the PTY's id; `None` in the scripts dock.
     place: Option<TabPlace>,
     connection: Entity<Connection>,
@@ -296,6 +301,7 @@ impl TerminalView {
             launch: PtyLaunchSession::default(),
             launched: None,
             session,
+            conversed: false,
             place,
             connection,
             io,
@@ -383,6 +389,7 @@ impl TerminalView {
                 engine: engine.clone(),
                 terminal: self.terminal.clone(),
                 session: self.session.clone(),
+                conversed: self.conversed,
                 bypass: self.launch.bypass,
             }),
             _ => None,
