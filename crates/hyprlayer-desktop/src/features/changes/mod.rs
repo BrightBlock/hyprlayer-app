@@ -340,7 +340,6 @@ fn read_on<K: Clone + Send + 'static, T: Send + 'static>(
 }
 
 impl ChangesPanel {
-    #[expect(clippy::too_many_arguments)]
     fn new(
         services: ShellServices,
         workstream: String,

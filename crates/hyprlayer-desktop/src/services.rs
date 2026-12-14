@@ -66,7 +66,6 @@ pub fn patch_glance(rows: &mut [ActiveSession], event: &RuntimeEvent) -> bool {
 }
 
 impl Services {
-    #[expect(clippy::too_many_arguments)]
     pub fn new(
         connection: Entity<Connection>,
         io: Io,
