@@ -149,9 +149,9 @@ pub(super) fn paste_refusal(rows: &[String]) -> Option<&'static str> {
         Some(Seen::Drafting) => {
             Some("the agent's input holds a person's draft, which a message would send")
         }
-        Some(Seen::Permission | Seen::Question | Seen::Choice) => Some(
-            "the agent is showing a prompt; read_prompt shows it and answer_prompt answers it",
-        ),
+        Some(Seen::Permission | Seen::Question | Seen::Choice) => {
+            Some("the agent is showing a prompt; read_prompt shows it and answer_prompt answers it")
+        }
         None => Some(
             "the agent's screen shows neither its input box nor a prompt yet; look with read_terminal",
         ),
