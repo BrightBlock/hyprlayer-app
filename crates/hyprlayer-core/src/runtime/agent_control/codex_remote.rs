@@ -615,7 +615,9 @@ mod unix {
         fn hold(self: &Arc<Self>, id: &Value, method: &str, params: &Value) -> Option<String> {
             let (tool, input) = approval_input(method, params)?;
             let agents = self.agents.upgrade()?;
-            let (hold, decided) = agents.hold_permission(&self.terminal_id, tool.into(), input)?;
+            // No target: `serverRequest/resolved` lets this hold go, not the call's `PostToolUse`.
+            let (hold, decided) =
+                agents.hold_permission(&self.terminal_id, tool.into(), None, input)?;
             let (remote, id, held) = (Arc::downgrade(self), id.clone(), hold.clone());
             tokio::spawn(async move {
                 let decided = tokio::time::timeout(HOLD_LIMIT, decided).await;
