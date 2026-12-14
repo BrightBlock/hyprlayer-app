@@ -153,7 +153,7 @@ pub use crate::format::basename;
 /// A plan's file name without `.md`, what its chip and tab say before the doc is read.
 pub fn stem(path: &str) -> &str {
     let name = basename(path);
-    name.strip_suffix(".md").unwrap_or(name)
+    name.trim_suffix(".md")
 }
 
 /// `chipLabel`: the stem without a leading `YYYY-MM-DD-`.
@@ -165,7 +165,7 @@ pub fn chip_label(path: &str) -> &str {
             _ => b.is_ascii_digit(),
         });
     match dated {
-        true => Some(stem[10..].strip_prefix('-').unwrap_or(&stem[10..]))
+        true => Some(stem[10..].trim_prefix('-'))
             .filter(|s| !s.is_empty())
             .unwrap_or(stem),
         false => stem,
@@ -206,10 +206,7 @@ pub fn parse(content: &str, path: &str) -> PlanDoc {
         .as_ref()
         .and_then(|c| c.get(1))
         .map_or("", |m| m.as_str());
-    let lines: Vec<&str> = content
-        .split('\n')
-        .map(|l| l.strip_suffix('\r').unwrap_or(l))
-        .collect();
+    let lines: Vec<&str> = content.split('\n').map(|l| l.trim_suffix('\r')).collect();
     let body_start = fm_match.as_ref().map_or(0, |c| {
         let all = &c[0];
         all.split('\n').count() - usize::from(all.ends_with('\n'))
@@ -326,7 +323,7 @@ pub fn parse(content: &str, path: &str) -> PlanDoc {
         .or_else(|| frontmatter_value(fm, &FM_TITLE))
         .unwrap_or_else(|| {
             let name = basename(path);
-            let stem = name.strip_suffix(".md").unwrap_or(name);
+            let stem = name.trim_suffix(".md");
             if stem.is_empty() { "Plan" } else { stem }.to_string()
         });
     PlanDoc {

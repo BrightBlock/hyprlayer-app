@@ -4,7 +4,6 @@
 #![cfg(unix)]
 
 use std::collections::HashSet;
-use std::future::Future;
 use std::io::Write;
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};

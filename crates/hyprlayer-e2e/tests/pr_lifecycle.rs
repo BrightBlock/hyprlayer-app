@@ -25,13 +25,13 @@ const OPT_IN: &str = "HYPRLAYER_E2E_GITHUB";
 
 /// The fixture repo, as `owner/name`. The opt-in variable names it, so no account is written here.
 fn e2e_repo() -> &'static str {
-    static REPO: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    REPO.get_or_init(|| {
+    static REPO: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         std::env::var(OPT_IN)
             .ok()
             .filter(|repo| repo.contains('/'))
             .unwrap_or_else(|| panic!("set {OPT_IN} to the fixture repo, as owner/name"))
-    })
+    });
+    &REPO
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

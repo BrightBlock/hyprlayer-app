@@ -1362,7 +1362,7 @@ fn on_model(status: &PtyAgentStatus, label: &str) -> bool {
 /// The label claude's picker shows for a model id, named as the desktop names it: `claude-sonnet-5-5[1m]` → `Sonnet 5.5`.
 fn display_name(id: &str) -> Option<String> {
     let bare = id.split('[').next()?;
-    let bare = bare.strip_prefix("claude-").unwrap_or(bare);
+    let bare = bare.trim_prefix("claude-");
     let bare = DATE_SUFFIX.replace(bare, "");
     let mut parts = bare.split('-');
     let family = parts.next()?;

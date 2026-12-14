@@ -567,7 +567,7 @@ pub fn remote_to_web_url(raw: &str) -> Option<String> {
         return None;
     }
     let path = path.trim_start_matches('/').trim_end_matches('/');
-    let path = path.strip_suffix(".git").unwrap_or(path);
+    let path = path.trim_suffix(".git");
     if path.is_empty() {
         return None;
     }
@@ -936,10 +936,7 @@ pub fn prompt_git_vars(
         for f in &files {
             if out.len() + f.patch.len() > MAX_PROMPT_DIFF_CHARS {
                 if out.is_empty() {
-                    let mut end = MAX_PROMPT_DIFF_CHARS;
-                    while !f.patch.is_char_boundary(end) {
-                        end -= 1;
-                    }
+                    let end = f.patch.floor_char_boundary(MAX_PROMPT_DIFF_CHARS);
                     out.push_str(&f.patch[..end]);
                     out.push('\n');
                 }

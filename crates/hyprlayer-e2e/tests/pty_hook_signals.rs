@@ -898,7 +898,7 @@ async fn claude_worktree_create() {
             eventually(IO, || count(hooks, "WorktreeCreate ") >= before + names).await;
         }
     };
-    let active = || async {
+    let active = async || {
         c.list_workstreams(project.clone(), false)
             .await
             .expect("list_workstreams")
@@ -918,7 +918,7 @@ async fn claude_worktree_create() {
     let archived = |id: String| {
         let (c, project) = (&c, &project);
         async move {
-            let gone = || async {
+            let gone = async || {
                 !c.list_workstreams(project.clone(), false)
                     .await
                     .expect("list_workstreams")

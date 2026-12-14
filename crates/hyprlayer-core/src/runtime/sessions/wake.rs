@@ -31,7 +31,7 @@ pub(crate) fn spawn_after_restart(
     runtime: Weak<HyprlayerRuntime>,
 ) -> TrackedTask {
     let restarted_at = utc_minute(SystemTime::now());
-    TrackedTask::spawn(move |stop| async move {
+    TrackedTask::spawn(async move |stop| {
         // Waking only after the resumer's pass: a goal it skipped as paused is then this pass's to wake.
         let sessions = async {
             resume_running(&runners, &runtime).await;

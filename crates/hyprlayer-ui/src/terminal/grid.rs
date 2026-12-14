@@ -292,7 +292,7 @@ fn shape_row(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn paint(
     s: &Snapshot,
     colors: &Colors,

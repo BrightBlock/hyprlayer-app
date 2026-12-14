@@ -53,7 +53,7 @@ fn docker_platform() -> Result<String> {
 }
 
 /// A temporary dir, removed when this drops or a signal stops the run.
-struct TempDir(PathBuf, #[allow(dead_code)] crate::cleanup::OnExit);
+struct TempDir(PathBuf, #[expect(dead_code)] crate::cleanup::OnExit);
 
 impl TempDir {
     fn new(what: &str) -> Result<Self> {

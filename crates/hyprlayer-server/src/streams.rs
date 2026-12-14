@@ -1845,7 +1845,6 @@ impl RpcClient {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub async fn agent_open_stream(
         &self,
         workstream_id: String,

@@ -544,7 +544,7 @@ struct InFlightText {
 
 impl ActorState {
     // The actor's wiring, as `spawn` hands it on.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     async fn new(
         session_id: String,
         db: Arc<Db>,
@@ -1578,17 +1578,11 @@ impl ActorState {
 
     fn expire_reservations(&mut self) {
         let before = self.reservations.len();
-        let expired: Vec<String> = self
+        let expired = self
             .reservations
-            .iter()
-            .filter(|(_, r)| r.at.elapsed() >= RESERVATION_TTL)
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in expired {
-            if let Some(reserved) = self.reservations.remove(&id) {
-                self.lapsed.push_back((id, reserved.author));
-            }
-        }
+            .extract_if(|_, r| r.at.elapsed() >= RESERVATION_TTL)
+            .map(|(id, reserved)| (id, reserved.author));
+        self.lapsed.extend(expired);
         while self.lapsed.len() > LAPSED_KEPT {
             self.lapsed.pop_front();
         }

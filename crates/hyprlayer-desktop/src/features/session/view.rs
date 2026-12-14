@@ -55,7 +55,7 @@ pub struct SessionView {
 }
 
 impl SessionView {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn new(
         row: &ActiveSession,
         model: Entity<SessionModel>,

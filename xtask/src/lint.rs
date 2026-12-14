@@ -313,7 +313,7 @@ impl Rules {
             || self.not_an_address.is_match(domain)
             || self.no_reply.is_match(address)
             || self.ssh_user.is_match(address)
-            || ALLOWED_EMAIL.contains(&address.strip_prefix('-').unwrap_or(address))
+            || ALLOWED_EMAIL.contains(&address.trim_prefix('-'))
     }
 
     fn personal(&self, file: &str, line: &str) -> bool {

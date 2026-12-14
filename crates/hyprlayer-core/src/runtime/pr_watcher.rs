@@ -272,7 +272,7 @@ struct WatchState {
 }
 
 pub fn spawn(ctx: PrWatcherContext) -> TrackedTask {
-    TrackedTask::spawn(move |stop| async move {
+    TrackedTask::spawn(async move |stop| {
         let mut state = WatchState::default();
         loop {
             if !ctx.focused.load(Ordering::Relaxed) {

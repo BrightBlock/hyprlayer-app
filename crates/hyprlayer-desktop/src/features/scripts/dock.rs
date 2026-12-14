@@ -134,7 +134,7 @@ fn output_query(
 }
 
 impl DockView {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn new(
         ws: String,
         project: String,
@@ -897,7 +897,7 @@ struct Shared {
 }
 
 impl DockView {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn pill(
         &self,
         key: String,

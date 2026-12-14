@@ -2,7 +2,6 @@
 //! A create's steps arrive as `ProjectCreateProgress` events, which `topics_for` leaves to this.
 
 use std::cell::Cell;
-use std::future::Future;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -293,9 +292,7 @@ fn github_repo_ref(source: &str) -> Option<String> {
 
 fn auto_folder_name(raw: &str) -> String {
     let raw = raw.trim();
-    underscored(basename(trim_separators(
-        raw.strip_suffix(".git").unwrap_or(raw),
-    )))
+    underscored(basename(trim_separators(raw.trim_suffix(".git"))))
 }
 
 fn repo_label(source: &Source) -> String {
@@ -303,7 +300,7 @@ fn repo_label(source: &Source) -> String {
         Source::Clone { url, .. } => {
             let url = url.trim();
             return github_repo_ref(url).unwrap_or_else(|| {
-                let tail = basename(trim_separators(url.strip_suffix(".git").unwrap_or(url)));
+                let tail = basename(trim_separators(url.trim_suffix(".git")));
                 non_empty(tail).unwrap_or_else(|| "repository".into())
             });
         }

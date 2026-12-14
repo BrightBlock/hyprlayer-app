@@ -301,7 +301,7 @@ pub fn codex_phase_two(
 }
 
 pub fn ship_prompt(base: &str) -> String {
-    let base = base.strip_prefix("origin/").unwrap_or(base);
+    let base = base.trim_prefix("origin/");
     SHIP_PROMPT_TEMPLATE.replace("{{base_branch}}", base)
 }
 
@@ -458,7 +458,7 @@ pub fn pty_prompt(
     let prompt = match stage {
         Stage::Ship => {
             let body = bodies.ship.clone().unwrap_or_else(|| {
-                let base = base_branch.strip_prefix("origin/").unwrap_or(base_branch);
+                let base = base_branch.trim_prefix("origin/");
                 PTY_SHIP_PROMPT_TEMPLATE.replace("{{base_branch}}", base)
             });
             let prompt = action_prompt(&body, input.trim());

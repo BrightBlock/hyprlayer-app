@@ -117,7 +117,7 @@ impl Signing {
         commit: &str,
         agents: &[(String, String)],
     ) -> Result<String> {
-        let cat = |sha: String| async move {
+        let cat = async |sha: String| {
             let out = worktree
                 .git()
                 .args(["cat-file", "commit", &sha])

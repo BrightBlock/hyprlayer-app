@@ -151,7 +151,7 @@ impl Draft {
         self.0.contains_key(&field)
     }
 
-    pub fn fields(&self) -> impl Iterator<Item = Field> + '_ {
+    pub fn fields(&self) -> impl Iterator<Item = Field> {
         self.0.keys().copied()
     }
 

@@ -36,7 +36,7 @@ fn listed(dump: &Value, id: &str) -> bool {
 
 /// Publishes `number` in `state` under its number and the branch, then (re-)attaches it so every
 /// client re-reads.
-#[allow(clippy::too_many_arguments)] // the scenario's handles, each needed for one publish
+#[expect(clippy::too_many_arguments)] // the scenario's handles, each needed for one publish
 fn publish(
     j: &mut Journey,
     io: &Io,

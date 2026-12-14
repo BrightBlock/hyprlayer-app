@@ -1,8 +1,6 @@
 //! The tokio runtime on its own thread. GPUI's executor drives the UI; every socket, timer and
 //! subprocess runs here and reports back over a channel or a oneshot.
 
-use std::future::Future;
-
 use gpui::Global;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;

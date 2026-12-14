@@ -53,7 +53,7 @@ fn codesign(args: &[&str], bundle: &Path) -> Result<String, String> {
 pub fn bundle_of(exe: &Path) -> Option<PathBuf> {
     let bundle = exe.parent()?.parent()?.parent()?;
     let name = bundle.file_name()?.to_str()?;
-    let name = name.strip_suffix(".old").unwrap_or(name);
+    let name = name.trim_suffix(".old");
     name.ends_with(".app").then(|| bundle.with_file_name(name))
 }
 

@@ -1550,11 +1550,7 @@ impl SessionService<'_> {
         };
         pipeline::PromptVars {
             branch: ws.branch.clone(),
-            base_branch: ws
-                .base_branch
-                .strip_prefix("origin/")
-                .unwrap_or(&ws.base_branch)
-                .to_string(),
+            base_branch: ws.base_branch.trim_prefix("origin/").to_string(),
             changed_files: git_vars.changed_files,
             diff: git_vars.diff,
             last_commit: git_vars.last_commit,

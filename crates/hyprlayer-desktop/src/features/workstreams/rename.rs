@@ -1,7 +1,6 @@
 //! `RenameWorkstreamDialog`: the title, and the app-made branch with it while the server allows.
 
 use std::cell::Cell;
-use std::future::Future;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;

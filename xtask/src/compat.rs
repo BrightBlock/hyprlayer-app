@@ -149,7 +149,7 @@ fn parse_table(src: &str, place: &str) -> Result<Table, Failures> {
             })?;
             let [variant, method, args, ret] = [1, 2, 3, 4].map(|i| caps[i].to_string());
             let args = normalize(&args);
-            let args = args.strip_suffix(',').unwrap_or(&args);
+            let args = args.trim_suffix(',');
             let sig = format!("{variant}({args}) -> {}", normalize(&ret));
             Ok((method, Entry { variant, sig }))
         })

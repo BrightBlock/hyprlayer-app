@@ -14,7 +14,7 @@ pub fn expand_user_path(raw: &str, home: Option<&Path>) -> PathBuf {
 pub fn repo_name_from_url(source: &str) -> Option<String> {
     let trimmed = source.trim().trim_end_matches(['/', '\\']);
     let last = trimmed.rsplit(['/', '\\', ':']).next().unwrap_or(trimmed);
-    let name = last.strip_suffix(".git").unwrap_or(last).trim();
+    let name = last.trim_suffix(".git").trim();
     if name.is_empty() || name == "." || name == ".." {
         return None;
     }

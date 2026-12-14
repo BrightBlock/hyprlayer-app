@@ -1017,7 +1017,7 @@ pub async fn edit_pr_base(
     base: &str,
     overlay: &[(String, String)],
 ) -> Result<()> {
-    let base = base.strip_prefix("origin/").unwrap_or(base);
+    let base = base.trim_prefix("origin/");
     Exec::new(gh)
         .cwd(worktree)
         .args(["pr", "edit", pr_ref, "--base", base])

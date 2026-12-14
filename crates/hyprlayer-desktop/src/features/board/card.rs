@@ -157,7 +157,7 @@ fn detached(view: &WorkstreamView) -> bool {
 }
 
 fn short_branch(name: &str) -> &str {
-    name.strip_prefix("origin/").unwrap_or(name)
+    name.trim_prefix("origin/")
 }
 
 fn off_base(view: &WorkstreamView) -> bool {

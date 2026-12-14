@@ -2,7 +2,6 @@
 //! `AgentBundleSection.tsx`, `bundleVersions.ts`): the CLI, its config, the Claude and Codex agent
 //! links and the bundle version.
 
-use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -73,7 +72,7 @@ enum Layout {
 
 fn numeric_version(version: Option<&str>) -> Option<Vec<u64>> {
     let v = version?.trim();
-    let v = v.strip_prefix(['v', 'V']).unwrap_or(v);
+    let v = v.trim_prefix(['v', 'V']);
     let core = v
         .split(|c: char| c == '-' || c == '+' || c.is_whitespace())
         .next()

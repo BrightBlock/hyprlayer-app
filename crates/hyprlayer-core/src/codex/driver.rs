@@ -1085,7 +1085,7 @@ async fn stderr_loop(stderr: tokio::process::ChildStderr, ring: Arc<StdMutex<Vec
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 async fn read_and_wait(
     mut child: crate::process::SupervisedChild,
     stdout: tokio::process::ChildStdout,

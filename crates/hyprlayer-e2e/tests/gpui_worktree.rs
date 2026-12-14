@@ -453,7 +453,7 @@ fn gpui_worktree() {
     j.finish();
 }
 
-#[allow(clippy::too_many_arguments)] // the scenario's handles, as the other steps take them
+#[expect(clippy::too_many_arguments)] // the scenario's handles, as the other steps take them
 fn commit_step(
     j: &mut Journey,
     io: &Io,

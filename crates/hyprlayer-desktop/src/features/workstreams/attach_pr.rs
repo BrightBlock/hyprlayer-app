@@ -72,7 +72,7 @@ pub struct AttachPr {
 /// `#123` or `123`.
 fn pr_number(text: &str) -> Option<u32> {
     let text = text.trim();
-    let digits = text.strip_prefix('#').unwrap_or(text);
+    let digits = text.trim_prefix('#');
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
