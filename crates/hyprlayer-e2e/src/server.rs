@@ -1,7 +1,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use hyprlayer_proto::Features;
@@ -273,8 +273,7 @@ pub fn server_binary() -> &'static Path {
 /// `HYPRLAYER_E2E_SERVER_BIN` when set (prebuilt, so parallel tests don't queue on
 /// cargo's lock); else built from the current tree.
 fn binary() -> &'static Path {
-    static BINARY: OnceLock<PathBuf> = OnceLock::new();
-    BINARY.get_or_init(|| {
+    static BINARY: LazyLock<PathBuf> = LazyLock::new(|| {
         if let Some(path) = std::env::var_os("HYPRLAYER_E2E_SERVER_BIN").map(PathBuf::from) {
             assert!(
                 path.is_file(),
@@ -288,7 +287,8 @@ fn binary() -> &'static Path {
             Ok(run) => run_copy(&run),
             Err(_) => build(),
         }
-    })
+    });
+    &BINARY
 }
 
 /// `hyprlayer-server` built from the current tree, in the running test's profile, at the path cargo

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use hyprlayer_core::models::RuntimeEvent;
@@ -566,8 +566,9 @@ fn ensure_tag(base: &str, tag: &str, platform: Platform) {
 
 /// Docker's own platform, passed explicitly so a native run can't resolve to another variant.
 fn native_platform() -> &'static str {
-    static NATIVE: OnceLock<String> = OnceLock::new();
-    NATIVE.get_or_init(|| docker(&["version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"]))
+    static NATIVE: LazyLock<String> =
+        LazyLock::new(|| docker(&["version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"]));
+    &NATIVE
 }
 
 fn build_image(dir: &str, base: &str, tag: &str, platform: &str) {

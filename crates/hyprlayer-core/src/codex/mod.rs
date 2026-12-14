@@ -7,6 +7,7 @@ pub use probe::{CodexAuthStatus, CodexModel, CodexProbe};
 pub use protocol::{CodexPosture, CollabMode};
 
 pub(crate) fn startup_lock() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-    LOCK.get_or_init(Default::default)
+    static LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+        std::sync::LazyLock::new(Default::default);
+    &LOCK
 }
