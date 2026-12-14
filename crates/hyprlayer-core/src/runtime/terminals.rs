@@ -1054,16 +1054,22 @@ impl TerminalService<'_> {
                     &skill,
                 );
             }
-            match (hooks_ok, mcp_ok) {
-                (Ok(hooks_path), Ok(_)) => {
+            // agy works in the lexically first of its cwd and `--add-dir`s, whatever their order,
+            // so the config dir needs an alias of the worktree that sorts ahead of it.
+            let worktree_alias = self.runtime.pty_agents.link_launch_subpath(
+                terminal_id,
+                Path::new("agent-worktree"),
+                Path::new(&ws.worktree_path),
+            );
+            match (hooks_ok, mcp_ok, worktree_alias) {
+                (Ok(hooks_path), Ok(_), Ok(alias)) => {
                     if let Some(agy_dir) = hooks_path.parent().and_then(Path::parent) {
-                        args.extend([
-                            "--add-dir".to_string(),
-                            agy_dir.to_string_lossy().into_owned(),
-                        ]);
+                        args.extend([alias.as_path(), agy_dir].into_iter().flat_map(|dir| {
+                            ["--add-dir".to_string(), dir.to_string_lossy().into_owned()]
+                        }));
                     }
                 }
-                (Err(e), _) | (_, Err(e)) => {
+                (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
                     tracing::warn!(
                         "antigravity launches without hooks/MCP dir: cannot write launch files: {e}"
                     );
