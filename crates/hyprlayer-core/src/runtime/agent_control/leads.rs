@@ -590,8 +590,36 @@ impl AgentControlService<'_> {
     /// Every Lead row of the caller's project when the caller is the Lead that sits there, so
     /// what an earlier Lead spawned is the seat's; empty for any other caller.
     pub(super) async fn seat_leads(&self, caller: &AgentCaller) -> Result<HashSet<String>> {
+        match self.lead_seat(caller).await? {
+            Some(seat) if seat.sitting.as_deref() == Some(&seat.lead) => {
+                let db = self.runtime.db.clone();
+                blocking(move || db.project_lead_ids(&seat.project)).await
+            }
+            _ => Ok(HashSet::new()),
+        }
+    }
+
+    /// Who hears what was meant for `caller`, a Lead row that no longer leads: the Lead that took
+    /// over from it, or else the Lead that sits in its project. `None` for a Lead that sits, one
+    /// still running (a person resumed it, so it hears for itself) and any other caller.
+    pub(crate) async fn lead_heir(&self, caller: &AgentCaller) -> Result<Option<AgentCaller>> {
+        let Some(seat) = self.lead_seat(caller).await? else {
+            return Ok(None);
+        };
+        let (db, id) = (self.runtime.db.clone(), seat.lead.clone());
+        let heir = match blocking(move || db.lead_replacement(&id)).await? {
+            Some(successor) => Some(successor),
+            None if seat.sitting.as_deref() == Some(&seat.lead) => None,
+            None if self.runtime.sessions().is_live(&seat.lead).await => None,
+            None => seat.sitting,
+        };
+        Ok(heir.map(|session_id| AgentCaller::Session { session_id }))
+    }
+
+    /// A Lead row's project and the Lead that sits there; `None` for a caller that is no Lead row.
+    async fn lead_seat(&self, caller: &AgentCaller) -> Result<Option<LeadSeat>> {
         let AgentCaller::Session { session_id } = caller else {
-            return Ok(HashSet::new());
+            return Ok(None);
         };
         let Some(lead) = self
             .runtime
@@ -600,7 +628,7 @@ impl AgentControlService<'_> {
             .await?
             .filter(|s| s.lead)
         else {
-            return Ok(HashSet::new());
+            return Ok(None);
         };
         let project = self
             .runtime
@@ -613,18 +641,15 @@ impl AgentControlService<'_> {
             .await?
             .into_iter()
             .find(|w| w.lead);
-        let sits = match main {
-            Some(main) if main.id == lead.workstream_id => self
-                .sitting_lead(&main.id)
-                .await?
-                .is_some_and(|s| s.id == lead.id),
-            _ => false,
+        let sitting = match main {
+            Some(main) => self.sitting_lead(&main.id).await?.map(|s| s.id),
+            None => None,
         };
-        if !sits {
-            return Ok(HashSet::new());
-        }
-        let db = self.runtime.db.clone();
-        blocking(move || db.project_lead_ids(&project)).await
+        Ok(Some(LeadSeat {
+            lead: lead.id,
+            project,
+            sitting,
+        }))
     }
 
     /// The Lead that sits in a project's main workstream.
@@ -702,6 +727,12 @@ impl AgentControlService<'_> {
             })
             .await
     }
+}
+
+struct LeadSeat {
+    lead: String,
+    project: String,
+    sitting: Option<String>,
 }
 
 /// A Lead another has taken over from never sits again, even once its successor is archived.
