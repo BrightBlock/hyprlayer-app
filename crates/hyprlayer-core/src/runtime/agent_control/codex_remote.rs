@@ -23,6 +23,7 @@ mod unix {
     use tokio_tungstenite::client_async;
     use tokio_tungstenite::tungstenite::Message;
 
+    use super::super::permission_holds::HOLD_LIMIT;
     use super::super::pty_agents::PtyAgents;
     use super::super::rollout::codex_used_percent;
     use crate::codex::probe::parse_models;
@@ -49,6 +50,8 @@ mod unix {
     const UPDATE_WAIT: Duration = Duration::from_secs(600);
     const REVIEW_POLL: Duration = Duration::from_millis(100);
     const REVIEW_SETTLE: Duration = Duration::from_secs(1);
+    /// How long a finished turn waits for its `Stop` hook before the app-server's word ends it.
+    const TURN_HOOK_WAIT: Duration = Duration::from_secs(5);
     const REVIEW_ESCS: u32 = 3;
     /// Its key hints close the bottom pane, a footer row or two at most below them.
     const REVIEW_HINT_ROWS: usize = 3;
@@ -94,6 +97,16 @@ mod unix {
         changing: tokio::sync::Mutex<()>,
     }
 
+    /// An approval request as the app-server sent it to every client.
+    struct Approval {
+        /// The JSON-RPC id, as it must go back in a reply.
+        id: Value,
+        /// The ask it arrived in; `None` when the agent wasn't known to be asking.
+        ask: Option<u64>,
+        /// The hold a spawner decides it through; `None` for one only the user may grant.
+        hold: Option<String>,
+    }
+
     #[derive(Default)]
     struct State {
         thread: Option<String>,
@@ -113,8 +126,8 @@ mod unix {
         mode_reported: bool,
         /// What the bar changed; a thread change is the thread's alone, so a new one takes them again.
         picked: Picks,
-        /// Approval requests the TUI holds open, by request id, with the ask each arrived in.
-        approvals: HashMap<String, u64>,
+        /// Approval requests the TUI holds open, by request id, oldest first.
+        approvals: Vec<Approval>,
     }
 
     impl State {
@@ -470,7 +483,8 @@ mod unix {
                         let _ = waiter.send(reply);
                     }
                 }
-                // Approvals fan out to every client; the TUI answers them, so a request is never ours to.
+                // Approvals fan out to every client: the TUI's person answers them, or a spawner
+                // through `answer_approval`, and the first reply resolves both.
                 (Some(id), Some(method)) => {
                     let params = message.get("params").unwrap_or(&Value::Null);
                     self.requested(id, method, params);
@@ -505,10 +519,18 @@ mod unix {
                 // No hook says an approval was answered, and the call it allowed may run for
                 // minutes before its `PostToolUse`.
                 "serverRequest/resolved" => {
-                    let ask = params
-                        .get("requestId")
-                        .and_then(|id| self.lock().approvals.remove(&id.to_string()));
-                    if let (Some(ask), Some(agents)) = (ask, self.agents.upgrade()) {
+                    let approval = params.get("requestId").and_then(|id| {
+                        let mut state = self.lock();
+                        let at = state.approvals.iter().position(|a| a.id == *id)?;
+                        Some(state.approvals.remove(at))
+                    });
+                    let agents = self.agents.upgrade();
+                    if let (Some(hold), Some(agents)) =
+                        (approval.as_ref().and_then(|a| a.hold.as_deref()), &agents)
+                    {
+                        agents.release_hold(&self.terminal_id, hold);
+                    }
+                    if let (Some(ask), Some(agents)) = (approval.and_then(|a| a.ask), agents) {
                         agents.approval_resolved(&self.terminal_id, ask);
                     }
                 }
@@ -521,6 +543,22 @@ mod unix {
                         Some("idle") if self.lock().turned => self.subscribe(),
                         _ => {}
                     }
+                }
+                "turn/completed" => {
+                    let turn = self
+                        .agents
+                        .upgrade()
+                        .and_then(|agents| agents.turn_of(&self.terminal_id));
+                    let (remote, turn) = (Arc::downgrade(self), turn);
+                    tokio::spawn(async move {
+                        tokio::time::sleep(TURN_HOOK_WAIT).await;
+                        let Some(remote) = remote.upgrade() else {
+                            return;
+                        };
+                        if let (Some(agents), Some(turn)) = (remote.agents.upgrade(), turn) {
+                            agents.remote_turn_ended(&remote.terminal_id, turn);
+                        }
+                    });
                 }
                 "thread/settings/updated" => {
                     if let Some(settings) = params.get("threadSettings") {
@@ -556,7 +594,7 @@ mod unix {
 
         /// The TUI's hook has folded by now: codex sends the request once its `PermissionRequest`
         /// hook returns, and the hook waits for the server.
-        fn requested(&self, id: &Value, method: &str, params: &Value) {
+        fn requested(self: &Arc<Self>, id: &Value, method: &str, params: &Value) {
             if !APPROVALS.contains(&method) || !self.ours(params) {
                 return;
             }
@@ -564,9 +602,36 @@ mod unix {
                 .agents
                 .upgrade()
                 .and_then(|agents| agents.ask_of(&self.terminal_id));
-            if let Some(ask) = ask {
-                self.lock().approvals.insert(id.to_string(), ask);
-            }
+            let hold = self.hold(id, method, params);
+            self.lock().approvals.push(Approval {
+                id: id.clone(),
+                ask,
+                hold,
+            });
+        }
+
+        /// Holds an approval for a spawner, as a permission hook holds claude's: its decision goes
+        /// back as the reply the TUI's dialog would send, and the app-server then closes the dialog.
+        fn hold(self: &Arc<Self>, id: &Value, method: &str, params: &Value) -> Option<String> {
+            let (tool, input) = approval_input(method, params)?;
+            let agents = self.agents.upgrade()?;
+            let (hold, decided) = agents.hold_permission(&self.terminal_id, tool.into(), input)?;
+            let (remote, id, held) = (Arc::downgrade(self), id.clone(), hold.clone());
+            tokio::spawn(async move {
+                let decided = tokio::time::timeout(HOLD_LIMIT, decided).await;
+                let Some(remote) = remote.upgrade() else {
+                    return;
+                };
+                if let Ok(Ok(decision)) = decided {
+                    let verdict = if decision.allow { "accept" } else { "decline" };
+                    let reply = json!({ "id": id, "result": { "decision": verdict } });
+                    let _ = remote.outbox.send(Message::text(reply.to_string()));
+                }
+                if let Some(agents) = remote.agents.upgrade() {
+                    agents.release_hold(&remote.terminal_id, &held);
+                }
+            });
+            Some(hold)
         }
 
         /// Settings as codex reported them: `thread/started`'s thread, a resume result, or `threadSettings`.
@@ -949,6 +1014,25 @@ mod unix {
             ("dangerFullAccess", "never") => Some("bypassPermissions"),
             ("workspaceWrite", "never") => Some("acceptEdits"),
             ("workspaceWrite", "on-request" | "untrusted" | "on-failure") => Some("default"),
+            _ => None,
+        }
+    }
+
+    /// What an approval asks, as a hold shows it. A permissions request widens the sandbox and a
+    /// file change with a `grantRoot` opens a folder for the session: grants only the user gives,
+    /// so neither is held.
+    fn approval_input(method: &str, params: &Value) -> Option<(&'static str, Value)> {
+        let field = |key: &str| params.get(key).cloned().unwrap_or(Value::Null);
+        match method {
+            "item/commandExecution/requestApproval" => Some((
+                "Bash",
+                json!({ "command": field("command"), "cwd": field("cwd"), "reason": field("reason") }),
+            )),
+            "item/fileChange/requestApproval"
+                if params.get("grantRoot").is_none_or(Value::is_null) =>
+            {
+                Some(("Edit", json!({ "reason": field("reason") })))
+            }
             _ => None,
         }
     }

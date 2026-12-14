@@ -858,6 +858,44 @@ impl PtyAgents {
         }
     }
 
+    /// A prompt no hook reports went from the screen and the turn runs on: agy's menus.
+    pub(crate) fn prompt_gone(self: &Arc<Self>, terminal_id: &str) {
+        let mut entries = lock(&self.entries);
+        let Some(entry) = entries.get_mut(terminal_id) else {
+            return;
+        };
+        if !asking(entry.agent.state) {
+            return;
+        }
+        let before = entry.agent.clone();
+        close_ask(entry);
+        self.publish(entry, terminal_id, &before);
+    }
+
+    /// A codex app-server's turn ended; its `Stop` or `Interrupt` hook normally idled the agent
+    /// already. One still working (a turn that failed, or ended with no hook) ends as cut off.
+    #[cfg(unix)]
+    pub(crate) fn remote_turn_ended(self: &Arc<Self>, terminal_id: &str, turn: u64) {
+        let stale = lock(&self.entries)
+            .get(terminal_id)
+            .is_none_or(|e| e.turn != turn || e.agent.state == PtyAgentState::Idle);
+        if stale {
+            return;
+        }
+        tracing::warn!("terminal {terminal_id}: its codex turn ended with no hook; idling it");
+        let signal = AgentSignal {
+            event: "Interrupt".into(),
+            ..Default::default()
+        };
+        self.apply(terminal_id, &signal);
+    }
+
+    /// The turn a codex agent is in now.
+    #[cfg(unix)]
+    pub(crate) fn turn_of(&self, terminal_id: &str) -> Option<u64> {
+        lock(&self.entries).get(terminal_id).map(|e| e.turn)
+    }
+
     /// The ask a codex app-server's approval request arrived in.
     #[cfg(unix)]
     pub(crate) fn ask_of(&self, terminal_id: &str) -> Option<u64> {
@@ -1058,6 +1096,13 @@ impl PtyAgents {
         let finished = (signal.event == "PostToolUse")
             .then_some(signal.tool_name.as_deref())
             .flatten();
+        tracing::debug!(
+            "terminal {terminal_id}: {} {} folded {:?} -> {:?}",
+            signal.event,
+            signal.tool_name.as_deref().unwrap_or("-"),
+            before.state,
+            entry.agent.state
+        );
         let asking_in = asking(entry.agent.state).then_some(entry.ask);
         permission_holds::settle(&mut entry.holds, asking_in, finished);
         // A new conversation is titled from its own first prompt.
@@ -1388,10 +1433,13 @@ impl PtyAgents {
             let Some(entry) = entries.get_mut(terminal_id) else {
                 return;
             };
-            // Antigravity's screen watcher sees a cancelled turn itself, and quiet there isn't idle.
+            // Antigravity's screen watcher sees a cancelled turn itself. With no screen mirrored
+            // (opencode, a codex over its app-server) quiet is no evidence: their hooks and the
+            // app-server report a turn's end, an interrupt and an answer.
             if !entry.agent.hooked
                 || entry.agent.engine_id == ANTIGRAVITY_ENGINE
-                || !settles(entry.agent.state, read_screen(entry).is_some())
+                || read_screen(entry).is_none()
+                || !settles(entry.agent.state, true)
             {
                 return;
             }

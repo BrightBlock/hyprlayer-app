@@ -265,11 +265,13 @@ pub(super) fn numbered_prompt(rows: &[String]) -> Option<NumberedPrompt> {
     shown(rows).and_then(|(_, prompt)| prompt)
 }
 
-/// A permission prompt approves a tool; any other menu is a question for whoever answers it.
+/// A permission prompt approves a tool and a question asks the model's question; any other menu,
+/// a retitled permission prompt among them, is one hyprlayer doesn't know and never answers.
 pub(super) fn ask_kind(prompt: &NumberedPrompt) -> ScreenAsk {
     match menu_kind(&prompt.text) {
         Seen::Permission => ScreenAsk::Permission,
-        _ => ScreenAsk::Question,
+        Seen::Question => ScreenAsk::Question,
+        _ => ScreenAsk::Unknown,
     }
 }
 
@@ -386,71 +388,6 @@ const TASK_LABEL_CHARS: usize = 80;
 const BG_TASK_PREFIX: &str = "Tool is running as a background task with task id:";
 const BG_TASK_DESC_PREFIX: &str = "Task Description:";
 const SERVER_RESTART_STOPPED: &str = "All your subagents and background tasks have been stopped";
-
-/// Extracts running background tasks listed under Antigravity's input box (e.g.
-/// `● [12:12:43] cargo test running`, or a footer `· N task(s) · /tasks`).
-pub(super) fn screen_pending_tasks(rows: &[String]) -> Vec<AgentTask> {
-    let trimmed: Vec<&str> = rows
-        .iter()
-        .map(|r| r.trim_end())
-        .filter(|r| !r.is_empty())
-        .collect();
-    let rules: Vec<usize> = (0..trimmed.len())
-        .filter(|&i| is_rule(trimmed[i]))
-        .collect();
-    let Some((footer, between)) = rules.windows(2).rev().find_map(|pair| {
-        let tail = &trimmed[pair[1] + 1..];
-        let (footer, between) = match tail.split_last() {
-            Some((footer, between)) => (Some(*footer), between),
-            None => (None, tail),
-        };
-        let boxed = trimmed[pair[0] + 1].starts_with('>')
-            && between
-                .iter()
-                .all(|r| is_rule(r) || r.trim_start().starts_with(TASK_ROW))
-            && footer.is_none_or(|f| !f.contains(MENU_KEYS) && !f.contains(COMPLETION_KEY));
-        boxed.then_some((footer, between))
-    }) else {
-        return Vec::new();
-    };
-    let tasks: Vec<AgentTask> = between
-        .iter()
-        .filter_map(|row| parse_screen_task_row(row))
-        .collect();
-    if !tasks.is_empty() {
-        return tasks;
-    }
-    if footer.is_some_and(footer_has_tasks) {
-        return vec![AgentTask {
-            id: "screen:task".into(),
-            label: String::new(),
-        }];
-    }
-    Vec::new()
-}
-
-fn parse_screen_task_row(row: &str) -> Option<AgentTask> {
-    let rest = row.trim().strip_prefix(TASK_ROW)?;
-    let (_, after_bracket) = rest.split_once(']')?;
-    let body = after_bracket.trim();
-    let desc = body.strip_suffix(" running")?.trim();
-    let label: String = desc.chars().take(TASK_LABEL_CHARS).collect();
-    Some(AgentTask {
-        id: format!("screen:{label}"),
-        label,
-    })
-}
-
-fn footer_has_tasks(footer: &str) -> bool {
-    let Some((before, _)) = footer.split_once(" task(s)") else {
-        return false;
-    };
-    before
-        .split_whitespace()
-        .next_back()
-        .and_then(|n| n.parse::<u32>().ok())
-        .is_some_and(|count| count > 0)
-}
 
 /// Reads both the latest turn's assistant reply and the currently pending background tasks from an
 /// Antigravity `transcript.jsonl` (or chunked transcript directory) in a single pass.
@@ -633,22 +570,33 @@ fn full_transcript_content(compact_path: &Path, line_index: usize) -> Option<Str
         .map(str::to_string)
 }
 
-/// The hook events that take a launch from what was last seen to what shows now.
-fn events(last: Option<Seen>, now: Seen) -> &'static [(&'static str, Option<&'static str>)] {
+/// What the screen reports where agy fires no hook (Antigravity CLI 1.5.30): its turns start and
+/// end with `PreInvocation` and `Stop`, but an Esc, a declined call and its menus fire nothing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Report {
+    Signal(&'static str, Option<&'static str>),
+    /// A menu went and the turn runs on: the ask it showed was answered.
+    PromptGone,
+}
+
+fn reports(last: Option<Seen>, now: Seen) -> &'static [Report] {
     match (last, now) {
-        (None, seen) if seen.idle() => &[("SessionStart", None)],
+        (None, seen) if seen.idle() => &[Report::Signal("SessionStart", None)],
         (Some(last), seen) if seen.idle() && last.idle() => &[],
-        (_, Seen::Interrupted) => &[("Interrupt", None)],
-        (_, Seen::Ready | Seen::Drafting) => &[("Stop", None)],
-        (Some(Seen::Working), Seen::Working)
-        | (Some(Seen::Permission), Seen::Permission)
-        | (Some(Seen::Question), Seen::Question) => &[],
-        (_, Seen::Working) => &[("UserPromptSubmit", None)],
-        (_, Seen::Permission) => &[("PermissionRequest", None)],
-        (_, Seen::Question) => &[("PreToolUse", Some("AskUserQuestion"))],
-        (_, Seen::Choice) => &[],
+        (_, Seen::Interrupted) => &[Report::Signal("Interrupt", None)],
+        (Some(Seen::Permission | Seen::Question), Seen::Working) => &[Report::PromptGone],
+        (_, Seen::Permission) if last != Some(Seen::Permission) => {
+            &[Report::Signal("PermissionRequest", None)]
+        }
+        (_, Seen::Question) if last != Some(Seen::Question) => {
+            &[Report::Signal("PreToolUse", Some("AskUserQuestion"))]
+        }
+        _ => &[],
     }
 }
+
+/// How long an idle screen waits for agy's `Stop` hook before the turn counts as cut off.
+const STOP_HOOK_WAIT: Duration = Duration::from_secs(5);
 
 struct ClearOnDrop(Arc<AtomicBool>);
 
@@ -658,7 +606,7 @@ impl Drop for ClearOnDrop {
     }
 }
 
-/// Reports what the launch's screen shows until its PTY ends.
+/// Reports what the launch's screen shows and no hook does, until its PTY ends.
 pub(crate) fn watch(
     runtime: Weak<HyprlayerRuntime>,
     terminal_id: String,
@@ -673,84 +621,47 @@ pub(crate) fn watch(
     // screen is back to what it covered, so it must not read as that turn ending or starting.
     let seen_now = move || {
         let rows = screen.rows()?;
-        let seen = classify(&rows).filter(|seen| *seen != Seen::Choice)?;
-        Some((seen, rows))
+        classify(&rows).filter(|seen| *seen != Seen::Choice)
     };
     tokio::spawn(async move {
         let mut last = None;
         let capturing = Arc::new(AtomicBool::new(false));
         while reader.skip().await {
             tokio::time::sleep(COALESCE).await;
-            let Some((mut now, mut rows)) = seen_now() else {
+            let Some(mut now) = seen_now() else {
                 continue;
             };
             if now.idle() && last.is_some_and(|l: Seen| !l.idle()) {
                 tokio::time::sleep(IDLE_HOLD).await;
-                match seen_now().filter(|(again, _)| again.idle()) {
-                    Some((again, again_rows)) => {
-                        now = again;
-                        rows = again_rows;
-                    }
+                match seen_now().filter(|again| again.idle()) {
+                    Some(again) => now = again,
                     None => continue,
+                }
+                if matches!(now, Seen::Ready | Seen::Drafting) {
+                    unended_turn(runtime.clone(), terminal_id.clone(), seen_now.clone());
                 }
             }
             let Some(rt) = runtime.upgrade() else {
                 return;
             };
             let current = rt.pty_agents.snapshot(&terminal_id);
-            for &(event, tool) in events(last, now) {
-                // If real hooks already transitioned the agent back to idle (with `lastReply`),
-                // don't emit a duplicate synthetic `Stop` or `Interrupt`.
-                if matches!(event, "Stop" | "Interrupt")
-                    && current
-                        .as_ref()
-                        .is_some_and(|s| s.agent.state == PtyAgentState::Idle)
-                {
-                    continue;
-                }
-                let (last_assistant_message, pending_tasks) = if event == "Stop" {
-                    let screen_tasks = screen_pending_tasks(&rows);
-                    match current
-                        .as_ref()
-                        .and_then(|s| s.agent.provider_session_id.as_deref())
-                    {
-                        Some(sid) => {
-                            let path = brain_transcript_path(&rt.environment.home_dir, sid);
-                            match tokio::task::spawn_blocking(move || transcript_stop_state(&path))
-                                .await
-                                .ok()
-                                .flatten()
-                            {
-                                Some((reply, tasks)) => {
-                                    let tasks = if tasks.is_empty() {
-                                        screen_tasks
-                                    } else {
-                                        tasks
-                                    };
-                                    (reply, Some(tasks))
-                                }
-                                None => (None, Some(screen_tasks)),
-                            }
-                        }
-                        None => (None, Some(screen_tasks)),
+            for report in reports(last, now) {
+                match *report {
+                    // Hooks already idled it: the screen's Interrupt would repeat their `Stop`.
+                    Report::Signal("Interrupt", _)
+                        if current
+                            .as_ref()
+                            .is_some_and(|s| s.agent.state == PtyAgentState::Idle) => {}
+                    Report::Signal(event, tool) => {
+                        let signal = AgentSignal {
+                            event: event.to_string(),
+                            tool_name: tool.map(str::to_string),
+                            ..Default::default()
+                        };
+                        rt.agent_control().report_pty_signal(&terminal_id, &signal);
                     }
-                } else {
-                    (None, None)
-                };
-                let tool_name = match event {
-                    "PermissionRequest" => numbered_prompt(&rows)
-                        .and_then(|p| permission_tool(&p.text))
-                        .map(str::to_string),
-                    _ => tool.map(str::to_string),
-                };
-                let signal = AgentSignal {
-                    event: event.to_string(),
-                    tool_name,
-                    last_assistant_message,
-                    pending_tasks,
-                    ..Default::default()
-                };
-                rt.agent_control().report_pty_signal(&terminal_id, &signal);
+                    Report::PromptGone => rt.pty_agents.prompt_gone(&terminal_id),
+                }
             }
             if now == Seen::Working
                 && current
@@ -768,6 +679,35 @@ pub(crate) fn watch(
                 );
             }
             last = Some(now);
+        }
+    });
+}
+
+/// An idle screen with no `Stop` hook behind it: a turn agy ended without saying so, or one whose
+/// "Interrupted" line it reworded. It ends as cut off, with no reply, never as a finished turn.
+fn unended_turn(
+    runtime: Weak<HyprlayerRuntime>,
+    terminal_id: String,
+    seen_now: impl Fn() -> Option<Seen> + Send + 'static,
+) {
+    tokio::spawn(async move {
+        tokio::time::sleep(STOP_HOOK_WAIT).await;
+        let Some(rt) = runtime.upgrade() else {
+            return;
+        };
+        let working = rt
+            .pty_agents
+            .snapshot(&terminal_id)
+            .is_some_and(|s| s.agent.state != PtyAgentState::Idle);
+        if working && seen_now().is_some_and(Seen::idle) {
+            tracing::warn!(
+                "terminal {terminal_id}: agy shows its input box but sent no Stop hook; the turn ends as interrupted"
+            );
+            let signal = AgentSignal {
+                event: "Interrupt".into(),
+                ..Default::default()
+            };
+            rt.agent_control().report_pty_signal(&terminal_id, &signal);
         }
     });
 }

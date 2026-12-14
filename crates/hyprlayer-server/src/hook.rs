@@ -18,6 +18,8 @@ use crate::shell::{self, Command, Item, KEYWORDS, Part, Script, Simple, Word, is
 
 /// A slow or hung server must never stall the agent's turn.
 const REPORT_BUDGET: Duration = Duration::from_millis(500);
+/// The opencode plugin reports beside its TUI, which never waits on it, and kills a hook after 5 s.
+const PLUGIN_REPORT_BUDGET: Duration = Duration::from_secs(4);
 /// Leaves 30 s of claude's 120 s `WorktreeCreate` timeout for the local fallback.
 const CREATE_BUDGET: Duration = Duration::from_secs(90);
 /// Above the server's hold limit and below the hook timeout claude's settings give it.
@@ -91,7 +93,7 @@ pub async fn run_hook(engine: HookEngine, event: Option<String>) -> i32 {
         let input = raw
             .as_deref()
             .and_then(|raw| serde_json::from_slice::<Value>(raw).ok())
-            .and_then(|payload| payload.get("tool_input").cloned())
+            .and_then(|payload| held_input(engine, &payload))
             .unwrap_or(Value::Null);
         let held = hold(PathBuf::from(socket), token, signal, input);
         if let Ok(Some(decision)) = tokio::time::timeout(HOLD_BUDGET, held).await {
@@ -100,17 +102,27 @@ pub async fn run_hook(engine: HookEngine, event: Option<String>) -> i32 {
         ack();
         return 0;
     }
-    let _ = tokio::time::timeout(REPORT_BUDGET, report(PathBuf::from(socket), token, signal)).await;
+    let budget = match engine {
+        HookEngine::Opencode => PLUGIN_REPORT_BUDGET,
+        _ => REPORT_BUDGET,
+    };
+    let landed = tokio::time::timeout(budget, report(PathBuf::from(socket), token, signal))
+        .await
+        .unwrap_or(false);
     ack();
-    0
+    // The opencode plugin sends the report again: a lost turn end would leave the agent working.
+    match (engine, landed) {
+        (HookEngine::Opencode, false) => 1,
+        _ => 0,
+    }
 }
 
-async fn report(socket: PathBuf, token: String, signal: AgentSignal) {
+async fn report(socket: PathBuf, token: String, signal: AgentSignal) -> bool {
     let Ok(client) = RpcClient::connect_socket(&socket).await else {
-        return;
+        return false;
     };
     drop(client.take_events());
-    let _ = client.report_agent_signal(token, signal).await;
+    client.report_agent_signal(token, signal).await.is_ok()
 }
 
 /// How an engine's permission hook hands back a spawner's decision; `None` for an event whose
@@ -118,7 +130,30 @@ async fn report(socket: PathBuf, token: String, signal: AgentSignal) {
 fn decision_format(engine: HookEngine, event: &str) -> Option<fn(&PermissionDecision) -> String> {
     match (engine, event) {
         (HookEngine::Claude, "PermissionRequest") => Some(claude_decision),
+        // The plugin replies with it through `api.permission.reply`, as the TUI's dialog would.
+        (HookEngine::Opencode, "PermissionRequest") => Some(opencode_decision),
         _ => None,
+    }
+}
+
+/// What a held ask asks for, as its hook's payload carries it.
+fn held_input(engine: HookEngine, payload: &Value) -> Option<Value> {
+    match engine {
+        HookEngine::Opencode => {
+            let ask = payload.get("data")?;
+            Some(serde_json::json!({
+                "action": ask.get("action"),
+                "resources": ask.get("resources"),
+            }))
+        }
+        _ => payload.get("tool_input").cloned(),
+    }
+}
+
+fn opencode_decision(decision: &PermissionDecision) -> String {
+    match decision.allow {
+        true => "once".into(),
+        false => "reject".into(),
     }
 }
 
@@ -563,6 +598,9 @@ fn trim_opencode(raw: &[u8]) -> Option<AgentSignal> {
             ..signal("StopFailure")
         }),
         "session.execution.interrupted" => Some(signal("Interrupt")),
+        // The plugin's backstop: opencode's own session status says the run is over, and no turn
+        // end may have reached the server. A Stop on an idle agent changes nothing.
+        "hyprlayer.idle" => Some(signal("Stop")),
         _ if outside_run => None,
         "session.tool.called" | "session.tool.success" | "session.tool.failed" => {
             let (name, input) = opencode_tool(&report, data)?;
