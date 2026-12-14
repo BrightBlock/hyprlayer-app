@@ -655,6 +655,8 @@ pub struct ScreenPrompt {
 pub enum ScreenAsk {
     Permission,
     Question,
+    /// A prompt hyprlayer doesn't recognise: read as its raw text, answered only by the user.
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

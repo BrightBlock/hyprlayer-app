@@ -375,6 +375,9 @@ impl AgentControlService<'_> {
         if let Some(held) = target.held.clone().filter(|h| h.id == prompt_id) {
             return self.answer_held(identity, &target, held, option).await;
         }
+        if hook_backed(&target) {
+            return Err(screen_gone());
+        }
         let screen = readable(&target)?;
         let _input = target.input.lock().await;
         let now = self
@@ -460,7 +463,13 @@ impl AgentControlService<'_> {
                     shown.options.len()
                 ))
             })?;
-        if screen_ask(&now, &shown) == ScreenAsk::Permission {
+        let kind = screen_ask(&now, &shown);
+        if kind == ScreenAsk::Unknown {
+            return Err(denied(
+                "that prompt isn't one hyprlayer recognises, so only the user answers it",
+            ));
+        }
+        if kind == ScreenAsk::Permission {
             match choice(&engine_id, &label) {
                 Choice::Allow => {
                     let tool = if engine_id == ANTIGRAVITY_ENGINE {
@@ -520,6 +529,14 @@ pub(super) async fn shown_prompt(target: &PtySnapshot) -> Result<ScreenPrompt> {
     if let Some(held) = target.held.as_ref().filter(|_| target.agent.hooked) {
         return Ok(permission_holds::prompt(held));
     }
+    if hook_backed(target) {
+        return Err(match asking(target.agent.state) {
+            true => not_found(
+                "that agent asks something its hooks don't hold, so only the user answers it in its tab",
+            ),
+            false => not_found("that agent isn't asking anything"),
+        });
+    }
     let screen = readable(target)?;
     if !shows_prompts(target) {
         return Err(not_found("that agent isn't asking anything"));
@@ -536,19 +553,32 @@ pub(super) async fn shown_prompt(target: &PtySnapshot) -> Result<ScreenPrompt> {
     let tool = match target.agent.engine_id.as_str() {
         ANTIGRAVITY_ENGINE => match kind {
             ScreenAsk::Permission => antigravity::permission_tool(&shown.text).map(str::to_string),
-            ScreenAsk::Question => None,
+            ScreenAsk::Question | ScreenAsk::Unknown => None,
         },
         _ => target.asks.last().cloned(),
     };
-    Ok(ScreenPrompt {
-        kind,
-        prompt_id: shown.id(),
-        tool,
-        text: shown.text,
-        options: shown
+    let prompt_id = shown.id();
+    // An unrecognised prompt is relayed as its text alone: no option of it is hyprlayer's to pick.
+    let options = match kind {
+        ScreenAsk::Unknown => Vec::new(),
+        _ => shown
             .options
             .into_iter()
             .map(|(number, label)| PromptOption { number, label })
             .collect(),
+    };
+    Ok(ScreenPrompt {
+        kind,
+        prompt_id,
+        tool,
+        text: shown.text,
+        options,
     })
+}
+
+/// An engine whose asks reach hyprlayer only through its hooks or its own API, never its screen:
+/// opencode, and a codex over its app-server. What no hold carries stays the user's.
+fn hook_backed(target: &PtySnapshot) -> bool {
+    target.agent.hooked
+        && (target.remote.is_some() || target.agent.engine_id == super::pty_agents::OPENCODE_ENGINE)
 }

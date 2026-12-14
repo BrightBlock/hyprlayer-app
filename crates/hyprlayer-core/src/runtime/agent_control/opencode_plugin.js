@@ -4,6 +4,10 @@ import { spawn } from "node:child_process";
 
 const CTL = __HYPRLAYER_CTL__;
 const HOOK_TIMEOUT_MS = 5000;
+const REPORT_TRIES = 3;
+const SETTLE_GRACE_MS = 2000;
+// Past the server's own hold on a permission ask, which then leaves it to the TUI's dialog.
+const HOLD_TIMEOUT_MS = 600 * 1000;
 const FORWARDED = new Set([
   "session.created",
   "session.execution.started",
@@ -28,33 +32,98 @@ const toolInputs = new Map();
 const asks = new Map();
 const prompts = new Map();
 const replies = new Map();
+const holders = new Map();
+const runs = new Map();
 let queue = Promise.resolve();
 
-function report(payload) {
-  queue = queue.then(
-    () =>
-      new Promise((done) => {
-        let hook;
-        try {
-          hook = spawn(CTL, ["hook", "opencode"], {
-            stdio: ["pipe", "ignore", "ignore"],
-            windowsHide: true,
-          });
-        } catch {
-          done();
-          return;
-        }
-        const timer = setTimeout(() => hook.kill(), HOOK_TIMEOUT_MS);
-        const finish = () => {
-          clearTimeout(timer);
-          done();
-        };
-        hook.once("error", finish);
-        hook.once("exit", finish);
-        hook.stdin.on("error", () => {});
-        hook.stdin.end(JSON.stringify(payload));
-      }),
-  );
+// A permission ask's hook holds it for a spawner's decision and prints opencode's reply to it.
+// It starts once the reports before it are in, but holds no report behind it; no decision, a dead
+// server or the timeout leaves the ask to the TUI's dialog.
+function hold(api, payload) {
+  const ask = payload.data;
+  queue = queue.then(() => {
+    let hook;
+    try {
+      hook = spawn(CTL, ["hook", "opencode"], {
+        stdio: ["pipe", "pipe", "ignore"],
+        windowsHide: true,
+      });
+    } catch {
+      return;
+    }
+    holders.set(ask.id, hook);
+    const timer = setTimeout(() => hook.kill(), HOLD_TIMEOUT_MS);
+    let out = "";
+    hook.stdout.on("data", (chunk) => (out += chunk));
+    hook.once("error", () => {});
+    hook.once("exit", () => {
+      clearTimeout(timer);
+      if (holders.get(ask.id) !== hook) return;
+      holders.delete(ask.id);
+      const decision = out.trim();
+      if (decision !== "once" && decision !== "reject") return;
+      api.permission
+        ?.reply?.({ sessionID: ask.sessionID, requestID: ask.id, decision })
+        ?.catch(() => {});
+    });
+    hook.stdin.on("error", () => {});
+    hook.stdin.end(JSON.stringify(payload));
+  });
+}
+
+function letGo(id) {
+  const hook = holders.get(id);
+  holders.delete(id);
+  hook?.kill();
+}
+
+// One hook run; true once the server took the report.
+function send(payload) {
+  return new Promise((done) => {
+    let hook;
+    try {
+      hook = spawn(CTL, ["hook", "opencode"], {
+        stdio: ["pipe", "ignore", "ignore"],
+        windowsHide: true,
+      });
+    } catch {
+      done(false);
+      return;
+    }
+    const timer = setTimeout(() => hook.kill(), HOOK_TIMEOUT_MS);
+    const finish = (code) => {
+      clearTimeout(timer);
+      done(code === 0);
+    };
+    hook.once("error", () => finish(null));
+    hook.once("exit", finish);
+    hook.stdin.on("error", () => {});
+    hook.stdin.end(JSON.stringify(payload));
+  });
+}
+
+// In order, each sent again in its place while the server doesn't take it; `still` is asked once
+// the reports before it are in.
+function report(payload, still = () => true) {
+  queue = queue.then(async () => {
+    if (!still()) return;
+    for (let tries = 0; tries < REPORT_TRIES && !(await send(payload)); tries++);
+  });
+}
+
+// opencode's own word that a run is over, whatever of its events reached the server: once the
+// session is idle, with no newer run or message for it, the server ends a turn still open there.
+function settle(api, session, run) {
+  const idle = () => runs.get(session) === run && !prompts.has(session);
+  api.session
+    ?.wait?.({ sessionID: session })
+    ?.then(() =>
+      setTimeout(
+        () => report({ type: "hyprlayer.idle", data: { sessionID: session } }, idle),
+        SETTLE_GRACE_MS,
+      ),
+    )
+    ?.catch(() => {});
 }
 
 function take(map, key) {
@@ -66,7 +135,7 @@ function take(map, key) {
 // Only the plugin sees every event; the hook gets each forwarded one with what it needs of
 // the others: whether a subagent sent it, whether the TUI's session has a run going, the
 // tool's name and input, the ask a reply answers, the prompt a run starts with and the run's last reply.
-function observe(event) {
+function observe(api, event) {
   const data = event.data ?? {};
   const session = data.sessionID ?? data.form?.sessionID;
   switch (event.type) {
@@ -88,7 +157,12 @@ function observe(event) {
   const extra = {};
   switch (event.type) {
     case "session.execution.started":
-      if (!subagent) running.add(session);
+      if (!subagent) {
+        running.add(session);
+        const run = (runs.get(session) ?? 0) + 1;
+        runs.set(session, run);
+        settle(api, session, run);
+      }
       extra.prompt = take(prompts, session);
       replies.delete(session);
       break;
@@ -113,6 +187,7 @@ function observe(event) {
       break;
     case "permission.replied":
       extra.ask = take(asks, data.requestID);
+      letGo(data.requestID);
       break;
     case "form.replied":
     case "form.cancelled":
@@ -123,7 +198,9 @@ function observe(event) {
   if (!subagent && event.type.startsWith("session.execution.") && event.type !== "session.execution.started") {
     running.delete(session);
   }
-  report({ type: event.type, data, subagent, busy, ...extra });
+  const payload = { type: event.type, data, subagent, busy, ...extra };
+  if (event.type === "permission.asked") hold(api, payload);
+  else report(payload);
 }
 
 export default {
@@ -136,9 +213,12 @@ export default {
         types: [...FORWARDED, ...NOTED],
         signal: stop.signal,
       })) {
-        observe(event);
+        observe(api, event);
       }
     })().catch(() => {});
-    return () => stop.abort();
+    return () => {
+      stop.abort();
+      for (const id of [...holders.keys()]) letGo(id);
+    };
   },
 };
