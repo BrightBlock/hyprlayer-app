@@ -334,6 +334,8 @@ impl Exec {
                 if self.own_process_group
                     && let Some(pid) = child_pid
                 {
+                    // SAFETY: killpg takes two integers and touches no memory; `pid` leads the group
+                    // this command was spawned into.
                     unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
                 }
                 Err(CoreError::ExecTimeout {

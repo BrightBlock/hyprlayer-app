@@ -29,6 +29,7 @@ fn re(pattern: &str) -> Regex {
 
 fn git(root: &Path, args: &[&str]) -> Option<String> {
     Command::new("git")
+        .envs(crate::config::child_env())
         .args(args)
         .current_dir(root)
         .stdin(Stdio::null())

@@ -114,7 +114,7 @@ impl Cmd {
     fn command(&self) -> Command {
         crate::cleanup::yield_to_signal();
         let mut cmd = Command::new(&self.program);
-        cmd.args(&self.args);
+        cmd.envs(crate::config::child_env()).args(&self.args);
         if let Some(dir) = &self.dir {
             cmd.current_dir(dir);
         }
@@ -340,7 +340,7 @@ impl Cmd {
 
 /// Whether `program` is on PATH.
 pub fn have(program: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| {
+    crate::config::env_os("PATH").is_some_and(|paths| {
         std::env::split_paths(&paths).any(|dir| {
             let exe = dir.join(program);
             exe.is_file() || exe.with_extension("exe").is_file()
