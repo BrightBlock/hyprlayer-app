@@ -737,9 +737,11 @@ async fn answers_prompts(
     terminal: &str,
 ) {
     let stdin = launch_log(sandbox, terminal).join("stdin.log");
+    // A spawner's answer goes to the ask's held hook, which the stub logs as `allow` or `deny`.
+    let decisions = launch_log(sandbox, terminal).join("decisions.log");
     let answer = |prompt_id: &str, option: u32| json!({ "terminal_id": terminal, "prompt_id": prompt_id, "option": option });
 
-    j.step("read_prompt shows a PTY child's permission prompt as the screen draws it");
+    j.step("read_prompt shows a PTY child's permission prompt as its hook holds it");
     type_line(c, terminal, "ask").await;
     let asking = reaches(c, ws, terminal, Some(PtyAgentState::AwaitingPermission)).await;
     let prompt = parsed(
@@ -780,15 +782,16 @@ async fn answers_prompts(
     j.step("an auto-mode spawner answers yes, and the tool runs");
     let yes = mcp.call("answer_prompt", answer(&id, 1)).await;
     let ran = eventually(IO, || {
-        lines(&stdin).last().map(String::as_str) == Some("yes")
+        lines(&decisions).last().map(String::as_str) == Some("allow")
     })
     .await;
     let idle = reaches(c, ws, terminal, Some(PtyAgentState::Idle)).await;
     let again = tool_text(&mcp.call("answer_prompt", answer(&id, 1)).await);
+    let keyless = lines(&stdin).last().map(String::as_str) == Some("ask");
     j.guard(
-        "the answer lands as Enter on Yes, the approved tool's hooks idle the agent, and a second answer finds it already answered",
-        !tool_failed(&yes) && ran && idle && again.starts_with("prompt_answered"),
-        json!({ "answered": tool_text(&yes), "ran": ran, "idle": idle, "again": code(&again) }),
+        "the answer reaches the held hook as allow with no key typed, the approved tool's hooks idle the agent, and a second answer finds it already answered",
+        !tool_failed(&yes) && ran && keyless && idle && again.starts_with("prompt_answered"),
+        json!({ "answered": tool_text(&yes), "ran": ran, "keyless": keyless, "idle": idle, "again": code(&again) }),
     );
 
     j.step("the person answers first, and the spawner hears it was already answered");
@@ -805,7 +808,8 @@ async fn answers_prompts(
     })
     .await;
     let late = tool_text(&mcp.call("answer_prompt", answer(&id, 2)).await);
-    let one = lines(&stdin).iter().filter(|l| l.as_str() == "no").count() == 0;
+    let one = lines(&stdin).iter().filter(|l| l.as_str() == "no").count() == 0
+        && lines(&decisions).len() == 1;
     j.guard(
         "the person's Enter answers it, and the spawner's later No is refused as already answered without a key",
         person && late.starts_with("prompt_answered") && one,
@@ -824,19 +828,21 @@ async fn answers_prompts(
         .call("answer_prompt", answer(&text(&read, "/promptId"), 2))
         .await;
     let denied = eventually(IO, || {
-        lines(&stdin).last().map(String::as_str) == Some("no")
+        lines(&decisions).last().map(String::as_str) == Some("deny")
     })
     .await;
     let settled = reaches(c, ws, terminal, Some(PtyAgentState::Idle)).await;
     j.guard(
-        "the cursor moves to No before Enter, and the agent leaves awaiting_permission",
+        "the deny reaches the held hook, and the agent leaves awaiting_permission",
         !tool_failed(&no) && denied && settled,
         json!({ "answered": tool_text(&no), "denied": denied, "settled": settled }),
     );
 
-    j.step("the spawner answers its PTY child's question");
-    type_line(c, terminal, "question").await;
-    reaches(c, ws, terminal, Some(PtyAgentState::AwaitingQuestion)).await;
+    j.step("the spawner answers its PTY child's question, which no hook holds");
+    // In default mode claude asks for AskUserQuestion through its permission hook too; a held
+    // question would read as Yes and No, so it reads and answers on screen.
+    type_line(c, terminal, "question-ask").await;
+    reaches(c, ws, terminal, Some(PtyAgentState::AwaitingPermission)).await;
     let read = parsed(
         &mcp.call("read_prompt", json!({ "terminal_id": terminal }))
             .await,

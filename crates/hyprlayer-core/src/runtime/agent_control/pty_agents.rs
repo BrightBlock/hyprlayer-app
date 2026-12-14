@@ -822,7 +822,8 @@ impl PtyAgents {
         self.publish(entry, terminal_id, &before);
     }
 
-    /// Holds a permission hook open on the ask the agent shows now; `None` unless it asks.
+    /// Holds a permission hook open on the ask the agent shows now; `None` unless it asks, or for
+    /// a tool no allow-or-deny answers.
     pub(crate) fn hold_permission(
         &self,
         terminal_id: &str,
@@ -830,6 +831,9 @@ impl PtyAgents {
         target: Option<String>,
         input: serde_json::Value,
     ) -> Option<(String, tokio::sync::oneshot::Receiver<PermissionDecision>)> {
+        if !permission_holds::holds(&tool) {
+            return None;
+        }
         let mut entries = lock(&self.entries);
         let entry = entries
             .get_mut(terminal_id)
@@ -1526,6 +1530,13 @@ impl PtyAgents {
         if !mid_turn(entry.agent.state) {
             entry.agent.turn_started_at = None;
         }
+        // Every state change lands here, the screen's settle and an exit as well as a hook's fold,
+        // so an agent that stopped asking or asks anew lets go of its older holds' hooks.
+        permission_holds::settle(
+            &mut entry.holds,
+            asking(entry.agent.state).then_some(entry.ask),
+            None,
+        );
         entry.emitted_at = Some(Instant::now());
         entry.trailing = false;
         if !entry.agent.hooked {

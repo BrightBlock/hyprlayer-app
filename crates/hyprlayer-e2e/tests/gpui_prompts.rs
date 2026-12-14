@@ -26,6 +26,12 @@ fn library(dump: &Value) -> &Value {
     &dump["shell"]["workshop"]["view"]
 }
 
+/// The section reopens on Commit, whose name isn't a field, so a click before the custom
+/// prompt's editor paints lands on the old frame.
+fn custom_painted(dump: &Value, id: &str) -> bool {
+    library(dump)["selected"] == json!(id) && painted(dump, "prompt-editor:name")
+}
+
 fn select_all() -> &'static str {
     if mac() { "cmd-a" } else { "ctrl-a" }
 }
@@ -479,7 +485,7 @@ fn gpui_prompts() {
     shell.nav(|n, _, cx| n.open_workshop(Section::Prompts, None, cx));
     shell.wait(SETTLE, |d| painted(d, &format!("prompt-row:{mine}")));
     shell.click(&format!("prompt-row:{mine}"));
-    shell.wait(SETTLE, |d| library(d)["selected"] == json!(mine));
+    shell.wait(SETTLE, |d| custom_painted(d, &mine));
     let focused = shell.click("prompt-editor:body");
     shell.chord("nav.dashboard");
     let (home, _) = shell.wait(SETTLE, |d| page(d) == "home");
@@ -497,7 +503,7 @@ fn gpui_prompts() {
     shell.nav(|n, _, cx| n.open_workshop(Section::Prompts, None, cx));
     shell.wait(SETTLE, |d| painted(d, &format!("prompt-row:{mine}")));
     shell.click(&format!("prompt-row:{mine}"));
-    shell.wait(SETTLE, |d| library(d)["selected"] == json!(mine));
+    shell.wait(SETTLE, |d| custom_painted(d, &mine));
     shell.click("prompt-editor:name");
     shell.key(select_all());
     shell.type_text("Review module v2");
@@ -525,7 +531,7 @@ fn gpui_prompts() {
     shell.nav(|n, _, cx| n.open_workshop(Section::Prompts, None, cx));
     shell.wait(SETTLE, |d| painted(d, &format!("prompt-row:{mine}")));
     shell.click(&format!("prompt-row:{mine}"));
-    shell.wait(SETTLE, |d| library(d)["selected"] == json!(mine));
+    shell.wait(SETTLE, |d| custom_painted(d, &mine));
     let before = custom(&settings(&io, &mut j, &client));
     let killed = io.handle().block_on(server.kill());
     let (lost, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == "lost");

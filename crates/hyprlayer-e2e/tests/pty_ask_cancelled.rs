@@ -54,6 +54,8 @@ async fn pty_ask_cancelled() {
     let stdin = log.join("stdin.log");
     let hooks = log.join("hooks.log");
     let hook_count = |name: &str| lines(&hooks).iter().filter(|line| *line == name).count();
+    let all_released =
+        || hook_count("PermissionRequest exit=0") == hook_count("PermissionRequest held");
     let idle = reaches(&c, &ws, &term, "idle").await;
     j.guard(
         "it starts idle",
@@ -84,11 +86,15 @@ async fn pty_ask_cancelled() {
 
         let stopped = mcp.call("stop_agent", json!({ "terminal_id": term })).await;
         let idled = reaches(&c, &ws, &term, "idle").await;
-        let last_hook = lines(&hooks).pop();
+        // The ask's held hook ends once the agent stops asking; it is the ask's, not a new hook.
+        let released = eventually(IO, all_released).await;
+        let last_hook = lines(&hooks)
+            .into_iter()
+            .rfind(|l| !l.starts_with("PermissionRequest exit="));
         j.guard(
-            "with no hook after the Esc, the agent's input box on screen settles it idle",
-            !tool_failed(&stopped) && idled,
-            json!({ "stopped": tool_text(&stopped), "state": pty_state(&c, &ws, &term).await, "lastHook": last_hook }),
+            "with no hook after the Esc, the agent's input box on screen settles it idle, which lets go of a held ask's hook",
+            !tool_failed(&stopped) && idled && released,
+            json!({ "stopped": tool_text(&stopped), "state": pty_state(&c, &ws, &term).await, "lastHook": last_hook, "released": released }),
         );
 
         let text = format!("E2E_AFTER_{}", line.to_uppercase());
@@ -125,21 +131,23 @@ async fn pty_ask_cancelled() {
     );
 
     j.step("two asks with one key need two answers");
-    let asks = hook_count("PermissionRequest exit=0");
+    let asks = hook_count("PermissionRequest held");
     type_line(&c, &term, "ask").await;
     type_line(&c, &term, "ask").await;
-    let opened = eventually(IO, || hook_count("PermissionRequest exit=0") == asks + 2).await
+    let opened = eventually(IO, || hook_count("PermissionRequest held") == asks + 2).await
         && reaches(&c, &ws, &term, "awaiting_permission").await;
     let answers = hook_count("PostToolUse exit=0");
     type_line(&c, &term, "ran").await;
     let answered = eventually(IO, || hook_count("PostToolUse exit=0") == answers + 1).await;
-    let after_one = pty_state(&c, &ws, &term).await;
+    // The second ask's hook runs beside the first answer's, so its fold may land just after it.
+    let after_one = reaches(&c, &ws, &term, "awaiting_permission").await;
     type_line(&c, &term, "ran").await;
     let after_both = reaches(&c, &ws, &term, "working").await;
+    let released = eventually(IO, all_released).await;
     j.guard(
-        "the first answer leaves it asking, the second reads working",
-        opened && answered && after_one.as_deref() == Some("awaiting_permission") && after_both,
-        json!({ "afterOne": after_one, "afterBoth": pty_state(&c, &ws, &term).await }),
+        "the first answer leaves it asking, the second reads working, and both asks' held hooks end",
+        opened && answered && after_one && after_both && released,
+        json!({ "afterOne": after_one, "afterBoth": pty_state(&c, &ws, &term).await, "released": released }),
     );
 
     j.step("a question still on screen keeps refusing messages");

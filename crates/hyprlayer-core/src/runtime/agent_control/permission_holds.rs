@@ -18,6 +18,16 @@ pub(crate) const HOLD_LIMIT: Duration = Duration::from_secs(590);
 
 static NEXT_HOLD: AtomicU64 = AtomicU64::new(1);
 
+/// Tools whose dialog is no allow-or-deny, though claude asks for them through its permission hook:
+/// a question's options, and a plan's approval that also picks the mode it goes on in. A hold
+/// would show them as Yes and No, so their hook goes back at once and the screen's prompt answers.
+const NOT_PERMISSIONS: [&str; 2] = ["AskUserQuestion", "ExitPlanMode"];
+
+/// Whether a hook's ask for `tool` is one a hold can decide.
+pub(super) fn holds(tool: &str) -> bool {
+    !NOT_PERMISSIONS.contains(&tool)
+}
+
 const ALLOW: (u32, &str) = (1, "Yes");
 const DENY: (u32, &str) = (2, "No");
 

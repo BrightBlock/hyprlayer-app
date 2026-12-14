@@ -92,6 +92,19 @@ fn main() -> io::Result<()> {
         .join(terminal);
     fs::create_dir_all(&logs)?;
 
+    let hooks_log = logs.join("hooks.log");
+    let log_exit = move |event: &str, status: std::process::ExitStatus| -> io::Result<()> {
+        writeln!(
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&hooks_log)?,
+            "{event} exit={}",
+            status.code().unwrap_or(-1)
+        )
+    };
+    // claude keeps its dialog up while a PermissionRequest hook runs, and hyprlayer holds that hook
+    // open for a spawner's decision, so it runs beside the prompt and logs its exit once it ends.
     let hook = |event: &str, mut payload: Value| -> io::Result<()> {
         let Some(command) = settings["hooks"][event][0]["hooks"][0]["command"].as_str() else {
             return Ok(());
@@ -109,15 +122,16 @@ fn main() -> io::Result<()> {
             .stdout(Stdio::null())
             .spawn()?;
         serde_json::to_writer(child.stdin.take().expect("hook stdin"), &payload)?;
+        if event == "PermissionRequest" {
+            let log_exit = log_exit.clone();
+            std::thread::spawn(move || {
+                let status = child.wait().expect("held hook");
+                log_exit("PermissionRequest", status).expect("hooks.log");
+            });
+            return Ok(());
+        }
         let status = child.wait()?;
-        writeln!(
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(logs.join("hooks.log"))?,
-            "{event} exit={}",
-            status.code().unwrap_or(-1)
-        )?;
+        log_exit(event, status)?;
         assert!(status.success(), "{event} failed: {status}");
         Ok(())
     };

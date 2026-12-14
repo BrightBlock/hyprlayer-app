@@ -11,6 +11,7 @@ use gpui::{
 };
 use hyprlayer_core::models::{AgentControlLevel, PtyAgentState};
 use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::navigation::Route;
 use hyprlayer_desktop::tabs::tree::{SESSION, TabSpec};
 use hyprlayer_e2e::agent_stub::{
     McpDriver, agent_env, env_var, set_engine, set_level, stage_pty_hook_claude, tool_failed,
@@ -417,7 +418,13 @@ fn gpui_lead_ask() {
 
     j.step("on the Lead's own tab the aside is the Lead's: the third segment reads Lead");
     shell.resize(1180.0, 800.0);
-    let (_, opened) = shell.chord("lead.open");
+    // `lead.open` toggles the board's dock, so the Lead's tab opens as the sessions list's row does.
+    let lead_ws = text(lead(&shell.dump()), "/workstream");
+    let opened = !lead_ws.is_empty();
+    shell.nav(|n, _, cx| {
+        n.go(Route::workstream(&project, &lead_ws), cx);
+        n.select_agent_tab(&lead_ws, &session, "Lead Engineer", cx);
+    });
     let (on_lead, d) = shell.wait(SETTLE, |d| {
         d["shell"]["route"]["workstream"] == lead(d)["workstream"]
             && d["shell"]["aside"]["changesLabel"] == "Lead"

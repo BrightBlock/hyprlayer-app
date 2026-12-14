@@ -21,10 +21,13 @@ const MCP_REPLY: Duration = Duration::from_secs(30);
 /// PTY claude. Logs to `agent-control/<$HYPRLAYER_TERMINAL_ID, else session-<id>>/`: `argv` (one
 /// per line), `env` (`HYPRLAYER_*`), `size` (`stty size` at launch), copies of the
 /// `--settings`/`--mcp-config` files, `hooks.log`
-/// (`<Event> exit=<code>`) and `stdin.log` (each line as read). Each hook runs the command
+/// (`<Event> exit=<code>`; a held `PermissionRequest` logs `PermissionRequest held` as it starts and
+/// its exit once it ends), `stdin.log` (each line as read) and `decisions.log` (`allow` or `deny`,
+/// each decision a held hook printed while its prompt was up). Each hook runs the command
 /// `--settings` names for its event, so a launch without injected hooks fires none. `SessionStart`
 /// fires at launch; stdin lines: `work` (prompt, Bash tool, `Stop` replying `done: work`), `hold`
-/// (`UserPromptSubmit` alone, so it stays working), `ask` (`PermissionRequest` for `rm -rf build`),
+/// (`UserPromptSubmit` alone, so it stays working), `ask` (`PermissionRequest` for `rm -rf build`,
+/// run beside the prompt as claude runs it),
 /// `question` (`AskUserQuestion`), `question-ask` (its `PreToolUse` then `PermissionRequest`, as in
 /// default mode), `answer` (its `PostToolUse`, then a Read's hooks), `ran` (the asked Bash's
 /// `PostToolUse` alone, its prompt left up), `tools` (a parallel Read's `PreToolUse` and `PostToolUse` alone),
@@ -47,7 +50,8 @@ const MCP_REPLY: Duration = Duration::from_secs(30);
 /// Without `--stub-tui` it paints claude's empty input box at launch and after each line, a
 /// permission or question prompt after `ask` or `question` (a lone Esc cancels it with no hook, as
 /// claude 2.1.332 does; ↑/↓ move its highlight, and Enter logs `yes` and runs `approve`, logs `no`,
-/// or logs `pick <n>` and runs `answer`), the `/model` picker after `picker`, and
+/// or logs `pick <n>` and runs `answer`; a held hook's allow runs `approve` and its deny closes it
+/// with `Stop` replying `done: denied`), the `/model` picker after `picker`, and
 /// nothing after `tools`. The statusLine
 /// `--settings` names runs on `status` (its stdout to `statusline.out`, its exit to
 /// `statusline.log`), on shift+tab (`ESC [ Z`: the next mode of the manual → accept edits → plan →
@@ -109,6 +113,33 @@ hook() {
   [ -n "$cmd" ] || return 0
   printf '%s' "$2" | sh -c "$cmd" >/dev/null 2>&1
   printf '%s exit=%s\n' "$1" "$?" >> "$dir/hooks.log"
+}
+# claude keeps its dialog up while a PermissionRequest hook runs, and hyprlayer holds that hook
+# open for a spawner's decision, so it runs beside the prompt: `PermissionRequest held` is logged
+# as it starts, its exit once it ends, and its stdout lands in `decision-<n>.out`. Off the PTY, so
+# a held hook never holds the terminal open.
+held=0
+held_hook() {
+  cmd=$(hook_command PermissionRequest)
+  [ -n "$cmd" ] || return 0
+  held=$((held + 1))
+  printf 'PermissionRequest held\n' >> "$dir/hooks.log"
+  (
+    printf '%s' "$1" | sh -c "$cmd" > "$dir/decision-$held.tmp" 2>/dev/null
+    code=$?
+    mv "$dir/decision-$held.tmp" "$dir/decision-$held.out"
+    printf 'PermissionRequest exit=%s\n' "$code" >> "$dir/hooks.log"
+  ) </dev/null >/dev/null 2>&1 &
+}
+# A held hook's decision once it printed one: `allow`, `deny`, or nothing; each is read once.
+decided() {
+  for f in "$dir"/decision-*.out; do
+    [ -f "$f" ] || continue
+    verdict=$(sed -n 's/.*"behavior":"\([a-z]*\)".*/\1/p' "$f")
+    rm -f "$f"
+    [ -n "$verdict" ] && { printf '%s\n' "$verdict"; return 0; }
+  done
+  return 1
 }
 ev() { printf '{"session_id":"%s","hook_event_name":"%s"%s}' "$sid" "$1" "$2"; }
 worktree_create() {
@@ -192,7 +223,7 @@ run_line() {
       hook PostModelSwitch "$(ev PostModelSwitch ',"from_model":"claude-haiku-5-5","to_model":"claude-sonnet-5-5","source":"picker"')"
       model="claude-sonnet-5-5"
       statusline ;;
-    ask) hook PermissionRequest "$(ev PermissionRequest ',"tool_name":"Bash","tool_input":{"command":"rm -rf build"}')" ;;
+    ask) held_hook "$(ev PermissionRequest ',"tool_name":"Bash","tool_input":{"command":"rm -rf build"}')" ;;
     tools)
       hook PreToolUse "$(ev PreToolUse ',"tool_name":"Read","tool_input":{"file_path":"README.md"}')"
       hook PostToolUse "$(ev PostToolUse ',"tool_name":"Read","tool_input":{"file_path":"README.md"},"tool_response":{}')" ;;
@@ -202,7 +233,7 @@ run_line() {
     question) hook PreToolUse "$(ev PreToolUse ',"tool_name":"AskUserQuestion","tool_input":{"questions":[]}')" ;;
     question-ask)
       hook PreToolUse "$(ev PreToolUse ',"tool_name":"AskUserQuestion","tool_input":{"questions":[]}')"
-      hook PermissionRequest "$(ev PermissionRequest ',"tool_name":"AskUserQuestion","tool_input":{"questions":[]}')" ;;
+      held_hook "$(ev PermissionRequest ',"tool_name":"AskUserQuestion","tool_input":{"questions":[]}')" ;;
     answer)
       hook PostToolUse "$(ev PostToolUse ',"tool_name":"AskUserQuestion","tool_input":{"questions":[]},"tool_response":{}')"
       hook PreToolUse "$(ev PreToolUse ',"tool_name":"Read","tool_input":{"file_path":"README.md"}')"
@@ -273,9 +304,21 @@ if [ -z "$tui" ]; then
   }
   while :; do
     if [ -n "$open" ]; then
-      # Byte by byte, so a lone Esc cancels the prompt as claude's does: no hook, just the box.
-      c=$(dd bs=1 count=1 2>/dev/null; printf x); c=${c%x}
-      [ -n "$c" ] || exit 0
+      # Byte by byte, so a lone Esc cancels the prompt as claude's does: no hook, just the box. A
+      # tenth of a second at a time, so a held hook's decision closes it as claude's does: allow
+      # runs `approve`; deny leaves the tool unrun and the turn goes on to its `Stop`, as claude
+      # hands the denial to the model. Each is logged to `decisions.log`.
+      stty min 0 time 1; c=$(dd bs=1 count=1 2>/dev/null; printf x); c=${c%x}; stty min 1 time 0
+      if [ -z "$c" ]; then
+        verdict=$(decided) || continue
+        [ "$open" = ask ] || continue
+        printf '%s\n' "$verdict" >> "$dir/decisions.log"
+        case "$verdict" in
+          allow) run_line approve ;;
+          *) hook Stop "$(ev Stop ',"last_assistant_message":"done: denied"')" ;;
+        esac
+        open=""; box; continue
+      fi
       if [ "$c" = "$esc" ]; then
         # An arrow's bytes follow at once; a lone Esc has none within 0.1 s.
         stty min 0 time 1; seq=$(dd bs=1 count=2 2>/dev/null); stty min 1 time 0
