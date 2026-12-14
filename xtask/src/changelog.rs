@@ -237,6 +237,7 @@ pub fn claude() -> Option<PathBuf> {
 fn commits(root: &Path, since: &str) -> Result<String> {
     // Untrimmed, as the prompt has always had it.
     let out = std::process::Command::new("git")
+        .envs(crate::config::child_env())
         .args([
             "log",
             "--no-merges",
@@ -351,6 +352,7 @@ fn ask_claude(input: &str) -> Result<String> {
         "the claude CLI is not on PATH, nor in ~/.local/bin: install it, or put it on PATH",
     )?;
     let mut child = match Command::new(&program)
+        .envs(crate::config::child_env())
         .args([
             "-p",
             "--model",

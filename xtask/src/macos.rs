@@ -431,6 +431,7 @@ fn build_app(
 /// codesign -dvvv's report, which it prints to stderr.
 fn signature_details(path: &Path) -> Result<String> {
     let out = std::process::Command::new("codesign")
+        .envs(crate::config::child_env())
         .arg("-dvvv")
         .arg(path)
         .output()?;

@@ -32,13 +32,11 @@ pub fn setup(root: &Path) -> Result<()> {
             } else {
                 dir
             };
-            let path = std::env::var_os("PATH").unwrap_or_default();
+            let path = crate::config::env_os("PATH").unwrap_or_default();
             let joined = std::env::join_paths(
                 std::iter::once(bin.clone()).chain(std::env::split_paths(&path)),
             )?;
-            // SAFETY: xtask's worker threads are scoped or joined before their command returns, so the only other
-            // thread that can be alive is cleanup's signal thread, blocked in read(2); neither reads the environment.
-            unsafe { std::env::set_var("PATH", joined) };
+            crate::config::set_env("PATH", joined);
             bin.join("zig")
         }
     };
