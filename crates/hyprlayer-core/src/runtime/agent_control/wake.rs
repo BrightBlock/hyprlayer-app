@@ -11,7 +11,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{OwnedMutexGuard, broadcast, oneshot};
 use tokio::time::{Instant, MissedTickBehavior};
 
-use super::notices::{self, NoticeGuard, RelayedAsk};
+use super::notices::{self, NoticeGuard, Place, RelayedAsk};
 use super::pty_agents::asking;
 use super::spawn::{
     Observed, PROMPT_ACK, holds_mode, observe_pty, paste, paste_refusal, quiet_spell, session_label,
@@ -139,6 +139,7 @@ impl AgentControlService<'_> {
             events,
             notice: false,
             notice_guard: None,
+            place: None,
         };
         tokio::spawn(waiter.run(cancelled));
         Ok(wake)
@@ -167,6 +168,7 @@ impl AgentControlService<'_> {
             events: self.runtime.events.subscribe(),
             notice: false,
             notice_guard: None,
+            place: None,
         };
         tokio::spawn(waiter.run(cancelled));
     }
@@ -178,6 +180,7 @@ impl AgentControlService<'_> {
         project: String,
         text: String,
         notice_guard: Option<NoticeGuard>,
+        place: Option<Place>,
     ) {
         let (cancel, cancelled) = oneshot::channel();
         let waiter = Waiter {
@@ -195,6 +198,7 @@ impl AgentControlService<'_> {
             events: self.runtime.events.subscribe(),
             notice: true,
             notice_guard,
+            place,
         };
         let settings = self.runtime.settings.clone();
         tokio::spawn(async move {
@@ -930,6 +934,8 @@ struct Waiter {
     notice: bool,
     /// Re-checked right before delivery so resolved prompts and stale state notices are dropped.
     notice_guard: Option<NoticeGuard>,
+    /// A child's notice's place in its line, held until it is sent, dropped or handed on.
+    place: Option<Place>,
 }
 
 impl Waiter {
@@ -951,6 +957,12 @@ impl Waiter {
         let Some(report) = due else {
             return self.clear();
         };
+        if let Some(place) = self.place.as_mut() {
+            tokio::select! {
+                _ = &mut cancelled => return,
+                () = place.reached() => {}
+            }
+        }
         let text = match self.notice {
             true => report,
             false => format!("[from hyprlayer · wake {}]\n\n{report}", self.wake.id),
@@ -999,20 +1011,20 @@ impl Waiter {
         Some(rt.agent_control().lock_lead(&self.project).await)
     }
 
-    /// Who took over from a retired Lead. One a person has since resumed hears for itself.
+    /// Who hears in place of a Lead that no longer leads. One a person has since resumed hears
+    /// for itself.
     async fn successor(&self) -> Option<AgentCaller> {
-        let (rt, id) = self.lead_caller().await?;
-        let db = rt.db.clone();
-        blocking(move || db.lead_replacement(&id))
+        let rt = self.runtime.upgrade()?;
+        rt.agent_control()
+            .lead_heir(&self.caller)
             .await
             .unwrap_or_else(|e| {
                 tracing::warn!("{}: its successor is unreadable: {e}", self.caller.id());
                 None
             })
-            .map(|session_id| AgentCaller::Session { session_id })
     }
 
-    fn forward_to(&self, successor: AgentCaller, text: String) {
+    fn forward_to(&mut self, successor: AgentCaller, text: String) {
         let Some(rt) = self.runtime.upgrade() else {
             return;
         };
@@ -1022,6 +1034,7 @@ impl Waiter {
                 self.project.clone(),
                 text,
                 self.notice_guard.clone(),
+                self.place.take(),
             );
         }
     }
@@ -1402,6 +1415,7 @@ impl Waiter {
             events,
             notice: true,
             notice_guard: None,
+            place: None,
         })
     }
 

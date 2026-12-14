@@ -10,6 +10,8 @@ use hyprlayer_models::{
     AgentCaller, AgentSignal, GoalStatus, PendingPrompt, PtyAgentState, RuntimeEvent, SessionState,
 };
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::oneshot;
+use tokio::sync::oneshot::error::TryRecvError;
 use tokio::time::Instant;
 
 use super::AgentControlService;
@@ -97,6 +99,24 @@ pub(crate) struct ChildNotices {
     /// Children asking again while their spawner, named here, holds a relay question of an
     /// earlier ask open: the child's next event checks that question again.
     watched: Mutex<HashMap<String, String>>,
+    /// Each child's newest notice, which closes once it is sent or dropped.
+    lines: Mutex<HashMap<String, oneshot::Receiver<()>>>,
+}
+
+/// A notice's place in its child's line: each one waits for the notice raised before it, as
+/// every one waits on its own for its spawner to be free, and the first to see that goes first.
+pub(crate) struct Place {
+    ahead: Option<oneshot::Receiver<()>>,
+    _gone: oneshot::Sender<()>,
+}
+
+impl Place {
+    /// Returns once the child's earlier notice has been sent, dropped or kept for a relaunch.
+    pub(crate) async fn reached(&mut self) {
+        if let Some(ahead) = self.ahead.take() {
+            let _ = ahead.await;
+        }
+    }
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -132,6 +152,17 @@ impl Drop for Awaiting {
 impl ChildNotices {
     fn lock(&self) -> MutexGuard<'_, Waits> {
         locked(&self.awaited)
+    }
+
+    /// The next place in `child`'s line. Take it where the notice is raised, before any await.
+    pub(crate) fn line_up(&self, child: &str) -> Place {
+        let (gone, last) = oneshot::channel();
+        let mut lines = locked(&self.lines);
+        lines.retain(|_, newest| matches!(newest.try_recv(), Err(TryRecvError::Empty)));
+        Place {
+            ahead: lines.insert(child.to_string(), last),
+            _gone: gone,
+        }
     }
 
     pub(crate) fn relay(&self, ask: RelayedAsk, spawner: AgentCaller, project: String) {
@@ -569,6 +600,7 @@ async fn notice_asks(rt: &HyprlayerRuntime, children: &mut HashMap<String, Child
             project.clone(),
             text,
             Some(guard),
+            Some(rt.child_notices.line_up(id)),
         );
     }
 }
@@ -625,8 +657,13 @@ async fn notice_turn_end(
         },
     };
     let text = notice(&label, "session", id, &body);
-    rt.agent_control()
-        .notify_spawner_guarded(spawner, project, text, Some(guard));
+    rt.agent_control().notify_spawner_guarded(
+        spawner,
+        project,
+        text,
+        Some(guard),
+        Some(notices.line_up(id)),
+    );
 }
 
 /// How an ask stands in its session's log.
@@ -764,6 +801,7 @@ async fn session_spawner(rt: &HyprlayerRuntime, id: &str) -> Option<(AgentCaller
         },
         None => rt.agent_links.get(id)?.parent,
     };
+    let spawner = hearer(rt, spawner).await;
     let project = rt
         .workstreams()
         .find(&session.workstream_id)
@@ -771,6 +809,21 @@ async fn session_spawner(rt: &HyprlayerRuntime, id: &str) -> Option<(AgentCaller
         .ok()?
         .project_path;
     Some((spawner, project, session_label(&session)))
+}
+
+/// Who hears a child's notices: its spawner, or the Lead that leads in place of a spawner
+/// Lead that no longer does.
+async fn hearer(rt: &HyprlayerRuntime, spawner: AgentCaller) -> AgentCaller {
+    match rt.agent_control().lead_heir(&spawner).await {
+        Ok(heir) => heir.unwrap_or(spawner),
+        Err(e) => {
+            tracing::warn!(
+                "{}: who leads in its place is unreadable: {e}",
+                spawner.id()
+            );
+            spawner
+        }
+    }
 }
 
 /// A PTY child's hook signal, folded already: a new ask, or a `Stop` ending its turn.
@@ -800,12 +853,14 @@ pub(crate) fn on_pty_signal(
     let Some(handle) = rt.handle.upgrade() else {
         return;
     };
+    let place = rt.child_notices.line_up(terminal_id);
     let (terminal_id, spawner) = (terminal_id.to_string(), link.parent);
     let tool = signal
         .tool_name
         .clone()
         .map(|name| (name, signal.tool_target.clone()));
     tokio::spawn(async move {
+        let spawner = hearer(&handle, spawner).await;
         let label = now
             .agent
             .title
@@ -840,6 +895,7 @@ pub(crate) fn on_pty_signal(
             workstream.project_path,
             text,
             Some(guard),
+            Some(place),
         );
     });
 }
@@ -1011,11 +1067,13 @@ async fn tell_settled(
         None => {}
     }
     let text = notice(&asker.label, asker.kind, ask.child(), outcome.body());
+    let place = notices.line_up(ask.child());
     rt.agent_control().notify_spawner_guarded(
         relay.spawner,
         relay.project,
         text,
         Some(NoticeGuard::AskSettled { ask }),
+        Some(place),
     );
 }
 
