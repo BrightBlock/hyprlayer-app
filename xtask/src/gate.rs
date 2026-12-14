@@ -125,9 +125,9 @@ const EXPECTED_IGNORED: &[&str] = &[
     "hyprlayer-e2e::ssh_sign_in ssh_sign_in",
 ];
 
-/// The real-CLI driver smokes (scripts/smoke.sh) and Linux's screen baseline stay out; nextest can't filter on
-/// #[ignore]. The GPUI scenarios run on their own after the server's.
-const GATE_FILTER: &str = "not (binary_id(hyprlayer-e2e::claude_driver_smoke) | binary_id(hyprlayer-e2e::codex_driver_smoke) | binary_id(hyprlayer-e2e::opencode_driver_smoke) | (binary_id(hyprlayer-e2e::shared_terminal_screen) & test(=baseline::shared_terminal_screen_baseline)))";
+/// The real-CLI driver and prompt smokes (scripts/smoke.sh) and Linux's screen baseline stay out; nextest can't
+/// filter on #[ignore]. The GPUI scenarios run on their own after the server's.
+const GATE_FILTER: &str = "not (binary_id(hyprlayer-e2e::claude_driver_smoke) | binary_id(hyprlayer-e2e::codex_driver_smoke) | binary_id(hyprlayer-e2e::opencode_driver_smoke) | binary_id(hyprlayer-e2e::pty_prompt_smoke) | (binary_id(hyprlayer-e2e::shared_terminal_screen) & test(=baseline::shared_terminal_screen_baseline)))";
 
 /// One timed step.
 fn step(cmd: Cmd) -> Result<()> {
