@@ -271,7 +271,7 @@ mod imp {
             POWERSHELL_AUMID
         };
         let xml = format!(
-            r#"<toast><visual><binding template="ToastGeneric"><text id="1">{}</text><text id="2">{}</text></binding></visual></toast>"#,
+            r#"<toast duration="short"><visual><binding template="ToastGeneric"><text id="1">{}</text><text id="2"></text><text id="3">{}</text></binding></visual><audio silent="true"/></toast>"#,
             escape_xml(title),
             escape_xml(body),
         );

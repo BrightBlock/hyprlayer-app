@@ -966,7 +966,55 @@ fn check_notary(ctx: &Ctx) -> Check {
     }
 }
 
+fn legacy_updater_vars(config_dir: &std::path::Path) -> Vec<String> {
+    let from_file = files::read(&config_dir.join("release.env"))
+        .into_iter()
+        .flat_map(|text| {
+            text.lines()
+                .filter_map(|line| {
+                    let line = line.trim();
+                    let line = line.strip_prefix("export ").unwrap_or(line).trim_start();
+                    let (key, _) = line.split_once('=')?;
+                    let key = key.trim();
+                    key.starts_with("TAURI_SIGNING_").then(|| key.to_string())
+                })
+                .collect::<Vec<_>>()
+        });
+    let from_env = std::env::vars()
+        .map(|(k, _)| k)
+        .filter(|k| k.starts_with("TAURI_SIGNING_"));
+    let mut found: Vec<String> = from_env.chain(from_file).collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
+fn replacement_for_legacy_var(name: &str) -> &'static str {
+    match name {
+        "TAURI_SIGNING_PRIVATE_KEY" => "HYPRLAYER_UPDATER_KEY",
+        "TAURI_SIGNING_PRIVATE_KEY_PATH" => "HYPRLAYER_UPDATER_KEY_PATH",
+        "TAURI_SIGNING_PRIVATE_KEY_PASSWORD" => "HYPRLAYER_UPDATER_KEY_PASSWORD",
+        _ => "HYPRLAYER_UPDATER_KEY*",
+    }
+}
+
 fn check_updater_key(ctx: &Ctx) -> Check {
+    let legacy = legacy_updater_vars(&ctx.config.dir);
+    if !legacy.is_empty() {
+        let renames: Vec<String> = legacy
+            .iter()
+            .map(|k| format!("{k} -> {}", replacement_for_legacy_var(k)))
+            .collect();
+        return fail(
+            "updater-key",
+            format!("removed variable(s) set: {}", legacy.join(", ")),
+            format!(
+                "rename {} in {}/release.env or the environment",
+                renames.join(", "),
+                ctx.config.dir.display()
+            ),
+        );
+    }
     if !ctx.real {
         return skip("updater-key", "a dry run signs nothing");
     }

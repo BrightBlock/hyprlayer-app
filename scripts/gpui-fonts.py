@@ -1,12 +1,12 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["fonttools==4.60.1", "brotli==1.1.0", "uharfbuzz==0.51.1"]
+# dependencies = ["fonttools==4.60.1", "uharfbuzz==0.51.1"]
 # ///
-"""Builds the GPUI client's embedded fonts from upstream fontsource TTFs.
+"""Builds the GPUI client's embedded fonts from pinned upstream TTFs.
 
 GPUI loads neither woff2 nor variable axes, so each face the type scale uses becomes a static TTF.
 GPUI has no letter spacing, so tracked tokens get a face with the tracking baked into its advances.
-Every face is shaped against the reference woff2 and the build fails on any difference.
+Every face is shaped against its pinned upstream TTF and the build fails on any difference.
   uv run scripts/gpui-fonts.py [--check]
 """
 
@@ -30,10 +30,9 @@ from fontTools.varLib import instancer
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "crates/hyprlayer-ui/assets/fonts"
 CACHE = ROOT / "target/gpui-fonts"
-FONTSOURCE = ROOT / "node_modules"
 
 GF = "https://raw.githubusercontent.com/google/fonts"
-# The google/fonts commits that added the versions @fontsource 5.3.0 serves.
+# Pinned google/fonts commits for the embedded static faces.
 SOURCES = {
     "inter": (f"{GF}/e1d6480102fed30739fead0faee463101f892c8f/ofl/inter", "Inter[opsz,wght].ttf",
               "Version 4.001;git-66647c0bb"),
@@ -73,42 +72,51 @@ SHA256 = {
 STYLE = {400: "Regular", 500: "Medium", 600: "SemiBold", 700: "Bold"}
 
 # Loads Inter's wght slice (opsz pinned at 14), JetBrains Mono 400/500/600 and
-# Instrument Serif 400 regular and italic. Tracking is per mille of an em, from index.css.
-# Inter and JetBrains Mono load no italic, so WebKit slants the upright: an italic face of a
-# `-normal` stem is that upright, slanted the same (`slant`).
+# Instrument Serif 400 regular and italic. Tracking is per mille of an em.
+# Inter and JetBrains Mono have no italic upstream face, so their italic faces slant the upright (`synthetic=True`).
 FACES = [
-    # (source, family, weight, italic, tracking, fontsource woff2 stem, wght variation)
-    *[("inter", "Hyprlayer Inter", w, False, 0, "@fontsource-variable/inter/files/inter-{s}-wght-normal", w)
-      for w in (400, 500, 600, 700)],
-    ("inter", "Hyprlayer Inter", 400, True, 0, "@fontsource-variable/inter/files/inter-{s}-wght-normal", 400),
-    ("inter", "Hyprlayer Inter -20", 700, False, -20, "@fontsource-variable/inter/files/inter-{s}-wght-normal", 700),
-    ("inter", "Hyprlayer Inter -10", 700, False, -10, "@fontsource-variable/inter/files/inter-{s}-wght-normal", 700),
-    *[("jetbrains", "Hyprlayer JetBrains Mono", w, False, 0, f"@fontsource/jetbrains-mono/files/jetbrains-mono-{{s}}-{w}-normal", None)
-      for w in (400, 500, 600)],
-    ("jetbrains", "Hyprlayer JetBrains Mono", 400, True, 0, "@fontsource/jetbrains-mono/files/jetbrains-mono-{s}-400-normal", None),
-    ("jetbrains", "Hyprlayer JetBrains Mono +70", 600, False, 70, "@fontsource/jetbrains-mono/files/jetbrains-mono-{s}-600-normal", None),
-    ("jetbrains", "Hyprlayer JetBrains Mono +20", 600, False, 20, "@fontsource/jetbrains-mono/files/jetbrains-mono-{s}-600-normal", None),
-    ("serif", "Hyprlayer Instrument Serif", 400, False, 0, "@fontsource/instrument-serif/files/instrument-serif-{s}-400-normal", None),
-    ("serif-italic", "Hyprlayer Instrument Serif", 400, True, 0, "@fontsource/instrument-serif/files/instrument-serif-{s}-400-italic", None),
-    ("serif", "Hyprlayer Instrument Serif -15", 400, False, -15, "@fontsource/instrument-serif/files/instrument-serif-{s}-400-normal", None),
+    # (source, family, weight, italic, tracking, synthetic_slant)
+    *[("inter", "Hyprlayer Inter", w, False, 0, False) for w in (400, 500, 600, 700)],
+    ("inter", "Hyprlayer Inter", 400, True, 0, True),
+    ("inter", "Hyprlayer Inter -20", 700, False, -20, False),
+    ("inter", "Hyprlayer Inter -10", 700, False, -10, False),
+    *[("jetbrains", "Hyprlayer JetBrains Mono", w, False, 0, False) for w in (400, 500, 600)],
+    ("jetbrains", "Hyprlayer JetBrains Mono", 400, True, 0, True),
+    ("jetbrains", "Hyprlayer JetBrains Mono +70", 600, False, 70, False),
+    ("jetbrains", "Hyprlayer JetBrains Mono +20", 600, False, 20, False),
+    ("serif", "Hyprlayer Instrument Serif", 400, False, 0, False),
+    ("serif-italic", "Hyprlayer Instrument Serif", 400, True, 0, False),
+    ("serif", "Hyprlayer Instrument Serif -15", 400, False, -15, False),
     # The pickers' families take the same weights and tracked faces as Inter and JetBrains Mono.
     *[face
-      for key, family, pkg in (("geist", "Hyprlayer Geist", "geist"), ("ibmplexsans", "Hyprlayer IBM Plex Sans", "ibm-plex-sans"))
+      for key, family in (("geist", "Hyprlayer Geist"), ("ibmplexsans", "Hyprlayer IBM Plex Sans"))
       for face in (
-          *[(key, family, w, False, 0, f"@fontsource-variable/{pkg}/files/{pkg}-{{s}}-wght-normal", w) for w in (400, 500, 600, 700)],
-          (key, f"{family} -20", 700, False, -20, f"@fontsource-variable/{pkg}/files/{pkg}-{{s}}-wght-normal", 700),
-          (key, f"{family} -10", 700, False, -10, f"@fontsource-variable/{pkg}/files/{pkg}-{{s}}-wght-normal", 700),
+          *[(key, family, w, False, 0, False) for w in (400, 500, 600, 700)],
+          (key, f"{family} -20", 700, False, -20, False),
+          (key, f"{family} -10", 700, False, -10, False),
       )],
     *[face
-      for key, family, pkg in (("geistmono", "Hyprlayer Geist Mono", "geist-mono"), ("firacode", "Hyprlayer Fira Code", "fira-code"))
+      for key, family in (("geistmono", "Hyprlayer Geist Mono"), ("firacode", "Hyprlayer Fira Code"))
       for face in (
-          *[(key, family, w, False, 0, f"@fontsource-variable/{pkg}/files/{pkg}-{{s}}-wght-normal", w) for w in (400, 500, 600)],
-          (key, f"{family} +70", 600, False, 70, f"@fontsource-variable/{pkg}/files/{pkg}-{{s}}-wght-normal", 600),
-          (key, f"{family} +20", 600, False, 20, f"@fontsource-variable/{pkg}/files/{pkg}-{{s}}-wght-normal", 600),
+          *[(key, family, w, False, 0, False) for w in (400, 500, 600)],
+          (key, f"{family} +70", 600, False, 70, False),
+          (key, f"{family} +20", 600, False, 20, False),
       )],
 ]
 
-# CSS turns optional ligatures off under non-zero letter-spacing.
+# OpenType layout features retained for each family (pinned from the committed static faces).
+FEATURES = {
+    "inter": {"calt", "ccmp", "dnom", "frac", "kern", "locl", "mark", "mkmk", "numr", "pnum", "tnum"},
+    "jetbrains": {"calt", "ccmp", "frac", "locl", "mark"},
+    "serif": {"ccmp", "kern", "liga", "locl", "mark", "mkmk"},
+    "serif-italic": {"ccmp", "kern", "liga", "locl", "mark", "mkmk"},
+    "geist": {"ccmp", "dnom", "frac", "kern", "liga", "locl", "mark", "mkmk", "numr", "pnum", "tnum"},
+    "ibmplexsans": {"ccmp", "dnom", "frac", "kern", "liga", "locl", "mark", "numr"},
+    "geistmono": {"ccmp", "dnom", "frac", "locl", "mark", "mkmk", "numr"},
+    "firacode": {"calt", "dnom", "frac", "locl", "mark", "mkmk", "numr"},
+}
+
+# Optional ligatures turn off under non-zero letter-spacing.
 TRACKED_OFF = {"liga", "clig", "dlig", "hlig"}
 
 CORPUS = [
@@ -118,14 +126,11 @@ CORPUS = [
     "Ready for review · 3 agents · 1,024 tokens — “quoted” ‘text’ … 50% → done",
     "ĀāĂăĄąĆćČčĎďĐđĒēĘęĚěĞğĪīİıŁłŃńŇňŌōŐőŒœŘřŚśŠšŤťŪūŮůŰűŸŹźŻżŽž",
 ]
-SUBSETS = ["latin", "latin-ext"]
 
 
-def fetch(url: str, name: str, check: bool) -> bytes:
+def fetch(url: str, name: str) -> bytes:
     path = CACHE / name
     if not path.exists():
-        if check:
-            sys.exit(f"missing {path}; run without --check first")
         CACHE.mkdir(parents=True, exist_ok=True)
         with urllib.request.urlopen(url) as r:
             path.write_bytes(r.read())
@@ -141,8 +146,16 @@ def layout_features(font: TTFont) -> set[str]:
     return {r.FeatureTag for t in ("GSUB", "GPOS") if t in font for r in font[t].table.FeatureList.FeatureRecord}
 
 
-def reference_features(stem: str) -> set[str]:
-    return set().union(*(layout_features(TTFont(FONTSOURCE / f"{stem.format(s=s)}.woff2")) for s in SUBSETS))
+def variation_coords(font: TTFont, wght: int) -> dict[str, float]:
+    if "fvar" not in font:
+        return {}
+    axes = font["fvar"].axes
+    # Pin every non-wght axis at its default (opsz at 14 for Inter, wdth at 100 for IBM Plex Sans).
+    return {
+        "wght": wght,
+        **({"opsz": 14} if any(a.axisTag == "opsz" for a in axes) else {}),
+        **{a.axisTag: a.defaultValue for a in axes if a.axisTag not in ("wght", "opsz")},
+    }
 
 
 def set_names(font: TTFont, family: str, weight: int, italic: bool, version: str) -> None:
@@ -172,15 +185,12 @@ def set_names(font: TTFont, family: str, weight: int, italic: bool, version: str
             del font[t]
 
 
-def build_face(src: bytes, wght, keep: set[str], tracking: int) -> TTFont:
+def build_face(src: bytes, wght: int, keep: set[str], tracking: int) -> TTFont:
     font = TTFont(io.BytesIO(src))
-    if "fvar" in font:
-        axes = font["fvar"].axes
-        # fontsource's wght slices pin every other axis at its default (IBM Plex Sans' wdth at 100).
-        coords = {"wght": wght, **({"opsz": 14} if any(a.axisTag == "opsz" for a in axes) else {}),
-                  **{a.axisTag: a.defaultValue for a in axes if a.axisTag not in ("wght", "opsz")}}
+    coords = variation_coords(font, wght)
+    if coords:
         font = instancer.instantiateVariableFont(font, coords, static=True)
-        # The instancer rounds some advances 1 unit off what a browser computes; take HarfBuzz's.
+        # The instancer rounds some advances 1 unit off what HarfBuzz computes; take HarfBuzz's.
         hbf = hb.Font(hb.Face(src))
         hbf.set_variations(coords)
         hmtx = font["hmtx"].metrics
@@ -240,11 +250,11 @@ def slant(font: TTFont) -> None:
     font["hhea"].caretSlopeRun = round(font["head"].unitsPerEm * skew)
 
 
-def shape(blob: bytes, text: str, wght, features: dict) -> tuple[list, int]:
+def shape(blob: bytes, text: str, coords: dict[str, float], features: dict) -> tuple[list, int]:
     face = hb.Face(blob)
     font = hb.Font(face)
-    if wght is not None:
-        font.set_variations({"wght": wght})
+    if coords:
+        font.set_variations(coords)
     buf = hb.Buffer()
     buf.add_str(text)
     buf.guess_segment_properties()
@@ -252,34 +262,31 @@ def shape(blob: bytes, text: str, wght, features: dict) -> tuple[list, int]:
     return [(p.x_advance, p.x_offset, p.y_offset) for p in buf.glyph_positions], face.upem
 
 
-def covered(woff: TTFont, text: str) -> str:
-    cmap = woff.getBestCmap()
+def covered(font: TTFont, text: str) -> str:
+    cmap = font.getBestCmap()
     return "".join(c for c in text if ord(c) in cmap)
 
 
-def verify(face: TTFont, stem: str, wght, tracking: int) -> None:
+def verify(face: TTFont, src: bytes, wght: int, keep: set[str], tracking: int, label: str) -> None:
     out = io.BytesIO()
     face.save(out)
     built = out.getvalue()
-    off = {t: False for t in TRACKED_OFF} if tracking else {}
-    for s in SUBSETS:
-        path = FONTSOURCE / f"{stem.format(s=s)}.woff2"
-        woff = TTFont(path)
-        woff.flavor = None
-        raw = io.BytesIO()
-        woff.save(raw)
-        for line in CORPUS:
-            text = covered(woff, line)
-            if not text:
-                continue
-            want, upem = shape(raw.getvalue(), text, wght, off)
-            delta = round(tracking * upem / 1000)
-            want = [(max(a + delta, 0) if a > 0 else a, x, y) for a, x, y in want]
-            got, _ = shape(built, text, None, {})
-            if got != want:
-                diff = next(i for i, (g, w) in enumerate(zip(got, want)) if g != w) if len(got) == len(want) else "len"
-                bad = [(text[i] if i < len(text) else i, g, w) for i, (g, w) in enumerate(zip(got, want)) if g != w]
-                sys.exit(f"{path.name}: shaping differs at {diff}: {bad[:12]} ({len(bad)} glyphs)")
+    upstream = TTFont(io.BytesIO(src))
+    coords = variation_coords(upstream, wght)
+    kept = keep - (TRACKED_OFF if tracking else set())
+    off = {t: False for t in layout_features(upstream) - kept}
+    for line in CORPUS:
+        text = covered(upstream, line)
+        if not text:
+            continue
+        want, upem = shape(src, text, coords, off)
+        delta = round(tracking * upem / 1000)
+        want = [(max(a + delta, 0) if a > 0 else a, x, y) for a, x, y in want]
+        got, _ = shape(built, text, {}, {})
+        if got != want:
+            diff = next(i for i, (g, w) in enumerate(zip(got, want)) if g != w) if len(got) == len(want) else "len"
+            bad = [(text[i] if i < len(text) else i, g, w) for i, (g, w) in enumerate(zip(got, want)) if g != w]
+            sys.exit(f"{label}: shaping differs at {diff}: {bad[:12]} ({len(bad)} glyphs)")
 
 
 def glyph_box(font: TTFont, glyph: str) -> list[int]:
@@ -290,23 +297,24 @@ def glyph_box(font: TTFont, glyph: str) -> list[int]:
 
 def main() -> None:
     check = "--check" in sys.argv
-    sources = {k: fetch(f"{base}/{file}", file, check) for k, (base, file, _) in SOURCES.items()}
+    sources = {k: fetch(f"{base}/{file}", file) for k, (base, file, _) in SOURCES.items()}
     for key in LICENSED:
         base, _, _ = SOURCES[key]
-        fetch(f"{base}/OFL.txt", f"{key}-OFL.txt", check)
+        fetch(f"{base}/OFL.txt", f"{key}-OFL.txt")
     OUT.mkdir(parents=True, exist_ok=True)
     manifest = []
-    for key, family, weight, italic, tracking, stem, wght in FACES:
+    for key, family, weight, italic, tracking, synthetic_slant in FACES:
         version = TTFont(io.BytesIO(sources[key]))["name"].getDebugName(5)
         if not version.startswith(SOURCES[key][2]):
             sys.exit(f"{key}: upstream version {version!r} is not {SOURCES[key][2]!r}")
-        face = build_face(sources[key], weight, reference_features(stem), tracking)
-        if italic and stem.endswith("-normal"):
+        keep = FEATURES[key]
+        face = build_face(sources[key], weight, keep, tracking)
+        if synthetic_slant:
             slant(face)
         set_names(face, family, weight, italic, version)
         face.recalcTimestamp = False
-        verify(face, stem, wght, tracking)
         file = face["name"].getDebugName(6) + ".ttf"
+        verify(face, sources[key], weight, keep, tracking, file)
         out = io.BytesIO()
         face.save(out)
         data = out.getvalue()

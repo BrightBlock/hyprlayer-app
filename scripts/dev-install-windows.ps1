@@ -112,6 +112,13 @@ if ($Uninstall) {
       if (Test-Path $p) { RemoveWithRetry $p }
     }
   }
+  $oldDir = Join-Path $Prefix 'Hyprlayer-Dev-GPUI'
+  $oldShortcut = Join-Path $StartMenu 'Hyprlayer Dev GPUI.lnk'
+  if (Test-Path $oldDir) {
+    StopProcessesUnder $oldDir
+    RemoveWithRetry $oldDir
+  }
+  if (Test-Path $oldShortcut) { RemoveWithRetry $oldShortcut }
   foreach ($p in @($Manifest, $Stamp, (Join-Path $CacheDir 'installed'))) {
     if (Test-Path $p) { Remove-Item -Force $p }
   }

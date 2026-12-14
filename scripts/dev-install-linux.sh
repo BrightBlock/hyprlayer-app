@@ -103,7 +103,13 @@ if [[ $UNINSTALL -eq 1 ]]; then
   if [[ -f "$MANIFEST" ]]; then
     while IFS= read -r path; do rm -fv "$path"; done <"$MANIFEST"
   fi
-  rmdir "$APP_LIB" "$PREFIX/lib/hyprlayer-dev-gpui" 2>/dev/null || true
+  rm -rfv "$PREFIX/lib/hyprlayer-dev-gpui"
+  rm -fv "$PREFIX/bin/Hyprlayer-Dev-GPUI" \
+    "$PREFIX/share/applications/Hyprlayer-Dev-GPUI.desktop" \
+    "$PREFIX/share/icons/hicolor/32x32/apps/Hyprlayer-Dev-GPUI.png" \
+    "$PREFIX/share/icons/hicolor/128x128/apps/Hyprlayer-Dev-GPUI.png" \
+    "$PREFIX/share/icons/hicolor/256x256/apps/Hyprlayer-Dev-GPUI.png"
+  rmdir "$APP_LIB" 2>/dev/null || true
   rm -fv "$MANIFEST" "$STAMP" "$CACHE_DIR/installed"
   refresh_caches
   info "Kept (delete by hand if you want a clean slate):"
