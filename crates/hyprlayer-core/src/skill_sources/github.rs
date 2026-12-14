@@ -38,9 +38,7 @@ pub fn parse(input: &str) -> Result<SkillSourceRef> {
             Some("tree" | "blob") => segments.collect(),
             Some(_) => return Err(invalid()),
         };
-        if rest.last() == Some(&"SKILL.md") {
-            rest.pop();
-        }
+        rest.pop_if(|last| *last == "SKILL.md");
         (slug, (!rest.is_empty()).then(|| rest.join("/")), None)
     } else {
         if trimmed.contains(':') || trimmed.starts_with('/') {
