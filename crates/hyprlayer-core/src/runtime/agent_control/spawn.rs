@@ -13,7 +13,7 @@ use tokio::sync::OwnedMutexGuard;
 use tokio::time::Instant;
 
 use super::antigravity;
-use super::notices::{ChildTurn, Cut};
+use super::notices::{Awaiting, ChildTurn, Cut};
 use super::pty_agents::{
     ANTIGRAVITY_ENGINE, OPENCODE_ENGINE, PtyAgents, PtySnapshot, asking, hookable,
 };
@@ -399,17 +399,18 @@ impl AgentControlService<'_> {
             .runtime
             .child_notices
             .awaiting(session_id, identity.caller.id());
-        let outcome = self.wait_session_until(session_id, until, timeout_ms).await;
-        awaiting.returned(returned_idle(&outcome).then(|| ChildTurn::Opened(now_ms())));
-        outcome
+        let waited = self.wait_session_until(session_id, until, timeout_ms).await;
+        handed_over(awaiting, waited)
     }
 
+    /// With the outcome, the turns it hands over: every one opened before the look that saw the
+    /// child idle, as none of them could still be running.
     async fn wait_session_until(
         &self,
         session_id: &str,
         until: WaitUntil,
         timeout_ms: u32,
-    ) -> Result<WaitOutcome> {
+    ) -> Result<(WaitOutcome, ChildTurn)> {
         let deadline = Instant::now() + Duration::from_millis(timeout_ms.into()).min(WAIT_CAP);
         let actors = self.runtime.session_actors.clone();
         // Lost or ended, the watch only stops waking the loop early; the poll still runs.
@@ -419,19 +420,25 @@ impl AgentControlService<'_> {
         let mut rev = rev_of().await;
         let mut moved = Instant::now();
         loop {
+            let looked = ChildTurn::Opened(now_ms());
             let observed = self.observe(session_id, asking).await;
+            let outcome = async |stalled, timed_out| {
+                self.outcome(session_id, observed, stalled, timed_out)
+                    .await
+                    .map(|outcome| (outcome, looked))
+            };
             if observed.reaches(until) {
-                return self.outcome(session_id, observed, false, false).await;
+                return outcome(false, false).await;
             }
             let now = rev_of().await;
             if now != rev {
                 rev = now;
                 moved = Instant::now();
             } else if observed != Observed::Working && moved.elapsed() >= STALL {
-                return self.outcome(session_id, observed, true, false).await;
+                return outcome(true, false).await;
             }
             if Instant::now() >= deadline {
-                return self.outcome(session_id, observed, false, true).await;
+                return outcome(false, true).await;
             }
             let tick = tokio::time::sleep(POLL);
             let ended = match watch.as_mut() {
@@ -1152,32 +1159,28 @@ impl AgentControlService<'_> {
             .runtime
             .child_notices
             .awaiting(terminal_id, identity.caller.id());
-        let outcome = self.wait_pty_until(first, until, timeout_ms).await;
-        let pty_agents = &self.runtime.pty_agents;
-        awaiting.returned(
-            returned_idle(&outcome)
-                .then(|| pty_agents.snapshot(terminal_id))
-                .flatten()
-                .map(|now| ChildTurn::Count(now.turn)),
-        );
-        outcome
+        let waited = self.wait_pty_until(first, until, timeout_ms).await;
+        handed_over(awaiting, waited)
     }
 
+    /// With the outcome, the turn count of the snapshot it read.
     async fn wait_pty_until(
         &self,
         first: PtySnapshot,
         until: WaitUntil,
         timeout_ms: u32,
-    ) -> Result<WaitOutcome> {
+    ) -> Result<(WaitOutcome, ChildTurn)> {
         let terminal_id = first.agent.terminal_id.clone();
         let terminal_id = terminal_id.as_str();
         let deadline = Instant::now() + Duration::from_millis(timeout_ms.into()).min(WAIT_CAP);
         let (mut signals, mut last_reply, mut last_reply_stale) =
             (first.signals, first.reply, first.agent.last_reply_stale);
+        let mut turn = first.turn;
         let mut moved = Instant::now();
         loop {
             let observed = match self.runtime.pty_agents.snapshot(terminal_id) {
                 Some(now) => {
+                    turn = now.turn;
                     if now.signals != signals {
                         signals = now.signals;
                         moved = Instant::now();
@@ -1192,12 +1195,15 @@ impl AgentControlService<'_> {
                 }
                 None => Observed::Exited,
             };
-            let outcome = |stalled, timed_out| WaitOutcome {
-                state: observed.as_str().to_string(),
-                last_reply: last_reply.clone(),
-                last_reply_stale,
-                stalled,
-                timed_out,
+            let outcome = |stalled, timed_out| {
+                let outcome = WaitOutcome {
+                    state: observed.as_str().to_string(),
+                    last_reply: last_reply.clone(),
+                    last_reply_stale,
+                    stalled,
+                    timed_out,
+                };
+                (outcome, ChildTurn::Count(turn))
             };
             if observed.reaches(until) {
                 return Ok(outcome(false, false));
@@ -1746,11 +1752,15 @@ async fn first_prompt(
     }
 }
 
-/// `false` once the PTY has ended.
-fn returned_idle(outcome: &Result<WaitOutcome>) -> bool {
-    outcome
-        .as_ref()
-        .is_ok_and(|o| o.state == Observed::Idle.as_str())
+/// Only a wait that returned an idle child hands its caller the child's turns.
+fn handed_over(
+    awaiting: Awaiting,
+    waited: Result<(WaitOutcome, ChildTurn)>,
+) -> Result<WaitOutcome> {
+    waited.map(|(outcome, turn)| {
+        awaiting.returned((outcome.state == Observed::Idle.as_str()).then_some(turn));
+        outcome
+    })
 }
 
 pub(super) async fn quiet_spell(reader: &mut RingReader) -> bool {

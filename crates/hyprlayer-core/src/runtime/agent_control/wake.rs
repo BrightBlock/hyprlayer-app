@@ -1029,11 +1029,15 @@ impl Waiter {
             return;
         };
         if self.notice || rt.wakes.take(self.caller.id(), &self.wake.id) {
+            let guard = self
+                .notice_guard
+                .clone()
+                .map(|guard| guard.heard_by(successor.id()));
             rt.agent_control().notify_spawner_guarded(
                 successor,
                 self.project.clone(),
                 text,
-                self.notice_guard.clone(),
+                guard,
                 self.place.take(),
             );
         }
@@ -1242,6 +1246,9 @@ impl Waiter {
                         );
                         return true;
                     }
+                    if !self.claimed(&rt) {
+                        return true;
+                    }
                     let ctx = SendContext {
                         base_rev: None,
                         author: Some(author()),
@@ -1308,6 +1315,9 @@ impl Waiter {
                     return false;
                 }
                 if self.notice {
+                    if !self.claimed(&rt) {
+                        return true;
+                    }
                     rt.pty_agents.owe_prompt(terminal_id, PROMPT_ACK);
                     let relayed = self.relaying(&rt);
                     let sent = paste(&rt.pty_agents, terminal_id, &snapshot.session, text).await;
@@ -1344,6 +1354,23 @@ impl Waiter {
             }
         }
         true
+    }
+
+    /// A turn end is told once, however many paths deliver it: a wait that returned it, or a
+    /// notice already sent for it, spends it.
+    fn claimed(&self, rt: &HyprlayerRuntime) -> bool {
+        let claimed = self
+            .notice_guard
+            .as_ref()
+            .is_none_or(|guard| guard.claim(rt));
+        if !claimed {
+            tracing::debug!(
+                "dropping a turn end {} already got: {:?}",
+                self.caller.id(),
+                self.notice_guard
+            );
+        }
+        claimed
     }
 
     /// Records the ask this notice relays before it is sent, so an answer racing the send is seen.
