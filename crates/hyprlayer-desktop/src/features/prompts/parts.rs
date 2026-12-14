@@ -1,8 +1,8 @@
 //! The `components/ui.tsx` pieces only the prompt screens draw: `Kbd`, `ChordPill` and the code
 //! chips.
 
-use gpui::{div, App, Div, Hsla, ParentElement as _, SharedString, Stateful, Styled as _};
-use hyprlayer_ui::icon::{icon, Key, Size};
+use gpui::{App, Div, Hsla, ParentElement as _, SharedString, Stateful, Styled as _, div};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::type_scale::{Type, Typed as _};

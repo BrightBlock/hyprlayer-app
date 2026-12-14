@@ -7,14 +7,14 @@
 //! It refuses unless the manifest's history and origin's release tags agree on the previous release, so it
 //! never goes back further than one good release. GitHub releases, the AUR and the cask are left as they are.
 
-use crate::cmd::{dry_run, Cmd};
-use crate::config::{env, require, Config, Need};
+use crate::cmd::{Cmd, dry_run};
+use crate::config::{Config, Need, env, require};
 use crate::files;
 use crate::site;
 use crate::ui;
 use crate::version::Version;
-use anyhow::{bail, Context, Result};
-use serde_json::{json, Value};
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
@@ -47,9 +47,15 @@ pub fn run(config: &Config, opts: &Options) -> Result<()> {
     ));
     match (&opts.fixtures, dry_run()) {
         (Some(fixtures), true) => {
-            Cmd::new("cp").arg("-R").arg(fixtures.join("site")).arg(&site_dir).read()?;
+            Cmd::new("cp")
+                .arg("-R")
+                .arg(fixtures.join("site"))
+                .arg(&site_dir)
+                .read()?;
         }
-        (None, true) => bail!("a dry run of a retract needs --fixtures <dir>, with a full clone of the website at <dir>/site"),
+        (None, true) => bail!(
+            "a dry run of a retract needs --fixtures <dir>, with a full clone of the website at <dir>/site"
+        ),
         (Some(_), false) => bail!("--fixtures goes with --dry-run"),
         (None, false) => {
             require(&[Need::Publish], &config.dir)?;
@@ -58,7 +64,11 @@ pub fn run(config: &Config, opts: &Options) -> Result<()> {
             }
             let repo = env("HYPRLAYER_WEBSITE_REPO").expect("required above");
             // The real clone, not a dry-run print: the retract reads its history.
-            Cmd::new("gh").args(["repo", "clone", &repo]).arg(&site_dir).args(["--", "-q"]).run_always()?;
+            Cmd::new("gh")
+                .args(["repo", "clone", &repo])
+                .arg(&site_dir)
+                .args(["--", "-q"])
+                .run_always()?;
         }
     }
     let manifest = site_dir.join(&manifest_rel);
@@ -72,7 +82,9 @@ pub fn run(config: &Config, opts: &Options) -> Result<()> {
 
     if served != version.to_string() {
         if !retracted.contains(&version.to_string()) {
-            bail!("{file} serves {served}, not {version}: only the release a manifest is serving can be retracted");
+            bail!(
+                "{file} serves {served}, not {version}: only the release a manifest is serving can be retracted"
+            );
         }
         ui::ok(format!(
             "{version} is already retracted: the website has {file} at {served}"
@@ -303,7 +315,9 @@ fn remind_candidate(site_dir: &Path, version: Version) {
         return;
     };
     if candidate.starts_with(&format!("{version}-rc.")) {
-        ui::warn(format!("rc.json still offers {candidate}, a candidate for {version}: Dev channel users can still install it."));
+        ui::warn(format!(
+            "rc.json still offers {candidate}, a candidate for {version}: Dev channel users can still install it."
+        ));
         ui::warn(format!(
             "If it has the same fault, retract it too: cargo xtask retract {candidate}"
         ));

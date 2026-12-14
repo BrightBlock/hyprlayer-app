@@ -119,11 +119,7 @@ fn text(input: Option<&Map<String, Value>>, key: &str) -> String {
 }
 
 fn or(first: String, then: impl FnOnce() -> String) -> String {
-    if first.is_empty() {
-        then()
-    } else {
-        first
-    }
+    if first.is_empty() { then() } else { first }
 }
 
 /// A subagent's TodoWrite is its own list, not the session's.

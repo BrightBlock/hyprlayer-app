@@ -10,7 +10,7 @@ use hyprlayer_models::{Session, Stage};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use super::report::FIX_VALIDATION_PROMPT;
 use crate::io::Io;

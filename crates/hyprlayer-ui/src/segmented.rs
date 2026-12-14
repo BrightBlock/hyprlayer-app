@@ -5,9 +5,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, ClickEvent, Div, ElementId, FontWeight, InteractiveElement as _, MouseButton,
+    App, ClickEvent, Div, ElementId, FontWeight, InteractiveElement as _, MouseButton,
     ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Window,
+    Window, div,
 };
 
 use crate::scale::zpx;

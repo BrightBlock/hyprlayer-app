@@ -3,22 +3,22 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, AppContext as _, Context, FontWeight, HighlightStyle, InteractiveElement as _,
+    App, AppContext as _, Context, FontWeight, HighlightStyle, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
-    StyledText, WeakEntity, Window,
+    StyledText, WeakEntity, Window, div,
 };
 use gpui_component::WindowExt as _;
 use hyprlayer_models::{ChildWorkstream, WorktreeMode};
 use hyprlayer_server::rpc::WorkstreamView;
-use hyprlayer_ui::button::{click, web_button_state, Look, Scale};
+use hyprlayer_ui::button::{Look, Scale, click, web_button_state};
 use hyprlayer_ui::checkbox::checkbox;
-use hyprlayer_ui::dialog::{sized, title, Size};
+use hyprlayer_ui::dialog::{Size, sized, title};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
+use hyprlayer_ui::type_scale::{PROSE, Type, Typed as _};
 
-use crate::error::{error_note, UiError};
+use crate::error::{UiError, error_note};
 use crate::navigation::Navigation;
 
 const SCRIPT_FAILED: &str = "archive_script_failed";

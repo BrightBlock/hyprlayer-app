@@ -3,7 +3,7 @@
 use hyprlayer_core::{SessionEvent, SessionLogEntry};
 use serde::Serialize;
 
-use super::transcript::{reduce_event, ItemKind, SessionView};
+use super::transcript::{ItemKind, SessionView, reduce_event};
 
 /// The last turn the rows both opened and ended, timed by them.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -67,18 +67,15 @@ pub fn merge_entries(
         if is_commit(&entry.event) {
             revisions += 1;
         }
-        if matches!(entry.event, SessionEvent::UserMessage { .. }) {
-            if let Some(last) = view.items.last_mut() {
-                if let ItemKind::User {
-                    created_at: at @ None,
-                    ..
-                } = &mut last.kind
-                {
-                    if last.seq == Some(entry.seq) {
-                        *at = Some(entry.created_at);
-                    }
-                }
-            }
+        if matches!(entry.event, SessionEvent::UserMessage { .. })
+            && let Some(last) = view.items.last_mut()
+            && let ItemKind::User {
+                created_at: at @ None,
+                ..
+            } = &mut last.kind
+            && last.seq == Some(entry.seq)
+        {
+            *at = Some(entry.created_at);
         }
     }
     Merged {

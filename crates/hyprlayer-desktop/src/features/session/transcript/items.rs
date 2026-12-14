@@ -1,12 +1,12 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, AnyElement, App, ClickEvent, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    AnyElement, App, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, relative,
 };
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_core::models::session::ExitOutcome;
 use hyprlayer_models::{Goal, GoalCheckOutcome, GoalIteration};
-use hyprlayer_ui::icon::{icon, stream_cursor, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon, stream_cursor};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::{tracked, tracked_with};

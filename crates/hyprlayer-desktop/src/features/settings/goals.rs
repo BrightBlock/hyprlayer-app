@@ -2,17 +2,17 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
-    Styled as _, Window,
+    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+    Window, div,
 };
 use hyprlayer_core::claude::ClaudeProbe;
 use hyprlayer_core::opencode::catalog::OpencodeCatalog;
 use hyprlayer_core::settings::{AppSettings, GoalSettings};
 use hyprlayer_ui::scale::zpx;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::models;
-use super::ui::{self, pick, Committed, Field, Spin};
+use super::ui::{self, Committed, Field, Spin, pick};
 use super::{Ctx, Tab};
 use crate::query::Query;
 

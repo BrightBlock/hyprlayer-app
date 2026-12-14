@@ -327,8 +327,7 @@ pub fn substitute_vars(body: &str, vars: &PromptVars) -> String {
     )
 }
 
-pub const REVISE_PROMPT: &str =
-    "A pull request already exists for this branch. Address the outstanding feedback, then \
+pub const REVISE_PROMPT: &str = "A pull request already exists for this branch. Address the outstanding feedback, then \
 commit and push the fixes to the same branch. Do not open a new pull request.";
 
 fn skill_prompt(skill: &str, input: &str) -> String {
@@ -589,8 +588,7 @@ pub fn fix_findings_prompt(findings: &[String]) -> String {
 }
 
 /// What a goal's validate session is told about the Command checks that already passed.
-pub const VALIDATION_GOAL_NOTE: &str =
-    "The app already ran these approved commands at {head} and each exited 0:\n\
+pub const VALIDATION_GOAL_NOTE: &str = "The app already ran these approved commands at {head} and each exited 0:\n\
 {commands}\nTreat them as run; do not run them again.\n\
 This run is report-only: do not edit the plan or any other file, change the plan's status, \
 run `hyprlayer thoughts sync`, or ask about manual items, which stay with the person.\n\

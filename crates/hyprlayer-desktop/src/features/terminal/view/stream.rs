@@ -1,10 +1,10 @@
 //! PTY stream lifecycle: opening, reattaching, relaying frames, batch drain and resizing.
 
-use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use gpui::{App, Bounds, Context, Pixels};
 use hyprlayer_models::PtyLaunchSession;
 use hyprlayer_server::client::{RawTerminalEvent, RpcClient, TerminalStream};
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
 
 use super::agent::watches;
@@ -411,15 +411,15 @@ impl TerminalView {
         if pending.screen_changed {
             probe!(NS_STATE, self.flush_state(cx));
         }
-        if let Some((stream, seq)) = pending.ack {
-            if let Some(client) = self.client(cx) {
-                self.acked = seq;
-                probe!(NS_ACK, {
-                    self.io.handle().spawn(async move {
-                        let _ = client.terminal_frame_ack(stream, seq).await;
-                    })
-                });
-            }
+        if let Some((stream, seq)) = pending.ack
+            && let Some(client) = self.client(cx)
+        {
+            self.acked = seq;
+            probe!(NS_ACK, {
+                self.io.handle().spawn(async move {
+                    let _ = client.terminal_frame_ack(stream, seq).await;
+                })
+            });
         }
     }
 
@@ -611,7 +611,7 @@ async fn open(
                     attached.events,
                     None,
                     false,
-                )))
+                )));
             }
             // As `TerminalTab.tsx` does, a restored shell whose PTY ended starts a fresh one.
             None if matches!(kind, Kind::Shell { .. }) => {}

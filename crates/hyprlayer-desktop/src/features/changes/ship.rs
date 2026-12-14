@@ -5,34 +5,34 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, ClickEvent, Entity, FontWeight, HighlightStyle, InteractiveElement as _,
+    AnyElement, App, ClickEvent, Entity, FontWeight, HighlightStyle, InteractiveElement as _,
     IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledText, Window,
+    StyledText, Window, div,
 };
-use gpui_component::dialog::Dialog;
 use gpui_component::WindowExt as _;
+use gpui_component::dialog::Dialog;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::pr::{PrLookup, PrLookupFailure, PrState};
 use hyprlayer_core::runtime::reviews::ReviewView;
 use hyprlayer_core::{Harness, Stage};
-use hyprlayer_models::review::ReviewCommentState as CommentState;
 use hyprlayer_models::Workstream;
+use hyprlayer_models::review::ReviewCommentState as CommentState;
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::WorkstreamView;
-use hyprlayer_ui::button::{bare, button, faded_primary, sm, with_icon, Variant};
-use hyprlayer_ui::dialog::{sized, Size};
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::button::{Variant, bare, button, faded_primary, sm, with_icon};
+use hyprlayer_ui::dialog::{Size, sized};
+use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::{tracked, tracked_with};
-use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
+use hyprlayer_ui::type_scale::{PROSE, Type, Typed as _};
 
-use super::commit::{self, Started};
 use super::ChangesPanel;
+use super::commit::{self, Started};
 use crate::format::basename;
 use crate::format::harness_label;
 use crate::keymap;
-use crate::seams::{request_open_review, ReviewGoto as Goto};
+use crate::seams::{ReviewGoto as Goto, request_open_review};
 
 /// What Ship offers a git workstream right now.
 #[derive(Clone, Debug, PartialEq)]

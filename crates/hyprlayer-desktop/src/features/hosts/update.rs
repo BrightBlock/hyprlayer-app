@@ -13,7 +13,7 @@ use hyprlayer_client::server_version::SERVER_VERSION;
 use hyprlayer_client::ssh::Ssh;
 use hyprlayer_client::supervisor;
 use hyprlayer_client::swap_record;
-use hyprlayer_models::{idle_for_swap, PtyAgent, PtyAgentState, Session};
+use hyprlayer_models::{PtyAgent, PtyAgentState, Session, idle_for_swap};
 
 use super::domain::{LinkState, SERVER_OUTDATED};
 use super::{Hosts, Swap};
@@ -159,26 +159,28 @@ impl Hosts {
         if self.auto.poll.is_some() {
             return;
         }
-        self.auto.poll = Some(cx.spawn(async move |this, cx| loop {
-            let next_wait = match this.update(cx, |this, cx| {
-                if !this.auto_poll_wanted(cx) {
-                    this.auto.poll = None;
-                    return None;
-                }
-                if let Some(until) = this.auto.retry_after {
-                    let now = Instant::now();
-                    if now < until {
-                        return Some(until.saturating_duration_since(now));
+        self.auto.poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let next_wait = match this.update(cx, |this, cx| {
+                    if !this.auto_poll_wanted(cx) {
+                        this.auto.poll = None;
+                        return None;
                     }
-                }
-                this.tick(cx);
-                let refused = this.link(cx).is_some_and(|l| l.state == LinkState::Failed);
-                Some(if refused { REFUSED_POLL } else { POLL })
-            }) {
-                Ok(Some(wait)) => wait,
-                _ => return,
-            };
-            cx.background_executor().timer(next_wait).await;
+                    if let Some(until) = this.auto.retry_after {
+                        let now = Instant::now();
+                        if now < until {
+                            return Some(until.saturating_duration_since(now));
+                        }
+                    }
+                    this.tick(cx);
+                    let refused = this.link(cx).is_some_and(|l| l.state == LinkState::Failed);
+                    Some(if refused { REFUSED_POLL } else { POLL })
+                }) {
+                    Ok(Some(wait)) => wait,
+                    _ => return,
+                };
+                cx.background_executor().timer(next_wait).await;
+            }
         }));
     }
 

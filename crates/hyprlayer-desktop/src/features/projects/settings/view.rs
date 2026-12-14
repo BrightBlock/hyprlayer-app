@@ -2,24 +2,24 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, Context, Div, ElementId, Entity, FocusHandle, Focusable as _, FontWeight,
+    AnyElement, App, Context, Div, ElementId, Entity, FocusHandle, Focusable as _, FontWeight,
     HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Window,
+    Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Window, div,
 };
 use gpui_component::WindowExt as _;
-use hyprlayer_core::runtime::projects::{BackendHealthCheck, HealthStatus, ProjectInspection};
 use hyprlayer_core::ScriptKind;
+use hyprlayer_core::runtime::projects::{BackendHealthCheck, HealthStatus, ProjectInspection};
 use hyprlayer_models::Harness;
-use hyprlayer_ui::badge::{badge, Tone};
+use hyprlayer_ui::badge::{Tone, badge};
 use hyprlayer_ui::fonts;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::input::{Input, InputState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
-use super::{script, ProjectSettings};
+use super::{ProjectSettings, script};
 use crate::error::UiError;
 use crate::features::lead::harness::parse_lead_harness;
 use crate::features::library::spine;

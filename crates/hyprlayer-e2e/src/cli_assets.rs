@@ -198,11 +198,17 @@ fn release(version: &str, root: &Path, tmp: &Path) -> Value {
         ),
         code @ ("403" | "429") => fail(
             root,
-            &format!("GitHub refused the v{version} lookup ({code}, likely its unauthenticated rate limit): {}", message()),
+            &format!(
+                "GitHub refused the v{version} lookup ({code}, likely its unauthenticated rate limit): {}",
+                message()
+            ),
         ),
         code => fail(
             root,
-            &format!("GitHub answered {code} for the v{version} release: {}", message()),
+            &format!(
+                "GitHub answered {code} for the v{version} release: {}",
+                message()
+            ),
         ),
     }
 }

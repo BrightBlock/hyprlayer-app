@@ -13,17 +13,17 @@ use std::time::{Duration, Instant};
 use hyprlayer_core::models::{
     AgentControlLevel, PermissionMode, PtyAgentState, PtyLaunchSession, UiRequest, WorktreeMode,
 };
-use hyprlayer_core::runtime::agent_control::inject::{CLAUDE_HOOK_EVENTS, CODEX_HOOK_EVENTS};
 use hyprlayer_core::runtime::agent_control::AGENT_ENV;
+use hyprlayer_core::runtime::agent_control::inject::{CLAUDE_HOOK_EVENTS, CODEX_HOOK_EVENTS};
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_e2e::agent_stub::{
-    agent_env, appears, env_var, install, launch_log, launch_pty, lines, run_face, set_engine,
-    set_level, stub_dir, tool_failed, tool_text, type_line, McpDriver, PTY_CLAUDE, PTY_CODEX,
+    McpDriver, PTY_CLAUDE, PTY_CODEX, agent_env, appears, env_var, install, launch_log, launch_pty,
+    lines, run_face, set_engine, set_level, stub_dir, tool_failed, tool_text, type_line,
 };
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{
-    events_until, eventually, json, keystrokes, read_until, text, wait_for_exit, Journey, Request,
-    RuntimeEvent, Sandbox, Server, Value,
+    Journey, Request, RuntimeEvent, Sandbox, Server, Value, events_until, eventually, json,
+    keystrokes, read_until, text, wait_for_exit,
 };
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::events::TARGETED_EVENTS;
@@ -1335,7 +1335,7 @@ async fn announce_refused(server: &Server, token: &str) -> (String, String) {
         match probe.announce_agent(token.to_string()).await {
             Err(e) => return (e.code, e.message),
             Ok(_) if tokio::time::Instant::now() >= deadline => {
-                return ("accepted".into(), String::new())
+                return ("accepted".into(), String::new());
             }
             Ok(_) => tokio::time::sleep(Duration::from_millis(100)).await,
         }

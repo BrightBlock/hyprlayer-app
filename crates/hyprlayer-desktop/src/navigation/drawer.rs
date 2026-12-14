@@ -4,12 +4,12 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    deferred, div, AnyElement, App, AppContext as _, Context, DragMoveEvent,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    AnyElement, App, AppContext as _, Context, DragMoveEvent, InteractiveElement as _, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement as _, Pixels, StatefulInteractiveElement as _,
+    Styled as _, Window, deferred, div,
 };
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
-use hyprlayer_ui::scale::{zpx, BASE_REM};
+use hyprlayer_ui::scale::{BASE_REM, zpx};
 use hyprlayer_ui::splitter::{self, Axis, Extent};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::{tracked, tracked_with};

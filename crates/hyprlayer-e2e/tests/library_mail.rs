@@ -12,10 +12,10 @@ use hyprlayer_core::index::indexer::{DocMeta, SortKey, ThoughtQuery};
 use hyprlayer_core::runtime::library::{CreateDocumentRequest, FrontmatterEdit};
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_e2e::agent_stub::{
-    appears, install, launch_log, launch_pty, set_engine, type_line, PTY_CLAUDE,
+    PTY_CLAUDE, appears, install, launch_log, launch_pty, set_engine, type_line,
 };
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
 use hyprlayer_server::client::{EventStream, RpcClient};
 use hyprlayer_server::streams::StreamStartOpts;
 
@@ -65,8 +65,7 @@ const OG_PLAN: &str = "---\ntitle: OG plan\ntype: plan\nstatus: draft\nticket: P
 
 const AUDIT: &str = "---\ntitle: Audit\ntype: research\nstatus: active\n---\n\n```sh\ncargo audit\n```\n\nTwo advisories affect `time` and `chrono`; neither is reachable.\n";
 
-const PAUSED: &str =
-    "---\ntitle: Paused\ntype: handoff\nstatus: active\n---\n\n- [x] Index excerpts\n- [ ] Facet counts\n";
+const PAUSED: &str = "---\ntitle: Paused\ntype: handoff\nstatus: active\n---\n\n- [x] Index excerpts\n- [ ] Facet counts\n";
 
 const LONG_SENTENCE: &str = "Lorem ipsum dolor sit amet. ";
 
@@ -215,10 +214,10 @@ async fn await_doc(
 ) -> bool {
     let deadline = tokio::time::Instant::now() + within;
     loop {
-        if let Ok(result) = client.query_docs(ThoughtQuery::default()).await {
-            if result.items.iter().any(|item| item.id == id && ready(item)) {
-                return true;
-            }
+        if let Ok(result) = client.query_docs(ThoughtQuery::default()).await
+            && result.items.iter().any(|item| item.id == id && ready(item))
+        {
+            return true;
         }
         if tokio::time::Instant::now() >= deadline {
             return false;

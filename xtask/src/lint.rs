@@ -3,7 +3,7 @@
 //! ALLOWED_EMAIL. The specific names come from the untracked hosts.env (scripts/hosts.env.example), so this
 //! file leaks none. Signing and personal values come from config only (docs/RELEASING-desktop.md).
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use regex::Regex;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

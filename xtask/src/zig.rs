@@ -4,7 +4,7 @@
 
 use crate::cmd::Cmd;
 use crate::config::env;
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
 pub fn setup(root: &Path) -> Result<()> {
@@ -32,11 +32,11 @@ pub fn setup(root: &Path) -> Result<()> {
             } else {
                 dir
             };
-            let path = std::env::var_os("PATH").unwrap_or_default();
+            let path = crate::config::env_os("PATH").unwrap_or_default();
             let joined = std::env::join_paths(
                 std::iter::once(bin.clone()).chain(std::env::split_paths(&path)),
             )?;
-            std::env::set_var("PATH", joined);
+            crate::config::set_env("PATH", joined);
             bin.join("zig")
         }
     };

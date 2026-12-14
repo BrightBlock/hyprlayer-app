@@ -1,10 +1,10 @@
 //! A drop target's highlight, painted only while files from the OS are over it.
 
 use gpui::{
-    div, App, ExternalPaths, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
+    App, ExternalPaths, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, div,
 };
 
-use crate::icon::{icon, Key, Size};
+use crate::icon::{Key, Size, icon};
 use crate::scale::zpx;
 use crate::theme::tokens;
 use crate::type_scale::{Type, Typed as _};

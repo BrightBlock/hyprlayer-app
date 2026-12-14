@@ -4,21 +4,21 @@ use std::ops::Range;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, ClickEvent, Div, FontWeight, HighlightStyle, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, StyledText, Window,
+    AnyElement, App, ClickEvent, Div, FontWeight, HighlightStyle, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, StyledText, Window, div,
 };
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_core::gitops::GitFileEntry;
 use hyprlayer_core::pr::{PrLookup, PrLookupFailure};
 use hyprlayer_models::FileChangeKind;
 use hyprlayer_ui::fonts;
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::note::error_note;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::Tokens;
 use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
+use hyprlayer_ui::type_scale::{PROSE, Type, Typed as _};
 
 use super::ship;
 use crate::error::UiError;
@@ -126,11 +126,7 @@ pub(super) fn short_branch(r: &str) -> &str {
 }
 
 pub(super) fn plural(n: usize) -> &'static str {
-    if n == 1 {
-        ""
-    } else {
-        "s"
-    }
+    if n == 1 { "" } else { "s" }
 }
 
 pub(super) fn fast_forward_label(upstream: &str, behind: u32) -> String {

@@ -17,7 +17,7 @@ use hyprlayer_server::rpc::WorkstreamView;
 use crate::tabs::kinds::TabPlace;
 
 pub use library::PromptLibrary;
-pub use model::{BuiltinId, BUILTIN_PROMPTS};
+pub use model::{BUILTIN_PROMPTS, BuiltinId};
 pub use palette::{PaletteEvent, PromptPalette};
 pub use share::answer_next_pick;
 

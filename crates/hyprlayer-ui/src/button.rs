@@ -6,15 +6,15 @@ use std::rc::Rc;
 use crate::scale::zpx;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, InteractiveElement,
+    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, InteractiveElement,
     IntoElement as _, ParentElement, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled, Window,
+    Styled, Window, div,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::spinner::Spinner;
 use gpui_component::{Disableable as _, Sizable as _};
 
-use crate::icon::{icon, spinner, Key, Size};
+use crate::icon::{Key, Size, icon, spinner};
 use crate::theme::tokens;
 use crate::track::tracked;
 use crate::type_scale::{Type, Typed};

@@ -1,8 +1,8 @@
 //! Keyboard shortcut chips (`Kbd` in `components/ui.tsx`).
 
 use gpui::{
-    div, AnyElement, Div, FontWeight, IntoElement as _, ParentElement as _, SharedString,
-    Styled as _,
+    AnyElement, Div, FontWeight, IntoElement as _, ParentElement as _, SharedString, Styled as _,
+    div,
 };
 
 use crate::scale::zpx;

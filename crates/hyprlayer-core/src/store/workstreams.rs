@@ -1,8 +1,8 @@
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{OptionalExtension, Row, params};
 
-use super::{now_ms, Db};
+use super::{Db, now_ms};
 use crate::error::Result;
-use crate::pipeline::{pipeline_rank, Stage};
+use crate::pipeline::{Stage, pipeline_rank};
 use crate::worktree::ArchiveScan;
 
 pub use hyprlayer_models::workstream::{

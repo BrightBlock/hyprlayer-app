@@ -11,9 +11,9 @@ use hyprlayer_core::docs::frontmatter;
 use hyprlayer_core::index::indexer::ThoughtQuery;
 use hyprlayer_core::runtime::library::CreateDocumentRequest;
 use hyprlayer_core::{Harness, SessionEvent, Stage};
-use hyprlayer_e2e::fake_gh::{self, set_pr, FakePr};
+use hyprlayer_e2e::fake_gh::{self, FakePr, set_pr};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{eventually, json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, eventually, json, text};
 use hyprlayer_server::client::{EventStream, RpcClient};
 use hyprlayer_server::streams::StreamStartOpts;
 
@@ -69,21 +69,17 @@ const PARTIAL_PLAN: &str = "---\ntitle: Partial\ntype: plan\nstatus: active\n---
 const BARE_PLAN: &str = "---\ntitle: Bare\ntype: plan\nstatus: active\n---\n\n# Bare\n\n\
 ## Phase 1: Spike\n\nTry it and see; nothing to tick.\n";
 
-const REPLACED_PLAN: &str =
-    "---\ntitle: Replaced\ntype: plan\nstatus: superseded\n---\n\n# Replaced\n\n\
+const REPLACED_PLAN: &str = "---\ntitle: Replaced\ntype: plan\nstatus: superseded\n---\n\n# Replaced\n\n\
 ## Phase 1: Old\n\n- [x] Done\n";
 
 /// Phase 2 is the next workstream's PR.
-const HANDED_ON_PLAN: &str =
-    "---\ntitle: Handed on\ntype: plan\nstatus: active\n---\n\n# Handed on\n\n\
+const HANDED_ON_PLAN: &str = "---\ntitle: Handed on\ntype: plan\nstatus: active\n---\n\n# Handed on\n\n\
 ## Phase 1: First PR\n\n- [x] Model\n\n## Phase 2: Second PR\n\n- [ ] View\n";
 
-const ABANDONED_PLAN: &str =
-    "---\ntitle: Abandoned\ntype: plan\nstatus: active\n---\n\n# Abandoned\n\n\
+const ABANDONED_PLAN: &str = "---\ntitle: Abandoned\ntype: plan\nstatus: active\n---\n\n# Abandoned\n\n\
 ## Phase 1: Try\n\n- [x] Done\n";
 
-const RESEARCH: &str =
-    "---\ntitle: Widget research\ntype: research\nstatus: complete\n---\n\nThe widget lives in one module.\n";
+const RESEARCH: &str = "---\ntitle: Widget research\ntype: research\nstatus: complete\n---\n\nThe widget lives in one module.\n";
 
 const LATE_RESEARCH: &str =
     "---\ntitle: Late research\ntype: research\nstatus: draft\n---\n\nFound after the merge.\n";

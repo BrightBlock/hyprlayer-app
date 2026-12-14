@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 
 use gpui::{Bounds, Pixels};
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{painted, Shell};
+use hyprlayer_e2e::desktop::{Shell, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{json, text, Journey, Sandbox, Server};
+use hyprlayer_e2e::{Journey, Sandbox, Server, json, text};
 
 const SETTLE: Duration = Duration::from_secs(30);
 const QUIET: Duration = Duration::from_secs(2);

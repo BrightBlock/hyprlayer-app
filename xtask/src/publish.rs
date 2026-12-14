@@ -2,18 +2,18 @@
 //! the website's deployment, and the cask, the formula and the AUR. Each leaves a target that is already
 //! current alone, so a publish that stopped halfway is re-run as is.
 
-use crate::cmd::{dry_run, Cmd};
-use crate::config::{env, Config};
+use crate::cmd::{Cmd, dry_run};
+use crate::config::{Config, env};
 use crate::files;
 use crate::git;
 use crate::github;
 use crate::macos::file_name;
 use crate::names::Names;
-use crate::preflight::{aur_ssh, TAP_REPO};
+use crate::preflight::{TAP_REPO, aur_ssh};
 use crate::site;
 use crate::ui;
 use crate::version::{Asset, Version};
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -299,7 +299,9 @@ pub fn sign_updater(release: &Release) -> Result<(String, String)> {
     let setup = sign(&release.setup())?;
     let trusted = trusted_pubkey(&release.config.root).and_then(|k| key_id(&k));
     if trusted.is_none() || key_id(&tarball) != trusted || key_id(&setup) != trusted {
-        bail!("the updater key is not the one the apps trust, so none of them would install this: check HYPRLAYER_UPDATER_KEY(_PATH)");
+        bail!(
+            "the updater key is not the one the apps trust, so none of them would install this: check HYPRLAYER_UPDATER_KEY(_PATH)"
+        );
     }
     Ok((tarball, setup))
 }
@@ -513,7 +515,9 @@ pub fn publish_github(release: &Release) -> Result<()> {
         crate::legs::built_signed(&release.out.join("windows"))
     };
     if dry_run() {
-        println!("  \x1b[2mwould write the release notes from changelog.json (windows signed: {signed})\x1b[0m");
+        println!(
+            "  \x1b[2mwould write the release notes from changelog.json (windows signed: {signed})\x1b[0m"
+        );
     } else {
         let body = crate::notes::render(
             root,

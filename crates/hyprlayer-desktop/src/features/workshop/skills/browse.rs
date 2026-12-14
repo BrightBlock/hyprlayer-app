@@ -4,33 +4,33 @@
 use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, Window,
+    Subscription, Task, Window, div,
 };
-use gpui_component::input::{InputEvent, InputState};
 use gpui_component::WindowExt as _;
+use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_core::skill_sources::skills_sh::{SkillSearchResult, SkillsShView};
 use hyprlayer_core::skill_sources::{SkillInstallPreview, SkillSourceInput};
-use hyprlayer_ui::badge::{badge, Tone};
+use hyprlayer_ui::badge::{Tone, badge};
 use hyprlayer_ui::markdown;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
-use serde_json::{json, Value};
+use hyprlayer_ui::type_scale::{PROSE, Type, Typed as _};
+use serde_json::{Value, json};
 
 use super::detail::{detail_frame, rail_row, rail_section, repo_link};
-use super::install::{open_pick_dialog, FlowEvent, InstallFlow, Mode};
+use super::install::{FlowEvent, InstallFlow, Mode, open_pick_dialog};
 use super::widgets::{empty_note, preview_file_row, spinner};
-use super::{grouped, short_sha, skill_folder, Place, Refresh};
+use super::{Place, Refresh, grouped, short_sha, skill_folder};
 use crate::error::UiError;
 use crate::features::workshop::chrome::{
-    empty_state, error_note, frame, list_card_row, list_header, segmented, strip_tab, text_input,
-    Btn, Card, Segment,
+    Btn, Card, Segment, empty_state, error_note, frame, list_card_row, list_header, segmented,
+    strip_tab, text_input,
 };
 use crate::format::{compact_count, format_bytes, plural};
 use crate::services::Services;

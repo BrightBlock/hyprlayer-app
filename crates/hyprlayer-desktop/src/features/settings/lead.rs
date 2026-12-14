@@ -2,11 +2,11 @@
 //! guardrails it follows. Per-project choices live with the project. Never writes
 //! `lead.remote_control`.
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
 };
 use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_core::claude::ClaudeProbe;
@@ -15,17 +15,17 @@ use hyprlayer_core::settings::{
     CodexSettings, GuardrailRule, LeadModelSettings, LeadPermissionMode, LeadSettings,
 };
 use hyprlayer_models::{Harness, PermissionMode};
-use hyprlayer_ui::button::{button, Variant};
+use hyprlayer_ui::button::{Variant, button};
 use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::track::tracked;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::ui::{self, click, pick, Choice, Committed, Field, Spin};
+use super::ui::{self, Choice, Committed, Field, Spin, click, pick};
 use super::{Ctx, Tab};
 use crate::catalog;
 use crate::features::lead::harness::{
-    effective_harness, parse_lead_harness, LEAD_HARNESSES, SWITCH_NOTE,
+    LEAD_HARNESSES, SWITCH_NOTE, effective_harness, parse_lead_harness,
 };
 use crate::navigation::toast::{Toast, Tone};
 use crate::query::Query;

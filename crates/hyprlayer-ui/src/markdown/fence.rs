@@ -8,13 +8,13 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    div, point, prelude::FluentBuilder as _, size, AnyElement, App, AvailableSpace, Bounds,
-    DispatchPhase, Element, ElementId, GlobalElementId, InspectorElementId,
-    InteractiveElement as _, IntoElement, LayoutId, MouseMoveEvent, ParentElement as _, Pixels,
-    SharedString, StatefulInteractiveElement as _, Style, Styled as _, Window,
+    AnyElement, App, AvailableSpace, Bounds, DispatchPhase, Element, ElementId, GlobalElementId,
+    InspectorElementId, InteractiveElement as _, IntoElement, LayoutId, MouseMoveEvent,
+    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Style, Styled as _,
+    Window, div, point, prelude::FluentBuilder as _, size,
 };
 
-use crate::icon::{icon, Key, Size};
+use crate::icon::{Key, Size, icon};
 use crate::scale::zpx;
 use crate::theme::tokens;
 use crate::type_scale::{Type, Typed as _};

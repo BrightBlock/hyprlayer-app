@@ -19,7 +19,7 @@ use url::Url;
 
 pub use channel::ReleaseChannel;
 pub use manifest::{Asset, Manifest};
-pub use offer::{offer, Action, Offer};
+pub use offer::{Action, Offer, offer};
 pub use source::InstallSource;
 pub use verify::verify;
 

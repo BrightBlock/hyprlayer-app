@@ -13,26 +13,26 @@ use hyprlayer_models::{
 use crate::claude::driver::permission_mode_flag;
 use crate::error::{CoreError, Result};
 use crate::pipeline::{self, Stage};
-use crate::process::binaries::{parse_semver, BinaryKind};
-use crate::process::login_shell::{self, LoginCommand};
 use crate::process::Exec;
+use crate::process::binaries::{BinaryKind, parse_semver};
+use crate::process::login_shell::{self, LoginCommand};
 use crate::settings::Engine;
 use crate::store::{PtyAgentRow, Workstream};
 use crate::terminal::engines;
 use crate::terminal::{PtySession, RingReader, SpawnTerminal};
 
+use super::HyprlayerRuntime;
 use super::agent_control::claude_tasks::ClaudeTaskTail;
 #[cfg(unix)]
 use super::agent_control::codex_remote;
 use super::agent_control::codex_remote::CodexRemote;
 use super::agent_control::pty_agents::{
-    hookable, is_terminal_reply, CodexGate, Ended, PtyLaunchEntry, ANTIGRAVITY_ENGINE,
-    CLAUDE_ENGINE, OPENCODE_ENGINE,
+    ANTIGRAVITY_ENGINE, CLAUDE_ENGINE, CodexGate, Ended, OPENCODE_ENGINE, PtyLaunchEntry, hookable,
+    is_terminal_reply,
 };
 use super::agent_control::{
-    antigravity, inject, resume, spawn, AgentControlEndpoint, AgentIdentity,
+    AgentControlEndpoint, AgentIdentity, antigravity, inject, resume, spawn,
 };
-use super::HyprlayerRuntime;
 
 type CodexGateCell = tokio::sync::OnceCell<CodexGate>;
 
@@ -663,44 +663,38 @@ impl TerminalService<'_> {
         // A conversation no stored row holds (its agent exited) shows the reply its transcript ends on.
         let rowless = resume_of.is_none() && superseded.is_none();
         let mut transcript_reply = None;
-        if session.resume {
-            if let Some(sid) = provider_session_id.clone() {
-                let engine_id = engine.id.clone();
-                let home = self.home();
-                let claude_dir = self.runtime.paths.claude_config_dir.clone();
-                let wt = ws.worktree_path.clone();
-                let (prior_agy_ids, prior_claude_tail, reply) = blocking(move || {
-                    let agy_ids = if engine_id == ANTIGRAVITY_ENGINE {
-                        let path = antigravity::brain_transcript_path(&home, &sid);
-                        antigravity::open_task_ids_from_transcript(&path)
-                    } else {
-                        Vec::new()
-                    };
-                    let claude_tail = (engine_id == CLAUDE_ENGINE)
-                        .then(|| {
-                            claude_session_path(&claude_dir, Some(&wt), &sid)
-                                .map(|p| ClaudeTaskTail::from_existing(&p))
-                        })
-                        .flatten();
-                    let reply = rowless
-                        .then(|| {
-                            resume::rebuild_last_reply(
-                                &home,
-                                &claude_dir,
-                                Some(&wt),
-                                &engine_id,
-                                &sid,
-                            )
-                        })
-                        .flatten();
-                    Ok((agy_ids, claude_tail, reply))
-                })
-                .await
-                .unwrap_or_default();
-                dead_task_ids.extend(prior_agy_ids);
-                claude_tasks = prior_claude_tail;
-                transcript_reply = reply;
-            }
+        if session.resume
+            && let Some(sid) = provider_session_id.clone()
+        {
+            let engine_id = engine.id.clone();
+            let home = self.home();
+            let claude_dir = self.runtime.paths.claude_config_dir.clone();
+            let wt = ws.worktree_path.clone();
+            let (prior_agy_ids, prior_claude_tail, reply) = blocking(move || {
+                let agy_ids = if engine_id == ANTIGRAVITY_ENGINE {
+                    let path = antigravity::brain_transcript_path(&home, &sid);
+                    antigravity::open_task_ids_from_transcript(&path)
+                } else {
+                    Vec::new()
+                };
+                let claude_tail = (engine_id == CLAUDE_ENGINE)
+                    .then(|| {
+                        claude_session_path(&claude_dir, Some(&wt), &sid)
+                            .map(|p| ClaudeTaskTail::from_existing(&p))
+                    })
+                    .flatten();
+                let reply = rowless
+                    .then(|| {
+                        resume::rebuild_last_reply(&home, &claude_dir, Some(&wt), &engine_id, &sid)
+                    })
+                    .flatten();
+                Ok((agy_ids, claude_tail, reply))
+            })
+            .await
+            .unwrap_or_default();
+            dead_task_ids.extend(prior_agy_ids);
+            claude_tasks = prior_claude_tail;
+            transcript_reply = reply;
         }
         let (superseded_working, superseded_tasks) = match &superseded_nudge {
             Some(SupersededNudge::MidTurn) => (true, Vec::new()),
@@ -1046,19 +1040,19 @@ impl TerminalService<'_> {
                 Path::new("agy/.agents/mcp_config.json"),
                 mcp.as_bytes(),
             );
-            if let Some(plugin_dir) = &endpoint.plugin_dir {
-                if let Ok(skill) = std::fs::read(plugin_dir.join("skills/orchestrate/SKILL.md")) {
-                    let _ = self.runtime.pty_agents.write_launch_subpath(
-                        terminal_id,
-                        Path::new("agy/.agents/plugins/hyprlayer/plugin.json"),
-                        br#"{"name":"hyprlayer"}"#,
-                    );
-                    let _ = self.runtime.pty_agents.write_launch_subpath(
-                        terminal_id,
-                        Path::new("agy/.agents/plugins/hyprlayer/skills/orchestrate/SKILL.md"),
-                        &skill,
-                    );
-                }
+            if let Some(plugin_dir) = &endpoint.plugin_dir
+                && let Ok(skill) = std::fs::read(plugin_dir.join("skills/orchestrate/SKILL.md"))
+            {
+                let _ = self.runtime.pty_agents.write_launch_subpath(
+                    terminal_id,
+                    Path::new("agy/.agents/plugins/hyprlayer/plugin.json"),
+                    br#"{"name":"hyprlayer"}"#,
+                );
+                let _ = self.runtime.pty_agents.write_launch_subpath(
+                    terminal_id,
+                    Path::new("agy/.agents/plugins/hyprlayer/skills/orchestrate/SKILL.md"),
+                    &skill,
+                );
             }
             match (hooks_ok, mcp_ok) {
                 (Ok(hooks_path), Ok(_)) => {
@@ -1423,12 +1417,11 @@ fn recent_jsonl(dir: &Path, max_depth: usize, cutoff_ms: f64) -> Vec<(PathBuf, f
             let Ok(ft) = entry.file_type() else { continue };
             if ft.is_dir() {
                 walk(&path, depth - 1, cutoff, out);
-            } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-                if let Some(m) = mtime_ms(&path) {
-                    if m >= cutoff {
-                        out.push((path, m));
-                    }
-                }
+            } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl")
+                && let Some(m) = mtime_ms(&path)
+                && m >= cutoff
+            {
+                out.push((path, m));
             }
         }
     }
@@ -1497,15 +1490,14 @@ fn mint_codex_blocking(command: &str, worktree: &Path, path: &str) -> Option<Str
             .lines()
             .map_while(std::result::Result::ok)
         {
-            if id.is_none() {
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
-                    if v.get("type").and_then(|t| t.as_str()) == Some("thread.started") {
-                        id = v
-                            .get("thread_id")
-                            .and_then(|t| t.as_str())
-                            .map(String::from);
-                    }
-                }
+            if id.is_none()
+                && let Ok(v) = serde_json::from_str::<serde_json::Value>(&line)
+                && v.get("type").and_then(|t| t.as_str()) == Some("thread.started")
+            {
+                id = v
+                    .get("thread_id")
+                    .and_then(|t| t.as_str())
+                    .map(String::from);
             }
         }
     }
@@ -1654,14 +1646,14 @@ fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(b) = u8::from_str_radix(hex, 16) {
-                    out.push(b);
-                    i += 3;
-                    continue;
-                }
-            }
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(b) = u8::from_str_radix(hex, 16)
+        {
+            out.push(b);
+            i += 3;
+            continue;
         }
         out.push(bytes[i]);
         i += 1;

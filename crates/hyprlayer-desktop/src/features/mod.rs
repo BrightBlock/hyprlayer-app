@@ -33,7 +33,7 @@ pub fn register(cx: &mut gpui::App) {
     system::register(cx);
     crate::update::register(cx);
     projects::remove::register(cx);
-    use quick_settings::{register, Destination};
+    use quick_settings::{Destination, register};
     use settings::Section;
     register(
         Destination::Workshop,

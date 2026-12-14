@@ -5,27 +5,27 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, Focusable as _, IntoElement,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, IntoElement,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
-    WeakEntity, Window,
+    WeakEntity, Window, div,
 };
-use gpui_component::input::{InputEvent, InputState};
 use gpui_component::WindowExt as _;
+use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_core::docs::vocab::{DocScope, DocType};
 use hyprlayer_core::runtime::library::CreateDocumentRequest;
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::store::ProjectSource;
-use hyprlayer_ui::button::{web_button, web_button_state, Look, Scale};
-use hyprlayer_ui::dialog::{sized, title, Size};
+use hyprlayer_ui::button::{Look, Scale, web_button, web_button_state};
+use hyprlayer_ui::dialog::{Size, sized, title};
 use hyprlayer_ui::field::input;
 use hyprlayer_ui::note::dismissible;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::pick;
-use hyprlayer_ui::select::{select, Choice, Menus};
+use hyprlayer_ui::select::{Choice, Menus, select};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::list::field;
 use crate::error::UiError;

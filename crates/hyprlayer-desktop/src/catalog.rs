@@ -14,7 +14,7 @@ use hyprlayer_core::opencode::catalog::OpencodeCatalog;
 use crate::connection::Connection;
 use crate::events::Topic;
 use crate::io::Io;
-use crate::query::{fetch, sign_in_stale, Fetch, Query};
+use crate::query::{Fetch, Query, fetch, sign_in_stale};
 
 fn observed<T: 'static, V: Send + 'static>(
     topics: &'static [Topic],

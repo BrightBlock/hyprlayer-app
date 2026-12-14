@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
 use hyprlayer_core::runtime::scripts as core_scripts;
 use hyprlayer_core::runtime::sessions::{
     LaunchAndConverseParams, LaunchSessionParams, LiveReceiver, RewindSessionRequest,
@@ -25,14 +25,14 @@ use hyprlayer_core::{
     SessionEvent, SessionLogEntry, Stage,
 };
 use hyprlayer_models::{ClientRef, PtyLaunchSession, PtyLaunched, SessionStreamItem};
-use hyprlayer_proto::{frame, WireError, STREAM_WINDOW};
+use hyprlayer_proto::{STREAM_WINDOW, WireError, frame};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
 use crate::client::{EventStream, RpcClient, StreamReceiver, TerminalStream};
-use crate::dispatch::{wire_error, Server, Wire};
+use crate::dispatch::{Server, Wire, wire_error};
 use crate::events::{Decoder, StreamedRows};
 use crate::outbound::{Credit, Outbound, PART_BYTES};
 
@@ -1721,10 +1721,10 @@ impl SessionEvents {
     /// `None` at a clean end of stream or an undecodable frame, as `EventStream::recv`.
     pub async fn recv(&mut self) -> Option<SessionFrame> {
         let bytes = self.rx.recv().await?;
-        if self.with_meta {
-            if let Ok(item) = serde_json::from_slice(&bytes) {
-                return Some(SessionFrame::Item(item));
-            }
+        if self.with_meta
+            && let Ok(item) = serde_json::from_slice(&bytes)
+        {
+            return Some(SessionFrame::Item(item));
         }
         match serde_json::from_slice(&bytes) {
             Ok(event) => Some(SessionFrame::Bare(event)),

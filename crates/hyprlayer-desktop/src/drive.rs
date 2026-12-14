@@ -16,9 +16,9 @@ use gpui::{
 use hyprlayer_ui::theme::Tokens;
 use hyprlayer_ui::track::Tracker;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
-use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 
 use hyprlayer_client::geometry::{MIN_H, MIN_W};
@@ -273,9 +273,10 @@ fn answer(
         }
         "terminal-open" => {
             let navigation = desktop.read(cx).navigation.clone();
-            let opened = terminal_kind(request, &navigation, cx).is_some_and(|(workstream, kind)| {
-                navigation.update(cx, |nav, cx| nav.open_terminal(&workstream, kind, cx))
-            });
+            let opened =
+                terminal_kind(request, &navigation, cx).is_some_and(|(workstream, kind)| {
+                    navigation.update(cx, |nav, cx| nav.open_terminal(&workstream, kind, cx))
+                });
             if !opened {
                 return Answer::Now(failed(
                     "terminal-open needs a kind, and a workstream that is shown or named",
@@ -330,7 +331,10 @@ fn answer(
                 ))
             };
             let modifiers = Modifiers {
-                shift: request.get("shift").and_then(Value::as_bool).unwrap_or(false),
+                shift: request
+                    .get("shift")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 ..Modifiers::default()
             };
             let Some(from) = at("from") else {
@@ -400,19 +404,22 @@ fn answer(
                 return Answer::Now(failed("the drive clipboard is empty"));
             };
             let attached = composer.update(cx, |c, cx| c.paste(&item, cx));
-            if !attached {
-                if let Some(text) = item.text() {
-                    let _ = window.update(cx, |_, window, cx| {
-                        composer.update(cx, |c, cx| c.type_text(&text, window, cx))
-                    });
-                }
+            if !attached && let Some(text) = item.text() {
+                let _ = window.update(cx, |_, window, cx| {
+                    composer.update(cx, |c, cx| c.type_text(&text, window, cx))
+                });
             }
             json!({ "ok": true, "attached": attached })
         }
         "clipboard" => {
             let clipboard = cx.default_global::<DriveClipboard>();
             if let Some(path) = text(request, "image") {
-                let format = match path.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
+                let format = match path
+                    .rsplit('.')
+                    .next()
+                    .map(str::to_ascii_lowercase)
+                    .as_deref()
+                {
                     Some("jpg" | "jpeg") => ImageFormat::Jpeg,
                     Some("tif" | "tiff") => ImageFormat::Tiff,
                     Some("gif") => ImageFormat::Gif,
@@ -421,7 +428,10 @@ fn answer(
                     _ => ImageFormat::Png,
                 };
                 match std::fs::read(path) {
-                    Ok(bytes) => clipboard.0 = Some(ClipboardItem::new_image(&Image::from_bytes(format, bytes))),
+                    Ok(bytes) => {
+                        clipboard.0 =
+                            Some(ClipboardItem::new_image(&Image::from_bytes(format, bytes)))
+                    }
                     Err(e) => return Answer::Now(failed(&format!("{path}: {e}"))),
                 }
             } else if let Some(set) = text(request, "text") {
@@ -437,7 +447,12 @@ fn answer(
             json!({ "ok": true, "text": item.and_then(ClipboardItem::text), "images": images })
         }
         "resize" => {
-            let n = |key: &str| request.get(key).and_then(Value::as_f64).map(|v| gpui::px(v as f32));
+            let n = |key: &str| {
+                request
+                    .get(key)
+                    .and_then(Value::as_f64)
+                    .map(|v| gpui::px(v as f32))
+            };
             let (Some(w), Some(h)) = (n("width"), n("height")) else {
                 return Answer::Now(failed("resize needs width and height"));
             };
@@ -462,7 +477,9 @@ fn answer(
                 _ => None,
             };
             let Some(code) = code else {
-                return Answer::Now(failed("fail send takes stale_transcript or session_not_found"));
+                return Answer::Now(failed(
+                    "fail send takes stale_transcript or session_not_found",
+                ));
             };
             let queued = crate::features::session::model::FAIL_SENDS
                 .lock()
@@ -472,22 +489,32 @@ fn answer(
         }
         // A validate session's start, for a check of the toast a refused one shows.
         "fail" if request.get("validateStart").is_some() => {
-            let n = request.get("validateStart").and_then(Value::as_u64).unwrap_or(1) as usize;
+            let n = request
+                .get("validateStart")
+                .and_then(Value::as_u64)
+                .unwrap_or(1) as usize;
             crate::features::review::flow::FAIL_VALIDATE_STARTS
                 .store(n, std::sync::atomic::Ordering::SeqCst);
             json!({ "ok": true, "validateStart": n })
         }
         // An action agent's launch, for a check of the toast a failed one shows.
         "fail" if request.get("actionLaunch").is_some() => {
-            let n = request.get("actionLaunch").and_then(Value::as_u64).unwrap_or(1) as usize;
+            let n = request
+                .get("actionLaunch")
+                .and_then(Value::as_u64)
+                .unwrap_or(1) as usize;
             crate::features::terminal::FAIL_ACTION_LAUNCHES
                 .store(n, std::sync::atomic::Ordering::SeqCst);
             json!({ "ok": true, "actionLaunch": n })
         }
         // A doc save's read-back, for a check of what a failed one leaves behind.
         "fail" if request.get("savedReads").is_some() => {
-            let n = request.get("savedReads").and_then(Value::as_u64).unwrap_or(1) as usize;
-            crate::features::library::FAIL_SAVED_READS.store(n, std::sync::atomic::Ordering::SeqCst);
+            let n = request
+                .get("savedReads")
+                .and_then(Value::as_u64)
+                .unwrap_or(1) as usize;
+            crate::features::library::FAIL_SAVED_READS
+                .store(n, std::sync::atomic::Ordering::SeqCst);
             json!({ "ok": true, "savedReads": n })
         }
         "fail" => {
@@ -496,7 +523,9 @@ fn answer(
                 .cloned()
                 .and_then(|v| serde_json::from_value::<crate::effects::Op>(v).ok());
             let Some(op) = op else {
-                return Answer::Now(failed("fail needs an effect: copy, openPath, reveal, notify…"));
+                return Answer::Now(failed(
+                    "fail needs an effect: copy, openPath, reveal, notify…",
+                ));
             };
             let on = request.get("on").and_then(Value::as_bool).unwrap_or(true);
             crate::effects::fail(op, on, cx);
@@ -518,8 +547,9 @@ fn answer(
             crate::perf::Reply::Now(value) => value,
             crate::perf::Reply::Later(rx) => {
                 return Answer::Later(Box::pin(async move {
-                    rx.await.unwrap_or_else(|_| failed("the probe dropped its reply"))
-                }))
+                    rx.await
+                        .unwrap_or_else(|_| failed("the probe dropped its reply"))
+                }));
             }
         },
         other => failed(&format!(

@@ -10,15 +10,15 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use ghostty_vt::{CellColor, CellStyle, CellWide, RowAt, Terminal};
 use hyprlayer_client::terminal::{FrameScreen, ScreenCell};
 use hyprlayer_core::models::{Rgb, TerminalTheme};
 use hyprlayer_core::terminal::TerminalEvent;
-use hyprlayer_e2e::agent_stub::{install, SCREEN_TUI};
+use hyprlayer_e2e::agent_stub::{SCREEN_TUI, install};
 use hyprlayer_e2e::link::{far_phone, far_phone_announcing};
-use hyprlayer_e2e::{eventually, json, keystrokes, Journey, Sandbox, Server, Value, RAW_DESKTOP};
+use hyprlayer_e2e::{Journey, RAW_DESKTOP, Sandbox, Server, Value, eventually, json, keystrokes};
 use hyprlayer_proto::Features;
 use hyprlayer_server::client::{RpcClient, TerminalStream};
 

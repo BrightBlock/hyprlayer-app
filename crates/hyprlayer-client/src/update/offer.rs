@@ -55,7 +55,7 @@ fn action(source: InstallSource, asset: &Asset) -> Option<Action> {
     let url = asset.shell_url();
     let line = match source {
         InstallSource::MacApp | InstallSource::Nsis => {
-            return Some(Action::SelfUpdate(asset.clone()))
+            return Some(Action::SelfUpdate(asset.clone()));
         }
         InstallSource::Deb => format!(
             "curl -fLO {} && sudo apt install ./{}",

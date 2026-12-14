@@ -3,30 +3,30 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, AnyElement, AppContext as _, Context, Div, InteractiveElement as _, IntoElement,
+    AnyElement, AppContext as _, Context, Div, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Window,
+    Window, div, relative,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use hyprlayer_core::agents::AgentFile;
 use hyprlayer_core::settings::AgentLibrarySettings;
-use hyprlayer_ui::badge::{badge, Tone};
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::badge::{Tone, badge};
+use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::model::{
-    extra_skills, extra_tools, has_unknown_memory_scope, insert_var, is_all_projects, is_complete,
-    is_managed, is_system, is_unsaved, mcp_enabled, mcp_tools, model_label, new_rule, prompt_stats,
-    read_only_tools, set_mcp, set_skill, set_tool, short_description, skill_enabled, skill_summary,
-    skill_tokens_k, skills_restricted, sync_skill_rules, tool_enabled, tool_summary, EditorTab,
-    Working, AGENT_TOOLS, BYPASS, EFFORTS, HARNESSES, INHERIT_MODEL, MEMORY_SCOPES,
-    PERMISSION_MODES, PROMPT_VARS, RULE_ACTIONS,
+    AGENT_TOOLS, BYPASS, EFFORTS, EditorTab, HARNESSES, INHERIT_MODEL, MEMORY_SCOPES,
+    PERMISSION_MODES, PROMPT_VARS, RULE_ACTIONS, Working, extra_skills, extra_tools,
+    has_unknown_memory_scope, insert_var, is_all_projects, is_complete, is_managed, is_system,
+    is_unsaved, mcp_enabled, mcp_tools, model_label, new_rule, prompt_stats, read_only_tools,
+    set_mcp, set_skill, set_tool, short_description, skill_enabled, skill_summary, skill_tokens_k,
+    skills_restricted, sync_skill_rules, tool_enabled, tool_summary,
 };
-use super::parts::{chip, editor_section, form_row, radio_row, FolderCombo};
-use super::{follow_combo, AgentLibrary, Field, FieldState, Menu};
+use super::parts::{FolderCombo, chip, editor_section, form_row, radio_row};
+use super::{AgentLibrary, Field, FieldState, Menu, follow_combo};
 use hyprlayer_ui::button::Btn;
 use hyprlayer_ui::card::with_code;
 use hyprlayer_ui::field::text_area;
@@ -34,8 +34,8 @@ use hyprlayer_ui::field::text_input;
 use hyprlayer_ui::list_frame::editor_at_least;
 use hyprlayer_ui::list_frame::strip_tab;
 use hyprlayer_ui::note::callout;
-use hyprlayer_ui::segmented::pill_row as segmented;
 use hyprlayer_ui::segmented::Segment;
+use hyprlayer_ui::segmented::pill_row as segmented;
 use hyprlayer_ui::switch::toggle;
 
 /// `max-w-6xl`, the editor's centred column.
@@ -1268,17 +1268,19 @@ impl AgentLibrary {
         .child(delegates)
         .into_any_element();
 
-        vec![div()
-            .flex()
-            .flex_col()
-            .gap(zpx(24.0))
-            .children([
-                tools_section,
-                mcp_section,
-                skills_section,
-                delegates_section,
-            ])
-            .into_any_element()]
+        vec![
+            div()
+                .flex()
+                .flex_col()
+                .gap(zpx(24.0))
+                .children([
+                    tools_section,
+                    mcp_section,
+                    skills_section,
+                    delegates_section,
+                ])
+                .into_any_element(),
+        ]
     }
 
     fn permissions_tab(

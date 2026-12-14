@@ -8,7 +8,7 @@ use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::rpc::Request;
 use hyprlayer_server::streams::StreamStartOpts;
 
-use crate::{text, Journey};
+use crate::{Journey, text};
 
 /// Four phases: commands in a criterion's last span or its fence, run from a heading's or a
 /// `Run from` line's directory, manual checks beside them, and a box inside a fence.

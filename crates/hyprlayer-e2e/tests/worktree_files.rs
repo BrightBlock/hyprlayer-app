@@ -9,7 +9,7 @@ use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use std::time::Duration;
 
 use hyprlayer_e2e::{
-    events_until, json, text, Journey, Request, RuntimeEvent, Sandbox, Server, Value,
+    Journey, Request, RuntimeEvent, Sandbox, Server, Value, events_until, json, text,
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

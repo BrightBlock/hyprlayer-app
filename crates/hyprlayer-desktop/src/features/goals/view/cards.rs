@@ -2,24 +2,24 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _,
+    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div,
 };
 use hyprlayer_models::GoalCheck;
-use hyprlayer_ui::button::{button, Variant};
-use hyprlayer_ui::icon::{icon, Key, Size};
-use hyprlayer_ui::rows::{row, Tier};
+use hyprlayer_ui::button::{Variant, button};
+use hyprlayer_ui::icon::{Key, Size, icon};
+use hyprlayer_ui::rows::{Tier, row};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::switch::compact as toggle;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
-use super::form::Field;
 use super::GoalView;
+use super::form::Field;
 use crate::features::goals::checks::{check_phases, home_of, normalize_dir, phase_allows};
 use crate::features::goals::sheet::{
-    check_kind_label, command_label, CommandField, Page, SheetPhase, COMMAND_TIMEOUT_SECS,
+    COMMAND_TIMEOUT_SECS, CommandField, Page, SheetPhase, check_kind_label, command_label,
 };
 
 fn format_timeout(secs: u32) -> String {

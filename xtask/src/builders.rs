@@ -5,12 +5,12 @@
 //! HYPRLAYER_BUILDER_PLATFORM overrides it.
 
 use crate::cleanup::on_exit;
-use crate::cmd::{dry_run, Cmd};
+use crate::cmd::{Cmd, dry_run};
 use crate::config::env;
-use crate::legs::{windows_signing, WindowsSigning};
+use crate::legs::{WindowsSigning, windows_signing};
 use crate::ui;
 use crate::windows;
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq)]

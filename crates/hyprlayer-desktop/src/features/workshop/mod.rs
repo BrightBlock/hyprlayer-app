@@ -8,25 +8,25 @@ pub use crate::workshop_state::toast;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window,
+    Styled as _, Subscription, Window, div,
 };
 use hyprlayer_core::runtime::projects::ProjectView;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use self::bundle::BundleFooter;
-use self::chrome::{bordered_row, error_note, menu, NAV_WIDTH};
+use self::chrome::{NAV_WIDTH, bordered_row, error_note, menu};
 use self::skills::SkillLibrary;
 use self::toast::{Toast, ToastView};
 use crate::error::UiError;
-use crate::features::agents::{visible_agents, AgentLibrary, AgentTab};
-use crate::features::prompts::{custom_prompts, PromptLibrary, BUILTIN_PROMPTS};
+use crate::features::agents::{AgentLibrary, AgentTab, visible_agents};
+use crate::features::prompts::{BUILTIN_PROMPTS, PromptLibrary, custom_prompts};
 use crate::services::Services;
 pub use crate::workshop_state::{
     AgentFiles, AgentSkills, Scope, Section, SkillFiles, WorkshopRequest,

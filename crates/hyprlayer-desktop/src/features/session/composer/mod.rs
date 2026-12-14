@@ -19,7 +19,7 @@ use hyprlayer_models::{Harness, Session, Stage, Workstream};
 use hyprlayer_proto::WireError;
 use hyprlayer_ui::input::{InputEvent, TextareaState};
 use hyprlayer_ui::theme::tokens;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::activity::Clock;
 use super::drafts::{self, Drafts};
@@ -34,7 +34,7 @@ use crate::events::Topic;
 use crate::features::goals::{Launch, StartRequest};
 use crate::format;
 use crate::io::Io;
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 use crate::tabs::tree::HANDOFF;
 
 mod activity_bar;
@@ -45,8 +45,8 @@ mod menus;
 mod view;
 
 use activity_bar::{ActivityBarView, Notice};
+use menus::{MODES, Menu, Popup};
 pub(crate) use menus::{mode_icon, mode_tone};
-use menus::{Menu, Popup, MODES};
 
 /// Called while the composer is updated, so it is handed the stage rather than reading it.
 pub type LaunchFor = std::rc::Rc<dyn Fn(Stage, &App) -> Option<Launch>>;
@@ -382,11 +382,11 @@ impl Composer {
         &mut self,
         cx: &mut Context<Self>,
         call: impl FnOnce(
-                Arc<RpcClient>,
-            ) -> std::pin::Pin<
-                Box<dyn std::future::Future<Output = Result<T, WireError>> + Send>,
-            > + Send
-            + 'static,
+            Arc<RpcClient>,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<T, WireError>> + Send>,
+        > + Send
+        + 'static,
         done: impl FnOnce(&mut Self, Result<T, WireError>, &mut Context<Self>) + 'static,
     ) {
         let Some(client) = self.client(cx) else {

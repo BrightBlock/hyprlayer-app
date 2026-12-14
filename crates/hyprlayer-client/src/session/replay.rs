@@ -7,10 +7,10 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::sync::{closed_turn_in, merge_entries, LastTurn};
+use super::sync::{LastTurn, closed_turn_in, merge_entries};
 use super::transcript::{
-    cancel_pending_prompts, reduce_event, resolve_permission, resolve_question, restored_view,
-    settle_unwaited_asks, ItemKind, PermissionDecision, SessionView,
+    ItemKind, PermissionDecision, SessionView, cancel_pending_prompts, reduce_event,
+    resolve_permission, resolve_question, restored_view, settle_unwaited_asks,
 };
 
 const MERGE_PAGE: usize = 25;
@@ -143,14 +143,13 @@ pub fn fold_log(
     let mut view = SessionView::new(SessionState::Starting);
     for (i, entry) in entries.iter().enumerate() {
         reduce_event(&mut view, &entry.event, Some(entry.seq));
-        if matches!(entry.event, SessionEvent::UserMessage { .. }) {
-            if let Some(ItemKind::User {
+        if matches!(entry.event, SessionEvent::UserMessage { .. })
+            && let Some(ItemKind::User {
                 created_at: at @ None,
                 ..
             }) = view.items.last_mut().map(|it| &mut it.kind)
-            {
-                *at = Some(entry.created_at);
-            }
+        {
+            *at = Some(entry.created_at);
         }
         on_step(i, &view);
     }

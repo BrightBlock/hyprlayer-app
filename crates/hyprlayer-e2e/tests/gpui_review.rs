@@ -12,11 +12,11 @@ use std::time::Duration;
 use gpui::AppContext as _;
 use hyprlayer_core::models::review::{ReviewCommentState, ReviewSide, ReviewVerdict};
 use hyprlayer_core::runtime::reviews::{ReviewComment, ReviewView};
-use hyprlayer_desktop::features::review::{request_open_at, Goto};
+use hyprlayer_desktop::features::review::{Goto, request_open_at};
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{mac, painted, Shell};
+use hyprlayer_e2e::desktop::{Shell, mac, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json, text};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_ui::diff::{diff, row_json, split_json};
 
@@ -61,11 +61,7 @@ fn session_tab(dump: &Value, id: &str) -> bool {
 }
 
 fn send_chord() -> &'static str {
-    if mac() {
-        "cmd-enter"
-    } else {
-        "ctrl-enter"
-    }
+    if mac() { "cmd-enter" } else { "ctrl-enter" }
 }
 
 fn read(io: &Io, client: &RpcClient, ws: &str) -> ReviewView {

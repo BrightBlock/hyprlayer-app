@@ -1,7 +1,7 @@
 //! Two row tiers, never three (ADR-0006 "Row tiers"), with the list-row hover.
 
 use crate::scale::zpx;
-use gpui::{div, App, Div, InteractiveElement, Rems, Stateful, Styled};
+use gpui::{App, Div, InteractiveElement, Rems, Stateful, Styled, div};
 
 use crate::theme::tokens;
 

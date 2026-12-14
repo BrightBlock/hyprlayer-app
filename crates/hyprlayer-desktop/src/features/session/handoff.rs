@@ -1,16 +1,16 @@
 //! `HandoffBanner`: past 60% of its context a started session offers a handoff doc.
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::{div, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _};
+use gpui::{App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, div};
 use gpui::{StatefulInteractiveElement as _, Styled as _, Window};
 use gpui_component::tooltip::Tooltip;
-use hyprlayer_client::session::transcript::{is_terminal, ItemKind};
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_client::session::transcript::{ItemKind, is_terminal};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::Tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::store::{self, SessionEntry};
 
@@ -82,7 +82,9 @@ pub fn view(banner: &Banner, act: Handler, dismiss: Handler, t: Tokens) -> impl 
             false,
             "Dismiss, keep working in this session",
         ),
-        Banner::Suggest { requested: true, .. } => (
+        Banner::Suggest {
+            requested: true, ..
+        } => (
             "Creating…",
             "Handoff queued. The agent writes it on the next turn.".to_string(),
             true,

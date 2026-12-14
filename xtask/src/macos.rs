@@ -6,8 +6,8 @@
 //! matches, a notarization still in progress is waited on rather than sent again, and a stapled file is not
 //! notarized twice.
 
-use crate::cmd::{dry_run, Cmd};
-use crate::config::{env, require, Config, Need};
+use crate::cmd::{Cmd, dry_run};
+use crate::config::{Config, Need, env, require};
 use crate::files;
 use crate::git;
 use crate::keychain::Keychain;
@@ -15,7 +15,7 @@ use crate::names::Names;
 use crate::ui::{self, Timer};
 use crate::version::{Asset, Version};
 use crate::zig;
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
 pub struct Options {
@@ -431,6 +431,7 @@ fn build_app(
 /// codesign -dvvv's report, which it prints to stderr.
 fn signature_details(path: &Path) -> Result<String> {
     let out = std::process::Command::new("codesign")
+        .envs(crate::config::child_env())
         .arg("-dvvv")
         .arg(path)
         .output()?;
@@ -488,7 +489,9 @@ fn notarize(out: &Path, file: &Path, signer: &Signer) -> Result<()> {
     let name = file_name(file);
     let notary = &signer.notary;
     if dry_run() {
-        println!("  \x1b[2mwould run: xcrun notarytool submit {name} --key … --no-wait, then wait, info, and on failure log\x1b[0m");
+        println!(
+            "  \x1b[2mwould run: xcrun notarytool submit {name} --key … --no-wait, then wait, info, and on failure log\x1b[0m"
+        );
         println!(
             "  \x1b[2mwould run: xcrun stapler staple {name}; xcrun stapler validate {name}\x1b[0m"
         );
@@ -569,7 +572,9 @@ fn notarize(out: &Path, file: &Path, signer: &Signer) -> Result<()> {
         .status()
         && info()? == "In Progress"
     {
-        bail!("Apple is still notarizing {name} ({id}) after {timeout}: re-run to keep waiting on the same submission");
+        bail!(
+            "Apple is still notarizing {name} ({id}) after {timeout}: re-run to keep waiting on the same submission"
+        );
     }
     let status = info()?;
     if status != "Accepted" {
@@ -588,7 +593,10 @@ fn notarize(out: &Path, file: &Path, signer: &Signer) -> Result<()> {
         issues
             .iter()
             .for_each(|i| eprintln!("  {}: {}: {}", i["severity"], i["path"], i["message"]));
-        bail!("Apple's notary says {status} for {name} ({id}); its log is {}. A re-run submits again.", log.display());
+        bail!(
+            "Apple's notary says {status} for {name} ({id}); its log is {}. A re-run submits again.",
+            log.display()
+        );
     }
     Cmd::new("xcrun")
         .args(["stapler", "staple", "-q"])

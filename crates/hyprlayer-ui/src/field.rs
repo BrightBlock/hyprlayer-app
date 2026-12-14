@@ -1,13 +1,13 @@
 //! Text, meta, bordered, and numeric fields over `Input` / `Textarea`.
 
 use gpui::{
-    div, App, AppContext as _, Context, Div, Entity, EventEmitter, Focusable as _,
+    App, AppContext as _, Context, Div, Entity, EventEmitter, Focusable as _,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::icon::{icon, Key, Size};
+use crate::icon::{Key, Size, icon};
 use crate::input::{Input, InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState};
 use crate::scale::zpx;
 use crate::theme::tokens;

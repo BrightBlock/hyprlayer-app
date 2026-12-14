@@ -14,7 +14,7 @@ use hyprlayer_models::{
 use serde_json::Value;
 
 use crate::client::RpcClient;
-use crate::shell::{self, is_name, Command, Item, Part, Script, Simple, Word, KEYWORDS};
+use crate::shell::{self, Command, Item, KEYWORDS, Part, Script, Simple, Word, is_name};
 
 /// A slow or hung server must never stall the agent's turn.
 const REPORT_BUDGET: Duration = Duration::from_millis(500);
@@ -65,7 +65,7 @@ pub async fn run_hook(engine: HookEngine, event: Option<String>) -> i32 {
     match (engine, event.as_deref()) {
         // claude takes the last stdout line as the worktree, so even a tokenless hook must answer.
         (HookEngine::Claude, Some("WorktreeCreate")) => {
-            return create_worktree(socket, token).await
+            return create_worktree(socket, token).await;
         }
         (HookEngine::Claude, Some(done @ ("WorktreeRemove" | "SubagentStop"))) => {
             return worktree_done(done, socket, token).await;
@@ -707,10 +707,10 @@ fn antigravity_stop_state(
         brain_transcript_path, transcript_stop_state,
     };
 
-    if let Some(path) = transcript_path.map(Path::new) {
-        if let Some(state) = transcript_stop_state(path) {
-            return Some(state);
-        }
+    if let Some(path) = transcript_path.map(Path::new)
+        && let Some(state) = transcript_stop_state(path)
+    {
+        return Some(state);
     }
     let home = dirs::home_dir()?;
     let conv_id = conversation_id?;
@@ -1384,10 +1384,12 @@ impl<'g> Walk<'g> {
 
     /// The path `$(mktemp …)` prints: a known folder and a name the guard can't know.
     fn mktemp(&self, script: &Script) -> Option<String> {
-        let [Item {
-            command: Command::Simple(simple),
-            ..
-        }] = script.0.as_slice()
+        let [
+            Item {
+                command: Command::Simple(simple),
+                ..
+            },
+        ] = script.0.as_slice()
         else {
             return None;
         };

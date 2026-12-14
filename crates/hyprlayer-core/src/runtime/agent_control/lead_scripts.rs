@@ -11,7 +11,7 @@ use std::time::Duration;
 use super::blocking;
 use super::lead_sandbox::{Reach, Sandbox, Unconfined};
 use crate::error::{CoreError, Result};
-use crate::process::{binaries::BinaryKind, Exec};
+use crate::process::{Exec, binaries::BinaryKind};
 use crate::runtime::HyprlayerRuntime;
 use crate::scripts::ScriptKind;
 use crate::store::Workstream;

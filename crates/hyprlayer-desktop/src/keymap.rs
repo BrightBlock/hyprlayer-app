@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use gpui::{actions, Action, App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke};
+use gpui::{Action, App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, actions};
 
 /// `keybindings.overrides`: a command's chord in place of its defaults; `None` unbinds it.
 pub type Overrides = HashMap<String, Option<String>>;

@@ -4,11 +4,11 @@
 //! however it ends: on drop, and on SIGHUP, SIGINT or SIGTERM. Its password reaches `security` on stdin, never
 //! in argv, where `ps` would show it.
 
-use crate::cleanup::{on_exit, OnExit};
+use crate::cleanup::{OnExit, on_exit};
 use crate::cmd::Cmd;
 use crate::config::Config;
 use crate::ui;
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 
 /// The user's keychain search list.
@@ -34,12 +34,12 @@ pub fn set_search_list(list: &[String]) -> Result<()> {
 /// changed meanwhile.
 pub fn restore_search_list_after(before: Vec<String>) -> OnExit {
     on_exit("the keychain search list is as it was", move || {
-        if search_list().is_ok_and(|now| now != before) {
-            if let Err(e) = set_search_list(&before) {
-                ui::warn(format!(
-                    "could not put the keychain search list back: {e:#}"
-                ));
-            }
+        if search_list().is_ok_and(|now| now != before)
+            && let Err(e) = set_search_list(&before)
+        {
+            ui::warn(format!(
+                "could not put the keychain search list back: {e:#}"
+            ));
         }
     })
 }

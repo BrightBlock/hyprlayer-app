@@ -1,9 +1,9 @@
 //! `hyprlayer-server ctl <verb>`: the agent control plane from a shell, over the same tools as `mcp`.
 
 use hyprlayer_core::store::now_ms;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
-use crate::mcp::{call_tool, describe, not_an_agent, AgentEnv};
+use crate::mcp::{AgentEnv, call_tool, describe, not_an_agent};
 
 const HELP: &str = "usage: hyprlayer-server ctl <verb> [--json] [args]
 
@@ -282,9 +282,11 @@ fn parse(argv: Vec<String>) -> Result<Parsed, String> {
             FlagValue::Json => {
                 serde_json::from_str::<Value>(value).map_err(|_| format!("{name} must be JSON"))?
             }
-            FlagValue::Number => json!(value
-                .parse::<u64>()
-                .map_err(|_| format!("{name} must be a number"))?),
+            FlagValue::Number => json!(
+                value
+                    .parse::<u64>()
+                    .map_err(|_| format!("{name} must be a number"))?
+            ),
             _ => json!(value),
         };
         flags.insert(name.into(), value);

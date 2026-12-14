@@ -3,8 +3,8 @@
 
 use std::io;
 
-use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
 use hyprlayer_models::RuntimeEvent;
 use hyprlayer_proto::frame::{self, Decoder, Frame};
 use hyprlayer_proto::{ControlFrame, Outcome, WireError};

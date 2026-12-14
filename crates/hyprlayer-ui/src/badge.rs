@@ -1,10 +1,10 @@
 //! Semantic badges, review pills/tags, and stage chips.
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::{div, App, Div, FontWeight, Hsla, ParentElement as _, SharedString, Styled as _};
+use gpui::{App, Div, FontWeight, Hsla, ParentElement as _, SharedString, Styled as _, div};
 
 use crate::scale::zpx;
-use crate::theme::{tokens, Tokens};
+use crate::theme::{Tokens, tokens};
 use crate::type_scale::{Type, Typed as _};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

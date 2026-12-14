@@ -13,11 +13,11 @@ use std::time::{Duration, Instant};
 
 use hyprlayer_desktop::features::session::model;
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{painted, Shell};
+use hyprlayer_e2e::desktop::{Shell, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
-use hyprlayer_e2e::plans::{shared_thoughts, PLAN};
-use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
+use hyprlayer_e2e::plans::{PLAN, shared_thoughts};
+use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json, text};
 
 const SETTLE: Duration = Duration::from_secs(30);
 const START: Duration = Duration::from_secs(60);

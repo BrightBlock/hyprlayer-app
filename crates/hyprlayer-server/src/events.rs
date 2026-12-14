@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use hyprlayer_core::{HyprlayerRuntime, RuntimeEvent};
 use hyprlayer_models::{ClientRef, TerminalTheme};
-use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::Notify;
+use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 
 use crate::outbound::{EventPush, EventScope, Outbound};

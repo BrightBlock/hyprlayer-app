@@ -14,20 +14,20 @@ use hyprlayer_core::models::{
     AgentControlLevel, PermissionMode, PtyAgentState, PtyLaunchSession, RevealTarget, UiRequest,
 };
 use hyprlayer_core::pr::MergeMethod;
-use hyprlayer_core::runtime::agent_control::inject::READ_TOOLS;
 use hyprlayer_core::runtime::agent_control::AGENT_ENV;
+use hyprlayer_core::runtime::agent_control::inject::READ_TOOLS;
 use hyprlayer_core::runtime::library::CreateDocumentRequest;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_core::{Harness, LogCursor, SessionEvent, Stage, WorktreeMode};
 use hyprlayer_e2e::agent_stub::{
-    agent_env, appears, env_var, install, launch_log, launch_pty, run_face, set_engine, set_level,
-    tool_failed, tool_text, type_line, McpDriver, PTY_CLAUDE,
+    McpDriver, PTY_CLAUDE, agent_env, appears, env_var, install, launch_log, launch_pty, run_face,
+    set_engine, set_level, tool_failed, tool_text, type_line,
 };
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
 use hyprlayer_e2e::{
-    events_until, eventually, json, server_binary, text, Journey, Request, RuntimeEvent, Sandbox,
-    Server, Value,
+    Journey, Request, RuntimeEvent, Sandbox, Server, Value, events_until, eventually, json,
+    server_binary, text,
 };
 use hyprlayer_proto::WireError;
 use hyprlayer_server::client::{EventStream, RpcClient, TerminalStream};

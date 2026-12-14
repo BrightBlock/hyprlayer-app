@@ -3,8 +3,11 @@
 //! the repo holds no defaults, and the preflight names each one a run lacks.
 
 use crate::names::parse_env;
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Who needs a variable.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -33,7 +36,11 @@ pub const VARS: &[Var] = &[
         need: Need::MacPublish,
         what: "the App Store Connect API key id; its key file is <config dir>/AuthKey_<id>.p8",
     },
-    Var { name: "APPLE_API_ISSUER", need: Need::MacPublish, what: "the App Store Connect issuer id (a UUID)" },
+    Var {
+        name: "APPLE_API_ISSUER",
+        need: Need::MacPublish,
+        what: "the App Store Connect issuer id (a UUID)",
+    },
     Var {
         name: "HYPRLAYER_WEBSITE_REPO",
         need: Need::Publish,
@@ -119,8 +126,37 @@ pub fn out_dir(root: &Path) -> PathBuf {
     root.join("target/desktop-release")
 }
 
+/// What `load_env` and `zig::setup` add for xtask and every command it runs. It lives here and goes
+/// to each child through `Command::envs`, so xtask never writes its own environment.
+static OVERLAY: Mutex<BTreeMap<String, OsString>> = Mutex::new(BTreeMap::new());
+
+fn overlay() -> MutexGuard<'static, BTreeMap<String, OsString>> {
+    OVERLAY.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Sets `name` for `env` and for every command started from here on.
+pub fn set_env(name: &str, value: impl Into<OsString>) {
+    overlay().insert(name.to_string(), value.into());
+}
+
+/// `name` as xtask's commands see it: the overlay first, then the process's environment.
+pub fn env_os(name: &str) -> Option<OsString> {
+    let set = overlay().get(name).cloned();
+    set.or_else(|| std::env::var_os(name))
+}
+
 pub fn env(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+    env_os(name)
+        .and_then(|v| v.into_string().ok())
+        .filter(|v| !v.trim().is_empty())
+}
+
+/// The overlay, for a child's `Command::envs`.
+pub fn child_env() -> Vec<(String, OsString)> {
+    overlay()
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
 }
 
 impl Config {
@@ -146,9 +182,9 @@ impl Config {
         out_dir(&self.root)
     }
 
-    /// Loads release.env into this process's environment (a variable already set wins), GH_TOKEN from
-    /// gh-token, the notary key's path from its id, and git's GitHub credential from GH_TOKEN, so every
-    /// child process sees them.
+    /// Loads release.env into the overlay (a variable already set wins), GH_TOKEN from gh-token, the
+    /// notary key's path from its id, and git's GitHub credential from GH_TOKEN, so every child process
+    /// sees them.
     pub fn load_env(&self) -> Result<()> {
         // The test hosts, as scripts/hosts.sh loads them, so the checks can name them.
         let hosts = env("HL_HOSTS_ENV").map(PathBuf::from).unwrap_or_else(|| {
@@ -161,7 +197,7 @@ impl Config {
             parse_env(&text)
                 .into_iter()
                 .filter(|(k, _)| k.starts_with("HL_") && env(k).is_none())
-                .for_each(|(k, v)| std::env::set_var(k, v));
+                .for_each(|(k, v)| set_env(&k, v));
         }
         let file = self.dir.join("release.env");
         if let Ok(text) = std::fs::read_to_string(&file) {
@@ -169,13 +205,13 @@ impl Config {
             parse_env(&text)
                 .into_iter()
                 .filter(|(k, _)| env(k).is_none())
-                .for_each(|(k, v)| std::env::set_var(k, v));
+                .for_each(|(k, v)| set_env(&k, v));
         }
         if env("GH_TOKEN").is_none() {
             let token_file = self.dir.join("gh-token");
             if let Ok(token) = std::fs::read_to_string(&token_file) {
                 check_private(&token_file)?;
-                std::env::set_var("GH_TOKEN", token.trim());
+                set_env("GH_TOKEN", token.trim());
             }
         }
         // An ssh session's PATH lacks Docker Desktop's bin, and docker then cannot find its credential helper.
@@ -184,13 +220,15 @@ impl Config {
             && docker_bin.is_dir()
             && !crate::cmd::have("docker-credential-desktop")
         {
-            let path = std::env::var_os("PATH").unwrap_or_default();
+            let path = env_os("PATH").unwrap_or_default();
             let paths =
                 std::iter::once(docker_bin.to_path_buf()).chain(std::env::split_paths(&path));
-            std::env::set_var("PATH", std::env::join_paths(paths)?);
+            let joined = std::env::join_paths(paths)?;
+            set_env("PATH", joined);
         }
         if let (None, Some(id)) = (env("APPLE_API_KEY_PATH"), env("APPLE_API_KEY")) {
-            std::env::set_var("APPLE_API_KEY_PATH", self.notary_key_path(&id));
+            let key = self.notary_key_path(&id);
+            set_env("APPLE_API_KEY_PATH", key);
         }
         if env("GH_TOKEN").is_some() {
             // For this process tree only: the empty helper drops osxkeychain, which an ssh session cannot open.
@@ -203,7 +241,7 @@ impl Config {
                 ("GIT_CONFIG_VALUE_1", "!gh auth git-credential"),
             ]
             .into_iter()
-            .for_each(|(k, v)| std::env::set_var(k, v));
+            .for_each(|(k, v)| set_env(k, v));
         }
         Ok(())
     }

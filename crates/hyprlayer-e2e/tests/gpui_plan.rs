@@ -6,11 +6,11 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{mac, painted, Shell};
+use hyprlayer_e2e::desktop::{Shell, mac, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
-use hyprlayer_e2e::plans::{plan_session, shared_thoughts, PLAN};
-use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::plans::{PLAN, plan_session, shared_thoughts};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
 
 const SETTLE: Duration = Duration::from_secs(30);
 const COUNTER_COMMAND: &str = r#"test "$(cat counter.txt)" -ge 3"#;
@@ -100,11 +100,7 @@ fn changed_lines(before: &str, after: &str) -> Vec<(String, String)> {
 }
 
 fn select_all() -> &'static str {
-    if mac() {
-        "cmd-a"
-    } else {
-        "ctrl-a"
-    }
+    if mac() { "cmd-a" } else { "ctrl-a" }
 }
 
 #[test]

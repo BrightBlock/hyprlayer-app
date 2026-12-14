@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use hyprlayer_core::claude::ClaudeProbe;
 use hyprlayer_core::opencode::catalog::OpencodeCatalog;
-use hyprlayer_core::settings::{AppSettings, TabTitleSettings, DEFAULT_CODEX_TAB_TITLE_MODEL};
+use hyprlayer_core::settings::{AppSettings, DEFAULT_CODEX_TAB_TITLE_MODEL, TabTitleSettings};
 
 use super::ui::Choice;
 use crate::catalog::claude_models;
@@ -92,11 +92,7 @@ pub(super) fn title_model_choices(
                     label
                 };
                 let choice = Choice::new(value, label);
-                if i == 0 {
-                    choice.group(group)
-                } else {
-                    choice
-                }
+                if i == 0 { choice.group(group) } else { choice }
             })
     });
     let pin = pinned

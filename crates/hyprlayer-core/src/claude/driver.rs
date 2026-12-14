@@ -5,14 +5,14 @@ use std::sync::Arc;
 use std::sync::{Mutex as StdMutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use super::events::{ExitOutcome, SessionEvent};
 use super::protocol::{self, Block, ParsedLine};
-use crate::agent::{declined_message, AskReply, AskTaken, KillFlag, UsageSoFar};
+use crate::agent::{AskReply, AskTaken, KillFlag, UsageSoFar, declined_message};
 use crate::error::{CoreError, Result};
 use crate::store::session_event_codec::questions_from_value;
 use hyprlayer_models::session::{ClientRef, QuestionAnswers, QuestionSubject};
@@ -153,10 +153,10 @@ fn launch_file(dir: &Path, name: &str, contents: &str) -> std::io::Result<PathBu
 }
 
 fn remove_launch_dir(dir: &Path) {
-    if let Err(e) = std::fs::remove_dir_all(dir) {
-        if e.kind() != std::io::ErrorKind::NotFound {
-            tracing::warn!("could not remove {}: {e}", dir.display());
-        }
+    if let Err(e) = std::fs::remove_dir_all(dir)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!("could not remove {}: {e}", dir.display());
     }
 }
 
@@ -273,7 +273,7 @@ impl ClaudeDriver {
                         name: "claude".into(),
                         found: found.map(|n| n.to_string()).join("."),
                         min: AGENTS_FILE_MIN.map(|n| n.to_string()).join("."),
-                    })
+                    });
                 }
                 Some(_) => cmd.args(["--agents", &defs]),
             }
@@ -527,7 +527,7 @@ impl ClaudeDriver {
             match map.get(request_id) {
                 None => return Ok(AskTaken::NotPending),
                 Some(ask) if ask.question != reply.answers_question() => {
-                    return Ok(AskTaken::OtherKind)
+                    return Ok(AskTaken::OtherKind);
                 }
                 Some(_) => map.remove(request_id),
             }
@@ -944,10 +944,10 @@ async fn read_and_wait(
                         request_id,
                         payload,
                     } => {
-                        if let Ok(mut map) = pending_controls.lock() {
-                            if let Some(tx) = map.remove(request_id) {
-                                let _ = tx.send(payload.clone());
-                            }
+                        if let Ok(mut map) = pending_controls.lock()
+                            && let Some(tx) = map.remove(request_id)
+                        {
+                            let _ = tx.send(payload.clone());
                         }
                         continue;
                     }

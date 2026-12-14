@@ -1,8 +1,8 @@
 //! What the extras share: a popover trigger and the row actions.
 
 use gpui::{
-    div, App, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, Stateful, Styled as _, Window,
+    App, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
+    SharedString, Stateful, Styled as _, Window, div,
 };
 use gpui_component::Selectable;
 use hyprlayer_ui::scale::zpx;

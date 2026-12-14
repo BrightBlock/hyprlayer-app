@@ -2,10 +2,10 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, font, linear_color_stop, linear_gradient, relative, size, svg, AnyElement, App, Context,
-    Div, ElementId, Entity, Font, FontWeight, HighlightStyle, Hsla, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Rems, Render, Rgba, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, StyledText, Transformation, Window,
+    AnyElement, App, Context, Div, ElementId, Entity, Font, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Rems, Render, Rgba,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText,
+    Transformation, Window, div, font, linear_color_stop, linear_gradient, relative, size, svg,
 };
 use gpui_component::spinner::Spinner;
 use gpui_component::{Sizable as _, TitleBar};
@@ -14,22 +14,21 @@ use hyprlayer_core::runtime::settings_service::CliInstallMethod;
 use hyprlayer_ui::art;
 use hyprlayer_ui::brand::mark;
 use hyprlayer_ui::fonts;
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::input::{Input, InputState};
-use hyprlayer_ui::scale::{zpx, BASE_REM};
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::scale::{BASE_REM, zpx};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
-use super::{hyprlayer, Mode, Onboarding, Phase, Step};
+use super::{Mode, Onboarding, Phase, Step, hyprlayer};
 use crate::error::UiError;
 use crate::features::terminal::TerminalView;
 use crate::navigation::titlebar::left_inset;
 
 const STEPS: [&str; 4] = ["Your name", "Hyprlayer CLI", "AI agents", "Thoughts"];
 const AGENTS_TITLE: &str = "Link your agents";
-const AGENTS_LEDE: &str =
-    "Hyprlayer's agents, skills and commands are installed once and shared by Claude Code and Codex.";
+const AGENTS_LEDE: &str = "Hyprlayer's agents, skills and commands are installed once and shared by Claude Code and Codex.";
 const REDETECT_HINT: &str = "Still missing? Restart the app, or use “Locate…” below.";
 
 fn machine() -> &'static str {

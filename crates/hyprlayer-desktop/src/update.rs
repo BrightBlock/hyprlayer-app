@@ -6,15 +6,15 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui::{actions, App, Context, Entity, EventEmitter, Global, Task, WeakEntity};
+use gpui::{App, Context, Entity, EventEmitter, Global, Task, WeakEntity, actions};
 use hyprlayer_client::error::AppError;
 use hyprlayer_client::update::{
-    self, channel, install_macos, install_windows, Action, Checked, InstallSource, Offer,
-    ReleaseChannel, UpdateConfig, UpdateError,
+    self, Action, Checked, InstallSource, Offer, ReleaseChannel, UpdateConfig, UpdateError,
+    channel, install_macos, install_windows,
 };
 use semver::Version;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::config::APP_VERSION;
 use crate::error::UiError;

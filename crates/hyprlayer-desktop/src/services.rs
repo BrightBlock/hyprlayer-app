@@ -9,13 +9,13 @@ use std::sync::Arc;
 
 use gpui::{App, AppContext as _, Context, Entity, Global, WeakEntity, Window};
 use hyprlayer_client::client::RpcClient;
+use hyprlayer_core::Session;
 use hyprlayer_core::claude::ClaudeProbe;
 use hyprlayer_core::codex::CodexProbe;
 use hyprlayer_core::opencode::catalog::OpencodeCatalog;
 use hyprlayer_core::runtime::projects::{BootstrapResult, ProjectView};
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::AppSettings;
-use hyprlayer_core::Session;
 use hyprlayer_models::{PtyAgent, RuntimeEvent, WorkstreamStatus};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::WorkstreamView;
@@ -25,7 +25,7 @@ use crate::connection::Connection;
 use crate::error::UiError;
 use crate::events::{self, Topic};
 use crate::io::Io;
-use crate::query::{fetch, sign_in_stale, Fetch, Query};
+use crate::query::{Fetch, Query, fetch, sign_in_stale};
 use crate::settings_store::Settings;
 
 #[derive(Default)]

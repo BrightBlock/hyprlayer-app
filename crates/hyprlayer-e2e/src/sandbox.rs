@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::{cli_assets, windows_cli};
@@ -471,10 +471,10 @@ impl Drop for Sandbox {
             format!("{}/", self.given.display()),
             format!("{}/", self.root.display()),
         ]);
-        if std::env::var_os("HYPRLAYER_E2E_KEEP").is_some() {
-            if let Some(dir) = self.dir.take() {
-                eprintln!("keeping the sandbox at {}", dir.keep().display());
-            }
+        if std::env::var_os("HYPRLAYER_E2E_KEEP").is_some()
+            && let Some(dir) = self.dir.take()
+        {
+            eprintln!("keeping the sandbox at {}", dir.keep().display());
         }
     }
 }

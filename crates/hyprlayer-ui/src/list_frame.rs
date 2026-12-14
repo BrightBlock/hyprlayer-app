@@ -3,9 +3,9 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, AnyElement, App, Div, ElementId, FontWeight, Global, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    AnyElement, App, Div, ElementId, FontWeight, Global, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window, canvas, div,
 };
 
 use crate::scale::zpx;

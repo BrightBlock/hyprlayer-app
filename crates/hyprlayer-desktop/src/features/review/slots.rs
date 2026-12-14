@@ -3,26 +3,26 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, ClickEvent, Context, Div, InteractiveElement as _, IntoElement,
+    AnyElement, App, ClickEvent, Context, Div, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    WeakEntity, Window,
+    WeakEntity, Window, div,
 };
 use gpui_component::button::Button;
 use gpui_component::{Sizable as _, WindowExt as _};
 use hyprlayer_core::runtime::reviews::{ReviewComment, ReviewNote, ReviewView};
 use hyprlayer_models::review::{ReviewCommentState, ReviewNoteKind, ReviewSide};
-use hyprlayer_ui::badge::{soft as badge, tag, Tone};
-use hyprlayer_ui::button::{button, primary as primary_button, Variant};
-use hyprlayer_ui::dialog::{sized, Size};
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::badge::{Tone, soft as badge, tag};
+use hyprlayer_ui::button::{Variant, button, primary as primary_button};
+use hyprlayer_ui::dialog::{Size, sized};
+use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::input::{Escape, Textarea};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::{tracked, tracked_with};
-use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
+use hyprlayer_ui::type_scale::{PROSE, Type, Typed as _};
 
-use super::model::{Compose, Item, Thread};
 use super::ReviewTab;
+use super::model::{Compose, Item, Thread};
 use hyprlayer_ui::diff::Side;
 
 pub struct Slot {

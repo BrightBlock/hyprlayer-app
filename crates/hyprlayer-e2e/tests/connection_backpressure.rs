@@ -10,11 +10,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{json, next_output, text, Journey, RuntimeEvent, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, RuntimeEvent, Sandbox, Server, Value, json, next_output, text};
 use hyprlayer_proto::frame::{Decoder, Frame};
 use hyprlayer_server::client::{GapPacer, RpcClient};
 use hyprlayer_server::events::{REVISIONS_IN_STREAM, TARGETED_EVENTS};
@@ -407,11 +407,10 @@ async fn connection_backpressure() {
                 if let RuntimeEvent::SessionRevised {
                     session_id, rev, ..
                 } = &event
+                    && *session_id == session
                 {
-                    if *session_id == session {
-                        counter.fetch_add(1, Relaxed);
-                        latest.fetch_max(*rev, Relaxed);
-                    }
+                    counter.fetch_add(1, Relaxed);
+                    latest.fetch_max(*rev, Relaxed);
                 }
             }
         });

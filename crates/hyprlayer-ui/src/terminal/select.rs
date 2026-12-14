@@ -1,6 +1,6 @@
 use ghostty_vt::{CellWide, RowAt, Terminal};
 
-use super::snapshot::{viewport_top, Point, Span};
+use super::snapshot::{Point, Span, viewport_top};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unit {

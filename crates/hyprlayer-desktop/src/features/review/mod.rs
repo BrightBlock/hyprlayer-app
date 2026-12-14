@@ -35,7 +35,7 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use hyprlayer_client::client::RpcClient;
-use hyprlayer_client::session::transcript::{is_terminal, TranscriptItem};
+use hyprlayer_client::session::transcript::{TranscriptItem, is_terminal};
 use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_core::pr::{PrLookup, PrState};
 use hyprlayer_core::review::diff::{ReviewFile, ReviewFileSides};
@@ -47,7 +47,7 @@ use hyprlayer_models::review::ReviewSide;
 use hyprlayer_models::{Session, Stage, Workstream, WorktreeMode};
 use hyprlayer_proto::WireError;
 use hyprlayer_ui::diff::{DiffView, Side};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::connection::Notice;
 use crate::error::UiError;
@@ -61,7 +61,7 @@ use crate::io::Io;
 use crate::navigation::{Navigation, ShellServices};
 use crate::plan_doc::tracker;
 use crate::plan_doc::{self, PlanDoc};
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 use crate::state::DiffMode;
 
 use model::{Compose, Group, GroupBy, GroupKind, Item, Placement, Thread};
@@ -725,10 +725,10 @@ impl ReviewTab {
     /// `newestPlan` over the implement log, once per log length.
     fn presented(&self, cx: &App) -> Option<rows::Plan> {
         let stamp = self.log_stamp(cx);
-        if let Some((at, plan)) = &self.memo.borrow().presented {
-            if *at == stamp {
-                return plan.clone();
-            }
+        if let Some((at, plan)) = &self.memo.borrow().presented
+            && *at == stamp
+        {
+            return plan.clone();
         }
         let plan = rows::newest_plan(self.implement_items(cx));
         self.memo.borrow_mut().presented = Some((stamp, plan.clone()));
@@ -741,10 +741,10 @@ impl ReviewTab {
         presented: Option<&rows::Plan>,
         cx: &App,
     ) -> Option<Rc<PlanDoc>> {
-        if let Some((at, doc)) = &self.memo.borrow().parsed {
-            if at == stamp {
-                return doc.clone();
-            }
+        if let Some((at, doc)) = &self.memo.borrow().parsed
+            && at == stamp
+        {
+            return doc.clone();
         }
         let doc = match stamp {
             PlanStamp::Doc { path, .. } => (self.plan_doc.as_ref())
@@ -783,10 +783,10 @@ impl ReviewTab {
             self.log_stamp(cx),
             worktree,
         );
-        if let Some((at, attribution)) = &self.memo.borrow().attributed {
-            if *at == stamp {
-                return attribution.clone();
-            }
+        if let Some((at, attribution)) = &self.memo.borrow().attributed
+            && *at == stamp
+        {
+            return attribution.clone();
         }
         let attribution = Rc::new(attribution::attribute_files(
             self.implement_items(cx),
@@ -834,10 +834,10 @@ impl ReviewTab {
 
     fn cached_threads(&self, review: &ReviewView, cx: &App) -> Rc<CachedThreads> {
         let stamp = self.review_stamp(review, cx);
-        if let Some((at, cached)) = &self.memo.borrow().threads {
-            if *at == stamp {
-                return cached.clone();
-            }
+        if let Some((at, cached)) = &self.memo.borrow().threads
+            && *at == stamp
+        {
+            return cached.clone();
         }
         let comments = &review.comments;
         let by_ptr: HashMap<*const ReviewComment, usize> = comments
@@ -913,10 +913,10 @@ impl ReviewTab {
             self.log_stamp(cx),
             worktree,
         );
-        if let Some(cached) = &self.memo.borrow().layout {
-            if cached.stamp == stamp {
-                return (cached.groups.clone(), cached.toggle, cached.ordered.clone());
-            }
+        if let Some(cached) = &self.memo.borrow().layout
+            && cached.stamp == stamp
+        {
+            return (cached.groups.clone(), cached.toggle, cached.ordered.clone());
         }
         let files = review.files.files.as_slice();
         let attribution = self.attribution(plan.as_ref(), cx);

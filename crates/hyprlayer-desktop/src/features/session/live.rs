@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::{App, AppContext as _, AsyncApp, Entity, EntityId, Global, Subscription, WeakEntity};
-use hyprlayer_core::models::Session;
 use hyprlayer_core::Stage;
+use hyprlayer_core::models::Session;
 use tokio::sync::mpsc::unbounded_channel;
 
 use super::drafts;

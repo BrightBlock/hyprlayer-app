@@ -296,12 +296,12 @@ pub(crate) fn pair(
             .map(|d| (basename(targets[d].path), d)),
     );
     for (name, &s) in &src_names {
-        if let Some(&d) = dst_names.get(name) {
-            if score(s, d, BASENAME_MIN_SCORE) >= BASENAME_MIN_SCORE {
-                used[s] += 1;
-                done[d] = true;
-                pairs.push((s, d));
-            }
+        if let Some(&d) = dst_names.get(name)
+            && score(s, d, BASENAME_MIN_SCORE) >= BASENAME_MIN_SCORE
+        {
+            used[s] += 1;
+            done[d] = true;
+            pairs.push((s, d));
         }
     }
 

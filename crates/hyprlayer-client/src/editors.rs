@@ -431,17 +431,16 @@ fn resolve_icns(app_path: &Path) -> Option<PathBuf> {
         .arg(app_path.join("Contents/Info"))
         .arg("CFBundleIconFile")
         .output()
+        && output.status.success()
     {
-        if output.status.success() {
-            let mut name = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !name.is_empty() {
-                if !name.to_ascii_lowercase().ends_with(".icns") {
-                    name.push_str(".icns");
-                }
-                let declared = resources.join(&name);
-                if declared.is_file() {
-                    return Some(declared);
-                }
+        let mut name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if !name.is_empty() {
+            if !name.to_ascii_lowercase().ends_with(".icns") {
+                name.push_str(".icns");
+            }
+            let declared = resources.join(&name);
+            if declared.is_file() {
+                return Some(declared);
             }
         }
     }
@@ -458,10 +457,9 @@ fn resolve_icns(app_path: &Path) -> Option<PathBuf> {
             continue;
         }
         if let (Some(stem), Some(app_stem)) = (path.file_stem().and_then(|s| s.to_str()), app_stem)
+            && stem.eq_ignore_ascii_case(app_stem)
         {
-            if stem.eq_ignore_ascii_case(app_stem) {
-                return Some(path);
-            }
+            return Some(path);
         }
         let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
         if largest.as_ref().is_none_or(|(b, _)| size > *b) {

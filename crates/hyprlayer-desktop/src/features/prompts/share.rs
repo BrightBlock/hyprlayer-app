@@ -7,31 +7,31 @@ use std::path::{Path, PathBuf};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, Global, InteractiveElement as _,
+    AnyElement, App, AppContext as _, Context, Entity, Global, InteractiveElement as _,
     IntoElement, ParentElement as _, PathPromptOptions, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use gpui_component::WindowExt as _;
 use hyprlayer_core::runtime::prompts::{
-    PromptConflictAction, PromptImportDecision, PromptImportMode, PROMPTS_FILE_EXT,
+    PROMPTS_FILE_EXT, PromptConflictAction, PromptImportDecision, PromptImportMode,
 };
 use hyprlayer_core::settings::AppSettings;
-use hyprlayer_ui::badge::{badge, Tone};
-use hyprlayer_ui::dialog::{sized, Size as DialogSize};
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::badge::{Tone, badge};
+use hyprlayer_ui::dialog::{Size as DialogSize, sized};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::{tracked, tracked_with};
-use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
-use serde_json::{json, Value};
+use hyprlayer_ui::type_scale::{PROSE, Type, Typed as _};
+use serde_json::{Value, json};
 
 use super::chord;
 use super::library::{PromptLibrary, Selected};
 use super::model::{
+    BUILTIN_PROMPTS, BuiltinId, ExportEntry, ExportOptions, ImportDecision, ImportRow,
     conflict_actions, default_export_name, export_entries, export_file_name, export_request,
     file_name, first_line, import_notes, import_rows, is_builtin_modified, read_import,
-    will_import_count, write_export, BuiltinId, ExportEntry, ExportOptions, ImportDecision,
-    ImportRow, BUILTIN_PROMPTS,
+    will_import_count, write_export,
 };
 use super::parts::mac;
 use crate::error::UiError;

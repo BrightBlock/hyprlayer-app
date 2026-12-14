@@ -4,8 +4,8 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
+    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, div,
 };
 use gpui_component::WindowExt as _;
 use hyprlayer_core::omarchy::OmarchyStatus;
@@ -14,10 +14,10 @@ use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::PtyAgent;
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::popover::PopupsUnderModals;
-use hyprlayer_ui::theme::{self, rgb_hex, tokens, Mode};
+use hyprlayer_ui::theme::{self, Mode, rgb_hex, tokens};
 use hyprlayer_ui::track::{Anchors, Tracker};
-use hyprlayer_ui::type_scale::{set_text_scale, Type, Typed as _};
-use serde_json::{json, Value};
+use hyprlayer_ui::type_scale::{Type, Typed as _, set_text_scale};
+use serde_json::{Value, json};
 
 use crate::appearance::{self, Look};
 use crate::config::Config;
@@ -37,7 +37,7 @@ use crate::keymap::{Dismiss, HelpResumeTour, HelpTour, HelpWhatsNew};
 use crate::navigation::toast::Composers;
 use crate::navigation::{AppearanceChanged, NavEvent, Navigation, Route};
 use crate::omarchy;
-use crate::query::{fetch, Fetch, Query};
+use crate::query::{Fetch, Query, fetch};
 use crate::services::Services;
 use crate::settings_store::Settings;
 use crate::state::ClientState;

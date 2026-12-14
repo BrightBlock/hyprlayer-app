@@ -19,7 +19,7 @@ use hyprlayer_core::runtime::goals::{GoalTarget, StartGoalRequest};
 use hyprlayer_core::{Harness, SessionEvent, SessionLogEntry, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub::{self, clear, control_for};
-use hyprlayer_e2e::{eventually, json, text, Journey, Request, Sandbox, Server};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, eventually, json, text};
 use hyprlayer_server::client::{EventStream, RpcClient};
 use hyprlayer_server::streams::StreamStartOpts;
 

@@ -12,18 +12,17 @@ use std::time::Duration;
 use hyprlayer_core::models::AgentControlLevel;
 use hyprlayer_core::{Harness, SessionEvent};
 use hyprlayer_e2e::agent_stub::{
-    agent_env, env_var, lines, set_level, tool_failed, tool_text, McpDriver,
+    McpDriver, agent_env, env_var, lines, set_level, tool_failed, tool_text,
 };
 use hyprlayer_e2e::flows::onboard_and_import;
-use hyprlayer_e2e::{codex_lead_stub, eventually, goal_stub, json, text};
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{codex_lead_stub, eventually, goal_stub, json, text};
 use hyprlayer_server::client::RpcClient;
 use tokio::io::AsyncWriteExt;
 
 const IO: Duration = Duration::from_secs(30);
 
-const MEMORY: &str =
-    "---\nname: Release\ndescription: how releases ship\nmetadata:\n  type: project\n---\nTag it.\n";
+const MEMORY: &str = "---\nname: Release\ndescription: how releases ship\nmetadata:\n  type: project\n---\nTag it.\n";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lead_codex() {

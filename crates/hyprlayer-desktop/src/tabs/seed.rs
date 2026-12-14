@@ -5,16 +5,16 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui::{App, Context};
+use hyprlayer_core::RuntimeEvent;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::{AppSettings, MultiplexerSettings};
-use hyprlayer_core::RuntimeEvent;
 use hyprlayer_models::{PtyAgent, Session, SessionOrigin, Stage, UiRequest};
 use hyprlayer_proto::WireError;
 
-use crate::features::terminal::{agent_tab, attached_tab, is_agent_tab, TERMINAL};
+use crate::features::terminal::{TERMINAL, agent_tab, attached_tab, is_agent_tab};
 use crate::format::{session_title, stage_label};
 use crate::navigation::Navigation;
-use crate::tabs::tree::{TabSpec, WsTabs, SESSION};
+use crate::tabs::tree::{SESSION, TabSpec, WsTabs};
 
 #[derive(Default)]
 pub struct Seeds {

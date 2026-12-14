@@ -3,14 +3,15 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, div, AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, Hsla,
+    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Rems, Render,
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    anchored, div,
 };
 use gpui_component::input::{InputEvent, InputState};
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{mode, tokens, Stages};
+use hyprlayer_ui::theme::{Stages, mode, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 

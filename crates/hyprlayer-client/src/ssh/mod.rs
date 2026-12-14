@@ -263,8 +263,8 @@ impl Ssh {
     async fn resolve(&self, host: &Host) -> Option<Resolved> {
         // User-initiated runs (Test, Sign in) bypass the cache so ~/.ssh/config edits apply right
         // away; background/batch runs reuse the short-TTL entry.
-        if !self.ask {
-            if let Some(cached) = self
+        if !self.ask
+            && let Some(cached) = self
                 .shared
                 .resolved
                 .lock()
@@ -272,9 +272,8 @@ impl Ssh {
                 .get(&host.destination)
                 .filter(|(at, _)| at.elapsed() < RESOLVE_TTL)
                 .map(|(_, resolved)| resolved.clone())
-            {
-                return Some(cached);
-            }
+        {
+            return Some(cached);
         }
         let mut cmd = tokio::process::Command::new(&self.shared.program);
         hide_console(&mut cmd);

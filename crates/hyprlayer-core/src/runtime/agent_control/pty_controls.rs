@@ -13,11 +13,11 @@ use tokio::sync::OwnedMutexGuard;
 use tokio::time::Instant;
 
 use super::codex_remote::CodexRemote;
-use super::pty_agents::{asking, PtyAgents};
+use super::pty_agents::{PtyAgents, asking};
 use crate::error::{CoreError, Result};
 use crate::runtime::HyprlayerRuntime;
-use crate::terminal::screen::Screen;
 use crate::terminal::PtySession;
+use crate::terminal::screen::Screen;
 
 const TYPE_GAP: Duration = Duration::from_millis(20);
 const BEFORE_ENTER: Duration = Duration::from_millis(400);
@@ -449,7 +449,9 @@ impl Drive {
         Err(failed(if self.erase(command).await {
             format!("the agent's input didn't take {command}, so nothing was sent")
         } else {
-            format!("the agent's input didn't take {command}, so nothing was sent; it may still hold part of it")
+            format!(
+                "the agent's input didn't take {command}, so nothing was sent; it may still hold part of it"
+            )
         }))
     }
 

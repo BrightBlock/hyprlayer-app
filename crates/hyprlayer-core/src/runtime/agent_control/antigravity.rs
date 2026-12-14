@@ -12,8 +12,8 @@ use regex::Regex;
 
 use super::pty_agents::ANTIGRAVITY_ENGINE;
 use super::pty_controls::NumberedPrompt;
-use crate::runtime::terminals::capture_antigravity;
 use crate::runtime::HyprlayerRuntime;
+use crate::runtime::terminals::capture_antigravity;
 use crate::store::now_ms;
 use crate::terminal::PtySession;
 
@@ -149,9 +149,9 @@ pub(super) fn paste_refusal(rows: &[String]) -> Option<&'static str> {
         Some(Seen::Drafting) => {
             Some("the agent's input holds a person's draft, which a message would send")
         }
-        Some(Seen::Permission | Seen::Question | Seen::Choice) => Some(
-            "the agent is showing a prompt; read_prompt shows it and answer_prompt answers it",
-        ),
+        Some(Seen::Permission | Seen::Question | Seen::Choice) => {
+            Some("the agent is showing a prompt; read_prompt shows it and answer_prompt answers it")
+        }
         None => Some(
             "the agent's screen shows neither its input box nor a prompt yet; look with read_terminal",
         ),
@@ -546,12 +546,11 @@ fn fold_generic_task(v: &serde_json::Value, pending: &mut Vec<AgentTask>) {
         }
         Some("DONE") => {
             for line in content.lines() {
-                if let Some(rest) = line.trim().strip_prefix("Task \"") {
-                    if let Some((id, tail)) = rest.split_once('"') {
-                        if matches!(tail.trim(), "cancelled." | "canceled.") {
-                            pending.retain(|t| t.id != id);
-                        }
-                    }
+                if let Some(rest) = line.trim().strip_prefix("Task \"")
+                    && let Some((id, tail)) = rest.split_once('"')
+                    && matches!(tail.trim(), "cancelled." | "canceled.")
+                {
+                    pending.retain(|t| t.id != id);
                 }
             }
         }
@@ -600,26 +599,22 @@ pub fn latest_reply_from_transcript(path: &Path) -> Option<String> {
         };
         if v.get("type").and_then(serde_json::Value::as_str) == Some("PLANNER_RESPONSE")
             && v.get("source").and_then(serde_json::Value::as_str) == Some("MODEL")
-        {
-            if let Some(content) = v
+            && let Some(content) = v
                 .get("content")
                 .and_then(serde_json::Value::as_str)
                 .map(str::trim)
                 .filter(|c| !c.is_empty())
-            {
-                let truncated = v
-                    .get("truncated_fields")
-                    .and_then(serde_json::Value::as_array)
-                    .is_some_and(|arr| arr.iter().any(|f| f.as_str() == Some("content")));
-                last = Some((idx, content.to_string(), truncated));
-            }
+        {
+            let truncated = v
+                .get("truncated_fields")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|arr| arr.iter().any(|f| f.as_str() == Some("content")));
+            last = Some((idx, content.to_string(), truncated));
         }
     }
     let (idx, content, truncated) = last?;
-    if truncated {
-        if let Some(full) = full_transcript_content(path, idx) {
-            return Some(full);
-        }
+    if truncated && let Some(full) = full_transcript_content(path, idx) {
+        return Some(full);
     }
     Some(content)
 }

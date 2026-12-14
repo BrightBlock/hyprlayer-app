@@ -7,7 +7,7 @@ use hyprlayer_core::runtime::agent_control::inject::CLAUDE_HOOK_FAILURE_MIN;
 use hyprlayer_e2e::agent_stub::set_level;
 use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::goal_stub;
-use hyprlayer_e2e::{json, Journey, Request, Sandbox, Server};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, json};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lead_old_claude() {

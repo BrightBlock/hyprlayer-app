@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use hyprlayer_core::terminal::TerminalEvent;
 use hyprlayer_server::client::TerminalStream;
 use tokio::time::Instant;

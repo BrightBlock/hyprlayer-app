@@ -13,7 +13,7 @@ use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_e2e::claude_stubs;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{
-    events_until, json, text, Journey, Request, RuntimeEvent, Sandbox, Server, Value,
+    Journey, Request, RuntimeEvent, Sandbox, Server, Value, events_until, json, text,
 };
 use hyprlayer_server::client::EventStream;
 use hyprlayer_server::streams::StreamStartOpts;

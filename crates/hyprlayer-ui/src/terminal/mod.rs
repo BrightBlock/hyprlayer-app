@@ -8,5 +8,5 @@ pub mod links;
 pub mod select;
 mod snapshot;
 
-pub use grid::{grid, Metrics, PaintLog, ShapeCache};
-pub use snapshot::{viewport_top, Colors, Highlight, Point, Row, Snapshot, SnapshotCache, Span};
+pub use grid::{Metrics, PaintLog, ShapeCache, grid};
+pub use snapshot::{Colors, Highlight, Point, Row, Snapshot, SnapshotCache, Span, viewport_top};

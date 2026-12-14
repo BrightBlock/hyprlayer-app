@@ -3,20 +3,20 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, Context, Div, ElementId, Entity, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledText, TextRun, WeakEntity, Window,
+    AnyElement, App, Context, Div, ElementId, Entity, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledText, TextRun, WeakEntity, Window, div,
 };
 use gpui_component::dialog::Cancel;
 use gpui_component::input::InputState;
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_core::models::{CreateStep, StepStatus};
 use hyprlayer_core::repos::{
-    github_repo_name, is_reserved_repo_name, GithubOwner, GithubOwnerKind, GitignoreTemplate,
+    GithubOwner, GithubOwnerKind, GitignoreTemplate, github_repo_name, is_reserved_repo_name,
 };
-use hyprlayer_ui::badge::{badge, Tone};
-use hyprlayer_ui::brand::{mark, Brand};
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::badge::{Tone, badge};
+use hyprlayer_ui::brand::{Brand, mark};
+use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -28,9 +28,9 @@ use hyprlayer_ui::button::Click;
 use hyprlayer_ui::select::Choice;
 
 use super::{
-    key_of, on, sanitize_project_name, text, trim_separators, AddProject, CreateSpec, Folder, Form,
-    Mode, Owners, Phase, Source, AUTO_FOLDER, DEFAULT_PROFILE, GITHUB_STEPS, LOCAL_STEPS,
-    NEW_FOLDER, NEW_PROFILE, TEMPLATES,
+    AUTO_FOLDER, AddProject, CreateSpec, DEFAULT_PROFILE, Folder, Form, GITHUB_STEPS, LOCAL_STEPS,
+    Mode, NEW_FOLDER, NEW_PROFILE, Owners, Phase, Source, TEMPLATES, key_of, on,
+    sanitize_project_name, text, trim_separators,
 };
 
 /// A run of text with spans in other faces or colors, wrapping as one paragraph.
@@ -353,11 +353,7 @@ fn owner_choices(owners: &[GithubOwner]) -> Vec<Choice> {
             };
             let starts = n == 0 || owners[n - 1].kind != o.kind;
             let choice = Choice::new(o.login.clone(), o.login.clone());
-            if starts {
-                choice.group(group)
-            } else {
-                choice
-            }
+            if starts { choice.group(group) } else { choice }
         })
         .collect()
 }
@@ -586,12 +582,14 @@ impl AddProject {
         let body: Vec<AnyElement> = match &form.source {
             Source::Clone { url, .. } => {
                 let url = url.clone();
-                vec![hyprlayer_ui::card::labeled(
-                    "Repository URL",
-                    input("add-url", &self.inputs.url, false, pending, window, cx),
-                    cx,
-                )
-                .into_any_element()]
+                vec![
+                    hyprlayer_ui::card::labeled(
+                        "Repository URL",
+                        input("add-url", &self.inputs.url, false, pending, window, cx),
+                        cx,
+                    )
+                    .into_any_element(),
+                ]
                 .into_iter()
                 .chain(
                     self.render_recents(&url, cx)
@@ -620,27 +618,29 @@ impl AddProject {
                         .text_color(if bad { t.bad } else { t.ink_dim })
                         .child(note)
                 });
-                vec![hyprlayer_ui::card::labeled(
-                    if form.as_folder() {
-                        "Folder"
-                    } else {
-                        "Repository or folder"
-                    },
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(self.path_field(
-                            "add-path",
-                            &self.inputs.path,
-                            "Select a repository or folder",
-                            pending,
-                            window,
-                            cx,
-                        ))
-                        .children(note),
-                    cx,
-                )
-                .into_any_element()]
+                vec![
+                    hyprlayer_ui::card::labeled(
+                        if form.as_folder() {
+                            "Folder"
+                        } else {
+                            "Repository or folder"
+                        },
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(self.path_field(
+                                "add-path",
+                                &self.inputs.path,
+                                "Select a repository or folder",
+                                pending,
+                                window,
+                                cx,
+                            ))
+                            .children(note),
+                        cx,
+                    )
+                    .into_any_element(),
+                ]
             }
             Source::Create(spec) => self.render_create(form, spec, window, cx),
         };
@@ -1152,16 +1152,18 @@ impl AddProject {
             );
         let q = self.profiles.read(cx);
         let fields: Vec<AnyElement> = if q.last().is_none() && q.error().is_none() {
-            vec![div()
-                .flex()
-                .items_center()
-                .gap(zpx(8.0))
-                .py(zpx(4.0))
-                .typed(Type::Ui)
-                .text_color(t.ink_dim)
-                .child(spinner(IconSize::Xs, cx))
-                .child("Loading profiles…")
-                .into_any_element()]
+            vec![
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(8.0))
+                    .py(zpx(4.0))
+                    .typed(Type::Ui)
+                    .text_color(t.ink_dim)
+                    .child(spinner(IconSize::Xs, cx))
+                    .child("Loading profiles…")
+                    .into_any_element(),
+            ]
         } else if let Some(e) = q.error() {
             vec![crate::error::error_note("add-profiles-error", e, None, cx).into_any_element()]
         } else {

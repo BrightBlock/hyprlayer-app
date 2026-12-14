@@ -7,7 +7,7 @@ use std::path::Path;
 
 use hyprlayer_core::WorktreeMode;
 use hyprlayer_e2e::flows::onboard_and_import;
-use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, json, text};
 
 const SMUDGE: &str = "#!/bin/sh\nsed 's/^pointer$/smudged/'\n";
 

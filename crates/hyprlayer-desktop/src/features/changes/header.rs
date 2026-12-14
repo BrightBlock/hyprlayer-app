@@ -2,9 +2,9 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, Anchor, AnyElement, App, Context, Div, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, WeakEntity,
+    Anchor, AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    WeakEntity, div, relative,
 };
 use hyprlayer_core::claude::memory::MemoryKeyCheck;
 use hyprlayer_core::pr::{
@@ -13,19 +13,19 @@ use hyprlayer_core::pr::{
 use hyprlayer_core::worktree::PullOutcome;
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::button::icon_button;
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::note::dismissible;
 use hyprlayer_ui::popover::{menu_item, popover, trigger};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
+use hyprlayer_ui::type_scale::{PROSE, Type, Typed as _};
 
 use super::ui::{
     ahead_behind, busy_glyph, fast_forward_label, git_button, plural, pr_pill, pr_unknown,
     quota_low, short_branch, spinner, tail_first, tinted, tip,
 };
-use super::{commit, committing, merge, ship, ChangesPanel, Pane};
+use super::{ChangesPanel, Pane, commit, committing, merge, ship};
 
 /// The target-branch menu, read from the panel on every frame it is open.
 fn base_menu_content(weak: &WeakEntity<ChangesPanel>, cx: &App) -> Div {
@@ -78,21 +78,25 @@ fn base_menu_content(weak: &WeakEntity<ChangesPanel>, cx: &App) -> Div {
         )
     };
     let list: Vec<AnyElement> = if loading {
-        vec![div()
-            .flex()
-            .justify_center()
-            .py(zpx(12.0))
-            .child(spinner(IconSize::Sm, &t))
-            .into_any_element()]
+        vec![
+            div()
+                .flex()
+                .justify_center()
+                .py(zpx(12.0))
+                .child(spinner(IconSize::Sm, &t))
+                .into_any_element(),
+        ]
     } else if choices.is_empty() {
         let hint = if refreshing { "" } else { ", try refreshing" };
-        vec![div()
-            .px(zpx(8.0))
-            .py(zpx(6.0))
-            .typed(Type::Ui)
-            .text_color(t.ink_dim)
-            .child(format!("No remote branches{hint}."))
-            .into_any_element()]
+        vec![
+            div()
+                .px(zpx(8.0))
+                .py(zpx(6.0))
+                .typed(Type::Ui)
+                .text_color(t.ink_dim)
+                .child(format!("No remote branches{hint}."))
+                .into_any_element(),
+        ]
     } else {
         choices
             .into_iter()

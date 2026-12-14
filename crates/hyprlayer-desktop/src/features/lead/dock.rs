@@ -10,11 +10,11 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, radians, Animation, AnimationExt as _, AnyElement, AnyView, App, AppContext as _,
-    Context, DragMoveEvent, EmptyView, Entity, FontWeight, HighlightStyle, InteractiveElement as _,
+    Animation, AnimationExt as _, AnyElement, AnyView, App, AppContext as _, Context,
+    DragMoveEvent, EmptyView, Entity, FontWeight, HighlightStyle, InteractiveElement as _,
     IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, WeakEntity,
-    Window,
+    Window, canvas, div, radians,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::error::AppError;
@@ -22,16 +22,16 @@ use hyprlayer_client::session::transcript::ItemKind;
 use hyprlayer_core::models::{RuntimeEvent, UiRequest};
 use hyprlayer_models::{Harness, HostStats, LeadView};
 use hyprlayer_server::rpc::WorkstreamView;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::splitter::{self, Axis, Extent};
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::{anchor, tip, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::harness;
 use super::phase::{DockEvent, DockPhase, QUICK};
-use super::state::{max_beside, WIDTH_MIN};
+use super::state::{WIDTH_MIN, max_beside};
 use crate::events::Topic;
 use crate::features::scripts::Scripts;
 use crate::features::session::model::SessionModel;
@@ -39,7 +39,7 @@ use crate::features::session::question::Question;
 use crate::features::session::store;
 use crate::features::session::tab::SessionTab;
 use crate::navigation::{LeadQueue, Navigation};
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 use crate::services::Services;
 use crate::tabs::kinds;
 use crate::tabs::tree::SESSION;
@@ -356,10 +356,10 @@ impl LeadDockView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<super::LeadAsk> {
-        if let Some((p, ask)) = &self.lead_ask {
-            if p == project {
-                return ask.clone();
-            }
+        if let Some((p, ask)) = &self.lead_ask
+            && p == project
+        {
+            return ask.clone();
         }
         let (dock, path) = (cx.weak_entity(), project.to_string());
         let ask = cx.new(|cx| super::LeadAsk::new(dock, path.clone(), window, cx));
@@ -412,12 +412,13 @@ impl LeadDockView {
     }
 
     fn focus_chat_if_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dock.focus_chat && self.dock.phase == DockPhase::Open {
-            if let Some(chat) = self.dock.chat.as_ref().map(|c| c.view.clone()) {
-                self.dock.focus_chat = false;
-                if let Some(kind) = kinds::get(SESSION, cx) {
-                    kind.focus(&chat, window, cx);
-                }
+        if self.dock.focus_chat
+            && self.dock.phase == DockPhase::Open
+            && let Some(chat) = self.dock.chat.as_ref().map(|c| c.view.clone())
+        {
+            self.dock.focus_chat = false;
+            if let Some(kind) = kinds::get(SESSION, cx) {
+                kind.focus(&chat, window, cx);
             }
         }
     }
@@ -441,10 +442,10 @@ impl LeadDockView {
             if left {
                 self.finish_motion(cx);
             }
-            if let Some(project) = self.props.project.clone() {
-                if let Some(lead) = self.lead_for(&project, cx) {
-                    self.sync_lead_phase(&project, &lead);
-                }
+            if let Some(project) = self.props.project.clone()
+                && let Some(lead) = self.lead_for(&project, cx)
+            {
+                self.sync_lead_phase(&project, &lead);
             }
             if self.props.lead_panel_hidden || !self.dock.mounted() {
                 self.dock.stop_host();
@@ -966,7 +967,9 @@ impl LeadDockView {
         let title = match (on, link_shown) {
             (false, _) => "Turn on Remote Control to reach this Lead from the Claude app",
             (true, true) => "Remote Control is on. Click to turn it off.",
-            (true, false) => "Remote Control is on. The Claude app link appears when the Lead is running. Click to turn it off.",
+            (true, false) => {
+                "Remote Control is on. The Claude app link appears when the Lead is running. Click to turn it off."
+            }
         };
         let toggle = tracked(
             toggle_id,
@@ -1515,10 +1518,12 @@ impl LeadDockView {
         let query = cx.new(|cx| Query::new((), &[], read, connection, io, cx));
         let observe = cx.observe(&query, |_, _, cx| cx.notify());
         let polled = query.downgrade();
-        let poll = cx.spawn(async move |_, cx| loop {
-            cx.background_executor().timer(HOST_POLL).await;
-            if polled.update(cx, |q, cx| q.invalidate(cx)).is_err() {
-                return;
+        let poll = cx.spawn(async move |_, cx| {
+            loop {
+                cx.background_executor().timer(HOST_POLL).await;
+                if polled.update(cx, |q, cx| q.invalidate(cx)).is_err() {
+                    return;
+                }
             }
         });
         self.dock.host = Some(HostPoll {
@@ -1682,10 +1687,10 @@ impl Navigation {
                 tab
             }
         }?;
-        if current_tab == Some(tab.id) {
-            if let Some(view) = self.built_view(workstream, tab.id) {
-                return Some((tab.id, view));
-            }
+        if current_tab == Some(tab.id)
+            && let Some(view) = self.built_view(workstream, tab.id)
+        {
+            return Some((tab.id, view));
         }
         let view = match self.built_view(workstream, tab.id) {
             Some(view) => view,

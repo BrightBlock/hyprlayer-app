@@ -4,8 +4,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    div, AnyView, App, AppContext as _, Context, Entity, EventEmitter, FontWeight, Hsla,
-    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window,
+    AnyView, App, AppContext as _, Context, Entity, EventEmitter, FontWeight, Hsla, IntoElement,
+    ParentElement as _, Render, Styled as _, Subscription, Window, div,
 };
 use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
 use hyprlayer_core::runtime::sessions::ActiveSession;
@@ -13,23 +13,23 @@ use hyprlayer_models::{
     Goal, GoalCheck, GoalCheckOutcome, GoalIteration, GoalPauseReason, GoalSource, GoalStatus,
     Stage,
 };
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::flow::{open_session, start_validate, LaunchAs};
+use super::Review;
+use super::flow::{LaunchAs, open_session, start_validate};
 use super::seams;
 use super::steps::ValidateStep;
 use super::widgets::{self, Btn};
-use super::Review;
-use crate::features::goals::display::{self, end_label, goal_spent, pause_label, Control};
+use crate::features::goals::display::{self, Control, end_label, goal_spent, pause_label};
 use crate::features::goals::session_goal::SessionGoal;
 pub use crate::features::session::cards::GoalCardEvent;
 use crate::features::session::cards::GoalCardSlot;
-use crate::features::terminal::{launch_in_cli, ActionAgent};
+use crate::features::terminal::{ActionAgent, launch_in_cli};
 use crate::navigation::toast::{self, Toast, Tone};
 use crate::tabs::kinds::TabPlace;
 

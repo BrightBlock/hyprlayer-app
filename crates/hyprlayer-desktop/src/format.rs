@@ -246,11 +246,7 @@ pub fn doc_title(path: &str) -> String {
         .replace_all(&DATE.replace(stem, ""), " ")
         .trim()
         .to_string();
-    if title.is_empty() {
-        file.into()
-    } else {
-        title
-    }
+    if title.is_empty() { file.into() } else { title }
 }
 
 /// Full display name for a harness (`Claude Code`, `Codex`, `OpenCode`).

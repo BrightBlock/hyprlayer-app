@@ -5,41 +5,41 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FontWeight,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
 };
-use gpui_component::input::{InputEvent, InputState};
 use gpui_component::WindowExt as _;
+use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::skill_sources::{
     SkillChanges, SkillConflict, SkillConflictReason, SkillInstallPreview, SkillInstallReport,
     SkillInstallStepKind, SkillSourceInput, SkillfishCandidate,
 };
 use hyprlayer_models::{SkillScope, SkillTarget};
-use hyprlayer_ui::badge::{badge, Tone};
-use hyprlayer_ui::dialog::{sized, Size};
+use hyprlayer_ui::badge::{Tone, badge};
+use hyprlayer_ui::dialog::{Size, sized};
 use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::widgets::{dim_label, preview_file_row, step_list, step_row};
 use super::{
-    call_in, format_elapsed, scope_key, source_line, target_label, Place, Refresh, SkillLibrary,
-    TARGETS,
+    Place, Refresh, SkillLibrary, TARGETS, call_in, format_elapsed, scope_key, source_line,
+    target_label,
 };
 use crate::error::UiError;
 use crate::features::workshop::chrome::{
-    callout, card, error_note, segmented, text_input, toggle_row, Btn, Segment,
+    Btn, Segment, callout, card, error_note, segmented, text_input, toggle_row,
 };
 use crate::format::plural;
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 use crate::services::Services;
 
 /// What installing a token does: add a new skill, or replace the locked one an update or a
@@ -491,15 +491,17 @@ impl InstallFlow {
             Run::Done(report) => (
                 "done",
                 None,
-                json!(report
-                    .steps
-                    .iter()
-                    .map(|s| json!({
-                        "kind": step_key(s.kind),
-                        "target": s.target.map(SkillTarget::as_str),
-                        "status": s.status,
-                    }))
-                    .collect::<Vec<_>>()),
+                json!(
+                    report
+                        .steps
+                        .iter()
+                        .map(|s| json!({
+                            "kind": step_key(s.kind),
+                            "target": s.target.map(SkillTarget::as_str),
+                            "status": s.status,
+                        }))
+                        .collect::<Vec<_>>()
+                ),
             ),
             Run::Failed(e) => ("failed", Some(e.message.clone()), Value::Null),
         };

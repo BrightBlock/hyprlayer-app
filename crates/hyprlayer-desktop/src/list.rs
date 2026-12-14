@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use gpui::{px, ListOffset, ListState};
+use gpui::{ListOffset, ListState, px};
 
 /// The minimal `(old_range, replacement_count)` to pass to `ListState::splice`, or `None` when
 /// `old` and `new` are identical.

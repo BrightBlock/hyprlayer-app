@@ -105,10 +105,8 @@ impl ClaudeTaskTail {
                 .iter()
                 .any(|m| memmem::find(&line, m).is_some())
                 || (self.list.awaiting() && memmem::find(&line, RESULT_MARKER).is_some());
-            if listed {
-                if let Ok(value) = serde_json::from_slice::<Value>(&line) {
-                    self.fold_list_record(&value);
-                }
+            if listed && let Ok(value) = serde_json::from_slice::<Value>(&line) {
+                self.fold_list_record(&value);
             }
             line.clear();
         }
@@ -317,22 +315,21 @@ impl ClaudeTaskTail {
         let is_monitor = tool_name.as_deref() == Some("Monitor")
             || (tr.contains_key("taskId")
                 && (tr.contains_key("timeoutMs") || tr.contains_key("persistent")));
-        if is_monitor {
-            if let Some(id) = tr
+        if is_monitor
+            && let Some(id) = tr
                 .get("taskId")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
-            {
-                self.record_started(
-                    delta,
-                    AgentTask {
-                        id: id.to_string(),
-                        label: remembered_label
-                            .clone()
-                            .unwrap_or_else(|| "Monitor".to_string()),
-                    },
-                );
-            }
+        {
+            self.record_started(
+                delta,
+                AgentTask {
+                    id: id.to_string(),
+                    label: remembered_label
+                        .clone()
+                        .unwrap_or_else(|| "Monitor".to_string()),
+                },
+            );
         }
 
         let is_stop = tool_name.as_deref() == Some("TaskStop")
@@ -340,14 +337,13 @@ impl ClaudeTaskTail {
                 .get("message")
                 .and_then(Value::as_str)
                 .is_some_and(|m| m.starts_with("Successfully stopped task:"));
-        if is_stop {
-            if let Some(id) = tr
+        if is_stop
+            && let Some(id) = tr
                 .get("task_id")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
-            {
-                self.record_stopped(delta, id);
-            }
+        {
+            self.record_stopped(delta, id);
         }
     }
 

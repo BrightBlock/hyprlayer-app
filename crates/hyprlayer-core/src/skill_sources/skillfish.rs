@@ -6,7 +6,7 @@ use hyprlayer_models::SkillScope;
 use serde::Deserialize;
 
 use super::lock::SkillLock;
-use super::{github, SkillSourceRef, SkillfishCandidate};
+use super::{SkillSourceRef, SkillfishCandidate, github};
 
 #[derive(Deserialize)]
 struct Manifest {

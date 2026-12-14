@@ -3,9 +3,9 @@ use std::collections::HashMap;
 use hyprlayer_models::review::{
     ReviewCommentState, ReviewNoteKind, ReviewSide, ReviewStatus, ReviewVerdict,
 };
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use super::{now_ms, Db};
+use super::{Db, now_ms};
 use crate::error::Result;
 
 pub struct ReviewRow {
@@ -448,11 +448,10 @@ impl Db {
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .optional()?;
-            if let Some((number, verdict, None)) = &latest {
-                if ReviewVerdict::parse(verdict) == ReviewVerdict::RequestChanges {
+            if let Some((number, verdict, None)) = &latest
+                && ReviewVerdict::parse(verdict) == ReviewVerdict::RequestChanges {
                     return Ok(RoundSubmit::Undelivered(*number));
                 }
-            }
             let number = latest.map_or(1, |(n, _, _)| n + 1);
             let round_id = uuid::Uuid::new_v4().to_string();
             let now = now_ms();

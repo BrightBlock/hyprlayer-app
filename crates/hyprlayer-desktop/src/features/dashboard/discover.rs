@@ -10,29 +10,29 @@ use std::sync::LazyLock;
 use chrono::DateTime;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, uniform_list, AnyElement, App, AppContext as _, Context, CursorStyle, Div, Entity,
-    FocusHandle, Focusable as _, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Render, ScrollStrategy, SharedString, Stateful,
+    AnyElement, App, AppContext as _, Context, CursorStyle, Div, Entity, FocusHandle,
+    Focusable as _, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Render, ScrollStrategy, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, TextRun,
-    UniformListScrollHandle, WeakEntity, Window,
+    UniformListScrollHandle, WeakEntity, Window, div, uniform_list,
 };
 use gpui_component::{FocusableExt as _, WindowExt as _};
 use hyprlayer_core::repos::GithubRepo;
 use hyprlayer_core::runtime::projects::{BootstrapResult, ProjectView};
-use hyprlayer_ui::dialog::{sized, Size};
+use hyprlayer_ui::dialog::{Size, sized};
 use hyprlayer_ui::fonts;
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::rows::Tier;
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use regex::Regex;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::{add_project, model, now_ms, Mode};
+use super::{Mode, add_project, model, now_ms};
 use crate::connection::{Connection, Focused};
 use crate::io::Io;
 use crate::navigation::Navigation;
@@ -237,10 +237,10 @@ pub struct Recents {
 impl Recents {
     pub fn new(connection: Entity<Connection>, io: Io, cx: &mut Context<Self>) -> Self {
         let _connection = cx.observe(&connection, |this: &mut Self, connection, cx| {
-            if connection.read(cx).client().is_some() {
-                if let Some(force) = this.waiting.take() {
-                    this.want(force, cx);
-                }
+            if connection.read(cx).client().is_some()
+                && let Some(force) = this.waiting.take()
+            {
+                this.want(force, cx);
             }
         });
         Self {
@@ -412,10 +412,9 @@ impl Discover {
         if self.shown_rev == self.listing_rev
             && self.shown_filter == filter
             && self.shown_minute == minute
+            && let Some(shown) = &self.shown
         {
-            if let Some(shown) = &self.shown {
-                return shown.clone();
-            }
+            return shown.clone();
         }
         let l = {
             let recents = self.recents.read(cx);

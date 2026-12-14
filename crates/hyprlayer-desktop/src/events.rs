@@ -1,7 +1,7 @@
 //! Which cached reads a runtime event invalidates; the table `src/lib/events.ts` encodes in its listeners.
 
-use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_core::ScriptKind;
+use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_models::DocStateChange;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

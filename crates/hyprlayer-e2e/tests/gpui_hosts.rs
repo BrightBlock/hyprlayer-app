@@ -10,8 +10,8 @@ use hyprlayer_client::hosts::{self, Host, HostsFile};
 use hyprlayer_client::ssh::Ssh;
 use hyprlayer_desktop::config::Config;
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{page, painted, unreachable_ssh, Shell};
-use hyprlayer_e2e::{json, Journey, Sandbox, Server, Value};
+use hyprlayer_e2e::desktop::{Shell, page, painted, unreachable_ssh};
+use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json};
 
 const SETTLE: Duration = Duration::from_secs(30);
 

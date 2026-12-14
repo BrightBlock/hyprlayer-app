@@ -11,8 +11,8 @@ use std::time::Duration;
 use hyprlayer_client::update::{self, InstallSource, ReleaseChannel, UpdateConfig};
 use hyprlayer_desktop::config::Config;
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{page, painted, Shell};
-use hyprlayer_e2e::{json, Journey, Sandbox, Server, Value};
+use hyprlayer_e2e::desktop::{Shell, page, painted};
+use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 
@@ -79,8 +79,10 @@ async fn site() -> (String, Served) {
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
                     ),
-                    None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                        .to_string(),
+                    None => {
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_string()
+                    }
                 };
                 let _ = stream.write_all(response.as_bytes()).await;
             });
@@ -379,7 +381,9 @@ fn gpui_updates() {
         clicked
             && failed
             && d["shell"]["toast"]["body"]
-                == json!("The update could not be installed: this copy is not running from an app bundle")
+                == json!(
+                    "The update could not be installed: this copy is not running from an app bundle"
+                )
             && updates(&d)["install"] == json!({ "failed": "update_install_failed" }),
         json!({ "toast": d["shell"]["toast"], "install": updates(&d)["install"] }),
     );

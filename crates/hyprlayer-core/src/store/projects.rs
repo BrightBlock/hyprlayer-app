@@ -1,6 +1,6 @@
-use rusqlite::{params, Row};
+use rusqlite::{Row, params};
 
-use super::{now_ms, Db};
+use super::{Db, now_ms};
 use crate::error::Result;
 
 pub use hyprlayer_models::project::{ProjectRecord, ProjectSource};

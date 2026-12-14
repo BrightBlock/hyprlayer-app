@@ -8,7 +8,7 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_models::{Goal, GoalDetail, GoalIteration};
 
 use crate::events::Topic;
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 use crate::services::Services;
 
 type DetailQuery = Entity<Query<String, GoalDetail>>;

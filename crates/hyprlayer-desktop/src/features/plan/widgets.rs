@@ -1,8 +1,8 @@
 //! The plan tab's task box.
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::{div, App, Div, ParentElement as _, Styled as _};
-use hyprlayer_ui::icon::{icon, Key, Size};
+use gpui::{App, Div, ParentElement as _, Styled as _, div};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 

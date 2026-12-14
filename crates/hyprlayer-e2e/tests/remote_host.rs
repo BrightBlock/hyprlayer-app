@@ -5,11 +5,11 @@
 
 use std::time::Duration;
 
-use hyprlayer_core::runtime::projects::ThoughtsSource;
 use hyprlayer_core::WorktreeMode;
+use hyprlayer_core::runtime::projects::ThoughtsSource;
 use hyprlayer_e2e::containers::RemoteHost;
 use hyprlayer_e2e::{
-    eventually, json, keystrokes, read_until, text, Journey, Request, Sandbox, Value,
+    Journey, Request, Sandbox, Value, eventually, json, keystrokes, read_until, text,
 };
 
 const IO: Duration = Duration::from_secs(20);

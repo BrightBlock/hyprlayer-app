@@ -4,8 +4,8 @@
 
 use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, TimeZone};
 use hyprlayer_core::docs::vocab::{DocStatus, DocType};
-use hyprlayer_core::index::indexer::{DocMeta, SortKey, ThoughtQuery};
 use hyprlayer_core::index::DocCounts;
+use hyprlayer_core::index::indexer::{DocMeta, SortKey, ThoughtQuery};
 use hyprlayer_ui::icon::Key;
 
 pub use crate::state::library::{Filters, Memory, Search, Sort};

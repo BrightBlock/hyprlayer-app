@@ -4,27 +4,27 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, AnyElement, AnyView, App, AppContext as _, Bounds, Context, Entity, EntityId,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription,
-    WeakEntity, Window,
+    AnyElement, AnyView, App, AppContext as _, Bounds, Context, Entity, EntityId, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, WeakEntity,
+    Window, canvas, div,
 };
 use gpui_component::menu::PopupMenu;
 use hyprlayer_client::error::AppError;
+use hyprlayer_core::CoreError;
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::workstreams::ArchivedPr;
-use hyprlayer_core::CoreError;
 use hyprlayer_models::{GoalSource, LeadView, SessionState, Stage, WorkstreamStatus, WorktreeMode};
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
-use hyprlayer_ui::button::{button, with_icon, Variant};
+use hyprlayer_ui::button::{Variant, button, with_icon};
 use hyprlayer_ui::fonts;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{bordered, segment};
-use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::{menu_item, sized_menu, tip, tracked, tracked_with, Anchors};
+use hyprlayer_ui::theme::{Tokens, tokens};
+use hyprlayer_ui::track::{Anchors, menu_item, sized_menu, tip, tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::error::{self, UiError};
 use crate::features::dashboard::fleet;
@@ -48,9 +48,9 @@ mod row;
 mod table;
 
 pub use card::Cards;
-use card::{board_columns, merged_card, waited_chip, Placed};
+use card::{Placed, board_columns, merged_card, waited_chip};
 
-pub use crate::navigation::{column_of, BoardColumn as Column};
+pub use crate::navigation::{BoardColumn as Column, column_of};
 
 impl Column {
     pub const ALL: [Column; 5] = [
@@ -943,10 +943,11 @@ impl BoardView {
             .map(|(c, ws)| {
                 (
                     c.key().to_string(),
-                    json!(ws
-                        .iter()
-                        .map(|p| p.view.item.id.clone())
-                        .collect::<Vec<_>>()),
+                    json!(
+                        ws.iter()
+                            .map(|p| p.view.item.id.clone())
+                            .collect::<Vec<_>>()
+                    ),
                 )
             })
             .collect();
@@ -1177,12 +1178,14 @@ impl Navigation {
         let board = self.board.clone();
         let bypass_cache = Anchors::active(cx) || board.read(cx).picker_open();
         let board_slot: Vec<AnyElement> = if bypass_cache {
-            vec![div()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .child(board)
-                .into_any_element()]
+            vec![
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(board)
+                    .into_any_element(),
+            ]
         } else {
             let renders = board.clone();
             self.board_carry

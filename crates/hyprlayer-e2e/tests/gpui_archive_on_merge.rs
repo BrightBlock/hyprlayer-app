@@ -8,10 +8,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{page, painted, Shell};
-use hyprlayer_e2e::fake_gh::{self, set_pr, FakePr};
+use hyprlayer_e2e::desktop::{Shell, page, painted};
+use hyprlayer_e2e::fake_gh::{self, FakePr, set_pr};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{json, text, Journey, Request, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Server, Value, json, text};
 use hyprlayer_server::client::RpcClient;
 
 const SETTLE: Duration = Duration::from_secs(30);

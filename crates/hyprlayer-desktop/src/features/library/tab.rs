@@ -8,34 +8,34 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, AnyElement, AnyView, App, AppContext as _, Context, Entity, FontWeight, Global,
+    AnyElement, AnyView, App, AppContext as _, Context, Entity, FontWeight, Global,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, relative,
 };
 use gpui_component::input::{EditorState, InputEvent};
 use gpui_component::text::TextViewState;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::library::Document;
 use hyprlayer_core::runtime::workstreams::ProjectMemory;
-use hyprlayer_ui::button::{icon_button, web_button, web_button_state, Look as ButtonLook, Scale};
+use hyprlayer_ui::button::{Look as ButtonLook, Scale, icon_button, web_button, web_button_state};
 use hyprlayer_ui::editor::Look;
-use hyprlayer_ui::icon::{icon, spinner, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon, spinner};
 use hyprlayer_ui::note::error_note;
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::card::{self, frontmatter_card};
 use super::model::doc_title;
-use super::{scroll_area, Doc};
+use super::{Doc, scroll_area};
 use crate::error::UiError;
 use crate::events::Topic;
-use crate::features::files::editor::{self, save_status, Edited, TextEditor};
 use crate::features::files::Save;
+use crate::features::files::editor::{self, Edited, TextEditor, save_status};
 use crate::navigation::ShellServices;
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 use crate::tabs::kinds::{TabKind, TabPlace};
 
 const CONFLICT: &str = "doc_conflict";
@@ -243,10 +243,10 @@ impl DocPreviewTab {
                 self._editing = vec![
                     cx.observe(&editor, |_, _, cx| cx.notify()),
                     cx.subscribe_in(&editor, window, |_, editor, event, window, cx| {
-                        if matches!(event, Edited::Opened) {
-                            if let Some(state) = editor.read(cx).state().cloned() {
-                                state.update(cx, |s, cx| s.focus(window, cx));
-                            }
+                        if matches!(event, Edited::Opened)
+                            && let Some(state) = editor.read(cx).state().cloned()
+                        {
+                            state.update(cx, |s, cx| s.focus(window, cx));
                         }
                     }),
                 ];

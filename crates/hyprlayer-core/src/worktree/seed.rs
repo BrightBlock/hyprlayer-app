@@ -48,12 +48,12 @@ fn copy_tree(repo: &Path, worktree: &Path, dir_rel: &Path, report: &mut SeedRepo
         .follow_links(false)
         .into_iter()
         .filter_entry(|e| {
-            if e.depth() > 0 && e.file_type().is_dir() {
-                if let Some(name) = e.file_name().to_str() {
-                    if name == ".git" || name == ".hyprlayer" {
-                        return false;
-                    }
-                }
+            if e.depth() > 0
+                && e.file_type().is_dir()
+                && let Some(name) = e.file_name().to_str()
+                && (name == ".git" || name == ".hyprlayer")
+            {
+                return false;
             }
             true
         });
@@ -174,12 +174,12 @@ fn run(repo: &Path, dst: Option<&Path>, patterns: &[String]) -> SeedReport {
         .follow_links(false)
         .into_iter()
         .filter_entry(|e| {
-            if e.depth() > 0 && e.file_type().is_dir() {
-                if let Some(name) = e.file_name().to_str() {
-                    if name == ".git" || name == ".hyprlayer" {
-                        return false;
-                    }
-                }
+            if e.depth() > 0
+                && e.file_type().is_dir()
+                && let Some(name) = e.file_name().to_str()
+                && (name == ".git" || name == ".hyprlayer")
+            {
+                return false;
             }
             true
         });
@@ -210,22 +210,22 @@ fn run(repo: &Path, dst: Option<&Path>, patterns: &[String]) -> SeedReport {
         for ge in matchers.iter_mut() {
             if ge.matcher.is_match(&file_rel) {
                 ge.hit = true;
-                if let Some(worktree) = dst {
-                    if !already_copied {
-                        let rel_str = file_rel.display().to_string();
-                        let out = worktree.join(&file_rel);
-                        match copy_file(entry.path(), &out) {
-                            Ok(_) => {
-                                report.copied.push(rel_str);
-                                already_copied = true;
-                            }
-                            Err(e) => {
-                                report.errors.push(SeedError {
-                                    entry: rel_str,
-                                    message: e.to_string(),
-                                });
-                                already_copied = true;
-                            }
+                if let Some(worktree) = dst
+                    && !already_copied
+                {
+                    let rel_str = file_rel.display().to_string();
+                    let out = worktree.join(&file_rel);
+                    match copy_file(entry.path(), &out) {
+                        Ok(_) => {
+                            report.copied.push(rel_str);
+                            already_copied = true;
+                        }
+                        Err(e) => {
+                            report.errors.push(SeedError {
+                                entry: rel_str,
+                                message: e.to_string(),
+                            });
+                            already_copied = true;
                         }
                     }
                 }

@@ -7,44 +7,44 @@ use hyprlayer_models::session::QuestionAnswers;
 use hyprlayer_models::{AgentCaller, RelaunchReason, SessionGlance, SessionOrigin};
 use tokio::sync::{broadcast, mpsc};
 
+use crate::AgentControlEndpoint;
 use crate::agent::{AgentDriver, Harness};
 use crate::agents;
-use crate::capability::{launch_policy, LaunchPolicy};
+use crate::capability::{LaunchPolicy, launch_policy};
 use crate::claude::{
-    memory, ClaudeDriver, ExitOutcome, PermissionMode, SessionEvent, SessionState, SpawnConfig,
+    ClaudeDriver, ExitOutcome, PermissionMode, SessionEvent, SessionState, SpawnConfig, memory,
 };
 use crate::codex::{
-    config_sets_developer_instructions, CodexDriver, CollabMode, LeadSandbox,
-    SpawnConfig as CodexSpawnConfig,
+    CodexDriver, CollabMode, LeadSandbox, SpawnConfig as CodexSpawnConfig,
+    config_sets_developer_instructions,
 };
 use crate::error::{CoreError, Result};
 use crate::lead;
 use crate::opencode::runtime::OpenCodeDriver;
 use crate::opencode::support::opencode_model_is_supported;
 use crate::pipeline::{self, Stage};
-use crate::process::binaries::{parse_semver, BinaryKind};
+use crate::process::binaries::{BinaryKind, parse_semver};
 use crate::review::sidecar;
-use crate::runtime::agent_control::{inject, AgentIdentity, TokenGuard};
+use crate::runtime::HyprlayerRuntime;
+use crate::runtime::agent_control::{AgentIdentity, TokenGuard, inject};
 use crate::runtime::doc_status;
 use crate::runtime::lead_dirs;
-use crate::runtime::HyprlayerRuntime;
 use crate::skills;
 use crate::store::{
     FirstTurnRecord, HeldMessage, LeadHandoff, LogCursor, NewSession, Session, SessionLogEntry,
     SessionStart, Workstream,
 };
-use crate::AgentControlEndpoint;
 use hyprlayer_models::{ClientRef, RuntimeEvent, SessionRev, SessionTurns};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::SessionAttachment;
 use super::followup::{self, Followup, FollowupTurn};
 use super::goal_loop::is_idle;
 use super::recap;
 use super::registry::LeadLaunch;
 use super::wake::open_background_tasks;
 use super::workflow_bridge::{self, WorkflowChannel};
-use super::SessionAttachment;
 
 /// How often a cap lift looks again at a session that was mid-turn.
 const LIFT_RETRY: Duration = Duration::from_millis(500);
@@ -302,15 +302,15 @@ impl SessionService<'_> {
             true => Some("its new write access"),
             false => self.lead_relaunch_due(session_id).await,
         };
-        if let Some(why) = lead_relaunch {
-            if is_idle(&self.runtime.session_actors, session_id).await {
-                tracing::info!("session {session_id}: relaunching the Lead for {why}");
-                if let Err(e) = self.relaunch_in_place(session_id, true, held).await {
-                    self.end_kept_streams(session_id).await;
-                    return Err(e);
-                }
-                return self.require_live(session_id).await;
+        if let Some(why) = lead_relaunch
+            && is_idle(&self.runtime.session_actors, session_id).await
+        {
+            tracing::info!("session {session_id}: relaunching the Lead for {why}");
+            if let Err(e) = self.relaunch_in_place(session_id, true, held).await {
+                self.end_kept_streams(session_id).await;
+                return Err(e);
             }
+            return self.require_live(session_id).await;
         }
         self.runtime
             .opencode
@@ -451,15 +451,14 @@ impl SessionService<'_> {
             _ => None,
         };
         // A relaunch's resend may have given this harness the row first.
-        if let Some(nonce) = held {
-            if !self
+        if let Some(nonce) = held
+            && !self
                 .runtime
                 .session_registry
                 .claim(session_id, &driver, nonce)
                 .await
-            {
-                return Ok(());
-            }
+        {
+            return Ok(());
         }
         // A failure from here keeps the reservation: the driver broadcast its UserMessage first.
         let sent = driver.send_user_turn(
@@ -746,12 +745,12 @@ impl SessionService<'_> {
         if !opencode_model_is_supported(model_id) {
             return Err(CoreError::OpencodeProviderUnsupported);
         }
-        if let Some(server) = self.runtime.providers().opencode_server_if_running().await {
-            if server.knows_model(model_id).await == Some(false) {
-                return Err(CoreError::OpencodeModelUnavailable {
-                    model: model_id.to_string(),
-                });
-            }
+        if let Some(server) = self.runtime.providers().opencode_server_if_running().await
+            && server.knows_model(model_id).await == Some(false)
+        {
+            return Err(CoreError::OpencodeModelUnavailable {
+                model: model_id.to_string(),
+            });
         }
         Ok(())
     }
@@ -1239,15 +1238,13 @@ impl SessionService<'_> {
             .get(session_id)
             .await
             .is_some()
-        {
-            if let Err(e) = self
+            && let Err(e) = self
                 .runtime
                 .session_actors
                 .keep_streams_across_exit(session_id)
                 .await
-            {
-                tracing::warn!("session {session_id}: its streams end with the relaunch: {e}");
-            }
+        {
+            tracing::warn!("session {session_id}: its streams end with the relaunch: {e}");
         }
         self.kill_and_await_exit(session_id).await;
         // A harness still running relaunches nothing, so its exit must end the streams.
@@ -1450,7 +1447,7 @@ impl SessionService<'_> {
             (Some(path), None) => {
                 return Err(refused(&format!(
                     "codex at {path} did not report its version, so it can't be checked against {floor}"
-                )))
+                )));
             }
             (Some(_), Some(found)) => {
                 if parse_semver(found).is_none_or(|version| version < inject::CODEX_LEAD_MIN) {
@@ -2437,12 +2434,12 @@ impl SessionService<'_> {
                     return Err(CoreError::OpencodeProviderUnsupported);
                 }
                 let server = self.runtime.providers().opencode_server().await?;
-                if let Some(model) = model.as_deref() {
-                    if server.knows_model(model).await == Some(false) {
-                        return Err(CoreError::OpencodeModelUnavailable {
-                            model: model.to_string(),
-                        });
-                    }
+                if let Some(model) = model.as_deref()
+                    && server.knows_model(model).await == Some(false)
+                {
+                    return Err(CoreError::OpencodeModelUnavailable {
+                        model: model.to_string(),
+                    });
                 }
                 let resume_session = resume
                     .then_some(session.provider_session_id.as_deref())
@@ -2479,22 +2476,22 @@ impl SessionService<'_> {
                     false => None,
                 };
                 let mut extra_args = Vec::new();
-                if let Some(endpoint) = endpoint {
-                    if session.lead || self.codex_supports_mcp().await {
-                        let read_only =
-                            !session.lead && permission_mode != PermissionMode::BypassPermissions;
-                        match inject::codex_mcp_args(&endpoint.ctl, &identity_env, read_only) {
-                            Some(args) => extra_args = args,
-                            None if session.lead => {
-                                return Err(CoreError::LeadCodexGuard {
-                                    detail: "the agent-control tools could not be configured".into(),
-                                })
-                            }
-                            None => tracing::info!(
-                                "codex session {} gets no MCP server: a value cannot be a TOML literal",
-                                session.id
-                            ),
+                if let Some(endpoint) = endpoint
+                    && (session.lead || self.codex_supports_mcp().await)
+                {
+                    let read_only =
+                        !session.lead && permission_mode != PermissionMode::BypassPermissions;
+                    match inject::codex_mcp_args(&endpoint.ctl, &identity_env, read_only) {
+                        Some(args) => extra_args = args,
+                        None if session.lead => {
+                            return Err(CoreError::LeadCodexGuard {
+                                detail: "the agent-control tools could not be configured".into(),
+                            });
                         }
+                        None => tracing::info!(
+                            "codex session {} gets no MCP server: a value cannot be a TOML literal",
+                            session.id
+                        ),
                     }
                 }
                 let mut env = self.runtime.child_env().await;
@@ -2969,10 +2966,9 @@ fn spawn_relay(
                 command_uuid,
                 state,
             } = &event
+                && state == "cancelled"
             {
-                if state == "cancelled" {
-                    dropped.push(command_uuid.clone());
-                }
+                dropped.push(command_uuid.clone());
             }
             let turn_ended = matches!(event, SessionEvent::TurnDone { .. });
             if let Some(rt) = &rt {
@@ -2997,10 +2993,11 @@ fn spawn_relay(
             if ingress.send(event).await.is_err() {
                 break;
             }
-            if turn_ended && !dropped.is_empty() {
-                if let Some(rt) = &rt {
-                    super::held::send_dropped(rt, &session_id, std::mem::take(&mut dropped)).await;
-                }
+            if turn_ended
+                && !dropped.is_empty()
+                && let Some(rt) = &rt
+            {
+                super::held::send_dropped(rt, &session_id, std::mem::take(&mut dropped)).await;
             }
             if terminal {
                 if let Some(rt) = &rt {

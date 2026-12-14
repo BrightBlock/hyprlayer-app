@@ -6,7 +6,7 @@ use crate::skills::SkillHome;
 
 use super::lock::{LockEntry, SkillLock};
 use super::{
-    content_hash, content_hash_without, SkillConflict, SkillConflictReason, SkillLockState,
+    SkillConflict, SkillConflictReason, SkillLockState, content_hash, content_hash_without,
 };
 
 const MAX_LINK_TEXT: u64 = 1024;

@@ -4,27 +4,27 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement as _, Render,
-    Styled as _, Window,
+    App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement as _, Render,
+    Styled as _, Window, div,
 };
 use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_core::process::binaries::BinaryKind;
 use hyprlayer_core::runtime::providers::OllamaStatus;
 use hyprlayer_core::settings::DEFAULT_OLLAMA_ENDPOINT;
-use hyprlayer_ui::badge::{badge, Tone};
+use hyprlayer_ui::badge::{Tone, badge};
 use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked_with;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::super::binaries::BinaryCard;
 use super::super::ui::{self, Choice};
 use super::super::{Ctx, HarnessTab};
 use super::{
-    binary, commit_ship, commit_ship_dump, counted_title, error_note, installed, intro, link, on,
-    on_pick, patch, primary, providers, query, query_dump, refresh_settings, Op,
+    Op, binary, commit_ship, commit_ship_dump, counted_title, error_note, installed, intro, link,
+    on, on_pick, patch, primary, providers, query, query_dump, refresh_settings,
 };
 use crate::query::Query;
 use crate::settings_store as store;

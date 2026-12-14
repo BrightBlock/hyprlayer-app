@@ -27,21 +27,21 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyView, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    AnyView, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    WeakEntity, Window,
+    WeakEntity, Window, div,
 };
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::connection::Connection;
-use crate::features::hosts::domain::server_rows;
 use crate::features::hosts::Hosts;
 use crate::features::hosts::ServersPage;
+use crate::features::hosts::domain::server_rows;
 use crate::io::Io;
 use crate::navigation::Navigation;
 use crate::settings_store::Settings;
@@ -380,7 +380,7 @@ impl SettingsPage {
         label: &'static str,
         key: Key,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let t = tokens(cx);
         let (name, selected) = match entry {
             NavEntry::Section(section) => (section.id(), section == self.section),

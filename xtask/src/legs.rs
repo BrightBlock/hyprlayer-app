@@ -2,7 +2,7 @@
 //! and Windows compiled natively on the Windows build host over ssh, then signed and packed in its container. A
 //! leg is reused while its out dir's `.source` names the same source.
 
-use crate::cmd::{dry_run, Cmd};
+use crate::cmd::{Cmd, dry_run};
 use crate::config::env;
 use crate::files;
 use crate::ui;

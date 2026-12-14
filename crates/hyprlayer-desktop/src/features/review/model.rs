@@ -9,7 +9,7 @@ use hyprlayer_core::runtime::reviews::{ReviewComment, ReviewNote, ReviewView};
 use hyprlayer_models::review::{ReviewCommentState, ReviewSide, ReviewStatus, ReviewVerdict};
 use hyprlayer_ui::diff::Side;
 
-use super::attribution::{tasks_for_file, Attribution};
+use super::attribution::{Attribution, tasks_for_file};
 use crate::plan_doc::{Phase, RowKind};
 
 pub struct Thread<'a> {

@@ -4,12 +4,12 @@ use std::time::Duration;
 
 use chrono::{Local, TimeZone};
 use hyprlayer_models::RuntimeEvent;
-use tokio::sync::{broadcast, Notify};
+use tokio::sync::{Notify, broadcast};
 use tokio::time::Instant;
 
 use crate::claude::SessionEvent;
-use crate::runtime::shutdown::TrackedTask;
 use crate::runtime::HyprlayerRuntime;
+use crate::runtime::shutdown::TrackedTask;
 use crate::store::SessionLogEntry;
 
 const DEBOUNCE: Duration = Duration::from_secs(20);

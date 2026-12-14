@@ -5,21 +5,21 @@
 
 use std::time::Duration;
 
-use gpui::{
-    point, px, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
-};
 use gpui::{AppContext as _, Focusable as _};
+use gpui::{
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point, px,
+};
 use hyprlayer_core::models::{AgentControlLevel, PtyAgentState};
 use hyprlayer_desktop::io::Io;
-use hyprlayer_desktop::tabs::tree::{TabSpec, SESSION};
+use hyprlayer_desktop::tabs::tree::{SESSION, TabSpec};
 use hyprlayer_e2e::agent_stub::{
-    agent_env, env_var, set_engine, set_level, stage_pty_hook_claude, tool_failed, tool_text,
-    update_settings, McpDriver,
+    McpDriver, agent_env, env_var, set_engine, set_level, stage_pty_hook_claude, tool_failed,
+    tool_text, update_settings,
 };
-use hyprlayer_e2e::desktop::{notified, notified_since, painted, Shell};
+use hyprlayer_e2e::desktop::{Shell, notified, notified_since, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
-use hyprlayer_e2e::{eventually, json, text, Journey, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Sandbox, Server, Value, eventually, json, text};
 
 const SETTLE: Duration = Duration::from_secs(30);
 /// `message_lead` answers once the Lead's harness has launched.
@@ -272,10 +272,12 @@ fn gpui_lead_ask() {
     j.guard(
         "the tour's six anchors paint while their surface shows",
         anchors.iter().all(|(_, on)| *on),
-        json!(anchors
-            .iter()
-            .map(|(id, on)| json!({ "id": id, "painted": on }))
-            .collect::<Vec<_>>()),
+        json!(
+            anchors
+                .iter()
+                .map(|(id, on)| json!({ "id": id, "painted": on }))
+                .collect::<Vec<_>>()
+        ),
     );
 
     j.step("the splitter widens the Lead panel");

@@ -4,8 +4,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    div, App, Div, ElementId, InteractiveElement as _, KeyDownEvent, MouseButton, SharedString,
-    Stateful, Styled as _, Window,
+    App, Div, ElementId, InteractiveElement as _, KeyDownEvent, MouseButton, SharedString,
+    Stateful, Styled as _, Window, div,
 };
 
 use crate::scale::zpx;

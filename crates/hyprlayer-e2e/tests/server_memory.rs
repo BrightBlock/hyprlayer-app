@@ -3,16 +3,16 @@
 //! host over the relay, where glibc held a burst's high-water (ADR-0009).
 #![cfg(unix)] // windows: reads the server's memory through libc's proc_pid_rusage and /proc
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
-use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
 use hyprlayer_core::WorktreeMode;
 use hyprlayer_e2e::containers::RemoteHost;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, json, text};
 use hyprlayer_server::client::RpcClient;
 
 const KIB: u64 = 1024;
@@ -90,11 +90,7 @@ fn charged(pid: u32) -> u64 {
             (&mut info as *mut libc::rusage_info_v4).cast(),
         )
     };
-    if read == 0 {
-        info.ri_phys_footprint
-    } else {
-        0
-    }
+    if read == 0 { info.ri_phys_footprint } else { 0 }
 }
 
 #[cfg(not(target_os = "macos"))]

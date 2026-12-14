@@ -3,7 +3,7 @@ use std::time::Duration;
 use gpui::{Context, Entity, Subscription, Task, WeakEntity};
 use hyprlayer_core::models::{ClientRef, SessionRev};
 use hyprlayer_server::rpc::WatchedSession;
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use super::SessionModel;
 #[cfg(feature = "test-support")]

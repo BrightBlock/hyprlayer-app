@@ -5,39 +5,39 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, div, AnyElement, App, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    AnyElement, App, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, anchored, div,
 };
-use gpui_component::input::EditorState;
 use gpui_component::WindowExt as _;
+use gpui_component::input::EditorState;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::hosts::Target;
 use hyprlayer_core::skill_sources::SkillInstallPreview;
 use hyprlayer_core::skills::{SkillAssetText, SkillFile};
 use hyprlayer_models::SkillScope;
-use hyprlayer_ui::badge::{badge, Tone};
-use hyprlayer_ui::dialog::{sized, Size};
-use hyprlayer_ui::editor::{code_editor, editor, Look};
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::badge::{Tone, badge};
+use hyprlayer_ui::dialog::{Size, sized};
+use hyprlayer_ui::editor::{Look, code_editor, editor};
+use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::markdown;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
-use serde_json::{json, Value};
+use hyprlayer_ui::type_scale::{PROSE, Type, Typed as _};
+use serde_json::{Value, json};
 
 use super::widgets::spinner;
 use super::{
-    call_in, file_count, file_rows, frontmatter_value, location, preapproved_tools, short_sha,
-    skill_body, skill_folder, skill_scope, source_label, target_badge, token_line, Place, Refresh,
-    SkillTab, MAX_SKILL_ASSETS,
+    MAX_SKILL_ASSETS, Place, Refresh, SkillTab, call_in, file_count, file_rows, frontmatter_value,
+    location, preapproved_tools, short_sha, skill_body, skill_folder, skill_scope, source_label,
+    target_badge, token_line,
 };
 use crate::error::UiError;
 use crate::features::agents::AgentTab;
-use crate::features::workshop::chrome::{detail_width, error_note, menu_item, strip_tab, Btn};
+use crate::features::workshop::chrome::{Btn, detail_width, error_note, menu_item, strip_tab};
 use crate::format::{format_bytes, plural};
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 use crate::services::Services;
 
 /// `SkillDetailFrame`: header and tabs over the body, with the rail beside it from 720px.
@@ -989,11 +989,13 @@ impl SkillDetail {
             }),
         ];
         let loaded = if self.attached.is_empty() {
-            vec![div()
-                .typed(Type::Ui)
-                .text_color(t.ink_dim)
-                .child("No agents preload it")
-                .into_any_element()]
+            vec![
+                div()
+                    .typed(Type::Ui)
+                    .text_color(t.ink_dim)
+                    .child("No agents preload it")
+                    .into_any_element(),
+            ]
         } else {
             self.attached
                 .iter()
@@ -1071,13 +1073,15 @@ impl SkillDetail {
             rail_section("Source", source.into_iter().flatten().collect(), cx),
             rail_section(
                 "Loaded by",
-                vec![div()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap(zpx(4.0))
-                    .children(loaded)
-                    .into_any_element()],
+                vec![
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(zpx(4.0))
+                        .children(loaded)
+                        .into_any_element(),
+                ],
                 cx,
             ),
             rail_section("Invocation", invocation.into_iter().flatten().collect(), cx),

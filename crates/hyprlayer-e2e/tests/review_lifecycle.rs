@@ -20,7 +20,7 @@ use hyprlayer_core::runtime::reviews::{
 use hyprlayer_core::{Harness, SessionEvent, Stage, WorktreeMode};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{
-    events_until, json, text, Journey, Request, RuntimeEvent, Sandbox, Server, Value,
+    Journey, Request, RuntimeEvent, Sandbox, Server, Value, events_until, json, text,
 };
 use hyprlayer_proto::WireError;
 use hyprlayer_server::client::{EventStream, RpcClient};
@@ -88,8 +88,7 @@ const UNUSABLE_NOTES: [&str; 9] = [
 
 const EDIT_BASE: &str =
     "fn edit() {\n    let a = 1;\n    let b = 2;\n    println!(\"{}\", a + b);\n}\n";
-const EDIT_BRANCH: &str =
-    "fn edit() {\n    let a = 1;\n    let b = 20;\n    let c = 3;\n    println!(\"{}\", a + b + c);\n}\n";
+const EDIT_BRANCH: &str = "fn edit() {\n    let a = 1;\n    let b = 20;\n    let c = 3;\n    println!(\"{}\", a + b + c);\n}\n";
 const OLD_NAME: &str = "pub fn renamed() -> u32 {\n    let a = 40;\n    let b = 1;\n    let c = 1;\n    let d = 0;\n    let e = 0;\n    a + b + c + d + e\n}\n";
 const NEW_NAME: &str = "pub fn renamed() -> u32 {\n    let a = 40;\n    let b = 1;\n    let c = 2;\n    let d = 0;\n    let e = 0;\n    a + b + c + d + e\n}\n";
 // Gone and new share no lines with each other or the renamed file, so no detector can pair them.

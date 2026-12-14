@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use hyprlayer_core::models::SessionStreamItem;
 use hyprlayer_core::{Harness, LogCursor, SessionEvent, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
-use hyprlayer_proto::frame::{decode_stream_frame, Decoder, Frame};
+use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json, text};
+use hyprlayer_proto::frame::{Decoder, Frame, decode_stream_frame};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::events::TARGETED_EVENTS;
 use hyprlayer_server::streams::{

@@ -20,14 +20,14 @@ use crate::opencode::support::{opencode_model_is_supported, opencode_provider_is
 /// those with a sign-in begun whose outcome it has not read.
 const OPENCODE_SIGN_INS_FILE: &str = "opencode-sign-ins.json";
 const OPENCODE_PENDING_SIGN_INS_FILE: &str = "opencode-sign-ins-pending.json";
-use crate::process::binaries::BinaryKind;
 use crate::process::Exec;
+use crate::process::binaries::BinaryKind;
 use crate::settings::ClaudeSettings;
 
 use crate::env::RuntimeEnvironment;
 
-use super::ports::ProviderHttpRequest;
 use super::HyprlayerRuntime;
+use super::ports::ProviderHttpRequest;
 
 // Background work, and a Haiku round trip alone swings from 4s to over 12s.
 const TITLE_TIMEOUT: Duration = Duration::from_secs(45);

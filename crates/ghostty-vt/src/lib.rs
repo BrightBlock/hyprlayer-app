@@ -15,8 +15,8 @@
 pub mod bindings;
 
 use std::cell::Cell;
-use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
 use std::ffi::c_void;
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -2176,12 +2176,11 @@ impl Terminal {
             return kitty_image_fingerprint(data_ptr, data_len, image_width, image_height, format);
         };
 
-        if let Ok(cache) = self.kitty_fingerprints.lock() {
-            if let Some(entry) = cache.get(&image_id) {
-                if entry.generation == generation {
-                    return entry.fingerprint;
-                }
-            }
+        if let Ok(cache) = self.kitty_fingerprints.lock()
+            && let Some(entry) = cache.get(&image_id)
+            && entry.generation == generation
+        {
+            return entry.fingerprint;
         }
 
         let fingerprint =

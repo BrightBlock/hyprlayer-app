@@ -10,18 +10,18 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use gpui::{
-    point, px, AppContext as _, Focusable as _, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point,
+    AppContext as _, Focusable as _, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, PlatformInput, Point, point, px,
 };
 use hyprlayer_core::models::AgentControlLevel;
 use hyprlayer_core::repo_settings::ScriptSettings;
 use hyprlayer_desktop::features::session::model as session_model;
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::agent_stub::{agent_env, env_var, set_level, tool_text, McpDriver};
-use hyprlayer_e2e::desktop::{painted, Shell};
+use hyprlayer_e2e::agent_stub::{McpDriver, agent_env, env_var, set_level, tool_text};
+use hyprlayer_e2e::desktop::{Shell, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
-use hyprlayer_e2e::{eventually, json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, eventually, json, text};
 use hyprlayer_server::rpc::WatchedSession;
 
 const SETTLE: Duration = Duration::from_secs(30);

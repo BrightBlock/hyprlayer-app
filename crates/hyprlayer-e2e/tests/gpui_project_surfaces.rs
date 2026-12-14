@@ -2,16 +2,16 @@
 //! board's triage and table views, the Lead's queue and a failed ask, a plain folder imported
 //! and worked in place, and owner avatars. A sent ask is `gpui_lead_ask`. Needs `--features gpui`.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use gpui::Focusable as _;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{page, painted, Shell};
+use hyprlayer_e2e::desktop::{Shell, page, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 

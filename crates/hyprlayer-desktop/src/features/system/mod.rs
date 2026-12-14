@@ -8,11 +8,11 @@ mod notices;
 mod quit;
 
 use gpui::{
-    actions, App, AppContext as _, Context, Entity, FocusHandle, Global, IntoElement, Render,
-    Subscription, WeakEntity, Window,
+    App, AppContext as _, Context, Entity, FocusHandle, Global, IntoElement, Render, Subscription,
+    WeakEntity, Window, actions,
 };
 use hyprlayer_core::system::FullDiskAccess;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::connection::Connection;
 use crate::effects::{self, Effect};

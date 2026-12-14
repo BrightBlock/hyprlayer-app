@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use ghostty_vt::{CellWide, ColorScheme, RgbColor, Terminal, TerminalCompressionResult};
 use hyprlayer_models::{Rgb, TerminalTheme};
 
-use super::frames::{Frame, Frames};
 use super::Size;
+use super::frames::{Frame, Frames};
 
 const SCROLLBACK_BYTES: usize = 2 * 1024 * 1024;
 /// Clipboard writes kept for frame streams to forward; past this, ones between two of a stream's frames are lost.

@@ -7,12 +7,12 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
-use hyprlayer_desktop::features::projects::{browse, path as browse_path, Mode};
+use hyprlayer_desktop::features::projects::{Mode, browse, path as browse_path};
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{mac, page, painted, Shell};
+use hyprlayer_e2e::desktop::{Shell, mac, page, painted};
 use hyprlayer_e2e::fake_gh::{self, OWNER};
 use hyprlayer_e2e::flows::onboard;
-use hyprlayer_e2e::{json, Journey, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json};
 use hyprlayer_server::client::RpcClient;
 
 const SETTLE: Duration = Duration::from_secs(30);
@@ -30,11 +30,7 @@ fn open_at(d: &Value, path: &str) -> bool {
 }
 
 fn select_all() -> &'static str {
-    if mac() {
-        "cmd-a"
-    } else {
-        "ctrl-a"
-    }
+    if mac() { "cmd-a" } else { "ctrl-a" }
 }
 
 /// Clicks a field and replaces its text, as a user selecting all and typing would.

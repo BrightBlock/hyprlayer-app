@@ -3,25 +3,25 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, AnyView, App, AppContext as _, Context, Div, Entity, ExternalPaths,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window,
+    AnyView, App, AppContext as _, Context, Div, Entity, ExternalPaths, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, StyleRefinement,
+    Styled as _, Subscription, Window, div, relative,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::Sizable as _;
+use gpui_component::button::{Button, ButtonVariants as _};
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_proto::WireError;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::markdown;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::{tracked, Carry};
+use hyprlayer_ui::track::{Carry, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use std::rc::Rc;
 
-use super::cards::{new_goal_card, new_ready, GoalCardEvent};
+use super::cards::{GoalCardEvent, new_goal_card, new_ready};
 use super::composer::{Composer, ComposerEvent};
 use super::drafts::Drafts;
 use super::history;

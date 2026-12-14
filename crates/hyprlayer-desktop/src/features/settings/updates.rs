@@ -3,13 +3,13 @@
 //! Linux.
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::{div, App, Entity, IntoElement, ParentElement as _, Styled as _};
+use gpui::{App, Entity, IntoElement, ParentElement as _, Styled as _, div};
 use hyprlayer_client::update::{Action, InstallSource, ReleaseChannel};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::ui::{self, click, pick};
 use crate::effects::{self, Effect};
@@ -89,7 +89,7 @@ fn retry(
     log: String,
     on: ui::Click,
     cx: &App,
-) -> impl IntoElement {
+) -> impl IntoElement + use<> {
     div()
         .flex()
         .flex_col()

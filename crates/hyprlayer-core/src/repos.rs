@@ -351,7 +351,9 @@ pub fn classify_github_failure(stderr: &str, owner: &str, name: &str) -> GithubF
         return fail(
             "github_name_taken",
             format!("`{owner}/{name}` already exists on GitHub."),
-            Some("Choose a different project name, or add the existing repository as a project instead."),
+            Some(
+                "Choose a different project name, or add the existing repository as a project instead.",
+            ),
         );
     }
     if low.contains("name is reserved") || low.contains("name is invalid") {
@@ -365,7 +367,9 @@ pub fn classify_github_failure(stderr: &str, owner: &str, name: &str) -> GithubF
         return fail(
             "github_sso",
             format!("Your GitHub token isn't authorized for the `{owner}` organization."),
-            Some("Run `gh auth login` again and authorize the organization, or approve the token in the org's SSO settings."),
+            Some(
+                "Run `gh auth login` again and authorize the organization, or approve the token in the org's SSO settings.",
+            ),
         );
     }
     if low.contains("does not have the correct permissions")
@@ -376,7 +380,9 @@ pub fn classify_github_failure(stderr: &str, owner: &str, name: &str) -> GithubF
         return fail(
             "github_forbidden",
             format!("Your account can't create repositories in `{owner}`."),
-            Some("Pick a different owner, or ask an organization admin for repository-creation rights."),
+            Some(
+                "Pick a different owner, or ask an organization admin for repository-creation rights.",
+            ),
         );
     }
     if low.contains("error connecting")
@@ -388,7 +394,9 @@ pub fn classify_github_failure(stderr: &str, owner: &str, name: &str) -> GithubF
         return fail(
             "github_unreachable",
             "Couldn't reach GitHub.".into(),
-            Some("Check your internet connection, then try again. The project is already created locally."),
+            Some(
+                "Check your internet connection, then try again. The project is already created locally.",
+            ),
         );
     }
     if low.contains("gh auth login") || low.contains("authentication") || low.contains("not logged")

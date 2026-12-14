@@ -9,11 +9,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::runtime::Handle;
-use tokio::sync::{broadcast, watch, Mutex};
+use tokio::sync::{Mutex, broadcast, watch};
 
 pub use crate::opencode::driver::OpenCodeDriver;
 
@@ -23,7 +23,7 @@ use crate::opencode::config::{
 };
 use crate::opencode::driver::model_ref;
 use crate::opencode::support::opencode_provider_is_supported;
-use crate::opencode::translate::{parse_sse_record, OcEvent};
+use crate::opencode::translate::{OcEvent, parse_sse_record};
 
 const EVENT_CAP: usize = 1024;
 const EXIT_POLL: Duration = Duration::from_millis(250);
@@ -74,10 +74,10 @@ impl OpenCodeManager {
 
     pub fn kill_blocking(&self) {
         self.stop_retired();
-        if let Ok(guard) = self.inner.try_lock() {
-            if let Some(server) = guard.as_ref() {
-                server.kill_blocking();
-            }
+        if let Ok(guard) = self.inner.try_lock()
+            && let Some(server) = guard.as_ref()
+        {
+            server.kill_blocking();
         }
     }
 
@@ -104,10 +104,10 @@ impl OpenCodeManager {
     ) -> Result<Arc<OpenCodeServer>, String> {
         let mut guard = self.inner.lock().await;
         self.retire_if_keys_changed(&mut guard, &config.auth_file);
-        if let Some(s) = guard.as_ref() {
-            if s.is_ready().await {
-                return Ok(s.clone());
-            }
+        if let Some(s) = guard.as_ref()
+            && s.is_ready().await
+        {
+            return Ok(s.clone());
         }
         if let Some(dead) = guard.take() {
             tracing::warn!(

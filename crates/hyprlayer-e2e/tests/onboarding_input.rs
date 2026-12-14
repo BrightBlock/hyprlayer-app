@@ -3,7 +3,7 @@
 #![cfg(unix)] // windows: its `~` input reaches the hyprlayer CLI, which expands it to the real profile, not `USERPROFILE`
 
 use hyprlayer_core::runtime::projects::ThoughtsSource;
-use hyprlayer_e2e::{json, Journey, Request, Sandbox, Server};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, json};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn onboarding_refuses_input_that_escapes_the_profile() {

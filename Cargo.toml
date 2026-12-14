@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
     "crates/hyprlayer-client",
     "crates/hyprlayer-ui",
@@ -15,7 +15,7 @@ members = [
 
 [workspace.package]
 version = "0.9.4"
-edition = "2021"
+edition = "2024"
 license = "AGPL-3.0-only"
 repository = "https://github.com/brightblock-ai/hyprlayer-app"
 

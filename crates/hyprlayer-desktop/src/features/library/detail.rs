@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, point, relative, AnyElement, App, AppContext as _, Bounds, Context, Entity, EventEmitter,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, EventEmitter,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
     Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    WeakEntity, Window,
+    WeakEntity, Window, div, point, relative,
 };
 use gpui_component::input::{Escape as InputEscape, Position};
 use gpui_component::text::TextViewState;
@@ -19,9 +19,9 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::error::AppError;
 use hyprlayer_client::hosts::Target;
 use hyprlayer_core::CoreError;
-use hyprlayer_ui::button::{web_button, web_button_state, Look as ButtonLook, Scale};
+use hyprlayer_ui::button::{Look as ButtonLook, Scale, web_button, web_button_state};
 use hyprlayer_ui::editor::Look;
-use hyprlayer_ui::icon::{icon, spinner, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon, spinner};
 use hyprlayer_ui::note::{dismissible, error_note};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{bordered, segment};
@@ -29,21 +29,21 @@ use hyprlayer_ui::splitter::{self, Axis, Extent};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value as Json};
+use serde_json::{Value as Json, json};
 
 use super::draft::{Field, FmEdit, Value};
-use super::model::{doc_title, Memory};
-use super::outline::{outline, Outline};
+use super::model::{Memory, doc_title};
+use super::outline::{Outline, outline};
 use super::page::LibraryPage;
 use super::properties::Props;
 use super::related::Related;
-use super::{probe, scroll_area, Anchors, Doc};
+use super::{Anchors, Doc, probe, scroll_area};
 use crate::error::UiError;
 use crate::events::Topic;
-use crate::features::files::editor::{self, save_status, Edited, Head, TextEditor};
 use crate::features::files::Save;
+use crate::features::files::editor::{self, Edited, Head, TextEditor, save_status};
 use crate::navigation::ShellServices;
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 
 pub const RAIL_W: f32 = 300.0;
 pub const RAIL_MIN: f32 = 220.0;

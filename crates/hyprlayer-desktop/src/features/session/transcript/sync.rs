@@ -14,7 +14,7 @@ use super::super::subagents;
 use super::super::sync::SyncPhase;
 use super::super::tools::Naming;
 use super::render::FRESH;
-use super::{harness_label, Transcript};
+use super::{Transcript, harness_label};
 use crate::format::relative_time;
 use crate::plan_doc;
 

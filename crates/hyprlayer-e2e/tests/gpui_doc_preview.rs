@@ -10,9 +10,9 @@ use std::time::Duration;
 use hyprlayer_core::docs::parts::split;
 use hyprlayer_core::runtime::library::CreateDocumentRequest;
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{mac, page, painted, Shell};
+use hyprlayer_e2e::desktop::{Shell, mac, page, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
 use hyprlayer_server::client::RpcClient;
 
 const SETTLE: Duration = Duration::from_secs(30);
@@ -114,19 +114,11 @@ fn attached(dump: &Value) -> Vec<(String, String)> {
 }
 
 fn save_chord() -> &'static str {
-    if mac() {
-        "cmd-s"
-    } else {
-        "ctrl-s"
-    }
+    if mac() { "cmd-s" } else { "ctrl-s" }
 }
 
 fn end_chord() -> &'static str {
-    if mac() {
-        "cmd-down"
-    } else {
-        "ctrl-end"
-    }
+    if mac() { "cmd-down" } else { "ctrl-end" }
 }
 
 fn read(path: &Path) -> String {

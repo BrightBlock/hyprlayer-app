@@ -4,7 +4,7 @@
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_core::{Harness, PermissionMode};
 use hyprlayer_ui::brand::Brand;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::catalog::Tier;
 

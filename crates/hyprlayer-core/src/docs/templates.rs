@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::frontmatter::{patch_frontmatter, FmPatch, FmValue};
+use super::frontmatter::{FmPatch, FmValue, patch_frontmatter};
 use super::vocab::DocType;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

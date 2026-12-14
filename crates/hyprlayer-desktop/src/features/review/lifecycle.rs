@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Styled as _, Subscription, Window,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Styled as _, Subscription, Window, div,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::models::RuntimeEvent;
@@ -16,29 +16,29 @@ use hyprlayer_core::runtime::providers::CheckOutcome;
 use hyprlayer_core::runtime::reviews::ReviewView;
 use hyprlayer_models::review::ReviewStatus;
 use hyprlayer_models::{Goal, GoalStatus, Session, Stage as SessionStage};
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
+use super::Review;
 use super::checklist::{self, review_status_label, summarize};
 use super::flow::{
-    self, known_pr, open_session, sessions_query, How, Phase, Report, SessionsQuery, ValidateFlow,
+    self, How, Phase, Report, SessionsQuery, ValidateFlow, known_pr, open_session, sessions_query,
 };
 use super::goal_actions::{fix_until_met, implement_until_validated};
 use super::seams;
 use super::steps::ValidateStep;
 use super::widgets::{self, Btn};
-use super::Review;
 use crate::connection::Notice;
 use crate::events::Topic;
 use crate::features::changes::ship;
 use crate::features::goals::{GoalRequest, StartRequest};
 use crate::format::plural;
-use crate::plan_doc::tracker::{phase_line, Tracked};
-use crate::query::{fetch, Query};
+use crate::plan_doc::tracker::{Tracked, phase_line};
+use crate::query::{Query, fetch};
 use crate::services::Services;
 use crate::tabs::kinds::{self, Change, TabPlace};
 
@@ -719,23 +719,25 @@ impl LifecycleSteps {
     fn render_block(&self, block: &Block, n: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = tokens(cx);
         match block {
-            Block::Choose(c) => vec![track::tracked(
-                "lifecycle-choose",
-                div().relative().flex().flex_col().gap(zpx(8.0)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(zpx(8.0))
-                    .child(self.button(&c.agent, cx))
-                    .child(self.button(&c.inline, cx))
-                    .child(div().flex_1())
-                    .child(self.button(&c.skip, cx)),
-            )
-            .child(div().flex().child(self.button(&c.until, cx)))
-            .into_any_element()],
+            Block::Choose(c) => vec![
+                track::tracked(
+                    "lifecycle-choose",
+                    div().relative().flex().flex_col().gap(zpx(8.0)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(zpx(8.0))
+                        .child(self.button(&c.agent, cx))
+                        .child(self.button(&c.inline, cx))
+                        .child(div().flex_1())
+                        .child(self.button(&c.skip, cx)),
+                )
+                .child(div().flex().child(self.button(&c.until, cx)))
+                .into_any_element(),
+            ],
             Block::Open(open) => {
                 let open = open.as_ref().map(|b| self.button(b, cx));
                 vec![
@@ -750,11 +752,13 @@ impl LifecycleSteps {
                 vec![self.render_result(row, format!("lifecycle-result:{n}"), cx)]
             }
             Block::Review(body) => checklist::render(body, cx),
-            Block::Note(text) => vec![track::tracked("lifecycle-text", div().relative())
-                .typed(Type::Meta)
-                .text_color(t.ink_dim)
-                .child(text.clone())
-                .into_any_element()],
+            Block::Note(text) => vec![
+                track::tracked("lifecycle-text", div().relative())
+                    .typed(Type::Meta)
+                    .text_color(t.ink_dim)
+                    .child(text.clone())
+                    .into_any_element(),
+            ],
         }
     }
 

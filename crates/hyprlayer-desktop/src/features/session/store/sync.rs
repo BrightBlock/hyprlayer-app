@@ -1,17 +1,17 @@
 use hyprlayer_client::session::sync::merge_entries;
 use hyprlayer_client::session::transcript::is_terminal;
-use hyprlayer_core::models::{ClientRef, RevisedTurn, SessionRev, SessionTurns};
 use hyprlayer_core::SessionState;
+use hyprlayer_core::models::{ClientRef, RevisedTurn, SessionRev, SessionTurns};
 use hyprlayer_proto::WireError;
 
 use super::super::sync::{
-    attributed, held_summary, transition, turn_openers, PendingTurn, SyncEffect, SyncInput,
-    SyncState,
+    PendingTurn, SyncEffect, SyncInput, SyncState, attributed, held_summary, transition,
+    turn_openers,
 };
 use super::delivery::{flush_queued_message, resolve, settle_folded};
 use super::dispatch::{apply_held, end_stream, report_held, trim_held};
 use super::restore::{idle_view, resync};
-use super::{epoch_advanced, stamp, Ctx, Divider, Effect, Link, Pull, Revs, SessionEntry, Until};
+use super::{Ctx, Divider, Effect, Link, Pull, Revs, SessionEntry, Until, epoch_advanced, stamp};
 
 /// Pulls held and missed turns now; a pull or reload already running covers it.
 pub fn pull_now(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {

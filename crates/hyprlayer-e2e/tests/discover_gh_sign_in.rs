@@ -2,7 +2,7 @@
 //! while the server runs, with nobody restarting it or pressing Re-detect.
 #![cfg(unix)] // windows: not yet ported: its stub gh is a `#!/bin/sh` script
 
-use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
 use hyprlayer_server::client::RpcClient;
 
 const GH: &str = r#"#!/bin/sh

@@ -6,35 +6,35 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, AnyElement, App, AppContext as _, Context, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, WeakEntity, Window, div, relative,
 };
-use gpui_component::input::{InputEvent, InputState};
 use gpui_component::WindowExt as _;
+use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::docs::vocab::DocType;
 use hyprlayer_core::index::indexer::{SortKey, ThoughtQuery};
 use hyprlayer_core::index::{DocMeta, QueryResult};
-use hyprlayer_ui::badge::{badge, Tone};
-use hyprlayer_ui::button::{web_button, Look, Scale};
-use hyprlayer_ui::dialog::{sized, title, Size};
+use hyprlayer_ui::badge::{Tone, badge};
+use hyprlayer_ui::button::{Look, Scale, web_button};
+use hyprlayer_ui::dialog::{Size, sized, title};
 use hyprlayer_ui::field::input;
-use hyprlayer_ui::icon::{spinner, Size as IconSize};
+use hyprlayer_ui::icon::{Size as IconSize, spinner};
 use hyprlayer_ui::note::error_note;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::pick;
-use hyprlayer_ui::select::{select, Choice, Menus};
+use hyprlayer_ui::select::{Choice, Menus, select};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::events::Topic;
 use crate::features::library::model::doc_title;
 use crate::features::session::composer::Composer;
 use crate::navigation::ShellServices;
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 use crate::tabs::kinds::TabPlace;
 
 /// `MIN_DOC_TEXT_QUERY`.
@@ -371,53 +371,53 @@ impl Render for DocsPanel {
         let attached = self.attached(cx);
         let list = self.shown.clone().map(|result| {
             match result.items.is_empty() {
-            true => tracked(
-                "ws-docs-empty",
-                div()
-                    .relative()
-                    .rounded(zpx(8.0))
-                    .border_1()
-                    .border_color(t.edge)
-                    .bg(t.panel)
-                    .p(zpx(16.0))
-                    .typed(Type::Body)
-                    .text_color(t.ink_dim)
-                    .child(
-                        "No documents yet. Research and plan docs created in this workstream's \
-                         worktree will appear here.",
-                    ),
-            )
-            .into_any_element(),
-            false => {
-                let rows: Vec<AnyElement> = result
-                    .items
-                    .iter()
-                    .enumerate()
-                    .map(|(i, doc)| {
-                        let row = self.row(doc, attached.contains(&doc.id), cx);
-                        // `divide-y divide-edge/60`.
-                        div()
-                            .when(i > 0, |d| d.border_t_1().border_color(t.edge.opacity(0.6)))
-                            .child(row)
-                            .into_any_element()
-                    })
-                    .collect();
-                tracked(
-                    "ws-docs-list",
+                true => tracked(
+                    "ws-docs-empty",
                     div()
-                        .id("ws-docs-list")
                         .relative()
-                        .max_h(window.viewport_size().height * 0.6)
-                        .overflow_y_scroll()
                         .rounded(zpx(8.0))
                         .border_1()
                         .border_color(t.edge)
                         .bg(t.panel)
-                        .children(rows),
+                        .p(zpx(16.0))
+                        .typed(Type::Body)
+                        .text_color(t.ink_dim)
+                        .child(
+                            "No documents yet. Research and plan docs created in this workstream's \
+                         worktree will appear here.",
+                        ),
                 )
-                .into_any_element()
+                .into_any_element(),
+                false => {
+                    let rows: Vec<AnyElement> = result
+                        .items
+                        .iter()
+                        .enumerate()
+                        .map(|(i, doc)| {
+                            let row = self.row(doc, attached.contains(&doc.id), cx);
+                            // `divide-y divide-edge/60`.
+                            div()
+                                .when(i > 0, |d| d.border_t_1().border_color(t.edge.opacity(0.6)))
+                                .child(row)
+                                .into_any_element()
+                        })
+                        .collect();
+                    tracked(
+                        "ws-docs-list",
+                        div()
+                            .id("ws-docs-list")
+                            .relative()
+                            .max_h(window.viewport_size().height * 0.6)
+                            .overflow_y_scroll()
+                            .rounded(zpx(8.0))
+                            .border_1()
+                            .border_color(t.edge)
+                            .bg(t.panel)
+                            .children(rows),
+                    )
+                    .into_any_element()
+                }
             }
-        }
         });
         let loading = self.loading(cx).then(|| {
             div()

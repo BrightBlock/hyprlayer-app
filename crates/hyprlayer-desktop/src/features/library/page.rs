@@ -3,21 +3,21 @@
 
 use std::sync::Arc;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    deferred, div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, ListAlignment, ListOffset, ListState, MouseButton,
-    ParentElement as _, Pixels, Point, Render, ScrollHandle, StatefulInteractiveElement as _,
-    Styled as _, Subscription, WeakEntity, Window,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, ListAlignment, ListOffset, ListState, MouseButton, ParentElement as _, Pixels,
+    Point, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription,
+    WeakEntity, Window, deferred, div,
 };
-use gpui_component::input::{InputEvent, InputState};
 use gpui_component::WindowExt as _;
+use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::index::{DocCounts, DocMeta, QueryResult, ThoughtQuery};
 use hyprlayer_core::runtime::projects::{ConfigSummary, ProjectView};
-use hyprlayer_ui::button::{web_button_state, Look, Scale};
-use hyprlayer_ui::dialog::{sized, title, Size};
+use hyprlayer_ui::button::{Look, Scale, web_button_state};
+use hyprlayer_ui::dialog::{Size, sized, title};
 use hyprlayer_ui::note::error_note;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::select::Menus;
@@ -25,17 +25,17 @@ use hyprlayer_ui::splitter::{self, Axis, Extent};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::events::Topic;
-use crate::features::files::editor::TextEditor;
 use crate::features::files::Save;
+use crate::features::files::editor::TextEditor;
 use crate::navigation::{Drawer, Navigation, ShellServices};
-use crate::query::{fetch, Query};
+use crate::query::{Query, fetch};
 
 use super::detail::{DetailEvent, DocDetail};
 use super::model::{
-    doc_title, Filters, Memory, Search, LIST_MAX, LIST_MIN, LIST_W, NAV_W, PAGE, SIDE_PANEL_MIN,
+    Filters, LIST_MAX, LIST_MIN, LIST_W, Memory, NAV_W, PAGE, SIDE_PANEL_MIN, Search, doc_title,
 };
 use super::sync::ThoughtsSync;
 use super::{Anchors, Leave};
