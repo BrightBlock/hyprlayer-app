@@ -1,6 +1,5 @@
 //! Git, PR, commit, ship and discard mutations for `ChangesPanel`.
 
-use std::future::Future;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;

@@ -12,7 +12,6 @@ mod opencode;
 mod providers_dialog;
 mod sign_in;
 
-use std::future::Future;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;

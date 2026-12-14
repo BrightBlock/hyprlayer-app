@@ -8,7 +8,6 @@ mod install;
 mod widgets;
 
 use std::collections::BTreeSet;
-use std::future::Future;
 use std::rc::Rc;
 use std::sync::Arc;
 

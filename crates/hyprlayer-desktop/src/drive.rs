@@ -4,7 +4,6 @@
 //! `{"op": …}`; each answer is one line with `"ok"`. Ops are listed in `answer`. Release builds
 //! have it only with the `drive-bridge` feature.
 
-use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 

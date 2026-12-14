@@ -2,7 +2,6 @@
 //! events, and the runner that sends iterations, runs checks and decides what follows.
 
 use std::collections::VecDeque;
-use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, Weak};

@@ -2,7 +2,6 @@
 //! `AgentBundleSection.tsx`, `bundleVersions.ts`): the CLI, its config, the Claude and Codex agent
 //! links and the bundle version.
 
-use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;

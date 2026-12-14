@@ -2,7 +2,6 @@
 //! A create's steps arrive as `ProjectCreateProgress` events, which `topics_for` leaves to this.
 
 use std::cell::Cell;
-use std::future::Future;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
