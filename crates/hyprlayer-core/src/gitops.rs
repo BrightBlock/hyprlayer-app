@@ -936,10 +936,7 @@ pub fn prompt_git_vars(
         for f in &files {
             if out.len() + f.patch.len() > MAX_PROMPT_DIFF_CHARS {
                 if out.is_empty() {
-                    let mut end = MAX_PROMPT_DIFF_CHARS;
-                    while !f.patch.is_char_boundary(end) {
-                        end -= 1;
-                    }
+                    let end = f.patch.floor_char_boundary(MAX_PROMPT_DIFF_CHARS);
                     out.push_str(&f.patch[..end]);
                     out.push('\n');
                 }
