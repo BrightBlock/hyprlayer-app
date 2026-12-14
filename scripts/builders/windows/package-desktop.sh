@@ -19,7 +19,7 @@ SIGNING="$(scripts/desktop/windows-signing.sh)"
 STAGE="$(mktemp -d)"
 cp /stage/hyprlayer-native.exe "$STAGE/$WINDOWS_EXE"
 cp /stage/hyprlayer-server.exe "$STAGE/"
-cp src-tauri/icons/icon.ico "$STAGE/$PRODUCT_NAME.ico"
+cp packaging/desktop/icons/icon.ico "$STAGE/$PRODUCT_NAME.ico"
 NSIS_FLAGS=(-V2 -WX)
 if [[ $SIGNING == signed ]]; then
   step "Authenticode-signing the binaries"

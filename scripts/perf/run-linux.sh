@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Tauri baseline on Linux: 7 runs of the baseline scenario against a kept fixture server.
+# Desktop perf run on Linux: 7 runs of the baseline scenario against a kept fixture server.
 # Env: PERF_SESSION=wayland|x11 (default wayland), PERF_RUNS, PERF_SCENARIO, PERF_FIRST.
 # Needs a graphical session; over ssh it borrows the logged-in one.
-# Idle off for the whole run: a blanked display stalls the webview's frame clock.
+# Idle off for the whole run: a blanked display stalls frame pacing.
 # Over ssh polkit may refuse the inhibitor; the run then relies on post_launch's `dpms on`.
 if [ -z "${PERF_INHIBITED:-}" ] && command -v systemd-inhibit >/dev/null &&
   systemd-inhibit --what=idle --why=probe true 2>/dev/null; then
@@ -68,12 +68,11 @@ post_launch() {
 }
 
 print_environment() {
-  local gpu webkit monitors
+  local gpu monitors
   gpu="$(lspci 2>/dev/null | grep -iE 'vga|3d|display' | sed 's/^[^ ]* //' | tr '\n' ';')"
-  webkit="$(pkg-config --modversion webkit2gtk-4.1 2>/dev/null || echo unknown)"
   monitors="[]"
   hypr && monitors="$(hyprctl monitors -j)"
-  GPU="$gpu" WEBKIT="$webkit" MONITORS="$monitors" SESSION="$SESSION" node -e '
+  GPU="$gpu" MONITORS="$monitors" SESSION="$SESSION" node -e '
 const { execSync } = require("child_process");
 const sh = (c) => { try { return execSync(c, { encoding: "utf8" }).trim(); } catch { return "unknown"; } };
 const nvidia = sh("test -d /sys/module/nvidia && echo yes || echo no");
@@ -82,8 +81,6 @@ console.log(JSON.stringify({
   session: process.env.SESSION, compositor: process.env.HYPRLAND_INSTANCE_SIGNATURE ? "Hyprland " + sh("hyprctl version -j | node -e \"console.log(JSON.parse(require(\\\"fs\\\").readFileSync(0,\\\"utf8\\\")).tag)\"") : (process.env.XDG_CURRENT_DESKTOP || "unknown"),
   waylandDisplay: process.env.WAYLAND_DISPLAY || null, gpu: process.env.GPU,
   nvidiaDriver: nvidia === "yes" ? sh("nvidia-smi --query-gpu=driver_version --format=csv,noheader") : null,
-  webkitgtk: process.env.WEBKIT,
-  dmabufRendererOff: nvidia === "yes" && process.env.WEBKIT !== "unknown" && process.env.WEBKIT.split(".").map(Number).join(",") < "2,54,2",
   governor: sh("cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"), cores: sh("nproc"),
   load: sh("cut -d\" \" -f1-3 /proc/loadavg"), monitors: JSON.parse(process.env.MONITORS).map((m) => ({ name: m.name, width: m.width, height: m.height, refreshRate: m.refreshRate, scale: m.scale })),
   animationsDisabledForRun: true,

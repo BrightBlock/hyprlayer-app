@@ -271,7 +271,7 @@ pub fn server_binary() -> &'static Path {
 }
 
 /// `HYPRLAYER_E2E_SERVER_BIN` when set (prebuilt, so parallel tests don't queue on
-/// cargo's lock); else built from the current tree, as `tauri dev` never rebuilds it.
+/// cargo's lock); else built from the current tree.
 fn binary() -> &'static Path {
     static BINARY: OnceLock<PathBuf> = OnceLock::new();
     BINARY.get_or_init(|| {

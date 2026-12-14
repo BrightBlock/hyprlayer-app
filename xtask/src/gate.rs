@@ -3,7 +3,7 @@
 //!
 //! The gate (`here`) is format and clippy for the GPUI client's crates, one cargo nextest run of hyprlayer-e2e's
 //! local and container tiers (the only tests the repo keeps), the packaged build, and the GPUI E2E tier: a desktop
-//! release also publishes the server. Tauri stays out. On macOS it runs on the Linux test host: xtask syncs the
+//! release also publishes the server. On macOS it runs on the Linux test host: xtask syncs the
 //! tree there and runs `cargo xtask gate --here` over ssh.
 
 use crate::cmd::{dry_run, Cmd};
@@ -113,8 +113,7 @@ pub fn run(config: &Config, force: bool) -> Result<()> {
     record(config, &sha, GateState::Pass)
 }
 
-/// The ignored tests the gate runs: the container tier and the desktop's ssh sign-in. A change to either list
-/// must reach scripts/gate-tests.sh, Tauri's copy, too.
+/// The ignored tests the gate runs: the container tier and the desktop's ssh sign-in.
 const EXPECTED_IGNORED: &[&str] = &[
     "hyprlayer-e2e::pr_lifecycle pr_lifecycle",
     "hyprlayer-e2e::remote_host remote_host",
@@ -330,8 +329,8 @@ fn failures(steps: impl IntoIterator<Item = Cmd>) -> Vec<String> {
 }
 
 /// One release gate per host: two at once share the host's Docker, caches and binaries, and one's build can
-/// rewrite a binary the other is running. The same flock(2) on the same file as scripts/gate-lock.pl, which
-/// Tauri's release takes, so the two exclude each other. Released when this drops or the process ends.
+/// rewrite a binary the other is running. Uses the same flock(2) on the same file as scripts/gate-lock.pl.
+/// Released when this drops or the process ends.
 struct GateLock(#[allow(dead_code)] std::fs::File);
 
 fn lock_path() -> PathBuf {
@@ -503,10 +502,10 @@ impl TestHost {
         }
     }
 
-    /// Copies git's tracked and unignored files (plus dist/, which src-tauri's frontendDist needs) to the host,
-    /// then prunes the rest there but what the host builds (scripts/remote-host-prune.py). rsync, not a bind
-    /// mount: an ignored dir can hold tens of GB. The prune replaces --delete, which macOS's openrsync skips
-    /// under --files-from. Returns the tree's absolute path on the host.
+    /// Copies git's tracked and unignored files to the host, then prunes the rest there except what
+    /// the host builds (scripts/remote-host-prune.py). rsync, not a bind mount: an ignored dir can
+    /// hold tens of GB. The prune replaces --delete, which macOS's openrsync skips under
+    /// --files-from. Returns the tree's absolute path on the host.
     pub fn sync(self, root: &Path) -> Result<(Self, String)> {
         let me = self.with_tree(root);
         let listed = Cmd::new("git")
@@ -514,11 +513,9 @@ impl TestHost {
             .arg(root)
             .args(["ls-files", "-co", "--exclude-standard", "-z"])
             .read()?;
-        let dist = walk(&root.join("dist"), root);
         let list: Vec<String> = listed
             .split('\0')
             .map(str::to_string)
-            .chain(dist)
             .filter(|f| !f.is_empty())
             .filter(|f| std::fs::symlink_metadata(root.join(f)).is_ok())
             .collect();
@@ -585,26 +582,4 @@ impl TestHost {
 fn base64_of(text: &str) -> String {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.encode(text)
-}
-
-/// Every file under `dir`, relative to `root`.
-fn walk(dir: &Path, root: &Path) -> Vec<String> {
-    std::fs::read_dir(dir)
-        .map(|entries| {
-            entries
-                .filter_map(|e| e.ok())
-                .flat_map(|e| {
-                    let path = e.path();
-                    match e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                        true => walk(&path, root),
-                        false => vec![path
-                            .strip_prefix(root)
-                            .unwrap_or(&path)
-                            .to_string_lossy()
-                            .into_owned()],
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_default()
 }

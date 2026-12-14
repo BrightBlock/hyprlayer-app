@@ -33,7 +33,7 @@ IDENTIFIER=""
 RELEASE_IDENTIFIER="ai.brightblock.hyprlayer"
 ALL_IDENTIFIERS=(
   "$RELEASE_IDENTIFIER"           # release install
-  "ai.brightblock.hyprlayer.dev"  # tauri.dev.conf.json
+  "ai.brightblock.hyprlayer.dev"  # debug build default
 )
 DATA_DIR_OVERRIDE=""
 FORCE=0
@@ -52,7 +52,7 @@ usage() {
     "  --triple <triple>     $LINUX_TRIPLE (default) or $MAC_TRIPLE" \
     '  --identifier <id>     stage for one app identifier instead of both' \
     '                        ai.brightblock.hyprlayer (the release),' \
-    '                        ai.brightblock.hyprlayer.dev (tauri.dev.conf.json)' \
+    '                        ai.brightblock.hyprlayer.dev (debug build default)' \
     '                        Default: both, but the release only while' \
     '                        server-v<version> is untagged. For dev-install' \
     '                        builds (ai.brightblock.hyprlayer.main) use' \
@@ -107,7 +107,7 @@ if [[ "$TRIPLE" == "$HOST_TRIPLE" ]]; then
   REQUIRED=(cargo)
 elif [[ "$TRIPLE" == "$LINUX_TRIPLE" ]]; then
   MODE=container
-  REQUIRED=(git docker node)
+  REQUIRED=(git docker)
 else
   die "no builder for $TRIPLE on a $HOST_TRIPLE client (Windows remotes are not provisioned yet)"
 fi

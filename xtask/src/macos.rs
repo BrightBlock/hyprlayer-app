@@ -349,7 +349,7 @@ fn build_app(
         app.join("Contents/MacOS/hyprlayer-server"),
     )?;
     std::fs::copy(
-        root.join("src-tauri/icons/icon.icns"),
+        root.join("packaging/desktop/icons/icon.icns"),
         app.join("Contents/Resources/icon.icns"),
     )?;
     // The deployment target the compiler wrote into the binary, so Finder refuses an OS it cannot run on.

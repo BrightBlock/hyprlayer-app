@@ -15,13 +15,13 @@ KEY=$(basename "$ROOT" | tr -c 'A-Za-z0-9_.\n-' -)
 on_host() { PATH=$SHIM:$PATH ssh -p 22 "$DEST" "$@"; }
 
 # rsync, not a bind mount: a -v path names a dir on the test host, not on this Mac.
-# Only git's tracked and unignored files, plus dist (src-tauri's frontendDist must exist to compile): an ignored dir
+# Only git's tracked and unignored files: an ignored dir
 # (agents' worktrees, archived contexts) can hold tens of GB. The prune replaces --delete, which macOS's openrsync skips
 # under --files-from.
 sync_tree() {
   local list
   list=$(mktemp)
-  { git -C "$ROOT" ls-files -co --exclude-standard -z; [[ ! -d $ROOT/dist ]] || (cd "$ROOT" && find dist -type f -print0); } |
+  git -C "$ROOT" ls-files -co --exclude-standard -z |
     while IFS= read -r -d '' f; do
       [[ -e $ROOT/$f || -L $ROOT/$f ]] && printf '%s\0' "$f"
     done >"$list"
@@ -58,16 +58,14 @@ case "$cmd" in
     src=$(sync_tree | tail -1)
     export DOCKER_HOST=ssh://$DEST:22 PATH=$SHIM:$PATH
     rust=$(rustc -V | awk '{print $2}')
-    pnpm=$(sed -n 's/^ *"packageManager": *"pnpm@\([^"]*\)".*/\1/p' "$ROOT/package.json")
-    docker build --quiet --build-arg "RUST_VERSION=$rust" --build-arg "PNPM_VERSION=$pnpm" \
+    docker build --quiet --build-arg "RUST_VERSION=$rust" \
       --tag hyprlayer-builder/windows "$ROOT/scripts/builders/windows" > /dev/null
     args=${*:---workspace --all-targets}
-    # tauri-build writes into its crate and wants the sidecar to exist: clippy runs on a copy, with a stub sidecar.
     "$ROOT/scripts/sweep-target-volumes.sh" "hyprlayer-builder-windows-target-$KEY"
     docker run --rm --init -v "$src:/src:ro" \
       --mount "type=volume,src=hyprlayer-builder-windows-target-$KEY,dst=/target,volume-label=hyprlayer.per-checkout=1" \
       -v hyprlayer-builder-windows-cargo:/usr/local/cargo/registry --entrypoint bash hyprlayer-builder/windows -c \
-      "cp -a /src /work && cd /work && . scripts/zig.sh && hl_zig /work && mkdir -p src-tauri/binaries && touch src-tauri/binaries/hyprlayer-server-x86_64-pc-windows-msvc.exe && export CARGO_TARGET_DIR=/target && eval \"\$(cargo xwin env --target x86_64-pc-windows-msvc)\" \
+      "cp -a /src /work && cd /work && . scripts/zig.sh && hl_zig /work && export CARGO_TARGET_DIR=/target && eval \"\$(cargo xwin env --target x86_64-pc-windows-msvc)\" \
         && cargo clippy --locked --target x86_64-pc-windows-msvc $args -- -D warnings"
     ;;
   *) sed -n 3p "$0" >&2; exit 2 ;;

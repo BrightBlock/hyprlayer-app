@@ -3,6 +3,7 @@
 #   stage.sh serve                     start the server and the reverse tunnels to both test machines
 #   stage.sh stop                      stop them
 #   stage.sh fetch-mac <variant>…      pull what sign-mac.sh made on the Mac
+#   stage.sh fetch-release <v093|v094>… download released Tauri binaries from GitHub releases
 #   stage.sh publish <latest|rc> <variant>|none
 #   stage.sh status                    what is served, and the last requests
 set -euo pipefail
@@ -60,6 +61,21 @@ case ${1:-} in
       for file in "$stem.app.tar.gz" "$stem.app.tar.gz.sig" "$stem.dmg"; do
         mac_scp "hl-live-mac:$LIVE_MAC_WORK/signed/$variant/$file" "$LIVE_ARTIFACTS/mac/$variant/"
       done
+    done
+    ;;
+  fetch-release)
+    shift
+    for variant; do
+      [[ $(live_kind "$variant") == tauri ]] || die "fetch-release is for released Tauri variants (v093, v094), not $variant"
+      tag="v$(live_version "$variant")"
+      mkdir -p "$LIVE_ARTIFACTS/mac/$variant" "$LIVE_ARTIFACTS/win/$variant"
+      gh release download "$tag" -R BrightBlock/hyprlayer-app -D "$LIVE_ARTIFACTS/mac/$variant" --clobber \
+        -p '*.dmg' -p '*.app.tar.gz' -p '*.app.tar.gz.sig'
+      gh release download "$tag" -R BrightBlock/hyprlayer-app -D "$LIVE_ARTIFACTS/win/$variant" --clobber \
+        -p '*-setup.exe' -p '*-setup.exe.sig'
+      mac_ssh "mkdir -p $LIVE_MAC_WORK/signed/$variant"
+      mac_scp "$LIVE_ARTIFACTS/mac/$variant/"*.dmg "hl-live-mac:$LIVE_MAC_WORK/signed/$variant/"
+      say "fetched released $tag for $variant"
     done
     ;;
   publish)

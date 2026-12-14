@@ -12,20 +12,18 @@ LIVE_ARTIFACTS="$LIVE_ROOT/artifacts"
 # The candidates under test, kept between commands: HL_LIVE_* assignments.
 if [[ -f $LIVE_ROOT/env ]]; then . "$LIVE_ROOT/env"; fi
 
-# A version line no real release uses. v093 is the real 0.9.3 source with only its endpoint moved.
+# Released Tauri versions (fetched from GitHub releases via `stage.sh fetch-release`) and a GPUI test line
+# no real release uses.
 LIVE_V093=0.9.3
-LIVE_V094="${HL_LIVE_BRIDGE_VERSION:-0.9.94}"
+LIVE_V094="${HL_LIVE_BRIDGE_VERSION:-0.9.4}"
 LIVE_RC1=0.10.90-rc.1
 LIVE_RC2=0.10.90-rc.2
 LIVE_STABLE=0.10.90
 
-# The bridge (Tauri 0.9.4) and GPUI sources. LIVE_BRIDGE_OVERRIDE=1 once the bridge reads
-# HYPRLAYER_UPDATE_BASE itself; until then its compiled endpoint is moved like v093's.
-LIVE_BRIDGE_REF="${HL_LIVE_BRIDGE_REF:-origin/main}"
-LIVE_BRIDGE_OVERRIDE="${HL_LIVE_BRIDGE_OVERRIDE:-0}"
+# The released Tauri bridge tag and the GPUI source ref under test.
+LIVE_BRIDGE_REF="${HL_LIVE_BRIDGE_REF:-v0.9.4}"
 LIVE_GPUI_REF="${HL_LIVE_GPUI_REF:-origin/main}"
-# drive-bridge until the GPUI client reads HYPRLAYER_UPDATE_BASE in a plain packaged build.
-LIVE_GPUI_FEATURES="${HL_LIVE_GPUI_FEATURES:-packaged,drive-bridge}"
+LIVE_GPUI_FEATURES="${HL_LIVE_GPUI_FEATURES:-packaged}"
 # Set to a newer test version to make the rc.1 → rc.2 update swap the server, as one with server changes would.
 LIVE_RC2_SERVER_VERSION="${HL_LIVE_RC2_SERVER_VERSION:-}"
 

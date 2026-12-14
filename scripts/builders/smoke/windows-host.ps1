@@ -22,7 +22,7 @@ $Shortcuts = @{
   'start.lnk'   = (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Hyprlayer.lnk')
   'desktop.lnk' = (Join-Path $env:USERPROFILE 'Desktop\Hyprlayer.lnk')
 }
-# The release app's profile: database, settings and hosts.json, then WebView2 storage and logs.
+# The release app's profile: database, settings and hosts.json, and logs.
 $Profiles  = @{
   'profile-roaming' = (Join-Path $env:APPDATA 'ai.brightblock.hyprlayer')
   'profile-local'   = (Join-Path $env:LOCALAPPDATA 'ai.brightblock.hyprlayer')
@@ -56,7 +56,7 @@ function Wait-Until([scriptblock]$Cond, [int]$Seconds) {
   for ($i = 0; $i -lt $Seconds; $i++) { if (& $Cond) { return $true }; Start-Sleep -Seconds 1 }
   return $false
 }
-# WebView2 can hold its profile for a few seconds after the app exits.
+# Windows can hold files open briefly after the app exits.
 function Remove-Tree([string]$Path) {
   for ($i = 0; $i -lt 30; $i++) {
     try { Remove-Item $Path -Recurse -Force -ErrorAction Stop; return } catch { Start-Sleep -Seconds 1 }
@@ -117,14 +117,10 @@ switch ($Phase) {
     $reg = Get-ItemProperty $UninstPs -ErrorAction SilentlyContinue
     Check ($reg.DisplayName -eq 'Hyprlayer Desktop') "the uninstall entry reads Hyprlayer Desktop"
     Write-Host ("DisplayVersion: " + $reg.DisplayVersion + "  FileVersion: " + (Get-Item $AppExe).VersionInfo.FileVersion)
-    if ($Desktop) {
-      # A fresh install adds only the Start menu shortcut.
-      Check (Test-Path $Shortcuts['start.lnk']) "start.lnk created"
-      Check (Test-Path ('Registry::HKEY_CURRENT_USER' + $AumidKey.Substring(4))) "toast AUMID registered"
-      Check ((Get-Content (Join-Path $InstDir 'install-source')) -eq 'nsis') "install-source reads nsis"
-    } else {
-      foreach ($k in $Shortcuts.Keys) { Check (Test-Path $Shortcuts[$k]) ($k + " created") }
-    }
+    # A fresh install adds only the Start menu shortcut.
+    Check (Test-Path $Shortcuts['start.lnk']) "start.lnk created"
+    Check (Test-Path ('Registry::HKEY_CURRENT_USER' + $AumidKey.Substring(4))) "toast AUMID registered"
+    Check ((Get-Content (Join-Path $InstDir 'install-source')) -eq 'nsis') "install-source reads nsis"
     if ($PublisherB64) {
       $publisher = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($PublisherB64))
       foreach ($f in @($Setup, $AppExe, $server, (Join-Path $InstDir 'uninstall.exe'))) {
@@ -148,15 +144,9 @@ switch ($Phase) {
     $window = Get-Content (Join-Path $out 'window.txt')
     Write-Host ("window: " + $window)
     Check ($window -match "title='Hyprlayer' responding=True") "main window is up and responding"
-    if ($Desktop) {
-      $log = Join-Path $env:LOCALAPPDATA 'ai.brightblock.hyprlayer\logs\hyprlayer-native.log'
-      $connected = Wait-Until { (Test-Path $log) -and (Select-String -Path $log -Pattern 'connected to this machine' -Quiet) } 60
-      Check $connected "the app started its server and connected"
-    } else {
-      $kids = (Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -in (Get-Process -Name Hyprlayer).Id } | ForEach-Object { $_.Name }) -join ','
-      Write-Host ("children: " + $kids)
-      Check ($kids -match 'msedgewebview2') "WebView2 started"
-    }
+    $log = Join-Path $env:LOCALAPPDATA 'ai.brightblock.hyprlayer\logs\hyprlayer-native.log'
+    $connected = Wait-Until { (Test-Path $log) -and (Select-String -Path $log -Pattern 'connected to this machine' -Quiet) } 60
+    Check $connected "the app started its server and connected"
   }
   'probe' {
     # Runs inside the user's session; window titles and the screen are only visible there.

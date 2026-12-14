@@ -392,9 +392,76 @@ pub fn private(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Every lint: no unit tests, the private names, then the server compat check.
+/// Checks that every glob in `crates/hyprlayer-e2e/affected.toml` matches a tracked file and every
+/// test name has a `crates/hyprlayer-e2e/tests/<name>.rs` file, matching `scripts/e2e.sh check`.
+pub fn affected(root: &Path) -> Result<()> {
+    fn as_names<'a>(map_rel: &str, key: &str, value: &'a toml::Value) -> Result<Vec<&'a str>> {
+        value
+            .as_array()
+            .with_context(|| format!("{map_rel}: {key} is not an array"))?
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .with_context(|| format!("{map_rel}: {key} holds a non-string entry"))
+            })
+            .collect()
+    }
+    let map_rel = "crates/hyprlayer-e2e/affected.toml";
+    let src = std::fs::read_to_string(root.join(map_rel))
+        .with_context(|| format!("reading {map_rel}"))?;
+    let table: toml::Table = src.parse().with_context(|| format!("parsing {map_rel}"))?;
+    let groups: HashMap<&str, Vec<&str>> = table
+        .iter()
+        .filter(|(k, _)| k.starts_with('@'))
+        .map(|(k, v)| Ok((k.as_str(), as_names(map_rel, k, v)?)))
+        .collect::<Result<_>>()?;
+    let mut stale = Vec::new();
+    let mut paths = 0usize;
+    for (glob, value) in table.iter().filter(|(k, _)| !k.starts_with('@')) {
+        paths += 1;
+        let listed = std::process::Command::new("git")
+            .args(["ls-files", "--", glob])
+            .current_dir(root)
+            .output()
+            .context("running git ls-files")?;
+        if !listed.status.success() {
+            bail!("git ls-files failed in {}", root.display());
+        }
+        if listed.stdout.is_empty() {
+            stale.push(glob.clone());
+        }
+        for name in as_names(map_rel, glob, value)? {
+            let expanded: &[&str] = match name.starts_with('@') {
+                true => groups
+                    .get(name)
+                    .with_context(|| format!("{map_rel}: no group {name}"))?
+                    .as_slice(),
+                false => std::slice::from_ref(&name),
+            };
+            for test in expanded {
+                let path = root.join(format!("crates/hyprlayer-e2e/tests/{test}.rs"));
+                if !path.is_file() {
+                    stale.push(format!(
+                        "{glob} names {test}, which has no crates/hyprlayer-e2e/tests/{test}.rs"
+                    ));
+                }
+            }
+        }
+    }
+    if !stale.is_empty() {
+        bail!(
+            "{map_rel} is stale: a file or test it names was moved or deleted. Retarget each line or remove it:\n  {}",
+            stale.join("\n  ")
+        );
+    }
+    println!("affected-map: {paths} paths, all tracked");
+    Ok(())
+}
+
+/// Every lint: no unit tests, the private names, the E2E affected map, then the server compat check.
 pub fn run(root: &Path) -> Result<()> {
     crate::unit_tests::check(root)?;
     private(root)?;
+    affected(root)?;
     crate::compat::require(root)
 }

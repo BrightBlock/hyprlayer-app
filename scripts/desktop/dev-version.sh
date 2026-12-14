@@ -2,8 +2,7 @@
 # Stamps a dev install's build metadata onto the desktop's and the server's versions, in their Cargo.toml
 # and in Cargo.lock (compile.sh builds --locked), and prints the desktop's new version:
 #   scripts/desktop/dev-version.sh <suffix>     e.g. +dev.4321.abcdef12
-# The server takes the same suffix as the Tauri dev install's at that commit, so both dev clients ship
-# one server version and its remote slot never collides with the release's.
+# The server takes the same suffix so its remote slot never collides with the release's.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

@@ -1,6 +1,6 @@
 [package]
 name = "hyprlayer-core"
-description = "Core logic for the Hyprlayer desktop app (no Tauri dependencies)"
+description = "Core logic for the Hyprlayer desktop app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

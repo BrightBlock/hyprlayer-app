@@ -1,5 +1,5 @@
 # On the test host: removes everything under argv[1] that isn't in the NUL-separated list on stdin, except what the
-# host builds there: the top-level target, src-tauri/binaries and .git, and node_modules beside a synced file.
+# host builds there: the top-level target and .git, and node_modules beside a synced file.
 import os
 import sys
 
@@ -9,7 +9,7 @@ keep = {p for p in sys.stdin.buffer.read().decode().split("\0") if p}
 if not keep:
     sys.exit("prune: no synced files listed; refusing to prune")
 synced_dirs = {os.path.dirname(p) for p in keep} | {""}
-built = {"target", "src-tauri/binaries", ".git"} | {os.path.join(d, "node_modules") for d in synced_dirs}
+built = {"target", ".git"} | {os.path.join(d, "node_modules") for d in synced_dirs}
 freed, dirs_seen = 0, []
 for top, dirs, files in os.walk(root):
     rel = os.path.relpath(top, root)
