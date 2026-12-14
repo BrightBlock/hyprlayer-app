@@ -2,7 +2,7 @@
 //! spawner and launch settings, on `--resume` of their own conversation.
 
 use std::io::BufRead;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -16,16 +16,18 @@ use super::antigravity;
 use super::links::AgentLinks;
 use super::notices::fenced;
 use super::pty_agents::{
-    ANTIGRAVITY_ENGINE, CLAUDE_ENGINE, LAST_REPLY_BYTES, is_cut_reply, truncate_last_reply,
+    ANTIGRAVITY_ENGINE, CLAUDE_ENGINE, CODEX_ENGINE, LAST_REPLY_BYTES, OPENCODE_ENGINE,
+    is_cut_reply, truncate_last_reply,
 };
 use super::spawn::{SPAWN_COLS, SPAWN_ROWS};
 use super::{AgentControlService, blocking, denied};
+use super::{opencode_store, rollout};
 use crate::claude::driver::permission_mode_flag;
 use crate::error::{CoreError, Result};
 use crate::runtime::HyprlayerRuntime;
 use crate::runtime::goals::OVERLAY_WAIT;
 use crate::runtime::terminals::{
-    LaunchAgentRequest, PtyLineage, SessionExistsRequest, claude_session_path,
+    LaunchAgentRequest, PtyLineage, SessionExistsRequest, claude_session_path, codex_rollout_path,
 };
 use crate::store::{Db, PtyAgentRow, PtyAgentSync};
 use crate::terminal::{PtySession, engines, text};
@@ -432,8 +434,7 @@ impl AgentControlService<'_> {
     /// Stored agents that aren't running, as the list verbs show one: exited.
     pub async fn list_stopped_pty_agents(&self) -> Result<Vec<PtyAgent>> {
         let (agents, db) = (self.runtime.pty_agents.clone(), self.runtime.db.clone());
-        let home = self.runtime.environment.home_dir.clone();
-        let claude_config_dir = self.runtime.paths.claude_config_dir.clone();
+        let dirs = TranscriptDirs::of(self.runtime);
         let rows = blocking(move || {
             agents.flush_store();
             let rows = db.pty_agents()?;
@@ -442,8 +443,7 @@ impl AgentControlService<'_> {
                 if agents.snapshot(&row.terminal_id).is_some() {
                     continue;
                 }
-                let last_reply =
-                    resolve_row_last_reply(&db, &agents, &home, &claude_config_dir, &row);
+                let last_reply = resolve_row_last_reply(&db, &agents, &dirs, &row);
                 let last_reply_stale =
                     last_reply.is_some() && (row.last_reply_stale || row.working);
                 stopped.push(PtyAgent {
@@ -477,22 +477,13 @@ impl AgentControlService<'_> {
             return Some(reply.clone());
         }
         let agents = self.runtime.pty_agents.clone();
-        let home = self.runtime.environment.home_dir.clone();
-        let claude_config_dir = self.runtime.paths.claude_config_dir.clone();
+        let dirs = TranscriptDirs::of(self.runtime);
         let db = self.runtime.db.clone();
         let row = row.clone();
-        blocking(move || {
-            Ok(resolve_row_last_reply(
-                &db,
-                &agents,
-                &home,
-                &claude_config_dir,
-                &row,
-            ))
-        })
-        .await
-        .ok()
-        .flatten()
+        blocking(move || Ok(resolve_row_last_reply(&db, &agents, &dirs, &row)))
+            .await
+            .ok()
+            .flatten()
     }
 
     /// `resolved_last_reply`, read back whole from the transcript when the store holds it cut.
@@ -505,16 +496,14 @@ impl AgentControlService<'_> {
         else {
             return kept;
         };
-        let home = self.runtime.environment.home_dir.clone();
-        let claude_config_dir = self.runtime.paths.claude_config_dir.clone();
+        let dirs = TranscriptDirs::of(self.runtime);
         let (db, row) = (self.runtime.db.clone(), row.clone());
         blocking(move || {
             let worktree = db
                 .get_workstream(&row.workstream_id)?
                 .map(|ws| ws.worktree_path);
             Ok(transcript_last_reply(
-                &home,
-                &claude_config_dir,
+                &dirs,
                 worktree.as_deref(),
                 &row.engine_id,
                 &session_id,
@@ -551,8 +540,7 @@ impl AgentControlService<'_> {
 fn resolve_row_last_reply(
     db: &Db,
     agents: &super::pty_agents::PtyAgents,
-    home: &Path,
-    claude_config_dir: &Path,
+    dirs: &TranscriptDirs,
     row: &PtyAgentRow,
 ) -> Option<String> {
     if let Some(reply) = &row.last_reply {
@@ -567,13 +555,7 @@ fn resolve_row_last_reply(
         .ok()
         .flatten()
         .map(|ws| ws.worktree_path);
-    match rebuild_last_reply(
-        home,
-        claude_config_dir,
-        worktree.as_deref(),
-        &row.engine_id,
-        sid,
-    ) {
+    match rebuild_last_reply(dirs, worktree.as_deref(), &row.engine_id, sid) {
         Some(reply) => {
             if let Err(e) = db.set_pty_agent_last_reply(&row.terminal_id, &reply) {
                 tracing::warn!(
@@ -592,33 +574,54 @@ fn resolve_row_last_reply(
 
 /// Rebuilds a capped `lastReply` from the harness transcript on disk when the store holds none.
 pub(crate) fn rebuild_last_reply(
-    home: &Path,
-    claude_config_dir: &Path,
+    dirs: &TranscriptDirs,
     worktree: Option<&str>,
     engine_id: &str,
     session_id: &str,
 ) -> Option<String> {
-    transcript_last_reply(home, claude_config_dir, worktree, engine_id, session_id)
+    transcript_last_reply(dirs, worktree, engine_id, session_id)
         .map(|reply| truncate_last_reply(&reply, LAST_REPLY_BYTES))
+}
+
+/// Where each engine keeps its conversations, as the runtime's paths name them.
+#[derive(Clone)]
+pub(crate) struct TranscriptDirs {
+    home: PathBuf,
+    claude_config_dir: PathBuf,
+    codex_home: PathBuf,
+    opencode_data_dir: PathBuf,
+}
+
+impl TranscriptDirs {
+    pub(crate) fn of(runtime: &HyprlayerRuntime) -> Self {
+        let paths = &runtime.paths;
+        Self {
+            home: runtime.environment.home_dir.clone(),
+            claude_config_dir: paths.claude_config_dir.clone(),
+            codex_home: paths.codex_home.clone(),
+            opencode_data_dir: paths.opencode_data_dir.clone(),
+        }
+    }
 }
 
 /// The harness transcript's last reply, whole.
 fn transcript_last_reply(
-    home: &Path,
-    claude_config_dir: &Path,
+    dirs: &TranscriptDirs,
     worktree: Option<&str>,
     engine_id: &str,
     session_id: &str,
 ) -> Option<String> {
     match engine_id {
         ANTIGRAVITY_ENGINE => {
-            let path = antigravity::brain_transcript_path(home, session_id);
+            let path = antigravity::brain_transcript_path(&dirs.home, session_id);
             antigravity::latest_reply_from_transcript(&path)
         }
         CLAUDE_ENGINE => {
-            let path = claude_session_path(claude_config_dir, worktree, session_id)?;
+            let path = claude_session_path(&dirs.claude_config_dir, worktree, session_id)?;
             claude_last_reply_from_transcript(&path)
         }
+        CODEX_ENGINE => rollout::last_reply(&codex_rollout_path(&dirs.codex_home, session_id)?),
+        OPENCODE_ENGINE => opencode_store::last_reply(&dirs.opencode_data_dir, session_id),
         _ => None,
     }
 }

@@ -174,3 +174,67 @@ pub(crate) fn codex_used_percent(tokens: u32, window: u32) -> u32 {
     let left = ((effective - used).max(0.0) / effective * 100.0).round();
     100 - left as u32
 }
+
+/// The last reply a codex rollout holds: a finished turn's `task_complete.last_agent_message`
+/// (what codex's `Stop` hook reports), or the last assistant message of a turn cut short.
+pub(crate) fn last_reply(path: &Path) -> Option<String> {
+    let mut reader = BufReader::new(std::fs::File::open(path).ok()?);
+    let mut line = Vec::new();
+    let mut last = None;
+    while reader.read_until(b'\n', &mut line).ok()? > 0 {
+        let reply = [&b"\"task_complete\""[..], b"\"assistant\""]
+            .iter()
+            .any(|m| memmem::find(&line, m).is_some())
+            .then(|| serde_json::from_slice::<ReplyRecord>(&line).ok())
+            .flatten()
+            .and_then(ReplyRecord::reply);
+        last = reply.or(last);
+        line.clear();
+    }
+    last
+}
+
+#[derive(Deserialize)]
+struct ReplyRecord {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    payload: ReplyPayload,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ReplyPayload {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    role: Option<String>,
+    content: Vec<ContentItem>,
+    last_agent_message: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ContentItem {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    text: Option<String>,
+}
+
+impl ReplyRecord {
+    fn reply(self) -> Option<String> {
+        let p = self.payload;
+        let text = match (self.kind.as_str(), p.kind.as_deref(), p.role.as_deref()) {
+            ("event_msg", Some("task_complete"), _) => p.last_agent_message?,
+            ("response_item", Some("message"), Some("assistant")) => p
+                .content
+                .into_iter()
+                .filter(|c| c.kind.as_deref() == Some("output_text"))
+                .filter_map(|c| c.text)
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => return None,
+        };
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_string())
+    }
+}

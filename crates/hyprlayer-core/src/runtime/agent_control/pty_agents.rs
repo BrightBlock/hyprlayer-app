@@ -28,7 +28,7 @@ use crate::terminal::screen::Screen;
 use crate::terminal::{PtySession, RingReader};
 
 pub(crate) const CLAUDE_ENGINE: &str = "claude-code";
-const CODEX_ENGINE: &str = "codex";
+pub(crate) const CODEX_ENGINE: &str = "codex";
 /// How long a resumed embedded codex gets to show its composer, past an update or hook prompt.
 const COMPOSER_WAIT: Duration = Duration::from_secs(600);
 const COMPOSER_POLL: Duration = Duration::from_millis(250);
