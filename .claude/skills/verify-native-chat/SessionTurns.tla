@@ -1,7 +1,7 @@
 ---------------------------- MODULE SessionTurns ----------------------------
 (* One composer session on claude: SessionService::send / respond_permission /
    interrupt, ClaudeDriver's inbox, write_loop and read_and_wait, the relay and
-   the forwarder actor, and one desktop's sessionStore. SKILL.md maps every
+   the forwarder actor, and one desktop's session store. SKILL.md maps every
    action to the code. *)
 EXTENDS Integers, Sequences, FiniteSets
 
@@ -102,7 +102,7 @@ Outcome(m, result, kept) ==
   /\ accepted' = IF result = "ok" THEN accepted \cup {m} ELSE accepted
   /\ failed' = IF result = "err" \/ (result = "gone" /\ ~kept) THEN failed \cup {m} ELSE failed
 
-(* ---- the desktop's sends: deliverMessage (direct) and steerMessage ---- *)
+(* ---- the desktop's sends: deliver_message (direct) and steer_message ---- *)
 
 \* A first send, or a chip handed back on an exit or relaunch, flushed once the view is idle.
 \* Both keep a chip until the echo (a direct send's is unechoed, with its optimistic row);
@@ -366,8 +366,8 @@ Relay ==
      \* on Exited the relay removes the driver from the registry and ends: later broadcasts reach no one
      /\ live' = IF ev[1] = "exited" THEN FALSE ELSE live
      /\ bus' = IF ev[1] = "exited" THEN <<>> ELSE Tail(bus)
-     \* reduceEvent; on exited, expirePendingPrompts and endStream; handedBackBy on exited/relaunched
-     \* settleAnsweredPrompt: a tool's result decides its open card and resumes the turn
+     \* apply_event; on exited, expire_pending_prompts and end_stream; handed_back_by on exited/relaunched
+     \* settle_answered_prompt: a tool's result decides its open card and resumes the turn
      /\ streaming' = CASE ev[1] \in {"echo", "ask"} -> TRUE
                       [] ev[1] = "toolResult" /\ ev[2] \in vOpen -> TRUE
                       [] ev[1] \in {"turnDone", "exited"} -> FALSE
@@ -415,9 +415,9 @@ RelayResend ==
 
 \* A tail read refolds the log: list_turns re-sends the stored asks open_request_ids
 \* (pending_requests) names, even when their results lie outside the page, and
-\* settleUnwaitedAsks closes every other one.
+\* settle_unwaited_asks closes every other one.
 \* The attach's reply says whether the forwarder's turn is open (turn_started_at); the view
-\* shows it working unless an ask parks it, as restoredView does.
+\* shows it working unless an ask parks it, as restored_view does.
 ClientReload ==
   /\ vLive /\ live
   /\ vOpen' = pending \cap stored
@@ -426,11 +426,11 @@ ClientReload ==
                  vLive, clicked, chip, sends, accepted, failed, delivered,
                  interrupts, droppedStop>>
 
-\* The desktop window reloads: its view refolds from the log (open asks as in ClientReload; an
-\* ended session expires its asks) and reattaches if the session is live. Queued, steered and
-\* unechoed sends were kept in localStorage, come back with the fold, and settleFolded hands back
-\* those an exit it missed dropped (the Relay's exited step does the same when the exit reaches
-\* the reloaded view).
+\* The app relaunches, or the tab closes and reopens: its view refolds from the log (open asks as
+\* in ClientReload; an ended session expires its asks) and reattaches if the session is live.
+\* Queued, steered and unechoed sends were kept in native-unsent.json (kept.rs), come back with
+\* the fold, and settle_folded hands back those an exit it missed dropped (the Relay's exited
+\* step does the same when the exit reaches the reloaded view).
 ClientRestart ==
   /\ restarts < MaxRestarts
   /\ restarts' = restarts + 1
@@ -528,7 +528,7 @@ ResolvedOnce == \A r \in Asks : resolves[r] <= 1
 InterruptHonored == ~droppedStop
 
 \* After an interrupt, a live session settles idle: no turn, no held echo, and no ask that would
-\* make the composer queue your next message instead of sending it (isBusy).
+\* make the composer queue your next message instead of sending it (is_busy).
 InterruptSafe ==
   (Quiet /\ interrupts > 0 /\ alive) =>
     /\ ~inTurn /\ ~streaming /\ ~dBusy /\ waiting = {} /\ vOpen = {}
