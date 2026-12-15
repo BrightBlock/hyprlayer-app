@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The windows builder image's GPUI desktop packaging entrypoint: signs what compile-native.sh left in /stage and
-# packs the installer into /out. It runs in its own container, the only one given the signing credentials, so
+# The windows builder image's GPUI desktop packaging entrypoint: signs what `cargo xtask build windows` compiled
+# into /stage and packs the installer into /out. It runs in its own container, the only one given the signing credentials, so
 # no dependency's build script can read them.
 set -euo pipefail
 

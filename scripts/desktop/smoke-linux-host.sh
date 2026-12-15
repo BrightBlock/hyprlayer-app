@@ -1,5 +1,5 @@
 #!/bin/sh
-# One distro's leg of scripts/desktop/smoke-linux.sh: packages in /pkg, results in /out.
+# One distro's leg of `cargo xtask smoke-linux` (xtask/src/smoke.rs): packages in /pkg, results in /out.
 set -eu
 
 : "${VERSION:?}" "${DEB:?}" "${RPM:?}" "${AUR:?}" "${PACKAGE:?}" "${LIB_DIR:?}" "${BIN:?}" "${COMPAT_BIN:?}" "${IDENTIFIER:?}"

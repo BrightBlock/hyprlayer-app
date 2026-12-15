@@ -1,5 +1,5 @@
 # Keep this BOM-less script ASCII for PowerShell 5.1.
-# One phase of scripts/builders/smoke/windows.sh, run on the Windows host.
+# One phase of `cargo xtask smoke-windows` (xtask/src/windows.rs), run on the Windows host.
 param(
   [Parameter(Mandatory = $true)][string]$Phase,
   [string]$Setup = '',
