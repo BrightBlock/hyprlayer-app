@@ -6,6 +6,7 @@ mod cleanup;
 mod cmd;
 mod compat;
 mod config;
+mod dev_install;
 mod files;
 mod gate;
 mod git;
@@ -67,6 +68,9 @@ cargo xtask [--dry-run] <command>
       Installs a Linux build's packages on clean distro containers and checks each.
   smoke-windows <setup.exe> <hyprlayer-server.exe> [--publisher <name>] [--out <dir>], or smoke-windows --check
       Installs, launches and uninstalls the desktop on the Windows test host, then puts back what was there.
+  dev-install [--ref <ref>] [--force] [--no-fetch] [--no-version-suffix] [--remote <ssh-host>]...
+              [--restart-when-idle] [--server-only] [--uninstall]
+      Builds and installs Hyprlayer Dev from origin/main beside the release (`cargo xtask dev-install --help`).
   setup-mac-signing [--help] ...
       One-time setup of headless signing on the releasing Mac.
   lint [--root <repo>]
@@ -127,6 +131,8 @@ const VALUED: &[&str] = &[
     "--identifier",
     "--data-dir",
     "--version",
+    "--ref",
+    "--remote",
 ];
 
 impl Args {
@@ -215,6 +221,8 @@ fn run(raw: Vec<String>) -> Result<()> {
             println!("{}", setup::HELP);
         } else if command == "stage-server" {
             println!("{}", stage::HELP);
+        } else if command == "dev-install" {
+            println!("{}", dev_install::HELP);
         } else {
             println!("{HELP}{}", config::vars_help());
         }
@@ -240,6 +248,57 @@ fn run(raw: Vec<String>) -> Result<()> {
                 std::process::exit(1)
             }
         };
+    }
+    if command == "stage-server" {
+        args.only(&[
+            "--triple",
+            "--identifier",
+            "--data-dir",
+            "--version",
+            "--force",
+            "--from-head",
+        ])?;
+        args.at_most(1)?;
+        return stage::run(
+            &root,
+            &stage::Options {
+                triple: args
+                    .value("--triple")
+                    .unwrap_or_else(|| stage::LINUX_TRIPLE.into()),
+                identifier: args.value("--identifier"),
+                data_dir: args.value("--data-dir").map(PathBuf::from),
+                version: args.value("--version"),
+                force: args.has("--force"),
+                from_head: args.has("--from-head"),
+            },
+        );
+    }
+    if command == "dev-install" {
+        args.only(&[
+            "--ref",
+            "--force",
+            "--no-fetch",
+            "--no-version-suffix",
+            "--remote",
+            "--restart-when-idle",
+            "--server-only",
+            "--uninstall",
+            "--gpui",
+        ])?;
+        args.at_most(1)?;
+        return dev_install::run(
+            &root,
+            &dev_install::Options {
+                git_ref: args.value("--ref").unwrap_or_else(|| "origin/main".into()),
+                force: args.has("--force"),
+                fetch: !args.has("--no-fetch"),
+                version_suffix: !args.has("--no-version-suffix"),
+                remotes: args.values("--remote"),
+                restart_when_idle: args.has("--restart-when-idle"),
+                server_only: args.has("--server-only"),
+                uninstall: args.has("--uninstall"),
+            },
+        );
     }
     let config = Config::new(&root);
     config.load_env()?;
@@ -359,30 +418,6 @@ fn run(raw: Vec<String>) -> Result<()> {
                 true => gate::here(&root),
                 false => gate::run(&config, args.has("--force")),
             }
-        }
-        "stage-server" => {
-            args.only(&[
-                "--triple",
-                "--identifier",
-                "--data-dir",
-                "--version",
-                "--force",
-                "--from-head",
-            ])?;
-            args.at_most(1)?;
-            stage::run(
-                &root,
-                &stage::Options {
-                    triple: args
-                        .value("--triple")
-                        .unwrap_or_else(|| stage::LINUX_TRIPLE.into()),
-                    identifier: args.value("--identifier"),
-                    data_dir: args.value("--data-dir").map(PathBuf::from),
-                    version: args.value("--version"),
-                    force: args.has("--force"),
-                    from_head: args.has("--from-head"),
-                },
-            )
         }
         "retract" => {
             args.only(&["--skip", "--yes", "--fixtures"])?;
