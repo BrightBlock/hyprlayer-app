@@ -145,13 +145,10 @@ leg keeps named volumes for its cargo target dir, registry and `~/.cache`, so a 
 after the first rebuilds only the workspace crates. After changing a Dockerfile's pinned
 versions, rebuild it with `docker build --no-cache` so its downloads run again.
 
-`cargo xtask stage-server` runs the Linux image's second
-entrypoint, which builds only `hyprlayer-server` against the same volumes. Because
-trees other than a release tag then build into `/target`, both entrypoints hold a
-lock on it for the whole run and extract with `tar --touch`: cargo judges workspace
+Every release tree builds into the same `/target`, so the Linux entrypoint holds a
+lock on it for the whole run and extracts with `tar --touch`: cargo judges workspace
 crates by source mtime, and a tarball's commit-time mtimes could otherwise pass
-another tree's build off as current. So a staged Linux dev server starts from the
-release's compiled dependencies.
+another tree's build off as current.
 
 **Windows compile runs natively on Windows.** gpui compiles its HLSL shaders with
 `fxc.exe`, which exists only on Windows, so `cargo xtask build windows` does not compile in

@@ -20,18 +20,18 @@ pub fn setup(root: &Path) -> Result<()> {
             .read()
             .unwrap_or_default()
     };
-    let zig = match env("ZIG").map(PathBuf::from) {
-        Some(zig) => zig,
-        None if version(Path::new("zig")) == pin => PathBuf::from("zig"),
-        None => {
-            let dir = mise_zig_dir(&pin).with_context(|| {
-                format!("Zig {pin} (mise.toml's pin) is not installed: ZIG is unset, no Zig {pin} is on PATH, and mise has none or is not found. Run `mise install zig@{pin}`, or set ZIG")
-            })?;
-            let bin = if dir.join("bin/zig").exists() {
-                dir.join("bin")
-            } else {
-                dir
-            };
+    // mise's own install of the pin before a bare `zig`: a mise shim on PATH picks its version from the
+    // mise.toml of the dir it runs in, and a build script runs zig from its target dir, which for dev-install's
+    // clone is outside any mise.toml, so the shim would run mise's global Zig there.
+    let installed = mise_zig_dir(&pin)
+        .map(|dir| match dir.join("bin/zig").exists() {
+            true => dir.join("bin"),
+            false => dir,
+        })
+        .filter(|bin| bin.join("zig").exists() || bin.join("zig.exe").exists());
+    let zig = match (env("ZIG").map(PathBuf::from), installed) {
+        (Some(zig), _) => zig,
+        (None, Some(bin)) => {
             let path = crate::config::env_os("PATH").unwrap_or_default();
             let joined = std::env::join_paths(
                 std::iter::once(bin.clone()).chain(std::env::split_paths(&path)),
@@ -39,6 +39,10 @@ pub fn setup(root: &Path) -> Result<()> {
             crate::config::set_env("PATH", joined);
             bin.join("zig")
         }
+        (None, None) if version(Path::new("zig")) == pin => PathBuf::from("zig"),
+        (None, None) => bail!(
+            "Zig {pin} (mise.toml's pin) is not installed: ZIG is unset, no Zig {pin} is on PATH, and mise has none or is not found. Run `mise install zig@{pin}`, or set ZIG"
+        ),
     };
     if version(&zig) != pin {
         bail!("{} is not Zig {pin}", zig.display());

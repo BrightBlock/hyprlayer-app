@@ -56,6 +56,5 @@ ENV PKG_CONFIG_ALLOW_CROSS=1 \
     CFLAGS_x86_64_unknown_linux_gnu=--sysroot=/sysroot \
     AR_x86_64_unknown_linux_gnu=x86_64-linux-gnu-ar
 
-COPY build-server.sh /usr/local/bin/hyprlayer-build-server
 COPY build-desktop.sh /usr/local/bin/hyprlayer-build-desktop
 ENTRYPOINT ["bash", "/usr/local/bin/hyprlayer-build-desktop"]

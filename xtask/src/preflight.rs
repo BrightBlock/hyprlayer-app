@@ -609,7 +609,7 @@ fn check_cache(ctx: &Ctx) -> Check {
                 dir.display()
             ),
             format!(
-                "remove that dir (cargo xtask stage-server put it there): rm -rf '{}'",
+                "remove that dir, a local build that would shadow the release's server: rm -rf '{}'",
                 dir.display()
             ),
         )

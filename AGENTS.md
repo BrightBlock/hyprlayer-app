@@ -50,8 +50,8 @@ A new scenario, or one that starts covering a new area, adds its lines to `affec
 **Docker: the Linux test host for tests, the Mac's Docker Desktop for release builds.** The gate, the
 container tier (`scripts/e2e.sh containers`), the verify skill's `container.sh` and `win-clippy` use the test host's
 Docker. `eval "$(scripts/remote-host.sh env)"` points `docker` at it (x86_64) for the shell; `container.sh`
-does it itself. `cargo xtask build <linux|windows>`, `cargo xtask smoke-linux`, and `cargo xtask stage-server`'s
-Linux build use the Mac's local Docker Desktop (arm64, cross-compiling). The Windows release leg is the exception:
+does it itself. `cargo xtask build <linux|windows>` and `cargo xtask smoke-linux`
+use the Mac's local Docker Desktop (arm64, cross-compiling). The Windows release leg is the exception:
 it compiles natively on the Windows test host over ssh (so gpui's shaders come from
 fxc.exe) and only signs and packs in the container. With that host down the leg fails; nothing falls back to cargo-xwin.
 A `-v` bind mount names a path on that host, so `scripts/remote-host.sh sync` copies the tree there first: git's

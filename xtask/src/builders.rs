@@ -53,10 +53,10 @@ fn docker_platform() -> Result<String> {
 }
 
 /// A temporary dir, removed when this drops or a signal stops the run.
-pub struct TempDir(pub PathBuf, #[expect(dead_code)] crate::cleanup::OnExit);
+struct TempDir(PathBuf, #[expect(dead_code)] crate::cleanup::OnExit);
 
 impl TempDir {
-    pub fn new(what: &str) -> Result<Self> {
+    fn new(what: &str) -> Result<Self> {
         let dir =
             std::env::temp_dir().join(format!("hyprlayer-builder-{what}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -210,51 +210,6 @@ impl Run {
             _containers,
         })
     }
-}
-
-/// Builds the Linux hyprlayer-server alone from `tarball` into `out/hyprlayer-server-<triple>`, in the Linux
-/// builder with the release leg's warm volumes and glibc floor, and returns the version it built.
-pub fn linux_server(root: &Path, tarball: &Path, out: &Path) -> Result<String> {
-    let run = Run::prepare(root, Platform::Linux)?;
-    let input = TempDir::new("in")?;
-    std::fs::copy(tarball, input.0.join("hyprlayer-src.tgz"))
-        .with_context(|| format!("no source tarball at {}", tarball.display()))?;
-    std::fs::create_dir_all(out)?;
-    let out = std::fs::canonicalize(out)?;
-    let cache = |what: &str, at: &str| format!("hyprlayer-builder-linux-{what}:{at}");
-    let (built, log) = Cmd::new("docker")
-        .args([
-            "run",
-            "--rm",
-            "--init",
-            "--env",
-            "TINI_KILL_PROCESS_GROUP=1",
-        ])
-        .args(["--label", &run.label, "--platform", &run.docker])
-        .args(["--env", "CARGO_BUILD_JOBS"])
-        .args(["--volume", &volume(&input.0, "/in:ro")])
-        .args(["--volume", &volume(&out, "/out")])
-        .args(["--volume", &cache("target", "/target")])
-        .args(["--volume", &cache("cargo", "/usr/local/cargo/registry")])
-        .args(["--volume", &cache("cache", "/root/.cache")])
-        .args([
-            "--entrypoint",
-            "bash",
-            &run.image,
-            "/usr/local/bin/hyprlayer-build-server",
-        ])
-        .run_tee(None);
-    built.context(
-        "the hyprlayer-server build failed in the Linux builder container (output above)",
-    )?;
-    if dry_run() {
-        return Ok(String::new());
-    }
-    log.lines()
-        .filter_map(|l| l.trim_end().strip_prefix("SERVER_VERSION="))
-        .next_back()
-        .map(str::to_string)
-        .context("the Linux builder printed no SERVER_VERSION")
 }
 
 /// Renders each AUR package's .SRCINFO with Arch's makepkg, which only an Arch image has.
