@@ -25,6 +25,7 @@ pub struct Cmd {
     args: Vec<OsString>,
     dir: Option<PathBuf>,
     envs: Vec<(String, OsString)>,
+    removed: Vec<String>,
     stdin: Option<Vec<u8>>,
     secrets: Vec<String>,
     timeout: Option<Duration>,
@@ -37,6 +38,7 @@ impl Cmd {
             args: Vec::new(),
             dir: None,
             envs: Vec::new(),
+            removed: Vec::new(),
             stdin: None,
             secrets: Vec::new(),
             timeout: None,
@@ -64,6 +66,12 @@ impl Cmd {
 
     pub fn env(mut self, key: impl Into<String>, value: impl Into<OsString>) -> Self {
         self.envs.push((key.into(), value.into()));
+        self
+    }
+
+    /// Leaves `key` out of its environment, whatever xtask's own has.
+    pub fn env_remove(mut self, key: impl Into<String>) -> Self {
+        self.removed.push(key.into());
         self
     }
 
@@ -118,6 +126,9 @@ impl Cmd {
         if let Some(dir) = &self.dir {
             cmd.current_dir(dir);
         }
+        self.removed.iter().for_each(|k| {
+            cmd.env_remove(k);
+        });
         self.envs.iter().for_each(|(k, v)| {
             cmd.env(k, v);
         });

@@ -139,6 +139,71 @@ pub fn version_line(toml: &str) -> Option<&str> {
     })
 }
 
+/// Stamps build metadata `suffix` (`+dev.<count>.<sha>`) onto the server's and the desktop's versions, in their
+/// Cargo.toml and in Cargo.lock (the builds run --locked), and returns the desktop's new version. The server takes
+/// the same suffix so its remote slot never collides with the release's.
+pub fn stamp_dev(root: &Path, suffix: &str) -> Result<String> {
+    if !suffix.starts_with('+') {
+        bail!("'{suffix}' is not build metadata (+...)");
+    }
+    stamp(
+        root,
+        "hyprlayer-server",
+        "crates/hyprlayer-server/Cargo.toml",
+        suffix,
+    )?;
+    stamp(
+        root,
+        "hyprlayer-desktop",
+        "crates/hyprlayer-desktop/Cargo.toml",
+        suffix,
+    )
+}
+
+fn stamp(root: &Path, package: &str, manifest: &str, suffix: &str) -> Result<String> {
+    let path = root.join(manifest);
+    let text = std::fs::read_to_string(&path).with_context(|| format!("cannot read {manifest}"))?;
+    let base = version_line(&text)
+        .with_context(|| format!("{manifest} has no version line"))?
+        .split('+')
+        .next()
+        .unwrap_or_default();
+    let new = format!("{base}{suffix}");
+    let line = format!("version = \"{new}\"");
+    // The first version line is the [package] one.
+    let mut done = false;
+    let stamped = map_lines(&text, |l| match !done && l.starts_with("version = ") {
+        true => {
+            done = true;
+            line.clone()
+        }
+        false => l.to_string(),
+    });
+    let lock_path = root.join("Cargo.lock");
+    let lock = std::fs::read_to_string(&lock_path).context("cannot read Cargo.lock")?;
+    let name = format!("name = \"{package}\"");
+    let mut prev = String::new();
+    let locked = map_lines(&lock, |l| {
+        let out = match prev == name && l.starts_with("version = ") {
+            true => line.clone(),
+            false => l.to_string(),
+        };
+        prev = l.to_string();
+        out
+    });
+    if !locked.contains(&format!("{name}\n{line}\n")) {
+        bail!("Cargo.lock did not take {package} {new}");
+    }
+    std::fs::write(&path, stamped)?;
+    std::fs::write(&lock_path, locked)?;
+    Ok(new)
+}
+
+/// `text` with each line passed through `f`, keeping its line endings as \n.
+fn map_lines(text: &str, mut f: impl FnMut(&str) -> String) -> String {
+    text.lines().map(|l| f(l) + "\n").collect()
+}
+
 impl Ord for Version {
     fn cmp(&self, other: &Self) -> Ordering {
         self.key().cmp(&other.key())

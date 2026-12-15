@@ -161,7 +161,7 @@
 "scripts/gpui-fonts.py" = []
 "scripts/perf/*" = []
 "scripts/desktop/*" = []
-"scripts/dev-install*" = []
+"scripts/dev-install/*" = []
 "scripts/check-server-compat.golden.txt" = []
 "scripts/test-server-compat.sh" = []
 "scripts/builders/*" = []

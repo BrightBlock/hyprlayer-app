@@ -74,7 +74,7 @@ pub fn build(config: &Config, opts: &Options, timer: &mut Timer) -> Result<Built
             .find_map(|l| l.strip_prefix("host: "))
             .context("rustc -vV names no host")?
             .to_string();
-        // A dev version carries build metadata (dev-version.sh), which the release spellings refuse.
+        // A dev version carries build metadata (version::stamp_dev), which the release spellings refuse.
         let toml = std::fs::read_to_string(root.join("crates/hyprlayer-desktop/Cargo.toml"))?;
         (
             host,
