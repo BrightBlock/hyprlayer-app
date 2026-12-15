@@ -33,7 +33,8 @@ Tags are `v<version>`, continuing from the 0.9.x tags, and the newest one decide
 A point release of a candidate, `0.10.0-rc.3.1`, sorts between `rc.3` and `rc.4` and is an rc everywhere
 (deb `0.10.0~rc.3.1`, AUR `0.10.0rc3.1`); cut it by name: `cargo xtask release 0.10.0-rc.3.1`.
 
-`scripts/desktop/version.sh` owns these spellings and the asset names.
+`xtask/src/version.rs` owns these spellings and the asset names; `scripts/desktop/version.sh` repeats them
+for the builder containers, which have no xtask.
 
 A stable release writes `updates/latest.json`; a release candidate writes `updates/rc.json`. The app on
 the rc channel (Dev in the app) reads both and offers the greater, so stable never has to touch `rc.json`. Publishing
@@ -110,9 +111,9 @@ and `hyprlayer-desktop`, one `cargo nextest run` of hyprlayer-e2e's scenarios wi
 desktop's ssh sign-in (so it needs Docker), a `packaged` build check, and the GPUI E2E scenarios. Every check
 and test tier runs to the end whatever the others did (the nextest runs take `--no-fail-fast`), and the gate
 then fails naming each one that failed, so one attempt shows every failing test; only a build the tiers need
-stops it early. One gate runs per host at a time (`scripts/gate-lock.pl` shares the same lock): a second one
-exits at once
-with the running gate's pid; re-run it once that gate finishes. On the Mac the gate runs on the Linux test
+stops it early. One gate runs per host at a time, by an flock on
+`~/.cache/hyprlayer-release-gate.lock` (`cargo xtask gate --probe` asks whether it is free): a second one exits at
+once with the running gate's pid; re-run it once that gate finishes. On the Mac the gate runs on the Linux test
 host (`GATE_HOST=local` runs it here): xtask checks that host's gate lock is free, copies the tree there with
 rsync (git's tracked and unignored files, pruning the rest but the host's own builds) and runs `cargo xtask
 gate --here` over an ssh connection of its own, with keepalives. A pass is recorded per commit in `~/.cache/hyprlayer-release/gate/<sha>`, so a re-run or a resume
@@ -186,9 +187,28 @@ It needs Docker, the Windows build host reachable over ssh (`HL_WIN_BUILD_HOST`,
 release, its gate and its lint (`cargo xtask lint`) are Rust and shell.
 
 xtask drives everything outside the containers and the Windows hosts itself: the builder images, the
-containers, the ssh and scp to the Windows hosts, the checksums. The scripts inside the images
-(`scripts/builders/<platform>/`), the PowerShell halves on Windows (`compile-native.ps1`, `windows-host.ps1`)
-and the smoke test's in-container `smoke-linux-host.sh` stay as they are. The Windows ssh connections never share
+containers, the ssh and scp to the Windows hosts, the checksums, and the dev install (`cargo xtask
+dev-install`). No host-side release or deployment step is a script. The scripts left run where xtask does
+not:
+
+| Script | Runs | Why it stays a script |
+| --- | --- | --- |
+| `scripts/builders/linux/Dockerfile` | `docker build` on the Mac | the Linux builder image |
+| `scripts/builders/linux/build-desktop.sh` | the Linux builder container | its desktop entrypoint: compiles, packs the deb, rpm and AUR files |
+| `scripts/builders/windows/Dockerfile` | `docker build` on the Mac | the Windows packing image (jsign, NSIS), and `win-clippy`'s cargo-xwin |
+| `scripts/builders/windows/package-desktop.sh` | the Windows builder container | its entrypoint: signs and packs the installer, the only step given the signing credentials |
+| `scripts/builders/aur/Dockerfile` | `docker build` on the Mac | Arch's makepkg, which renders each `.SRCINFO` |
+| `scripts/desktop/compile.sh` | the Linux builder container | the two release `cargo build`s, run by `build-desktop.sh` |
+| `scripts/desktop/version.sh` | both builder containers | the version spellings and asset names, which `version.rs` holds on the host |
+| `scripts/desktop/render.sh` | both builder containers | fills the packaging templates from `names.env`, as `names.rs` does on the host |
+| `scripts/desktop/sign-windows.sh` | the Windows builder container | runs jsign against Azure Artifact Signing |
+| `scripts/desktop/windows-signing.sh` | the Windows builder container | whether the build signs, from the six signing variables (`legs.rs` checks the same on the host) |
+| `scripts/desktop/smoke-linux-host.sh` | each distro container of `smoke-linux` | installs, checks and launches the packages inside the container |
+| `scripts/builders/windows/compile-native.ps1` | the Windows build host, over ssh | the native compile, so gpui's shaders come from `fxc.exe` |
+| `scripts/builders/smoke/windows-host.ps1` | the Windows test host, over ssh | each phase of `smoke-windows`: install, launch, uninstall, restore |
+| `scripts/dev-install/windows.ps1` | the Windows machine `dev-install` runs on | the Start-menu shortcut's AUMID and the sweep of running processes, which need COM and CIM |
+
+The Windows ssh connections never share
 a ControlMaster, whose keepalives would come from another ssh. Whatever stops a run, a failure or SIGHUP,
 SIGINT or SIGTERM, it removes its containers (they carry a `hyprlayer-builder.run` label), kills its build
 on the Windows build host, deletes its temporary files, puts back the Windows test host's install, and locks

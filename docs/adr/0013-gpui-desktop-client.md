@@ -50,7 +50,7 @@ lost link never presents stale rows.
   `ai.brightblock.hyprlayer.dev`. A `packaged` build defaults to the release identifier
   `ai.brightblock.hyprlayer` (see "Packaged builds and updates"). Any other build takes
   `HYPRLAYER_DESKTOP_IDENTIFIER` at compile time as its default instead, which the dev install
-  (`dev-install-*.sh`) sets to `ai.brightblock.hyprlayer.main`.
+  (`cargo xtask dev-install`) sets to `ai.brightblock.hyprlayer.main`.
 - `--identifier`, `--profile-dir <dir>` (config, data and logs under `<dir>`) and
   `--attach <server-data-dir>` choose the profile. `--attach` connects to a running server and
   never spawns or replaces one.

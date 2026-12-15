@@ -8,7 +8,7 @@
 #     E2E_HOST=local runs it all here.
 #   scripts/e2e.sh containers [nextest args…]   # the --run-ignored container tier, on the Linux test host (its Docker)
 #   scripts/e2e.sh list
-#   scripts/e2e.sh check         # every line of affected.toml names a tracked file and real tests (pnpm lint)
+#   scripts/e2e.sh check         # every line of affected.toml names a tracked file and real tests (cargo xtask lint)
 #   scripts/e2e.sh server        # resolve (or build) the shared server and print its path
 # Scenario names and SHA dirs never hold whitespace, so word splitting them is safe.
 # shellcheck disable=SC2045,SC2046,SC2207

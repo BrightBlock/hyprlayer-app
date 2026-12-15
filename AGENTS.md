@@ -16,8 +16,8 @@ it. The release gate, `cargo xtask gate`, runs `fmt`, `clippy`, the E2E scenario
 run -p hyprlayer-e2e --run-ignored all` (adding the container tier and the desktop's ssh sign-in), a `packaged`
 desktop check, and the GPUI E2E scenarios. On macOS it runs on the Linux test host; `GATE_HOST=local` runs it here, which
 needs Docker and cargo-nextest 0.9.145+ (`brew install cargo-nextest`).
-One gate runs per host at a time: `cargo xtask gate` takes a lock (`scripts/gate-lock.pl` shares the same lock) and refuses a
-second while one holds it.
+One gate runs per host at a time: `cargo xtask gate` takes a lock and refuses a second while one holds it;
+`cargo xtask gate --probe` (and `scripts/remote-host.sh gate-probe`) asks whether it is free.
 
 **The desktop release is `cargo xtask`** (`xtask/`, out of the gate and never published): `cargo xtask preflight
 rc` checks everything a release needs in seconds, `cargo xtask release <rc|promote|patch|x.y.z>` cuts, gates,
@@ -26,7 +26,9 @@ each command instead of running it. It runs from a plain ssh session: signing us
 `cargo xtask setup-mac-signing` makes once, never the login keychain. Every signing or personal value (identity,
 notary key, website repo, authors) comes from the environment or `~/.config/hyprlayer-release/release.env`;
 none is written in the repo, and `cargo xtask lint` rejects identities, team ids, key files and personal
-emails in tracked files. No Node runs in the build, release or gate path. See `docs/RELEASING-desktop.md`.
+emails in tracked files. No Node runs in the build, release or gate path. Every host-side release and
+deployment step is an xtask command (`cargo xtask help`); the only scripts left run inside the builder
+containers or on the Windows hosts, listed in `docs/RELEASING-desktop.md`.
 
 **Lean testing** (the Mac and the test hosts are shared). Implementers run `scripts/e2e.sh affected`: it runs only
 the E2E and gpui scenarios the branch's own changes reach, per `crates/hyprlayer-e2e/affected.toml`, and any
@@ -48,8 +50,8 @@ A new scenario, or one that starts covering a new area, adds its lines to `affec
 **Docker: the Linux test host for tests, the Mac's Docker Desktop for release builds.** The gate, the
 container tier (`scripts/e2e.sh containers`), the verify skill's `container.sh` and `win-clippy` use the test host's
 Docker. `eval "$(scripts/remote-host.sh env)"` points `docker` at it (x86_64) for the shell; `container.sh`
-does it itself. `cargo xtask build <linux|windows>`, `cargo xtask smoke-linux`, and `stage-server-binary.sh`'s
-Linux build use the Mac's local Docker Desktop (arm64, cross-compiling). The Windows release leg is the exception:
+does it itself. `cargo xtask build <linux|windows>` and `cargo xtask smoke-linux`
+use the Mac's local Docker Desktop (arm64, cross-compiling). The Windows release leg is the exception:
 it compiles natively on the Windows test host over ssh (so gpui's shaders come from
 fxc.exe) and only signs and packs in the container. With that host down the leg fails; nothing falls back to cargo-xwin.
 A `-v` bind mount names a path on that host, so `scripts/remote-host.sh sync` copies the tree there first: git's
@@ -148,7 +150,7 @@ Under nextest a container test outside the `docker` test group in `.config/nexte
 panics: that group caps how many share the Docker VM.
 
 **Running it.** `cargo run -p hyprlayer-desktop --bin hyprlayer-native` (after building `hyprlayer-server`,
-or use `scripts/dev-install-{linux.sh,macos.sh,windows.ps1}` to install `Hyprlayer Dev`). For isolated live
+or `cargo xtask dev-install` to install `Hyprlayer Dev` from origin/main; `docs/DEVELOPMENT.md`). For isolated live
 verification against a container server, follow `.claude/skills/verify-hyprlayer/SKILL.md`.
 
 ### Merging
