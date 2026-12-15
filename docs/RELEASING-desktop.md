@@ -74,8 +74,8 @@ fetch, so a release that was cut but never published has to be resumed or discar
 - a server whose code changed since its `server-v` tag without a version bump, or a server version that is
   a release candidate.
 
-`changelog.json` needs an entry for the new version with a `summary` and at least one note. An entry is
-written the way Omarchy writes its releases:
+`changelog.json` needs an entry for the new version with a `summary` and at least one note. An entry has
+these parts:
 
 - `summary`: one or two sentences opening "This release …". The GitHub release, the website's
   `/releases/<version>` page and the Discord post lead with it.

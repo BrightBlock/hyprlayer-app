@@ -1,4 +1,4 @@
-//! The GitHub release body for a desktop release, laid out as Omarchy's are: changelog.json's summary, how to
+//! The GitHub release body for a desktop release: changelog.json's summary, how to
 //! upgrade and install, then its improvements and fixes (an entry from before the split lists its notes).
 
 use crate::names::Names;
