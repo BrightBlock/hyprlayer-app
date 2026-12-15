@@ -65,8 +65,4 @@ builds through the commit's own `cargo xtask build-macos --dev`, Linux and Windo
 with the two release builds `scripts/desktop/compile.sh` describes, and versions carry
 a `+dev.<count>.<sha>` stamp.
 
-To try a server change against an installed app before it ships, `cargo xtask
-stage-server` builds this tree's `hyprlayer-server` and seeds the app's server
-cache with it (`--help` lists the targets).
-
 See [RELEASING-desktop.md](RELEASING-desktop.md) for how releases and in-app updates are published.

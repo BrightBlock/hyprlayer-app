@@ -187,15 +187,14 @@ It needs Docker, the Windows build host reachable over ssh (`HL_WIN_BUILD_HOST`,
 release, its gate and its lint (`cargo xtask lint`) are Rust and shell.
 
 xtask drives everything outside the containers and the Windows hosts itself: the builder images, the
-containers, the ssh and scp to the Windows hosts, the checksums, the server stage (`cargo xtask
-stage-server`) and the dev install (`cargo xtask dev-install`). No host-side release or deployment step
-is a script. The scripts left run where xtask does not:
+containers, the ssh and scp to the Windows hosts, the checksums, and the dev install (`cargo xtask
+dev-install`). No host-side release or deployment step is a script. The scripts left run where xtask does
+not:
 
 | Script | Runs | Why it stays a script |
 | --- | --- | --- |
 | `scripts/builders/linux/Dockerfile` | `docker build` on the Mac | the Linux builder image |
 | `scripts/builders/linux/build-desktop.sh` | the Linux builder container | its desktop entrypoint: compiles, packs the deb, rpm and AUR files |
-| `scripts/builders/linux/build-server.sh` | the Linux builder container | its server-only entrypoint, for `stage-server` |
 | `scripts/builders/windows/Dockerfile` | `docker build` on the Mac | the Windows packing image (jsign, NSIS), and `win-clippy`'s cargo-xwin |
 | `scripts/builders/windows/package-desktop.sh` | the Windows builder container | its entrypoint: signs and packs the installer, the only step given the signing credentials |
 | `scripts/builders/aur/Dockerfile` | `docker build` on the Mac | Arch's makepkg, which renders each `.SRCINFO` |
