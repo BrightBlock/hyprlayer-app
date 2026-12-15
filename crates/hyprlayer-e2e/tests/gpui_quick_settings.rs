@@ -62,7 +62,13 @@ fn counted(d: &Value) -> bool {
         .is_some_and(|m| m.contains(" agent") && m.contains(" skill"))
 }
 
-/// The links as the golden pins them; Workshop's counts follow the CLI's bundle, so only their shape.
+fn versioned(meta: &Value) -> bool {
+    meta.as_str()
+        .is_some_and(|m| m.starts_with(|c: char| c.is_ascii_digit()) && m.contains('.'))
+}
+
+/// The links as the golden pins them; Workshop's counts follow the CLI's bundle, and What's new
+/// names the build's version, which every release cut moves, so only their shape.
 fn links(d: &Value) -> Value {
     let rows = qs(d)["links"].as_array().cloned().unwrap_or_default();
     Value::Array(
@@ -71,6 +77,13 @@ fn links(d: &Value) -> Value {
                 if l["to"] == json!("workshop") {
                     l["meta"] = json!(if counted(d) {
                         "<agents> · <skills>"
+                    } else {
+                        "?"
+                    });
+                }
+                if l["to"] == json!("whats-new") {
+                    l["meta"] = json!(if versioned(&l["meta"]) {
+                        "<version>"
                     } else {
                         "?"
                     });

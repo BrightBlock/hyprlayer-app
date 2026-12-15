@@ -43,7 +43,7 @@
               },
               {
                 "enabled": true,
-                "meta": "0.10.0-rc.3.2",
+                "meta": "<version>",
                 "to": "whats-new"
               },
               {
