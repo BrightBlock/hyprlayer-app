@@ -30,42 +30,43 @@ cd ~/code/your-repo && hyprlayer thoughts init
 "Hyprlayer Dev" is a release-profile build of `origin/main` (the GPUI desktop in
 `crates/hyprlayer-desktop`) that installs beside the released app under its own
 identifier (`ai.brightblock.hyprlayer.main`) — its own database, settings and
-launcher entry, so the two never collide. It needs no checkout: anyone with
-access to this repo can run it straight from GitHub, where `gh` supplies the
-auth.
+launcher entry, so the two never collide. Run it from any checkout of this repo:
 
 ```sh
-bash <(gh api repos/BrightBlock/hyprlayer-app/contents/scripts/dev-install-linux.sh \
-         -H 'Accept: application/vnd.github.raw')     # macos: dev-install-macos.sh
+gh repo clone BrightBlock/hyprlayer-app && cd hyprlayer-app   # once, if you have no checkout
+cargo xtask dev-install
 ```
 
-```powershell
-& ([scriptblock]::Create((gh api repos/BrightBlock/hyprlayer-app/contents/scripts/dev-install-windows.ps1 -H 'Accept: application/vnd.github.raw' | Out-String)))
-```
-
-It builds in a throwaway clone under the cache dir, so it can run while you have
-uncommitted work. Rerun the same command to update (it no-ops if `main` has not
-moved); pass `--uninstall` / `-Uninstall` to remove it, `--help` for the rest of
-the flags. Prerequisites are git, cargo and Zig — no Node, pnpm, or signing
+It builds in its own clone under the cache dir (`~/.cache/hyprlayer-dev/src`,
+`%USERPROFILE%\.hyprlayer-dev\src` on Windows), cloned from the checkout you run it in
+and fetching from its origin, so it can run while you have uncommitted work. Rerun the
+same command to update (it no-ops if `main` has not moved); pass `--uninstall` to remove
+it, `--ref <ref>` to build something else, and `cargo xtask dev-install --help` for the
+rest of the flags. Prerequisites are git, cargo and Zig — no Node, pnpm, or signing
 credentials.
 
 `--remote <ssh-host>` (Linux and macOS) also puts the same commit's server on a
-Linux host as that host's server for the dev profile. The host runs
-`dev-install-linux.sh --server-only`, which builds and installs only
-`~/.local/bin/hyprlayer-server`. The host's ssh alias must pin the dev profile.
+Linux host as that host's server for the dev profile. The host fetches the commit
+into its own build clone and runs `cargo xtask dev-install --server-only`, which builds
+and installs only `~/.local/bin/hyprlayer-server`. The host's ssh alias must pin the
+dev profile.
 
 | Platform | Installs |
 | --- | --- |
-| Linux | `~/.local/lib/hyprlayer-dev/` (the app and its server), a `Hyprlayer-Dev` link in `~/.local/bin`, a launcher entry and icons. Window class `Hyprlayer-Dev`. |
+| Linux | `~/.local/lib/hyprlayer-dev/` (the app and its server), a `Hyprlayer-Dev` link in `~/.local/bin`, a launcher entry and icons. Window class `Hyprlayer-Debug-main`. |
 | macOS | `~/Applications/Hyprlayer Dev.app`, signed ad hoc, bundle id `ai.brightblock.hyprlayer.main`, built for this Mac's arch |
-| Windows | `%LOCALAPPDATA%\Programs\Hyprlayer-Dev\`, a "Hyprlayer Dev" Start-menu shortcut and the AUMID `ai.brightblock.hyprlayer.main` |
+| Windows | `%LOCALAPPDATA%\Programs\Hyprlayer-Dev\`, a "Hyprlayer Dev" Start-menu shortcut and the AUMID `ai.brightblock.hyprlayer.main` (`scripts/dev-install/windows.ps1` makes the shortcut) |
 
 It is a build without the `packaged` feature, so it never checks for updates and
 never updates the server on its own. The build bakes in the profile through
 `HYPRLAYER_DESKTOP_IDENTIFIER`. Every name comes from
 `packaging/desktop/names.dev.env`, read over the release's `names.env`. macOS
-builds through `cargo xtask build-macos --dev`, Linux through
-`scripts/desktop/compile.sh`, and versions carry a `+dev.<count>.<sha>` stamp
-(`scripts/desktop/dev-version.sh`).
+builds through the commit's own `cargo xtask build-macos --dev`, Linux and Windows
+with the two release builds `scripts/desktop/compile.sh` describes, and versions carry
+a `+dev.<count>.<sha>` stamp.
+
+To try a server change against an installed app before it ships, `cargo xtask
+stage-server` builds this tree's `hyprlayer-server` and seeds the app's server
+cache with it (`--help` lists the targets).
 
 See [RELEASING-desktop.md](RELEASING-desktop.md) for how releases and in-app updates are published.

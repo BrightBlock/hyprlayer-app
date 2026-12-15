@@ -128,8 +128,7 @@ nothing on Linux self-installs — see below.
 
 ## Build containers
 
-`cargo xtask build <linux|windows>` (and `scripts/builders/run.sh <windows|linux> <source.tgz> <out-dir>`)
-uses Docker containers on the Mac for Linux cross-compilation and Windows signing/packaging.
+`cargo xtask build <linux|windows>` uses Docker containers on the Mac for Linux cross-compilation and Windows signing/packaging.
 Neither container holds a Git credential or the updater signing key.
 
 | Leg | Image (`scripts/builders/`) | Produces |
@@ -138,7 +137,7 @@ Neither container holds a Git credential or the updater signing key.
 | Linux | `linux/`: `rust:<version>-slim-bookworm` with an amd64 bookworm sysroot, `nfpm`, and Zig 0.16.0 | the `.deb`, the `.rpm`, `hyprlayer-server-x86_64-unknown-linux-gnu`, `aur/` and `aur-server/` |
 
 `rust-toolchain.toml` pins Rust, so rustup fetches that toolchain on a host's first build
-and `xtask`/`run.sh` passes that version as `RUST_VERSION`, so all three legs compile with
+and xtask passes that version as `RUST_VERSION`, so all three legs compile with
 the same toolchain. Bump `rust-toolchain.toml` and the Dockerfiles' default `RUST_VERSION`
 when a new stable ships. Zig, which builds `crates/ghostty-vt`, is pinned twice: `mise.toml`
 for local builds, and each Dockerfile by version and checksum, so bump them together. Each
@@ -146,17 +145,16 @@ leg keeps named volumes for its cargo target dir, registry and `~/.cache`, so a 
 after the first rebuilds only the workspace crates. After changing a Dockerfile's pinned
 versions, rebuild it with `docker build --no-cache` so its downloads run again.
 
-`run.sh linux <source.tgz> <out-dir> --server-only` runs the image's second
+`cargo xtask stage-server` runs the Linux image's second
 entrypoint, which builds only `hyprlayer-server` against the same volumes. Because
 trees other than a release tag then build into `/target`, both entrypoints hold a
 lock on it for the whole run and extract with `tar --touch`: cargo judges workspace
 crates by source mtime, and a tarball's commit-time mtimes could otherwise pass
-another tree's build off as current. `scripts/stage-server-binary.sh` uses it for
-the Linux dev server, so a stage starts from the release's compiled dependencies.
+another tree's build off as current. So a staged Linux dev server starts from the
+release's compiled dependencies.
 
 **Windows compile runs natively on Windows.** gpui compiles its HLSL shaders with
-`fxc.exe`, which exists only on Windows, so `cargo xtask build windows` (and `scripts/builders/run.sh windows`,
-through `scripts/builders/windows/compile-native.sh`) does not compile in
+`fxc.exe`, which exists only on Windows, so `cargo xtask build windows` does not compile in
 the container. It copies the source tarball to the Windows build host over ssh, runs `compile-native.ps1` there (the release build
 `scripts/desktop/compile.sh` describes, with the same features, `--locked`, the static CRT and mise.toml's
 Zig), and copies `hyprlayer-native.exe` and `hyprlayer-server.exe` back into the stage dir, checking each
@@ -182,7 +180,7 @@ keeps two builds from overlapping. Besides the test host's setup below, the host
 - About 15 GB free on `C:` for the target dir.
 
 **Linux.** `mmdebstrap --variant=extract` unpacks the sysroot without running
-anything. Debian's `makepkg` fails on these PKGBUILDs, so `run.sh` renders each
+anything. Debian's `makepkg` fails on these PKGBUILDs, so xtask renders each
 `.SRCINFO` with Arch's, in a two-second amd64 step (`scripts/builders/aur/`).
 
 ### Smoke tests (`--smoke`)
