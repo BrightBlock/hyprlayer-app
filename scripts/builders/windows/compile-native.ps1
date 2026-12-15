@@ -1,6 +1,6 @@
-# Runs on the Windows build host, driven over ssh by compile-native.sh: compiles the GPUI desktop and
-# hyprlayer-server in release from the source tarball beside it, as scripts/desktop/compile.sh does elsewhere, and
-# leaves both exes in out\. A native build lets gpui's build script compile the HLSL with fxc.exe, as upstream does.
+# Runs on the Windows build host, driven over ssh by `cargo xtask build windows` (xtask/src/windows.rs): compiles
+# the GPUI desktop and hyprlayer-server in release from the source tarball beside it, as scripts/desktop/compile.sh
+# does in the Linux builder, and leaves both exes in out\. A native build lets gpui's build script compile the HLSL with fxc.exe, as upstream does.
 param([string]$Features = 'packaged', [switch]$NoFeatures, [string]$Jobs = '')
 $ProgressPreference = 'SilentlyContinue'
 
@@ -21,7 +21,7 @@ function Check($what) { if ($LASTEXITCODE) { Die "$what failed (exit $LASTEXITCO
 trap { Die "$_" }
 
 # An ssh client that goes away leaves this process running, waiting for the lock or building:
-# compile-native.sh kills the tree by this pid.
+# xtask kills the tree by this pid.
 Set-Content $pidFile $PID
 
 # One build at a time in the target dir; the handle closes when this process exits.
