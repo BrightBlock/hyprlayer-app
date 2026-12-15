@@ -407,7 +407,12 @@ fn run(raw: Vec<String>) -> Result<()> {
                 (here, test_host) => test_host || (!here && gate::remote()),
             };
             match test_host {
-                true => gate::TestHost::from_env()?.probe(),
+                true => {
+                    let host = gate::TestHost::from_env()?;
+                    host.probe()?;
+                    println!("gate-lock: free on {}", host.host);
+                    Ok(())
+                }
                 false => gate::probe_here(),
             }
         }
