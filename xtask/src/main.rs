@@ -24,7 +24,6 @@ mod retract;
 mod setup;
 mod site;
 mod smoke;
-mod stage;
 mod ui;
 mod unit_tests;
 mod version;
@@ -61,9 +60,6 @@ cargo xtask [--dry-run] <command>
   build <linux|windows> [--features <list>] [--out <dir>]
       Builds that platform's desktop packages from HEAD in its builder container; Windows compiles on the
       Windows build host over ssh first.
-  stage-server [--triple <triple>] [--identifier <id> | --data-dir <dir>] [--version <v>] [--force] [--from-head]
-      Builds hyprlayer-server from the working tree and seeds the client's server cache with it
-      (`cargo xtask stage-server --help`).
   smoke-linux <packages-dir> [--out <dir>]
       Installs a Linux build's packages on clean distro containers and checks each.
   smoke-windows <setup.exe> <hyprlayer-server.exe> [--publisher <name>] [--out <dir>], or smoke-windows --check
@@ -127,10 +123,6 @@ const VALUED: &[&str] = &[
     "--root",
     "--since",
     "--publisher",
-    "--triple",
-    "--identifier",
-    "--data-dir",
-    "--version",
     "--ref",
     "--remote",
 ];
@@ -219,8 +211,6 @@ fn run(raw: Vec<String>) -> Result<()> {
     if command == "help" || args.has("--help") || args.has("-h") {
         if command == "setup-mac-signing" {
             println!("{}", setup::HELP);
-        } else if command == "stage-server" {
-            println!("{}", stage::HELP);
         } else if command == "dev-install" {
             println!("{}", dev_install::HELP);
         } else {
@@ -248,30 +238,6 @@ fn run(raw: Vec<String>) -> Result<()> {
                 std::process::exit(1)
             }
         };
-    }
-    if command == "stage-server" {
-        args.only(&[
-            "--triple",
-            "--identifier",
-            "--data-dir",
-            "--version",
-            "--force",
-            "--from-head",
-        ])?;
-        args.at_most(1)?;
-        return stage::run(
-            &root,
-            &stage::Options {
-                triple: args
-                    .value("--triple")
-                    .unwrap_or_else(|| stage::LINUX_TRIPLE.into()),
-                identifier: args.value("--identifier"),
-                data_dir: args.value("--data-dir").map(PathBuf::from),
-                version: args.value("--version"),
-                force: args.has("--force"),
-                from_head: args.has("--from-head"),
-            },
-        );
     }
     if command == "dev-install" {
         args.only(&[

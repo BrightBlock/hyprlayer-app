@@ -7,12 +7,14 @@ use crate::cmd::{Cmd, dry_run};
 use crate::config::{env, home};
 use crate::files;
 use crate::names::Names;
-use crate::stage::{DEV_IDENTIFIER as APP_ID, LINUX_TRIPLE, host_triple, install_executable};
 use crate::ui;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
 const ORIGIN_SLUG: &str = "BrightBlock/hyprlayer-app";
+/// The dev install's profile, which names.dev.env must pin.
+const APP_ID: &str = "ai.brightblock.hyprlayer.main";
+const LINUX_TRIPLE: &str = "x86_64-unknown-linux-gnu";
 const WINDOWS_TRIPLE: &str = "x86_64-pc-windows-msvc";
 
 pub const HELP: &str = "\
@@ -131,6 +133,30 @@ struct Commit {
     short: String,
     count: String,
     subject: String,
+}
+
+fn host_triple() -> Result<String> {
+    Cmd::new("rustc")
+        .arg("-vV")
+        .read()?
+        .lines()
+        .find_map(|l| l.strip_prefix("host: ").map(str::to_string))
+        .context("could not read the host triple from `rustc -vV`")
+}
+
+/// Copies `from` to `to` as an executable, through a rename, so a running copy is never written into.
+fn install_executable(from: &Path, to: &Path) -> Result<()> {
+    if let Some(dir) = to.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = PathBuf::from(format!("{}.tmp", to.display()));
+    std::fs::copy(from, &tmp).with_context(|| format!("cannot write {}", tmp.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+    }
+    std::fs::rename(&tmp, to).with_context(|| format!("cannot replace {}", to.display()))
 }
 
 fn git(src: &Path) -> Cmd {
