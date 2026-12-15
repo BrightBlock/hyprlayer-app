@@ -101,6 +101,22 @@
         },
         {
           "evidence": {
+            "groups": [
+              {
+                "notes": 3,
+                "title": "Improvements"
+              },
+              {
+                "notes": 1,
+                "title": "Fixes"
+              }
+            ]
+          },
+          "guard": "About lists them under Improvements and Fixes",
+          "ok": true
+        },
+        {
+          "evidence": {
             "releaseNotes": null
           },
           "guard": "the next visit leaves them out",

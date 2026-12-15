@@ -116,12 +116,19 @@ fn notes_card(entry: &ReleaseNotes, cx: &App) -> impl IntoElement + use<> {
                 summary,
                 cx,
             ))
-            .child(
+            .children(entry.groups().into_iter().map(|(title, notes)| {
                 div()
                     .flex()
                     .flex_col()
                     .gap(zpx(2.0))
-                    .children(entry.notes.iter().map(|note| {
+                    .children(title.map(|title| {
+                        div()
+                            .pt(zpx(6.0))
+                            .typed(Type::Label)
+                            .text_color(t.ink_dim)
+                            .child(title)
+                    }))
+                    .children(notes.iter().map(|note| {
                         div()
                             .flex()
                             .gap(zpx(8.0))
@@ -129,8 +136,8 @@ fn notes_card(entry: &ReleaseNotes, cx: &App) -> impl IntoElement + use<> {
                             .text_color(t.ink_dim)
                             .child(div().flex_none().child("•"))
                             .child(div().min_w_0().child(note.clone()))
-                    })),
-            ),
+                    }))
+            })),
     )
 }
 
@@ -170,7 +177,11 @@ impl Tab for About {
         json!({
             "hyprlayer": self.hyprlayer.read(cx).dump(cx),
             "updates": updates::dump(self.ctx.updates.read(cx)),
-            "releaseNotes": self.notes_shown.filter(|shown| *shown).and(self.release_notes(cx)).map(|e| json!({ "version": e.version, "notes": e.notes.len() })),
+            "releaseNotes": self.notes_shown.filter(|shown| *shown).and(self.release_notes(cx)).map(|e| json!({
+                "version": e.version,
+                "notes": e.all_notes().len(),
+                "groups": e.groups().iter().map(|(title, notes)| json!({ "title": title, "notes": notes.len() })).collect::<Vec<_>>(),
+            })),
         })
     }
 }

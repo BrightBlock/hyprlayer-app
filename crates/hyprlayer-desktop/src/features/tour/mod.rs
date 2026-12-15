@@ -745,8 +745,9 @@ impl Tour {
                 "shown": self.release_notes_shown().map(|e| json!({
                     "label": view::release_label(e),
                     "summary": e.summary,
-                    "notes": e.notes.iter().take(release_notes::SHOWN_NOTES).collect::<Vec<_>>(),
-                    "seeAll": e.notes.len() > release_notes::SHOWN_NOTES,
+                    "title": e.title(),
+                    "notes": e.all_notes().into_iter().take(release_notes::SHOWN_NOTES).collect::<Vec<_>>(),
+                    "seeAll": e.all_notes().len() > release_notes::SHOWN_NOTES,
                 })),
             },
             "decided": self.decided,

@@ -1102,11 +1102,10 @@ impl Tour {
     fn render_release_card(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let entry = self.release_notes_shown()?.clone();
         let t = tokens(cx);
-        let title = if entry.summary.is_empty() {
-            format!("Hyprlayer {}", entry.version)
-        } else {
-            entry.summary.clone()
-        };
+        let title = Some(entry.title())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| format!("Hyprlayer {}", entry.version));
+        let all = entry.all_notes();
         let header = div()
             .flex()
             .items_center()
@@ -1154,7 +1153,7 @@ impl Tour {
                     .text_color(t.ink)
                     .child(title),
             );
-        let notes = entry.notes.iter().take(SHOWN_NOTES).map(|note| {
+        let notes = all.iter().take(SHOWN_NOTES).map(|note| {
             div()
                 .flex()
                 .gap(zpx(8.0))
@@ -1164,9 +1163,9 @@ impl Tour {
                 .typed(Type::Ui)
                 .text_color(t.ink_2)
                 .child(div().flex_none().text_color(t.ink_dim).child("•"))
-                .child(div().min_w_0().child(note.clone()))
+                .child(div().min_w_0().child(note.to_string()))
         });
-        let see_all = (entry.notes.len() > SHOWN_NOTES).then(|| {
+        let see_all = (all.len() > SHOWN_NOTES).then(|| {
             let nav = self.nav.clone();
             tracked(
                 "release-notes-all",
@@ -1214,7 +1213,7 @@ impl Tour {
                     }))
                     .child(header)
                     .child(card_body("release-notes-body").child(heading).when(
-                        !entry.notes.is_empty(),
+                        !all.is_empty(),
                         |el| {
                             el.child(
                                 div()

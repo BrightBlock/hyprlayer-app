@@ -37,6 +37,14 @@ struct Entry {
     summary: String,
     #[serde(default)]
     notes: Vec<String>,
+    #[serde(default)]
+    headline: String,
+    #[serde(default)]
+    accent: String,
+    #[serde(default)]
+    improvements: Vec<String>,
+    #[serde(default)]
+    fixes: Vec<String>,
 }
 
 impl From<Entry> for ReleaseNotes {
@@ -46,6 +54,10 @@ impl From<Entry> for ReleaseNotes {
             date: e.date,
             summary: e.summary,
             notes: e.notes,
+            headline: e.headline,
+            accent: e.accent,
+            improvements: e.improvements,
+            fixes: e.fixes,
         }
     }
 }
