@@ -485,7 +485,7 @@ fn check_changelog(ctx: &Ctx) -> Check {
         (false, Some(_), _) => fail(
             "changelog",
             format!("{new}'s draft at {} is incomplete", draft_path.display()),
-            "fill in its \"summary\" and \"notes\", or delete it to draft again",
+            "fill in its \"summary\", \"headline\", \"accent\", \"improvements\", \"fixes\" and \"notes\", or delete it to draft again",
         ),
         (false, None, Some(at)) => warn(
             "changelog",

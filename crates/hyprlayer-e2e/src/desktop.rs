@@ -44,8 +44,25 @@ pub fn release(version: &str, summary: &str, notes: &[&str]) -> Release {
             date: "2026-12-03".into(),
             summary: summary.into(),
             notes: notes.iter().map(|n| n.to_string()).collect(),
+            ..ReleaseNotes::default()
         }),
     }
+}
+
+/// A release whose notes are split into improvements and fixes; `notes` holds both, as the changelog does.
+pub fn release_split(
+    version: &str,
+    summary: &str,
+    improvements: &[&str],
+    fixes: &[&str],
+) -> Release {
+    let owned = |notes: &[&str]| notes.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    let mut split = release(version, summary, &[improvements, fixes].concat());
+    if let Some(notes) = split.notes.as_mut() {
+        notes.improvements = owned(improvements);
+        notes.fixes = owned(fixes);
+    }
+    split
 }
 
 /// An ssh for the desktop that reaches nothing and asks nothing of the user's `~/.ssh`;

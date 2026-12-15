@@ -23,7 +23,7 @@ pub fn notes_to_show(
     seen: Option<&str>,
     stored_before: bool,
 ) -> Option<ReleaseNotes> {
-    let entry = entry.filter(|e| !e.summary.is_empty() || !e.notes.is_empty())?;
+    let entry = entry.filter(|e| !e.summary.is_empty() || !e.all_notes().is_empty())?;
     match seen {
         None => stored_before.then(|| entry.clone()),
         Some(seen) => compare_versions(&entry.version, seen)

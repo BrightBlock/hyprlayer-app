@@ -4,6 +4,11 @@
 //! Headless, the draft passes; at a terminal the cut stops for its review. A later run for the same version
 //! reuses the draft when HEAD is the commit it was drafted from, and drafts again when main moved, since the
 //! kept one does not cover the new commits. A dry run prints a draft and writes nothing.
+//!
+//! An entry is `summary` (a paragraph opening "This release"), `headline` and `accent` (the link-preview card's
+//! two lines, which the app's card also titles itself with), `improvements` and `fixes`, and `notes`: the two
+//! lists as one, which the website, the update manifest and older apps read. Entries from before the split have
+//! only `summary` and `notes`.
 
 use anyhow::{Context, Result, anyhow, bail};
 use indexmap::IndexMap;
@@ -13,7 +18,13 @@ use std::path::{Path, PathBuf};
 const TIMEOUT_SECS: u64 = 180;
 const ATTEMPTS: usize = 2;
 const MAX_LOG_CHARS: usize = 300_000;
-const MAX_SUMMARY_WORDS: usize = 15;
+const MAX_SUMMARY_WORDS: usize = 60;
+const MAX_SUMMARY_SENTENCES: usize = 2;
+const SUMMARY_OPENING: &str = "This release";
+/// What fits one line of the 1200px card at its 88px type.
+const MAX_CARD_LINE_CHARS: usize = 24;
+const MAX_LINES: usize = 20;
+const MAX_LINE_WORDS: usize = 30;
 
 pub struct Options<'a> {
     pub version: &'a str,
@@ -52,16 +63,54 @@ fn words(summary: &str) -> usize {
     summary.split_whitespace().count()
 }
 
-fn complete(entry: &Entry) -> bool {
-    !text(field(entry, "summary")).is_empty() && !bullets(field(entry, "notes")).is_empty()
+fn sentences(summary: &str) -> usize {
+    summary
+        .split_inclusive(['.', '!', '?'])
+        .filter(|s| s.trim_end().ends_with(['.', '!', '?']))
+        .count()
 }
 
+/// The keys an entry carries besides its version and date, in the order they are written.
+const KEYS: &[&str] = &[
+    "summary",
+    "headline",
+    "accent",
+    "improvements",
+    "fixes",
+    "notes",
+];
+
+/// The split lists, as one: what `notes` must hold when an entry has them.
+fn split_notes(entry: &Entry) -> Vec<String> {
+    [
+        bullets(field(entry, "improvements")),
+        bullets(field(entry, "fixes")),
+    ]
+    .concat()
+}
+
+fn split(entry: &Entry) -> bool {
+    !split_notes(entry).is_empty()
+}
+
+fn complete(entry: &Entry) -> bool {
+    !text(field(entry, "summary")).is_empty()
+        && !bullets(field(entry, "notes")).is_empty()
+        && (!split(entry) || bullets(field(entry, "notes")) == split_notes(entry))
+}
+
+/// The entry's own fields, trimmed, without its date; a field it lacks stays out.
 fn plain(entry: &Entry) -> Entry {
-    IndexMap::from_iter([
-        ("version".to_string(), field(entry, "version").clone()),
-        ("summary".to_string(), json!(text(field(entry, "summary")))),
-        ("notes".to_string(), json!(bullets(field(entry, "notes")))),
-    ])
+    std::iter::once(("version".to_string(), field(entry, "version").clone()))
+        .chain(
+            KEYS.iter()
+                .filter(|k| entry.contains_key(**k))
+                .map(|k| match field(entry, k) {
+                    list @ Value::Array(_) => (k.to_string(), json!(bullets(list))),
+                    one => (k.to_string(), json!(text(one))),
+                }),
+        )
+        .collect()
 }
 
 fn pretty(value: &impl serde::Serialize) -> String {
@@ -261,11 +310,16 @@ fn commits(root: &Path, since: &str) -> Result<String> {
 }
 
 fn prompt(root: &Path, opts: &Options, others: &[Entry], candidates: &[Entry]) -> Result<String> {
-    let examples: Vec<Entry> = others
+    let usable: Vec<&Entry> = others
         .iter()
         .filter(|e| complete(e) && !candidates.contains(e))
+        .collect();
+    let examples: Vec<Entry> = usable
+        .iter()
+        .filter(|e| split(e))
+        .chain(usable.iter().filter(|e| !split(e)))
         .take(2)
-        .map(plain)
+        .map(|e| plain(e))
         .collect();
     let version = opts.version;
     let source = if opts.promote {
@@ -294,18 +348,29 @@ release channels or going back from the candidate to the older version.
     Ok(format!(
         r#"{source}
 
-Reply with JSON only, no code fence and no other text: {{"summary": "...", "notes": ["..."]}}
+Reply with JSON only, no code fence and no other text:
+{{"summary": "...", "headline": "...", "accent": "...", "improvements": ["..."], "fixes": ["..."]}}
 
 Rules:
 - Only what a user of the app would notice: new features, visible fixes, and setup steps people must do.
 - Leave out refactors, tests, CI, release scripts, signing, validation and documentation changes.
 - Claim nothing the source does not say.
 - No internal names a user never sees, such as UI frameworks, crates or code identifiers.
-- "summary" is one sentence of at most {MAX_SUMMARY_WORDS} words.
-- "notes" holds 2 to 6 short bullets.
+- No author credits, @mentions, pull request or issue numbers.
+- "summary" is one or two sentences, at most {MAX_SUMMARY_WORDS} words, that open with "{SUMMARY_OPENING}" and
+  say what the release brings, e.g. "{SUMMARY_OPENING} makes Hyprlayer a native desktop app, ...".
+- "headline" and "accent" are the two lines of the release's link-preview card, read as one sentence: "headline"
+  starts it and "accent" ends it, with a period, e.g. "Hyprlayer is now" and "a native desktop app.". Each is at
+  most {MAX_CARD_LINE_CHARS} characters, and together they name the release's biggest change.
+- "improvements" lists what is new or better, "fixes" what was broken and now works. Each is a short line that
+  starts with a verb in the imperative ("Add ...", "Show ...", "Keep ...", "Fix ...", "Stop ..."), at most
+  {MAX_LINE_WORDS} words, with no period at the end. Either list may be empty.
+- Between them, at most {MAX_LINES} lines; a reply with more is rejected. Most releases need far fewer. When
+  there is more to say, keep the changes most users notice and drop the smallest, rather than packing several
+  changes into one line.
 - Plain English in the voice of the examples. No marketing words.
 - If nothing in the source is user-facing, reply with
-  {{"summary": "Maintenance release.", "notes": ["No changes you should notice."]}}
+  {{"summary": "{SUMMARY_OPENING} is maintenance only, with no changes you should notice.", "headline": "Hyprlayer", "accent": "kept current.", "improvements": ["Keep the app current with no changes you should notice"], "fixes": []}}
 
 Entries from earlier releases, as examples of the voice. Do not repeat their content:
 <examples>
@@ -315,7 +380,95 @@ Entries from earlier releases, as examples of the voice. Do not repeat their con
     ))
 }
 
-fn parse(reply: &str) -> Result<(String, Vec<String>)> {
+/// A drafted entry's fields, checked.
+#[derive(Clone)]
+struct Drafted {
+    summary: String,
+    headline: String,
+    accent: String,
+    improvements: Vec<String>,
+    fixes: Vec<String>,
+}
+
+impl Drafted {
+    fn of(json: &Value) -> Self {
+        Self {
+            summary: text(&json["summary"]),
+            headline: text(&json["headline"]),
+            accent: text(&json["accent"]),
+            improvements: bullets(&json["improvements"]),
+            fixes: bullets(&json["fixes"]),
+        }
+    }
+
+    fn check(&self) -> Result<()> {
+        let summary = &self.summary;
+        if !summary.starts_with(SUMMARY_OPENING) {
+            bail!("the summary does not open with \"{SUMMARY_OPENING}\"");
+        }
+        if words(summary) > MAX_SUMMARY_WORDS {
+            bail!(
+                "the summary has {} words, over {MAX_SUMMARY_WORDS}",
+                words(summary)
+            );
+        }
+        if sentences(summary) > MAX_SUMMARY_SENTENCES {
+            bail!(
+                "the summary has {} sentences, over {MAX_SUMMARY_SENTENCES}",
+                sentences(summary)
+            );
+        }
+        [("headline", &self.headline), ("accent", &self.accent)]
+            .into_iter()
+            .try_for_each(|(name, line)| match line.chars().count() {
+                0 => bail!("the {name} is empty"),
+                n if n > MAX_CARD_LINE_CHARS => {
+                    bail!("the {name} has {n} characters, over {MAX_CARD_LINE_CHARS}")
+                }
+                _ => Ok(()),
+            })?;
+        let lines = self.lines();
+        match lines.len() {
+            0 => bail!("there are no improvements or fixes"),
+            n if n > MAX_LINES => bail!("there are {n} improvements and fixes, over {MAX_LINES}"),
+            _ => {}
+        }
+        let credit = regex::Regex::new(r"(^|\s)@\w|#\d+\b").expect("a valid pattern");
+        lines.iter().try_for_each(|line| match () {
+            _ if words(line) > MAX_LINE_WORDS => {
+                bail!(
+                    "\"{line}\" has {} words, over {MAX_LINE_WORDS}",
+                    words(line)
+                )
+            }
+            _ if !line.starts_with(|c: char| c.is_uppercase()) => {
+                bail!("\"{line}\" does not start with a capitalized verb")
+            }
+            _ if credit.is_match(line) => {
+                bail!("\"{line}\" credits an author or names a pull request")
+            }
+            _ => Ok(()),
+        })
+    }
+
+    fn lines(&self) -> Vec<String> {
+        [self.improvements.clone(), self.fixes.clone()].concat()
+    }
+
+    fn entry(&self, version: &str) -> Entry {
+        IndexMap::from_iter([
+            ("version".to_string(), json!(version)),
+            ("summary".to_string(), json!(self.summary)),
+            ("headline".to_string(), json!(self.headline)),
+            ("accent".to_string(), json!(self.accent)),
+            ("improvements".to_string(), json!(self.improvements)),
+            ("fixes".to_string(), json!(self.fixes)),
+            ("notes".to_string(), json!(self.lines())),
+        ])
+    }
+}
+
+fn parse(reply: &str) -> Result<Drafted> {
     let trimmed = reply.trim();
     let unfenced = trimmed
         .strip_prefix("```json")
@@ -323,21 +476,9 @@ fn parse(reply: &str) -> Result<(String, Vec<String>)> {
         .unwrap_or(trimmed);
     let unfenced = unfenced.trim_suffix("```").trim();
     let json: Value = serde_json::from_str(unfenced).map_err(|e| anyhow!("{e}"))?;
-    let summary = text(&json["summary"]);
-    let notes = bullets(&json["notes"]);
-    if summary.is_empty() {
-        bail!("the summary is empty");
-    }
-    if words(&summary) > MAX_SUMMARY_WORDS {
-        bail!(
-            "the summary has {} words, over {MAX_SUMMARY_WORDS}",
-            words(&summary)
-        );
-    }
-    if notes.is_empty() {
-        bail!("there are no notes");
-    }
-    Ok((summary, notes))
+    let drafted = Drafted::of(&json);
+    drafted.check()?;
+    Ok(drafted)
 }
 
 fn model() -> String {
@@ -421,12 +562,7 @@ fn ask_claude(input: &str) -> Result<String> {
     Ok(stdout)
 }
 
-fn draft(
-    root: &Path,
-    opts: &Options,
-    others: &[Entry],
-    candidates: &[Entry],
-) -> Result<(String, Vec<String>)> {
+fn draft(root: &Path, opts: &Options, others: &[Entry], candidates: &[Entry]) -> Result<Drafted> {
     if opts.promote && candidates.is_empty() {
         bail!(
             "changelog.json has no {}-rc.N entries to condense",
@@ -439,14 +575,27 @@ fn draft(
         opts.version,
         model()
     );
+    let mut rejected: Option<String> = None;
     for attempt in 1.. {
-        let reply = ask_claude(&input)?;
+        // A retry shows claude its rejected reply and why, so it fixes that rather than drafting blind again.
+        let asked = match &rejected {
+            Some(why) => format!("{input}\n\n{why}"),
+            None => input.clone(),
+        };
+        let reply = ask_claude(&asked)?;
         match parse(&reply) {
             Ok(drafted) => return Ok(drafted),
             Err(e) if attempt == ATTEMPTS => {
                 bail!("claude's reply was rejected: {e}\n{}", reply.trim())
             }
-            Err(e) => eprintln!("! claude's reply was rejected ({e}): asking again"),
+            Err(e) => {
+                eprintln!("! claude's reply was rejected ({e}): asking again");
+                rejected = Some(format!(
+                    "Your previous reply was rejected because {e}. Fix that, keep the rules above, and reply with \
+                     the whole JSON again. It was:\n<rejected>\n{}\n</rejected>",
+                    reply.trim()
+                ));
+            }
         }
     }
     unreachable!()
@@ -471,21 +620,25 @@ pub fn ensure(root: &Path, opts: &Options) -> Result<Prepared> {
     let show = |entry: &Entry| println!("{}", pretty(&plain(entry)));
 
     if opts.dry_run {
-        let (summary, notes) = draft(root, opts, &changelog.others, &candidates)?;
-        show(&entry_of(version, summary, notes));
+        let drafted = draft(root, opts, &changelog.others, &candidates)?;
+        show(&drafted.entry(version));
         return Ok(Prepared::InTree);
     }
     match &changelog.existing {
         Some(entry) if complete(entry) => {
-            if words(&text(field(entry, "summary"))) > MAX_SUMMARY_WORDS {
-                eprintln!("  ⚠ summary >{MAX_SUMMARY_WORDS} words: it renders in a narrow card.");
+            if text(field(entry, "headline")).is_empty() {
+                eprintln!(
+                    "  ⚠ no \"headline\": the app's card is titled with the summary, and a stable release gets no \
+                     link-preview card of its own."
+                );
             }
             println!("✓ changelog.json has the {version} entry");
             return Ok(Prepared::InTree);
         }
         Some(_) => bail!(
-            "changelog.json's {version} entry needs a \"summary\" and at least one \"notes\" bullet: finish it, \
-             or remove it to have claude draft one, then re-run: {}",
+            "changelog.json's {version} entry needs a \"summary\" and at least one \"notes\" bullet, and its \
+             \"notes\" must be its \"improvements\" then its \"fixes\" when it has them: finish it, or remove it to \
+             have claude draft one, then re-run: {}",
             opts.rerun
         ),
         None => {}
@@ -503,8 +656,9 @@ pub fn ensure(root: &Path, opts: &Options) -> Result<Prepared> {
             return Ok(Prepared::Draft(kept.entry));
         }
         Some(kept) if kept.commit == head => bail!(
-            "the {version} draft at {} needs a \"summary\" and at least one \"notes\" bullet: finish it, or \
-             delete it to have claude draft again, then re-run: {}",
+            "the {version} draft at {} needs a \"summary\" and at least one \"notes\" bullet, its \"notes\" being \
+             its \"improvements\" then its \"fixes\": finish it, or delete it to have claude draft again, then \
+             re-run: {}",
             path.display(),
             opts.rerun
         ),
@@ -529,35 +683,45 @@ pub fn ensure(root: &Path, opts: &Options) -> Result<Prepared> {
             opts.rerun
         );
     }
-    // Without a draft, the stub a human fills in: blank, or for a promote the candidates' own notes.
+    // Without a draft, the stub a human fills in: blank, or for a promote the candidates' own lists. A
+    // candidate from before the split has only notes, which go under improvements for the human to sort.
     let fallback = || {
-        let summary = candidates
-            .last()
-            .map(|e| text(field(e, "summary")))
-            .unwrap_or_default();
-        let mut notes: Vec<String> = Vec::new();
-        candidates
-            .iter()
-            .flat_map(|e| bullets(field(e, "notes")))
-            .for_each(|n| {
-                if !notes.contains(&n) {
-                    notes.push(n)
-                }
-            });
-        (summary, notes)
+        let gather = |key: &str| {
+            candidates
+                .iter()
+                .flat_map(|e| match (key, split(e)) {
+                    ("improvements", false) => bullets(field(e, "notes")),
+                    _ => bullets(field(e, key)),
+                })
+                .fold(Vec::new(), |mut seen: Vec<String>, n| {
+                    if !seen.contains(&n) {
+                        seen.push(n)
+                    }
+                    seen
+                })
+        };
+        let improvements = gather("improvements");
+        Drafted {
+            summary: candidates
+                .last()
+                .map(|e| text(field(e, "summary")))
+                .unwrap_or_default(),
+            headline: String::new(),
+            accent: String::new(),
+            improvements: match improvements.is_empty() {
+                true => vec![String::new()],
+                false => improvements,
+            },
+            fixes: gather("fixes"),
+        }
     };
-    let (summary, notes) = match &drafted {
+    let drafted_fields = match &drafted {
         Ok(d) => d.clone(),
         Err(_) => fallback(),
     };
-    let notes = if notes.is_empty() {
-        vec![String::new()]
-    } else {
-        notes
-    };
     let kept = Draft {
         commit: head,
-        entry: entry_of(version, summary, notes),
+        entry: drafted_fields.entry(version),
     };
     let path = kept.save(root, version)?;
     match drafted {
@@ -581,19 +745,12 @@ pub fn ensure(root: &Path, opts: &Options) -> Result<Prepared> {
         Err(e) => {
             eprintln!("! no AI draft: {e:#}");
             bail!(
-                "the {version} entry is missing: write its \"summary\" ({MAX_SUMMARY_WORDS} words at most) and at least \
-                 one \"notes\" bullet, both user-facing, in {} (or in changelog.json), then re-run: {}",
+                "the {version} entry is missing: write its \"summary\" (\"{SUMMARY_OPENING} ...\", {MAX_SUMMARY_WORDS} \
+                 words at most), \"headline\" and \"accent\", its \"improvements\" and \"fixes\", and \"notes\" as \
+                 the two lists in that order, all user-facing, in {} (or in changelog.json), then re-run: {}",
                 path.display(),
                 opts.rerun
             )
         }
     }
-}
-
-fn entry_of(version: &str, summary: String, notes: Vec<String>) -> Entry {
-    IndexMap::from_iter([
-        ("version".to_string(), json!(version)),
-        ("summary".to_string(), json!(summary)),
-        ("notes".to_string(), json!(notes)),
-    ])
 }

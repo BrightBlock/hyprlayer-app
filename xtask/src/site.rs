@@ -145,3 +145,65 @@ pub fn clone(repo: &str, dir: &Path, full: bool) -> Result<()> {
     };
     cmd.run()
 }
+
+/// Chrome or Chromium for the card: CHROME, one on PATH, or macOS's own app.
+fn chrome() -> Option<String> {
+    let mac = [
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    ];
+    env("CHROME")
+        .or_else(|| {
+            ["chromium", "google-chrome", "chromium-browser"]
+                .into_iter()
+                .find(|p| crate::cmd::have(p))
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            mac.into_iter()
+                .find(|p| Path::new(p).is_file())
+                .map(str::to_string)
+        })
+}
+
+/// The stable release's link-preview card, `public/og/releases/<version>.png`, rendered in the website clone by
+/// its own `scripts/og/release-card.sh`, so it ships in the same push as the page. A card already there is kept,
+/// so a re-run commits nothing new. Without a browser, or if the render fails, it warns and the page falls back
+/// to the site's default image.
+pub fn release_card(site: &Path, version: &str, headline: &str, accent: &str) {
+    let card = site.join(format!("public/og/releases/{version}.png"));
+    let script = site.join("scripts/og/release-card.sh");
+    if card.exists() {
+        ui::ok(format!("the website has {version}'s card already"));
+        return;
+    }
+    if !script.is_file() {
+        ui::warn(format!(
+            "the website has no scripts/og/release-card.sh: {version}'s page previews with the default image"
+        ));
+        return;
+    }
+    let Some(chrome) = chrome() else {
+        ui::warn(format!(
+            "no Chrome or Chromium (set CHROME to one): {version}'s page previews with the default image"
+        ));
+        return;
+    };
+    let rendered = Cmd::new("bash")
+        .arg(&script)
+        .args([version, headline, accent])
+        .env("CHROME", &chrome)
+        .read();
+    match rendered {
+        Ok(_) if card.is_file() => ui::ok(format!("rendered {version}'s card")),
+        result => {
+            let _ = std::fs::remove_file(&card);
+            ui::warn(format!(
+                "{version}'s card did not render ({}): its page previews with the default image",
+                result
+                    .err()
+                    .map_or("no image written".into(), |e| format!("{e:#}"))
+            ));
+        }
+    }
+}

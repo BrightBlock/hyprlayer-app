@@ -67,6 +67,11 @@ pub const VARS: &[Var] = &[
         what: "that author's address; git's user.email without it",
     },
     Var {
+        name: "HYPRLAYER_DISCORD_WEBHOOK_URL",
+        need: Need::Optional,
+        what: "the Discord #announcements webhook a stable release posts to (a secret: keep it in release.env, mode 600); without it the publish prints the post to paste",
+    },
+    Var {
         name: "HYPRLAYER_UPDATER_KEY_PATH",
         need: Need::Optional,
         what: "the updater's minisign key file (default <config dir>/hyprlayer_updater.key); or the key itself in HYPRLAYER_UPDATER_KEY (password in HYPRLAYER_UPDATER_KEY_PASSWORD)",

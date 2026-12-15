@@ -9,7 +9,7 @@ use gpui::AppContext as _;
 use hyprlayer_client::client_identity::LEGACY_CLIENT_ID;
 use hyprlayer_desktop::features::tour::release_notes::{self, Release};
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{RELEASE_NOTES_FILE, Shell, page, painted, release};
+use hyprlayer_e2e::desktop::{RELEASE_NOTES_FILE, Shell, page, painted, release, release_split};
 use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json};
 use hyprlayer_ui::track::Tracker;
@@ -20,17 +20,17 @@ const RC1: &str = "1.4.0-rc.1";
 const RC2: &str = "1.4.0-rc.2";
 const FINAL: &str = "1.4.0";
 
-/// More notes than the card shows, so See all changes has something to add.
+/// More notes than the card shows, so See all changes has something to add, split so About groups them.
 fn rc1() -> Release {
-    release(
+    release_split(
         RC1,
         "The first release candidate.",
         &[
             "Release candidates arrive first.",
             "Settings shows which channel this device follows.",
             "Updates install themselves on macOS and Windows.",
-            "Linux shows the command for your package manager.",
         ],
+        &["Linux shows the command for your package manager."],
     )
 }
 
@@ -289,6 +289,17 @@ fn gpui_whats_new() {
                 || d["shell"]["settings"]["page"]["releaseNotes"]["notes"]
                     == json!(entry.notes.len())),
         json!({ "seenVersion": notes(&d)["seenVersion"] }),
+    );
+    let groups = &d["shell"]["settings"]["page"]["releaseNotes"]["groups"];
+    j.guard(
+        "About lists them under Improvements and Fixes",
+        !more
+            || *groups
+                == json!([
+                    { "title": "Improvements", "notes": entry.improvements.len() },
+                    { "title": "Fixes", "notes": entry.fixes.len() },
+                ]),
+        json!({ "groups": groups }),
     );
     if more {
         shell.chord("nav.back");

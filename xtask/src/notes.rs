@@ -1,17 +1,14 @@
-//! The GitHub release body for a desktop release: changelog.json's entry, then how to install each asset.
+//! The GitHub release body for a desktop release: changelog.json's summary, how to
+//! upgrade and install, then its improvements and fixes (an entry from before the split lists its notes).
 
 use crate::names::Names;
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-fn entry_text(entry: Option<&Value>) -> (String, Vec<String>) {
-    let summary = entry
-        .and_then(|e| e["summary"].as_str())
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
-    let notes = entry
-        .and_then(|e| e["notes"].as_array())
+fn list(entry: Option<&Value>, key: &str) -> Vec<String> {
+    entry
+        .and_then(|e| e[key].as_array())
         .map(|notes| {
             notes
                 .iter()
@@ -22,8 +19,23 @@ fn entry_text(entry: Option<&Value>) -> (String, Vec<String>) {
                 .filter(|n| !n.is_empty())
                 .collect()
         })
-        .unwrap_or_default();
-    (summary, notes)
+        .unwrap_or_default()
+}
+
+/// The body's `## <title>` sections: Improvements and Fixes, or one Changes for an unsplit entry.
+fn sections(entry: Option<&Value>) -> Vec<(&'static str, Vec<String>)> {
+    let split = [
+        ("Improvements", list(entry, "improvements")),
+        ("Fixes", list(entry, "fixes")),
+    ];
+    let sections: Vec<_> = match split.iter().all(|(_, notes)| notes.is_empty()) {
+        true => vec![("Changes", list(entry, "notes"))],
+        false => split.into(),
+    };
+    sections
+        .into_iter()
+        .filter(|(_, notes)| !notes.is_empty())
+        .collect()
 }
 
 pub fn render(
@@ -40,26 +52,26 @@ pub fn render(
     let entry = changelog["versions"]
         .as_array()
         .and_then(|vs| vs.iter().find(|v| v["version"].as_str() == Some(version)));
-    let (summary, notes) = entry_text(entry);
-    if summary.is_empty() && notes.is_empty() {
+    let summary = entry
+        .and_then(|e| e["summary"].as_str())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let sections = sections(entry);
+    if summary.is_empty() && sections.is_empty() {
         bail!("changelog.json has no summary or notes for {version}");
     }
     let rc = version.contains("-rc.");
 
-    let mut out = vec!["## What's new".to_string()];
+    let mut out: Vec<String> = Vec::new();
     if !summary.is_empty() {
-        out.extend(["".into(), summary]);
-    }
-    if !notes.is_empty() {
-        out.push(String::new());
-        out.extend(notes.iter().map(|n| format!("- {n}")));
+        out.extend([summary, String::new()]);
     }
     if rc {
         out.extend([
-            String::new(),
             "This is a release candidate. On macOS and Windows it updates to the next stable release; to get \
              release candidates instead, pick the Dev channel in Settings → General → Updates."
                 .into(),
+            String::new(),
         ]);
     }
 
@@ -100,15 +112,18 @@ pub fn render(
             ways.join(", ")
         ));
     }
+    out.push(
+        "You can upgrade on macOS and Windows in the app. Linux installs belong to your package manager, so \
+         update them the usual way (`paru -Syu`, `apt`, `dnf`)."
+            .into(),
+    );
     if !install.is_empty() {
-        out.extend(["".into(), "## Install".into(), "".into()]);
+        out.extend(["".into(), "Install on a new machine:".into(), "".into()]);
         out.extend(install);
-        out.extend([
-            String::new(),
-            "macOS and Windows update in the app. Linux installs belong to your package manager, so update \
-             them the usual way (`paru -Syu`, `apt`, `dnf`)."
-                .into(),
-        ]);
     }
+    sections.into_iter().for_each(|(title, notes)| {
+        out.extend(["".into(), format!("## {title}"), "".into()]);
+        out.extend(notes.iter().map(|n| format!("- {n}")));
+    });
     Ok(out.join("\n"))
 }
