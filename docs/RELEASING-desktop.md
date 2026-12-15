@@ -74,9 +74,23 @@ fetch, so a release that was cut but never published has to be resumed or discar
 - a server whose code changed since its `server-v` tag without a version bump, or a server version that is
   a release candidate.
 
-`changelog.json` needs an entry for the new version with a `summary` and at least one note. When it lacks
-one, `cargo xtask changelog-entry` has `claude -p` draft it from the commit messages since the newest tag,
-with the two entries before it as examples. On `promote` it condenses the rc entries instead. The draft is
+`changelog.json` needs an entry for the new version with a `summary` and at least one note. An entry is
+written the way Omarchy writes its releases:
+
+- `summary`: one or two sentences opening "This release …". The GitHub release, the website's
+  `/releases/<version>` page and the Discord post lead with it.
+- `headline` and `accent`: the two lines of the release's link-preview card, read as one sentence
+  ("Hyprlayer is now" / "a native desktop app."), 24 characters each at most. The app's What's new card
+  is titled with them; an entry without them is titled with its summary.
+- `improvements` and `fixes`: short lines that start with a verb ("Add …", "Fix …", "Keep …"), with no
+  author credits or pull request numbers. Settings › About lists them under those two headings.
+- `notes`: the improvements, then the fixes, as one list. The website, the update manifest and older apps
+  read only this, so it stays; an entry from before the split has only `summary` and `notes`.
+
+When it lacks one, `cargo xtask changelog-entry` has `claude -p` draft it from the commit messages since the
+newest tag, with the two entries before it as examples (split ones first). A reply that breaks a rule (the
+summary's opening or length, a card line over 24 characters, more than 20 lines, a credit) is sent back to
+`claude` once with the reason, then rejected. On `promote` it condenses the rc entries instead. The draft is
 kept out of the tree, in `target/desktop-release/changelog/<version>.json` with the commit it was drafted
 from, and the cut inserts it into `changelog.json` only when it commits, as a new first entry with every
 other byte of the file left as it was. A run that stops before then (a failed gate, say) leaves the tree
@@ -84,7 +98,8 @@ clean, so `git pull --ff-only` works. The next run for the same version reuses t
 still its commit, and drafts again when main moved, since the kept one misses the new commits; the old one
 is moved to `<version>.json.old`. In a terminal the cut stops after a fresh draft: edit the kept file (or
 write the entry in `changelog.json` instead), then re-run. If `claude` fails there, the kept file is a blank
-stub to fill in (on `promote`, the newest rc's summary and every rc's notes). `claude` is found on PATH, or
+stub to fill in (on `promote`, the newest rc's summary and every rc's improvements and fixes, with an
+older rc's notes under improvements to sort). `claude` is found on PATH, or
 in `~/.local/bin/claude`, where its installer puts it and which a plain ssh session's PATH often lacks.
 
 ### Headless
@@ -173,14 +188,16 @@ resume` (or the same `release` command again) skips them and starts where it sto
 2. minisigns the updater tarball and the setup exe with the updater key (base64-encoded minisign
    signature over BLAKE2b-512 into `<file>.sig`), and stops if the key is not the one the apps trust.
    `cargo xtask sign-updater <file>` signs one by hand;
-3. writes `updates/latest.json` or `updates/rc.json` and `changelog.json` into a clone of the website;
+3. writes `updates/latest.json` or `updates/rc.json` and `changelog.json` into a clone of the website, and
+   for a stable release whose entry has a `headline`, renders its card ([The website](#the-website));
 4. pushes main, the tag and a new `server-v` tag in one atomic push ([When main moves](#when-main-moves));
 5. creates the GitHub release (`--prerelease` for an rc), and the server's when it is new;
 6. checks every asset URL;
 7. pushes the website, then waits for the live manifest to serve the new version;
 8. on a stable release, renders the cask and moves the server's formula when its server is newer;
 9. pushes the AUR packages: an rc goes to `hyprlayer-desktop-rc-bin`, a stable release to both, plus
-   `hyprlayer-server-bin` when its server is newer.
+   `hyprlayer-server-bin` when its server is newer;
+10. on a stable release, posts it to Discord's #announcements ([Announcing](#announcing)).
 
 It needs Docker, the Windows build host reachable over ssh (`HL_WIN_BUILD_HOST`, default
 `HL_WINDOWS_HOST`), the AUR ssh key, and the [release configuration](#release-configuration). No Node: the
@@ -252,6 +269,42 @@ until it serves the pushed file byte for byte, so an older copy of the same vers
 If it never does, it stops with "the website didn't deploy: check its host". Fix the
 deployment, then `cargo xtask release resume`: it picks up where it stopped.
 
+**The link-preview card.** Each stable release has a page at `https://hyprlayer.dev/releases/<version>`,
+built from the website's `changelog.json`. Its `og:image` is `public/og/releases/<version>.png` when the site
+has that file, and the site's default image otherwise. Before the website commit, the publish runs the
+website's own `scripts/og/release-card.sh <version> <headline> <accent>` in the clone, so the card ships in
+the same push as the page. It needs Chrome or Chromium: `CHROME`, one on PATH, or the macOS app. Without one,
+or when the render fails, it warns and the page keeps the default image. A card the website already has is
+kept, so a resumed publish commits nothing new.
+
+### Announcing
+
+A stable release ends by posting to the Hyprlayer Discord's #announcements, through a webhook named
+"Hyprlayer" with its logo, so the post sets no name or avatar of its own and pings no one:
+
+```
+Hyprlayer <version> has been released!
+
+<summary>
+
+https://hyprlayer.dev/releases/<version>
+```
+
+It first waits, like the manifest check, until the release's page and its `og:image` both load, so Discord's
+preview shows the card. Release candidates are never announced, and `--no-announce` skips it. A version is
+posted once: the message id is kept in `${XDG_STATE_HOME:-~/.local/state}/hyprlayer-release/announced/<version>`,
+and a later run finds it and posts nothing. A post that fails (no webhook, the page never loading, Discord
+refusing it) does not fail the publish: it prints the text to paste by hand and the command that records it.
+To post again for a version, or to see the message:
+
+```sh
+cargo xtask announce 0.10.0             # waits for the page, posts, records the message id
+cargo xtask --dry-run announce 0.10.0   # prints the message and sends nothing
+```
+
+The webhook URL is `HYPRLAYER_DISCORD_WEBHOOK_URL`, in `release.env` (mode 600) or the environment. It is a
+secret: curl reads it on stdin, so it is never in argv, the log or an error.
+
 ### Rehearsing
 
 ```sh
@@ -260,7 +313,7 @@ cargo xtask --dry-run release rc     # or promote, patch, a version, resume
 
 A dry run reads no credentials and changes nothing: the preflight's failures are printed and the plan goes
 on, and every phase prints each command it would run (the cut, the gate, the builds, codesign, notarytool,
-the GitHub releases, the website and AUR pushes) without running it.
+the GitHub releases, the website and AUR pushes) without running it, and prints the Discord post.
 
 ### Smoke tests
 
@@ -354,6 +407,7 @@ refuses a secret file others can read. A CI runner sets the same variables from 
 | `GH_TOKEN` | a release, a retract | a token that can push to the releases, website and tap repos (`gh-token` sets it) |
 | `HYPRLAYER_AUR_MAINTAINER` | optional | the AUR packages' `# Maintainer:` line, as `Name <address>` |
 | `HYPRLAYER_RELEASE_AUTHOR_NAME`, `HYPRLAYER_RELEASE_AUTHOR_EMAIL` | optional | the website, tap and AUR commits' author; git's own without them |
+| `HYPRLAYER_DISCORD_WEBHOOK_URL` | optional | the #announcements webhook a stable release posts to; without it the publish prints the post |
 | `HYPRLAYER_UPDATER_KEY_PATH` or `HYPRLAYER_UPDATER_KEY` | optional | the updater key, as a file or its text; `<config dir>/hyprlayer_updater.key` by default |
 | `HYPRLAYER_UPDATER_KEY_PASSWORD` | optional | password for an encrypted updater key |
 | the six `AZURE_*` / `HYPRLAYER_SIGNING_*` | a stable release | Authenticode for Windows ([setup](RELEASING.md#windows-authenticode-through-azure-artifact-signing)) |

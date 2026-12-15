@@ -330,8 +330,13 @@ pub fn prepare_site(release: &Release, sigs: &(String, String)) -> Result<bool> 
     let version = release.version.to_string();
     if dry_run() {
         println!(
-            "  \x1b[2mwould write {} for {version}, and its changelog.json, then commit\x1b[0m",
-            release.manifest()
+            "  \x1b[2mwould write {} for {version}, and its changelog.json{}, then commit\x1b[0m",
+            release.manifest(),
+            if release.tag_is_rc() {
+                ""
+            } else {
+                ", and render its card when its entry has a headline"
+            }
         );
         return Ok(true);
     }
@@ -398,6 +403,14 @@ pub fn prepare_site(release: &Release, sigs: &(String, String)) -> Result<bool> 
     });
     site::write_json(&manifest, &body)?;
     site::write_changelog(&release.config.root.join("changelog.json"), &site_dir)?;
+    let line = |key: &str| entry[key].as_str().map(str::trim).unwrap_or_default();
+    match (release.tag_is_rc(), line("headline")) {
+        (true, _) => {}
+        (false, "") => ui::warn(format!(
+            "changelog.json's {version} entry has no headline: its page previews with the default image"
+        )),
+        (false, headline) => site::release_card(&site_dir, &version, headline, line("accent")),
+    }
     let manifest_name = release.manifest().rsplit('/').next().unwrap_or_default();
     let changed = commit(
         &site_dir,

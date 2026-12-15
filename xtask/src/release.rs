@@ -30,6 +30,8 @@ pub struct Options {
     pub yes: bool,
     pub smoke: bool,
     pub rebuild: bool,
+    /// Posts a stable release to Discord once the website serves its page.
+    pub announce: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -822,6 +824,15 @@ fn publish_phases(
     step(t, Phase::Packages, timer, |_| {
         publish::publish_packages(&release)
     })?;
+    // Last, and never failing the publish: a post that did not go out prints its text to paste.
+    if opts.announce && !version.is_rc() {
+        timer.begin("Discord announcement");
+        if let Err(e) = crate::announce::run(root, &release.work, &version) {
+            ui::warn(format!(
+                "{e:#}; `cargo xtask announce {version}` tries again"
+            ));
+        }
+    }
     timer.end();
     if dry_run() {
         ui::ok(format!(

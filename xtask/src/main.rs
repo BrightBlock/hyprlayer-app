@@ -1,5 +1,6 @@
 //! `cargo xtask`: the desktop release. `cargo xtask help` lists the commands and every variable they read.
 
+mod announce;
 mod builders;
 mod changelog;
 mod cleanup;
@@ -39,10 +40,11 @@ use std::process::ExitCode;
 const HELP: &str = "\
 cargo xtask [--dry-run] <command>
 
-  release <rc|promote|patch|x.y.z|x.y.z-rc.N[.M]> [--ungated] [--yes] [--smoke] [--rebuild]
+  release <rc|promote|patch|x.y.z|x.y.z-rc.N[.M]> [--ungated] [--yes] [--smoke] [--rebuild] [--no-announce]
       Preflight, cut (changelog, version, tag), gate, build Linux, Windows and macOS, sign and notarize,
-      publish GitHub, the website and the packages. --ungated: an rc only, records the gate as skipped.
-  release resume [--yes] [--smoke] [--rebuild]
+      publish GitHub, the website and the packages, then announce a stable release on Discord.
+      --ungated: an rc only, records the gate as skipped. --no-announce: skips the Discord post.
+  release resume [--yes] [--smoke] [--rebuild] [--no-announce]
       Carries on the release tagged at HEAD from the phase that stopped; finished phases are skipped.
   release discard
       Drops a cut that was never pushed (its tags and commit), keeping the changelog entry: for when main
@@ -83,7 +85,11 @@ cargo xtask [--dry-run] <command>
       target/desktop-release/changelog/<version>.json, which the cut inserts when it commits (the cut runs it);
       with --dry-run it prints a draft and writes nothing.
   release-notes <version> [--windows-signed] [asset]...
-      Prints the GitHub release body: changelog.json's entry, then how to install each asset.
+      Prints the GitHub release body: changelog.json's summary, how to upgrade and install each asset, then
+      its improvements and fixes.
+  announce <version>
+      Posts a stable release to Discord #announcements once hyprlayer.dev serves its page and preview image,
+      once per version (the publish runs it); with --dry-run it prints the message and sends nothing.
   sign-updater <file>...
       Minisigns each file with the updater key into <file>.sig.
   help
@@ -305,7 +311,13 @@ fn run(raw: Vec<String>) -> Result<()> {
 
     match command.as_str() {
         "release" => {
-            args.only(&["--ungated", "--yes", "--smoke", "--rebuild"])?;
+            args.only(&[
+                "--ungated",
+                "--yes",
+                "--smoke",
+                "--rebuild",
+                "--no-announce",
+            ])?;
             args.at_most(2)?;
             let bump = args.word(1).context(
                 "release needs a bump or a version, resume or discard (cargo xtask help)",
@@ -321,6 +333,7 @@ fn run(raw: Vec<String>) -> Result<()> {
                     yes: args.has("--yes"),
                     smoke: args.has("--smoke"),
                     rebuild: args.has("--rebuild"),
+                    announce: !args.has("--no-announce"),
                 },
             )
         }
@@ -384,6 +397,17 @@ fn run(raw: Vec<String>) -> Result<()> {
                 )?
             );
             Ok(())
+        }
+        "announce" => {
+            args.only(&[])?;
+            args.at_most(2)?;
+            let version: version::Version = args
+                .word(1)
+                .context("announce needs the version")?
+                .trim_prefix('v')
+                .parse()?;
+            let work = config.out().join("announce");
+            announce::run(&root, &work, &version)
         }
         "sign-updater" => {
             args.only(&[])?;
