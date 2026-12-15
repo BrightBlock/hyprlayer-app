@@ -160,6 +160,14 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
         bail!("missing required tool: {tool}");
     }
     clone(root, &layout)?;
+    if dry_run() && !layout.src.join(".git").exists() {
+        println!(
+            "  \x1b[2mwould fetch, check out {} and build and install it from {}\x1b[0m",
+            opts.git_ref,
+            layout.src.display()
+        );
+        return Ok(());
+    }
     if opts.fetch {
         ui::say(format!("fetching {}", opts.git_ref));
         // --force: origin's tags win. A clone from before the repo's history rewrite holds tags of the same
