@@ -50,6 +50,8 @@ cargo xtask [--dry-run] <command>
   gate [--force] [--here]
       Runs the release gate on HEAD (from macOS on the Linux test host) and records the pass for its commit.
       --here: only runs the gate in this tree, recording nothing; what the test host runs.
+  gate --probe [--here | --test-host]
+      Exits 0 when the host the gate would run on has its one-per-host gate lock free, 75 when a gate holds it.
   retract <version> [--skip <version>]... [--yes] [--fixtures <dir>]
       Takes a published release off its update manifest, back to the one before (docs/RELEASING-desktop.md).
   build-macos [--features <list>] [--out <dir>] [--adhoc] [--no-notarize] [--dev]
@@ -327,6 +329,23 @@ fn run(raw: Vec<String>) -> Result<()> {
                 ui::ok(format!("{f}.sig"));
                 Ok(())
             })
+        }
+        "gate" if args.has("--probe") => {
+            args.only(&["--probe", "--here", "--test-host"])?;
+            args.at_most(1)?;
+            let test_host = match (args.has("--here"), args.has("--test-host")) {
+                (true, true) => bail!("--here and --test-host name different hosts"),
+                (here, test_host) => test_host || (!here && gate::remote()),
+            };
+            match test_host {
+                true => {
+                    let host = gate::TestHost::from_env()?;
+                    host.probe()?;
+                    println!("gate-lock: free on {}", host.host);
+                    Ok(())
+                }
+                false => gate::probe_here(),
+            }
         }
         "gate" => {
             args.only(&["--force", "--here"])?;

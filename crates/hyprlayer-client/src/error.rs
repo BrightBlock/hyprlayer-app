@@ -286,10 +286,9 @@ impl AppError {
                 "Could not download hyprlayer-server {version} for {triple}: {}",
                 detail.into()
             ),
-            remedy: Some(
-                "No release publishes this version's server yet — stage one with scripts/stage-server-binary.sh."
-                    .into(),
-            ),
+            remedy: Some(format!(
+                "No release publishes hyprlayer-server {version} yet, so this build has no server to download."
+            )),
             stale_transcript: None,
         }
     }

@@ -102,7 +102,7 @@ pub fn run(config: &Config, force: bool) -> Result<()> {
             host.host
         ));
         // Before the sync, which would rewrite the tree under a gate already running from this checkout.
-        host.probe(root)?;
+        host.probe()?;
         let (host, tree) = host.sync(root)?;
         host.run_in(&tree, "cargo xtask gate --here")?;
     } else {
@@ -333,10 +333,14 @@ fn failures(steps: impl IntoIterator<Item = Cmd>) -> Vec<String> {
 }
 
 /// One release gate per host: two at once share the host's Docker, caches and binaries, and one's build can
-/// rewrite a binary the other is running. Uses the same flock(2) on the same file as scripts/gate-lock.pl.
-/// Released when this drops or the process ends.
+/// rewrite a binary the other is running (ETXTBSY on 2026-12-10). An exclusive flock(2) on one file per host,
+/// held by the open file: released when this drops or the process ends, and never inherited by a child.
 struct GateLock(#[expect(dead_code)] std::fs::File);
 
+/// The exit code for a held lock, as `gate --probe` and a refused gate end.
+const HELD: i32 = 75;
+
+/// The lock file in the host's XDG cache dir. TestHost::probe's PROBE names the same one in shell.
 fn lock_path() -> PathBuf {
     env("XDG_CACHE_HOME")
         .map(PathBuf::from)
@@ -345,10 +349,8 @@ fn lock_path() -> PathBuf {
 }
 
 impl GateLock {
-    #[cfg(unix)]
     fn take() -> Result<Self> {
         use std::io::{Read, Seek, Write};
-        use std::os::fd::AsRawFd;
         let path = lock_path();
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -359,8 +361,7 @@ impl GateLock {
             .create(true)
             .open(&path)
             .with_context(|| format!("cannot open {}", path.display()))?;
-        // SAFETY: flock(2) on a descriptor this File owns.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        if file.try_lock().is_err() {
             let mut holder = String::new();
             let _ = file.rewind().and_then(|_| file.read_to_string(&mut holder));
             let holder = holder.trim();
@@ -373,8 +374,7 @@ impl GateLock {
                 },
                 path.display()
             ));
-            // gate-lock.pl's code for a held lock.
-            std::process::exit(75);
+            std::process::exit(HELD);
         }
         file.set_len(0)?;
         let cwd = std::env::current_dir().unwrap_or_default();
@@ -388,25 +388,30 @@ impl GateLock {
         Ok(Self(file))
     }
 
-    #[cfg(not(unix))]
-    fn take() -> Result<Self> {
-        bail!("the gate runs on Linux or macOS")
-    }
-
-    /// Whether another process holds it, without taking it.
-    pub fn free() -> Result<bool> {
-        #[cfg(unix)]
-        {
-            use std::os::fd::AsRawFd;
-            let path = lock_path();
-            let Ok(file) = std::fs::OpenOptions::new().read(true).open(&path) else {
-                return Ok(true);
-            };
-            // SAFETY: flock(2) on a descriptor this File owns; closing it releases the lock.
-            Ok(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0)
+    /// Whether another process holds it, without keeping it: a lock taken here goes when the file closes.
+    fn free() -> Result<bool> {
+        match std::fs::OpenOptions::new().read(true).open(lock_path()) {
+            Ok(file) => Ok(file.try_lock().is_ok()),
+            Err(_) => Ok(true),
         }
-        #[cfg(not(unix))]
-        Ok(true)
+    }
+}
+
+/// `cargo xtask gate --probe`: exits 0 when this host's gate lock is free and HELD when a gate holds it, for
+/// scripts that must not start heavy work under a running gate (scripts/remote-host.sh gate-probe).
+pub fn probe_here() -> Result<()> {
+    match GateLock::free()? {
+        true => {
+            println!("gate-lock: free");
+            Ok(())
+        }
+        false => {
+            ui::fail(format!(
+                "another release gate is running on this host. Lock: {}",
+                lock_path().display()
+            ));
+            std::process::exit(HELD)
+        }
     }
 }
 
@@ -494,15 +499,11 @@ impl TestHost {
             .arg(&self.dest)
     }
 
-    /// Fails unless the host's gate lock is free. Syncs nothing. gate-lock.pl's probe runs there from argv, and
-    /// only its own answer passes: an empty program, from a payload that never arrived, would exit 0 too.
-    pub fn probe(&self, root: &Path) -> Result<()> {
-        let script = base64_of(&std::fs::read_to_string(root.join("scripts/gate-lock.pl"))?);
-        let answer = self
-            .ssh(true)
-            .arg(format!("perl -e \"$(echo {script} | base64 -d)\" probe"))
-            .timeout(30)
-            .read();
+    /// Fails unless the host's gate lock is free. Syncs nothing, so the host has no xtask to ask: flock(1) on
+    /// lock_path's file, which takes the same flock(2) as GateLock. Only its own answer passes: a command that
+    /// never ran there would print nothing.
+    pub fn probe(&self) -> Result<()> {
+        let answer = self.ssh(true).arg(PROBE).timeout(30).read();
         match answer {
             Ok(a) if a.trim() == "gate-lock: free" => Ok(()),
             Ok(a) => bail!("the test host did not report its release-gate lock free: {a}"),
@@ -586,6 +587,10 @@ impl TestHost {
             .run()
     }
 }
+
+/// The test host's probe of lock_path, in POSIX sh for whatever its login shell is. flock -n exits 1 when the
+/// lock is held, and prints the holder line GateLock::take wrote.
+const PROBE: &str = r#"sh -c 'f="${XDG_CACHE_HOME:-$HOME/.cache}/hyprlayer-release-gate.lock"; [ -e "$f" ] || { echo "gate-lock: free"; exit 0; }; flock -n "$f" echo "gate-lock: free" || { echo "held: $(cat "$f")"; exit 75; }'"#;
 
 fn base64_of(text: &str) -> String {
     use base64::Engine;

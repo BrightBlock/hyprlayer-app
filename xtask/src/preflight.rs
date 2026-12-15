@@ -609,7 +609,7 @@ fn check_cache(ctx: &Ctx) -> Check {
                 dir.display()
             ),
             format!(
-                "remove that dir (scripts/stage-server-binary.sh put it there): rm -rf '{}'",
+                "remove that dir, a local build that would shadow the release's server: rm -rf '{}'",
                 dir.display()
             ),
         )
@@ -637,7 +637,7 @@ fn check_gate(ctx: &Ctx) -> Check {
                 );
             }
             let probe = if gate::remote() {
-                gate::TestHost::from_env().and_then(|host| host.probe(root))
+                gate::TestHost::from_env().and_then(|host| host.probe())
             } else {
                 match gate::local_free() {
                     Ok(true) => Ok(()),
