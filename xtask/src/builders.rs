@@ -53,10 +53,10 @@ fn docker_platform() -> Result<String> {
 }
 
 /// A temporary dir, removed when this drops or a signal stops the run.
-struct TempDir(PathBuf, #[expect(dead_code)] crate::cleanup::OnExit);
+pub struct TempDir(pub PathBuf, #[expect(dead_code)] crate::cleanup::OnExit);
 
 impl TempDir {
-    fn new(what: &str) -> Result<Self> {
+    pub fn new(what: &str) -> Result<Self> {
         let dir =
             std::env::temp_dir().join(format!("hyprlayer-builder-{what}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -93,33 +93,8 @@ pub fn desktop(
             );
         }
     }
-    let rust = Cmd::new("rustc").arg("-V").read()?;
-    let rust = rust
-        .split_whitespace()
-        .nth(1)
-        .unwrap_or_default()
-        .to_string();
-    let docker = docker_platform()?;
-    let image = format!("hyprlayer-builder/{}", platform.name());
-    ui::say(format!("preparing {image} (rust {rust}, {docker})"));
-    Cmd::new("docker")
-        .args(["build", "--quiet", "--platform", &docker])
-        .args(["--build-arg", &format!("RUST_VERSION={rust}")])
-        .args(["--tag", &image])
-        .arg(root.join("scripts/builders").join(platform.name()))
-        .run_quiet()?;
-
-    // Its containers carry this label, so a stop removes only this run's.
-    let label = format!(
-        "hyprlayer-builder.run={}",
-        env("HYPRLAYER_BUILDER_RUN").unwrap_or_else(|| format!("xtask-{}", std::process::id()))
-    );
-    let _containers = {
-        let label = label.clone();
-        on_exit("this run's build containers are removed", move || {
-            remove_containers(&label)
-        })
-    };
+    let run = Run::prepare(root, platform)?;
+    let (image, docker, label) = (&run.image, &run.docker, &run.label);
     let input = TempDir::new("in")?;
     let out = match dry_run() {
         true => std::path::absolute(out)?,
@@ -140,7 +115,7 @@ pub fn desktop(
                 "--env",
                 "TINI_KILL_PROCESS_GROUP=1",
             ])
-            .args(["--label", &label, "--platform", &docker])
+            .args(["--label", label, "--platform", docker])
     };
     match platform {
         // Named volumes, not bind mounts: a cargo target dir on a macOS file share is slow, and these stay warm
@@ -163,11 +138,11 @@ pub fn desktop(
                 .args([
                     "--entrypoint",
                     "bash",
-                    &image,
+                    image,
                     "/usr/local/bin/hyprlayer-build-desktop",
                 ])
                 .run()?;
-            srcinfo(root, &label, &out)
+            srcinfo(root, label, &out)
         }
         // Compiled natively on the build host, so gpui's shaders come from fxc.exe. Only the packing container
         // gets the signing credentials, by name, so they stay out of every argument list and image, and out of
@@ -184,12 +159,102 @@ pub fn desktop(
                 .args([
                     "--entrypoint",
                     "bash",
-                    &image,
+                    image,
                     "/usr/local/bin/hyprlayer-package-desktop",
                 ])
                 .run()
         }
     }
+}
+
+/// A builder image made for this run, and the label its containers carry so a stop removes only this run's.
+struct Run {
+    image: String,
+    docker: String,
+    label: String,
+    _containers: crate::cleanup::OnExit,
+}
+
+impl Run {
+    /// Builds `platform`'s image with the host's rustc, so every leg compiles with the same toolchain.
+    fn prepare(root: &Path, platform: Platform) -> Result<Self> {
+        let rust = Cmd::new("rustc").arg("-V").read()?;
+        let rust = rust
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or_default()
+            .to_string();
+        let docker = docker_platform()?;
+        let image = format!("hyprlayer-builder/{}", platform.name());
+        ui::say(format!("preparing {image} (rust {rust}, {docker})"));
+        Cmd::new("docker")
+            .args(["build", "--quiet", "--platform", &docker])
+            .args(["--build-arg", &format!("RUST_VERSION={rust}")])
+            .args(["--tag", &image])
+            .arg(root.join("scripts/builders").join(platform.name()))
+            .run_quiet()?;
+        let label = format!(
+            "hyprlayer-builder.run={}",
+            env("HYPRLAYER_BUILDER_RUN").unwrap_or_else(|| format!("xtask-{}", std::process::id()))
+        );
+        let _containers = {
+            let label = label.clone();
+            on_exit("this run's build containers are removed", move || {
+                remove_containers(&label)
+            })
+        };
+        Ok(Self {
+            image,
+            docker,
+            label,
+            _containers,
+        })
+    }
+}
+
+/// Builds the Linux hyprlayer-server alone from `tarball` into `out/hyprlayer-server-<triple>`, in the Linux
+/// builder with the release leg's warm volumes and glibc floor, and returns the version it built.
+pub fn linux_server(root: &Path, tarball: &Path, out: &Path) -> Result<String> {
+    let run = Run::prepare(root, Platform::Linux)?;
+    let input = TempDir::new("in")?;
+    std::fs::copy(tarball, input.0.join("hyprlayer-src.tgz"))
+        .with_context(|| format!("no source tarball at {}", tarball.display()))?;
+    std::fs::create_dir_all(out)?;
+    let out = std::fs::canonicalize(out)?;
+    let cache = |what: &str, at: &str| format!("hyprlayer-builder-linux-{what}:{at}");
+    let (built, log) = Cmd::new("docker")
+        .args([
+            "run",
+            "--rm",
+            "--init",
+            "--env",
+            "TINI_KILL_PROCESS_GROUP=1",
+        ])
+        .args(["--label", &run.label, "--platform", &run.docker])
+        .args(["--env", "CARGO_BUILD_JOBS"])
+        .args(["--volume", &volume(&input.0, "/in:ro")])
+        .args(["--volume", &volume(&out, "/out")])
+        .args(["--volume", &cache("target", "/target")])
+        .args(["--volume", &cache("cargo", "/usr/local/cargo/registry")])
+        .args(["--volume", &cache("cache", "/root/.cache")])
+        .args([
+            "--entrypoint",
+            "bash",
+            &run.image,
+            "/usr/local/bin/hyprlayer-build-server",
+        ])
+        .run_tee(None);
+    built.context(
+        "the hyprlayer-server build failed in the Linux builder container (output above)",
+    )?;
+    if dry_run() {
+        return Ok(String::new());
+    }
+    log.lines()
+        .filter_map(|l| l.trim_end().strip_prefix("SERVER_VERSION="))
+        .next_back()
+        .map(str::to_string)
+        .context("the Linux builder printed no SERVER_VERSION")
 }
 
 /// Renders each AUR package's .SRCINFO with Arch's makepkg, which only an Arch image has.

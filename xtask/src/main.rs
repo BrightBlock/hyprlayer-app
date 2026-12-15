@@ -23,6 +23,7 @@ mod retract;
 mod setup;
 mod site;
 mod smoke;
+mod stage;
 mod ui;
 mod unit_tests;
 mod version;
@@ -50,6 +51,8 @@ cargo xtask [--dry-run] <command>
   gate [--force] [--here]
       Runs the release gate on HEAD (from macOS on the Linux test host) and records the pass for its commit.
       --here: only runs the gate in this tree, recording nothing; what the test host runs.
+  gate --probe [--here | --test-host]
+      Exits 0 when the host the gate would run on has its one-per-host gate lock free, 75 when a gate holds it.
   retract <version> [--skip <version>]... [--yes] [--fixtures <dir>]
       Takes a published release off its update manifest, back to the one before (docs/RELEASING-desktop.md).
   build-macos [--features <list>] [--out <dir>] [--adhoc] [--no-notarize] [--dev]
@@ -57,6 +60,9 @@ cargo xtask [--dry-run] <command>
   build <linux|windows> [--features <list>] [--out <dir>]
       Builds that platform's desktop packages from HEAD in its builder container; Windows compiles on the
       Windows build host over ssh first.
+  stage-server [--triple <triple>] [--identifier <id> | --data-dir <dir>] [--version <v>] [--force] [--from-head]
+      Builds hyprlayer-server from the working tree and seeds the client's server cache with it
+      (`cargo xtask stage-server --help`).
   smoke-linux <packages-dir> [--out <dir>]
       Installs a Linux build's packages on clean distro containers and checks each.
   smoke-windows <setup.exe> <hyprlayer-server.exe> [--publisher <name>] [--out <dir>], or smoke-windows --check
@@ -117,6 +123,10 @@ const VALUED: &[&str] = &[
     "--root",
     "--since",
     "--publisher",
+    "--triple",
+    "--identifier",
+    "--data-dir",
+    "--version",
 ];
 
 impl Args {
@@ -203,6 +213,8 @@ fn run(raw: Vec<String>) -> Result<()> {
     if command == "help" || args.has("--help") || args.has("-h") {
         if command == "setup-mac-signing" {
             println!("{}", setup::HELP);
+        } else if command == "stage-server" {
+            println!("{}", stage::HELP);
         } else {
             println!("{HELP}{}", config::vars_help());
         }
@@ -328,6 +340,18 @@ fn run(raw: Vec<String>) -> Result<()> {
                 Ok(())
             })
         }
+        "gate" if args.has("--probe") => {
+            args.only(&["--probe", "--here", "--test-host"])?;
+            args.at_most(1)?;
+            let test_host = match (args.has("--here"), args.has("--test-host")) {
+                (true, true) => bail!("--here and --test-host name different hosts"),
+                (here, test_host) => test_host || (!here && gate::remote()),
+            };
+            match test_host {
+                true => gate::TestHost::from_env()?.probe(),
+                false => gate::probe_here(),
+            }
+        }
         "gate" => {
             args.only(&["--force", "--here"])?;
             args.at_most(1)?;
@@ -335,6 +359,30 @@ fn run(raw: Vec<String>) -> Result<()> {
                 true => gate::here(&root),
                 false => gate::run(&config, args.has("--force")),
             }
+        }
+        "stage-server" => {
+            args.only(&[
+                "--triple",
+                "--identifier",
+                "--data-dir",
+                "--version",
+                "--force",
+                "--from-head",
+            ])?;
+            args.at_most(1)?;
+            stage::run(
+                &root,
+                &stage::Options {
+                    triple: args
+                        .value("--triple")
+                        .unwrap_or_else(|| stage::LINUX_TRIPLE.into()),
+                    identifier: args.value("--identifier"),
+                    data_dir: args.value("--data-dir").map(PathBuf::from),
+                    version: args.value("--version"),
+                    force: args.has("--force"),
+                    from_head: args.has("--from-head"),
+                },
+            )
         }
         "retract" => {
             args.only(&["--skip", "--yes", "--fixtures"])?;

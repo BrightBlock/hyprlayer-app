@@ -48,12 +48,8 @@ case "$cmd" in
     ;;
   # Copies <path> (relative to the synced tree) back to <dest> on this machine; more args go to rsync.
   fetch) rsync -a -e "$SHIM/ssh -p 22" "${@:3}" "$DEST:$SRC/$1" "$2" ;;
-  # Fails unless the host's release-gate lock (scripts/gate-lock.pl) is free. Syncs nothing. The script goes in argv, and
-  # only its own answer passes: an empty program, from a stdin or payload that never arrived, would exit 0 too.
-  gate-probe)
-    answer=$(on_host "perl -e \"\$(echo $(base64 <"$ROOT/scripts/gate-lock.pl" | tr -d '\n') | base64 -d)\" probe")
-    [[ $answer == "gate-lock: free" ]] || { echo "✗ the test host did not report its release-gate lock free${answer:+: $answer}" >&2; exit 1; }
-    ;;
+  # Fails unless the host's release-gate lock is free (`cargo xtask gate --probe`). Syncs nothing.
+  gate-probe) cd "$ROOT" && cargo xtask gate --probe --test-host ;;
   win-clippy)
     src=$(sync_tree | tail -1)
     export DOCKER_HOST=ssh://$DEST:22 PATH=$SHIM:$PATH

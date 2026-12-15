@@ -287,7 +287,7 @@ impl AppError {
                 detail.into()
             ),
             remedy: Some(
-                "No release publishes this version's server yet — stage one with scripts/stage-server-binary.sh."
+                "No release publishes this version's server yet — stage one with cargo xtask stage-server."
                     .into(),
             ),
             stale_transcript: None,
