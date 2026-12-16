@@ -273,7 +273,8 @@ fn rail_pills(group: SharedString, state: TileState, t: Tokens) -> Vec<Div> {
     }
 }
 
-/// One rail slot: the pill, the 40px rounded-square tile, its hover ring and its tooltip.
+/// One rail slot: the pill, the 40px rounded-square tile, its hover ring and its tooltip. The
+/// active tile has no ring: its pill marks it.
 fn rail_slot<E: IntoElement>(
     id: SharedString,
     title: SharedString,
@@ -297,9 +298,8 @@ fn rail_slot<E: IntoElement>(
         .bg(t.panel_2)
         .text_color(t.ink_dim)
         .tooltip(tip(title))
-        .map(|el| match active {
-            true => el.shadow(ring(t.ink.opacity(0.34))),
-            false => el.group_hover(group.clone(), move |s| s.shadow(ring(t.ink.opacity(0.14)))),
+        .when(!active, |el| {
+            el.group_hover(group.clone(), move |s| s.shadow(ring(t.ink.opacity(0.14))))
         });
     div()
         .group(group.clone())
