@@ -125,7 +125,6 @@ fn launchd_pid(name: &str) -> Option<u32> {
     launchd_job(name)?.1
 }
 
-/// The loaded job's domain target and the pid it runs; `None` when no job is loaded.
 fn launchd_job(name: &str) -> Option<(String, Option<u32>)> {
     let uid = command_output("id", &["-u"]).ok()?;
     let job = format!("gui/{}/{name}", uid.trim());
@@ -527,8 +526,6 @@ pub struct Autostart {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
     On,
-    /// `server_left`: the server the service started still runs, since stopping it could end
-    /// an agent's turn. Nothing starts it again once it exits; `Hosts` stops it if it is idle.
     Off {
         server_left: bool,
     },
@@ -568,11 +565,6 @@ impl Autostart {
         self.manager
     }
 
-    /// Installs or removes this machine's service to match `on`. `point` writes the launcher's
-    /// first target once the launcher exists. Installing never starts a server (the service runs
-    /// at the next login). Removing never stops one: a server the service started keeps running
-    /// with nothing to start it again, since only the server itself can tell whether an agent
-    /// is mid-turn (`shutdown_when_idle`).
     pub fn apply(&self, paths: &AppPaths, on: bool, point: impl FnOnce(&Path)) -> Status {
         static APPLYING: Mutex<()> = Mutex::new(());
         let _one_at_a_time = APPLYING.lock().unwrap_or_else(PoisonError::into_inner);
@@ -681,8 +673,6 @@ impl Autostart {
         Ok(())
     }
 
-    /// Returns whether the server the service started still runs. On Windows deleting the task
-    /// leaves its server running too, but nothing there reports it.
     fn remove(&self, app_data_dir: &Path) -> Result<bool, String> {
         let name = self.service.clone()?;
         let server_left = match self.manager {
@@ -699,8 +689,7 @@ impl Autostart {
                 systemd_main_pid(&name).is_some()
             }
             Manager::Launchd => {
-                // `bootout` stops a running job, so only a job with nothing running is unloaded
-                // now; a later `remove` unloads one whose server has since exited.
+                // WHY: `launchctl bootout` stops a running job, so only an idle job is unloaded here.
                 let running = match launchd_job(&name) {
                     Some((_, Some(_))) => true,
                     Some((job, None)) => {

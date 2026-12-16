@@ -264,7 +264,6 @@ pub fn build(i: &Inputs) -> Home {
     }
 }
 
-/// Morning from midnight (`0..=11`), afternoon from 12 (`12..=17`), evening from 18 (`18..=23`).
 pub fn greeting(hour: u32, user: Option<&str>) -> String {
     let day = match hour {
         0..=11 => "morning",

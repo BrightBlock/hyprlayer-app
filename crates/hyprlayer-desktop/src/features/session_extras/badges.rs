@@ -134,7 +134,6 @@ fn spawned_badge(pane: u32, name: String, t: Tokens) -> AnyElement {
 }
 
 fn presence_badge(pane: u32, viewers: &[ClientRef], t: Tokens) -> AnyElement {
-    // Paint the 2px ring outside the 20pt circle behind a full-size fill.
     let avatars = viewers.iter().take(MAX_AVATARS).enumerate().map(|(i, v)| {
         div()
             .relative()

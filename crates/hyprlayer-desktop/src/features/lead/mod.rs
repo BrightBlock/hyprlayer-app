@@ -263,6 +263,7 @@ impl LeadDockView {
             .filter(|(p, _)| p == project)
             .map(|(_, a)| a.read(cx));
         let note = self.dock.note(lead.workstream_id.as_deref());
+        let chat = self.chat_dump(cx);
         json!({
             "ask": ask.map(|a| a.input.read(cx).value().to_string()),
             "sending": ask.is_some_and(|a| a.sending),
@@ -274,7 +275,8 @@ impl LeadDockView {
             "queue": self.queued(project, cx).map(|q| q.iter().map(|i| i.id.clone()).collect::<Vec<_>>()),
             "dock": self.dock.phase.name(),
             "reply": self.lead_reply(cx),
-            "chat": self.chat_dump(cx),
+            "chat": chat["rows"],
+            "drawer": chat["composer"]["drawer"],
             "busy": self.lead_model(cx).and_then(|m| {
                 m.read(cx).entry().map(|e| crate::features::session::store::is_busy(&e.view))
             }),

@@ -1,20 +1,15 @@
-//! The Windows self-update, on the installer contract shared with 0.9.x installs so one
-//! `installer.nsi` serves every upgrade: the setup waits for `$INSTDIR\Hyprlayer.exe` to exit,
-//! installs, records the outcome in `update-result.txt` and relaunches the app.
-
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use super::{UpdateError, names};
 
-/// Passive (progress, no prompts), relaunch when done, and update in place: `/P /R /UPDATE`.
-const ARGS: [&str; 3] = ["/P", "/R", "/UPDATE"];
+const PASSIVE_RELAUNCH_IN_PLACE_ARGS: [&str; 3] = ["/P", "/R", "/UPDATE"];
 
 /// Starts `setup` so it outlives this process, which must quit next: the installer waits up to
 /// 30 s for the app's exe to exit before it touches `$INSTDIR`. Call it on a tokio runtime.
 pub fn spawn(setup: &Path) -> Result<(), UpdateError> {
     let mut cmd = tokio::process::Command::new(setup);
-    cmd.args(ARGS)
+    cmd.args(PASSIVE_RELAUNCH_IN_PLACE_ARGS)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

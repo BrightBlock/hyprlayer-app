@@ -707,8 +707,6 @@ impl AgentControlService<'_> {
         }
     }
 
-    /// A permission hook's signal, folded, then held until a spawner decides the ask or the agent
-    /// moves past it; `None` leaves the engine's own dialog to whoever answers it.
     pub async fn hold_permission(
         &self,
         token: &str,
@@ -726,7 +724,7 @@ impl AgentControlService<'_> {
         agents.apply(&terminal_id, signal);
         let tool = signal.tool_name.clone().unwrap_or_default();
         let held = agents.hold_permission(&terminal_id, tool, signal.tool_target.clone(), input);
-        // After the hold opens, so a notice of this ask reads it.
+        // WHY: after the hold opens, so a notice of this ask reads it.
         if let Some(before) = before {
             notices::on_pty_signal(self.runtime, &terminal_id, before, signal);
         }

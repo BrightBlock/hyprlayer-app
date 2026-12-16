@@ -142,7 +142,6 @@ impl Input {
         }
     }
 
-    /// The placeholder's ink as a fraction of `ink-dim`, for screens needing a custom contrast.
     pub fn placeholder_alpha(self, alpha: f32) -> Self {
         Self { alpha, ..self }
     }
@@ -250,7 +249,6 @@ impl Textarea {
         }
     }
 
-    /// The placeholder's ink as a fraction of `ink-dim`, for screens needing a custom contrast.
     pub fn placeholder_alpha(self, alpha: f32) -> Self {
         Self { alpha, ..self }
     }

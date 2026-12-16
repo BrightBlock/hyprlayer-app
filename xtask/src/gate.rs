@@ -219,8 +219,6 @@ pub fn here(root: &Path) -> Result<()> {
         );
     }
 
-    // Every check and tier runs whatever the others did, so one attempt shows every failure: only the builds
-    // the tiers need stop it.
     let checks = [
         cargo(&["fmt", "--all", "--check"]),
         cargo(&[
@@ -318,7 +316,6 @@ pub fn here(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Runs every one of `steps`, and names those that failed.
 fn failures(steps: impl IntoIterator<Item = Cmd>) -> Vec<String> {
     steps
         .into_iter()

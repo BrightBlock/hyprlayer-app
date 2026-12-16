@@ -559,8 +559,6 @@ impl Tour {
             Need::LeadStarted => lead_started,
             Need::Task => task_sent,
         });
-        // A done step stays where it was: the open step's click shows the panel, which would move
-        // its mark from the tile to the Lead Engineer row under the Next it now offers.
         let frozen = (self.run.as_ref())
             .filter(|r| r.done || r.clicked)
             .and_then(|r| r.searching_for.as_ref())
@@ -789,7 +787,6 @@ fn tour_project(nav: &Navigation, store: &TourStore, cx: &App) -> Option<String>
 fn tracker_id(anchor: Anchor, project: Option<&str>, nav: &Navigation, cx: &App) -> Option<String> {
     match anchor {
         Anchor::ProjectsAdd => Some("projects-add".into()),
-        // The Lead Engineer row opens the Lead once the project's panel shows; until then its tile.
         Anchor::SidebarProject => project.map(|p| {
             match nav.route.project_path() == Some(p)
                 && (nav.sidebar_width().is_some() || nav.drawer == Some(Drawer::Project))

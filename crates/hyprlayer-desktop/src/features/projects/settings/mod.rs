@@ -115,7 +115,6 @@ struct Scripts {
     draft: Option<ScriptSettings>,
     editors: Vec<(ScriptKind, Entity<TextareaState>)>,
     save: Save,
-    /// True only after a save has succeeded this open, so "Saved" never shows before any edit.
     saved_once: bool,
     /// Saves sent; only the newest one's outcome sets `save`.
     sent: u64,

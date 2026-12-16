@@ -1034,7 +1034,6 @@ impl Onboarding {
                 .items_start()
                 .typed(Type::Ui)
                 .text_color(t.ink)
-                // Offset the inline icon 1px below the first line's top.
                 .child(
                     div()
                         .mt(zpx(1.0))

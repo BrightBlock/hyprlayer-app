@@ -1,6 +1,3 @@
-//! The subagent drawer fused to the top of a session's composer: one strip while minimized, a row
-//! per running subagent when expanded, hidden with none. The Lead has its own dock, so none here.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
@@ -82,6 +79,7 @@ enum Open {
 struct Row {
     key: String,
     title: String,
+    workstream: Option<String>,
     harness: String,
     step: String,
     since: Option<f64>,
@@ -109,12 +107,22 @@ fn ptys(cx: &App) -> &[PtyAgent] {
         .map_or(&[][..], Vec::as_slice)
 }
 
-fn is_child(child: &Session, session: &str) -> bool {
-    child.origin == SessionOrigin::Agent && child.parent_session_id.as_deref() == Some(session)
+fn is_child(child: &Session, parents: &BTreeSet<String>) -> bool {
+    child.origin == SessionOrigin::Agent
+        && child
+            .parent_session_id
+            .as_ref()
+            .is_some_and(|p| parents.contains(p))
 }
 
-fn spawned_by<'a>(session: &'a str, cx: &'a App) -> impl Iterator<Item = &'a Session> {
-    listed(cx).filter(move |s| is_child(s, session) && s.archived_at.is_none())
+fn spawned_by<'a>(parents: &'a BTreeSet<String>, cx: &'a App) -> impl Iterator<Item = &'a Session> {
+    listed(cx).filter(move |s| is_child(s, parents) && s.archived_at.is_none())
+}
+
+fn workstream_title(id: &str, cx: &App) -> Option<String> {
+    cx.try_global::<crate::services::Services>()
+        .and_then(|s| s.workstream(id, cx))
+        .map(|w| w.item.title)
 }
 
 fn busy(session: &Session) -> bool {
@@ -147,12 +155,13 @@ pub fn history(workstream: String, cx: &mut App) -> Option<Entity<History>> {
 /// What the drawer holds of `session`'s spawns, which the transcript leaves to it. `past` knows
 /// the children that left the live list.
 pub fn spawned(session: &str, past: &[Session], cx: &App) -> Spawned {
+    let parents = BTreeSet::from([session.to_string()]);
     let (mut running, mut ended) = (BTreeSet::new(), BTreeMap::new());
     let gone = past
         .iter()
-        .filter(|s| is_child(s, session) && !busy(s))
+        .filter(|s| is_child(s, &parents) && !busy(s))
         .filter(|s| !listed(cx).any(|live| live.id == s.id));
-    for child in spawned_by(session, cx).chain(gone) {
+    for child in spawned_by(&parents, cx).chain(gone) {
         match busy(child) {
             true => {
                 running.insert(child.id.clone());
@@ -165,7 +174,7 @@ pub fn spawned(session: &str, past: &[Session], cx: &App) -> Spawned {
             }
         }
     }
-    running.extend(subagents::pty_spawned_by(ptys(cx), session).map(|a| a.terminal_id.clone()));
+    running.extend(subagents::pty_spawned_by(ptys(cx), &parents).map(|a| a.terminal_id.clone()));
     Spawned { running, ended }
 }
 
@@ -175,6 +184,8 @@ pub struct Drawer {
     /// Unknown until the session row is read, and the drawer stays empty until it is.
     lead: Option<bool>,
     harness: Option<Harness>,
+    workstream: Option<String>,
+    lead_rows: Option<(Entity<History>, Subscription)>,
     root: String,
     rows: Vec<Row>,
     /// The key of the run opened on its calls.
@@ -211,6 +222,11 @@ impl Drawer {
                 ]
             })
             .collect();
+        subscriptions.extend(
+            cx.try_global::<crate::services::Services>()
+                .map(|s| s.workstreams.clone())
+                .map(|workstreams| cx.observe(&workstreams, |this, _, cx| this.refresh(cx))),
+        );
         subscriptions.push(cx.observe_global::<Expanded>(|this, cx| {
             this.retick(cx);
             cx.notify();
@@ -235,6 +251,8 @@ impl Drawer {
         });
         self.lead = None;
         self.harness = None;
+        self.workstream = None;
+        self.lead_rows = None;
         self.model = model;
         self.spawned.clear();
         self.latest = None;
@@ -245,7 +263,35 @@ impl Drawer {
     pub fn set_session(&mut self, session: &Session, cx: &mut Context<Self>) {
         self.lead = Some(session.lead);
         self.harness = Some(session.harness);
+        if self.workstream.as_ref() != Some(&session.workstream_id) || !session.lead {
+            self.lead_rows = session
+                .lead
+                .then(|| history(session.workstream_id.clone(), cx))
+                .flatten()
+                .map(|rows| {
+                    let follow = cx.observe(&rows, |this, _, cx| this.refresh(cx));
+                    (rows, follow)
+                });
+        }
+        self.workstream = Some(session.workstream_id.clone());
         self.refresh(cx);
+    }
+
+    fn parents(&self, session: &str, cx: &App) -> BTreeSet<String> {
+        let earlier_leads = (self.lead_rows.iter())
+            .filter_map(|(rows, _)| rows.read(cx).last())
+            .flatten()
+            .filter(|s| s.lead)
+            .map(|s| s.id.clone());
+        std::iter::once(session.to_string())
+            .chain(earlier_leads)
+            .collect()
+    }
+
+    fn elsewhere(&self, workstream: &str, cx: &App) -> Option<String> {
+        (self.workstream.as_deref() != Some(workstream))
+            .then(|| workstream_title(workstream, cx))
+            .flatten()
     }
 
     /// Expands on the run `tool` launched, when the drawer holds it.
@@ -268,13 +314,14 @@ impl Drawer {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let session = self.session_id(cx).filter(|_| self.lead == Some(false));
+        let session = self.session_id(cx).filter(|_| self.lead.is_some());
         let rows = match &session {
             Some(session) => {
-                let children = self.hold_spawned(session, cx);
+                let parents = self.parents(session, cx);
+                let children = self.hold_spawned(&parents, cx);
                 let mut rows = self.own_runs(cx);
                 rows.extend(children.iter().map(|s| self.session_row(s, cx)));
-                rows.extend(self.pty_rows(session, cx));
+                rows.extend(self.pty_rows(&parents, cx));
                 rows
             }
             None => {
@@ -304,8 +351,8 @@ impl Drawer {
     }
 
     /// The sessions this one spawned that are working or waiting, their transcripts held.
-    fn hold_spawned(&mut self, session: &str, cx: &mut Context<Self>) -> Vec<Session> {
-        let mut children: Vec<Session> = spawned_by(session, cx)
+    fn hold_spawned(&mut self, parents: &BTreeSet<String>, cx: &mut Context<Self>) -> Vec<Session> {
+        let mut children: Vec<Session> = spawned_by(parents, cx)
             .filter(|s| busy(s))
             .cloned()
             .collect();
@@ -350,6 +397,7 @@ impl Drawer {
             .map(|run| Row {
                 key: run.tool_use_id,
                 title: run.title,
+                workstream: None,
                 harness: harness.unwrap_or_default().as_str().into(),
                 step: run.step,
                 since: run.started,
@@ -378,6 +426,7 @@ impl Drawer {
         let title = session_title(session);
         Row {
             key: session.id.clone(),
+            workstream: self.elsewhere(&session.workstream_id, cx),
             harness: session.harness.as_str().into(),
             step,
             since: Some(session.started_at),
@@ -397,20 +446,21 @@ impl Drawer {
         }
     }
 
-    fn pty_rows(&self, session: &str, cx: &App) -> Vec<Row> {
+    fn pty_rows(&self, parents: &BTreeSet<String>, cx: &App) -> Vec<Row> {
         let agents = ptys(cx);
-        subagents::pty_spawned_by(agents, session)
+        subagents::pty_spawned_by(agents, parents)
             .map(|agent| {
                 let spec = crate::tabs::seed::pty_tab(agent.clone());
                 Row {
                     key: agent.terminal_id.clone(),
                     title: spec.title.clone(),
+                    workstream: self.elsewhere(&agent.workstream_id, cx),
                     harness: agent.engine_id.clone(),
                     step: agent
                         .activity
                         .clone()
                         .unwrap_or_else(|| "running in a terminal".into()),
-                    since: None,
+                    since: agent.turn_started_at,
                     ask: subagents::pty_ask(agent.state),
                     answer: None,
                     open: Open::Tab {
@@ -498,6 +548,7 @@ impl Drawer {
             "ticker": self.ticker(),
             "rows": self.rows.iter().map(|r| json!({
                 "title": r.title,
+                "workstream": r.workstream,
                 "harness": r.harness,
                 "step": r.step,
                 "ask": r.ask.as_ref().map(Ask::line),
@@ -703,11 +754,24 @@ impl Drawer {
                     div()
                         .w(zpx(190.))
                         .min_w(zpx(80.))
-                        .truncate()
-                        .typed(Type::Ui)
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(t.ink)
-                        .child(row.title.clone()),
+                        .flex()
+                        .items_baseline()
+                        .gap(zpx(6.))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .max_w_full()
+                                .truncate()
+                                .typed(Type::Ui)
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(t.ink)
+                                .child(row.title.clone()),
+                        )
+                        .children(
+                            row.workstream
+                                .clone()
+                                .map(|ws| mono(div().min_w_0().truncate(), &t).child(ws)),
+                        ),
                 )
                 .child(
                     mono(div().w(zpx(64.)).flex_shrink_0().truncate(), &t)

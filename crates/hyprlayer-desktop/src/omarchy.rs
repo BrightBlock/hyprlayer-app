@@ -1,6 +1,3 @@
-//! Follows the Omarchy desktop theme via a 2 s poll on `theme.name` and `colors.toml`, with the
-//! palette applied as `src/lib/theme.ts` and `index.css` apply it.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};

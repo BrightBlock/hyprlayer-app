@@ -418,7 +418,6 @@ fn gpui_lead_ask() {
 
     j.step("on the Lead's own tab the aside is the Lead's: the third segment reads Lead");
     shell.resize(1180.0, 800.0);
-    // `lead.open` toggles the board's dock, so the Lead's tab opens as the sessions list's row does.
     let lead_ws = text(lead(&shell.dump()), "/workstream");
     let opened = !lead_ws.is_empty();
     shell.nav(|n, _, cx| {
@@ -707,7 +706,6 @@ fn gpui_lead_ask() {
             && notified(d).len() > from
     });
     let posted = notified_since(&d, from);
-    // Both the Lead strip note and desktop notification handle it.
     j.guard(
         "the Lead's own notify_user reaches the dock's strip and posts once",
         noted

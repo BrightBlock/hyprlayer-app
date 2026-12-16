@@ -236,8 +236,6 @@ pub fn sm(button: Stateful<Div>) -> Stateful<Div> {
     button.h(zpx(24.0)).px(zpx(8.0))
 }
 
-/// Primary styling for `gpui_component::button::Button` using `bg-accent`
-/// text-accent-ink` disabled look (`opacity-50`) instead of gpui-component's `muted_foreground`.
 pub fn primary(button: Button, disabled: bool, cx: &App) -> Button {
     let button = button.primary().disabled(disabled);
     if !disabled {

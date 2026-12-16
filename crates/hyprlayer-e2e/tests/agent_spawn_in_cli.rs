@@ -737,7 +737,6 @@ async fn answers_prompts(
     terminal: &str,
 ) {
     let stdin = launch_log(sandbox, terminal).join("stdin.log");
-    // A spawner's answer goes to the ask's held hook, which the stub logs as `allow` or `deny`.
     let decisions = launch_log(sandbox, terminal).join("decisions.log");
     let answer = |prompt_id: &str, option: u32| json!({ "terminal_id": terminal, "prompt_id": prompt_id, "option": option });
 
@@ -839,8 +838,6 @@ async fn answers_prompts(
     );
 
     j.step("the spawner answers its PTY child's question, which no hook holds");
-    // In default mode claude asks for AskUserQuestion through its permission hook too; a held
-    // question would read as Yes and No, so it reads and answers on screen.
     type_line(c, terminal, "question-ask").await;
     reaches(c, ws, terminal, Some(PtyAgentState::AwaitingPermission)).await;
     let read = parsed(

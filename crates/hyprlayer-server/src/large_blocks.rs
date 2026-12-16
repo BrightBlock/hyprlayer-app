@@ -13,7 +13,6 @@ fn mapped(layout: Layout) -> bool {
     layout.size() >= THRESHOLD && layout.align() <= 4096
 }
 
-/// Fresh anonymous pages for `size` bytes, or null. They are zero.
 fn map(size: usize) -> *mut u8 {
     // SAFETY: a null hint with MAP_PRIVATE | MAP_ANON asks for new pages and touches no
     // existing memory; failure comes back as MAP_FAILED.

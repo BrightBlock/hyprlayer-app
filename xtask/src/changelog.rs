@@ -1,15 +1,3 @@
-//! changelog.json's entry for a release being cut. A complete entry in changelog.json passes. Otherwise
-//! `claude -p` drafts one into target/desktop-release/changelog/<version>.json, out of the tree, and the cut
-//! inserts it into changelog.json only when it commits: a run that stops before then leaves the tree clean.
-//! Headless, the draft passes; at a terminal the cut stops for its review. A later run for the same version
-//! reuses the draft when HEAD is the commit it was drafted from, and drafts again when main moved, since the
-//! kept one does not cover the new commits. A dry run prints a draft and writes nothing.
-//!
-//! An entry is `summary` (a paragraph opening "This release"), `headline` and `accent` (the link-preview card's
-//! two lines, which the app's card also titles itself with), `improvements` and `fixes`, and `notes`: the two
-//! lists as one, which the website, the update manifest and older apps read. Entries from before the split have
-//! only `summary` and `notes`.
-
 use anyhow::{Context, Result, anyhow, bail};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
@@ -21,7 +9,6 @@ const MAX_LOG_CHARS: usize = 300_000;
 const MAX_SUMMARY_WORDS: usize = 60;
 const MAX_SUMMARY_SENTENCES: usize = 2;
 const SUMMARY_OPENING: &str = "This release";
-/// What fits one line of the 1200px card at its 88px type.
 const MAX_CARD_LINE_CHARS: usize = 24;
 const MAX_LINES: usize = 20;
 const MAX_LINE_WORDS: usize = 30;
@@ -35,7 +22,6 @@ pub struct Options<'a> {
     pub dry_run: bool,
 }
 
-/// An entry, written out in its keys' order.
 pub type Entry = IndexMap<String, Value>;
 
 const NULL: Value = Value::Null;
@@ -70,7 +56,6 @@ fn sentences(summary: &str) -> usize {
         .count()
 }
 
-/// The keys an entry carries besides its version and date, in the order they are written.
 const KEYS: &[&str] = &[
     "summary",
     "headline",
@@ -80,7 +65,7 @@ const KEYS: &[&str] = &[
     "notes",
 ];
 
-/// The split lists, as one: what `notes` must hold when an entry has them.
+// WHY: the website, the update manifest and older apps read only `notes`, so it holds both lists.
 fn split_notes(entry: &Entry) -> Vec<String> {
     [
         bullets(field(entry, "improvements")),
@@ -99,7 +84,6 @@ fn complete(entry: &Entry) -> bool {
         && (!split(entry) || bullets(field(entry, "notes")) == split_notes(entry))
 }
 
-/// The entry's own fields, trimmed, without its date; a field it lacks stays out.
 fn plain(entry: &Entry) -> Entry {
     std::iter::once(("version".to_string(), field(entry, "version").clone()))
         .chain(
@@ -121,7 +105,6 @@ fn today() -> String {
     crate::files::utc_now().chars().take(10).collect()
 }
 
-/// changelog.json's entries, read only: the cut inserts the new one with `insert`, which keeps every other byte.
 struct Changelog {
     existing: Option<Entry>,
     others: Vec<Entry>,
@@ -151,14 +134,12 @@ impl Changelog {
     }
 }
 
-/// Where the cut keeps `version`'s drafted entry until it commits it.
 pub fn draft_path(root: &Path, version: &str) -> PathBuf {
     crate::config::out_dir(root)
         .join("changelog")
         .join(format!("{version}.json"))
 }
 
-/// A drafted entry and the commit it was drafted from. The file is for a person to edit too.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Draft {
     pub commit: String,
@@ -181,14 +162,11 @@ impl Draft {
     }
 }
 
-/// What the cut commits as the entry: changelog.json's own, or a draft it inserts.
 pub enum Prepared {
     InTree,
     Draft(Entry),
 }
 
-/// changelog.json with `entry`, dated today, first in its versions: every byte around it as it was, the new one
-/// indented as the file indents its entries. Checked by parsing the result back.
 pub fn insert(root: &Path, entry: &Entry) -> Result<()> {
     let file = root.join("changelog.json");
     let mut dated = Entry::new();
@@ -226,7 +204,6 @@ pub fn insert(root: &Path, entry: &Entry) -> Result<()> {
     crate::files::write(&file, &after)
 }
 
-/// `text` with `entry` as the first element of its top-level "versions" array.
 fn inserted(text: &str, entry: &Entry) -> Result<String> {
     let key = text
         .match_indices("\"versions\"")
@@ -275,8 +252,7 @@ fn inserted(text: &str, entry: &Entry) -> Result<String> {
     })
 }
 
-/// The claude CLI: on PATH, or where its installer puts it, ~/.local/bin, which a plain ssh session's PATH
-/// often lacks.
+// WHY: claude's installer puts it in ~/.local/bin, which a plain ssh session's PATH often lacks.
 pub fn claude() -> Option<PathBuf> {
     crate::cmd::have("claude")
         .then(|| PathBuf::from("claude"))
@@ -380,7 +356,6 @@ Entries from earlier releases, as examples of the voice. Do not repeat their con
     ))
 }
 
-/// A drafted entry's fields, checked.
 #[derive(Clone)]
 struct Drafted {
     summary: String,
@@ -577,7 +552,6 @@ fn draft(root: &Path, opts: &Options, others: &[Entry], candidates: &[Entry]) ->
     );
     let mut rejected: Option<String> = None;
     for attempt in 1.. {
-        // A retry shows claude its rejected reply and why, so it fixes that rather than drafting blind again.
         let asked = match &rejected {
             Some(why) => format!("{input}\n\n{why}"),
             None => input.clone(),
@@ -683,8 +657,6 @@ pub fn ensure(root: &Path, opts: &Options) -> Result<Prepared> {
             opts.rerun
         );
     }
-    // Without a draft, the stub a human fills in: blank, or for a promote the candidates' own lists. A
-    // candidate from before the split has only notes, which go under improvements for the human to sort.
     let fallback = || {
         let gather = |key: &str| {
             candidates

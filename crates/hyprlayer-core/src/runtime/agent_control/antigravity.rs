@@ -20,7 +20,6 @@ use crate::terminal::PtySession;
 static AGY_OPTION_ROW: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(>)?\s*(\d+)\.\s+(\S.*?)\s*$").expect("a valid antigravity option pattern")
 });
-/// An unnumbered menu row: `> ` on the highlighted one, two spaces on the rest.
 static AGY_PLAIN_ROW: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(>| ) (\S.*?)\s*$").expect("a valid antigravity menu row pattern")
 });
@@ -54,7 +53,6 @@ pub(super) enum Seen {
     Working,
     Permission,
     Question,
-    /// Any other menu over the input box: folder trust, the feedback survey, a picker.
     Choice,
 }
 
@@ -64,9 +62,6 @@ impl Seen {
     }
 }
 
-/// What the screen shows, and for a menu its options: `None` for a screen that shows neither the
-/// input box nor a menu, such as one starting up or mid-repaint. Every reader of an agy prompt
-/// (a message's refusal, `read_prompt`, `answer_prompt`, the watcher) reads it from here.
 fn shown(rows: &[String]) -> Option<(Seen, Option<NumberedPrompt>)> {
     let kept: Vec<&str> = rows
         .iter()
@@ -124,7 +119,6 @@ fn has_input_text(lines: &[&str]) -> bool {
             .is_some_and(|l| !l.trim_start_matches('>').trim().is_empty())
 }
 
-/// A permission, a question, or any other menu, by the title over its options.
 fn menu_kind(text: &str) -> Seen {
     text.lines()
         .rev()
@@ -165,7 +159,6 @@ pub(super) fn composing(rows: &[String]) -> bool {
 }
 
 struct AgyOption {
-    /// `None` on an unnumbered menu, whose options are counted from the top.
     number: Option<u32>,
     label: String,
     highlighted: bool,
@@ -186,13 +179,10 @@ fn agy_option_row(row: &str) -> Option<AgyOption> {
     }
 }
 
-/// A wrapped label's rest, indented past an unnumbered menu's own two columns.
 fn continues_label(row: &str) -> bool {
     row.starts_with("   ") && !row.trim().is_empty() && !AGY_OPTION_ROW.is_match(row)
 }
 
-/// The menu over agy's `↑/↓ Navigate` footer, numbered (`> 1. Yes`) or not (`> Yes, I trust this
-/// folder`): its kind, the text over it up to a rule, and its options.
 fn menu(rows: &[String]) -> Option<(Seen, NumberedPrompt)> {
     let rows: Vec<&str> = rows.iter().map(|r| r.trim_end()).collect();
     let keys = rows
@@ -204,7 +194,6 @@ fn menu(rows: &[String]) -> Option<(Seen, NumberedPrompt)> {
         .rposition(|r| agy_option_row(r).is_none() && !continues_label(r))
         .map_or(0, |at| at + 1);
     let numbered = rows[after..end].iter().any(|r| AGY_OPTION_ROW.is_match(r));
-    // The options start at the first one: what sits over it belongs to the prompt's text.
     let start = after
         + rows[after..end]
             .iter()
@@ -214,7 +203,6 @@ fn menu(rows: &[String]) -> Option<(Seen, NumberedPrompt)> {
             })
             .count();
     let block = &rows[start..end];
-    // A numbered menu's every other row, and an unnumbered one's deeper rows, wrap a label.
     let option = |row: &str| {
         agy_option_row(row).filter(|o| o.number.is_some() == numbered && !continues_label(row))
     };
@@ -260,13 +248,10 @@ fn menu(rows: &[String]) -> Option<(Seen, NumberedPrompt)> {
     ))
 }
 
-/// The menu agy shows over its input box: a permission, a question, or any other choice.
 pub(super) fn numbered_prompt(rows: &[String]) -> Option<NumberedPrompt> {
     shown(rows).and_then(|(_, prompt)| prompt)
 }
 
-/// A permission prompt approves a tool and a question asks the model's question; any other menu,
-/// a retitled permission prompt among them, is one hyprlayer doesn't know and never answers.
 pub(super) fn ask_kind(prompt: &NumberedPrompt) -> ScreenAsk {
     match menu_kind(&prompt.text) {
         Seen::Permission => ScreenAsk::Permission,
@@ -424,8 +409,7 @@ pub fn transcript_stop_state(path: &Path) -> Option<(Option<String>, Vec<AgentTa
                 }
             }
             Some("GENERIC") => fold_generic_task(&v, &mut pending),
-            // agy wakes itself on one (a background task ended), starting a turn no one typed:
-            // a reply from before it is an earlier turn's.
+            // WHY: agy wakes itself when a background task ends, starting a turn no one typed.
             Some("SYSTEM_MESSAGE") => {
                 last = None;
                 fold_system_task(&v, &mut pending);
@@ -570,12 +554,10 @@ fn full_transcript_content(compact_path: &Path, line_index: usize) -> Option<Str
         .map(str::to_string)
 }
 
-/// What the screen reports where agy fires no hook (Antigravity CLI 1.5.30): its turns start and
-/// end with `PreInvocation` and `Stop`, but an Esc, a declined call and its menus fire nothing.
+// WHY: Antigravity CLI 1.5.30 fires no hook for an Esc, a declined call or its own menus.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Report {
     Signal(&'static str, Option<&'static str>),
-    /// A menu went and the turn runs on: the ask it showed was answered.
     PromptGone,
 }
 
@@ -595,7 +577,6 @@ fn reports(last: Option<Seen>, now: Seen) -> &'static [Report] {
     }
 }
 
-/// How long an idle screen waits for agy's `Stop` hook before the turn counts as cut off.
 const STOP_HOOK_WAIT: Duration = Duration::from_secs(5);
 
 struct ClearOnDrop(Arc<AtomicBool>);
@@ -606,7 +587,6 @@ impl Drop for ClearOnDrop {
     }
 }
 
-/// Reports what the launch's screen shows and no hook does, until its PTY ends.
 pub(crate) fn watch(
     runtime: Weak<HyprlayerRuntime>,
     terminal_id: String,
@@ -617,8 +597,6 @@ pub(crate) fn watch(
     let mut reader = pty.subscribe();
     let launched_at = now_ms();
     drop(pty);
-    // A menu of agy's own (folder trust, the survey, a picker) is no turn's: once it goes, the
-    // screen is back to what it covered, so it must not read as that turn ending or starting.
     let seen_now = move || {
         let rows = screen.rows()?;
         classify(&rows).filter(|seen| *seen != Seen::Choice)
@@ -647,7 +625,6 @@ pub(crate) fn watch(
             let current = rt.pty_agents.snapshot(&terminal_id);
             for report in reports(last, now) {
                 match *report {
-                    // Hooks already idled it: the screen's Interrupt would repeat their `Stop`.
                     Report::Signal("Interrupt", _)
                         if current
                             .as_ref()
@@ -683,8 +660,6 @@ pub(crate) fn watch(
     });
 }
 
-/// An idle screen with no `Stop` hook behind it: a turn agy ended without saying so, or one whose
-/// "Interrupted" line it reworded. It ends as cut off, with no reply, never as a finished turn.
 fn unended_turn(
     runtime: Weak<HyprlayerRuntime>,
     terminal_id: String,

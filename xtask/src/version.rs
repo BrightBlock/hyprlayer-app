@@ -139,9 +139,6 @@ pub fn version_line(toml: &str) -> Option<&str> {
     })
 }
 
-/// Stamps build metadata `suffix` (`+dev.<count>.<sha>`) onto the server's and the desktop's versions, in their
-/// Cargo.toml and in Cargo.lock (the builds run --locked), and returns the desktop's new version. The server takes
-/// the same suffix so its remote slot never collides with the release's.
 pub fn stamp_dev(root: &Path, suffix: &str) -> Result<String> {
     if !suffix.starts_with('+') {
         bail!("'{suffix}' is not build metadata (+...)");
@@ -170,7 +167,6 @@ fn stamp(root: &Path, package: &str, manifest: &str, suffix: &str) -> Result<Str
         .unwrap_or_default();
     let new = format!("{base}{suffix}");
     let line = format!("version = \"{new}\"");
-    // The first version line is the [package] one.
     let mut done = false;
     let stamped = map_lines(&text, |l| match !done && l.starts_with("version = ") {
         true => {
@@ -199,7 +195,6 @@ fn stamp(root: &Path, package: &str, manifest: &str, suffix: &str) -> Result<Str
     Ok(new)
 }
 
-/// `text` with each line passed through `f`, keeping its line endings as \n.
 fn map_lines(text: &str, mut f: impl FnMut(&str) -> String) -> String {
     text.lines().map(|l| f(l) + "\n").collect()
 }

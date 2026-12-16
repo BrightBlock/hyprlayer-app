@@ -1,5 +1,3 @@
-//! One arm per command: each `Dispatch` method calls its `HyprlayerRuntime`
-//! service and lowers `CoreError` to the wire envelope.
 //! Where the desktop used to compose git/fs helpers around a service call,
 //! that composition now runs here, against the server's filesystem.
 

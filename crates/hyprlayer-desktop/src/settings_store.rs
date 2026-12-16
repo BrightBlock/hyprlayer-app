@@ -154,7 +154,6 @@ impl Settings {
         if self.sending {
             return;
         }
-        // Direct RPC mutations can run before settings load; patches wait for a loaded base.
         let (patch, base) = match (self.queue.front(), self.confirmed.clone()) {
             (Some(Op::Rpc(_)), _) => {
                 if let Some(client) = self.connection.read(cx).client()
@@ -244,7 +243,6 @@ impl Settings {
     }
 }
 
-/// Client-side validation before `set_app_settings`: trim prefixes and validate if changed.
 fn prepared(next: AppSettings, current: &AppSettings) -> Result<AppSettings, UiError> {
     let next = AppSettings {
         git: GitSettings {

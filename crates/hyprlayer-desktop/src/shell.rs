@@ -29,7 +29,6 @@ actions!(
     [Hide, HideOthers, ShowAll, Minimize, Zoom, ToggleFullScreen]
 );
 
-/// Window geometry file stored in the profile config dir.
 const WINDOW_STATE: &str = "native-window.json";
 
 /// A compositor rule or launcher's `StartupWMClass` tells the builds apart. A throwaway profile
@@ -62,8 +61,7 @@ pub fn init(cx: &mut App) {
     crate::features::register(cx);
 }
 
-/// Disables subpixel font smoothing on macOS: a volatile `AppleFontSmoothing = 0` stops GPUI's
-/// glyph dilation without writing to disk; CoreGraphics' own smoothing only honours a persisted one.
+// WHY: a volatile `AppleFontSmoothing = 0` stops GPUI's glyph dilation; CoreGraphics only honours a persisted one.
 #[cfg(target_os = "macos")]
 fn unsmooth_fonts() {
     use core_foundation::base::TCFType as _;
@@ -299,8 +297,6 @@ fn with_active_window(cx: &mut App, f: impl FnOnce(&mut Window)) {
     }
 }
 
-/// Native menu items currently wired to actions; Quit and
-/// the logs' items are `features::system`'s, which binds the quit chord.
 fn bind(cx: &mut App) {
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
@@ -351,8 +347,7 @@ fn bind(cx: &mut App) {
     ]);
 }
 
-/// macOS traffic-light inset at `zoom`, scaling by `TRAFFIC_LIGHTS` × zoom, which
-/// grows AppKit's title bar container by 20px a step, so their top moves 20px a step from 11.
+// WHY: AppKit grows its title bar container 20px per zoom step, so the lights' top moves 20px a step from 11.
 pub fn traffic_lights(zoom: f32) -> gpui::Point<gpui::Pixels> {
     point(px(18.0 * zoom), px(11.0 + 20.0 * (zoom - 1.0)))
 }

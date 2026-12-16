@@ -126,25 +126,20 @@ pub fn home() -> PathBuf {
         .unwrap_or_default()
 }
 
-/// Where a release keeps its builds, its state and its changelog draft: never committed.
 pub fn out_dir(root: &Path) -> PathBuf {
     root.join("target/desktop-release")
 }
 
-/// What `load_env` and `zig::setup` add for xtask and every command it runs. It lives here and goes
-/// to each child through `Command::envs`, so xtask never writes its own environment.
 static OVERLAY: Mutex<BTreeMap<String, OsString>> = Mutex::new(BTreeMap::new());
 
 fn overlay() -> MutexGuard<'static, BTreeMap<String, OsString>> {
     OVERLAY.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Sets `name` for `env` and for every command started from here on.
 pub fn set_env(name: &str, value: impl Into<OsString>) {
     overlay().insert(name.to_string(), value.into());
 }
 
-/// `name` as xtask's commands see it: the overlay first, then the process's environment.
 pub fn env_os(name: &str) -> Option<OsString> {
     let set = overlay().get(name).cloned();
     set.or_else(|| std::env::var_os(name))
@@ -156,7 +151,6 @@ pub fn env(name: &str) -> Option<String> {
         .filter(|v| !v.trim().is_empty())
 }
 
-/// The overlay, for a child's `Command::envs`.
 pub fn child_env() -> Vec<(String, OsString)> {
     overlay()
         .iter()
@@ -187,9 +181,6 @@ impl Config {
         out_dir(&self.root)
     }
 
-    /// Loads release.env into the overlay (a variable already set wins), GH_TOKEN from gh-token, the
-    /// notary key's path from its id, and git's GitHub credential from GH_TOKEN, so every child process
-    /// sees them.
     pub fn load_env(&self) -> Result<()> {
         // The test hosts, as scripts/hosts.sh loads them, so the checks can name them.
         let hosts = env("HL_HOSTS_ENV").map(PathBuf::from).unwrap_or_else(|| {
@@ -251,7 +242,6 @@ impl Config {
         Ok(())
     }
 
-    /// The notary key file, named after the configured key id, inside the config dir.
     pub fn notary_key_path(&self, id: &str) -> PathBuf {
         self.dir.join(format!("AuthKey_{id}.p8"))
     }

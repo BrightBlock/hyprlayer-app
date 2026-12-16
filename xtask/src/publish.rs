@@ -180,8 +180,6 @@ pub fn updater_key_path(config_dir: &Path) -> PathBuf {
         .unwrap_or_else(|| config_dir.join("hyprlayer_updater.key"))
 }
 
-/// The updater key's text, without the newline an editor adds: the file at HYPRLAYER_UPDATER_KEY_PATH
-/// (default <config dir>/hyprlayer_updater.key), or HYPRLAYER_UPDATER_KEY, which holds the key or a path to it.
 pub fn updater_key(config_dir: &Path) -> Result<String> {
     updater_key_text(config_dir).map(|k| k.trim().to_string())
 }
@@ -238,8 +236,6 @@ fn base64_decode(text: &str) -> Option<Vec<u8>> {
         .ok()
 }
 
-/// Minisigns `file` over its BLAKE2b-512 hash and base64-encodes the minisign signature text.
-/// `key` is the base64-encoded minisign secret key file's text.
 pub fn minisign(key: &str, password: &str, file: &Path) -> Result<String> {
     use base64::Engine as _;
     let text = base64_decode(key.trim())
@@ -388,8 +384,7 @@ pub fn prepare_site(release: &Release, sigs: &(String, String)) -> Result<bool> 
     .filter(|s| !s.is_empty())
     .collect();
     let base = release.base();
-    // 0.9.x installs reading latest.json reject a manifest if any platform lacks a signature string;
-    // the Linux keys are read for the notice and never self-installed.
+    // WHY: 0.9.x installs reject a latest.json in which any platform lacks a signature string.
     let body = json!({
         "version": version,
         "notes": notes.join("\n\n"),

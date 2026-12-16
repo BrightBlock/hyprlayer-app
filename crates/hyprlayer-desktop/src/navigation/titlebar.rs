@@ -1,6 +1,3 @@
-//! The title bar: the Library's and Settings › Servers' breadcrumb and the right cluster. The
-//! projects panel folds by keyboard (`view.toggleProjectSidebar`) only.
-
 use gpui::{
     AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Pixels, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
@@ -20,7 +17,6 @@ use crate::features::settings::Section;
 use crate::features::lead::phase::DockPhase;
 use crate::navigation::{Navigation, Route};
 
-/// Traffic light horizontal inset adjusted so macOS controls keep their screen inset under zoom.
 /// gpui::px, so zoomable-px.mjs leaves these screen pixels alone.
 pub(crate) fn left_inset(zoom: f32, window: &Window) -> Pixels {
     match (cfg!(target_os = "macos"), window.is_fullscreen()) {
@@ -79,8 +75,6 @@ impl Navigation {
             .children(self.render_project_title(cx))
     }
 
-    /// The selected project's picture and name, centered over the whole strip as Discord shows the server
-    /// you are in. It takes no events, so the strip still drags the window under it.
     fn render_project_title(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = tokens(cx);
         let path = self.route.project_path()?;
@@ -207,7 +201,6 @@ impl Navigation {
             .into_any_element()
     }
 
-    /// Only the Library and Settings › Servers keep a crumb; the rail and panel name the rest.
     fn render_breadcrumb(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let library = (self.route == Route::Library)
             .then(|| crate::features::library::breadcrumb(self, cx))

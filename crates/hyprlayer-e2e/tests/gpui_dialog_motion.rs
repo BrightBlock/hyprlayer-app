@@ -108,8 +108,6 @@ fn gpui_dialog_motion() {
     );
 
     j.step("Project settings opens");
-    // Its sections load after the first frame and grow the box, so the first frame is held to
-    // Dialog placement: centred on the window for its own height.
     let path = project.clone();
     shell.nav(move |n, window, cx| n.project_settings(&path, window, cx));
     let first = shell.bounds_of("psettings");

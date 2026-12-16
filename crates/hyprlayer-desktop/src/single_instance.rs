@@ -1,6 +1,3 @@
-//! One client per profile: a lock file decides, and a local endpoint lets a second launch ask the
-//! first to come forward.
-
 use std::path::{Path, PathBuf};
 
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};

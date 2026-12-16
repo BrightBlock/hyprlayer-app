@@ -27,7 +27,6 @@ impl TourPath {
     }
 }
 
-/// Identifier of the control a tour step anchors to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Anchor {
     ProjectsAdd,

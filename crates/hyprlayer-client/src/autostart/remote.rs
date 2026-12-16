@@ -29,7 +29,6 @@ fn launcher() -> String {
 }
 
 const MARK: &str = "@autostart";
-/// After `off`: the server the service started still runs.
 const LEFT: &str = "left";
 
 fn name() -> String {
@@ -59,8 +58,7 @@ pub fn script(on: bool, running: Option<&str>) -> String {
     let n = name();
     let unit_dir = "u=\"${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user\"";
     if !on {
-        // Never `bootout` a job that runs, nor `disable --now`: either would stop a server
-        // mid-turn. A job left loaded is unloaded by a later run, once its server has exited.
+        // WHY: `bootout` or `disable --now` on a running job would stop its server mid-turn.
         return format!(
             "r=\"$HOME/.hyprlayer/server\"; n='{n}'; {unit_dir}; s=''; \
              if [ \"$(uname -s)\" = Darwin ]; then for d in gui user; do j=\"$d/$(id -u)/$n\"; \
@@ -141,8 +139,6 @@ pub fn parse(stdout: &str) -> Status {
     }
 }
 
-/// Installs or removes `host`'s service to match `on`, pointed at `running`. Neither starts or
-/// stops a server: as on this machine, a server the service started is left running.
 pub async fn apply(host: &Host, ssh: &Ssh, on: bool, running: Option<&str>) -> Status {
     let running = running.filter(|v| crate::provision::shell_safe(v));
     match supervisor::ssh_capture(host, &RemoteScript::sh(&script(on, running)), ssh).await {

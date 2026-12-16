@@ -211,8 +211,7 @@ pub fn send_message(
     ctx: &Ctx,
 ) -> Vec<Effect> {
     entry.stopped = false;
-    // A person's message retries a failed start; only a restart relaunches it once the server has
-    // stopped relaunching it for queued sends.
+    // WHY: once the server stops relaunching a failing harness, only a restart retries it.
     if !entry.live && entry.link == Link::Detached && open_failed_start(&entry.view).is_some() {
         return restart(entry, Relaunch::default(), Some(message));
     }
@@ -553,8 +552,6 @@ pub(super) fn resolve(entry: &mut SessionEntry, until: Until, ctx: &Ctx) -> Vec<
     effects
 }
 
-/// The resume they waited on failed: a flush's message keeps its place, a send goes back. A
-/// harness that keeps exiting at start keeps them all queued for the Retry that relaunches it.
 pub(super) fn abandon_resumed(entry: &mut SessionEntry, keep: bool) -> Vec<Effect> {
     let (due, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut entry.deferred)
         .into_iter()

@@ -110,7 +110,6 @@ impl DocDetail {
                                 Size::Xs,
                             )),
                     )
-                    // Label headers are uppercase; the type token leaves casing to the caller.
                     .child(
                         div()
                             .typed(Type::Label)

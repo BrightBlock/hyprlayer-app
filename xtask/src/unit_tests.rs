@@ -50,6 +50,10 @@ fn is_ident(c: char) -> bool {
 /// Rust source with comments and string, byte-string, C-string (`c"…"`, `cr"…"`) and char literals blanked,
 /// each blanked char replaced by as many spaces as it has bytes, so byte offsets and lines map back to the source.
 fn strip_rust(src: &str) -> String {
+    blank_rust(src, true)
+}
+
+pub fn blank_rust(src: &str, comments: bool) -> String {
     let bytes = src.as_bytes();
     let mut out = String::with_capacity(src.len());
     let blank = |out: &mut String, text: &str| {
@@ -57,6 +61,10 @@ fn strip_rust(src: &str) -> String {
             '\n' => out.push('\n'),
             c => (0..c.len_utf8()).for_each(|_| out.push(' ')),
         })
+    };
+    let keep_or_blank = |out: &mut String, text: &str| match comments {
+        true => blank(out, text),
+        false => out.push_str(text),
     };
     let at = |i: usize| bytes.get(i).copied().unwrap_or(0);
     let mut i = 0;
@@ -73,7 +81,7 @@ fn strip_rust(src: &str) -> String {
         };
         if rest.starts_with("//") {
             let stop = rest.find('\n').map_or(src.len(), |n| i + n);
-            blank(&mut out, &src[i..stop]);
+            keep_or_blank(&mut out, &src[i..stop]);
             i = stop;
         } else if rest.starts_with("/*") {
             let (mut depth, mut j) = (0usize, i);
@@ -92,7 +100,7 @@ fn strip_rust(src: &str) -> String {
                 }
             }
             let j = j.min(src.len());
-            blank(&mut out, &src[i..j]);
+            keep_or_blank(&mut out, &src[i..j]);
             i = j;
         } else if let Some((prefix, hashes)) = raw {
             let open = prefix + 2 + hashes;

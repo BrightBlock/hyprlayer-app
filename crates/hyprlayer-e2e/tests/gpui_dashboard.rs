@@ -146,7 +146,6 @@ fn without_thoughts_repo(config: &str) -> String {
     v.to_string()
 }
 
-/// Morning from midnight (`0..=11`), afternoon from 12 (`12..=17`), evening from 18 (`18..=23`).
 fn band(hour: u64) -> &'static str {
     match hour {
         0..=11 => "morning",
@@ -449,7 +448,6 @@ fn gpui_dashboard() {
     );
 
     j.step("a node under the pointer is hovered, and the empty backdrop clears it");
-    // The bottom of the stage sits under the panels, which capture pointer events.
     let free = docs.iter().find(|id| {
         shell.hover(&node(id));
         graph(&shell.dump())["hovered"] == json!(id)

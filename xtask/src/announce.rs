@@ -1,10 +1,3 @@
-//! `cargo xtask announce <version>`: posts a stable release to the Discord #announcements channel through its
-//! webhook, once the website serves the release's page and its link-preview image, so Discord's embed shows the
-//! card. The publish runs it last; it can be run again alone. A version is posted once: the message id is kept
-//! under `${XDG_STATE_HOME:-~/.local/state}/hyprlayer-release/announced/<version>`. Whatever stops a post, the
-//! text is printed to paste by hand. The webhook URL is a secret: it goes to curl on stdin, never in argv or
-//! output.
-
 use crate::cmd::{Cmd, dry_run};
 use crate::config::{env, home};
 use crate::files;
@@ -22,7 +15,6 @@ pub fn page_url(version: &Version) -> String {
     format!("{SITE}/releases/{version}")
 }
 
-/// The post's text: the release, its summary and its page, whose preview Discord shows below it.
 pub fn message(root: &Path, version: &Version) -> Result<String> {
     let changelog = site::read_json(&root.join("changelog.json"))?;
     let summary = changelog["versions"]
@@ -49,7 +41,6 @@ fn record(version: &Version) -> PathBuf {
         .join(version.to_string())
 }
 
-/// Announces `version`, or says why it did not and prints the text to post by hand.
 pub fn run(root: &Path, work: &Path, version: &Version) -> Result<()> {
     if version.is_rc() {
         bail!("{version} is a release candidate: only stable releases are announced");
@@ -105,7 +96,6 @@ fn poll_settings() -> (u64, u64) {
     )
 }
 
-/// The status and body `url` answers with, uncached.
 fn fetch(url: &str) -> (String, String) {
     Cmd::new("curl")
         .args(["-sSL", "--max-time", "20", "-H", "Cache-Control: no-cache"])
@@ -119,7 +109,6 @@ fn fetch(url: &str) -> (String, String) {
         .unwrap_or_else(|| ("failed".into(), String::new()))
 }
 
-/// The page's `og:image`, the picture Discord's embed shows.
 fn og_image(html: &str) -> Option<String> {
     regex::Regex::new(r#"<meta[^>]*property="og:image"[^>]*content="([^"]+)""#)
         .expect("a valid pattern")
@@ -127,7 +116,6 @@ fn og_image(html: &str) -> Option<String> {
         .map(|c| c[1].to_string())
 }
 
-/// Until the release's page and the image it previews with both answer 200, as wait_live waits on a manifest.
 fn wait_page(version: &Version) -> Result<()> {
     let (timeout, poll) = poll_settings();
     let url = page_url(version);
@@ -154,12 +142,11 @@ fn wait_page(version: &Version) -> Result<()> {
     }
 }
 
-/// curl's `--config` quoting.
 fn quoted(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// Posts `message` and returns its message id. The webhook keeps its own name and avatar; no one is pinged.
+// WHY: the webhook URL is a secret, so curl reads it from stdin, never from argv.
 fn post(webhook: &str, message: &str, work: &Path) -> Result<String> {
     if !webhook.starts_with("https://") {
         bail!("{WEBHOOK_VAR} is not an https:// URL");

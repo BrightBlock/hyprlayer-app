@@ -420,8 +420,6 @@ impl Hosts {
 
     /// Makes the connected server's service, on this machine or its host, match the person's
     /// choice, pointed at the server running. Another profile's server is left to its owner.
-    /// `switched`: the person just turned it off, so a server the service started is stopped
-    /// too, but only if the server finds no agent in progress.
     fn apply_autostart(&mut self, switched: bool, cx: &mut Context<Self>) {
         let (service, config, client) = {
             let c = self.connection.read(cx);
@@ -451,7 +449,6 @@ impl Hosts {
                     Some(AutostartState { host: None, status })
                 })
             }
-            // This machine's service is left alone: its own connect applies the choice there.
             Target::Remote(host) => {
                 let ssh = config.ssh.batch();
                 self.io.spawn(async move {
@@ -1147,9 +1144,6 @@ async fn shut_down(client: &RpcClient, when_idle: bool) -> Result<(), UiError> {
     }
 }
 
-/// Stops the server a removed service left running, through the server's own idle check, so
-/// an agent mid-turn keeps it running; with nothing to start it again, it is gone once it
-/// exits. A server before `idle_shutdown` can't check, so it is left running.
 async fn stop_if_idle(client: Option<Arc<RpcClient>>, status: &autostart::Status) {
     let Some(client) =
         client.filter(|_| matches!(status, autostart::Status::Off { server_left: true }))

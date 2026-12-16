@@ -5,6 +5,7 @@ mod builders;
 mod changelog;
 mod cleanup;
 mod cmd;
+mod comments;
 mod compat;
 mod config;
 mod dev_install;
@@ -73,7 +74,10 @@ cargo xtask [--dry-run] <command>
       One-time setup of headless signing on the releasing Mac.
   lint [--root <repo>]
       The checks no compiler makes: no private names, signing values or key files in tracked files
-      (from ~/.config/hyprlayer-dev/hosts.env), then check-server-compat.
+      (from ~/.config/hyprlayer-dev/hosts.env), check-comments, then check-server-compat.
+  check-comments [--base <rev>] [--root <repo>]
+      Fails on each comment line the branch adds to a Rust file since its merge-base with origin/main (or
+      since <rev>) that no `// WHY:`, `// SAFETY:` or tool-directive marker justifies (AGENTS.md \"Comments\").
   check-server-compat [--root <repo>]
       Fails when the app calls an RPC that MIN_SERVER_VERSION's server lacks or has with another signature.
   changelog-entry <version> --since <tag> [--promote] [--headless] [--root <repo>]
@@ -127,6 +131,7 @@ const VALUED: &[&str] = &[
     "--gh-account",
     "--identity",
     "--root",
+    "--base",
     "--since",
     "--publisher",
     "--ref",
@@ -229,6 +234,12 @@ fn run(raw: Vec<String>) -> Result<()> {
         args.only(&["--root"])?;
         args.at_most(1)?;
         return lint::run(&args.value("--root").map(PathBuf::from).unwrap_or(root));
+    }
+    if command == "check-comments" {
+        args.only(&["--root", "--base"])?;
+        args.at_most(1)?;
+        let root = args.value("--root").map(PathBuf::from).unwrap_or(root);
+        return comments::check(&root, args.value("--base").as_deref());
     }
     if command == "check-server-compat" {
         args.only(&["--root"])?;

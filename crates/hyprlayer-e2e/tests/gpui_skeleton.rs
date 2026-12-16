@@ -149,7 +149,6 @@ fn gpui_skeleton() {
         json!({ "row": row }),
     );
 
-    // The panel lists the selected project's workstreams, so its tile opens it first.
     let tile = cx.read(|cx| Tracker::find(cx, &row));
     if let Some(bounds) = tile {
         let _ = window.update(&mut cx, |_, window, cx| {

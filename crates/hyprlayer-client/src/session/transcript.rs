@@ -1149,7 +1149,6 @@ fn reduce_assistant_text(
             parent_id: parent_id.clone(),
         };
         if !child && let Some(open) = view.open_assistant_idx.take() {
-            // Takes the open block's place and id; the row's seq is not stamped.
             view.items[open].kind = make;
             view.items[open].seq = None;
             view.streaming = true;

@@ -228,15 +228,10 @@ impl Transcript {
         cx.notify();
     }
 
-    /// The composer's drawer owns this session's subagents; `workstream` is `None` for the Lead,
-    /// whose composer has none.
-    pub fn set_drawer(&mut self, workstream: Option<String>, cx: &mut Context<Self>) {
-        let drawer = workstream.is_some();
-        self.history = workstream.and_then(|ws| drawer::history(ws, cx));
-        let history = self.history.clone();
-        let sources = drawer
-            .then(|| cx.try_global::<drawer::Sources>())
-            .flatten()
+    pub fn set_drawer(&mut self, workstream: String, cx: &mut Context<Self>) {
+        self.history = drawer::history(workstream, cx);
+        let sources = cx
+            .try_global::<drawer::Sources>()
             .map(|s| (s.sessions.clone(), s.ptys.clone()));
         self._spawns = sources
             .into_iter()
@@ -247,11 +242,11 @@ impl Transcript {
                 ]
             })
             .collect();
-        if let Some(history) = history {
+        if let Some(history) = self.history.clone() {
             self._spawns
                 .push(cx.observe(&history, |this, _, cx| this.follow_spawned(cx)));
         }
-        self.drawer = drawer.then(|| self.spawned(cx));
+        self.drawer = Some(self.spawned(cx));
         self.rebuild(cx);
     }
 
