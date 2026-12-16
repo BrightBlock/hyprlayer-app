@@ -3319,6 +3319,7 @@ dependencies = [
  "hyprlayer-server",
  "hyprlayer-ui",
  "image",
+ "libc",
  "log",
  "notify-rust",
  "objc2 0.6.4",

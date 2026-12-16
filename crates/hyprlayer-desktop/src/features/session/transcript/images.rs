@@ -730,8 +730,11 @@ impl Transcript {
                                 height: decoded.height,
                             },
                         );
-                        let owner = cx.weak_entity();
-                        ImageCache::insert(cx, key, decoded.image, owner);
+                        let wanted = tier != Tier::Full || this.images.lightbox.get().is_some();
+                        if wanted {
+                            let owner = cx.weak_entity();
+                            ImageCache::insert(cx, key, decoded.image, owner);
+                        }
                     }
                     Err(failure) => {
                         this.images.failed.insert(path, failure);
@@ -817,9 +820,10 @@ impl Transcript {
                 window.defer(cx, move |window, cx| focus.focus(window, cx));
             }
             let t = tokens(cx);
-            let at = place.get().map_or(0, |(at, _)| at);
+            let shown = place.get();
+            let at = shown.map_or(0, |(at, _)| at);
             let path = paths[at].clone();
-            let (image, dims, failure) = lightbox_state(&this, &path, window, cx);
+            let (image, dims, failure) = lightbox_state(&this, &path, shown.is_some(), window, cx);
             let viewport = window.viewport_size();
             let max_w = f32::from(DialogSize::X4.width().to_pixels(window.rem_size())) - 48.;
             let max_h = (f32::from(viewport.height) * 0.75).max(120.);
@@ -975,6 +979,7 @@ impl Transcript {
 fn lightbox_state(
     this: &WeakEntity<Transcript>,
     path: &str,
+    open: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> (Option<Arc<RenderImage>>, Option<Dims>, Option<Failure>) {
@@ -990,7 +995,7 @@ fn lightbox_state(
         )
     };
     let image = ImageCache::get(cx, &key, this);
-    if image.is_none() && failure.is_none() {
+    if open && image.is_none() && failure.is_none() {
         let (this, path) = (this.clone(), path.to_string());
         window.defer(cx, move |_, cx| {
             let _ = this.update(cx, |this, cx| this.request_image(path, Tier::Full, cx));

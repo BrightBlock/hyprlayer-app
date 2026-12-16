@@ -117,26 +117,12 @@ impl ImageCache {
     ) {
         Self::remove(cx, &key);
         let bytes = image_bytes(&image);
-        let cache = cx.default_global::<Self>();
-        cache.tick += 1;
-        let tick = cache.tick;
-        cache.order.insert(tick, key.clone());
-        cache.bytes += bytes;
-        cache.entries.insert(
-            key.clone(),
-            Entry {
-                image,
-                bytes,
-                used: tick,
-                owners: HashMap::from([(owner.entity_id(), owner)]),
-            },
-        );
         let over: Vec<Key> = {
-            let mut total = cache.bytes;
+            let cache = cx.default_global::<Self>();
+            let mut total = cache.bytes + bytes;
             cache
                 .order
                 .values()
-                .filter(|old| **old != key)
                 .take_while(|old| {
                     let fits = total <= BUDGET_BYTES;
                     if !fits {
@@ -147,9 +133,23 @@ impl ImageCache {
                 .cloned()
                 .collect()
         };
-        cache.evicted += over.len() as u64;
-        cache.peak = cache.peak.max(cache.bytes);
         over.iter().for_each(|old| Self::remove(cx, old));
+        let cache = cx.default_global::<Self>();
+        cache.evicted += over.len() as u64;
+        cache.tick += 1;
+        let tick = cache.tick;
+        cache.order.insert(tick, key.clone());
+        cache.bytes += bytes;
+        cache.entries.insert(
+            key,
+            Entry {
+                image,
+                bytes,
+                used: tick,
+                owners: HashMap::from([(owner.entity_id(), owner)]),
+            },
+        );
+        cache.peak = cache.peak.max(cache.bytes);
     }
 
     pub(super) fn remove(cx: &mut App, key: &Key) {
