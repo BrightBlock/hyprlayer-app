@@ -1295,21 +1295,24 @@ impl Sidebar {
                 let picture = self.avatar_of(Some(project), cx);
                 let key = SharedString::from(format!("projects:{path}"));
                 let (nav, menu_nav, menu_path) = (nav.clone(), nav.clone(), path.clone());
-                let slot = rail_slot(
-                    key.clone(),
-                    project.mapped_name.clone().into(),
-                    state,
-                    t,
-                    |tile| {
-                        tile.on_click(move |_, _, cx| {
-                            let _ = nav.update(cx, |n, cx| n.open_project(&path, cx));
-                        })
-                        .context_menu(move |menu, window, _| {
-                            project_menu(sized_menu(menu, window), &menu_nav, &menu_path, true)
-                        })
-                        .child(tile_picture(project, picture, t))
-                    },
-                )
+                let title = match (state, self.props.compact, self.props.sidebar_collapsed) {
+                    (TileState::Active, false, true) => {
+                        format!("Show {} panel", project.mapped_name)
+                    }
+                    (TileState::Active, false, false) => {
+                        format!("Hide {} panel", project.mapped_name)
+                    }
+                    _ => project.mapped_name.clone(),
+                };
+                let slot = rail_slot(key.clone(), title.into(), state, t, |tile| {
+                    tile.on_click(move |_, _, cx| {
+                        let _ = nav.update(cx, |n, cx| n.open_project(&path, cx));
+                    })
+                    .context_menu(move |menu, window, _| {
+                        project_menu(sized_menu(menu, window), &menu_nav, &menu_path, true)
+                    })
+                    .child(tile_picture(project, picture, t))
+                })
                 .when(needs > 0, |el| el.child(needs_badge(needs, t)));
                 tracked(key.clone(), anchor(key, slot, cx)).into_any_element()
             })
@@ -1431,8 +1434,13 @@ impl Render for Sidebar {
 }
 
 impl Navigation {
-    /// A rail tile's click: the project at the workstream it last showed, else its Lead.
+    /// A rail tile's click: the project at the workstream it last showed, else its Lead, with
+    /// its panel shown. The selected project's tile folds or unfolds the docked panel instead.
     pub fn open_project(&mut self, path: &str, cx: &mut Context<Self>) {
+        let docked = !self.compact();
+        if docked && self.route.project_path() == Some(path) {
+            return self.fold_panel(!self.state.sidebar_collapsed, cx);
+        }
         let last = (self.last_items.get(path).cloned().flatten()).filter(|id| {
             self.workstream(id, cx)
                 .is_some_and(|w| w.item.project_path == path)
@@ -1445,6 +1453,9 @@ impl Navigation {
         // Compact, the panel is a drawer, so the tile opens that.
         if self.compact() && self.route.project_path().is_some() {
             self.set_drawer(Some(Drawer::Project));
+        }
+        if docked {
+            self.fold_panel(false, cx);
         }
         cx.emit(NavEvent::ProjectClicked(path.to_string()));
     }

@@ -362,6 +362,9 @@ pub struct Navigation {
     /// The aside's width and the pointer's x, in CSS px, when an edge drag started.
     pub aside_resize_from: Option<(f32, f32)>,
     pub sidebar_resize_from: Option<(f32, f32)>,
+    /// The docked panel's fold while it slides: open or shut, and its width.
+    pub(crate) panel_fold: Option<drawer::PanelFold>,
+    panel_folds: usize,
     /// `asideViewChosen`: the person picked an aside panel this run, so auto-open leaves it alone.
     pub aside_view_chosen: bool,
     /// `autoOpened`: the sessions whose plan has already opened the aside, once each per run.
@@ -815,6 +818,8 @@ impl Navigation {
             sidebar,
             sidebar_drawer,
             sidebar_carry: Carry::default(),
+            panel_fold: None,
+            panel_folds: 0,
             last_items: HashMap::new(),
             board,
             board_carry: Carry::default(),
@@ -1197,7 +1202,9 @@ impl Navigation {
     pub(crate) fn sidebar_props(&self) -> SidebarProps {
         SidebarProps {
             route: self.route.clone(),
-            sidebar_width: self.sidebar_width(),
+            sidebar_width: self
+                .sidebar_width()
+                .or(self.panel_fold.filter(|f| !f.opening).map(|f| f.width)),
             compact: self.compact(),
             drawer_open: self.drawer == Some(Drawer::Project),
             sidebar_collapsed: self.state.sidebar_collapsed,
@@ -1210,7 +1217,7 @@ impl Navigation {
         }
     }
 
-    fn render_sidebar_slot(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sidebar_slot(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let props = self.sidebar_props();
         let total_w = RAIL_W + props.sidebar_width.unwrap_or(0.0);
         let handle = props
@@ -1245,13 +1252,11 @@ impl Navigation {
                 .into_iter()
                 .collect()
         };
-        div()
-            .relative()
-            .flex_none()
-            .h_full()
-            .flex()
-            .children(body)
-            .children(handle)
+        let slot = div().relative().flex_none().h_full().flex().children(body);
+        match self.panel_fold {
+            Some(fold) => drawer::folding(slot, fold),
+            None => slot.children(handle).into_any_element(),
+        }
     }
 
     pub(crate) fn lead_dock_props(&self) -> LeadDockProps {
