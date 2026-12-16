@@ -1013,16 +1013,17 @@ impl Render for BoardView {
                 cx,
             ),
         };
+        // The page header: the shared height and divider, in line with the projects panel's.
         let header = div()
-            .px(zpx(24.0))
-            .pt(zpx(18.0))
-            .pb(zpx(8.0))
+            .h(hyprlayer_ui::rows::header_height())
+            .px(zpx(20.0))
             .flex()
-            .flex_wrap()
             .flex_none()
             .items_center()
-            .gap_x(zpx(14.0))
-            .gap_y(zpx(8.0))
+            .gap(zpx(14.0))
+            .overflow_hidden()
+            .border_b_1()
+            .border_color(t.edge)
             .child(
                 div()
                     .flex()
@@ -1061,9 +1062,9 @@ impl Render for BoardView {
             .child(tracked(
                 "board-new",
                 new_label
-                    // `Button`'s `px-3 py-1.5` plus the accent border its primary draws.
+                    // Trimmed from `Button`'s `px-3 py-1.5` to sit inside the 40px header row.
                     .h_auto()
-                    .py(zpx(7.0))
+                    .py(zpx(5.0))
                     .px(zpx(13.0))
                     .gap(zpx(8.0))
                     .typed(Type::Body)

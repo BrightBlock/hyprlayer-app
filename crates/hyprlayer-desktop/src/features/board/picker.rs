@@ -147,8 +147,9 @@ impl BoardView {
                 .relative()
                 .mx(zpx(-6.0))
                 .min_w_0()
-                .max_w(Type::H2.ch(window, cx) * 40.0)
-                .typed(Type::H2)
+                .max_w(Type::Title.ch(window, cx) * 40.0)
+                .typed(Type::Title)
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.ink)
                 .child(tracked(
                     "project-picker",

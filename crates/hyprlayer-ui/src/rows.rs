@@ -5,6 +5,14 @@ use gpui::{App, Div, InteractiveElement, Rems, Stateful, Styled, div};
 
 use crate::theme::tokens;
 
+/// A page header row: the projects panel's and every main-area page's, so their bottom
+/// dividers run as one line. The height includes the row's own 1px bottom border.
+pub const HEADER_H: f32 = 40.0;
+
+pub fn header_height() -> Rems {
+    zpx(HEADER_H)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tier {
     Compact,

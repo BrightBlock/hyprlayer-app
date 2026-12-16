@@ -1,4 +1,5 @@
-//! The title bar (`Root.tsx`'s header): the sidebar toggle, the breadcrumb and the right cluster.
+//! The title bar: the Library's and Settings › Servers' breadcrumb and the right cluster. The
+//! projects panel folds by keyboard (`view.toggleProjectSidebar`) only.
 
 use gpui::{
     AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
@@ -50,31 +51,12 @@ fn control(id: &'static str, t: Tokens) -> Stateful<Div> {
 impl Navigation {
     pub fn render_title_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> TitleBar {
         let t = tokens(cx);
-        let toggle = tracked(
-            "titlebar-sidebar",
-            control("titlebar-sidebar", t)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if this.route != Route::Settings {
-                        this.toggle_project_sidebar(cx);
-                    }
-                }))
-                .child(icon(Key::Sidebar, Size::Md)),
-        );
         let bar = div()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
             .items_center()
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(zpx(8.0))
-                    .child(toggle),
-            )
-            .child(div().flex_none().w(zpx(12.0)))
             .child(
                 div()
                     .flex_1()

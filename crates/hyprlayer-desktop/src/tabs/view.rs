@@ -1174,7 +1174,7 @@ impl Navigation {
                 .child(measure)
                 .child(
                     div()
-                        .h(zpx(40.0))
+                        .h(hyprlayer_ui::rows::header_height())
                         .flex_none()
                         .flex()
                         .items_center()

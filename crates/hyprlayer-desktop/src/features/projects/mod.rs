@@ -26,6 +26,7 @@ use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::dot;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::picture::picture;
+use hyprlayer_ui::rows::header_height;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::{
@@ -223,8 +224,6 @@ fn tree<'a>(
 const SLOT_H: f32 = 40.0;
 const TILE: f32 = 40.0;
 const TILE_RADIUS: f32 = 10.0;
-/// The panel's header row and the page header it lines up with.
-pub const PANEL_HEADER_H: f32 = 40.0;
 /// The Discord-style corner where the panel box meets the rail.
 pub const BOX_RADIUS: f32 = 12.0;
 const PANEL_ROW_H: f32 = 32.0;
@@ -695,7 +694,7 @@ impl Sidebar {
         let t = tokens(cx);
         let row = div()
             .flex_none()
-            .h(zpx(PANEL_HEADER_H))
+            .h(header_height())
             .flex()
             .items_center()
             .gap(zpx(4.0))
