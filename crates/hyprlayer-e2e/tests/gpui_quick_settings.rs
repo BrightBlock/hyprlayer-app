@@ -155,6 +155,9 @@ fn gpui_quick_settings() {
     let (ready, _) = shell.wait(SETTLE, |d| {
         d["connection"]["state"] == json!("connected") && painted(d, GEAR)
     });
+    // The panel chord below acts only on a project page, the one with a panel.
+    shell.click(&format!("projects:{project}"));
+    let ready = ready && shell.wait(PAINT, |d| page(d) == "board").0;
     let hovered = {
         let bounds = shell
             .cx

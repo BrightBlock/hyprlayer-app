@@ -153,8 +153,10 @@ impl Navigation {
         // Dragged well past its narrowest, the panel snaps shut at the width it had.
         if next < SidebarWidth::MIN - SNAP {
             self.sidebar_resize_from = None;
-            self.set_sidebar_width(width, cx);
-            return self.fold_panel(true, cx);
+            // It slides shut from the width the drag left it at; the width it had is kept.
+            let at = self.sidebar_width();
+            self.state.sidebar_width = SidebarWidth::new(width);
+            return self.fold_panel_from(true, at, cx);
         }
         self.set_sidebar_width(next, cx);
     }
@@ -218,6 +220,10 @@ impl Navigation {
         if let (Route::Workshop, Some(page)) = (&self.route, &self.workshop) {
             return page.update(cx, |p, cx| p.toggle_nav(cx));
         }
+        // Only a project page has a panel; elsewhere the fold would be saved unseen.
+        if self.route.project_path().is_none() {
+            return;
+        }
         if self.compact() {
             self.toggle_drawer(Drawer::Project);
         } else {
@@ -228,10 +234,15 @@ impl Navigation {
 
     /// Folds or unfolds the docked panel, sliding it unless motion is reduced.
     pub(crate) fn fold_panel(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        let shown = self.sidebar_width();
+        self.fold_panel_from(collapsed, shown, cx);
+    }
+
+    /// `fold_panel`, its slide starting from `shown`, the width the panel is drawn at now.
+    fn fold_panel_from(&mut self, collapsed: bool, shown: Option<f32>, cx: &mut Context<Self>) {
         if collapsed == self.state.sidebar_collapsed {
             return;
         }
-        let shown = self.sidebar_width();
         self.state.sidebar_collapsed = collapsed;
         self.save();
         let width = shown.or_else(|| self.sidebar_width());
