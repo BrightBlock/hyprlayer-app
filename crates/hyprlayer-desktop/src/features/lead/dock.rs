@@ -1551,16 +1551,13 @@ impl LeadDockView {
         })))
     }
 
-    /// The mounted chat's rows, as its view drew them.
     pub(super) fn chat_dump(&self, cx: &App) -> serde_json::Value {
-        let rows = self
-            .dock
+        self.dock
             .chat
             .as_ref()
             .filter(|_| self.dock.mounted())
             .and_then(|chat| Some(kinds::get(SESSION, cx)?.dump(&chat.view, cx)))
-            .map(|dump| dump["rows"].clone());
-        rows.unwrap_or(serde_json::Value::Null)
+            .unwrap_or(serde_json::Value::Null)
     }
 
     pub(super) fn question_dump(&self, cx: &App) -> Option<String> {
