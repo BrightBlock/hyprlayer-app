@@ -762,7 +762,8 @@ impl Drawer {
                         .gap(zpx(6.))
                         .child(
                             div()
-                                .min_w_0()
+                                .flex_shrink_0()
+                                .max_w_full()
                                 .truncate()
                                 .typed(Type::Ui)
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -772,7 +773,7 @@ impl Drawer {
                         .children(
                             row.workstream
                                 .clone()
-                                .map(|ws| mono(div().min_w(zpx(24.)).truncate(), &t).child(ws)),
+                                .map(|ws| mono(div().min_w_0().truncate(), &t).child(ws)),
                         ),
                 )
                 .child(
