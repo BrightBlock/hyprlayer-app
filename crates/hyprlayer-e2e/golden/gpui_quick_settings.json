@@ -268,9 +268,9 @@
             "compact": true,
             "drawer": null,
             "drawerOverIt": true,
-            "home": true,
             "popover": true,
-            "popoverOpened": true
+            "popoverOpened": true,
+            "project": true
           },
           "guard": "the newer drawer closes and the popover stays, as the layer opened last wins",
           "ok": true

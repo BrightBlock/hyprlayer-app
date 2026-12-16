@@ -9,17 +9,17 @@
             "opened": true,
             "pane": [
               316.0,
-              40.0,
+              41.0,
               664.0,
-              786.0
+              785.0
             ],
             "row": [
               367.0,
-              100.0,
+              101.0,
               562.0,
               68.0
             ],
-            "top": 80.0,
+            "top": 81.0,
             "width": 561.5999755859375
           },
           "guard": "the column's width and inset match, the first row is 20px down, and no header strip sits above",

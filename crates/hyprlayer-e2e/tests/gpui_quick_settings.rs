@@ -145,7 +145,8 @@ fn gpui_quick_settings() {
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let mut server = io.handle().block_on(Server::start(&sandbox));
     let client = server.client();
-    io.handle()
+    let project = io
+        .handle()
         .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
     let before = io.handle().block_on(server_settings(&mut j, &client));
     let mut shell = Shell::open(&io, &sandbox);
@@ -485,9 +486,9 @@ fn gpui_quick_settings() {
     shell.wait(PAINT, |d| !painted(d, "release-notes"));
 
     j.step("a drawer opened over the popover takes Escape first");
-    // Home, since Settings keeps no projects drawer, and compact, where the sidebar is one.
-    shell.click("rail-home");
-    let home = shell.wait(PAINT, |d| page(d) == "home").0;
+    // A project page, since only one keeps a projects drawer, and compact, where the panel is one.
+    shell.click(&format!("projects:{project}"));
+    let on_project = shell.wait(PAINT, |d| page(d) == "board").0;
     let was = shell.bounds().size;
     shell.resize(600.0, 900.0);
     let (compact, _) = shell.wait(PAINT, |d| d["shell"]["compact"] == json!(true));
@@ -500,9 +501,9 @@ fn gpui_quick_settings() {
     let (took, d) = shell.wait(PAINT, |d| d["shell"]["drawer"].is_null());
     j.guard(
         "the newer drawer closes and the popover stays, as the layer opened last wins",
-        home && compact && held && drawered && took && open(&d),
+        on_project && compact && held && drawered && took && open(&d),
         json!({
-            "home": home, "compact": compact, "popoverOpened": held, "chord": chorded,
+            "project": on_project, "compact": compact, "popoverOpened": held, "chord": chorded,
             "afterChord": { "drawer": mid["shell"]["drawer"], "popover": qs(&mid)["open"] },
             "drawerOverIt": drawered,
             "drawer": d["shell"]["drawer"], "popover": qs(&d)["open"],

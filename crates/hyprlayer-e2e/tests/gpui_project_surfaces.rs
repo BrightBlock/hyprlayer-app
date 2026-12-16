@@ -156,7 +156,7 @@ fn gpui_project_surfaces() {
         .handle()
         .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
     let (up, dump) = shell.wait(SETTLE, |d| {
-        d["connection"]["state"] == json!("connected") && painted(d, "projects")
+        d["connection"]["state"] == json!("connected") && painted(d, "rail-home")
     });
     j.guard(
         "the paced retry connects and the dialog clears",

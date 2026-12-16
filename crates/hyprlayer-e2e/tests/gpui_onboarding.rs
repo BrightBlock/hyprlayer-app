@@ -175,7 +175,7 @@ fn gpui_onboarding() {
     let config = sandbox.read_json(&cli);
     j.guard(
         "the wizard closes once the repo is set up",
-        closed && painted(&d, "projects"),
+        closed && painted(&d, "rail-home"),
         json!({}),
     );
     j.guard(

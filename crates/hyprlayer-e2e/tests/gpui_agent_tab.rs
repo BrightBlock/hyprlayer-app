@@ -420,10 +420,10 @@ fn gpui_agent_tab() {
         shell.chord("view.zoomIn");
     }
     let (compact, _) = shell.wait(SETTLE, |d| d["shell"]["compact"] == true);
-    // Only compact does the button open a drawer; otherwise it would collapse the sidebar.
+    // Only compact does the toggle open a drawer; otherwise it would collapse the sidebar.
     let (drawered, gone, d) = match compact {
         true => {
-            shell.click("titlebar-sidebar");
+            shell.chord("view.toggleProjectSidebar");
             let (open, _) = shell.wait(SETTLE, |d| d["shell"]["drawer"] == json!("project"));
             shell.key("escape");
             let (shut, d) = shell.wait(SETTLE, |d| d["shell"]["drawer"].is_null());

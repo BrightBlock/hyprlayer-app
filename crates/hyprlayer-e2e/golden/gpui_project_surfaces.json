@@ -136,7 +136,8 @@
           "evidence": {
             "avatars": [
               "project-avatar-letter:$FOLDER",
-              "project-avatar:$SANDBOX/home/code/demo"
+              "project-avatar:$SANDBOX/home/code/demo",
+              "titlebar-project-avatar-letter:$FOLDER"
             ],
             "fetched": 1
           },

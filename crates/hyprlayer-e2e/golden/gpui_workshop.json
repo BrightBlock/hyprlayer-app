@@ -300,13 +300,6 @@
           },
           "guard": "the nav hides and returns, and the project sidebar's own setting is untouched",
           "ok": true
-        },
-        {
-          "evidence": {
-            "navCollapsed": false
-          },
-          "guard": "the title bar's toggle folds the nav as the chord does",
-          "ok": true
         }
       ],
       "step": "the sidebar chord folds the Workshop's nav away and back"

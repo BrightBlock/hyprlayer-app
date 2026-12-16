@@ -149,6 +149,15 @@ fn gpui_skeleton() {
         json!({ "row": row }),
     );
 
+    // The panel lists the selected project's workstreams, so its tile opens it first.
+    let tile = cx.read(|cx| Tracker::find(cx, &row));
+    if let Some(bounds) = tile {
+        let _ = window.update(&mut cx, |_, window, cx| {
+            drive::click(window, bounds.center(), cx)
+        });
+    }
+    let (_, dump) = wait(&mut cx, &desktop, SETTLE, |d| painted(d, "projects"));
+
     j.step("a WorkstreamsChanged re-reads the workstreams list");
     let before = fetches(&dump);
     let created =
