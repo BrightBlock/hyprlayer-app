@@ -240,26 +240,8 @@ fn passes_through(format: ImageFormat) -> bool {
 
 const LOSSY_QUALITY: u8 = 90;
 
-fn riff_chunks(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
-    let mut at = 12usize;
-    std::iter::from_fn(move || {
-        let head = bytes.get(at..at + 8)?;
-        let size = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
-        at = at.checked_add(8 + size + size % 2)?;
-        Some(&head[..4])
-    })
-    .take(64)
-}
-
-fn lossy(format: ImageFormat, bytes: &[u8]) -> bool {
-    match format {
-        ImageFormat::Jpeg => true,
-        ImageFormat::Webp => {
-            let chunks: Vec<&[u8]> = riff_chunks(bytes).collect();
-            chunks.contains(&&b"VP8 "[..]) && !chunks.contains(&&b"ALPH"[..])
-        }
-        ImageFormat::Png | ImageFormat::Gif => false,
-    }
+fn lossy(format: ImageFormat) -> bool {
+    format == ImageFormat::Jpeg
 }
 
 fn refused(error: ScaleError, source_bytes: u64) -> SessionImageLookup {
@@ -313,7 +295,7 @@ async fn sized(
             }
         }
     };
-    let as_jpeg = lossy(format, &bytes);
+    let as_jpeg = lossy(format);
     let Some(_running) = SCALES.running_for(head.peak_bytes()).await else {
         return Ok(refused(ScaleError::TooLarge, source_bytes));
     };

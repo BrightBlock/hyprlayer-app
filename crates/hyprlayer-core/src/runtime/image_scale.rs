@@ -5,10 +5,7 @@ use std::sync::{Mutex, PoisonError};
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::metadata::Orientation;
-use image::{
-    DynamicImage, GrayAlphaImage, GrayImage, ImageDecoder, ImageEncoder, ImageReader, Limits,
-    RgbImage, RgbaImage,
-};
+use image::{DynamicImage, GrayAlphaImage, GrayImage, ImageEncoder, RgbImage, RgbaImage};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, Semaphore, SemaphorePermit};
 use zune_jpeg::zune_core::bytestream::ZCursor;
@@ -30,8 +27,6 @@ const METADATA_BYTES: u64 = 8 * MB;
 const JPEG_DECODER_WORKERS: u64 = 4 * MB;
 const SMALL_DECODE_BYTES: u64 = 16 * MB;
 const SMALL_DECODE_LANES: usize = 2;
-const WEBP_LOSSY_WORKING: u64 = 2;
-const WEBP_ALPHA_WORKING: u64 = 7;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -67,23 +62,10 @@ pub enum ScaleError {
 
 #[derive(Debug, Clone, Copy)]
 enum Source {
-    Jpeg {
-        dct: u32,
-        components: u64,
-    },
-    WholeJpeg {
-        decoded_bytes: u64,
-    },
-    Png {
-        decoded_bytes: u64,
-    },
-    Gif {
-        canvas: bool,
-    },
-    Whole {
-        format: image::ImageFormat,
-        decoded_bytes: u64,
-    },
+    Jpeg { dct: u32, components: u64 },
+    WholeJpeg { decoded_bytes: u64 },
+    Png { decoded_bytes: u64 },
+    Gif { canvas: bool },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -222,8 +204,7 @@ pub fn header(bytes: &[u8], fit: ImageFit, held: u64) -> Result<Header, ScaleErr
         Some(ImageFormat::Png) => png_header(bytes, fit, held),
         Some(ImageFormat::Jpeg) => jpeg_header(bytes, fit, held),
         Some(ImageFormat::Gif) => gif_header(bytes, fit, held),
-        Some(ImageFormat::Webp) => webp_header(bytes, fit, held),
-        None => Err(ScaleError::Undecodable),
+        Some(ImageFormat::Webp) | None => Err(ScaleError::Undecodable),
     })
 }
 
@@ -233,8 +214,7 @@ pub fn dimensions(bytes: &[u8]) -> Result<(u32, u32), ScaleError> {
             Some(ImageFormat::Png) => png_shape(bytes, ImageFit::FULL)?.0,
             Some(ImageFormat::Jpeg) => return jpeg_dimensions(bytes),
             Some(ImageFormat::Gif) => gif_shape(bytes, ImageFit::FULL)?.0,
-            Some(ImageFormat::Webp) => webp_shape(bytes, ImageFit::FULL)?.0,
-            None => return Err(ScaleError::Undecodable),
+            Some(ImageFormat::Webp) | None => return Err(ScaleError::Undecodable),
         };
         Ok(shape.size())
     })
@@ -650,131 +630,6 @@ fn gif_pixels(bytes: &[u8], head: &Header, canvas: bool) -> Result<DynamicImage,
     }))
 }
 
-fn riff_chunks(bytes: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
-    let mut at = 12usize;
-    std::iter::from_fn(move || {
-        let head = bytes.get(at..at.checked_add(8)?)?;
-        let size = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
-        let data = bytes.get(at + 8..(at + 8).checked_add(size)?)?;
-        at = at.checked_add(8 + size + size % 2)?;
-        Some(([head[0], head[1], head[2], head[3]], data))
-    })
-    .take(64)
-}
-
-fn le24(bytes: &[u8]) -> u32 {
-    u32::from(bytes[0]) | u32::from(bytes[1]) << 8 | u32::from(bytes[2]) << 16
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WebpKind {
-    Lossy,
-    LossyAlpha,
-}
-
-fn vp8_size(data: &[u8]) -> (u32, u32) {
-    (
-        u32::from(u16::from_le_bytes([data[6], data[7]]) & 0x3fff),
-        u32::from(u16::from_le_bytes([data[8], data[9]]) & 0x3fff),
-    )
-}
-
-fn webp_frame(bytes: &[u8]) -> Result<((u32, u32), WebpKind), ScaleError> {
-    let chunks: Vec<([u8; 4], &[u8])> = riff_chunks(bytes).collect();
-    let canvas = match chunks.first() {
-        Some((tag, data)) if tag == b"VP8X" && data.len() >= 10 && data[0] & 0x02 == 0 => {
-            Some((le24(&data[4..7]) + 1, le24(&data[7..10]) + 1))
-        }
-        Some(([b'V', b'P', b'8', b'X'], _)) => return Err(ScaleError::Undecodable),
-        _ => None,
-    };
-    let unbounded = chunks.iter().any(|(tag, data)| match tag {
-        b"ANIM" | b"ANMF" | b"VP8L" => true,
-        b"ALPH" => data.first().is_none_or(|flags| flags & 0x03 != 0),
-        _ => false,
-    });
-    if unbounded {
-        return Err(ScaleError::Undecodable);
-    }
-    let alpha = chunks.iter().any(|(tag, _)| tag == b"ALPH");
-    let size = chunks
-        .iter()
-        .find_map(|(tag, data)| (tag == b"VP8 " && data.len() >= 10).then(|| vp8_size(data)))
-        .ok_or(ScaleError::Undecodable)?;
-    let kind = match alpha {
-        true => WebpKind::LossyAlpha,
-        false => WebpKind::Lossy,
-    };
-    match canvas {
-        Some(canvas) if canvas != size => Err(ScaleError::Undecodable),
-        _ => Ok((size, kind)),
-    }
-}
-
-fn image_reader(
-    bytes: &[u8],
-    format: image::ImageFormat,
-    max_alloc: u64,
-) -> ImageReader<Cursor<&[u8]>> {
-    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
-    let mut limits = Limits::default();
-    limits.max_alloc = Some(max_alloc);
-    reader.limits(limits);
-    reader
-}
-
-fn webp_shape(bytes: &[u8], fit: ImageFit) -> Result<(Shape, (u64, WebpKind)), ScaleError> {
-    let (size, kind) = webp_frame(bytes)?;
-    let mut decoder = image_reader(bytes, image::ImageFormat::WebP, METADATA_BYTES)
-        .into_decoder()
-        .map_err(|_| ScaleError::Undecodable)?;
-    if decoder.dimensions() != size {
-        return Err(ScaleError::Undecodable);
-    }
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    Ok((
-        Shape {
-            raw: size,
-            orientation,
-            fit,
-        },
-        (decoder.total_bytes(), kind),
-    ))
-}
-
-fn webp_header(bytes: &[u8], fit: ImageFit, held: u64) -> Result<Header, ScaleError> {
-    let (shape, (decoded_bytes, kind)) = webp_shape(bytes, fit)?;
-    within_source_limit(shape.raw)?;
-    let per_pixel = match kind {
-        WebpKind::Lossy => WEBP_LOSSY_WORKING,
-        WebpKind::LossyAlpha => WEBP_ALPHA_WORKING,
-    };
-    let peak = shape.whole_peak(decoded_bytes, area(shape.raw) * per_pixel);
-    shape.header(
-        Source::Whole {
-            format: image::ImageFormat::WebP,
-            decoded_bytes,
-        },
-        peak,
-        held,
-    )
-}
-
-fn whole_pixels(
-    bytes: &[u8],
-    head: &Header,
-    format: image::ImageFormat,
-    decoded_bytes: u64,
-) -> Result<DynamicImage, ScaleError> {
-    let decoder = image_reader(bytes, format, decoded_bytes + METADATA_BYTES)
-        .into_decoder()
-        .map_err(|_| ScaleError::Undecodable)?;
-    if decoder.dimensions() != head.raw || decoder.total_bytes() > decoded_bytes {
-        return Err(ScaleError::Undecodable);
-    }
-    DynamicImage::from_decoder(decoder).map_err(|_| ScaleError::Undecodable)
-}
-
 pub fn scale(bytes: &[u8], head: &Header) -> Result<RgbaImage, ScaleError> {
     scale_image(bytes, head).map(DynamicImage::into_rgba8)
 }
@@ -786,10 +641,6 @@ pub fn scale_image(bytes: &[u8], head: &Header) -> Result<DynamicImage, ScaleErr
             Source::WholeJpeg { decoded_bytes } => whole_jpeg_pixels(bytes, head, decoded_bytes)?,
             Source::Png { decoded_bytes } => png_pixels(bytes, decoded_bytes)?,
             Source::Gif { canvas } => gif_pixels(bytes, head, canvas)?,
-            Source::Whole {
-                format,
-                decoded_bytes,
-            } => whole_pixels(bytes, head, format, decoded_bytes)?,
         };
         let (tw, th) = oriented(head.target, head.orientation);
         let mut sized = match (tw, th) == (source.width(), source.height()) {
