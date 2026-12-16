@@ -222,7 +222,9 @@ implementation history.
 `cargo xtask check-comments` (part of `cargo xtask lint`) fails on every comment line a branch adds to a Rust
 file since its merge-base with origin/main, doc comments and trailing ones included, unless its comment block
 starts with a marker: `// WHY:` for a platform or protocol constraint, `// SAFETY:` (or a `/// # Safety`
-section) for a safety invariant, `@generated` or `SPDX-License-Identifier:`. A marker is the exception, so
+section) for a safety invariant, `// windows:` beside a `cfg` that leaves Windows out, the
+`// server-compat: gated on <feature>` directive check-server-compat reads, `@generated` or
+`SPDX-License-Identifier:`. A marker is the exception, so
 write one only when a name or a type cannot carry the reason.
 
 ## Rules and what enforces them

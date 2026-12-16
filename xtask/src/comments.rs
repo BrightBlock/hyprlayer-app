@@ -10,6 +10,8 @@ const MARKERS: &[&str] = &[
     "WHY:",
     "SAFETY:",
     "# Safety",
+    "server-compat:",
+    "windows:",
     "SPDX-License-Identifier:",
     "@generated",
 ];
