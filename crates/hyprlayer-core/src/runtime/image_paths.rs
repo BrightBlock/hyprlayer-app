@@ -57,6 +57,7 @@ fn is_absolute(path: &str) -> bool {
 }
 
 fn is_windows_absolute(path: &str) -> bool {
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
     let bytes = path.as_bytes();
     let drive = bytes.len() > 2
         && bytes[0].is_ascii_alphabetic()
