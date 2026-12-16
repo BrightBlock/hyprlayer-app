@@ -141,6 +141,22 @@
       "guards": [
         {
           "evidence": {
+            "badge": "research",
+            "opened": true,
+            "tips": [
+              "Research. Maps how the code works today into a research doc. Edits files; asks before commands; never pushes"
+            ]
+          },
+          "guard": "the tooltip names Research and its rules, the menu says the mode is fixed, and a greyed row changes nothing",
+          "ok": true
+        }
+      ],
+      "step": "a started chat's mode tile names its mode on hover and opens its menu read-only"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "asked": true,
             "ended": true,
             "typed": true,

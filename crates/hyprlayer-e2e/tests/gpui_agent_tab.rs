@@ -8,6 +8,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use gpui::{point, px};
 use hyprlayer_core::models::{AgentControlLevel, LogCursor, PtyAgentState, PtyLaunchSession};
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_desktop::io::Io;
@@ -306,6 +307,23 @@ fn wrote(path: &str) -> String {
     ]
     .map(|line| line.to_string())
     .join("\n")
+}
+
+/// The tooltip copy painted after hovering `id` past the tooltip delay, from a spot that shows none.
+fn hover_tips(shell: &mut Shell, id: &str) -> Vec<String> {
+    shell.move_to(point(px(600.0), px(300.0)));
+    shell.advance_clock(Duration::from_millis(400));
+    let Some(at) = shell.bounds_of(id).map(|b| b.center()) else {
+        return Vec::new();
+    };
+    shell.move_to(at);
+    shell.advance_clock(Duration::from_millis(700));
+    shell.dump()["painted"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.as_str()?.strip_prefix("tooltip:").map(str::to_string))
+        .collect()
 }
 
 /// Picks `mode` from the composer's mode tile.
@@ -611,6 +629,26 @@ fn gpui_agent_tab() {
         "Enter starts the session in the picked stage",
         picked && closed && keyed && stage == Some(Stage::Research),
         json!({ "picked": picked, "stage": stage.map(|s| s.as_str()) }),
+    );
+
+    j.step("a started chat's mode tile names its mode on hover and opens its menu read-only");
+    shell.wait(SETTLE, |d| {
+        d["session"]["id"] == started.as_str() && d["session"]["link"] == "attached"
+    });
+    let tips = hover_tips(&mut shell, "composer:mode");
+    let opened = shell.click("composer:mode")
+        && shell.wait(SETTLE, |d| painted(d, "composer:mode:locked")).0;
+    let tried = shell.click("composer:mode:plan");
+    shell.key("escape");
+    shell.wait(SETTLE, |d| !painted(d, "composer:mode:locked"));
+    let badge = mode_badge(&shell.dump());
+    j.guard(
+        "the tooltip names Research and its rules, the menu says the mode is fixed, and a greyed row changes nothing",
+        tips == ["Research. Maps how the code works today into a research doc. Edits files; asks before commands; never pushes"]
+            && opened
+            && tried
+            && badge.as_deref() == Some("research"),
+        json!({ "tips": tips, "opened": opened, "badge": badge }),
     );
 
     j.step("clear context asks, ends the session, and leaves the tab unstarted with its composer focused");

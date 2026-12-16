@@ -21,6 +21,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use super::super::complete::{self, Command, Suggestion, Trigger, TriggerKind};
 use super::super::tools::base_name;
 use super::{Composer, ComposerEvent};
+use crate::format::{mode_purpose, stage_label};
 use crate::status_controls::default_harness;
 
 const FILE_LIMIT: u32 = 20;
@@ -56,11 +57,79 @@ pub(crate) fn mode_tone(stage: Stage, t: &Tokens) -> (Hsla, Hsla) {
     tone.map_or((t.edge.opacity(0.6), t.ink_dim), |c| (c.opacity(0.1), c))
 }
 
+/// A mode option: its name over its step in the spec flow. A started chat's menu only shows
+/// its mode, so the other rows are greyed and take no click.
+fn mode_row(
+    mode: Stage,
+    current: bool,
+    focused: bool,
+    locked: bool,
+    weak: &WeakEntity<Composer>,
+    t: &Tokens,
+) -> gpui::AnyElement {
+    let t = *t;
+    let id = format!("composer:mode:{}", mode.as_str());
+    let enabled = !locked || current;
+    let row = div()
+        .id(SharedString::from(id.clone()))
+        .relative()
+        .rounded(zpx(3.))
+        .flex()
+        .items_start()
+        .gap(zpx(8.))
+        .px(zpx(10.))
+        .py(zpx(6.))
+        .text_color(if current { t.ink } else { t.ink_dim })
+        .when(!enabled, |el| el.opacity(0.45))
+        .when(enabled && !locked, |el| {
+            el.cursor_pointer().hover(move |s| s.bg(t.panel_2))
+        })
+        .when(focused && enabled, |el| el.bg(t.panel_2))
+        .child(
+            div()
+                .pt(zpx(2.))
+                .text_color(mode_tone(mode, &t).1)
+                .child(icon(mode_icon(mode), Size::Sm)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .child(stage_label(mode))
+                .child(
+                    div()
+                        .typed(Type::Meta)
+                        .text_color(t.ink_dim)
+                        .child(mode_purpose(mode)),
+                ),
+        )
+        .when(current, |el| {
+            el.child(
+                div()
+                    .pt(zpx(2.))
+                    .text_color(t.ink)
+                    .child(icon(Key::Check, Size::Sm)),
+            )
+        });
+    let weak = weak.clone();
+    tracked(id, row)
+        .when(!locked, |el| {
+            el.on_click(move |_, window, cx| {
+                let _ = weak.update(cx, |this, cx| this.pick_mode(mode, window, cx));
+            })
+        })
+        .into_any_element()
+}
+
+const LOCKED_NOTE: &str = "A chat keeps its mode once it starts. Start a new chat to switch.";
+
 /// `OptionMenuList`: the current option is ink with a check, not a highlight.
 fn menu_rows(
     which: Popup,
     stage: Stage,
     cursor: Option<Stage>,
+    locked: bool,
     library: bool,
     weak: &WeakEntity<Composer>,
     cx: &App,
@@ -98,24 +167,30 @@ fn menu_rows(
         };
     match which {
         Popup::None | Popup::Background => Vec::new(),
-        Popup::Mode => MODES
-            .iter()
-            .map(|&mode| {
-                let weak = weak.clone();
-                row(
-                    format!("composer:mode:{}", mode.as_str()),
-                    mode_icon(mode),
-                    stage_label(mode),
-                    mode_tone(mode, &t).1,
-                    mode == stage,
-                    cursor == Some(mode),
+        Popup::Mode => {
+            let note = locked.then(|| {
+                tracked(
+                    "composer:mode:locked",
+                    div()
+                        .id("composer:mode:locked")
+                        .mt(zpx(4.))
+                        .pt(zpx(6.))
+                        .px(zpx(10.))
+                        .pb(zpx(4.))
+                        .border_t_1()
+                        .border_color(t.edge)
+                        .typed(Type::Meta)
+                        .text_color(t.ink_dim)
+                        .child(LOCKED_NOTE),
                 )
-                .on_click(move |_, window, cx| {
-                    let _ = weak.update(cx, |this, cx| this.pick_mode(mode, window, cx));
-                })
                 .into_any_element()
-            })
-            .collect(),
+            });
+            MODES
+                .iter()
+                .map(|&mode| mode_row(mode, mode == stage, cursor == Some(mode), locked, weak, &t))
+                .chain(note)
+                .collect()
+        }
         Popup::Attach => {
             // `onBrowseDocs` is null for a folder project.
             let browse = library.then(|| {
@@ -404,7 +479,11 @@ impl Composer {
     fn mode_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let at = self.mode_at();
         if matches!(key, "enter" | "space") {
-            self.pick_mode(MODES[at], window, cx);
+            let pick = match self.session {
+                Some(_) => self.stage,
+                None => MODES[at],
+            };
+            self.pick_mode(pick, window, cx);
             return true;
         }
         let Some(to) = popover::roving_step(at, MODES.len(), key) else {
@@ -416,9 +495,9 @@ impl Composer {
     }
 
     fn pick_mode(&mut self, stage: Stage, window: &mut Window, cx: &mut Context<Self>) {
-        self.stage = stage;
         self.open = Popup::None;
         if self.session.is_none() {
+            self.stage = stage;
             cx.emit(ComposerEvent::Mode(stage));
         }
         self.focus(window, cx);
@@ -434,6 +513,7 @@ impl Composer {
         cx: &mut Context<Self>,
     ) -> Popover {
         let (weak, stage, cursor) = (cx.weak_entity(), self.stage, self.mode_cursor);
+        let locked = self.session.is_some();
         let library = self.workstream.worktree_mode != WorktreeMode::Folder;
         let close = weak.clone();
         let keys = weak.clone();
@@ -452,7 +532,11 @@ impl Composer {
             })
             .p(zpx(4.))
             .rounded(zpx(5.))
-            .min_w(zpx(176.))
+            // The mode rows carry a line on what each mode is for.
+            .min_w(zpx(match which {
+                Popup::Mode => 288.,
+                _ => 176.,
+            }))
             .trigger(tile)
             .content(move |_, _, cx| {
                 div()
@@ -480,17 +564,7 @@ impl Composer {
                                 }
                             })
                     })
-                    .children(menu_rows(which, stage, cursor, library, &weak, cx))
+                    .children(menu_rows(which, stage, cursor, locked, library, &weak, cx))
             })
-    }
-}
-
-fn stage_label(stage: Stage) -> &'static str {
-    match stage {
-        Stage::Research => "Research",
-        Stage::Plan => "Plan",
-        Stage::Implement => "Implement",
-        Stage::Validate => "Validate",
-        _ => "General",
     }
 }
