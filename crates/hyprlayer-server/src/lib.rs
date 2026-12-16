@@ -53,7 +53,7 @@ use transport::{
     reject_undecodable, undecodable_id,
 };
 
-/// The bundle identifier the desktop derives its app dirs from; a
+/// WHY: the desktop derives its app dirs from this bundle identifier; a
 /// standalone server must land on the same profile (ADR-0009).
 pub const APP_IDENTIFIER: &str = "ai.brightblock.hyprlayer";
 

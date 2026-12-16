@@ -1795,7 +1795,6 @@ impl SessionService<'_> {
             .converse(&driver, first, author, false)
             .await
             .map_err(|e| match e {
-                // The harness was gone before it took the turn.
                 CoreError::SessionNotFound { .. } => start_crash_error(harness, 1),
                 e => e,
             });
@@ -1994,8 +1993,6 @@ impl SessionService<'_> {
         let driver = match self.launch_driver(params).await {
             Ok(driver) => driver,
             Err(e) => {
-                // A failed start's retry failing too is recorded like the start, so it survives a
-                // reload; the relay recorded the crashes that stopped the launches.
                 if unsent.is_some() && !matches!(e, CoreError::HarnessCrashedAtStart { .. }) {
                     self.record_failed_exit(&session_id, &e.to_string()).await;
                 }
@@ -2321,8 +2318,7 @@ impl SessionService<'_> {
         Ok(driver)
     }
 
-    /// A harness that keeps exiting before it comes up is relaunched after a growing pause, then
-    /// not at all until someone retries it: every client resends its queue on each exit.
+    // WHY: every client resends its queue on each exit, or a crashing harness relaunches forever.
     async fn wait_out_start_crashes(&self, session: &Session) -> Result<()> {
         let Some(crashes) = self
             .runtime
@@ -2340,7 +2336,6 @@ impl SessionService<'_> {
         Ok(())
     }
 
-    /// A person's Restart or Retry: the next launch runs at once, whatever crashed before it.
     pub async fn retry_start(&self, session_id: &str) {
         self.runtime
             .session_registry
@@ -3025,8 +3020,6 @@ fn spawn_relay(
     });
 }
 
-/// How many harnesses in a row may exit before they come up before launches stop, and the pause
-/// before the first relaunch, doubled for each crash after it.
 const START_CRASH_LIMIT: u32 = 3;
 const START_CRASH_PAUSE: Duration = Duration::from_secs(1);
 
@@ -3037,7 +3030,6 @@ fn start_crash_error(harness: Harness, crashes: u32) -> CoreError {
     }
 }
 
-/// A failed start's card shows the error and, when it has one, what to do about it.
 fn failure_notice(error: &CoreError) -> String {
     match error.remedy() {
         Some(remedy) => format!("{error} {remedy}"),

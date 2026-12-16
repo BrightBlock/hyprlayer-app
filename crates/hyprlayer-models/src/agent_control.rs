@@ -340,8 +340,6 @@ pub enum ClaudeWorktreeEvent {
     },
 }
 
-/// A spawner's answer to a permission ask an agent's hook holds open; the hook hands it to the
-/// engine, which closes its own dialog.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionDecision {
@@ -655,7 +653,6 @@ pub struct ScreenPrompt {
 pub enum ScreenAsk {
     Permission,
     Question,
-    /// A prompt hyprlayer doesn't recognise: read as its raw text, answered only by the user.
     Unknown,
 }
 
