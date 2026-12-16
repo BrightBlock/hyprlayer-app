@@ -125,7 +125,9 @@ impl Transcript {
                         }),
                 );
             }
-            return block.into_any_element();
+            return block
+                .children(self.tool_images(id, tool, cx))
+                .into_any_element();
         }
         let mut body = div()
             .mt(zpx(4.))
@@ -154,7 +156,15 @@ impl Transcript {
         if let Some(result) = &tool.result {
             body = body.child(self.output(&format!("{id}#result"), result, cx));
         }
-        block.child(body).into_any_element()
+        block
+            .child(body)
+            .children(self.tool_images(id, tool, cx))
+            .into_any_element()
+    }
+
+    fn tool_images(&mut self, id: &str, tool: &Tool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let path = self.images.of_tool(tool)?;
+        self.image_cards(id, &[path], cx)
     }
 
     /// `ToolResultOutput`.
@@ -217,6 +227,15 @@ impl Transcript {
                 list = list.child(self.row(member, cx));
             }
             block = block.child(list);
+        } else {
+            let images: Vec<String> = members
+                .iter()
+                .filter_map(|member| match &member.body {
+                    Body::Tool(tool) => self.images.of_tool(tool),
+                    _ => None,
+                })
+                .collect();
+            block = block.children(self.image_cards(id, &images, cx));
         }
         block.into_any_element()
     }

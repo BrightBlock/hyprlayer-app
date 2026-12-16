@@ -284,7 +284,8 @@ impl Transcript {
             None => {}
         }
         let divider_changed = self.check_divider_on_scroll(cx);
-        if follow.is_some() || divider_changed || (self.stuck, self.away) != before {
+        let images_due = self.images.awaiting_view();
+        if follow.is_some() || divider_changed || images_due || (self.stuck, self.away) != before {
             cx.notify();
         }
     }

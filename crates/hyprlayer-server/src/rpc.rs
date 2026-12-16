@@ -38,6 +38,7 @@ use hyprlayer_core::runtime::account::{AccountStatus, SignInStart};
 use hyprlayer_core::runtime::agents::{BundleInstall, BundleReport, BundleStatus};
 use hyprlayer_core::runtime::avatars::AvatarFormat;
 use hyprlayer_core::runtime::goals::{DeriveGoalRequest, GoalPatch, StartGoalRequest};
+use hyprlayer_core::runtime::image_format::ImageFormat;
 use hyprlayer_core::runtime::library::{
     CreateDocumentRequest, Document, FrontmatterEdit, RelatedLink,
 };
@@ -156,6 +157,20 @@ pub struct AnnouncedClient {
 pub struct RepoAvatar {
     pub format: AvatarFormat,
     pub data: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "status",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum SessionImage {
+    Found { format: ImageFormat, data: String },
+    Missing,
+    TooLarge { bytes: u64 },
+    Unsupported,
+    Unreferenced,
 }
 
 /// A session a client views and the rev it last applied.
@@ -322,6 +337,7 @@ hyprlayer_proto::commands! {
     // Attachment bytes are base64: a JSON number array costs 3.6x on the wire.
     SaveAttachment: save_attachment(workstream_id: String, file_name: String, data: String) -> String;
     ReadAttachment: read_attachment(path: String) -> String;
+    ReadSessionImage: read_session_image(session_id: String, path: String) -> SessionImage;
 
     SetBinaryOverride: set_binary_override(kind: BinaryKind, path: Option<String>) -> Vec<BinaryStatus>;
     RedetectBinaries: redetect_binaries() -> Vec<BinaryStatus>;
@@ -468,6 +484,7 @@ impl Request {
         matches!(
             self,
             Request::ReadAttachment { .. }
+                | Request::ReadSessionImage { .. }
                 | Request::ListSessionTurns { .. }
                 | Request::GetSessionLog { .. }
                 | Request::GetDoc { .. }

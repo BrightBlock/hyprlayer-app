@@ -30,6 +30,7 @@ use crate::connection::Connection;
 use crate::io::Io;
 
 mod cards;
+mod images;
 mod items;
 mod render;
 mod scroll;
@@ -125,6 +126,7 @@ pub struct Transcript {
     plan_facts: HashMap<String, PlanFacts>,
     /// Whether each plan card's content box fit its hint last frame, by tool use id.
     plan_wide: Rc<RefCell<HashMap<String, bool>>>,
+    images: images::Images,
     connection: Entity<Connection>,
     io: Io,
     /// `None` without a subagent drawer; else the spawned agents it was last built around.
@@ -211,6 +213,7 @@ impl Transcript {
             _spawns: Vec::new(),
             plan_facts: HashMap::new(),
             plan_wide: Rc::default(),
+            images: images::Images::default(),
             connection,
             io,
             _subscriptions: subscriptions,
@@ -379,6 +382,7 @@ impl Transcript {
             "divider": self.divider.as_ref().map(|(_, device)| device),
             "held": self.held.then(|| json!({ "shimmer": self.syncing })),
             "markdown": markdown::dump(cx),
+            "images": self.images.dump(),
         })
     }
 

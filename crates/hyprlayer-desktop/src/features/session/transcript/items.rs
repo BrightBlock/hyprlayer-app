@@ -789,7 +789,17 @@ impl Transcript {
     ) -> AnyElement {
         let t = tokens(cx);
         if !streaming {
-            return self.md(id, text, cx);
+            let body = self.md(id, text, cx);
+            let images = super::images::in_text(text);
+            return match self.image_cards(id, &images, cx) {
+                Some(cards) => div()
+                    .flex()
+                    .flex_col()
+                    .child(body)
+                    .child(cards)
+                    .into_any_element(),
+                None => body,
+            };
         }
         let body = match text.is_empty() {
             true => div()

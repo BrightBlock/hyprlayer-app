@@ -69,6 +69,8 @@ pub const IDLE_SHUTDOWN: &str = "idle_shutdown";
 /// A hello feature: the server takes `restart_lead`, a person's Restart of a project's Lead.
 pub const LEAD_RESTART: &str = "lead_restart";
 
+pub const SESSION_IMAGES: &str = "session_images";
+
 /// The hello features a peer announced.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Features {
@@ -89,6 +91,7 @@ pub struct Features {
     pub withdraw_relays: bool,
     pub idle_shutdown: bool,
     pub lead_restart: bool,
+    pub session_images: bool,
 }
 
 impl Features {
@@ -110,6 +113,7 @@ impl Features {
         withdraw_relays: true,
         idle_shutdown: true,
         lead_restart: true,
+        session_images: true,
     };
 
     /// Unknown names are a newer peer's, so they are ignored.
@@ -133,6 +137,7 @@ impl Features {
             withdraw_relays: has(WITHDRAW_RELAYS),
             idle_shutdown: has(IDLE_SHUTDOWN),
             lead_restart: has(LEAD_RESTART),
+            session_images: has(SESSION_IMAGES),
         }
     }
 
@@ -155,6 +160,7 @@ impl Features {
             (self.withdraw_relays, WITHDRAW_RELAYS),
             (self.idle_shutdown, IDLE_SHUTDOWN),
             (self.lead_restart, LEAD_RESTART),
+            (self.session_images, SESSION_IMAGES),
         ]
         .into_iter()
         .filter(|&(on, _)| on)

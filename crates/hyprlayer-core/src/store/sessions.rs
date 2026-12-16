@@ -1248,6 +1248,18 @@ impl Db {
         })
     }
 
+    pub fn session_log_mentions(&self, session_id: &str, needles: &[&str]) -> Result<bool> {
+        self.with(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM session_events
+                 WHERE session_id = ?1 AND instr(payload, ?2) > 0)",
+            )?;
+            needles.iter().try_fold(false, |found, needle| {
+                Ok(found || stmt.query_row(params![session_id, needle], |row| row.get(0))?)
+            })
+        })
+    }
+
     pub fn nth_user_message_seq(&self, session_id: &str, n: usize) -> Result<Option<i64>> {
         if n == 0 {
             return Ok(None);

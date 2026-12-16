@@ -63,6 +63,7 @@ use hyprlayer_core::runtime::scripts::{
     RunLifecycleRequest, RunScriptRequest, ScriptOutputRequest, ScriptRuntimeRequest,
     ScriptSettingsRequest, StartedBy, StopScriptRequest,
 };
+use hyprlayer_core::runtime::session_images::SessionImageLookup;
 use hyprlayer_core::runtime::sessions::{ActiveSession, SendContext};
 use hyprlayer_core::runtime::settings_service::{
     CliInstallMethod, CliInstallMethodId, CliUpdateResult,
@@ -111,8 +112,8 @@ use crate::agent_access;
 use crate::events::{Clients, Decoder, TRANSCRIPT_SYNC};
 use crate::rpc::{
     AnnouncedClient, ArchivedWorkstreamView, CreatedProject, Dispatch, PromptContext, RepoAvatar,
-    Request, ResolvedBranchPrefixes, Response, ScriptRefusal, WatchedSession, WorkstreamView,
-    WorktreeFile,
+    Request, ResolvedBranchPrefixes, Response, ScriptRefusal, SessionImage, WatchedSession,
+    WorkstreamView, WorktreeFile,
 };
 use crate::streams::StreamState;
 
@@ -2064,6 +2065,29 @@ impl Dispatch for Server {
     async fn read_attachment(&self, path: String) -> Result<String, WireError> {
         let bytes = self.runtime.attachments().read(path).await.wire()?;
         Ok(B64.encode(bytes))
+    }
+
+    async fn read_session_image(
+        &self,
+        session_id: String,
+        path: String,
+    ) -> Result<SessionImage, WireError> {
+        let lookup = self
+            .runtime
+            .session_images()
+            .read(session_id, path)
+            .await
+            .wire()?;
+        Ok(match lookup {
+            SessionImageLookup::Found { format, bytes } => SessionImage::Found {
+                format,
+                data: B64.encode(bytes),
+            },
+            SessionImageLookup::Missing => SessionImage::Missing,
+            SessionImageLookup::TooLarge { bytes } => SessionImage::TooLarge { bytes },
+            SessionImageLookup::Unsupported => SessionImage::Unsupported,
+            SessionImageLookup::Unreferenced => SessionImage::Unreferenced,
+        })
     }
 
     async fn set_binary_override(

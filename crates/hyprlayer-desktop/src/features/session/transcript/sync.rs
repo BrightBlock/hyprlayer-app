@@ -162,6 +162,7 @@ impl Transcript {
         self.diffs
             .borrow_mut()
             .retain(|id| mounted_tools.contains(id));
+        self.images.note_rows(&built.rows);
         self.built = built;
         self.built_at += 1;
         self.rows_rev += 1;
