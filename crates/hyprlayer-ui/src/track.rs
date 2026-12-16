@@ -260,6 +260,8 @@ pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> A
     }
 }
 
+const BESIDE_GAP: f32 = 12.0;
+
 /// Discord's server tooltip: beside its trigger, centred on it, an optional glyph and then the
 /// text in semibold. The caller shows it while its trigger is hovered, from the trigger's
 /// `.relative()` wrapper.
@@ -291,12 +293,17 @@ pub fn beside_tip(
                     .text_color(t.ink_dim)
                     .child(crate::icon::icon(key, crate::icon::Size::Sm))
             }))
-            .child(text.clone()),
+            .child(text.clone())
+            .child(crate::popover::caret_centred(
+                crate::popover::Border::Left,
+                t.panel,
+                t.edge,
+            )),
     );
     crate::popover::float(
         crate::popover::Layer::Page,
         crate::popover::Place::After,
-        zpx(10.0),
+        zpx(BESIDE_GAP),
         bubble,
     )
     .into_any_element()

@@ -356,19 +356,48 @@ pub fn end_aligned<P: IntoElement, D: Fn(&mut Window, &mut App) + 'static>(
 /// The notch over the panel's top border, offset 1px right of the trigger's centre, since
 /// its `left` counts from inside the border.
 fn notch_above(half_trigger: Pixels, fill: Hsla, edge: Hsla) -> impl IntoElement {
-    notch(-1., move |bounds| bounds.right() - half_trigger, fill, edge)
+    notch(
+        Border::Top,
+        move |bounds, scale| bounds.right() - half_trigger + px(scale),
+        fill,
+        edge,
+    )
 }
 
 /// The notch under the bottom border of a panel that opens above its trigger, whose bounds the
 /// trigger records as it paints. Lay it over the panel, as a sibling of it.
 pub fn caret_below(trigger: Rc<Cell<Bounds<Pixels>>>, fill: Hsla, edge: Hsla) -> impl IntoElement {
-    notch(1., move |_| trigger.get().center().x, fill, edge)
+    notch(
+        Border::Bottom,
+        move |_, scale| trigger.get().center().x + px(scale),
+        fill,
+        edge,
+    )
 }
 
-/// `CARET`, its tip towards `way`: -1 up from the top border, 1 down from the bottom one.
+pub fn caret_centred(border: Border, fill: Hsla, edge: Hsla) -> impl IntoElement {
+    notch(
+        border,
+        move |bounds, _| match border {
+            Border::Top | Border::Bottom => bounds.center().x,
+            Border::Left | Border::Right => bounds.center().y,
+        },
+        fill,
+        edge,
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Border {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
 fn notch(
-    way: f32,
-    centre: impl Fn(Bounds<Pixels>) -> Pixels + 'static,
+    border: Border,
+    centre: impl Fn(Bounds<Pixels>, f32) -> Pixels + 'static,
     fill: Hsla,
     edge: Hsla,
 ) -> impl IntoElement {
@@ -377,29 +406,34 @@ fn notch(
         move |bounds, _, window, _| {
             let scale = window.rem_size() / px(BASE_REM);
             let half = px(CARET_HALF * scale);
-            let border = if way < 0. {
-                bounds.top()
-            } else {
-                bounds.bottom()
+            let (outward, line) = match border {
+                Border::Top => (-1., bounds.top()),
+                Border::Bottom => (1., bounds.bottom()),
+                Border::Left => (-1., bounds.left()),
+                Border::Right => (1., bounds.right()),
             };
-            let (x, y) = (centre(bounds) + px(scale), border - px(way * 0.5 * scale));
-            let tip = half * way;
+            let at = |along: Pixels, across: Pixels| match border {
+                Border::Top | Border::Bottom => point(along, across),
+                Border::Left | Border::Right => point(across, along),
+            };
+            let (mid, rim) = (centre(bounds, scale), line - px(outward * 0.5 * scale));
+            let tip = half * outward;
             let mut body = PathBuilder::fill();
-            body.move_to(point(x - half, y));
-            body.line_to(point(x, y + tip));
-            body.line_to(point(x + half, y));
-            body.line_to(point(x, y - tip));
+            body.move_to(at(mid - half, rim));
+            body.line_to(at(mid, rim + tip));
+            body.line_to(at(mid + half, rim));
+            body.line_to(at(mid, rim - tip));
             body.close();
             if let Ok(path) = body.build() {
                 window.paint_path(path, fill);
             }
             // The square's two outer borders sit inside its edges.
             let inset = px(0.707 * scale);
-            let mut line = PathBuilder::stroke(px(scale));
-            line.move_to(point(x - half + inset, y));
-            line.line_to(point(x, y + tip - inset * way));
-            line.line_to(point(x + half - inset, y));
-            if let Ok(path) = line.build() {
+            let mut stroke = PathBuilder::stroke(px(scale));
+            stroke.move_to(at(mid - half + inset, rim));
+            stroke.line_to(at(mid, rim + tip - inset * outward));
+            stroke.line_to(at(mid + half - inset, rim));
+            if let Ok(path) = stroke.build() {
                 window.paint_path(path, edge);
             }
         },

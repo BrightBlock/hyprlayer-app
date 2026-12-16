@@ -318,8 +318,14 @@ fn rail_slot<E: IntoElement>(
         .items_center()
         .justify_center()
         .children(rail_pills(group, state, t))
-        .child(build(tile))
-        .children(tip)
+        .child(
+            div()
+                .relative()
+                .flex_none()
+                .size(zpx(TILE))
+                .child(build(tile))
+                .children(tip),
+        )
 }
 
 /// What a rail slot needs for its tooltip: the hovered tile, and where to say a tile is.
