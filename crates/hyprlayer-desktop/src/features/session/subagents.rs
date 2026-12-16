@@ -380,10 +380,10 @@ pub fn session_ask(entry: &SessionEntry, naming: Naming) -> Ask {
 /// A PTY agent `session` spawned that still has work: working, or waiting on the user.
 pub fn pty_spawned_by<'a>(
     agents: &'a [PtyAgent],
-    session: &'a str,
+    parents: &'a BTreeSet<String>,
 ) -> impl Iterator<Item = &'a PtyAgent> {
     agents.iter().filter(move |a| {
-        matches!(&a.spawned_by, Some(AgentCaller::Session { session_id }) if session_id == session)
+        matches!(&a.spawned_by, Some(AgentCaller::Session { session_id }) if parents.contains(session_id))
             && !matches!(a.state, PtyAgentState::Idle | PtyAgentState::Exited)
     })
 }
