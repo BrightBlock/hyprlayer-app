@@ -256,13 +256,14 @@ pub static STEPS: &[Step] = &[
         needs: &[Need::Server, Need::Project, Need::Lead],
         title: "Open your project’s Lead",
         body: concat!(
-            "Each project in the sidebar has its own Lead. Click the project’s name to open its board: the Lead’s dock ",
-            "sits at the bottom. From anywhere in the project, {chord:lead.open} opens the Lead’s chat.\n\nThe ",
-            "project’s icon glows amber when the Lead, or one of its agents, needs you."
+            "Each project on the rail has its own Lead. Open the project, then click Lead Engineer at the top of its ",
+            "panel to open its board: the Lead’s dock sits at the bottom. From anywhere in the project, ",
+            "{chord:lead.open} opens the Lead’s chat.\n\nThe project’s tile shows an amber count when the Lead, or ",
+            "one of its agents, needs you."
         ),
         try_it: Some(TryIt {
             signal: Signal::LeadOpened,
-            waiting: "Click the project in the sidebar",
+            waiting: "Click Lead Engineer in the project’s panel",
             done: "The Lead’s dock is open",
             prompt: None,
             prompt_label: None,

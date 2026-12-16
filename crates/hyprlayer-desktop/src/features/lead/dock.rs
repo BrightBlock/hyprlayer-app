@@ -46,10 +46,11 @@ use crate::tabs::tree::SESSION;
 
 /// `useHostStats`'s refetch interval.
 const HOST_POLL: Duration = Duration::from_secs(3);
-const HEADER_H: f32 = 34.0;
 /// Where the open panel's top rests, in window px. Its top edge parts it from the board while it
 /// slides; at rest that edge sits clipped under the title bar's, which GPUI doesn't zoom.
 const REST_TOP: f32 = -1.0;
+/// The docked dock's header, below the board.
+const DOCK_HEADER_H: f32 = 34.0;
 const RELIST_EVERY: Duration = Duration::from_secs(1);
 const RELISTS: usize = 10;
 
@@ -896,9 +897,14 @@ impl LeadDockView {
             let el = if expanded { el } else { anchor(id, el, cx) };
             tracked(id, el)
         });
+        // Expanded, it is the page header: the shared height, its own divider at the bottom.
         let row = div()
             .relative()
-            .h(zpx(HEADER_H))
+            .h(match expanded {
+                true => hyprlayer_ui::rows::header_height(),
+                false => zpx(DOCK_HEADER_H),
+            })
+            .when(expanded, |el| el.border_b_1().border_color(t.edge))
             .flex_none()
             .flex()
             .items_center()
@@ -1476,8 +1482,6 @@ impl LeadDockView {
                 .flex_1()
                 .min_h_0()
                 .flex()
-                .border_t_1()
-                .border_color(t.edge_2)
                 .on_drag_move::<ResizeLead>(cx.listener(
                     |this, e: &DragMoveEvent<ResizeLead>, window, cx| {
                         this.resize_lead(f32::from(e.event.position.x), window, cx)

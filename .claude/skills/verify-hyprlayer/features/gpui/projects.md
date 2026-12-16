@@ -47,12 +47,13 @@ A folder project is `import_local_folder '{"path":"<dir>","directoryName":null}'
 - **Visual.** Size Md, with a spinner on each running step. `add-error` must carry a message you can act on.
 - **Reach.** Disk is here. Clone, create and the GitHub options need `gh`.
 
-## Sidebar rows and menus
+## Rail tiles, panel rows and menus
 - **Drive.**
-  - Rows: `projects:<path>`, `projects-toggle:<path>`, `workstreams:<id>`, `pins:<id>`. `projects-new:<path>` is invisible until hovered, so `hover projects:<path>` first.
+  - Rail: a tile per project, `projects:<path>`. It opens the project at the workstream it last showed, else its Lead. On the selected project it folds or unfolds the panel instead (opens and closes the drawer when compact). `hover projects:<path>` shows its tooltip beside it (`tooltip:<name>`, or `tooltip:Hide <name> panel` on the selected one).
+  - Panel, for the selected project only: `projects-menu` (the name's ▾ menu), `projects-new:<path>` (the + beside it), `projects-lead:<path>` (the board and its Lead), then `workstreams:<id>`, pinned ones first.
   - Menus: `right_click projects:<path>` or `workstreams:<id>`, then `menu:open|new-workstream|project-settings|remove-project|pin|archive`.
-- **Pass.** `state.shell.route` follows the click. A pin adds `pins:<id>`.
-- **Visual.** The context menu floats over the sidebar, clear of the rail.
+- **Pass.** `state.shell.route` follows the click, and `state.shell.sidebarCollapsed` the selected tile's fold. A pin adds the id to `state.shell.pins` and moves its row to the top with a pin glyph.
+- **Visual.** The context menu floats over the panel, clear of the rail.
 - **Reach.** here.
 
 ## Remove project

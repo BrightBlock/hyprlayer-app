@@ -79,7 +79,7 @@
         },
         {
           "evidence": {},
-          "guard": "the breadcrumb names it",
+          "guard": "the title strip names its project",
           "ok": true
         }
       ],
@@ -134,10 +134,19 @@
           "evidence": {
             "ceiling": 360.0,
             "floor": 180.0,
-            "restored": 268.0,
-            "wider": 328.0
+            "restored": 256.0,
+            "wider": 316.0
           },
-          "guard": "dragging 60 right widens 268 to 328, it stops at 360 and 180, and the file keeps the last",
+          "guard": "dragging 60 right widens 256 to 316, it stops at 360 and 180, and the file keeps the last",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "reopened": true,
+            "snapped": true,
+            "width": 256.0
+          },
+          "guard": "dragged well past its floor the panel snaps shut, and comes back at the width it had",
           "ok": true
         }
       ],
@@ -173,7 +182,7 @@
             "onLibrary": true,
             "wentBack": true
           },
-          "guard": "a click over the scrim never reaches the strip beneath, Escape closes the drawer, Home keeps its panel, Library swaps it for its own, the rail opens it, and going back drops it",
+          "guard": "a click over the scrim never reaches the strip beneath, Escape closes the drawer, Home drops it, Library swaps it for its own, the rail opens it, and going back drops it",
           "ok": true
         }
       ],

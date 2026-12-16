@@ -260,6 +260,48 @@ pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> A
     }
 }
 
+/// Discord's server tooltip: beside its trigger, centred on it, an optional glyph and then the
+/// text in semibold. The caller shows it while its trigger is hovered, from the trigger's
+/// `.relative()` wrapper.
+pub fn beside_tip(
+    key: Option<crate::icon::Key>,
+    text: impl Into<SharedString>,
+    t: crate::theme::Tokens,
+) -> AnyElement {
+    let text: SharedString = text.into();
+    let bubble = tracked_with(
+        || format!("tooltip:{text}"),
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .gap(zpx(6.0))
+            .px(zpx(10.0))
+            .py(zpx(6.0))
+            .rounded(zpx(6.0))
+            .border_1()
+            .border_color(t.edge)
+            .bg(t.panel)
+            .text_color(t.ink)
+            .typed(Type::Ui)
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .whitespace_nowrap()
+            .children(key.map(|key| {
+                div()
+                    .text_color(t.ink_dim)
+                    .child(crate::icon::icon(key, crate::icon::Size::Sm))
+            }))
+            .child(text.clone()),
+    );
+    crate::popover::float(
+        crate::popover::Layer::Page,
+        crate::popover::Place::After,
+        zpx(10.0),
+        bubble,
+    )
+    .into_any_element()
+}
+
 /// A popup menu item that `find` and `click` reach by `id`; gpui-component keys its own by index.
 pub fn menu_item(id: impl Into<SharedString>, label: impl Into<SharedString>) -> PopupMenuItem {
     item(id.into(), label.into(), false)

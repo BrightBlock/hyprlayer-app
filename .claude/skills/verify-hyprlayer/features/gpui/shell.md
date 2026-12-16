@@ -18,12 +18,12 @@ Every capture here gets [the visual checklist](README.md#visual-checklist). `d` 
   - "Retry now" does nothing once a halt code (`protocol_version_mismatch`, `remote_sign_in_cancelled`) has stopped retries. Only `hosts-sign-in` clears a halt.
 
 ## Title bar and breadcrumb
-- **Drive.** On a board or a workstream: `click titlebar-sidebar`, `breadcrumb-project`, `breadcrumb-agents` or `titlebar-changes`. Library pages add `breadcrumb-back|library|box|doc`, and Servers adds `settings-crumb-back`.
-- **Pass.** `state.shell.route` is `{page, project, workstream}`. `titlebar-sidebar` flips `state.shell.sidebarCollapsed`, and `titlebar-changes` flips the aside.
+- **Drive.** On a board or a workstream the strip centres the project (`titlebar-project`); `click titlebar-changes`. Library pages add `breadcrumb-back|library|box|doc`, and Servers adds `settings-crumb-back`. The panel has no title-bar toggle: `key ctrl-b` (`view.toggleProjectSidebar`) or a click on the selected project's tile folds it.
+- **Pass.** `state.shell.route` is `{page, project, workstream}`. `ctrl-b` flips `state.shell.sidebarCollapsed` on a project page only, and `titlebar-changes` flips the aside.
 - **Reach.** here. Seed a project and a workstream first ([projects.md](projects.md)).
 
 ## Routes, back and Escape
-- **Drive.** `key alt-1` (Home), `alt-2` (Library, which toggles back), `ctrl-[` (back), `escape`. The rail: `rail-home`, `rail-projects`, `rail-library`.
+- **Drive.** `key alt-1` (Home), `alt-2` (Library, which toggles back), `ctrl-[` (back), `escape`. The rail: `rail-home`, a tile per project (`projects:<path>`), `projects-add`, `rail-library`.
 - **Pass.** `state.shell.route.page` changes, and `state.shell.back` counts the history. Escape closes the newest layer first.
 - **Reach.** here.
 

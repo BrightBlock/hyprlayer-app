@@ -733,7 +733,7 @@ fn gpui_doc_detail() {
     shell.wait(SETTLE, |d| showing(d, &doc));
     shell.fill("fm-project", "leaving");
     shell.wait(SETTLE, |d| detail(d)["dirty"] == json!(true));
-    shell.click("rail-projects");
+    shell.click(&format!("projects:{project}"));
     let (asked, d) = shell.wait(SETTLE, |d| painted(d, "doc-unsaved"));
     j.guard(
         "the prompt holds the Library and the edited doc",
@@ -751,7 +751,7 @@ fn gpui_doc_detail() {
         stayed && page(&d) == "library" && detail(&d)["dirty"] == json!(true),
         json!({ "page": page(&d), "dirty": detail(&d)["dirty"] }),
     );
-    shell.click("rail-projects");
+    shell.click(&format!("projects:{project}"));
     shell.wait(SETTLE, |d| painted(d, "doc-unsaved"));
     shell.click("doc-unsaved-save");
     let (left, d) = shell.wait(SETTLE, |d| page(d) == "board");

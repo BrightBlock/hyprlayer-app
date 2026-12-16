@@ -94,7 +94,7 @@ impl SidebarWidth {
 
 impl Default for SidebarWidth {
     fn default() -> Self {
-        Self(268.)
+        Self(256.)
     }
 }
 

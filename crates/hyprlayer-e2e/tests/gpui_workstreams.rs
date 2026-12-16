@@ -134,8 +134,8 @@ fn gpui_workstreams() {
     let (listed, dump) = shell.wait(SETTLE, |d| painted(d, &row));
     j.guard("its sidebar row is painted", listed, json!({ "row": row }));
     j.guard(
-        "the breadcrumb names it",
-        painted(&dump, "breadcrumb-title"),
+        "the title strip names its project",
+        painted(&dump, "titlebar-project"),
         json!({}),
     );
 
@@ -193,20 +193,42 @@ fn gpui_workstreams() {
         let edge = shell
             .bounds_of("sidebar-resize")
             .expect("the sidebar handle");
-        // The handle is centred on the sidebar's edge, right of the 48px rail.
-        f32::from(edge.center().x) - 48.0
+        // The handle is centred on the sidebar's edge, right of the 60px rail.
+        f32::from(edge.center().x) - 60.0
     };
     let wider = drag_sidebar(60.0);
     let ceiling = drag_sidebar(400.0);
-    let floor = drag_sidebar(-600.0);
-    let restored = drag_sidebar(88.0);
+    // 200 left of 360 is 20 short of the snap, so it stops at the floor.
+    let floor = drag_sidebar(-200.0);
+    let restored = drag_sidebar(76.0);
     let (saved, _) = shell.wait(SETTLE, |_| {
-        saved_width(&sandbox, "sidebar_width") == Some(268.0)
+        saved_width(&sandbox, "sidebar_width") == Some(256.0)
     });
     j.guard(
-        "dragging 60 right widens 268 to 328, it stops at 360 and 180, and the file keeps the last",
-        (wider, ceiling, floor, restored) == (328.0, 360.0, 180.0, 268.0) && saved,
+        "dragging 60 right widens 256 to 316, it stops at 360 and 180, and the file keeps the last",
+        (wider, ceiling, floor, restored) == (316.0, 360.0, 180.0, 256.0) && saved,
         json!({ "wider": wider, "ceiling": ceiling, "floor": floor, "restored": restored }),
+    );
+    let edge = shell
+        .bounds_of("sidebar-resize")
+        .expect("the sidebar handle");
+    let (x, y) = (f32::from(edge.center().x), f32::from(edge.center().y));
+    shell
+        .ask(json!({ "op": "drag", "from": { "x": x, "y": y }, "to": { "x": x - 200.0, "y": y } }));
+    let (snapped, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["sidebarCollapsed"] == true && !painted(d, "sidebar-resize")
+    });
+    shell.chord("view.toggleProjectSidebar");
+    let (reopened, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["sidebarCollapsed"] == false && painted(d, "sidebar-resize")
+    });
+    let kept = shell
+        .bounds_of("sidebar-resize")
+        .map(|e| f32::from(e.center().x) - 60.0);
+    j.guard(
+        "dragged well past its floor the panel snaps shut, and comes back at the width it had",
+        snapped && reopened && kept == Some(256.0),
+        json!({ "snapped": snapped, "reopened": reopened, "width": kept }),
     );
 
     j.step(
@@ -236,7 +258,7 @@ fn gpui_workstreams() {
     let (compact, _) = shell.wait(SETTLE, |d| {
         d["shell"]["compact"] == true && !painted(d, "projects")
     });
-    shell.click("titlebar-sidebar");
+    shell.chord("view.toggleProjectSidebar");
     let (project, _) = shell.wait(SETTLE, |d| {
         drawer(d).as_deref() == Some("project") && painted(d, "drawer:project")
     });
@@ -272,7 +294,7 @@ fn gpui_workstreams() {
         shell.chord("view.zoomIn");
     }
     let (compact, _) = shell.wait(SETTLE, |d| d["shell"]["compact"] == true);
-    shell.click("titlebar-sidebar");
+    shell.chord("view.toggleProjectSidebar");
     let (opened, _) = shell.wait(SETTLE, |d| {
         drawer(d).as_deref() == Some("project")
             && painted(d, "drawer:project")
@@ -282,11 +304,11 @@ fn gpui_workstreams() {
     let (escaped, _) = shell.wait(SETTLE, |d| {
         drawer(d).is_none() && !painted(d, "drawer-scrim") && !painted(d, "drawer:project")
     });
-    // `projectDrawerRoutable`: every page but Library and Settings keeps it, Home included.
-    shell.click("titlebar-sidebar");
+    // Only a project page keeps the projects drawer; Home shows no project's panel.
+    shell.chord("view.toggleProjectSidebar");
     shell.chord("nav.dashboard");
     let (home, _) = shell.wait(SETTLE, |d| {
-        page(d) == "home" && drawer(d).as_deref() == Some("project") && painted(d, "drawer:project")
+        page(d) == "home" && drawer(d).is_none() && !painted(d, "drawer:project")
     });
     shell.chord("nav.library");
     let (library, _) = shell.wait(SETTLE, |d| page(d) == "library" && drawer(d).is_none());
@@ -295,16 +317,16 @@ fn gpui_workstreams() {
     let (not_on_library, _) = shell.wait(SETTLE, |d| {
         drawer(d).as_deref() == Some("library") && !painted(d, "drawer:project")
     });
-    shell.click("rail-projects");
+    shell.click(&format!("projects:{project_path}"));
     let (railed, _) = shell.wait(SETTLE, |d| {
-        page(d) == "board"
+        matches!(page(d), "board" | "workstream")
             && drawer(d).as_deref() == Some("project")
             && painted(d, "drawer:project")
     });
     shell.chord("nav.back");
     let (dropped, _) = shell.wait(SETTLE, |d| page(d) == "library" && drawer(d).is_none());
     j.guard(
-        "a click over the scrim never reaches the strip beneath, Escape closes the drawer, Home keeps its panel, Library swaps it for its own, the rail opens it, and going back drops it",
+        "a click over the scrim never reaches the strip beneath, Escape closes the drawer, Home drops it, Library swaps it for its own, the rail opens it, and going back drops it",
         two
             && over_strip
             && through
@@ -622,9 +644,14 @@ fn gpui_workstreams() {
         shed && shrunk,
         json!({ "panes": d["shell"]["tabs"]["panes"] }),
     );
-    let (h, d) = press(&mut shell, &mut chords, "view.toggleProjectSidebar");
-    let hidden = h && d["shell"]["sidebarCollapsed"] == json!(true) && !painted(&d, "projects");
-    let (_, d) = press(&mut shell, &mut chords, "view.toggleProjectSidebar");
+    let (h, _) = press(&mut shell, &mut chords, "view.toggleProjectSidebar");
+    // The panel slides shut, so it is still painted for the slide's few frames.
+    let (gone, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["sidebarCollapsed"] == json!(true) && !painted(d, "projects")
+    });
+    let hidden = h && gone;
+    press(&mut shell, &mut chords, "view.toggleProjectSidebar");
+    let (_, d) = shell.wait(SETTLE, |d| painted(d, "projects"));
     j.guard(
         "view.toggleProjectSidebar hides and shows the project panel",
         hidden && painted(&d, "projects"),

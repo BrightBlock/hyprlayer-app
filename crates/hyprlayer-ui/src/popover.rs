@@ -159,6 +159,8 @@ pub enum Place {
     AboveEnd,
     /// Left of the trigger, top edges aligned.
     Before,
+    /// Right of the trigger, centred on it across.
+    After,
 }
 
 /// A floating panel as a child of its trigger's `.relative()` wrapper, on `on`: hung from
@@ -176,6 +178,17 @@ pub fn float(on: Layer, place: Place, gap: Rems, panel: impl IntoElement) -> imp
                 Place::AboveStart => (Anchor::TopLeft, Anchor::BottomLeft, point(px(0.), -gap)),
                 Place::AboveEnd => (Anchor::TopRight, Anchor::BottomRight, point(px(0.), -gap)),
                 Place::Before => (Anchor::TopLeft, Anchor::TopRight, point(-gap, px(0.))),
+                Place::After => (Anchor::TopRight, Anchor::TopLeft, point(gap, px(0.))),
+            };
+            // Centred: a box as tall as the trigger holds the panel in its middle.
+            let content = match place {
+                Place::After => div()
+                    .h(trigger.size.height)
+                    .flex()
+                    .items_center()
+                    .children(panel.take())
+                    .into_any_element(),
+                _ => div().children(panel.take()).into_any_element(),
             };
             let mut placed = layer(
                 on,
@@ -184,7 +197,7 @@ pub fn float(on: Layer, place: Place, gap: Rems, panel: impl IntoElement) -> imp
                     .anchor(anchor)
                     .offset(offset)
                     .snap_to_window_with_margin(px(MARGIN))
-                    .children(panel.take()),
+                    .child(content),
             )
             .into_any_element();
             placed.prepaint_as_root(trigger.origin, AvailableSpace::min_size(), window, cx);

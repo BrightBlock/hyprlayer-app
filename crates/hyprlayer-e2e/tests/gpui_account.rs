@@ -189,7 +189,8 @@ fn gpui_account() {
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let mut server = io.handle().block_on(Server::start(&sandbox));
     let client = server.client();
-    io.handle()
+    let project = io
+        .handle()
         .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
     // The registered ports belong to every app on the machine; a test takes any free one.
     let mut shell = Shell::open_as(&io, &sandbox, "desktop", |c| Config {
@@ -242,6 +243,9 @@ fn gpui_account() {
     );
 
     j.step("app chords run while the popover holds focus");
+    // The panel chord acts only on a project page, the one with a panel.
+    shell.click(&format!("projects:{project}"));
+    shell.wait(PAINT, |d| route(d) == "board");
     let before = sidebar(&shell.dump());
     let sidebar_ran = chord_while_open(&mut shell, "view.toggleProjectSidebar", |d| {
         sidebar(d) != before

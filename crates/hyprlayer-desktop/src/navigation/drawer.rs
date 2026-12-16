@@ -2,11 +2,13 @@
 //! page from the right, and below 640 the projects sidebar slides out from the rail. A scrim
 //! behind the open one closes it.
 
+use std::time::Duration;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, DragMoveEvent, InteractiveElement as _, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement as _, Pixels, StatefulInteractiveElement as _,
-    Styled as _, Window, deferred, div,
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, DragMoveEvent,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
+    StatefulInteractiveElement as _, Styled as _, Window, deferred, div,
 };
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use hyprlayer_ui::scale::{BASE_REM, zpx};
@@ -22,7 +24,7 @@ pub(crate) const NARROW: f32 = 900.;
 pub(crate) const COMPACT: f32 = 640.;
 /// `DRAWER_PEEK`: how much of the page a drawer leaves showing.
 const PEEK: f32 = 72.;
-pub const RAIL: f32 = 48.;
+pub const RAIL: f32 = 60.;
 /// `PROJECT_SIDEBAR_MIN`: the sidebar's width when narrow, and the project drawer's.
 pub(crate) const SIDEBAR_NARROW: f32 = 180.;
 const STATUS_BAR: f32 = 34.;
@@ -65,11 +67,42 @@ impl Route {
     /// `projectDrawerRoutable` and `diffDrawerRoutable`: a route that leaves keeps no drawer.
     pub fn shows_drawer(&self, drawer: Drawer) -> bool {
         match drawer {
-            Drawer::Project => !matches!(self, Self::Library | Self::Settings | Self::Workshop),
+            Drawer::Project => self.project_path().is_some(),
             Drawer::Diff => self.project_path().is_some(),
             Drawer::Library => matches!(self, Self::Library),
         }
     }
+}
+
+/// How far past its narrowest a drag goes before the panel snaps shut.
+const SNAP: f32 = 48.;
+/// The panel's slide, open or shut.
+const FOLD: Duration = Duration::from_millis(150);
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PanelFold {
+    n: usize,
+    pub(crate) opening: bool,
+    pub(crate) width: f32,
+}
+
+/// The sidebar slot clipped to the rail plus the sliding share of the panel's width.
+pub(crate) fn folding(slot: gpui::Div, fold: PanelFold) -> AnyElement {
+    let PanelFold { n, opening, width } = fold;
+    let ease = move |d: f32| match opening {
+        true => 1.0 - (1.0 - d).powi(3),
+        false => d * d,
+    };
+    slot.overflow_hidden()
+        .with_animation(
+            ("panel-fold", n),
+            Animation::new(FOLD).with_easing(ease),
+            move |el, d| {
+                let share = if opening { d } else { 1.0 - d };
+                el.w(zpx(RAIL + width * share))
+            },
+        )
+        .into_any_element()
 }
 
 /// The projects sidebar handle's drag.
@@ -113,9 +146,19 @@ impl Navigation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some((width, from)) = self.sidebar_resize_from {
-            self.set_sidebar_width(width + css(window, e.event.position.x) - from, cx);
+        let Some((width, from)) = self.sidebar_resize_from else {
+            return;
+        };
+        let next = width + css(window, e.event.position.x) - from;
+        // Dragged well past its narrowest, the panel snaps shut at the width it had.
+        if next < SidebarWidth::MIN - SNAP {
+            self.sidebar_resize_from = None;
+            // It slides shut from the width the drag left it at; the width it had is kept.
+            let at = self.sidebar_width();
+            self.state.sidebar_width = SidebarWidth::new(width);
+            return self.fold_panel_from(true, at, cx);
         }
+        self.set_sidebar_width(next, cx);
     }
 
     /// A dragged pane's width is written once, when the drag lets go.
@@ -164,7 +207,7 @@ impl Navigation {
     }
 
     /// `toggleSidebar`: the Library's or the Workshop's nav on its page, the drawer when compact,
-    /// else the docked sidebar. The title bar and the chord both come here.
+    /// else the docked panel. The chord and the palette come here.
     pub fn toggle_project_sidebar(&mut self, cx: &mut Context<Self>) {
         if self.route == Route::Library {
             // Narrow, the nav is a drawer over the page, not the column it folds.
@@ -177,11 +220,51 @@ impl Navigation {
         if let (Route::Workshop, Some(page)) = (&self.route, &self.workshop) {
             return page.update(cx, |p, cx| p.toggle_nav(cx));
         }
+        // Only a project page has a panel; elsewhere the fold would be saved unseen.
+        if self.route.project_path().is_none() {
+            return;
+        }
         if self.compact() {
             self.toggle_drawer(Drawer::Project);
         } else {
-            self.state.sidebar_collapsed = !self.state.sidebar_collapsed;
-            self.save();
+            self.fold_panel(!self.state.sidebar_collapsed, cx);
+        }
+        cx.notify();
+    }
+
+    /// Folds or unfolds the docked panel, sliding it unless motion is reduced.
+    pub(crate) fn fold_panel(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        let shown = self.sidebar_width();
+        self.fold_panel_from(collapsed, shown, cx);
+    }
+
+    /// `fold_panel`, its slide starting from `shown`, the width the panel is drawn at now.
+    fn fold_panel_from(&mut self, collapsed: bool, shown: Option<f32>, cx: &mut Context<Self>) {
+        if collapsed == self.state.sidebar_collapsed {
+            return;
+        }
+        self.state.sidebar_collapsed = collapsed;
+        self.save();
+        let width = shown.or_else(|| self.sidebar_width());
+        self.panel_fold = width.filter(|_| !cx.reduce_motion()).map(|width| {
+            self.panel_folds += 1;
+            PanelFold {
+                n: self.panel_folds,
+                opening: !collapsed,
+                width,
+            }
+        });
+        if let Some(fold) = self.panel_fold {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(FOLD).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.panel_fold.is_some_and(|f| f.n == fold.n) {
+                        this.panel_fold = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
         cx.notify();
     }
@@ -197,7 +280,7 @@ impl Navigation {
             && !self.state.sidebar_collapsed
             && !matches!(
                 self.route,
-                Route::Library | Route::Settings | Route::Workshop
+                Route::Home | Route::Library | Route::Settings | Route::Workshop
             );
         shown.then(|| match self.narrow() {
             true => SIDEBAR_NARROW,

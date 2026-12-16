@@ -474,19 +474,6 @@ fn gpui_workshop() {
         folded && unfolded && d["shell"]["sidebarCollapsed"] == sidebar,
         json!({ "navCollapsed": workshop(&d)["navCollapsed"] }),
     );
-    let pressed = shell.click("titlebar-sidebar");
-    let (folded, _) = shell.wait(SETTLE, |d| {
-        workshop(d)["navCollapsed"] == true && !painted(d, "workshop-nav")
-    });
-    shell.click("titlebar-sidebar");
-    let (unfolded, d) = shell.wait(SETTLE, |d| {
-        workshop(d)["navCollapsed"] == false && painted(d, "workshop-nav")
-    });
-    j.guard(
-        "the title bar's toggle folds the nav as the chord does",
-        pressed && folded && unfolded && d["shell"]["sidebarCollapsed"] == sidebar,
-        json!({ "navCollapsed": workshop(&d)["navCollapsed"] }),
-    );
 
     j.step("another client's agent shows on a section switch, and its removal when the page opens again");
     let outside = io.handle().block_on(async {

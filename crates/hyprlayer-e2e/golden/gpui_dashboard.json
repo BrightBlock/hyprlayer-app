@@ -200,7 +200,7 @@
         {
           "evidence": {
             "cleared": true,
-            "hovered": "$PLAN_DOC"
+            "hovered": "$NOTE_DOC"
           },
           "guard": "an uncovered node hovers, and the backdrop clears it",
           "ok": true
@@ -237,8 +237,8 @@
           "evidence": {
             "dragged": 0,
             "library": true,
-            "opened": "$RESEARCH_DOC",
-            "selected": "$RESEARCH_DOC"
+            "opened": "$NOTE_DOC",
+            "selected": "$NOTE_DOC"
           },
           "guard": "the Library shows that doc, and back Home the graph has no drags, pan or zoom",
           "ok": true

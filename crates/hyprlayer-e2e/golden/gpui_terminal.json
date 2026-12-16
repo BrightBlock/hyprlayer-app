@@ -37,7 +37,7 @@
             "even": true,
             "fit": true,
             "uneven": true,
-            "uneven_rows": false
+            "uneven_rows": true
           },
           "guard": "the grid fits inside the 8px inset, centred: left gap equals right, top equals bottom",
           "ok": true
@@ -324,21 +324,21 @@
               "fit": true,
               "ruler": true,
               "uneven": true,
-              "uneven_rows": false
+              "uneven_rows": true
             },
             "1400x860": {
               "even": true,
               "fit": true,
               "ruler": true,
               "uneven": true,
-              "uneven_rows": true
+              "uneven_rows": false
             },
             "1400x900": {
               "even": true,
               "fit": true,
               "ruler": true,
               "uneven": true,
-              "uneven_rows": false
+              "uneven_rows": true
             }
           },
           "guard": "the agent's full-width ruler sits centred inside the 8px inset at each size",
@@ -386,7 +386,7 @@
             "leakedAfterOverlay": 0,
             "refit": [
               148,
-              55
+              54
             ]
           },
           "guard": "the program takes the escape and the drawer stays; off the terminal it closes the drawer, and an overlay's Escape reaches no program",

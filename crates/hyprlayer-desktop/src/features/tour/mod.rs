@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::connection::{Connection, Status as Link};
 use crate::io::Io;
-use crate::navigation::{NavEvent, Navigation, Route};
+use crate::navigation::{Drawer, NavEvent, Navigation, Route};
 use crate::query::Query;
 use release_notes::{Release, ReleaseNotesStore};
 use selection::{card_content, owes_first_run, path_steps, starts_owed_first_run};
@@ -559,10 +559,17 @@ impl Tour {
             Need::LeadStarted => lead_started,
             Need::Task => task_sent,
         });
-        let target = tour
-            .step
-            .anchor
-            .and_then(|a| tracker_id(a, project.as_deref(), nav, cx));
+        // A done step stays where it was: the open step's click shows the panel, which would move
+        // its mark from the tile to the Lead Engineer row under the Next it now offers.
+        let frozen = (self.run.as_ref())
+            .filter(|r| r.done || r.clicked)
+            .and_then(|r| r.searching_for.as_ref())
+            .map(|(_, target)| target.clone());
+        let target = frozen.unwrap_or_else(|| {
+            tour.step
+                .anchor
+                .and_then(|a| tracker_id(a, project.as_deref(), nav, cx))
+        });
         let also_target = tour
             .step
             .also
@@ -782,7 +789,15 @@ fn tour_project(nav: &Navigation, store: &TourStore, cx: &App) -> Option<String>
 fn tracker_id(anchor: Anchor, project: Option<&str>, nav: &Navigation, cx: &App) -> Option<String> {
     match anchor {
         Anchor::ProjectsAdd => Some("projects-add".into()),
-        Anchor::SidebarProject => project.map(|p| format!("projects:{p}")),
+        // The Lead Engineer row opens the Lead once the project's panel shows; until then its tile.
+        Anchor::SidebarProject => project.map(|p| {
+            match nav.route.project_path() == Some(p)
+                && (nav.sidebar_width().is_some() || nav.drawer == Some(Drawer::Project))
+            {
+                true => format!("projects-lead:{p}"),
+                false => format!("projects:{p}"),
+            }
+        }),
         Anchor::LeadDock => Some("lead-dock".into()),
         Anchor::LeadDockInput => Some("lead-dock-input".into()),
         Anchor::LeadPanelQueue => Some("lead-panel".into()),

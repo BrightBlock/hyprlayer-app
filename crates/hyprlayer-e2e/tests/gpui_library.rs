@@ -490,8 +490,6 @@ fn gpui_library() {
 
     j.step("nav.projectDocs opens the shown project's docs");
     let project_row = format!("projects:{project}");
-    shell.click("rail-projects");
-    shell.wait(SETTLE, |d| painted(d, &project_row));
     shell.click(&project_row);
     shell.wait(SETTLE, |d| d["shell"]["route"]["page"] == json!("board"));
     let (_, handled) = shell.chord("nav.projectDocs");
@@ -551,7 +549,7 @@ fn gpui_library() {
         narrow && list_w == Some(220.0) && !separator,
         json!({ "listWidth": list_w, "separator": separator }),
     );
-    shell.click("titlebar-sidebar");
+    shell.chord("view.toggleProjectSidebar");
     let (opened, d) = shell.wait(SETTLE, |d| d["shell"]["drawer"] == json!("library"));
     j.guard(
         "narrow, the page drops its nav column and the sidebar toggle opens it over the page",

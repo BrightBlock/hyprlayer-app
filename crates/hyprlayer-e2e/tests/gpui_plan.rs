@@ -649,8 +649,6 @@ fn gpui_plan() {
         both_tab > 0 && both && opened,
         json!({ "page": d["shell"]["route"]["page"], "selected": d["shell"]["library"]["selected"] }),
     );
-    shell.click("rail-projects");
-    shell.wait(SETTLE, |d| painted(d, &project_row));
     shell.click(&project_row);
     shell.wait(SETTLE, |d| painted(d, &ws_row));
     shell.click(&ws_row);

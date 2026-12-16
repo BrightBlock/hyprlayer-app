@@ -130,8 +130,6 @@ fn gpui_thoughts_sync() {
 
     j.step("within the cooldown a return visit leaves new work pending");
     let project_row = format!("projects:{project}");
-    shell.click("rail-projects");
-    shell.wait(SETTLE, |d| painted(d, &project_row));
     shell.click(&project_row);
     shell.wait(SETTLE, |d| d["shell"]["route"]["page"] == json!("board"));
     note(&notes, "pending");
@@ -215,8 +213,6 @@ fn gpui_thoughts_sync() {
     std::fs::remove_file(&lock).expect("unlock the index");
 
     j.step("leaving the Library stops its own sync");
-    shell.click("rail-projects");
-    shell.wait(SETTLE, |d| painted(d, &project_row));
     shell.click(&project_row);
     shell.wait(SETTLE, |d| d["shell"]["route"]["page"] == json!("board"));
     let (stopped, d) = shell.wait(SETTLE, |d| sync(d)["path"].is_null());
@@ -236,9 +232,6 @@ fn gpui_thoughts_sync() {
         json!({ "painted": shown_status, "hidden": status_sync(&d)["hidden"], "hasRemote": status_sync(&d)["status"]["hasRemote"] }),
     );
     let folder_row = format!("projects:{folder_project}");
-    if !painted(&shell.dump(), &folder_row) {
-        shell.click("rail-projects");
-    }
     shell.wait(SETTLE, |d| painted(d, &folder_row));
     shell.click(&folder_row);
     shell.wait(SETTLE, |d| d["shell"]["route"]["page"] == json!("board"));

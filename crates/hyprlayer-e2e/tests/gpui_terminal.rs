@@ -1179,7 +1179,9 @@ while :; do sleep 600 & wait $!; done
     }
     j.guard(
         "the agent's full-width ruler sits centred inside the 8px inset at each size",
-        pads.values().all(|p| holds(p) && p["ruler"] == json!(true))
+        pads.values().all(|p| {
+            p["fit"] == json!(true) && p["even"] == json!(true) && p["ruler"] == json!(true)
+        }) && pads.values().any(|p| p["uneven"] == json!(true))
             && pads.values().any(|p| p["uneven_rows"] == json!(true)),
         Value::Object(pads),
     );
