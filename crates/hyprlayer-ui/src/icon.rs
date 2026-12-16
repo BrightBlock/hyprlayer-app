@@ -328,6 +328,7 @@ const FOLD_HORIZONTAL: &[u8] = include_bytes!("../assets/icons/fold-horizontal.s
 const UNFOLD_HORIZONTAL: &[u8] = include_bytes!("../assets/icons/unfold-horizontal.svg");
 const ALARM_CLOCK: &[u8] = include_bytes!("../assets/icons/alarm-clock.svg");
 const BAN: &[u8] = include_bytes!("../assets/icons/ban.svg");
+const WAYPOINTS: &[u8] = include_bytes!("../assets/icons/waypoints.svg");
 const SQUARE_KANBAN: &[u8] = include_bytes!("../assets/icons/square-kanban.svg");
 const TABLE_2: &[u8] = include_bytes!("../assets/icons/table-2.svg");
 
@@ -345,6 +346,7 @@ impl Key {
             Self::Attachment => IconName::File,
             Self::Branch => return Source::Data(GIT_BRANCH),
             Self::Chat => return Source::Data(MESSAGE_SQUARE),
+            Self::Library => return Source::Data(WAYPOINTS),
             Self::Check => IconName::Check,
             Self::CheckSkipped => IconName::Minus,
             Self::CheckCancelled => return Source::Data(BAN),
@@ -377,7 +379,6 @@ impl Key {
             Self::Lead => return Source::Data(LAMBDA),
             Self::LeadLocal => return Source::Data(LAPTOP),
             Self::LeadRemote => return Source::Data(SMARTPHONE),
-            Self::Library => IconName::BookOpen,
             Self::Loading => IconName::LoaderCircle,
             Self::Lock => return Source::Data(LOCK),
             Self::Trash => return Source::Data(TRASH),
