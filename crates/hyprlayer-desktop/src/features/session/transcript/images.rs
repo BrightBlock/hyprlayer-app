@@ -65,7 +65,7 @@ impl Failure {
             Self::TooLarge(bytes) => {
                 format!("Image too large to preview ({:.1} MB)", *bytes as f64 / 1e6)
             }
-            Self::Unsupported => "Not a PNG, JPEG, GIF or WebP image".into(),
+            Self::Unsupported => "Can't preview this kind of image".into(),
             Self::Unreferenced => "Not named in this session".into(),
             Self::ServerTooOld => "Update the server to show images".into(),
             Self::Undecodable => "Couldn't decode the image".into(),
@@ -287,8 +287,8 @@ impl Transcript {
         under_tool: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let paths = deduped(paths.iter().cloned());
-        let body = match paths.as_slice() {
+        let paths: Rc<[String]> = deduped(paths.iter().cloned()).into();
+        let body = match &*paths {
             [] => return None,
             [path] => self.image_card(owner, path, cx),
             _ => self.image_gallery(owner, &paths, cx),
@@ -342,7 +342,7 @@ impl Transcript {
     fn image_gallery(
         &mut self,
         owner: &str,
-        paths: &[String],
+        paths: &Rc<[String]>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = format!("gallery:{owner}");
@@ -430,7 +430,7 @@ impl Transcript {
     fn image_thumb(
         &mut self,
         owner: &str,
-        paths: &[String],
+        paths: &Rc<[String]>,
         at: usize,
         path: &str,
         strip: &ScrollHandle,
@@ -489,7 +489,7 @@ impl Transcript {
             }
             None => {
                 let dims = self.images.dims.get(path).copied();
-                let paths = paths.to_vec();
+                let paths = paths.clone();
                 let frame = frame
                     .w(zpx(width(dims)))
                     .relative()
@@ -619,7 +619,7 @@ impl Transcript {
                         .bg(t.panel)
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_lightbox(vec![open.clone()], 0, window, cx);
+                            this.open_lightbox(Rc::from([open.clone()]), 0, window, cx);
                         }))
                         .child(img(image).size_full().object_fit(ObjectFit::Contain)),
                 )
@@ -817,7 +817,7 @@ impl Transcript {
 
     fn open_lightbox(
         &mut self,
-        paths: Vec<String>,
+        paths: Rc<[String]>,
         at: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1034,11 +1034,20 @@ fn lightbox_state(
 
 fn copy_to_temp(name: &str, bytes: &[u8]) -> Option<PathBuf> {
     use std::io::Write as _;
-    let base = std::env::temp_dir().join("hyprlayer-images");
-    std::fs::create_dir_all(&base).ok()?;
-    prune_temp(&base);
+    let base = dirs::runtime_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("hyprlayer-images");
+    match private_dir(&base) {
+        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => return None,
+        _ => {}
+    }
     let dir = base.join(uuid::Uuid::new_v4().to_string());
     private_dir(&dir).ok()?;
+    if !ours(&base, &dir) {
+        let _ = std::fs::remove_dir(&dir);
+        return None;
+    }
+    prune_temp(&base);
     let dest = dir.join(temp_name(name));
     std::fs::OpenOptions::new()
         .write(true)
@@ -1058,6 +1067,20 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
 #[cfg(not(unix))]
 fn private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir(dir)
+}
+
+#[cfg(unix)]
+fn ours(base: &Path, made: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let (Ok(base), Ok(made)) = (std::fs::symlink_metadata(base), std::fs::metadata(made)) else {
+        return false;
+    };
+    base.file_type().is_dir() && base.uid() == made.uid() && base.mode() & 0o022 == 0
+}
+
+#[cfg(not(unix))]
+fn ours(base: &Path, _made: &Path) -> bool {
+    std::fs::symlink_metadata(base).is_ok_and(|meta| meta.file_type().is_dir())
 }
 
 fn temp_name(name: &str) -> String {

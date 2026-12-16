@@ -22,7 +22,8 @@ impl Render for Transcript {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
         self.images.begin_frame(window.scale_factor());
-        super::image_cache::ImageCache::begin_frame(cx);
+        let pane = cx.entity_id();
+        super::image_cache::ImageCache::begin_frame(cx, pane);
         let t = tokens(cx);
         let older = self.built.start > 0;
         if let Some(follow) = self.follow() {
