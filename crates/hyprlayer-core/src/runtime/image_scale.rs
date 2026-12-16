@@ -1,5 +1,6 @@
 use std::io::Cursor;
 
+use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::metadata::Orientation;
 use image::{
@@ -13,6 +14,7 @@ pub const FULL_MAX_PIXELS: u64 = 16_000_000;
 pub const DECODE_MEMORY_MB: u32 = 192;
 const MB: u64 = 1 << 20;
 const DCT_SCALES: [u32; 4] = [8, 4, 2, 1];
+const WHOLE_JPEG_MAX_BYTES: u64 = (DECODE_MEMORY_MB as u64 / 2) * MB;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -102,28 +104,46 @@ impl Header {
     }
 
     pub fn fits_as_is(&self) -> bool {
-        self.orientation == Orientation::NoTransforms
-            && self.target == (self.width, self.height)
-            && matches!(self.source, Source::Other { .. })
+        self.orientation == Orientation::NoTransforms && self.target == (self.width, self.height)
+    }
+
+    pub fn output_bytes(&self) -> u64 {
+        output_bytes(self.target)
     }
 }
 
-fn jpeg_peak(
+struct JpegShape {
     raw: (u32, u32),
-    target: (u32, u32),
+    target_raw: (u32, u32),
     progressive: bool,
     components: u64,
-    dct: u32,
-) -> u64 {
-    let (sw, sh) = (u64::from(scaled(raw.0, dct)), u64::from(scaled(raw.1, dct)));
-    let coefficients = match progressive {
-        true => u64::from(raw.0) * u64::from(raw.1) * components * 2,
+    turned: bool,
+}
+
+fn jpeg_peak(shape: &JpegShape, dct: u32) -> u64 {
+    let decoded = (scaled(shape.raw.0, dct), scaled(shape.raw.1, dct));
+    let target = (
+        shape.target_raw.0.min(decoded.0),
+        shape.target_raw.1.min(decoded.1),
+    );
+    let samples = u64::from(decoded.0) * u64::from(decoded.1);
+    let coefficients = match shape.progressive {
+        true => u64::from(shape.raw.0) * u64::from(shape.raw.1) * shape.components * 2,
         false => 0,
     };
-    let planes = sw * sh * components;
-    let pixels = sw * sh * 3;
-    let resized = u64::from(target.0) * u64::from(target.1) * 3;
-    (coefficients + planes + pixels).max(pixels + resized) + resized + output_bytes(target)
+    let planes = samples * shape.components;
+    let pixels = samples * 3;
+    let resized = match target == decoded {
+        true => 0,
+        false => u64::from(target.0) * u64::from(target.1) * 3,
+    };
+    let kept = if resized == 0 { pixels } else { resized };
+    let rotation = if shape.turned { kept } else { 0 };
+    (coefficients + planes + pixels)
+        .max(pixels + resized)
+        .max(kept + rotation)
+        .max(kept + output_bytes(target))
+        + MB
 }
 
 fn jpeg_header(bytes: &[u8], fit: ImageFit) -> Result<Header, ScaleError> {
@@ -139,13 +159,15 @@ fn jpeg_header(bytes: &[u8], fit: ImageFit) -> Result<Header, ScaleError> {
     let target = fit.fitted(width, height);
     let (rw, rh) = oriented(target, orientation);
     let progressive = info.coding_process == jpeg_decoder::CodingProcess::DctProgressive;
-    let components = match info.pixel_format {
-        jpeg_decoder::PixelFormat::L8 => 1,
-        jpeg_decoder::PixelFormat::L16 => 2,
-        jpeg_decoder::PixelFormat::RGB24 => 3,
-        jpeg_decoder::PixelFormat::CMYK32 => 4,
+    let components = jpeg_components(info.pixel_format);
+    let shape = JpegShape {
+        raw,
+        target_raw: (rw, rh),
+        progressive,
+        components,
+        turned: turned(orientation),
     };
-    let peak_at = |dct: u32| jpeg_peak(raw, target, progressive, components, dct);
+    let peak_at = |dct: u32| jpeg_peak(&shape, dct);
     let covering = DCT_SCALES
         .into_iter()
         .find(|dct| scaled(raw.0, *dct) >= rw && scaled(raw.1, *dct) >= rh)
@@ -178,9 +200,46 @@ fn reader(bytes: &[u8]) -> Result<ImageReader<Cursor<&[u8]>>, ScaleError> {
 
 pub fn header(bytes: &[u8], fit: ImageFit) -> Result<Header, ScaleError> {
     let source = reader(bytes)?;
-    if source.format() == Some(image::ImageFormat::Jpeg) {
-        return jpeg_header(bytes, fit);
+    let jpeg = source.format() == Some(image::ImageFormat::Jpeg);
+    match (jpeg, whole_header(source, fit)) {
+        (false, whole) => whole,
+        (true, Ok(whole)) => {
+            let whole = Header {
+                peak: whole.peak + whole_jpeg_working(bytes)?,
+                ..whole
+            };
+            match whole.peak <= WHOLE_JPEG_MAX_BYTES {
+                true => Ok(whole),
+                false => jpeg_header(bytes, fit),
+            }
+        }
+        (true, Err(_)) => jpeg_header(bytes, fit),
     }
+}
+
+fn whole_jpeg_working(bytes: &[u8]) -> Result<u64, ScaleError> {
+    let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(bytes));
+    decoder.read_info().map_err(|_| ScaleError::Undecodable)?;
+    let info = decoder.info().ok_or(ScaleError::Undecodable)?;
+    let samples =
+        u64::from(info.width) * u64::from(info.height) * jpeg_components(info.pixel_format);
+    let coefficients = match info.coding_process == jpeg_decoder::CodingProcess::DctProgressive {
+        true => samples * 2,
+        false => 0,
+    };
+    Ok(coefficients + samples / 32)
+}
+
+fn jpeg_components(format: jpeg_decoder::PixelFormat) -> u64 {
+    match format {
+        jpeg_decoder::PixelFormat::L8 => 1,
+        jpeg_decoder::PixelFormat::L16 => 2,
+        jpeg_decoder::PixelFormat::RGB24 => 3,
+        jpeg_decoder::PixelFormat::CMYK32 => 4,
+    }
+}
+
+fn whole_header(source: ImageReader<Cursor<&[u8]>>, fit: ImageFit) -> Result<Header, ScaleError> {
     let mut decoder = source.into_decoder().map_err(|_| ScaleError::Undecodable)?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let raw = decoder.dimensions();
@@ -191,8 +250,16 @@ pub fn header(bytes: &[u8], fit: ImageFit) -> Result<Header, ScaleError> {
     let decoded_bytes = decoder.total_bytes();
     let target = fit.fitted(width, height);
     let per_pixel = decoded_bytes.div_ceil(u64::from(raw.0) * u64::from(raw.1));
-    let resized = u64::from(target.0) * u64::from(target.1) * per_pixel;
-    let peak = (decoded_bytes + resized).max(2 * resized + output_bytes(target)) + MB;
+    let resized = match target == (width, height) {
+        true => 0,
+        false => u64::from(target.0) * u64::from(target.1) * per_pixel,
+    };
+    let kept = if resized == 0 { decoded_bytes } else { resized };
+    let rotation = if turned(orientation) { kept } else { 0 };
+    let peak = (decoded_bytes + resized)
+        .max(kept + rotation)
+        .max(kept + output_bytes(target))
+        + MB;
     match peak > u64::from(DECODE_MEMORY_MB) * MB {
         true => Err(ScaleError::TooLarge),
         false => Ok(Header {
@@ -264,6 +331,10 @@ fn other_pixels(
 }
 
 pub fn scale(bytes: &[u8], head: &Header) -> Result<RgbaImage, ScaleError> {
+    scale_image(bytes, head).map(DynamicImage::into_rgba8)
+}
+
+pub fn scale_image(bytes: &[u8], head: &Header) -> Result<DynamicImage, ScaleError> {
     let source = match head.source {
         Source::Jpeg { dct, .. } => jpeg_pixels(bytes, head, dct)?,
         Source::Other { decoded_bytes } => other_pixels(bytes, head, decoded_bytes)?,
@@ -278,7 +349,19 @@ pub fn scale(bytes: &[u8], head: &Header) -> Result<RgbaImage, ScaleError> {
         }
     };
     sized.apply_orientation(head.orientation);
-    Ok(sized.into_rgba8())
+    Ok(sized)
+}
+
+pub fn encode_jpeg(image: &DynamicImage, quality: u8) -> Result<Vec<u8>, ScaleError> {
+    let mut out = Vec::new();
+    let encoder = JpegEncoder::new_with_quality(&mut out, quality);
+    let written = match image {
+        DynamicImage::ImageLuma8(gray) => gray.write_with_encoder(encoder),
+        DynamicImage::ImageRgb8(rgb) => rgb.write_with_encoder(encoder),
+        other => other.to_rgb8().write_with_encoder(encoder),
+    };
+    written.map_err(|_| ScaleError::Undecodable)?;
+    Ok(out)
 }
 
 pub fn encode_png(image: &RgbaImage) -> Result<Vec<u8>, ScaleError> {
@@ -313,8 +396,16 @@ impl DecodeBudget {
     }
 
     pub async fn acquire(&self, head: &Header) -> Option<DecodePermit<'_>> {
+        self.acquire_with(head, 0).await
+    }
+
+    pub async fn acquire_with(&self, head: &Header, extra: u64) -> Option<DecodePermit<'_>> {
+        let need = (head.peak + extra).div_ceil(MB).max(1);
+        let permits = u32::try_from(need)
+            .ok()
+            .filter(|n| *n <= DECODE_MEMORY_MB)?;
         let running = self.running.acquire().await.ok()?;
-        let memory = self.memory.acquire_many(head.permits()).await.ok()?;
+        let memory = self.memory.acquire_many(permits).await.ok()?;
         Some(DecodePermit {
             _running: running,
             _memory: memory,
