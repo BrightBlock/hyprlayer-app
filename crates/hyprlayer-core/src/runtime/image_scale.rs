@@ -3,9 +3,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Mutex, PoisonError};
 
 use image::codecs::jpeg::JpegEncoder;
-use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::metadata::Orientation;
-use image::{DynamicImage, GrayAlphaImage, GrayImage, ImageEncoder, RgbImage, RgbaImage};
+use image::{DynamicImage, GrayAlphaImage, GrayImage, RgbImage, RgbaImage};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, Semaphore, SemaphorePermit};
 use zune_jpeg::zune_core::bytestream::ZCursor;
@@ -20,13 +19,12 @@ pub const DECODE_MEMORY_MB: u32 = 192;
 pub const TRANSFER_MEMORY_MB: u32 = 64;
 pub const MAX_SOURCE_PIXELS: u64 = 100_000_000;
 const MB: u64 = 1 << 20;
-const DCT_SCALES: [u32; 4] = [8, 4, 2, 1];
-const WHOLE_JPEG_MAX_BYTES: u64 = (DECODE_MEMORY_MB as u64 / 2) * MB;
 const DECODE_MEMORY: u64 = DECODE_MEMORY_MB as u64 * MB;
 const METADATA_BYTES: u64 = 8 * MB;
-const JPEG_DECODER_WORKERS: u64 = 4 * MB;
 const SMALL_DECODE_BYTES: u64 = 16 * MB;
 const SMALL_DECODE_LANES: usize = 2;
+const PNG_CHUNK: usize = 256 << 10;
+const ENCODER_WORKING: u64 = 4 * MB;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,8 +60,7 @@ pub enum ScaleError {
 
 #[derive(Debug, Clone, Copy)]
 enum Source {
-    Jpeg { dct: u32, components: u64 },
-    WholeJpeg { decoded_bytes: u64 },
+    Jpeg { decoded_bytes: u64 },
     Png { decoded_bytes: u64 },
     Gif { canvas: bool },
 }
@@ -82,6 +79,10 @@ pub struct Header {
 
 fn reservation(held: u64, peak: u64) -> u64 {
     held + peak
+}
+
+fn header_read_bytes(source: u64) -> u64 {
+    METADATA_BYTES + source
 }
 
 fn within_budget(held: u64, peak: u64) -> bool {
@@ -107,10 +108,6 @@ fn oriented((w, h): (u32, u32), orientation: Orientation) -> (u32, u32) {
         true => (h, w),
         false => (w, h),
     }
-}
-
-fn scaled(len: u32, dct: u32) -> u32 {
-    len.div_ceil(dct)
 }
 
 fn area((w, h): (u32, u32)) -> u64 {
@@ -147,6 +144,67 @@ impl Header {
 
     pub fn output_bytes(&self) -> u64 {
         output_bytes(self.target)
+    }
+
+    pub fn answer_bytes(&self, lossy: bool) -> u64 {
+        match lossy {
+            true => jpeg_bound(self.target),
+            false => png_bound(self.target),
+        }
+    }
+
+    pub fn encoding(self, lossy: bool) -> Result<Header, ScaleError> {
+        let pixels = area(self.target);
+        let encode = match lossy {
+            true => output_bytes(self.target) + pixels * 3 + jpeg_bound(self.target),
+            false => output_bytes(self.target) + png_bound(self.target),
+        } + ENCODER_WORKING;
+        let peak = self.peak.max(encode);
+        match within_budget(self.held, peak) {
+            true => Ok(Header { peak, ..self }),
+            false => Err(ScaleError::TooLarge),
+        }
+    }
+}
+
+fn png_bound((w, h): (u32, u32)) -> u64 {
+    let data = (u64::from(w) * 4 + 1) * u64::from(h);
+    data + data.div_ceil(4096) * 5 + data.div_ceil(PNG_CHUNK as u64) * 12 + 4096
+}
+
+fn jpeg_bound(size: (u32, u32)) -> u64 {
+    area(size) * 3 + 64 * 1024
+}
+
+struct Bounded(Vec<u8>);
+
+impl Bounded {
+    fn with_bound(bound: u64) -> Result<Self, ScaleError> {
+        usize::try_from(bound)
+            .map(|bound| Self(Vec::with_capacity(bound)))
+            .map_err(|_| ScaleError::TooLarge)
+    }
+
+    fn into_answer(self) -> Vec<u8> {
+        let mut answer = self.0;
+        answer.shrink_to_fit();
+        answer
+    }
+}
+
+impl std::io::Write for Bounded {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self.0.len() + buf.len() <= self.0.capacity() {
+            true => {
+                self.0.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            false => Err(std::io::ErrorKind::WriteZero.into()),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
@@ -212,11 +270,11 @@ pub fn dimensions(bytes: &[u8]) -> Result<(u32, u32), ScaleError> {
     guarded(|| {
         let shape = match ImageFormat::sniff(bytes) {
             Some(ImageFormat::Png) => png_shape(bytes, ImageFit::FULL)?.0,
-            Some(ImageFormat::Jpeg) => return jpeg_dimensions(bytes),
+            Some(ImageFormat::Jpeg) => return jpeg_dimensions(bytes).and_then(within_source_limit),
             Some(ImageFormat::Gif) => gif_shape(bytes, ImageFit::FULL)?.0,
             Some(ImageFormat::Webp) | None => return Err(ScaleError::Undecodable),
         };
-        Ok(shape.size())
+        within_source_limit(shape.size())
     })
 }
 
@@ -233,6 +291,8 @@ fn png_decoder(bytes: &[u8]) -> png::Decoder<Cursor<&[u8]>> {
         },
     );
     decoder.set_transformations(png::Transformations::normalize_to_color8());
+    decoder.set_ignore_text_chunk(true);
+    decoder.set_ignore_iccp_chunk(true);
     decoder
 }
 
@@ -292,45 +352,6 @@ struct JpegInfo {
     progressive: bool,
 }
 
-fn dct_frame(
-    decoder: &mut jpeg_decoder::Decoder<Cursor<&[u8]>>,
-) -> Result<((u32, u32), JpegInfo), ScaleError> {
-    decoder.read_info().map_err(|_| ScaleError::Undecodable)?;
-    let info = decoder.info().ok_or(ScaleError::Undecodable)?;
-    let progressive = match info.coding_process {
-        jpeg_decoder::CodingProcess::DctSequential => false,
-        jpeg_decoder::CodingProcess::DctProgressive => true,
-        jpeg_decoder::CodingProcess::Lossless => return Err(ScaleError::Undecodable),
-    };
-    let components = match info.pixel_format {
-        jpeg_decoder::PixelFormat::L8 => 1,
-        jpeg_decoder::PixelFormat::RGB24 => 3,
-        jpeg_decoder::PixelFormat::CMYK32 => 4,
-        jpeg_decoder::PixelFormat::L16 => return Err(ScaleError::Undecodable),
-    };
-    Ok((
-        (u32::from(info.width), u32::from(info.height)),
-        JpegInfo {
-            components,
-            progressive,
-        },
-    ))
-}
-
-fn jpeg_shape(bytes: &[u8], fit: ImageFit) -> Result<(Shape, JpegInfo), ScaleError> {
-    let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(bytes));
-    let (raw, info) = dct_frame(&mut decoder)?;
-    let orientation = exif_orientation(decoder.exif_data());
-    Ok((
-        Shape {
-            raw,
-            orientation,
-            fit,
-        },
-        info,
-    ))
-}
-
 fn zune_decoder(bytes: &[u8], max: (u32, u32)) -> zune_jpeg::JpegDecoder<ZCursor<&[u8]>> {
     let options = DecoderOptions::default()
         .set_strict_mode(false)
@@ -371,68 +392,34 @@ fn zune_shape(bytes: &[u8], fit: ImageFit) -> Result<(Shape, JpegInfo, u64), Sca
     ))
 }
 
+fn padded((w, h): (u32, u32)) -> u64 {
+    u64::from(w.next_multiple_of(16)) * u64::from(h.next_multiple_of(16))
+}
+
 fn coefficient_bytes(shape: &Shape, info: &JpegInfo) -> u64 {
     match info.progressive {
-        true => area(shape.raw) * info.components * 2,
+        true => padded(shape.raw) * info.components * 2,
         false => 0,
     }
 }
 
-fn jpeg_peak(shape: &Shape, info: &JpegInfo, dct: u32) -> u64 {
-    let decoded = (scaled(shape.raw.0, dct), scaled(shape.raw.1, dct));
-    let target_raw = oriented(shape.target(), shape.orientation);
-    let target = (target_raw.0.min(decoded.0), target_raw.1.min(decoded.1));
-    let samples = area(decoded);
-    let planes = samples * info.components;
-    let decoder_out = samples * info.components;
-    let pixels = samples * if info.components == 1 { 1 } else { 3 };
-    let converted = match info.components {
-        4 => decoder_out + pixels,
-        _ => pixels,
-    };
-    let resized = match target == decoded {
-        true => 0,
-        false => area(target) * 3,
-    };
-    let kept = if resized == 0 { pixels } else { resized };
-    let rotation = if turned(shape.orientation) { kept } else { 0 };
-    (coefficient_bytes(shape, info) + planes + decoder_out)
-        .max(converted)
-        .max(pixels + resized)
-        .max(kept + rotation)
-        .max(kept + output_bytes(target))
-        + JPEG_DECODER_WORKERS
-}
-
 fn jpeg_header(bytes: &[u8], fit: ImageFit, held: u64) -> Result<Header, ScaleError> {
-    whole_jpeg(bytes, fit, held).or_else(|_| {
-        let (shape, info) = jpeg_shape(bytes, fit)?;
-        within_source_limit(shape.raw)?;
-        scaled_jpeg(&shape, &info, held)
-    })
+    let (shape, info, decoded_bytes) = zune_shape(bytes, fit)?;
+    within_source_limit(shape.raw)?;
+    let mcu_rows = u64::from(shape.raw.0.next_multiple_of(16)) * 64 * info.components;
+    let working = coefficient_bytes(&shape, &info)
+        + padded(shape.raw) * info.components / 16
+        + mcu_rows
+        + header_read_bytes(bytes.len() as u64);
+    let peak = shape.whole_peak(decoded_bytes, working);
+    shape.header(Source::Jpeg { decoded_bytes }, peak, held)
 }
 
 fn jpeg_dimensions(bytes: &[u8]) -> Result<(u32, u32), ScaleError> {
-    zune_shape(bytes, ImageFit::FULL)
-        .map(|(shape, _, _)| shape)
-        .or_else(|_| jpeg_shape(bytes, ImageFit::FULL).map(|(shape, _)| shape))
-        .map(|shape| shape.size())
+    zune_shape(bytes, ImageFit::FULL).map(|(shape, _, _)| shape.size())
 }
 
-fn whole_jpeg(bytes: &[u8], fit: ImageFit, held: u64) -> Result<Header, ScaleError> {
-    let (shape, info, decoded_bytes) = zune_shape(bytes, fit)?;
-    within_source_limit(shape.raw)?;
-    let mcu_rows = u64::from(shape.raw.0) * 64 * info.components;
-    let working =
-        coefficient_bytes(&shape, &info) + area(shape.raw) * info.components / 16 + mcu_rows;
-    let peak = shape.whole_peak(decoded_bytes, working);
-    match peak <= WHOLE_JPEG_MAX_BYTES {
-        true => shape.header(Source::WholeJpeg { decoded_bytes }, peak, held),
-        false => Err(ScaleError::TooLarge),
-    }
-}
-
-fn whole_jpeg_pixels(
+fn jpeg_pixels(
     bytes: &[u8],
     head: &Header,
     decoded_bytes: u64,
@@ -460,86 +447,6 @@ fn whole_jpeg_pixels(
         _ => None,
     };
     image.ok_or(ScaleError::Undecodable)
-}
-
-fn scaled_jpeg(shape: &Shape, info: &JpegInfo, held: u64) -> Result<Header, ScaleError> {
-    let (rw, rh) = oriented(shape.target(), shape.orientation);
-    let covering = DCT_SCALES
-        .into_iter()
-        .find(|dct| scaled(shape.raw.0, *dct) >= rw && scaled(shape.raw.1, *dct) >= rh)
-        .unwrap_or(1);
-    let dct = DCT_SCALES
-        .into_iter()
-        .filter(|dct| *dct >= covering)
-        .rev()
-        .find(|dct| within_budget(held, jpeg_peak(shape, info, *dct)))
-        .ok_or(ScaleError::TooLarge)?;
-    let decoded = oriented(
-        (scaled(shape.raw.0, dct), scaled(shape.raw.1, dct)),
-        shape.orientation,
-    );
-    let (width, height) = shape.size();
-    let target = shape.target();
-    Ok(Header {
-        width,
-        height,
-        raw: shape.raw,
-        orientation: shape.orientation,
-        source: Source::Jpeg {
-            dct,
-            components: info.components,
-        },
-        target: (target.0.min(decoded.0), target.1.min(decoded.1)),
-        peak: jpeg_peak(shape, info, dct),
-        held,
-    })
-}
-
-fn jpeg_pixels(
-    bytes: &[u8],
-    head: &Header,
-    dct: u32,
-    components: u64,
-) -> Result<DynamicImage, ScaleError> {
-    let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(bytes));
-    decoder.set_max_decoding_buffer_size(usize::try_from(head.peak).unwrap_or(usize::MAX));
-    let (raw, info) = dct_frame(&mut decoder)?;
-    if raw != head.raw || info.components != components {
-        return Err(ScaleError::Undecodable);
-    }
-    let want = (scaled(head.raw.0, dct), scaled(head.raw.1, dct));
-    decoder
-        .scale(want.0 as u16, want.1 as u16)
-        .map_err(|_| ScaleError::Undecodable)?;
-    let pixels = decoder.decode().map_err(|_| ScaleError::Undecodable)?;
-    let info = decoder.info().ok_or(ScaleError::Undecodable)?;
-    let (w, h) = (u32::from(info.width), u32::from(info.height));
-    if (w, h) != want {
-        return Err(ScaleError::Undecodable);
-    }
-    let image = match info.pixel_format {
-        jpeg_decoder::PixelFormat::L8 => GrayImage::from_raw(w, h, pixels).map(DynamicImage::from),
-        jpeg_decoder::PixelFormat::RGB24 => {
-            RgbImage::from_raw(w, h, pixels).map(DynamicImage::from)
-        }
-        jpeg_decoder::PixelFormat::CMYK32 => {
-            RgbImage::from_raw(w, h, cmyk_to_rgb(&pixels)).map(DynamicImage::from)
-        }
-        jpeg_decoder::PixelFormat::L16 => None,
-    };
-    image.ok_or(ScaleError::Undecodable)
-}
-
-fn cmyk_to_rgb(pixels: &[u8]) -> Vec<u8> {
-    pixels
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .flat_map(|[c, m, y, k]| {
-            let white = 255 - u32::from(*k);
-            [c, m, y].map(|ink| ((255 - u32::from(*ink)) * white / 255) as u8)
-        })
-        .collect()
 }
 
 fn gif_options(frame_bytes: u64) -> gif::DecodeOptions {
@@ -637,8 +544,7 @@ pub fn scale(bytes: &[u8], head: &Header) -> Result<RgbaImage, ScaleError> {
 pub fn scale_image(bytes: &[u8], head: &Header) -> Result<DynamicImage, ScaleError> {
     guarded(|| {
         let source = match head.source {
-            Source::Jpeg { dct, components } => jpeg_pixels(bytes, head, dct, components)?,
-            Source::WholeJpeg { decoded_bytes } => whole_jpeg_pixels(bytes, head, decoded_bytes)?,
+            Source::Jpeg { decoded_bytes } => jpeg_pixels(bytes, head, decoded_bytes)?,
             Source::Png { decoded_bytes } => png_pixels(bytes, decoded_bytes)?,
             Source::Gif { canvas } => gif_pixels(bytes, head, canvas)?,
         };
@@ -656,29 +562,40 @@ pub fn scale_image(bytes: &[u8], head: &Header) -> Result<DynamicImage, ScaleErr
     })
 }
 
-pub fn encode_jpeg(image: &DynamicImage, quality: u8) -> Result<Vec<u8>, ScaleError> {
-    let mut out = Vec::new();
+pub fn encode_jpeg(image: DynamicImage, quality: u8) -> Result<Vec<u8>, ScaleError> {
+    let mut out = Bounded::with_bound(jpeg_bound((image.width(), image.height())))?;
     let encoder = JpegEncoder::new_with_quality(&mut out, quality);
-    let written = match image {
+    let written = match &image {
         DynamicImage::ImageLuma8(gray) => gray.write_with_encoder(encoder),
         DynamicImage::ImageRgb8(rgb) => rgb.write_with_encoder(encoder),
         other => other.to_rgb8().write_with_encoder(encoder),
     };
-    written.map_err(|_| ScaleError::Undecodable)?;
+    drop(image);
+    written.map_err(|_| ScaleError::TooLarge)?;
+    Ok(out.into_answer())
+}
+
+fn png_with(image: &RgbaImage, compression: png::Compression) -> Result<Bounded, ScaleError> {
+    let mut out = Bounded::with_bound(png_bound(image.dimensions()))?;
+    let failed = |_| ScaleError::TooLarge;
+    let mut encoder = png::Encoder::new(&mut out, image.width(), image.height());
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(compression);
+    encoder.set_filter(png::Filter::Adaptive);
+    let mut writer = encoder.write_header().map_err(failed)?;
+    let mut stream = writer.stream_writer_with_size(PNG_CHUNK).map_err(failed)?;
+    std::io::Write::write_all(&mut stream, image.as_raw()).map_err(|_| ScaleError::TooLarge)?;
+    stream.finish().map_err(failed)?;
+    writer.finish().map_err(failed)?;
     Ok(out)
 }
 
-pub fn encode_png(image: &RgbaImage) -> Result<Vec<u8>, ScaleError> {
-    let mut out = Vec::new();
-    PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::Adaptive)
-        .write_image(
-            image.as_raw(),
-            image.width(),
-            image.height(),
-            image::ExtendedColorType::Rgba8,
-        )
-        .map_err(|_| ScaleError::Undecodable)?;
-    Ok(out)
+pub fn encode_png(image: RgbaImage) -> Result<Vec<u8>, ScaleError> {
+    let out = png_with(&image, png::Compression::Fast)
+        .or_else(|_| png_with(&image, png::Compression::NoCompression));
+    drop(image);
+    out.map(Bounded::into_answer)
 }
 
 pub struct ByteBudget {
@@ -787,8 +704,6 @@ pub struct ImageHold {
     memory: Reservation,
 }
 
-pub struct TransferHold(Reservation);
-
 impl ImageHold {
     pub fn add_memory(&mut self, more: Reservation) {
         self.memory.absorb(more);
@@ -799,8 +714,12 @@ impl ImageHold {
         self
     }
 
-    pub fn into_transfer(self) -> TransferHold {
-        TransferHold(self.transfer)
+    pub fn add_transfer(&mut self, more: Reservation) {
+        self.transfer.absorb(more);
+    }
+
+    pub fn transfer_bytes(&self) -> u64 {
+        self.transfer.bytes
     }
 
     pub fn keep(mut self, bytes: u64) -> ImageHold {
@@ -838,24 +757,25 @@ impl DecodeBudget {
     }
 
     pub async fn hold(&'static self, bytes: u64) -> Option<ImageHold> {
-        let transfer = self.transfer.reserve(bytes).await?;
-        self.grow(TransferHold(transfer), bytes + METADATA_BYTES)
+        self.hold_answer(bytes, bytes + header_read_bytes(bytes))
             .await
     }
 
-    pub async fn header_read(&'static self) -> Option<Reservation> {
-        self.memory.reserve(METADATA_BYTES).await
+    pub async fn header_read(&'static self, bytes: u64) -> Option<Reservation> {
+        self.memory.reserve(header_read_bytes(bytes)).await
     }
 
-    pub async fn grow(&'static self, transfer: TransferHold, bytes: u64) -> Option<ImageHold> {
-        let memory = self.memory.reserve(bytes).await?;
-        Some(ImageHold {
-            transfer: transfer.0,
-            memory,
-        })
+    pub async fn hold_answer(&'static self, transfer: u64, memory: u64) -> Option<ImageHold> {
+        let transfer = self.transfer.reserve(transfer).await?;
+        let memory = self.memory.reserve(memory).await?;
+        Some(ImageHold { transfer, memory })
     }
 
     pub fn try_memory(&'static self, bytes: u64) -> Option<Reservation> {
         self.memory.try_reserve(bytes)
+    }
+
+    pub fn try_transfer(&'static self, bytes: u64) -> Option<Reservation> {
+        self.transfer.try_reserve(bytes)
     }
 }

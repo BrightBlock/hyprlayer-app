@@ -271,39 +271,50 @@ async fn sized(
             bytes,
             width: head.width,
             height: head.height,
-            hold,
+            hold: hold.keep(source_bytes),
         });
     }
+    let as_jpeg = lossy(format);
+    let head = match head.encoding(as_jpeg) {
+        Ok(head) => head,
+        Err(error) => return Ok(refused(error, source_bytes)),
+    };
+    let answer = head.answer_bytes(as_jpeg).max(source_bytes);
     let hold = hold.hold_only(source_bytes);
-    let (bytes, head, hold) = match SCALES.try_memory(head.peak_bytes()) {
-        Some(more) => {
+    let extra = answer - hold.transfer_bytes().min(answer);
+    let more = SCALES
+        .try_transfer(extra)
+        .zip(SCALES.try_memory(head.peak_bytes()));
+    let (bytes, head, hold) = match more {
+        Some((transfer, memory)) => {
             let mut hold = hold;
-            hold.add_memory(more);
+            hold.add_transfer(transfer);
+            hold.add_memory(memory);
             (bytes, head, hold)
         }
         None => {
-            drop(bytes);
-            let transfer = hold.into_transfer();
-            let Some(all) = SCALES.grow(transfer, head.reservation()).await else {
+            drop((bytes, hold));
+            let Some(all) = SCALES.hold_answer(answer, head.reservation()).await else {
                 return Ok(refused(ScaleError::TooLarge, source_bytes));
             };
             let (_, bytes) = read_held(file, source_bytes).await?;
-            match image_scale::header(&bytes, fit, source_bytes) {
+            match image_scale::header(&bytes, fit, source_bytes)
+                .and_then(|again| again.encoding(as_jpeg))
+            {
                 Ok(again) if again.reservation() <= head.reservation() => (bytes, again, all),
                 Ok(_) => return Ok(refused(ScaleError::TooLarge, source_bytes)),
                 Err(error) => return Ok(refused(error, source_bytes)),
             }
         }
     };
-    let as_jpeg = lossy(format);
     let Some(_running) = SCALES.running_for(head.peak_bytes()).await else {
         return Ok(refused(ScaleError::TooLarge, source_bytes));
     };
     let encoded = blocking(move || {
         Ok(
             image_scale::scale_image(&bytes, &head).and_then(|image| match as_jpeg {
-                true => image_scale::encode_jpeg(&image, LOSSY_QUALITY),
-                false => image_scale::encode_png(&image.into_rgba8()),
+                true => image_scale::encode_jpeg(image, LOSSY_QUALITY),
+                false => image_scale::encode_png(image.into_rgba8()),
             }),
         )
     })
