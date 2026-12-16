@@ -20,7 +20,6 @@ pub struct GoalWatch {
 }
 
 impl Navigation {
-    /// The focused tab's session id shown in the aside.
     fn focused_session_view(&self, cx: &gpui::App) -> Option<Entity<SessionView>> {
         let view = self.active_view()?;
         SessionTab::of(&view)?.read(cx).view.clone()

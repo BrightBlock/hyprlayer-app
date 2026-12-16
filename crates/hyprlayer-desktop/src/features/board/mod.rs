@@ -103,7 +103,6 @@ impl Column {
     fn header_dot(self, count: usize, t: Tokens) -> AnyElement {
         let dot = div().size(zpx(8.0)).rounded_full().bg(self.dot(t));
         match self == Self::Implementing && count > 0 {
-            // Painted as a shadow ring so it takes no layout room.
             true => div()
                 .flex_none()
                 .m(zpx(-3.0))
@@ -1013,7 +1012,6 @@ impl Render for BoardView {
                 cx,
             ),
         };
-        // The page header: the shared height and divider, in line with the projects panel's.
         let header = div()
             .h(hyprlayer_ui::rows::header_height())
             .px(zpx(20.0))
@@ -1062,7 +1060,6 @@ impl Render for BoardView {
             .child(tracked(
                 "board-new",
                 new_label
-                    // Trimmed from `Button`'s `px-3 py-1.5` to sit inside the 40px header row.
                     .h_auto()
                     .py(zpx(5.0))
                     .px(zpx(13.0))

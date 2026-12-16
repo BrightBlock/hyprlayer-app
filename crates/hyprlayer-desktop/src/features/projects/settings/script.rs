@@ -129,7 +129,6 @@ pub fn editor(id: String, state: &Entity<TextareaState>, cx: &App) -> Div {
         .flex_col()
         .items_end()
         .children((1..=numbered).map(|n| div().h(zpx(LINE_PX)).child(n.to_string())));
-    // The editor insets its text by 10/8 itself; add 2px to reach 12/10 padding.
     let field = Textarea::new(state)
         .appearance(false)
         .placeholder_alpha(0.35)

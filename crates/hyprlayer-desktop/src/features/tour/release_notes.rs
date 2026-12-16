@@ -53,8 +53,7 @@ impl ReleaseNotesStore {
     pub fn load(config_dir: &Path, io: &Io) -> Self {
         let path = config_dir.join(FILE);
         let (state, stored) = persist::load(&path);
-        // 0.9.x installs kept their seen version outside this file, so on a profile they ran on
-        // only their client id says this is an upgrade.
+        // WHY: 0.9.x kept its seen version elsewhere, so only its client id marks an upgrade there.
         let stored_at_launch = stored || config_dir.join(LEGACY_CLIENT_ID).exists();
         Self {
             state,

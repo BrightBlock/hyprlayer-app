@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 
 use super::list::status_pill;
 
-/// Metadata label and value pairs in display order.
 pub(super) fn rows(meta: &DocMeta) -> Vec<(String, String)> {
     let fm = &meta.fm;
     let named = [

@@ -105,7 +105,6 @@ impl Tone {
         }
     }
 
-    /// Maps session status to tab badge state; `last_reply` tracks whether a turn has run.
     fn of_pty(agent: &PtyAgent) -> Self {
         match agent.state {
             PtyAgentState::Working => Self::Working,
@@ -346,7 +345,6 @@ impl Navigation {
     fn tab_icon(&self, workstream: &str, tab: &Tab, cx: &App) -> AnyElement {
         let spec = &tab.spec;
         let t = tokens(cx);
-        // Keep viewer icons in `text-ink-dim`; only the label takes the pill's ink.
         let plain = |key: Key| {
             div()
                 .flex_none()

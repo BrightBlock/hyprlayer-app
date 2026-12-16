@@ -179,7 +179,6 @@ impl Render for Transcript {
         if !held_below {
             self.queued = queued;
         }
-        // Keep 12px bottom margin below the reply's last paragraph.
         if ends_on_reply && !held_below && last_row_at == children.len().checked_sub(1) {
             children.push(div().h(zpx(12.)).into_any_element());
         }

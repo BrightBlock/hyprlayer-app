@@ -369,8 +369,10 @@ impl Render for DocsPanel {
             .and_then(|(_, d)| d.read(cx).error().cloned())
             .map(|e| error_note(e.message, e.remedy, cx));
         let attached = self.attached(cx);
-        let list = self.shown.clone().map(|result| {
-            match result.items.is_empty() {
+        let list = self
+            .shown
+            .clone()
+            .map(|result| match result.items.is_empty() {
                 true => tracked(
                     "ws-docs-empty",
                     div()
@@ -395,7 +397,6 @@ impl Render for DocsPanel {
                         .enumerate()
                         .map(|(i, doc)| {
                             let row = self.row(doc, attached.contains(&doc.id), cx);
-                            // `divide-y divide-edge/60`.
                             div()
                                 .when(i > 0, |d| d.border_t_1().border_color(t.edge.opacity(0.6)))
                                 .child(row)
@@ -417,8 +418,7 @@ impl Render for DocsPanel {
                     )
                     .into_any_element()
                 }
-            }
-        });
+            });
         let loading = self.loading(cx).then(|| {
             div()
                 .flex()

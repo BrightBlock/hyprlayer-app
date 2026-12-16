@@ -168,8 +168,6 @@ impl From<hyprlayer_core::Harness> for HarnessTab {
     }
 }
 
-/// Monotonic counter of successful sign-ins, triggering open sign-in cards to retry:
-/// a login that replaces an expired one gains nothing the auth poll could see.
 #[derive(Default)]
 pub struct SignIns {
     pub latest: Option<HarnessTab>,
@@ -259,7 +257,6 @@ pub enum Overlay {
 
 /// What the shell tells the tour and the desktop about.
 pub enum NavEvent {
-    /// A project was opened: from its rail tile, its tile menu's Open, or its Lead Engineer row.
     ProjectClicked(String),
     /// A message reached the project's Lead.
     LeadMessaged(String),
@@ -362,7 +359,6 @@ pub struct Navigation {
     /// The aside's width and the pointer's x, in CSS px, when an edge drag started.
     pub aside_resize_from: Option<(f32, f32)>,
     pub sidebar_resize_from: Option<(f32, f32)>,
-    /// The docked panel's fold while it slides: open or shut, and its width.
     pub(crate) panel_fold: Option<drawer::PanelFold>,
     panel_folds: usize,
     /// `asideViewChosen`: the person picked an aside panel this run, so auto-open leaves it alone.
@@ -381,7 +377,6 @@ pub struct Navigation {
     pub goal_pick: Option<Entity<crate::features::goals::aside::GoalPick>>,
     /// `claimGoalAutoOpen`'s goals, each opened once.
     pub goal_auto_opened: HashSet<String>,
-    /// The workstream whose review workspace replaces its panes and aside.
     pub reviewing: Option<String>,
     pub review: Option<Entity<crate::features::review::ReviewTab>>,
     /// `narrowDrawer`, open only while the window is narrow. Written through `set_drawer`.
@@ -392,7 +387,6 @@ pub struct Navigation {
     viewport: (f32, bool, bool),
     /// The client frame's shadow insets and border, left plus right, in CSS px: zero when tiled.
     frame_sides: f32,
-    /// The main page outlet's scroll handle.
     page_scroll: gpui::ScrollHandle,
     pub route: Route,
     back: Vec<Route>,
@@ -421,7 +415,6 @@ pub struct Navigation {
     pub sidebar: Entity<Sidebar>,
     pub(crate) sidebar_drawer: Entity<SidebarDrawer>,
     sidebar_carry: Carry,
-    /// Each project's last shown workstream (`None`: its Lead), which a rail tile goes back to.
     pub(crate) last_items: HashMap<String, Option<String>>,
     /// Dedicated project board entity.
     pub board: Entity<BoardView>,
@@ -2014,8 +2007,6 @@ impl Navigation {
         });
     }
 
-    /// Every write to `drawer`, stamping it when it opens. Switching an open drawer's side does
-    /// do not re-stamp on a `narrowDrawer` change.
     pub fn set_drawer(&mut self, drawer: Option<Drawer>) {
         if self.drawer.is_none() && drawer.is_some() {
             self.layer_seq += 1;
@@ -2033,8 +2024,6 @@ impl Navigation {
         self.overlay = overlay;
     }
 
-    /// The open layer that opened last, closed first on Escape:
-    /// registered last (`registry.ts:44-49`), and a layer registers one when it opens.
     fn newest_layer(&self) -> Option<Layer> {
         [
             (self.drawer.is_some()).then_some((self.drawer_at, Layer::Drawer)),
@@ -2070,7 +2059,6 @@ impl Navigation {
                 self.set_drawer(None);
                 return cx.notify();
             }
-            // A route change took focus from the popover; the window handler still closes it.
             Some(Layer::Popover) => {
                 self.quick_settings
                     .update(cx, |q, cx| q.dismiss(window, cx));
@@ -2276,7 +2264,6 @@ impl Render for Navigation {
         let overlay = match &self.overlay {
             Some(Overlay::Search(p)) => Some(p.clone().into_any_element()),
             Some(Overlay::Prompts(p, _)) => Some(p.clone().into_any_element()),
-            // Hangs off the settings gear; `QuickSettings` draws it.
             Some(Overlay::Archive(_)) | None => None,
         };
         div()
@@ -2321,8 +2308,7 @@ impl Render for Navigation {
             }))
             .on_action(cx.listener(|this, _: &WsNew, window, cx| this.new_workstream(window, cx)))
             .on_action(cx.listener(Self::on_dismiss))
-            // A drawer opened over a popover is the newer layer, and the popover holds focus, so
-            // the drawer takes Escape ahead of inner view handlers.
+            // WHY: the popover holds focus, so a drawer opened over it must capture Escape first.
             .capture_action(cx.listener(|this, _: &Dismiss, _, cx| {
                 this.follow_popovers(cx);
                 if this.popover && this.newest_layer() == Some(Layer::Drawer) {
@@ -2482,8 +2468,6 @@ impl Render for Navigation {
                     )
                     .child(self.render_sidebar_slot(cx))
                     .child(
-                        // The page's half of the box the panel opens; with no panel docked it
-                        // takes the box's corner against the rail itself.
                         div()
                             .flex_1()
                             .min_w_0()

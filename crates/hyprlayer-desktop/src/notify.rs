@@ -1,8 +1,3 @@
-//! Desktop notifications behind one blocking `send`: `UNUserNotificationCenter` on macOS,
-//! WinRT `ToastNotificationManager` on Windows, and `notify-rust` on Linux. Call it off the
-//! foreground; the reply can take seconds.
-
-/// Why a notification was not posted (`Denied` means OS permission was refused).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refused {
     Denied,
@@ -260,8 +255,7 @@ mod imp {
         if let (Some(ws), Ok(mut intent)) = (workstream_id, super::INTENT.lock()) {
             *intent = Some((ws.to_string(), std::time::Instant::now()));
         }
-        // Windows drops a toast whose AUMID nothing registered, so an unregistered build falls back
-        // to PowerShell's AUMID.
+        // WHY: Windows drops a toast whose AUMID nothing registered; unregistered builds use PowerShell's.
         let aumid = if windows_registry::CLASSES_ROOT
             .open(format!(r"AppUserModelId\{identifier}"))
             .is_ok()
@@ -285,7 +279,7 @@ mod imp {
         notifier
             .Show(&toast)
             .map_err(|e| Refused::Failed(e.to_string()))?;
-        // Give WinRT a moment to hand the toast off before the calling task finishes.
+        // WHY: WinRT drops the toast if this task ends before it is handed off.
         std::thread::sleep(std::time::Duration::from_millis(10));
         Ok(())
     }

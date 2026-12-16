@@ -93,7 +93,6 @@ pub fn attach_pr_dialog(services: Services, workstream: &str, window: &mut Windo
                 .focus(window, cx);
         }
         let idle = !view.read(cx).attaching();
-        // Centred card dialog on `bg-panel` with 12px vertical header padding.
         sized(dialog, Size::Md, window)
             .centered()
             .rounded(zpx(5.0))
@@ -508,7 +507,6 @@ impl Render for AttachPr {
             Attach::Failed(e) => Some(self.error_note(&e.clone(), cx)),
             _ => None,
         };
-        // gpui-component leaves 8px under the title; pad to 28px total gap between header and body.
         let body = div()
             .relative()
             .mt(zpx(20.0))

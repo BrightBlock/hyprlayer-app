@@ -112,8 +112,6 @@ fn unresponsive(error: &ConnectError) -> bool {
     matches!(error, ConnectError::Io(e) if e.kind() == std::io::ErrorKind::TimedOut)
 }
 
-/// The listening server exited or was killed while the client was waiting for its hello (for
-/// example, mid-restart after `systemctl restart` or `launchctl kickstart -k`).
 fn closed_during_handshake(error: &ConnectError) -> bool {
     match error {
         ConnectError::Protocol(detail) => detail == "closed before hello",
@@ -128,9 +126,6 @@ fn closed_during_handshake(error: &ConnectError) -> bool {
     }
 }
 
-/// Connects to a local profile's socket, retrying briefly when the peer drops the connection
-/// before sending its hello so a server being restarted does not surface a transient protocol
-/// error.
 async fn connect_local(app_data_dir: &Path) -> Result<Arc<RpcClient>, ConnectError> {
     let mut attempt = 0;
     loop {
@@ -1180,8 +1175,6 @@ fn read_runtime_fatal(app_data_dir: &Path, since: SystemTime) -> Option<AppError
 }
 
 /// Resolves the sibling `hyprlayer-server` binary next to this executable.
-/// Every install shape puts it there: cargo target dirs, the
-/// bundled app, `/usr/bin` from the packages, and the dev-install scripts.
 fn server_binary() -> PathBuf {
     std::env::current_exe()
         .ok()
@@ -1783,11 +1776,6 @@ async fn spawn_server(
     Spawned::Busy(Outcome::already_running(app_data_dir))
 }
 
-/// Dev builds spawn the sibling binary whatever its vintage, so say so when it
-/// is older than the newest source it is built from — the usual cause of a dead
-/// client after startup. Compared against sources, not the app binary: debug
-/// builds rebuild the desktop far more often than the server, so a current server
-/// "predates" the app on almost every launch.
 #[cfg(debug_assertions)]
 fn warn_if_server_predates_sources(bin: &Path) {
     let Some(built) = std::fs::metadata(bin).and_then(|m| m.modified()).ok() else {

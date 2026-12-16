@@ -51,7 +51,6 @@ pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
             ..
         } => &[Topic::Docs, Topic::DocLists],
         E::DocStateChanged { .. } => &[Topic::DocLists],
-        // Re-read active sessions so goal briefs stay current.
         E::GoalChanged { .. } => &[Topic::Goals, Topic::ActiveSessions],
         E::ScriptRunChanged { .. } => &[Topic::Scripts],
         E::AccountChanged => &[Topic::Account],

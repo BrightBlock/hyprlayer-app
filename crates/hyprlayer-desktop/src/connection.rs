@@ -21,7 +21,6 @@ use crate::config::{Config, colorfgbg, env_overlay};
 use crate::error::UiError;
 use crate::io::Io;
 
-/// Quick at first, then settled; never gives up on reconnect.
 const RECONNECT_DELAYS: [Duration; 4] = [
     Duration::from_secs(1),
     Duration::from_secs(2),
@@ -92,7 +91,6 @@ enum Msg {
         title: String,
         error: UiError,
     },
-    /// A matching-build server dropped the connection during `attach` (e.g., mid-restart).
     TransientDrop {
         generation: u64,
     },
@@ -121,7 +119,6 @@ pub struct Connection {
     pacer_gen: u64,
     /// Next index in `RECONNECT_DELAYS`; only advances once a failed attempt schedules the next retry.
     pacer_step: usize,
-    /// Consecutive transient drops during `attach` from `Connecting`, so launch can't spin forever.
     transient_drops: u32,
     terminal: TerminalTheme,
     transcript_sync: bool,
@@ -282,7 +279,7 @@ impl Connection {
                     Outcome::Connected { client, outdated } => {
                         match attach(&client, &config, terminal, outdated).await {
                             Ok(transcript_sync) => {
-                                // Before the relay starts, so its `Ended` can't overtake the attach.
+                                // WHY: sent before the relay starts, so its `Ended` cannot overtake the attach.
                                 let _ = tx.send(Msg::Attached {
                                     generation,
                                     client: client.clone(),
@@ -348,7 +345,6 @@ impl Connection {
         cx.notify();
     }
 
-    /// Feeds window focus state to the server's PR watcher.
     pub fn set_foreground(&self, foreground: bool) {
         if let Some(client) = self.client.clone() {
             self.io.handle().spawn(async move {
@@ -529,12 +525,10 @@ fn relay(tx: &UnboundedSender<Msg>, generation: u64, client: &Arc<RpcClient>) {
 }
 
 enum AttachError {
-    /// A matching-build server closed the connection during attach (e.g., shutting down to restart).
     Disconnected,
     Incompatible(UiError),
 }
 
-/// Initializes a fresh connection on launch and after every reconnect.
 async fn attach(
     client: &RpcClient,
     config: &Config,
@@ -562,8 +556,6 @@ async fn attach(
             capabilities,
         ),
     );
-    // A drop on the first request from a matching build means the server exited mid-attach (for
-    // example during a restart); only a mismatched/outdated build is reported as incompatible.
     if let Err(e) = root {
         if e.code == "server_disconnected" {
             if !outdated {

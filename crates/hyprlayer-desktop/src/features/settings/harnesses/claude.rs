@@ -140,7 +140,6 @@ impl ClaudeTab {
         claude_models(self.probe.read(cx).last().map(|p| p.models.as_slice()))
     }
 
-    /// Only saving a non-empty key counts as a sign-in.
     fn save_key(&mut self, text: String, signing_in: bool, cx: &mut Context<Self>) {
         let key = text.trim().to_string();
         let signs_in = signing_in && !key.is_empty();

@@ -346,7 +346,6 @@ impl Navigation {
         self.fail(&shown, cx);
     }
 
-    /// The workstream's focused tab, resolved at send time rather than at dialog open.
     fn focused_tab(&self, view: &WorkstreamView) -> TabPlace {
         let tab = self
             .state
@@ -532,7 +531,6 @@ impl Navigation {
         );
     }
 
-    /// Launches the session after its tab is shown.
     fn launch_prompt_session(
         &mut self,
         name: String,

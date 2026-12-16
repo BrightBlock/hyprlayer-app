@@ -1,7 +1,3 @@
-//! Session extras around a chat and its tab strip: pinned prompts, the sessions
-//! popover, the tab badges and a PTY agent's controls. Each view mounts with one line; their
-//! state lives in the `Extras` global.
-
 use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Entity, Global, IntoElement, WeakEntity};

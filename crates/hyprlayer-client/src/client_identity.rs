@@ -12,9 +12,7 @@ pub struct ClientIdentity {
     pub device: String,
 }
 
-/// The 0.9.x client's id file. One id per identifier, so a dev build and the release differ.
 pub const LEGACY_CLIENT_ID: &str = "client-id";
-/// The current desktop client's id file: on a shared profile, the server's viewers dedupe by client id.
 pub const NATIVE_CLIENT_ID: &str = "native-client-id";
 
 pub fn load_or_create(app_config_dir: &Path, id_file: &str) -> ClientIdentity {

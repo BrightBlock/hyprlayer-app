@@ -33,7 +33,6 @@ pub struct System {
     io: Io,
     settings: Entity<Settings>,
     quit: quit::Dialog,
-    /// Probed once at launch.
     disk_access: Option<FullDiskAccess>,
     notice_shown: bool,
     focus: FocusHandle,
