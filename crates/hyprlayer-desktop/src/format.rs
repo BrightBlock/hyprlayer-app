@@ -295,6 +295,41 @@ pub fn stage_label(stage: hyprlayer_core::Stage) -> &'static str {
     }
 }
 
+/// A composer mode's step in the spec flow: research, then plan, implement and validate.
+pub fn mode_purpose(stage: hyprlayer_core::Stage) -> &'static str {
+    use hyprlayer_core::Stage;
+    match stage {
+        Stage::Research => "Maps how the code works today into a research doc",
+        Stage::Plan => "Turns research into a phased implementation plan",
+        Stage::Implement => "Builds an approved plan, phase by phase",
+        Stage::Validate => "Checks the work against its plan and reports gaps",
+        _ => "Open chat outside the spec flow",
+    }
+}
+
+/// What a composer mode may do on its harness. Mirrors `pipeline::policy_for` for Claude and
+/// `capability::codex_posture` for Codex; OpenCode's native chat keeps the user's own rules.
+pub fn mode_rules(stage: hyprlayer_core::Stage, harness: Harness) -> &'static str {
+    use hyprlayer_core::Stage;
+    match (harness, stage) {
+        (Harness::Claude, Stage::Research | Stage::Plan) => {
+            "Edits files; asks before commands; never pushes"
+        }
+        (Harness::Claude, Stage::Implement) => {
+            "Edits and commits; asks before other commands; never pushes"
+        }
+        (Harness::Claude, Stage::Validate) => "Asks before edits; never creates files or commits",
+        (Harness::Codex, Stage::Research) => "Edits the worktree; asks to leave the sandbox",
+        (Harness::Codex, Stage::Plan | Stage::Implement) => {
+            "Edits the worktree and runs commands without asking"
+        }
+        (Harness::Codex, Stage::Validate) => "Read-only sandbox; asks before any change",
+        (Harness::Codex, _) => "Edits files; asks before most commands",
+        (Harness::Opencode, _) => "Follows your OpenCode permission settings",
+        (Harness::Claude, _) => "Asks before edits and commands",
+    }
+}
+
 pub fn session_title(s: &hyprlayer_models::Session) -> String {
     s.title
         .clone()

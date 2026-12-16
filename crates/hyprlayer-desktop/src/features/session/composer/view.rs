@@ -1,19 +1,19 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, Context, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    relative,
+    Anchor, AnyView, App, Context, Focusable as _, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, relative,
 };
 use gpui_component::Disableable as _;
 use gpui_component::scroll::{Scrollbar, ScrollbarMode, ScrollbarThumbStyle};
 use gpui_component::tooltip::Tooltip;
-use hyprlayer_models::Stage;
+use hyprlayer_models::{Harness, Stage};
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, Textarea};
 use hyprlayer_ui::popover::trigger as menu_tile;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Tokens, tokens};
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::super::complete::{self, TriggerKind};
@@ -309,20 +309,18 @@ impl Render for Composer {
                 .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
         };
         let (mode_bg, mode_ink) = mode_tone(self.stage, &t);
+        let (stage, harness) = (self.stage, self.harness_for(cx));
         let mode_tile = tracked(
             "composer:mode",
             tile("composer:mode")
                 .bg(mode_bg)
                 .text_color(mode_ink)
-                .when(!started, |el| el.cursor_pointer().hover(|s| s.opacity(0.8)))
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.8))
+                .tooltip(move |window, cx| mode_tooltip(stage, harness, window, cx))
                 .child(icon(mode_icon(self.stage), Size::Md)),
         );
-        let mode = match started {
-            true => mode_tile.into_any_element(),
-            false => self
-                .menu_popover(Popup::Mode, menu_tile(mode_tile), Anchor::BottomLeft, cx)
-                .into_any_element(),
-        };
+        let mode = self.menu_popover(Popup::Mode, menu_tile(mode_tile), Anchor::BottomLeft, cx);
         let goal = tracked(
             "composer:goal",
             ghost("composer:goal")
@@ -655,4 +653,28 @@ fn doc_chip(chip: DocChip, t: &Tokens, cx: &mut Context<Composer>) -> impl IntoE
             .children(tag)
             .child(detach),
     )
+}
+
+/// The mode tile's tooltip: the mode, its step in the spec flow, and what its harness lets it do.
+fn mode_tooltip(stage: Stage, harness: Harness, window: &mut Window, cx: &mut App) -> AnyView {
+    let (label, purpose, rules) = (
+        format::stage_label(stage),
+        format::mode_purpose(stage),
+        format::mode_rules(stage, harness),
+    );
+    Tooltip::element(move |_, cx| {
+        let dim = tokens(cx).ink_dim;
+        tracked_with(
+            || format!("tooltip:{label}. {purpose}. {rules}"),
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .max_w(zpx(260.))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+                .child(purpose)
+                .child(div().text_color(dim).child(rules)),
+        )
+    })
+    .build(window, cx)
 }
