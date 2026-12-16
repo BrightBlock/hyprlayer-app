@@ -39,13 +39,16 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
         .unwrap_or_else(|join_err| Err(CoreError::Io(std::io::Error::other(join_err.to_string()))))
 }
 
-fn plain_tail(path: &str) -> &str {
-    let start = path
-        .char_indices()
-        .rev()
-        .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')))
-        .map_or(0, |(at, c)| at + c.len_utf8());
-    &path[start..]
+const LOG_PAGE: usize = 32;
+
+fn needle(path: &str) -> &str {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    stem.split(|c: char| !c.is_ascii_alphanumeric())
+        .max_by_key(|run| run.len())
+        .filter(|run| !run.is_empty())
+        .or_else(|| name.rsplit('.').next())
+        .unwrap_or(name)
 }
 
 fn has_image_extension(path: &Path) -> bool {
@@ -94,20 +97,58 @@ fn open_for_read(path: &Path) -> std::io::Result<File> {
     options.open(path)
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn handle_path(file: &File) -> Option<PathBuf> {
+    use std::os::fd::AsRawFd;
+    std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn handle_path(file: &File) -> Option<PathBuf> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    let mut buf = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: F_GETPATH writes at most PATH_MAX bytes, a NUL-terminated path, into buf.
+    let ok = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) } != -1;
+    let len = buf.iter().position(|b| *b == 0)?;
+    ok.then(|| PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..len])))
+}
+
+#[cfg(windows)]
+fn handle_path(file: &File) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+    let mut buf = vec![0u16; 32768];
+    // SAFETY: the handle is open for the life of file, and the call writes at most buf.len() UTF-16 units.
+    let len = unsafe {
+        GetFinalPathNameByHandleW(file.as_raw_handle(), buf.as_mut_ptr(), buf.len() as u32, 0)
+    } as usize;
+    (len > 0 && len < buf.len()).then(|| PathBuf::from(std::ffi::OsString::from_wide(&buf[..len])))
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    windows
+)))]
+fn handle_path(_file: &File) -> Option<PathBuf> {
+    None
+}
+
 fn read_image(path: &Path) -> Result<SessionImageLookup> {
-    let Ok(canonical) = std::fs::canonicalize(path) else {
-        return Ok(SessionImageLookup::Missing);
-    };
-    if !has_image_extension(&canonical) {
-        return Ok(SessionImageLookup::Unsupported);
-    }
-    let Ok(file) = open_for_read(&canonical) else {
+    let Ok(file) = open_for_read(path) else {
         return Ok(SessionImageLookup::Missing);
     };
     let Ok(meta) = file.metadata() else {
         return Ok(SessionImageLookup::Missing);
     };
     if !meta.file_type().is_file() {
+        return Ok(SessionImageLookup::Unsupported);
+    }
+    if !handle_path(&file).is_some_and(|opened| has_image_extension(&opened)) {
         return Ok(SessionImageLookup::Unsupported);
     }
     if meta.len() > MAX_SESSION_IMAGE_BYTES {
@@ -128,6 +169,22 @@ fn read_image(path: &Path) -> Result<SessionImageLookup> {
     })
 }
 
+fn named_in_log(db: &crate::store::Db, session_id: &str, path: &str) -> Result<bool> {
+    let needle = needle(path);
+    let mut after = i64::MIN;
+    loop {
+        let page = db.session_log_mentions(session_id, needle, after, LOG_PAGE)?;
+        let named = page.iter().any(|(_, payload)| {
+            serde_json::from_str::<Value>(payload).is_ok_and(|event| names_in(&event, path, 0))
+        });
+        match (named, page.last()) {
+            (true, _) => return Ok(true),
+            (false, Some((seq, _))) if page.len() == LOG_PAGE => after = *seq,
+            _ => return Ok(false),
+        }
+    }
+}
+
 impl SessionImageService<'_> {
     pub async fn read(&self, session_id: String, path: String) -> Result<SessionImageLookup> {
         if self.runtime.coordinator.is_stopped() {
@@ -143,9 +200,7 @@ impl SessionImageService<'_> {
             if path.is_empty() || !has_image_extension(Path::new(&path)) {
                 return Ok(SessionImageLookup::Unsupported);
             }
-            let named = db.session_log_any(&session_id, plain_tail(&path), |payload| {
-                serde_json::from_str::<Value>(payload).is_ok_and(|event| names_in(&event, &path, 0))
-            })?;
+            let named = named_in_log(&db, &session_id, &path)?;
             if !named {
                 return Ok(SessionImageLookup::Unreferenced);
             }

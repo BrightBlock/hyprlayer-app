@@ -697,7 +697,8 @@ impl Transcript {
         let busy = self.images.failed.contains_key(&path)
             || self.images.loading.contains(&(path.clone(), tier))
             || self.images.loading.len() >= MAX_FETCHES
-            || ImageCache::contains(cx, &key);
+            || ImageCache::contains(cx, &key)
+            || !ImageCache::has_room(cx, image_cache::estimate(tier, key.scale));
         if busy {
             return;
         }
@@ -1047,11 +1048,16 @@ fn temp_name(name: &str) -> String {
 }
 
 fn prune_temp(base: &Path) {
+    let real_dir = std::fs::symlink_metadata(base).is_ok_and(|meta| meta.file_type().is_dir());
+    if !real_dir {
+        return;
+    }
     let stale = std::time::SystemTime::now() - TEMP_LIFETIME;
     std::fs::read_dir(base)
         .into_iter()
         .flatten()
         .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .filter(|entry| {
             entry
                 .metadata()

@@ -62,6 +62,7 @@ struct Entry {
     image: Arc<RenderImage>,
     bytes: usize,
     used: u64,
+    seen: u64,
     owners: HashMap<EntityId, WeakEntity<Transcript>>,
 }
 
@@ -73,6 +74,8 @@ pub(super) struct ImageCache {
     tick: u64,
     peak: usize,
     evicted: u64,
+    frame: u64,
+    refused: u64,
 }
 
 impl Global for ImageCache {}
@@ -81,7 +84,37 @@ fn image_bytes(image: &RenderImage) -> usize {
     image.as_bytes(0).map_or(0, <[u8]>::len)
 }
 
+pub(super) fn estimate(tier: Tier, scale: u32) -> usize {
+    let s = f64::from(scale) / 100.;
+    let pixels = match tier {
+        Tier::Thumb => f64::from(PREVIEW_MAX_W) * f64::from(THUMB_H) * s * s,
+        Tier::Preview => f64::from(PREVIEW_MAX_W) * f64::from(PREVIEW_MAX_H) * s * s,
+        Tier::Full => FULL_MAX_PIXELS as f64,
+    };
+    pixels as usize * 4
+}
+
 impl ImageCache {
+    fn pinned(&self, entry: &Entry) -> bool {
+        entry.seen + 1 >= self.frame
+    }
+
+    fn pinned_bytes(&self) -> usize {
+        self.entries
+            .values()
+            .filter(|entry| self.pinned(entry))
+            .map(|entry| entry.bytes)
+            .sum()
+    }
+
+    pub(super) fn begin_frame(cx: &mut App) {
+        cx.default_global::<Self>().frame += 1;
+    }
+
+    pub(super) fn has_room(cx: &mut App, bytes: usize) -> bool {
+        cx.default_global::<Self>().pinned_bytes() + bytes <= BUDGET_BYTES
+    }
+
     fn touch(&mut self, key: &Key) {
         self.tick += 1;
         let tick = self.tick;
@@ -99,7 +132,9 @@ impl ImageCache {
     ) -> Option<Arc<RenderImage>> {
         let cache = cx.default_global::<Self>();
         cache.touch(key);
+        let frame = cache.frame;
         cache.entries.get_mut(key).map(|entry| {
+            entry.seen = frame;
             entry.owners.insert(owner.entity_id(), owner.clone());
             entry.image.clone()
         })
@@ -117,12 +152,13 @@ impl ImageCache {
     ) {
         Self::remove(cx, &key);
         let bytes = image_bytes(&image);
-        let over: Vec<Key> = {
+        let over: Option<Vec<Key>> = {
             let cache = cx.default_global::<Self>();
             let mut total = cache.bytes + bytes;
-            cache
+            let evictable: Vec<Key> = cache
                 .order
                 .values()
+                .filter(|old| cache.entries.get(*old).is_some_and(|e| !cache.pinned(e)))
                 .take_while(|old| {
                     let fits = total <= BUDGET_BYTES;
                     if !fits {
@@ -131,13 +167,20 @@ impl ImageCache {
                     !fits
                 })
                 .cloned()
-                .collect()
+                .collect();
+            (total <= BUDGET_BYTES).then_some(evictable)
+        };
+        let Some(over) = over else {
+            cx.default_global::<Self>().refused += 1;
+            cx.drop_image(image, None);
+            return;
         };
         over.iter().for_each(|old| Self::remove(cx, old));
         let cache = cx.default_global::<Self>();
         cache.evicted += over.len() as u64;
         cache.tick += 1;
         let tick = cache.tick;
+        let frame = cache.frame;
         cache.order.insert(tick, key.clone());
         cache.bytes += bytes;
         cache.entries.insert(
@@ -146,6 +189,7 @@ impl ImageCache {
                 image,
                 bytes,
                 used: tick,
+                seen: frame,
                 owners: HashMap::from([(owner.entity_id(), owner)]),
             },
         );
@@ -214,6 +258,7 @@ impl ImageCache {
             "peak": cache.peak,
             "entries": cache.entries.len(),
             "evicted": cache.evicted,
+            "refused": cache.refused,
             "multiFrame": cache.entries.values().filter(|e| e.image.as_bytes(1).is_some()).count(),
         })
     }
@@ -235,6 +280,7 @@ struct Header {
     width: u32,
     height: u32,
     source_bytes: u64,
+    rotated: bool,
 }
 
 fn oriented(width: u32, height: u32, orientation: Orientation) -> (u32, u32) {
@@ -267,6 +313,7 @@ fn header(bytes: &[u8]) -> Result<Header, DecodeError> {
             width,
             height,
             source_bytes,
+            rotated: orientation != Orientation::NoTransforms,
         }),
     }
 }
@@ -320,8 +367,12 @@ fn decode_now(bytes: &[u8], tier: Tier, scale: f32, head: &Header) -> Result<Dec
 pub(super) async fn decode(bytes: Vec<u8>, key: &Key) -> Result<Decoded, DecodeError> {
     let head = header(&bytes)?;
     let (tw, th) = target(key.tier, head.width, head.height, key.scale_factor());
-    let out_bytes = u64::from(tw) * u64::from(th) * 4;
-    let need = (head.source_bytes + out_bytes)
+    let out_pixels = u64::from(tw) * u64::from(th);
+    let source_per_pixel = head
+        .source_bytes
+        .div_ceil(u64::from(head.width) * u64::from(head.height));
+    let rotation = if head.rotated { head.source_bytes } else { 0 };
+    let need = (head.source_bytes + rotation + out_pixels * source_per_pixel + out_pixels * 4)
         .div_ceil(MB)
         .min(u64::from(DECODE_MEMORY_MB)) as u32;
     let _running = DECODES

@@ -1248,24 +1248,25 @@ impl Db {
         })
     }
 
-    pub fn session_log_any(
+    pub fn session_log_mentions(
         &self,
         session_id: &str,
         needle: &str,
-        mut matches: impl FnMut(&str) -> bool,
-    ) -> Result<bool> {
+        after_seq: i64,
+        limit: usize,
+    ) -> Result<Vec<(i64, String)>> {
         self.with(|conn| {
             let mut stmt = conn.prepare_cached(
-                "SELECT payload FROM session_events
-                 WHERE session_id = ?1 AND instr(payload, ?2) > 0",
+                "SELECT seq, payload FROM session_events
+                 WHERE session_id = ?1 AND seq > ?2 AND instr(payload, ?3) > 0
+                 ORDER BY seq
+                 LIMIT ?4",
             )?;
-            let mut rows = stmt.query(params![session_id, needle])?;
-            while let Some(row) = rows.next()? {
-                if matches(&row.get::<_, String>(0)?) {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
+            stmt.query_map(
+                params![session_id, after_seq, needle, limit as i64],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?
+            .collect()
         })
     }
 
