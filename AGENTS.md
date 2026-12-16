@@ -6,7 +6,7 @@
 |---|---|
 | `cargo fmt --all` | Format the Rust workspace — **run before every push** |
 | `cargo clippy --workspace --all-targets --features hyprlayer-e2e/gpui -- -D warnings` | Must be warning-free |
-| `cargo xtask lint` | No unit tests, no private names/signing values/key files in tracked files, `affected.toml` validation, and the server compat check |
+| `cargo xtask lint` | No unit tests, no private names/signing values/key files in tracked files, no unmarked comments added since origin/main, `affected.toml` validation, and the server compat check |
 | `cargo nextest run -p hyprlayer-e2e` | The E2E scenarios, one process each, in parallel; the only Rust tests the repo keeps |
 | `cargo build -p hyprlayer-desktop -p hyprlayer-server` | Build the GPUI desktop (`hyprlayer-native`) and server binaries |
 
@@ -218,6 +218,27 @@ Prefer names, types, and small functions over comments. Comment only a surprisin
 platform/protocol constraint, safety invariant, or tool directive, briefly, above the
 code. Never narrate control flow, restate a signature, add section banners, or keep
 implementation history.
+
+`cargo xtask check-comments` (part of `cargo xtask lint`) fails on every comment line a branch adds to a Rust
+file since its merge-base with origin/main, doc comments and trailing ones included, unless its comment block
+starts with a marker: `// WHY:` for a platform or protocol constraint, `// SAFETY:` (or a `/// # Safety`
+section) for a safety invariant, `// windows:` beside a `cfg` that leaves Windows out, the
+`// server-compat: gated on <feature>` directive check-server-compat reads, `@generated` or
+`SPDX-License-Identifier:`. A marker is the exception, so
+write one only when a name or a type cannot carry the reason.
+
+## Rules and what enforces them
+
+| Rule | Enforced by |
+|---|---|
+| Formatted code | `cargo fmt --all --check` (the compile gate) |
+| No warnings | clippy with `-D warnings` |
+| No unit or crate tests | `cargo xtask lint` (check-no-unit-tests) |
+| No private names, signing values or key files | `cargo xtask lint` (check-private) |
+| No comment without a `WHY:` / `SAFETY:` marker | `cargo xtask lint` (check-comments) |
+| `affected.toml` names real files and scenarios | `cargo xtask lint` (affected-map) |
+| The app's RPCs exist at `MIN_SERVER_VERSION` | `cargo xtask lint` (check-server-compat) |
+| A server bump after a server change | `cargo xtask preflight` |
 
 ## Rust style
 
