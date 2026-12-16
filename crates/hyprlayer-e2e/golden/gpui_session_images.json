@@ -163,6 +163,37 @@
       "guards": [
         {
           "evidence": {
+            "fullFailed": true,
+            "kept": true,
+            "lightbox": true,
+            "shown": true
+          },
+          "guard": "the lightbox's full read fails as missing while the card keeps its preview painted",
+          "ok": true
+        }
+      ],
+      "step": "a lightbox whose full image fails leaves the painted preview card in place"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "back": true,
+            "cached": true,
+            "held": true,
+            "released": true,
+            "repainted": true
+          },
+          "guard": "the shown tab pins its images, a hidden one pins none though its images stay cached, and coming back pins them again",
+          "ok": true
+        }
+      ],
+      "step": "a session tab out of view stops pinning its images, and paints them again when shown"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "thumb": true
           },
           "guard": "the tray chip paints a thumbnail decoded from the pasted bytes",

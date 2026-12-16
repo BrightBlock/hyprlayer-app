@@ -31,6 +31,10 @@ use crate::io::Io;
 
 mod cards;
 pub(in crate::features::session) mod image_cache;
+
+pub(crate) fn image_cache_dump(cx: &App) -> Value {
+    image_cache::ImageCache::dump(cx)
+}
 mod images;
 mod items;
 mod render;

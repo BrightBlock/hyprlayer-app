@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{App, EntityId, Global, RenderImage};
@@ -67,6 +68,8 @@ struct Entry {
     owners: HashMap<EntityId, u64>,
 }
 
+pub(in crate::features::session) type Shown = Rc<dyn Fn(&App) -> bool>;
+
 #[derive(Default)]
 pub(in crate::features::session) struct ImageCache {
     entries: HashMap<Key, Entry>,
@@ -76,6 +79,7 @@ pub(in crate::features::session) struct ImageCache {
     peak: usize,
     evicted: u64,
     frames: HashMap<EntityId, u64>,
+    shown: HashMap<EntityId, Shown>,
     refused: u64,
 }
 
@@ -100,19 +104,32 @@ impl ImageCache {
         self.frames.get(&owner).copied().unwrap_or_default()
     }
 
-    fn pinned(&self, entry: &Entry) -> bool {
+    fn pinned(&self, entry: &Entry, hidden: &HashSet<EntityId>) -> bool {
         entry
             .owners
             .iter()
-            .any(|(id, seen)| seen + 1 >= self.frame(*id))
+            .any(|(id, seen)| !hidden.contains(id) && seen + 1 >= self.frame(*id))
     }
 
-    fn pinned_bytes(&self) -> usize {
+    fn pinned_bytes(&self, hidden: &HashSet<EntityId>) -> usize {
         self.entries
             .values()
-            .filter(|entry| self.pinned(entry))
+            .filter(|entry| self.pinned(entry, hidden))
             .map(|entry| entry.bytes)
             .sum()
+    }
+
+    fn hidden(cx: &App) -> HashSet<EntityId> {
+        cx.try_global::<Self>()
+            .into_iter()
+            .flat_map(|cache| cache.shown.iter())
+            .filter(|(_, shown)| !shown(cx))
+            .map(|(owner, _)| *owner)
+            .collect()
+    }
+
+    pub(in crate::features::session) fn watch_shown(cx: &mut App, owner: EntityId, shown: Shown) {
+        cx.default_global::<Self>().shown.insert(owner, shown);
     }
 
     pub(in crate::features::session) fn begin_frame(cx: &mut App, owner: EntityId) {
@@ -120,8 +137,9 @@ impl ImageCache {
     }
 
     pub(in crate::features::session) fn may_fetch(cx: &mut App, key: &Key) -> bool {
+        let hidden = Self::hidden(cx);
         key.tier == Tier::Full
-            || cx.default_global::<Self>().pinned_bytes() + estimate(key.tier, key.scale)
+            || cx.default_global::<Self>().pinned_bytes(&hidden) + estimate(key.tier, key.scale)
                 <= BUDGET_BYTES
     }
 
@@ -161,6 +179,7 @@ impl ImageCache {
     ) {
         Self::remove(cx, &key);
         let bytes = image_bytes(&image);
+        let hidden = Self::hidden(cx);
         let over: Option<Vec<Key>> = {
             let cache = cx.default_global::<Self>();
             let mut total = cache.bytes + bytes;
@@ -171,7 +190,7 @@ impl ImageCache {
                     cache
                         .entries
                         .get(*old)
-                        .is_some_and(|e| key.tier == Tier::Full || !cache.pinned(e))
+                        .is_some_and(|e| key.tier == Tier::Full || !cache.pinned(e, &hidden))
                 })
                 .take_while(|old| {
                     let fits = total <= BUDGET_BYTES;
@@ -235,6 +254,7 @@ impl ImageCache {
     pub(in crate::features::session) fn release_owner(cx: &mut App, owner: EntityId) {
         let cache = cx.default_global::<Self>();
         cache.frames.remove(&owner);
+        cache.shown.remove(&owner);
         let orphaned: Vec<Key> = cache
             .entries
             .iter_mut()
@@ -271,6 +291,7 @@ impl ImageCache {
             "budget": BUDGET_BYTES,
             "peak": cache.peak,
             "entries": cache.entries.len(),
+            "pinned": cache.pinned_bytes(&Self::hidden(cx)),
             "evicted": cache.evicted,
             "refused": cache.refused,
             "multiFrame": cache.entries.values().filter(|e| e.image.as_bytes(1).is_some()).count(),
@@ -312,7 +333,10 @@ pub(in crate::features::session) async fn decode(
     ) {
         return Err(ScaleError::Undecodable);
     }
-    let reading = DECODES.header_read().await.ok_or(ScaleError::Undecodable)?;
+    let reading = DECODES
+        .header_read(fetched.bytes.len() as u64)
+        .await
+        .ok_or(ScaleError::Undecodable)?;
     let head = image_scale::header(&fetched.bytes, fit(key.tier, key.scale_factor()), 0);
     drop(reading);
     let head = head?;

@@ -89,7 +89,7 @@ impl Failure {
 #[derive(Default)]
 pub(super) struct Images {
     dims: HashMap<String, Dims>,
-    failed: HashMap<String, Failure>,
+    failed: HashMap<(String, Tier), Failure>,
     loading: HashSet<(String, Tier)>,
     minimized: HashSet<String>,
     named_in_replies: HashSet<String>,
@@ -101,6 +101,15 @@ pub(super) struct Images {
 }
 
 impl Images {
+    fn failure(&self, path: &str, tier: Tier) -> Option<Failure> {
+        self.failed.get(&(path.to_string(), tier)).cloned()
+    }
+
+    fn card_failure(&self, path: &str) -> Option<Failure> {
+        self.failure(path, Tier::Preview)
+            .or_else(|| self.failure(path, Tier::Thumb))
+    }
+
     pub(super) fn retries(&self) -> u32 {
         self.retries
     }
@@ -160,7 +169,7 @@ impl Images {
         let mut paths: Vec<&String> = self
             .dims
             .keys()
-            .chain(self.failed.keys())
+            .chain(self.failed.keys().map(|(path, _)| path))
             .chain(self.loading.iter().map(|(path, _)| path))
             .collect::<HashSet<_>>()
             .into_iter()
@@ -170,17 +179,23 @@ impl Images {
             paths
                 .into_iter()
                 .map(|path| {
-                    let mut entry = match (self.failed.get(path), self.dims.get(path)) {
-                        (Some(f), _) => {
+                    let full = self.failure(path, Tier::Full);
+                    let mut entry = match (
+                        self.card_failure(path).as_ref(),
+                        self.dims.get(path),
+                        full.as_ref(),
+                    ) {
+                        (Some(f), _, _) | (None, None, Some(f)) => {
                             json!({ "state": "failed", "reason": f.key(), "label": f.label() })
                         }
-                        (None, Some(d)) => json!({
+                        (None, Some(d), _) => json!({
                             "state": "shown",
                             "width": d.width,
                             "height": d.height,
                         }),
-                        (None, None) => json!({ "state": "loading" }),
+                        (None, None, None) => json!({ "state": "loading" }),
                     };
+                    entry["fullFailure"] = json!(full.as_ref().map(Failure::key));
                     entry["path"] = json!(path);
                     entry["minimized"] = json!(self.minimized.contains(path));
                     entry["cached"] = json!(ImageCache::tiers(cx, session, path));
@@ -453,7 +468,7 @@ impl Transcript {
                     .clamp(THUMB_H / 2., PREVIEW_MAX_W)
             })
         };
-        let frame = match self.images.failed.get(path).cloned() {
+        let frame = match self.images.failure(path, Tier::Thumb) {
             Some(failure) => {
                 let retry = path.to_string();
                 frame
@@ -463,14 +478,17 @@ impl Transcript {
                     .flex_col()
                     .justify_center()
                     .gap(zpx(2.))
-                    .cursor_pointer()
                     .typed(Type::Meta)
                     .text_color(t.ink_dim)
                     .tooltip({
                         let path = path.to_string();
                         move |window, cx| Tooltip::new(path.clone()).build(window, cx)
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| this.retry_image(&retry, cx)))
+                    .when(failure.retryable(), |el| {
+                        el.cursor_pointer().on_click(
+                            cx.listener(move |this, _, _, cx| this.retry_image(&retry, cx)),
+                        )
+                    })
                     .child(
                         div()
                             .flex()
@@ -544,7 +562,7 @@ impl Transcript {
 
     fn image_card(&mut self, owner: &str, path: &str, cx: &mut Context<Self>) -> AnyElement {
         let id = format!("image:{owner}:{path}");
-        if let Some(failure) = self.images.failed.get(path).cloned() {
+        if let Some(failure) = self.images.failure(path, Tier::Preview) {
             return self.image_placeholder(&id, path, &failure, cx);
         }
         let minimized = self.images.minimized.contains(path);
@@ -692,7 +710,7 @@ impl Transcript {
 
     fn retry_image(&mut self, path: &str, cx: &mut Context<Self>) {
         self.images.retries += 1;
-        self.images.failed.remove(path);
+        self.images.failed.retain(|(failed, _), _| failed != path);
         self.images.dims.remove(path);
         let session = self.session_key(cx);
         let path: Arc<str> = Arc::from(path);
@@ -720,7 +738,7 @@ impl Transcript {
 
     pub(super) fn request_image(&mut self, path: String, tier: Tier, cx: &mut Context<Self>) {
         let key = self.image_key(&path, tier, cx);
-        let busy = self.images.failed.contains_key(&path)
+        let busy = self.images.failed.contains_key(&(path.clone(), tier))
             || self.images.loading.contains(&(path.clone(), tier))
             || self.images.loading.len() >= MAX_FETCHES
             || ImageCache::contains(cx, &key)
@@ -765,7 +783,7 @@ impl Transcript {
                         }
                     }
                     Err(failure) => {
-                        this.images.failed.insert(path, failure);
+                        this.images.failed.insert((path, tier), failure);
                     }
                 }
                 cx.notify();
@@ -1019,7 +1037,7 @@ fn lightbox_state(
         (
             transcript.image_key(path, Tier::Full, cx),
             transcript.images.dims.get(path).copied(),
-            transcript.images.failed.get(path).cloned(),
+            transcript.images.failure(path, Tier::Full),
         )
     };
     let image = ImageCache::get(cx, &key, this.entity_id());

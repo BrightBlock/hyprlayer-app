@@ -387,6 +387,38 @@ fn gpui_session_images() {
         json!({ "shown": cmyk_shown, "size": cmyk_size }),
     );
 
+    j.step("a lightbox whose full image fails leaves the painted preview card in place");
+    std::fs::remove_file(&shot).expect("remove the screenshot");
+    let boxed = shell.click(&preview) && shell.wait(SETTLE, |d| painted(d, "image-lightbox")).0;
+    let (full_failed, _) = shell.wait(SETTLE, |d| image(d, &shot)["fullFailure"] == "missing");
+    shell.key("escape");
+    let (kept, d) = shell.wait(SETTLE, |d| {
+        !painted(d, "image-lightbox") && painted(d, &preview)
+    });
+    let still_shown = image(&d, &shot)["state"] == "shown";
+    std::fs::write(&shot, SHOT).expect("restore the screenshot");
+    j.guard(
+        "the lightbox's full read fails as missing while the card keeps its preview painted",
+        boxed && full_failed && kept && still_shown,
+        json!({ "lightbox": boxed, "fullFailed": full_failed, "kept": kept, "shown": still_shown }),
+    );
+
+    j.step("a session tab out of view stops pinning its images, and paints them again when shown");
+    let pinned = |d: &Value| d["imageCache"]["pinned"].as_u64().unwrap_or(0);
+    let (held, _) = shell.wait(SETTLE, |d| pinned(d) > 0);
+    shell.seed_doc_tab(&ws, &[]);
+    let (released, d) = shell.wait(SETTLE, |d| {
+        !painted(d, &preview) && d["imageCache"]["pinned"] == 0
+    });
+    let still_cached = d["imageCache"]["entries"].as_u64().unwrap_or(0) > 0;
+    let back = shell.open_session(&ws, &session.id, SETTLE);
+    let (repainted, _) = shell.wait(SETTLE, |d| painted(d, &preview) && pinned(d) > 0);
+    j.guard(
+        "the shown tab pins its images, a hidden one pins none though its images stay cached, and coming back pins them again",
+        held && released && still_cached && back && repainted,
+        json!({ "held": held, "released": released, "cached": still_cached, "back": back, "repainted": repainted }),
+    );
+
     j.step("an image pasted into the composer shows a thumbnail in the tray, then inline in the sent message, read through the server");
     let pasted = shots.join("pasted.png").display().to_string();
     std::fs::write(&pasted, SHOT).expect("write the pasted image");

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AnyView, App, AppContext as _, Context, Entity, FocusHandle,
+    AnyElement, AnyView, App, AppContext as _, Context, Entity, EntityId, FocusHandle,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
     Task, WeakEntity, Window, div,
 };
@@ -34,6 +34,7 @@ use super::model::{SessionModel, SessionNotice, Watch};
 use super::store;
 use super::tasks;
 use super::tools::detect_handoff_doc;
+use super::transcript::image_cache::{ImageCache, Shown};
 use super::transcript::{Transcript, TranscriptEvent};
 use super::view::SessionView;
 use crate::connection::Connection;
@@ -669,6 +670,7 @@ impl SessionTab {
                 focus.update(cx, |c, cx| c.focus(window, cx));
             }
         });
+        self.watch_images(composer.entity_id(), cx);
         self.pending = Some(composer);
         cx.notify();
     }
@@ -927,9 +929,27 @@ impl SessionTab {
                 composer.update(cx, |c, cx| c.focus(window, cx))
             });
         }
+        let owners = {
+            let view = view.read(cx);
+            [view.transcript.entity_id(), view.composer.entity_id()]
+        };
+        owners
+            .into_iter()
+            .for_each(|owner| self.watch_images(owner, cx));
         self.model = Some(model);
         self.view = Some(view);
         cx.notify();
+    }
+
+    fn watch_images(&self, owner: EntityId, cx: &mut App) {
+        let (nav, ws, tab) = (
+            self.shared.navigation.clone(),
+            self.place.workstream.clone(),
+            self.place.tab,
+        );
+        let shown: Shown =
+            Rc::new(move |cx: &App| nav.upgrade().is_some_and(|n| n.read(cx).shows(&ws, tab)));
+        ImageCache::watch_shown(cx, owner, shown);
     }
 
     /// `maybeNotifyTransition`: only for a session out of view, as `notifyNeedsAttention` words it.

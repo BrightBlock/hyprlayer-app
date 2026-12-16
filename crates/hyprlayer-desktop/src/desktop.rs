@@ -504,6 +504,7 @@ impl Desktop {
                 "sessions": self.sessions.read(cx).fetches(),
             },
             "session": self.session_tab(cx).map(|tab| tab.read(cx).dump(cx)),
+            "imageCache": crate::features::session::transcript::image_cache_dump(cx),
             "extras": crate::features::session_extras::dump(self, cx),
             "watches": self.watch.read(cx).sends(),
             "painted": painted,
