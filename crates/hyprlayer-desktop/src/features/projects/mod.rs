@@ -20,7 +20,7 @@ use hyprlayer_core::repos::RepoPathStatus;
 use hyprlayer_core::runtime::avatars::{AvatarFormat, github_owner};
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::worktree::thoughts_links::LinkStatus;
-use hyprlayer_models::{LeadView, WorktreeMode};
+use hyprlayer_models::{LeadView, ProjectSource, WorktreeMode};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::dot;
@@ -30,7 +30,7 @@ use hyprlayer_ui::rows::header_height;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::{
-    anchor, danger_menu_item, menu_item, sized_menu, tip, tracked, tracked_with,
+    anchor, danger_menu_item, menu_item, sized_menu, tip, tip_with_icon, tracked, tracked_with,
 };
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
@@ -277,6 +277,7 @@ fn rail_pills(group: SharedString, state: TileState, t: Tokens) -> Vec<Div> {
 fn rail_slot<E: IntoElement>(
     id: SharedString,
     title: SharedString,
+    glyph: Option<Key>,
     state: TileState,
     t: Tokens,
     build: impl FnOnce(Stateful<Div>) -> E,
@@ -296,7 +297,10 @@ fn rail_slot<E: IntoElement>(
         .cursor_pointer()
         .bg(t.panel_2)
         .text_color(t.ink_dim)
-        .tooltip(tip(title))
+        .map(|el| match glyph {
+            Some(key) => el.tooltip(tip_with_icon(key, title)),
+            None => el.tooltip(tip(title)),
+        })
         .when(!active, |el| {
             el.group_hover(group.clone(), move |s| s.shadow(ring(t.ink.opacity(0.14))))
         });
@@ -1239,6 +1243,7 @@ impl Sidebar {
             rail_slot(
                 "rail-home".into(),
                 home_title.into(),
+                None,
                 state_of(route == Route::Home),
                 t,
                 |tile| {
@@ -1304,7 +1309,12 @@ impl Sidebar {
                     }
                     _ => project.mapped_name.clone(),
                 };
-                let slot = rail_slot(key.clone(), title.into(), state, t, |tile| {
+                // Discord's tooltip leads with the server's badge; ours says git or plain folder.
+                let glyph = match project.source {
+                    ProjectSource::Folder => Key::Folder,
+                    _ => Key::Branch,
+                };
+                let slot = rail_slot(key.clone(), title.into(), Some(glyph), state, t, |tile| {
                     tile.on_click(move |_, _, cx| {
                         let _ = nav.update(cx, |n, cx| n.open_project(&path, cx));
                     })
@@ -1324,6 +1334,7 @@ impl Sidebar {
                 rail_slot(
                     "projects-add".into(),
                     "Add a project".into(),
+                    None,
                     TileState::Rest,
                     t,
                     |tile| {
@@ -1356,6 +1367,7 @@ impl Sidebar {
             rail_slot(
                 "rail-library".into(),
                 "Library".into(),
+                None,
                 state_of(library_on),
                 t,
                 |tile| {

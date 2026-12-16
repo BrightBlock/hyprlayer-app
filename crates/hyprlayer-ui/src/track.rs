@@ -260,6 +260,39 @@ pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> A
     }
 }
 
+/// `tip` with a glyph before its text, as Discord's server tooltip leads with the server's badge.
+pub fn tip_with_icon(
+    key: crate::icon::Key,
+    text: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text: SharedString = text.into();
+    move |window, cx| {
+        let text = text.clone();
+        Tooltip::element(move |_, cx| {
+            let t = tokens(cx);
+            tracked_with(
+                || format!("tooltip:{text}"),
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(6.0))
+                    .child(
+                        div()
+                            .text_color(t.ink_dim)
+                            .child(crate::icon::icon(key, crate::icon::Size::Sm)),
+                    )
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(text.clone()),
+                    ),
+            )
+        })
+        .build(window, cx)
+    }
+}
+
 /// A popup menu item that `find` and `click` reach by `id`; gpui-component keys its own by index.
 pub fn menu_item(id: impl Into<SharedString>, label: impl Into<SharedString>) -> PopupMenuItem {
     item(id.into(), label.into(), false)
