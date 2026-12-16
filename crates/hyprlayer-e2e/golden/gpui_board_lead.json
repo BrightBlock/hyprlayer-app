@@ -279,6 +279,66 @@
         }
       ],
       "step": "a workstream first opened with an agent-spawned PTY running opens on that PTY's tab, attached, as `adoptSpawned` does"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "drawer": {
+              "agents": "1 agent",
+              "expanded": false,
+              "needsYou": null,
+              "rows": [
+                {
+                  "ask": null,
+                  "harness": "claude-code",
+                  "open": false,
+                  "step": "running in a terminal",
+                  "timed": true,
+                  "title": "Spawned",
+                  "workstream": "Spawned PTY"
+                }
+              ],
+              "ticker": "Spawned · running in a terminal"
+            },
+            "working": true
+          },
+          "guard": "the Lead's tab shows a drawer strip with its spawned PTY, by engine and workstream",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "expanded": true,
+            "workstream": true
+          },
+          "guard": "its row opens the spawned PTY's tab in its workstream",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "drawer": {
+              "agents": "1 agent",
+              "expanded": true,
+              "needsYou": null,
+              "rows": [
+                {
+                  "ask": null,
+                  "harness": "claude-code",
+                  "open": false,
+                  "step": "running in a terminal",
+                  "timed": true,
+                  "title": "Spawned",
+                  "workstream": "Spawned PTY"
+                }
+              ],
+              "ticker": "Spawned · running in a terminal"
+            }
+          },
+          "guard": "the Lead dock's chat carries the same drawer",
+          "ok": true
+        }
+      ],
+      "step": "the Lead's chat lists the agent it spawned in the composer's drawer, and its row opens that agent"
     }
   ]
 }

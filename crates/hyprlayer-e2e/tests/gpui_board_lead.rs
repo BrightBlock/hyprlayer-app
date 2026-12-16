@@ -737,7 +737,8 @@ fn gpui_board_lead() {
         eventually(SETTLE, token).await;
         let mut mcp = McpDriver::start(&agent_env(&sandbox, &lead_session), false);
         mcp.initialize("2025-06-18").await;
-        let args = json!({ "prompt": "hold", "title": "Spawned", "workstream_id": spawned_ws });
+        let args =
+            json!({ "prompt": "E2E_SPAWNED", "title": "Spawned", "workstream_id": spawned_ws });
         let reply: Value = serde_json::from_str(&tool_text(&mcp.call("spawn_agent", args).await))
             .unwrap_or_default();
         reply["terminalId"].as_str().unwrap_or_default().to_string()
@@ -778,6 +779,13 @@ fn gpui_board_lead() {
         );
         nav.select_agent_tab(&own, &lead_session, "Lead Engineer", cx);
     });
+    let working = io.handle().block_on(async {
+        let wrote = client
+            .terminal_write(spawned.clone(), keystrokes("\rhold\r"))
+            .await
+            .is_ok();
+        wrote && pty_reads(&client, &spawned, PtyAgentState::Working).await
+    });
     let drawer = |d: &Value| d["session"]["composer"]["drawer"].clone();
     let (listed, d) = shell.wait(SETTLE, |d| {
         d["session"]["id"] == lead_session.as_str()
@@ -786,8 +794,8 @@ fn gpui_board_lead() {
     });
     j.guard(
         "the Lead's tab shows a drawer strip with its spawned PTY, by engine and workstream",
-        listed && drawer(&d)["agents"] == "1 agent",
-        json!({ "drawer": drawer(&d) }),
+        working && listed && drawer(&d)["agents"] == "1 agent",
+        json!({ "working": working, "drawer": drawer(&d) }),
     );
     let expanded =
         shell.click("drawer:strip") && shell.wait(SETTLE, |d| painted(d, "drawer:row:0")).0;
