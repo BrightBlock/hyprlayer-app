@@ -3,8 +3,8 @@
 //! expanded Lead chat's status bar carries the Lead's session controls, sessions and scripts, Send
 //! anyway past another client's Lead turn leaves no New from line, a card opens a tab only for a
 //! working session, a restore and a first open get the default first tabs, a waiting Lead gets its
-//! own card, a card weighs its PTY agents as `useFleet` does, and a first open attaches an
-//! agent-spawned PTY.
+//! own card, a card weighs its PTY agents as `useFleet` does, a first open attaches an
+//! agent-spawned PTY, and the Lead's chat lists that PTY in its agent drawer.
 //! Needs `--features gpui`.
 
 use std::time::{Duration, Instant};
@@ -737,8 +737,7 @@ fn gpui_board_lead() {
         eventually(SETTLE, token).await;
         let mut mcp = McpDriver::start(&agent_env(&sandbox, &lead_session), false);
         mcp.initialize("2025-06-18").await;
-        let args =
-            json!({ "prompt": "E2E_SPAWNED", "title": "Spawned", "workstream_id": spawned_ws });
+        let args = json!({ "prompt": "hold", "title": "Spawned", "workstream_id": spawned_ws });
         let reply: Value = serde_json::from_str(&tool_text(&mcp.call("spawn_agent", args).await))
             .unwrap_or_default();
         reply["terminalId"].as_str().unwrap_or_default().to_string()
@@ -765,6 +764,58 @@ fn gpui_board_lead() {
         clicked && attached && keys == [Some(attach.clone())] && agents == 1,
         json!({ "keys": keys.len(), "attached": attached, "agents": agents }),
     );
+
+    j.step("the Lead's chat lists the agent it spawned in the composer's drawer, and its row opens that agent");
+    let spawned_row = |drawer: &Value| {
+        drawer["rows"].as_array().into_iter().flatten().any(|r| {
+            r["harness"] == "claude-code" && r["workstream"] == "Spawned PTY" && r["ask"].is_null()
+        })
+    };
+    shell.nav(|nav, _, cx| {
+        nav.go(
+            hyprlayer_desktop::navigation::Route::workstream(&project, &own),
+            cx,
+        );
+        nav.select_agent_tab(&own, &lead_session, "Lead Engineer", cx);
+    });
+    let drawer = |d: &Value| d["session"]["composer"]["drawer"].clone();
+    let (listed, d) = shell.wait(SETTLE, |d| {
+        d["session"]["id"] == lead_session.as_str()
+            && spawned_row(&drawer(d))
+            && painted(d, "drawer:strip")
+    });
+    j.guard(
+        "the Lead's tab shows a drawer strip with its spawned PTY, by engine and workstream",
+        listed && drawer(&d)["agents"] == "1 agent",
+        json!({ "drawer": drawer(&d) }),
+    );
+    let expanded =
+        shell.click("drawer:strip") && shell.wait(SETTLE, |d| painted(d, "drawer:row:0")).0;
+    let picked = expanded && shell.click("drawer:row:0");
+    let (opened, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == json!(spawned_ws)
+            && tab_set(d)
+                .iter()
+                .any(|(key, _)| key.as_deref() == Some(attach.as_str()))
+    });
+    j.guard(
+        "its row opens the spawned PTY's tab in its workstream",
+        picked && opened,
+        json!({ "expanded": expanded, "workstream": d["shell"]["route"]["workstream"] == json!(spawned_ws) }),
+    );
+    let row = format!("projects-lead:{project}");
+    shell.click(&row);
+    shell.wait(SETTLE, |d| painted(d, "lead-dock"));
+    shell.click("lead-dock-expand");
+    let (docked, d) = shell.wait(SETTLE, |d| {
+        lead(d)["dock"] == "open" && spawned_row(&lead(d)["drawer"])
+    });
+    j.guard(
+        "the Lead dock's chat carries the same drawer",
+        docked,
+        json!({ "drawer": lead(&d)["drawer"] }),
+    );
+    shell.click("lead-dock-minimize");
 
     j.finish();
 }
