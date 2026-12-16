@@ -12,6 +12,7 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 pub const FULL_MAX_EDGE: u32 = 4096;
 pub const FULL_MAX_PIXELS: u64 = 16_000_000;
 pub const DECODE_MEMORY_MB: u32 = 192;
+pub const TRANSFER_MEMORY_MB: u32 = 64;
 const MB: u64 = 1 << 20;
 const DCT_SCALES: [u32; 4] = [8, 4, 2, 1];
 const WHOLE_JPEG_MAX_BYTES: u64 = (DECODE_MEMORY_MB as u64 / 2) * MB;
@@ -380,6 +381,7 @@ pub fn encode_png(image: &RgbaImage) -> Result<Vec<u8>, ScaleError> {
 pub struct DecodeBudget {
     running: Semaphore,
     memory: Semaphore,
+    transfer: Semaphore,
 }
 
 pub struct DecodePermit<'a> {
@@ -392,6 +394,7 @@ impl DecodeBudget {
         Self {
             running: Semaphore::const_new(running),
             memory: Semaphore::const_new(DECODE_MEMORY_MB as usize),
+            transfer: Semaphore::const_new(TRANSFER_MEMORY_MB as usize),
         }
     }
 
@@ -400,15 +403,98 @@ impl DecodeBudget {
     }
 
     pub async fn acquire_with(&self, head: &Header, extra: u64) -> Option<DecodePermit<'_>> {
-        let need = (head.peak + extra).div_ceil(MB).max(1);
-        let permits = u32::try_from(need)
-            .ok()
-            .filter(|n| *n <= DECODE_MEMORY_MB)?;
+        let permits = memory_permits(head.peak + extra)?;
         let running = self.running.acquire().await.ok()?;
         let memory = self.memory.acquire_many(permits).await.ok()?;
         Some(DecodePermit {
             _running: running,
             _memory: memory,
         })
+    }
+}
+
+fn permits_within(bytes: u64, cap: u32) -> Option<u32> {
+    u32::try_from(bytes.div_ceil(MB).max(1))
+        .ok()
+        .filter(|n| *n <= cap)
+}
+
+fn memory_permits(bytes: u64) -> Option<u32> {
+    permits_within(bytes, DECODE_MEMORY_MB)
+}
+
+fn kept_permits(bytes: u64) -> usize {
+    bytes.div_ceil(MB).max(1) as usize
+}
+
+pub struct ImageHold {
+    transfer: SemaphorePermit<'static>,
+    memory: SemaphorePermit<'static>,
+}
+
+pub struct TransferHold(SemaphorePermit<'static>);
+
+impl std::fmt::Debug for ImageHold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "ImageHold(transfer {} MiB, memory {} MiB)",
+            self.transfer.num_permits(),
+            self.memory.num_permits()
+        )
+    }
+}
+
+impl ImageHold {
+    pub fn add_memory(&mut self, more: SemaphorePermit<'static>) {
+        self.memory.merge(more);
+    }
+
+    pub fn into_transfer(self) -> TransferHold {
+        TransferHold(self.transfer)
+    }
+
+    pub fn keep(mut self, bytes: u64) -> ImageHold {
+        let kept = kept_permits(bytes);
+        drop(
+            self.memory
+                .split(self.memory.num_permits().saturating_sub(kept)),
+        );
+        drop(
+            self.transfer
+                .split(self.transfer.num_permits().saturating_sub(kept)),
+        );
+        self
+    }
+}
+
+impl DecodeBudget {
+    pub async fn hold(&'static self, bytes: u64) -> Option<ImageHold> {
+        let transfer = self
+            .transfer
+            .acquire_many(permits_within(bytes, TRANSFER_MEMORY_MB)?)
+            .await
+            .ok()?;
+        self.grow(TransferHold(transfer), bytes).await
+    }
+
+    pub async fn grow(&'static self, transfer: TransferHold, bytes: u64) -> Option<ImageHold> {
+        let memory = self
+            .memory
+            .acquire_many(memory_permits(bytes)?)
+            .await
+            .ok()?;
+        Some(ImageHold {
+            transfer: transfer.0,
+            memory,
+        })
+    }
+
+    pub fn try_memory(&'static self, bytes: u64) -> Option<SemaphorePermit<'static>> {
+        self.memory.try_acquire_many(memory_permits(bytes)?).ok()
+    }
+
+    pub async fn running(&self) -> Option<SemaphorePermit<'_>> {
+        self.running.acquire().await.ok()
     }
 }
