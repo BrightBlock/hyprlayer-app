@@ -4,6 +4,7 @@ use gpui::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, relative,
 };
 use gpui_component::tooltip::Tooltip;
+use hyprlayer_client::session::transcript::{Attachment, AttachmentKind};
 use hyprlayer_core::models::session::ExitOutcome;
 use hyprlayer_models::{Goal, GoalCheckOutcome, GoalIteration};
 use hyprlayer_ui::icon::{Key, Size, icon, stream_cursor};
@@ -280,12 +281,25 @@ impl Transcript {
             };
             bubble = bubble.child(div().w_full().child(body));
         }
-        if !user.attachments.is_empty() {
+        let (images, files): (Vec<&Attachment>, Vec<&Attachment>) = user
+            .attachments
+            .iter()
+            .partition(|a| a.kind == AttachmentKind::Image);
+        if !files.is_empty() {
+            let files: Vec<Attachment> = files.into_iter().cloned().collect();
             bubble = bubble.child(
                 div()
                     .when(!user.text.is_empty(), |el| el.mt(zpx(8.)))
-                    .child(attachments(&user.attachments, cx)),
+                    .child(attachments(&files, cx)),
             );
+        }
+        let shown: Vec<String> = images
+            .into_iter()
+            .map(|a| a.path.clone())
+            .chain(super::images::in_text(&user.text))
+            .collect();
+        if let Some(cards) = self.image_cards(id, &shown, false, cx) {
+            bubble = bubble.child(div().w_full().child(cards));
         }
         let group = SharedString::from(format!("user:{id}"));
         // The bubble shrinks to its text as a row item: GPUI's layout settles a row item's width

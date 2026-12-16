@@ -5,8 +5,7 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Div, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, div, img,
-    relative,
+    Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, div, relative,
 };
 use gpui_component::hover_card::HoverCard;
 use hyprlayer_client::session::transcript::{Attachment, AttachmentKind, ItemKind};
@@ -402,22 +401,19 @@ pub fn attachments(list: &[Attachment], cx: &App) -> impl IntoElement {
         .items_center()
         .gap(zpx(6.))
         .children(list.iter().enumerate().map(move |(i, a)| {
-            let thumb = if a.kind == AttachmentKind::Image && local {
-                img(std::path::PathBuf::from(&a.path))
-                    .size(zpx(22.))
-                    .rounded(zpx(4.))
-                    .object_fit(gpui::ObjectFit::Cover)
-                    .into_any_element()
-            } else {
-                div()
-                    .size(zpx(22.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(t.ink_dim)
-                    .child(icon(Key::Doc, Size::Xs))
-                    .into_any_element()
-            };
+            let thumb = div()
+                .size(zpx(22.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(t.ink_dim)
+                .child(icon(
+                    match a.kind {
+                        AttachmentKind::Image => Key::Image,
+                        AttachmentKind::File => Key::Doc,
+                    },
+                    Size::Xs,
+                ));
             let path = std::path::PathBuf::from(&a.path);
             div()
                 .max_w(zpx(224.))

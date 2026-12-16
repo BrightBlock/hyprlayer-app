@@ -53,14 +53,16 @@ fn opened_paths(dump: &Value, path: &str) -> usize {
     })
 }
 
-fn reply_row(dump: &Value, marker: &str) -> Option<String> {
+fn row_of(dump: &Value, kind: &str, marker: &str) -> Option<String> {
     dump["session"]["rows"]
         .as_array()?
         .iter()
-        .find(|r| {
-            r["kind"] == "assistant" && r["text"].as_str().is_some_and(|t| t.contains(marker))
-        })
+        .find(|r| r["kind"] == kind && r["text"].as_str().is_some_and(|t| t.contains(marker)))
         .and_then(|r| r["id"].as_str().map(str::to_string))
+}
+
+fn reply_row(dump: &Value, marker: &str) -> Option<String> {
+    row_of(dump, "assistant", marker)
 }
 
 #[test]
@@ -372,6 +374,36 @@ fn gpui_session_images() {
         "the CMYK JPEG decodes and its preview is painted at 96 by 64",
         cmyk_shown && cmyk_size,
         json!({ "shown": cmyk_shown, "size": cmyk_size }),
+    );
+
+    j.step("an image pasted into the composer shows inline in the sent message, read through the server");
+    let pasted = shots.join("pasted.png").display().to_string();
+    std::fs::write(&pasted, SHOT).expect("write the pasted image");
+    shell.ask(json!({ "op": "clipboard", "image": pasted }));
+    let paste = shell.ask(json!({ "op": "paste" }));
+    let (attached, d) = shell.wait(SETTLE, |d| {
+        d["session"]["composer"]["attachments"]
+            .as_array()
+            .is_some_and(|a| a.len() == 1)
+    });
+    let stored = d["session"]["composer"]["attachments"][0]["path"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    shell.click("composer:input");
+    shell.type_text("E2E_PASTED");
+    shell.key("enter");
+    let (sent_shown, d) = shell.wait(SETTLE, |d| {
+        image(d, &stored)["state"] == "shown"
+            && row_of(d, "user", "E2E_PASTED")
+                .is_some_and(|row| painted(d, &format!("image:{row}:{stored}#preview")))
+    });
+    let own_size = image(&d, &stored)["width"] == SHOT_SIZE.0 as u64
+        && image(&d, &stored)["height"] == SHOT_SIZE.1 as u64;
+    j.guard(
+        "the paste attaches the image, and the sent message paints its preview from the server's read at the image's own size",
+        paste["attached"] == true && attached && sent_shown && own_size,
+        json!({ "attached": attached, "shown": sent_shown, "ownSize": own_size }),
     );
 
     j.step("the server refuses an image the session never named");

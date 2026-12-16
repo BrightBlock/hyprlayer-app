@@ -160,6 +160,20 @@
       "guards": [
         {
           "evidence": {
+            "attached": true,
+            "ownSize": true,
+            "shown": true
+          },
+          "guard": "the paste attaches the image, and the sent message paints its preview from the server's read at the image's own size",
+          "ok": true
+        }
+      ],
+      "step": "an image pasted into the composer shows inline in the sent message, read through the server"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "refused": true
           },
           "guard": "read_session_image answers unreferenced for a path absent from the session's log",
