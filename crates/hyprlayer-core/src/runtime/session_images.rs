@@ -257,6 +257,7 @@ async fn sized(format: ImageFormat, bytes: Vec<u8>, fit: ImageFit) -> Result<Ses
             height: head.height,
         });
     }
+    let source_bytes = bytes.len() as u64;
     let as_jpeg = lossy(format, &bytes);
     let Some(_permit) = SCALES.acquire_with(&head, head.output_bytes()).await else {
         return Ok(SessionImageLookup::TooLarge {
@@ -283,7 +284,7 @@ async fn sized(format: ImageFormat, bytes: Vec<u8>, fit: ImageFit) -> Result<Ses
             height: head.height,
         },
         Err(ScaleError::TooLarge) => SessionImageLookup::TooLarge {
-            bytes: head.output_bytes(),
+            bytes: source_bytes,
         },
         Err(ScaleError::Undecodable) => SessionImageLookup::Unsupported,
     })

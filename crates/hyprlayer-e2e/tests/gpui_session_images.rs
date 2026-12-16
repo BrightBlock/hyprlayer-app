@@ -42,6 +42,15 @@ fn image<'a>(dump: &'a Value, path: &str) -> &'a Value {
         .unwrap_or(&Value::Null)
 }
 
+fn opened_paths(dump: &Value, path: &str) -> usize {
+    dump["effects"].as_array().map_or(0, |effects| {
+        effects
+            .iter()
+            .filter(|e| e["op"] == "openPath" && e["path"] == path)
+            .count()
+    })
+}
+
 fn reply_row(dump: &Value, marker: &str) -> Option<String> {
     dump["session"]["rows"]
         .as_array()?
@@ -81,6 +90,10 @@ fn gpui_session_images() {
     let after = shots.join("after.png").display().to_string();
     std::fs::write(&before, SHOT).expect("write the before image");
     std::fs::write(&after, SHOT).expect("write the after image");
+    let huge = shots.join("capture.png").display().to_string();
+    let mut oversized = SHOT.to_vec();
+    oversized.resize(11 * 1024 * 1024, 0);
+    std::fs::write(&huge, oversized).expect("write the oversized image");
     let anim = shots.join("spinner.gif").display().to_string();
     std::fs::write(&anim, animated_gif(64, 48, 2)).expect("write the animated gif");
     j.alias(shots.display().to_string(), "$SHOTS");
@@ -89,6 +102,7 @@ fn gpui_session_images() {
         format!("The earlier capture was {gone}."),
         format!("Side by side: ![before]({before}) ![after]({after})"),
         format!("The spinner: ![spinner]({anim}) and once more ![spinner]({anim})"),
+        format!("The full capture is {huge}."),
     ];
     let script: String = replies
         .iter()
@@ -141,6 +155,7 @@ fn gpui_session_images() {
     let gone_row = reply_row(&d, "The earlier capture").unwrap_or_default();
     let pair_row = reply_row(&d, "Side by side").unwrap_or_default();
     let anim_row = reply_row(&d, "The spinner").unwrap_or_default();
+    let huge_row = reply_row(&d, "The full capture").unwrap_or_default();
     let card = format!("image:{row}:{shot}");
     let preview = format!("{card}#preview");
     let (painted_preview, _) = shell.wait(SETTLE, |d| painted(d, &preview));
@@ -300,6 +315,28 @@ fn gpui_session_images() {
         "the lightbox opens on the clicked thumbnail, prev, next, Left and Right move its counter, and Escape closes it",
         opened_at && arrows && prev && next && back && forward && gallery_closed,
         json!({ "opened": opened_at, "arrows": arrows, "prev": prev, "next": next, "left": back, "right": forward, "closed": gallery_closed }),
+    );
+
+    j.step("an image too large to preview says so, offers no Open externally, and a click does nothing");
+    let huge_chip = format!("image:{huge_row}:{huge}");
+    let (too_large, d) = shell.wait(SETTLE, |d| {
+        image(d, &huge)["reason"] == "tooLarge" && painted(d, &huge_chip)
+    });
+    let says_so = image(&d, &huge)["label"]
+        .as_str()
+        .is_some_and(|label| label.starts_with("Image too large to preview"));
+    let no_external = !painted(&d, &format!("{huge_chip}#external"));
+    let retries_before = d["session"]["imageRetries"].clone();
+    let opens_before = opened_paths(&d, &huge);
+    shell.click(&huge_chip);
+    let (_, d) = shell.wait(Duration::from_millis(500), |_| false);
+    let quiet = opened_paths(&d, &huge) == opens_before
+        && d["session"]["imageRetries"] == retries_before
+        && image(&d, &huge)["reason"] == "tooLarge";
+    j.guard(
+        "the too-large chip says the image is too large, shows no Open externally, and a click neither opens nor retries",
+        too_large && says_so && no_external && quiet,
+        json!({ "tooLarge": too_large, "saysSo": says_so, "noExternal": no_external, "quiet": quiet }),
     );
 
     j.step("the server refuses an image the session never named");

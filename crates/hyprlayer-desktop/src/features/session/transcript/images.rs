@@ -54,11 +54,17 @@ pub(super) enum Failure {
 }
 
 impl Failure {
+    fn retryable(&self) -> bool {
+        !matches!(self, Self::TooLarge(_))
+    }
+
     fn label(&self) -> String {
         match self {
             Self::Missing => "File not found".into(),
-            Self::TooLarge(0) => "Too large to show".into(),
-            Self::TooLarge(bytes) => format!("Too large to show ({:.1} MB)", *bytes as f64 / 1e6),
+            Self::TooLarge(0) => "Image too large to preview".into(),
+            Self::TooLarge(bytes) => {
+                format!("Image too large to preview ({:.1} MB)", *bytes as f64 / 1e6)
+            }
             Self::Unsupported => "Not a PNG, JPEG, GIF or WebP image".into(),
             Self::Unreferenced => "Not named in this session".into(),
             Self::ServerTooOld => "Update the server to show images".into(),
@@ -91,9 +97,14 @@ pub(super) struct Images {
     lightbox: Rc<Cell<Option<(usize, usize)>>>,
     strips: HashMap<String, ScrollHandle>,
     scale: u32,
+    retries: u32,
 }
 
 impl Images {
+    pub(super) fn retries(&self) -> u32 {
+        self.retries
+    }
+
     pub(super) fn awaiting_view(&self) -> bool {
         self.awaiting_view.get()
     }
@@ -160,7 +171,9 @@ impl Images {
                 .into_iter()
                 .map(|path| {
                     let mut entry = match (self.failed.get(path), self.dims.get(path)) {
-                        (Some(f), _) => json!({ "state": "failed", "reason": f.key() }),
+                        (Some(f), _) => {
+                            json!({ "state": "failed", "reason": f.key(), "label": f.label() })
+                        }
                         (None, Some(d)) => json!({
                             "state": "shown",
                             "width": d.width,
@@ -650,11 +663,13 @@ impl Transcript {
             .border_1()
             .border_color(t.edge)
             .bg(t.panel)
-            .cursor_pointer()
             .typed(Type::Meta)
             .text_color(t.ink_dim)
-            .tooltip(|window, cx| Tooltip::new("Try again").build(window, cx))
-            .on_click(cx.listener(move |this, _, _, cx| this.retry_image(&retry, cx)))
+            .when(failure.retryable(), |chip| {
+                chip.cursor_pointer()
+                    .tooltip(|window, cx| Tooltip::new("Try again").build(window, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| this.retry_image(&retry, cx)))
+            })
             .child(icon(Key::Image, Size::Xs).flex_shrink_0())
             .child(
                 div()
@@ -676,6 +691,7 @@ impl Transcript {
     }
 
     fn retry_image(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.images.retries += 1;
         self.images.failed.remove(path);
         self.images.dims.remove(path);
         let session = self.session_key(cx);

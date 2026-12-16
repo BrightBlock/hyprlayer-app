@@ -118,6 +118,21 @@
       "guards": [
         {
           "evidence": {
+            "noExternal": true,
+            "quiet": true,
+            "saysSo": true,
+            "tooLarge": true
+          },
+          "guard": "the too-large chip says the image is too large, shows no Open externally, and a click neither opens nor retries",
+          "ok": true
+        }
+      ],
+      "step": "an image too large to preview says so, offers no Open externally, and a click does nothing"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "refused": true
           },
           "guard": "read_session_image answers unreferenced for a path absent from the session's log",
