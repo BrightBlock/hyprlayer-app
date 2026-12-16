@@ -1266,8 +1266,6 @@ while :; do sleep 600 & wait $!; done
         json!({ "zoomed": bigger, "reset": reset, "opened": opened, "focused": focused }),
     );
 
-    // xterm's own keydown handler takes Escape, writes it to the PTY and stops the event, so the
-    // Window-level Escape never runs while the terminal has focus: the drawer stays open and the program hears.
     j.step("Escape in a focused terminal reaches the program and leaves an open drawer alone");
     let shell_pty = text(
         tab(&cx.read(|cx| desktop.read(cx).dump(cx)), 5),
