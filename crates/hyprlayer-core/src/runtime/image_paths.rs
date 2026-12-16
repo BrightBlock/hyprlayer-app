@@ -53,12 +53,27 @@ fn names_an_image(text: &str) -> bool {
 }
 
 fn is_absolute(path: &str) -> bool {
+    (path.starts_with('/') && !path.starts_with("//")) || is_windows_absolute(path)
+}
+
+fn is_windows_absolute(path: &str) -> bool {
     let bytes = path.as_bytes();
-    (path.starts_with('/') && !path.starts_with("//"))
-        || (bytes.len() > 2
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && matches!(bytes[2], b'\\' | b'/'))
+    let drive = bytes.len() > 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/');
+    let unc = path
+        .strip_prefix("\\\\")
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(|c| c.is_alphanumeric());
+    drive || unc
+}
+
+fn target_text(raw: &str) -> String {
+    match is_windows_absolute(raw) {
+        true => raw.to_string(),
+        false => unescaped(raw),
+    }
 }
 
 fn percent_decoded(text: &str) -> Option<String> {
@@ -88,9 +103,16 @@ fn file_url(target: &str) -> Option<String> {
     let rest = target.strip_prefix("file:")?;
     let path = match rest.strip_prefix("//") {
         Some(authority) if authority.starts_with('/') => authority,
-        Some(authority) => authority
-            .strip_prefix("localhost")
-            .filter(|p| p.starts_with('/'))?,
+        Some(authority) => match authority.strip_prefix("localhost") {
+            Some(local) => local.strip_prefix('/').map(|_| local)?,
+            None => {
+                let share = percent_decoded(authority)?;
+                return share
+                    .split_once('/')
+                    .filter(|(host, _)| !host.is_empty())
+                    .map(|(host, path)| format!("\\\\{host}\\{}", path.replace('/', "\\")));
+            }
+        },
         None => rest,
     };
     let decoded = percent_decoded(path)?;
@@ -198,7 +220,7 @@ fn markdown_images(text: &str) -> Markdown {
                     m += 1;
                 }
                 let m = m.min(n);
-                (unescaped(&text[k..m]), m)
+                (target_text(&text[k..m]), m)
             }
         };
         while after < n && matches!(b[after], b' ' | b'\t') {
@@ -276,9 +298,7 @@ fn embedded(word: &str) -> Option<&str> {
         .char_indices()
         .find(|(at, c)| {
             matches!(c, '=' | '"' | '\'')
-                && word[at + c.len_utf8()..]
-                    .trim_start_matches(['"', '\''])
-                    .starts_with('/')
+                && is_absolute(word[at + c.len_utf8()..].trim_start_matches(['"', '\'']))
         })
         .map(|(at, _)| at)?;
     let name: String = word[..at]
@@ -351,10 +371,10 @@ fn tokens(text: &str) -> Vec<Token> {
 
 fn screenshot_stem(token: &str) -> bool {
     let token = token.trim_start_matches(LEADING);
-    token.starts_with('/')
+    is_absolute(token)
         && !is_image_path(trimmed(token))
         && token
-            .rsplit('/')
+            .rsplit(['/', '\\'])
             .next()
             .is_some_and(|last| SCREENSHOT_STEMS.contains(&last))
 }

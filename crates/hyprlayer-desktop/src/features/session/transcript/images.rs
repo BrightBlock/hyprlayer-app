@@ -33,6 +33,7 @@ use super::image_cache::{
 use crate::effects::{self, Effect};
 
 const MAX_FETCHES: usize = 3;
+const TEMP_LIFETIME: std::time::Duration = std::time::Duration::from_secs(3600);
 
 type Step = dyn Fn(isize, &mut Window);
 
@@ -999,10 +1000,52 @@ fn lightbox_state(
 }
 
 fn copy_to_temp(name: &str, bytes: &[u8]) -> Option<PathBuf> {
-    let dir = std::env::temp_dir()
-        .join("hyprlayer-images")
-        .join(uuid::Uuid::new_v4().to_string());
-    std::fs::create_dir_all(&dir).ok()?;
-    let dest = dir.join(name);
-    std::fs::write(&dest, bytes).ok().map(|_| dest)
+    use std::io::Write as _;
+    let base = std::env::temp_dir().join("hyprlayer-images");
+    std::fs::create_dir_all(&base).ok()?;
+    prune_temp(&base);
+    let dir = base.join(uuid::Uuid::new_v4().to_string());
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&dir).ok()?;
+    let dest = dir.join(temp_name(name));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&dest)
+        .and_then(|mut file| file.write_all(bytes))
+        .ok()
+        .map(|_| dest)
+}
+
+fn temp_name(name: &str) -> String {
+    let safe: String = name
+        .chars()
+        .map(|c| match c.is_control() || r#"<>:"/\|?*"#.contains(c) {
+            true => '_',
+            false => c,
+        })
+        .collect();
+    match safe.trim_start_matches('.').is_empty() || safe.starts_with('.') {
+        true => format!("image{safe}"),
+        false => safe,
+    }
+}
+
+fn prune_temp(base: &Path) {
+    let stale = std::time::SystemTime::now() - TEMP_LIFETIME;
+    std::fs::read_dir(base)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .is_ok_and(|modified| modified < stale)
+        })
+        .for_each(|entry| {
+            let _ = std::fs::remove_dir_all(entry.path());
+        });
 }
