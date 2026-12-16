@@ -259,7 +259,7 @@ pub enum Overlay {
 
 /// What the shell tells the tour and the desktop about.
 pub enum NavEvent {
-    /// A project's sidebar row was clicked.
+    /// A project was opened: from its rail tile, its tile menu's Open, or its Lead Engineer row.
     ProjectClicked(String),
     /// A message reached the project's Lead.
     LeadMessaged(String),

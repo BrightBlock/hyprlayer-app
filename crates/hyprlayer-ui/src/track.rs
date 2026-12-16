@@ -260,37 +260,46 @@ pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> A
     }
 }
 
-/// `tip` with a glyph before its text, as Discord's server tooltip leads with the server's badge.
-pub fn tip_with_icon(
-    key: crate::icon::Key,
+/// Discord's server tooltip: beside its trigger, centred on it, an optional glyph and then the
+/// text in semibold. The caller shows it while its trigger is hovered, from the trigger's
+/// `.relative()` wrapper.
+pub fn beside_tip(
+    key: Option<crate::icon::Key>,
     text: impl Into<SharedString>,
-) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    t: crate::theme::Tokens,
+) -> AnyElement {
     let text: SharedString = text.into();
-    move |window, cx| {
-        let text = text.clone();
-        Tooltip::element(move |_, cx| {
-            let t = tokens(cx);
-            tracked_with(
-                || format!("tooltip:{text}"),
+    let bubble = tracked_with(
+        || format!("tooltip:{text}"),
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .gap(zpx(6.0))
+            .px(zpx(10.0))
+            .py(zpx(6.0))
+            .rounded(zpx(6.0))
+            .border_1()
+            .border_color(t.edge)
+            .bg(t.panel)
+            .text_color(t.ink)
+            .typed(Type::Ui)
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .whitespace_nowrap()
+            .children(key.map(|key| {
                 div()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap(zpx(6.0))
-                    .child(
-                        div()
-                            .text_color(t.ink_dim)
-                            .child(crate::icon::icon(key, crate::icon::Size::Sm)),
-                    )
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(text.clone()),
-                    ),
-            )
-        })
-        .build(window, cx)
-    }
+                    .text_color(t.ink_dim)
+                    .child(crate::icon::icon(key, crate::icon::Size::Sm))
+            }))
+            .child(text.clone()),
+    );
+    crate::popover::float(
+        crate::popover::Layer::Page,
+        crate::popover::Place::After,
+        zpx(10.0),
+        bubble,
+    )
+    .into_any_element()
 }
 
 /// A popup menu item that `find` and `click` reach by `id`; gpui-component keys its own by index.
