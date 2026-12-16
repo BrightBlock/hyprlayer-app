@@ -133,6 +133,33 @@
       "guards": [
         {
           "evidence": {
+            "alive": true,
+            "failed": true,
+            "reason": "unsupported"
+          },
+          "guard": "the animated WebP is refused as unsupported without decoding it, and the transcript still answers",
+          "ok": true
+        }
+      ],
+      "step": "an animated WebP that crashed a decoder fails its chip and the app keeps running"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "shown": true,
+            "size": true
+          },
+          "guard": "the CMYK JPEG decodes and its preview is painted at 96 by 64",
+          "ok": true
+        }
+      ],
+      "step": "a CMYK JPEG shows as an image at its own size"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "refused": true
           },
           "guard": "read_session_image answers unreferenced for a path absent from the session's log",

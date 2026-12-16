@@ -133,6 +133,7 @@
 # they stay unmapped (full). e2e.sh reads Cargo.toml itself: a changed [[test]] block runs that scenario.
 "crates/hyprlayer-e2e/src/desktop.rs" = ["@window", "gpui_hosts"]
 "crates/hyprlayer-e2e/fixtures/transcript-showcase.jsonl" = ["gpui_transcript"]
+"crates/hyprlayer-e2e/fixtures/images/*" = ["gpui_session_images"]
 "docs/assets/hero.png" = ["gpui_session_images"]
 "crates/hyprlayer-e2e/fixtures/claude_tui/*" = ["gpui_terminal", "shared_terminal_screen"]
 "crates/hyprlayer-e2e/fixtures/omarchy/*" = ["gpui_settings"]

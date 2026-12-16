@@ -14,6 +14,8 @@ use hyprlayer_server::streams::StreamStartOpts;
 const SETTLE: Duration = Duration::from_secs(30);
 const SHOT: &[u8] = include_bytes!("../../../docs/assets/hero.png");
 const SHOT_SIZE: (f64, f64) = (2832., 1704.);
+const ANIMATED_WEBP: &[u8] = include_bytes!("../fixtures/images/animated-panic.webp");
+const CMYK_JPEG: &[u8] = include_bytes!("../fixtures/images/cmyk-red.jpg");
 
 fn animated_gif(width: u16, height: u16, frames: usize) -> Vec<u8> {
     let head = [
@@ -96,6 +98,10 @@ fn gpui_session_images() {
     std::fs::write(&huge, oversized).expect("write the oversized image");
     let anim = shots.join("spinner.gif").display().to_string();
     std::fs::write(&anim, animated_gif(64, 48, 2)).expect("write the animated gif");
+    let webp = shots.join("loader.webp").display().to_string();
+    std::fs::write(&webp, ANIMATED_WEBP).expect("write the animated webp");
+    let cmyk = shots.join("print.jpg").display().to_string();
+    std::fs::write(&cmyk, CMYK_JPEG).expect("write the cmyk jpeg");
     j.alias(shots.display().to_string(), "$SHOTS");
     let replies = [
         format!("Here is the screenshot: ![tooltips]({shot})"),
@@ -103,6 +109,8 @@ fn gpui_session_images() {
         format!("Side by side: ![before]({before}) ![after]({after})"),
         format!("The spinner: ![spinner]({anim}) and once more ![spinner]({anim})"),
         format!("The full capture is {huge}."),
+        format!("The loader is {webp}."),
+        format!("The print proof is {cmyk}."),
     ];
     let script: String = replies
         .iter()
@@ -140,7 +148,7 @@ fn gpui_session_images() {
     drop(events);
 
     let mut shell = Shell::open(&io, &sandbox);
-    shell.resize(1400., 1400.);
+    shell.resize(1400., 1800.);
     let project_row = format!("projects:{project}");
     shell.wait(SETTLE, |d| painted(d, &project_row));
     shell.click(&project_row);
@@ -156,6 +164,8 @@ fn gpui_session_images() {
     let pair_row = reply_row(&d, "Side by side").unwrap_or_default();
     let anim_row = reply_row(&d, "The spinner").unwrap_or_default();
     let huge_row = reply_row(&d, "The full capture").unwrap_or_default();
+    let webp_row = reply_row(&d, "The loader").unwrap_or_default();
+    let cmyk_row = reply_row(&d, "The print proof").unwrap_or_default();
     let card = format!("image:{row}:{shot}");
     let preview = format!("{card}#preview");
     let (painted_preview, _) = shell.wait(SETTLE, |d| painted(d, &preview));
@@ -337,6 +347,31 @@ fn gpui_session_images() {
         "the too-large chip says the image is too large, shows no Open externally, and a click neither opens nor retries",
         too_large && says_so && no_external && quiet,
         json!({ "tooLarge": too_large, "saysSo": says_so, "noExternal": no_external, "quiet": quiet }),
+    );
+
+    j.step("an animated WebP that crashed a decoder fails its chip and the app keeps running");
+    let webp_chip = format!("image:{webp_row}:{webp}");
+    let (failed, d) = shell.wait(SETTLE, |d| {
+        image(d, &webp)["state"] == "failed" && painted(d, &webp_chip)
+    });
+    let reason = image(&d, &webp)["reason"].clone();
+    let (alive, _) = shell.wait(SETTLE, |d| image(d, &shot)["state"] == "shown");
+    j.guard(
+        "the animated WebP is refused as unsupported without decoding it, and the transcript still answers",
+        failed && reason == "unsupported" && alive,
+        json!({ "failed": failed, "reason": reason, "alive": alive }),
+    );
+
+    j.step("a CMYK JPEG shows as an image at its own size");
+    let cmyk_card = format!("image:{cmyk_row}:{cmyk}");
+    let (cmyk_shown, d) = shell.wait(SETTLE, |d| {
+        image(d, &cmyk)["state"] == "shown" && painted(d, &format!("{cmyk_card}#preview"))
+    });
+    let cmyk_size = image(&d, &cmyk)["width"] == 96 && image(&d, &cmyk)["height"] == 64;
+    j.guard(
+        "the CMYK JPEG decodes and its preview is painted at 96 by 64",
+        cmyk_shown && cmyk_size,
+        json!({ "shown": cmyk_shown, "size": cmyk_size }),
     );
 
     j.step("the server refuses an image the session never named");
