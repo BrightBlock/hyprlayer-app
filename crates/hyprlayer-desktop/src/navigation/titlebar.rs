@@ -76,6 +76,44 @@ impl Navigation {
             .border_b_0()
             .on_close_window(|_, _, cx| crate::features::system::request_quit(cx))
             .child(bar)
+            .children(self.render_project_title(cx))
+    }
+
+    /// The selected project's name, centered over the whole strip as Discord shows the server
+    /// you are in. It takes no events, so the strip still drags the window under it.
+    fn render_project_title(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = tokens(cx);
+        let path = self.route.project_path()?;
+        let name = self
+            .services
+            .bootstrap
+            .read(cx)
+            .last()?
+            .projects
+            .iter()
+            .find(|p| p.path == path)?
+            .mapped_name
+            .clone();
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(tracked(
+                    "titlebar-project",
+                    div()
+                        .relative()
+                        .max_w(zpx(360.0))
+                        .truncate()
+                        .typed(Type::Ui)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.ink)
+                        .child(name),
+                ))
+                .into_any_element(),
+        )
     }
 
     /// `Root.tsx`'s Library crumb: `‹ project › Library › <box> › <doc>`, each pair chevroned.
