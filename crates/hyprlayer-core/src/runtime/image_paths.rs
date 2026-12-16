@@ -27,12 +27,14 @@ const SCREENSHOT_STEMS: [&str; 5] = [
 ];
 const MAX_SPACED_TARGET: usize = 512;
 const NOT_A_FILE_ATTRIBUTE: [&str; 5] = ["src", "href", "url", "action", "srcset"];
+const URL_STOPS: [char; 5] = ['"', '\'', '<', '>', '`'];
 
 pub fn is_image_path(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
     EXTENSIONS.iter().any(|ext| {
-        path.len() > ext.len()
-            && path
-                .get(path.len() - ext.len()..)
+        name.len() > ext.len()
+            && name
+                .get(name.len() - ext.len()..)
                 .is_some_and(|tail| tail.eq_ignore_ascii_case(ext))
     })
 }
@@ -137,7 +139,7 @@ fn unescaped(text: &str) -> String {
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         match (c, chars.peek()) {
-            ('\\', Some(next)) if next.is_ascii_punctuation() => {
+            ('\\', Some(next)) if next.is_ascii_punctuation() || *next == ' ' => {
                 out.push(*next);
                 chars.next();
             }
@@ -147,107 +149,221 @@ fn unescaped(text: &str) -> String {
     out
 }
 
-struct Markdown {
-    found: Vec<(String, Range<usize>)>,
+fn is_scheme_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')
 }
 
-fn markdown_images(text: &str, ends: &mut Ends) -> Markdown {
-    let b = text.as_bytes();
-    let n = b.len();
-    let mut found = Markdown { found: Vec::new() };
-    let mut i = 0;
-    'scan: while i + 1 < n {
-        if !(b[i] == b'!' && b[i + 1] == b'[') {
-            i += 1;
-            continue;
-        }
-        let start = i;
-        let mut j = i + 2;
-        while j < n && b[j] != b']' {
-            if (b[j] == b'!' && b.get(j + 1) == Some(&b'['))
-                || (b[j] == b'\n' && b.get(j + 1) == Some(&b'\n'))
-            {
-                i = j;
-                continue 'scan;
-            }
-            j += 1;
-        }
-        if b.get(j + 1) != Some(&b'(') {
-            i = j + 1;
-            continue;
-        }
-        let mut k = j + 2;
-        while k < n && matches!(b[k], b' ' | b'\t') {
-            k += 1;
-        }
-        let (raw, mut after) = match b.get(k) {
-            Some(b'<') => {
-                let mut m = k + 1;
-                while m < n && !matches!(b[m], b'>' | b'\n' | b'<') {
-                    m += 1;
+fn span_to_stop(text: &str, start: usize, body: usize) -> Range<usize> {
+    let end = text[body..]
+        .find(|c: char| c.is_whitespace() || URL_STOPS.contains(&c))
+        .map_or(text.len(), |offset| body + offset);
+    start..end
+}
+
+fn uncovered(spans: &[Range<usize>], at: usize) -> bool {
+    spans.last().is_none_or(|last| last.end <= at)
+}
+
+fn scheme_spans(text: &str) -> Vec<Range<usize>> {
+    text.match_indices("://")
+        .fold(Vec::new(), |mut spans: Vec<Range<usize>>, (at, _)| {
+            if uncovered(&spans, at) {
+                let start = text[..at].trim_end_matches(is_scheme_char).len();
+                if !text[start..at].eq_ignore_ascii_case("file") {
+                    spans.push(span_to_stop(text, start, at + 3));
                 }
-                if b.get(m) != Some(&b'>') {
-                    i = m.max(k + 1);
+            }
+            spans
+        })
+}
+
+fn data_spans(text: &str) -> Vec<Range<usize>> {
+    text.match_indices("data:")
+        .filter(|(at, _)| !text[..*at].ends_with(is_scheme_char))
+        .fold(Vec::new(), |mut spans: Vec<Range<usize>>, (at, prefix)| {
+            if uncovered(&spans, at) {
+                spans.push(span_to_stop(text, at, at + prefix.len()));
+            }
+            spans
+        })
+}
+
+fn url_spans(text: &str) -> Vec<Range<usize>> {
+    let mut spans: Vec<Range<usize>> = scheme_spans(text)
+        .into_iter()
+        .chain(data_spans(text))
+        .collect();
+    spans.sort_by_key(|span| span.start);
+    spans.into_iter().fold(Vec::new(), |mut merged, span| {
+        match merged.last_mut() {
+            Some(last) if last.end >= span.start => last.end = last.end.max(span.end),
+            _ => merged.push(span),
+        }
+        merged
+    })
+}
+
+fn overlaps(spans: &[Range<usize>], range: &Range<usize>) -> bool {
+    let before_end = spans.partition_point(|span| span.start < range.end);
+    before_end > 0 && spans[before_end - 1].end > range.start
+}
+
+fn starts_between(starts: &[usize], from: usize, end: usize) -> bool {
+    starts
+        .get(starts.partition_point(|start| *start <= from))
+        .is_some_and(|start| *start < end)
+}
+
+fn skip_blanks(b: &[u8], from: usize) -> usize {
+    from + b[from.min(b.len())..]
+        .iter()
+        .take_while(|c| matches!(c, b' ' | b'\t'))
+        .count()
+}
+
+fn alt_end(b: &[u8], from: usize) -> Result<usize, usize> {
+    let mut depth = 0usize;
+    let mut j = from;
+    while j < b.len() {
+        match b[j] {
+            b'\\' => j += 1,
+            b'!' if b.get(j + 1) == Some(&b'[') => return Err(j),
+            b'\n' if b.get(j + 1) == Some(&b'\n') => return Err(j),
+            b'[' => depth += 1,
+            b']' if depth == 0 => return Ok(j),
+            b']' => depth -= 1,
+            _ => {}
+        }
+        j += 1;
+    }
+    Err(b.len())
+}
+
+fn angle_end(b: &[u8], from: usize) -> Result<usize, usize> {
+    let m = from
+        + b[from..]
+            .iter()
+            .take_while(|c| !matches!(c, b'>' | b'\n' | b'<'))
+            .count();
+    match b.get(m) {
+        Some(b'>') => Ok(m),
+        _ => Err(m),
+    }
+}
+
+fn plain_end(b: &[u8], from: usize) -> usize {
+    let mut depth = 0usize;
+    let mut m = from;
+    while m < b.len() {
+        match b[m] {
+            b'\\' => m += 1,
+            b'(' => depth += 1,
+            b')' if depth == 0 => break,
+            b')' => depth -= 1,
+            c if c.is_ascii_whitespace() => break,
+            _ => {}
+        }
+        m += 1;
+    }
+    m.min(b.len())
+}
+
+fn title_end(b: &[u8], from: usize, quote: u8) -> Option<usize> {
+    let mut m = from;
+    while m < b.len() {
+        match b[m] {
+            b'\\' => m += 1,
+            b'\n' => return None,
+            c if c == quote => return Some(m),
+            _ => {}
+        }
+        m += 1;
+    }
+    None
+}
+
+fn closing(b: &[u8], from: usize) -> Option<usize> {
+    let at = skip_blanks(b, from);
+    let at = match b.get(at) {
+        Some(&quote @ (b'"' | b'\'')) => skip_blanks(b, title_end(b, at + 1, quote)? + 1),
+        _ => at,
+    };
+    (b.get(at) == Some(&b')')).then_some(at)
+}
+
+struct Markdown<'a> {
+    text: &'a str,
+    starts: &'a [usize],
+    ends: Ends,
+    brackets: Forward<'a>,
+}
+
+impl Markdown<'_> {
+    fn spaced_target(&mut self, from: usize) -> Option<(usize, usize)> {
+        let end = self.ends.next(from)?;
+        let within = end - from <= MAX_SPACED_TARGET
+            && !self.text[from..end].contains('\n')
+            && !starts_between(self.starts, from, end)
+            && self.brackets.next(from).is_none_or(|at| at >= end);
+        within
+            .then(|| closing(self.text.as_bytes(), end))
+            .flatten()
+            .map(|close| (end, close))
+    }
+
+    fn images(mut self) -> Vec<(String, Range<usize>)> {
+        let text = self.text;
+        let b = text.as_bytes();
+        let n = b.len();
+        let mut found = Vec::new();
+        let mut i = 0;
+        while i + 1 < n {
+            if !(b[i] == b'!' && b[i + 1] == b'[') {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            let j = match alt_end(b, i + 2) {
+                Ok(j) => j,
+                Err(resume) => {
+                    i = resume;
                     continue;
                 }
-                (text[k + 1..m].to_string(), m + 1)
+            };
+            if b.get(j + 1) != Some(&b'(') {
+                i = j + 1;
+                continue;
             }
-            _ => {
-                let mut depth = 0usize;
-                let mut m = k;
-                while m < n {
-                    match b[m] {
-                        b'\\' => m += 1,
-                        b'(' => depth += 1,
-                        b')' if depth == 0 => break,
-                        b')' => depth -= 1,
-                        c if c.is_ascii_whitespace() => break,
-                        _ => {}
+            let k = skip_blanks(b, j + 2);
+            let (raw, after) = match b.get(k) {
+                Some(b'<') => match angle_end(b, k + 1) {
+                    Ok(m) => (text[k + 1..m].to_string(), m + 1),
+                    Err(m) => {
+                        i = m.max(k + 1);
+                        continue;
                     }
-                    m += 1;
+                },
+                _ => {
+                    let m = plain_end(b, k);
+                    (target_text(&text[k..m]), m)
                 }
-                let m = m.min(n);
-                (target_text(&text[k..m]), m)
-            }
-        };
-        while after < n && matches!(b[after], b' ' | b'\t') {
-            after += 1;
-        }
-        if let Some(&quote @ (b'"' | b'\'')) = b.get(after) {
-            let mut m = after + 1;
-            while m < n && b[m] != quote && b[m] != b'\n' {
-                m += 1;
-            }
-            after = m + 1;
-            while after < n && matches!(b[after], b' ' | b'\t') {
-                after += 1;
-            }
-        }
-        if b.get(after) != Some(&b')') {
-            match spaced_target(text, k, ends) {
-                Some(close) => {
-                    found.found.extend(
-                        markdown_target(text[k..close].trim_end()).map(|p| (p, start..close + 1)),
-                    );
+            };
+            let target = match closing(b, after) {
+                Some(close) => Some((raw, close)),
+                None => self
+                    .spaced_target(k)
+                    .map(|(end, close)| (target_text(&text[k..end]), close)),
+            };
+            match target {
+                Some((raw, close)) => {
+                    found.extend(markdown_target(&raw).map(|path| (path, start..close + 1)));
                     i = close + 1;
                 }
                 None => i = after.max(j + 1),
             }
-            continue;
         }
         found
-            .found
-            .extend(markdown_target(&raw).map(|p| (p, start..after + 1)));
-        i = after + 1;
     }
-    found
-}
-
-fn spaced_target(text: &str, from: usize, ends: &mut Ends) -> Option<usize> {
-    let end = ends.next(from)?;
-    let close = end + text[end..].len() - text[end..].trim_start_matches([' ', '\t']).len();
-    let within = end - from <= MAX_SPACED_TARGET && !text[from..end].contains('\n');
-    (within && text[close..].starts_with(')')).then_some(close)
 }
 
 fn closer(open: char) -> Option<char> {
@@ -320,23 +436,42 @@ impl<'a> Forward<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Fence {
+    mark: char,
+    count: usize,
+}
+
+fn fence_marker(line: &str) -> Option<Fence> {
+    let trimmed = line.trim_start();
+    let mark = trimmed.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let count = trimmed.len() - trimmed.trim_start_matches(mark).len();
+    (count >= 3).then_some(Fence { mark, count })
+}
+
+fn closes_fence(line: &str, fence: Fence) -> bool {
+    let trimmed = line.trim_start();
+    let rest = trimmed.trim_start_matches(fence.mark);
+    trimmed.len() - rest.len() >= fence.count && rest.trim().is_empty()
+}
+
 fn fences(text: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
-    let mut open: Option<usize> = None;
+    let mut open: Option<(usize, Fence)> = None;
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
-        let fence = line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~");
-        match (fence, open) {
-            (true, None) => open = Some(offset),
-            (true, Some(from)) => {
-                out.push(from..offset + line.len());
-                open = None;
+        let end = offset + line.len();
+        open = match open {
+            None => fence_marker(line).map(|fence| (offset, fence)),
+            Some((from, fence)) if closes_fence(line, fence) => {
+                out.push(from..end);
+                None
             }
-            _ => {}
-        }
-        offset += line.len();
+            still_open => still_open,
+        };
+        offset = end;
     }
-    out.extend(open.map(|from| from..text.len()));
+    out.extend(open.map(|(from, _)| from..text.len()));
     out
 }
 
@@ -347,30 +482,41 @@ fn inside(spans: &[Range<usize>], at: usize) -> bool {
 
 fn starts_path(text: &str, at: usize) -> bool {
     let rest = &text[at..];
-    let before = text[..at].chars().next_back();
-    let preceded = before
-        .is_none_or(|c| c.is_whitespace() || LEADING.contains(&c) || matches!(c, '=' | ',' | ';'));
     let shape = (rest.starts_with('/') && !rest.starts_with("//"))
         || is_windows_absolute(rest)
         || rest.starts_with("file:");
-    preceded && shape && !attribute_value(&text[..at])
+    let preceded = || {
+        text[..at].chars().next_back().is_none_or(|c| {
+            c.is_whitespace() || LEADING.contains(&c) || matches!(c, '=' | ',' | ';')
+        })
+    };
+    shape && preceded() && !attribute_value(&text[..at])
 }
 
 fn attribute_value(before: &str) -> bool {
     let name_end = before.trim_end_matches(['"', '\'', '=']);
     let css = before.ends_with("url(") || before.ends_with("url(\"") || before.ends_with("url('");
     let quoted_or_assigned = name_end.len() < before.len();
-    let name: String = name_end
-        .chars()
-        .rev()
-        .take(16)
-        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
+    let name_start = name_end
+        .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        .len();
+    let name = &name_end[name_start..];
     css || (quoted_or_assigned
-        && NOT_A_FILE_ATTRIBUTE.contains(&name.to_ascii_lowercase().as_str()))
+        && NOT_A_FILE_ATTRIBUTE
+            .iter()
+            .any(|attribute| attribute.eq_ignore_ascii_case(name)))
+}
+
+fn path_starts(text: &str) -> Vec<usize> {
+    let b = text.as_bytes();
+    (0..b.len())
+        .filter(|at| {
+            matches!(b[*at], b'/' | b'\\')
+                || b.get(at + 1) == Some(&b':')
+                || b[*at..].starts_with(b"file:")
+        })
+        .filter(|at| text.is_char_boundary(*at) && starts_path(text, *at))
+        .collect()
 }
 
 fn delimited(text: &str, start: usize, end: usize) -> bool {
@@ -380,54 +526,63 @@ fn delimited(text: &str, start: usize, end: usize) -> bool {
 
 fn screenshot_segment(text: &str, start: usize, end: usize) -> bool {
     let path = &text[start..end];
-    let Some(sep) = path.rfind(['/', '\\']) else {
-        return false;
-    };
-    let named = SCREENSHOT_STEMS
-        .iter()
-        .any(|stem| path[sep + 1..].starts_with(&format!("{stem} ")));
-    let another_starts = path[..sep]
-        .char_indices()
-        .any(|(at, c)| c.is_whitespace() && starts_path(text, start + at + c.len_utf8()));
-    named && !another_starts
+    path.rfind(['/', '\\']).is_some_and(|sep| {
+        SCREENSHOT_STEMS.iter().any(|stem| {
+            path[sep + 1..]
+                .strip_prefix(stem)
+                .is_some_and(|rest| rest.starts_with(' '))
+        })
+    })
 }
 
-fn candidate(text: &str, start: usize, end: usize) -> Option<String> {
-    let raw = &text[start..end];
+fn candidate(text: &str, span: Range<usize>, urls: &[Range<usize>]) -> Option<String> {
+    let raw = &text[span.clone()];
     let path = match raw.starts_with("file:") {
         true => file_url(raw)?,
         false => raw.to_string(),
     };
-    (!path.contains("://") && is_image_path(&path)).then_some(path)
+    (!overlaps(urls, &span) && !path.contains("://") && is_image_path(&path)).then_some(path)
 }
 
-fn bare(text: &str, skip: &[Range<usize>], ends: &mut Ends) -> Vec<String> {
-    let mut space = Forward::new(text, char::is_whitespace);
-    let mut newline = Forward::new(text, |c| c == '\n');
-    let mut out = Vec::new();
-    let mut resume = 0;
-    for (at, _) in text.char_indices() {
-        if at < resume || inside(skip, at) || !starts_path(text, at) {
-            continue;
-        }
-        let Some(end) = ends.next(at) else {
-            break;
-        };
-        let spaced = space.next(at).is_some_and(|gap| gap < end);
-        let accepted = match spaced {
-            false => true,
-            true => {
-                end - at <= MAX_SPACED_TARGET
-                    && newline.next(at).is_none_or(|line| line > end)
-                    && (delimited(text, at, end) || screenshot_segment(text, at, end))
-            }
-        };
-        if let Some(path) = accepted.then(|| candidate(text, at, end)).flatten() {
-            out.push(path);
-            resume = end;
-        }
+struct Bare<'a> {
+    text: &'a str,
+    skip: &'a [Range<usize>],
+    urls: &'a [Range<usize>],
+    starts: &'a [usize],
+}
+
+impl Bare<'_> {
+    fn spaced_path(&self, at: usize, end: usize, newline: &mut Forward) -> bool {
+        end - at <= MAX_SPACED_TARGET
+            && newline.next(at).is_none_or(|line| line > end)
+            && !starts_between(self.starts, at, end)
+            && (delimited(self.text, at, end) || screenshot_segment(self.text, at, end))
     }
-    out
+
+    fn paths(&self) -> Vec<(usize, String)> {
+        let mut ends = Ends::new(self.text);
+        let mut space = Forward::new(self.text, char::is_whitespace);
+        let mut newline = Forward::new(self.text, |c| c == '\n');
+        let mut out = Vec::new();
+        let mut resume = 0;
+        for &at in self.starts {
+            if at < resume || inside(self.skip, at) || inside(self.urls, at) {
+                continue;
+            }
+            let Some(end) = ends.next(at) else {
+                break;
+            };
+            let spaced = space.next(at).is_some_and(|gap| gap < end);
+            let path = (!spaced || self.spaced_path(at, end, &mut newline))
+                .then(|| candidate(self.text, at..end, self.urls))
+                .flatten();
+            if !spaced || path.is_some() {
+                resume = end;
+            }
+            out.extend(path.map(|path| (at, path)));
+        }
+        out
+    }
 }
 
 pub fn in_text(text: &str) -> Vec<String> {
@@ -435,23 +590,40 @@ pub fn in_text(text: &str) -> Vec<String> {
         return Vec::new();
     }
     let fenced = fences(text);
-    let mut ends = Ends::new(text);
-    let markdown = markdown_images(text, &mut ends);
-    let kept: Vec<(String, Range<usize>)> = markdown
-        .found
-        .into_iter()
-        .filter(|(_, span)| !inside(&fenced, span.start))
-        .collect();
+    let urls = url_spans(text);
+    let starts = path_starts(text);
+    let images: Vec<(String, Range<usize>)> = Markdown {
+        text,
+        starts: &starts,
+        ends: Ends::new(text),
+        brackets: Forward::new(text, |c| matches!(c, '(' | ')' | '[' | ']' | '<' | '>')),
+    }
+    .images()
+    .into_iter()
+    .filter(|(_, span)| !inside(&fenced, span.start))
+    .collect();
     let mut skip: Vec<Range<usize>> = fenced
         .into_iter()
-        .chain(kept.iter().map(|(_, span)| span.clone()))
+        .chain(images.iter().map(|(_, span)| span.clone()))
         .collect();
     skip.sort_by_key(|span| span.start);
-    let mut ends = Ends::new(text);
+    let bare = Bare {
+        text,
+        skip: &skip,
+        urls: &urls,
+        starts: &starts,
+    }
+    .paths();
+    let mut located: Vec<(usize, String)> = images
+        .into_iter()
+        .map(|(path, span)| (span.start, path))
+        .chain(bare)
+        .collect();
+    located.sort_by_key(|(at, _)| *at);
     let mut seen = HashSet::new();
-    kept.into_iter()
-        .map(|(path, _)| path)
-        .chain(bare(text, &skip, &mut ends))
+    located
+        .into_iter()
+        .map(|(_, path)| path)
         .filter(|path| seen.insert(path.clone()))
         .collect()
 }
