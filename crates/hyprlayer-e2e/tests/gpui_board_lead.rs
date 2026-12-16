@@ -406,7 +406,6 @@ fn gpui_board_lead() {
         clicked && seeded && tab_set(&d) == [agent_tab()],
         json!({ "tabs": tab_set(&d) }),
     );
-    // The Lead Engineer row is the way back to the board; the tile would fold the panel.
     let row = format!("projects-lead:{project}");
     shell.click(&row);
     shell.wait(SETTLE, |d| painted(d, "lead-dock"));
@@ -635,7 +634,6 @@ fn gpui_board_lead() {
 
     j.step("the Lead waiting on a question about nothing on the board shows as its own card in Waiting");
     goal_stub::control(&sandbox, "ask-question", "");
-    // The Lead Engineer row is the way back to the board; the tile would fold the panel.
     let row = format!("projects-lead:{project}");
     shell.click(&row);
     shell.wait(SETTLE, |d| painted(d, "lead-dock"));

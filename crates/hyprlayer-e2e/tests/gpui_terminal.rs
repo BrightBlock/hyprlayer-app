@@ -406,8 +406,7 @@ fn lc_vars() -> Vec<std::ffi::OsString> {
         .collect()
 }
 
-/// The IME step's shell echoes UTF-8 only under a UTF-8 locale, and the desktop forwards its own
-/// LANG and LC_* to PTYs: a caller with any other locale reruns this test in a child that has it.
+/// WHY: the desktop forwards its LANG and LC_* to PTYs, and the IME step's shell echoes UTF-8 only under a UTF-8 locale.
 fn rerun_under_utf8() -> bool {
     if std::env::var("LANG").as_deref() == Ok(UTF8) && lc_vars().is_empty() {
         return false;
@@ -1643,7 +1642,7 @@ while :; do sleep 600 & wait $!; done
     j.step(
         "scripts.run opens the dock on Run and starts it; the bar, the tab and the port show it",
     );
-    // Off macOS the focused shell takes ctrl+r (reverse search); Run/Stop stands in.
+    // WHY: off macOS the focused shell takes ctrl+r (reverse search), so Run/Stop stands in.
     let run_or_stop = |cx: &mut TestAppContext| {
         if cfg!(target_os = "macos") {
             chord(cx, any, "scripts.run");

@@ -336,8 +336,6 @@ async fn agent_control_read() {
         roles == ["user", "assistant"] && text(&turns, "/1/text") == "counter is 1",
         json!({ "roles": roles, "reply": text(&turns, "/1/text") }),
     );
-    // read_terminal reads the screen as drawn, and the stub repaints its box after each line, so the
-    // line is checked while it still sits in the input box, then sent.
     c.terminal_write(pty.clone(), keystrokes("hello-from-the-desktop"))
         .await
         .expect("terminal_write");

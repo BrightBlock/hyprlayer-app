@@ -1,6 +1,3 @@
-//! The GitHub release body for a desktop release: changelog.json's summary, how to
-//! upgrade and install, then its improvements and fixes (an entry from before the split lists its notes).
-
 use crate::names::Names;
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
@@ -22,7 +19,6 @@ fn list(entry: Option<&Value>, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The body's `## <title>` sections: Improvements and Fixes, or one Changes for an unsplit entry.
 fn sections(entry: Option<&Value>) -> Vec<(&'static str, Vec<String>)> {
     let split = [
         ("Improvements", list(entry, "improvements")),

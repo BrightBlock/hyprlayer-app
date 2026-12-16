@@ -86,7 +86,6 @@ async fn pty_ask_cancelled() {
 
         let stopped = mcp.call("stop_agent", json!({ "terminal_id": term })).await;
         let idled = reaches(&c, &ws, &term, "idle").await;
-        // The ask's held hook ends once the agent stops asking; it is the ask's, not a new hook.
         let released = eventually(IO, all_released).await;
         let last_hook = lines(&hooks)
             .into_iter()
@@ -139,7 +138,6 @@ async fn pty_ask_cancelled() {
     let answers = hook_count("PostToolUse exit=0");
     type_line(&c, &term, "ran").await;
     let answered = eventually(IO, || hook_count("PostToolUse exit=0") == answers + 1).await;
-    // The second ask's hook runs beside the first answer's, so its fold may land just after it.
     let after_one = reaches(&c, &ws, &term, "awaiting_permission").await;
     type_line(&c, &term, "ran").await;
     let after_both = reaches(&c, &ws, &term, "working").await;

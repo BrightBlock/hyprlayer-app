@@ -69,7 +69,6 @@ impl Cmd {
         self
     }
 
-    /// Leaves `key` out of its environment, whatever xtask's own has.
     pub fn env_remove(mut self, key: impl Into<String>) -> Self {
         self.removed.push(key.into());
         self

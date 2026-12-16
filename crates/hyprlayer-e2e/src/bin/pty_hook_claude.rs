@@ -103,8 +103,7 @@ fn main() -> io::Result<()> {
             status.code().unwrap_or(-1)
         )
     };
-    // claude keeps its dialog up while a PermissionRequest hook runs, and hyprlayer holds that hook
-    // open for a spawner's decision, so it runs beside the prompt and logs its exit once it ends.
+    // WHY: hyprlayer holds a PermissionRequest hook open until a spawner decides, so waiting on it here would freeze the stub.
     let hook = |event: &str, mut payload: Value| -> io::Result<()> {
         let Some(command) = settings["hooks"][event][0]["hooks"][0]["command"].as_str() else {
             return Ok(());

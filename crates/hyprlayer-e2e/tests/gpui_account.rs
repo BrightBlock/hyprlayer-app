@@ -243,7 +243,6 @@ fn gpui_account() {
     );
 
     j.step("app chords run while the popover holds focus");
-    // The panel chord acts only on a project page, the one with a panel.
     shell.click(&format!("projects:{project}"));
     shell.wait(PAINT, |d| route(d) == "board");
     let before = sidebar(&shell.dump());
