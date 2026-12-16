@@ -20,7 +20,6 @@ const RC1: &str = "1.4.0-rc.1";
 const RC2: &str = "1.4.0-rc.2";
 const FINAL: &str = "1.4.0";
 
-/// More notes than the card shows, so See all changes has something to add, split so About groups them.
 fn rc1() -> Release {
     release_split(
         RC1,

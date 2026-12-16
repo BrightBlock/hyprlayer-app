@@ -155,7 +155,6 @@ fn gpui_quick_settings() {
     let (ready, _) = shell.wait(SETTLE, |d| {
         d["connection"]["state"] == json!("connected") && painted(d, GEAR)
     });
-    // The panel chord below acts only on a project page, the one with a panel.
     shell.click(&format!("projects:{project}"));
     let ready = ready && shell.wait(PAINT, |d| page(d) == "board").0;
     let hovered = {
@@ -489,7 +488,6 @@ fn gpui_quick_settings() {
     shell.wait(PAINT, |d| !painted(d, "release-notes"));
 
     j.step("a drawer opened over the popover takes Escape first");
-    // A project page, since only one keeps a projects drawer, and compact, where the panel is one.
     shell.click(&format!("projects:{project}"));
     let on_project = shell.wait(PAINT, |d| page(d) == "board").0;
     let was = shell.bounds().size;

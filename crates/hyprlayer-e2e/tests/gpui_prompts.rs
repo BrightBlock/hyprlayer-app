@@ -26,8 +26,6 @@ fn library(dump: &Value) -> &Value {
     &dump["shell"]["workshop"]["view"]
 }
 
-/// The section reopens on Commit, whose name isn't a field, so a click before the custom
-/// prompt's editor paints lands on the old frame.
 fn custom_painted(dump: &Value, id: &str) -> bool {
     library(dump)["selected"] == json!(id) && painted(dump, "prompt-editor:name")
 }

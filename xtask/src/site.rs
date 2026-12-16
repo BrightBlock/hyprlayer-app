@@ -146,7 +146,6 @@ pub fn clone(repo: &str, dir: &Path, full: bool) -> Result<()> {
     cmd.run()
 }
 
-/// Chrome or Chromium for the card: CHROME, one on PATH, or macOS's own app.
 fn chrome() -> Option<String> {
     let mac = [
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -166,10 +165,6 @@ fn chrome() -> Option<String> {
         })
 }
 
-/// The stable release's link-preview card, `public/og/releases/<version>.png`, rendered in the website clone by
-/// its own `scripts/og/release-card.sh`, so it ships in the same push as the page. A card already there is kept,
-/// so a re-run commits nothing new. Without a browser, or if the render fails, it warns and the page falls back
-/// to the site's default image.
 pub fn release_card(site: &Path, version: &str, headline: &str, accent: &str) {
     let card = site.join(format!("public/og/releases/{version}.png"));
     let script = site.join("scripts/og/release-card.sh");

@@ -18,11 +18,11 @@ use crate::shell::{self, Command, Item, KEYWORDS, Part, Script, Simple, Word, is
 
 /// A slow or hung server must never stall the agent's turn.
 const REPORT_BUDGET: Duration = Duration::from_millis(500);
-/// The opencode plugin reports beside its TUI, which never waits on it, and kills a hook after 5 s.
+// WHY: the opencode plugin reports beside its TUI and kills a hook after 5 s.
 const PLUGIN_REPORT_BUDGET: Duration = Duration::from_secs(4);
 /// Leaves 30 s of claude's 120 s `WorktreeCreate` timeout for the local fallback.
 const CREATE_BUDGET: Duration = Duration::from_secs(90);
-/// Above the server's hold limit and below the hook timeout claude's settings give it.
+// WHY: above the server's hold limit and below claude's own hook timeout.
 const HOLD_BUDGET: Duration = Duration::from_secs(595);
 const PROMPT_BYTES: usize = 2 * 1024;
 /// The server keeps a reply whole for `wait_agent` and cuts its own copy for lists and desktops.
@@ -110,7 +110,7 @@ pub async fn run_hook(engine: HookEngine, event: Option<String>) -> i32 {
         .await
         .unwrap_or(false);
     ack();
-    // The opencode plugin sends the report again: a lost turn end would leave the agent working.
+    // WHY: the opencode plugin resends an unlanded report: a lost turn end strands the agent working.
     match (engine, landed) {
         (HookEngine::Opencode, false) => 1,
         _ => 0,
@@ -125,18 +125,14 @@ async fn report(socket: PathBuf, token: String, signal: AgentSignal) -> bool {
     client.report_agent_signal(token, signal).await.is_ok()
 }
 
-/// How an engine's permission hook hands back a spawner's decision; `None` for an event whose
-/// hook can't decide its ask, which the server only folds.
 fn decision_format(engine: HookEngine, event: &str) -> Option<fn(&PermissionDecision) -> String> {
     match (engine, event) {
         (HookEngine::Claude, "PermissionRequest") => Some(claude_decision),
-        // The plugin replies with it through `api.permission.reply`, as the TUI's dialog would.
         (HookEngine::Opencode, "PermissionRequest") => Some(opencode_decision),
         _ => None,
     }
 }
 
-/// What a held ask asks for, as its hook's payload carries it.
 fn held_input(engine: HookEngine, payload: &Value) -> Option<Value> {
     match engine {
         HookEngine::Opencode => {
@@ -170,8 +166,6 @@ fn claude_decision(decision: &PermissionDecision) -> String {
     .to_string()
 }
 
-/// Reports a permission ask and waits for a spawner's decision on it; `None` leaves the dialog
-/// to whoever answers it on screen.
 async fn hold(
     socket: PathBuf,
     token: String,
@@ -598,8 +592,6 @@ fn trim_opencode(raw: &[u8]) -> Option<AgentSignal> {
             ..signal("StopFailure")
         }),
         "session.execution.interrupted" => Some(signal("Interrupt")),
-        // The plugin's backstop: opencode's own session status says the run is over, and no turn
-        // end may have reached the server. A Stop on an idle agent changes nothing.
         "hyprlayer.idle" => Some(signal("Stop")),
         _ if outside_run => None,
         "session.tool.called" | "session.tool.success" | "session.tool.failed" => {

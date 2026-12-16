@@ -64,7 +64,6 @@ pub struct TabSpec {
     pub session: Option<String>,
 }
 
-/// Per-tab overrides over the session row and Settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Picks {
@@ -359,8 +358,6 @@ pub struct WsTabs {
     pub focused: u32,
     /// Newest first; `tab.reopen` takes the front.
     pub archived: Vec<Archived>,
-    /// Sessions and PTYs whose tab was closed here so a later seed leaves them closed
-    /// never-reseeded tab state does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dismissed: Vec<String>,
 }

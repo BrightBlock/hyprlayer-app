@@ -1,7 +1,3 @@
-//! The `doc` tab (`DocPreviewTab`): a thoughts doc or a project memory file, rendered read-only. A
-//! thoughts doc's Edit opens the shared text editor; a memory file's Edit uses a local draft, saved
-//! with `save_project_memory_file` against the mtime it was read at.
-
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -474,7 +470,6 @@ impl DocPreviewTab {
                         .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)))
                         .child(icon(Key::Edit, Size::Sm)),
                 );
-                // No extra button for a thoughts doc, so this control must not size the row.
                 vec![match doc {
                     true => div()
                         .h_0()

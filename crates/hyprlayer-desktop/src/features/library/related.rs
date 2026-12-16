@@ -514,7 +514,6 @@ impl DocDetail {
                             }))
                             .child(div().flex_1().min_w_0().truncate().child(title))
                             .child(
-                                // Truncate so a long path stays within the row.
                                 div()
                                     .flex_none()
                                     .truncate()

@@ -352,7 +352,6 @@ pub(super) struct HyprlayerCard {
     editing: bool,
     /// The app Edit config last opened in, for its tooltip.
     picked: Option<String>,
-    /// The last Copy, Reveal or Edit failure, kept for diagnostics and state dumps.
     failed: Option<String>,
 }
 
@@ -1271,7 +1270,6 @@ fn missing_row(path: &str, cx: &App) -> Div {
     )
 }
 
-/// A row button's tooltip label.
 fn titled(el: gpui::Stateful<Div>, title: String) -> gpui::Stateful<Div> {
     let title: SharedString = title.into();
     el.tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
@@ -1514,7 +1512,6 @@ impl HyprlayerCard {
         cx.notify();
     }
 
-    /// Runs `effect`; logs and records any failure for diagnostics.
     fn attempt(&mut self, effect: Effect, cx: &mut Context<Self>) {
         self.failed = effects::try_run(effect, cx)
             .err()

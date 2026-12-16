@@ -50,7 +50,6 @@ mod unix {
     const UPDATE_WAIT: Duration = Duration::from_secs(600);
     const REVIEW_POLL: Duration = Duration::from_millis(100);
     const REVIEW_SETTLE: Duration = Duration::from_secs(1);
-    /// How long a finished turn waits for its `Stop` hook before the app-server's word ends it.
     const TURN_HOOK_WAIT: Duration = Duration::from_secs(5);
     const REVIEW_ESCS: u32 = 3;
     /// Its key hints close the bottom pane, a footer row or two at most below them.
@@ -97,13 +96,9 @@ mod unix {
         changing: tokio::sync::Mutex<()>,
     }
 
-    /// An approval request as the app-server sent it to every client.
     struct Approval {
-        /// The JSON-RPC id, as it must go back in a reply.
         id: Value,
-        /// The ask it arrived in; `None` when the agent wasn't known to be asking.
         ask: Option<u64>,
-        /// The hold a spawner decides it through; `None` for one only the user may grant.
         hold: Option<String>,
     }
 
@@ -126,7 +121,6 @@ mod unix {
         mode_reported: bool,
         /// What the bar changed; a thread change is the thread's alone, so a new one takes them again.
         picked: Picks,
-        /// Approval requests the TUI holds open, by request id, oldest first.
         approvals: Vec<Approval>,
     }
 
@@ -483,8 +477,7 @@ mod unix {
                         let _ = waiter.send(reply);
                     }
                 }
-                // Approvals fan out to every client: the TUI's person answers them, or a spawner
-                // through `answer_approval`, and the first reply resolves both.
+                // WHY: the app-server sends approvals to every client; the first reply settles them.
                 (Some(id), Some(method)) => {
                     let params = message.get("params").unwrap_or(&Value::Null);
                     self.requested(id, method, params);
@@ -610,12 +603,10 @@ mod unix {
             });
         }
 
-        /// Holds an approval for a spawner, as a permission hook holds claude's: its decision goes
-        /// back as the reply the TUI's dialog would send, and the app-server then closes the dialog.
         fn hold(self: &Arc<Self>, id: &Value, method: &str, params: &Value) -> Option<String> {
             let (tool, input) = approval_input(method, params)?;
             let agents = self.agents.upgrade()?;
-            // No target: `serverRequest/resolved` lets this hold go, not the call's `PostToolUse`.
+            // WHY: `serverRequest/resolved` lets this hold go, not the call's `PostToolUse`.
             let (hold, decided) =
                 agents.hold_permission(&self.terminal_id, tool.into(), None, input)?;
             let (remote, id, held) = (Arc::downgrade(self), id.clone(), hold.clone());
@@ -1020,9 +1011,6 @@ mod unix {
         }
     }
 
-    /// What an approval asks, as a hold shows it. A permissions request widens the sandbox and a
-    /// file change with a `grantRoot` opens a folder for the session: grants only the user gives,
-    /// so neither is held.
     fn approval_input(method: &str, params: &Value) -> Option<(&'static str, Value)> {
         let field = |key: &str| params.get(key).cloned().unwrap_or(Value::Null);
         match method {

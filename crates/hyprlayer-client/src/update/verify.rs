@@ -1,6 +1,3 @@
-//! Minisign verification for Hyprlayer's update feed: the public key and signature are each
-//! base64 of the text minisign writes, matching `cargo xtask sign-updater`.
-
 use base64::Engine as _;
 use minisign_verify::{PublicKey, Signature};
 

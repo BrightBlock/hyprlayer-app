@@ -419,7 +419,6 @@ impl Composer {
             None if self.question.is_some() => self.question = None,
             _ => {}
         }
-        // Clear hover state when the stack hides so stale hover does not linger.
         if self.history(cx).is_none() {
             self.hovered = None;
         }

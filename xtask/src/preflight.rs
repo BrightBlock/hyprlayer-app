@@ -506,7 +506,6 @@ fn check_changelog(ctx: &Ctx) -> Check {
     }
 }
 
-/// The fix when claude is not found: neither on PATH nor in ~/.local/bin, the two places the cut looks.
 fn claude_fix() -> String {
     "write the entry in changelog.json, or install claude (the cut looks on PATH and in ~/.local/bin/claude)".into()
 }

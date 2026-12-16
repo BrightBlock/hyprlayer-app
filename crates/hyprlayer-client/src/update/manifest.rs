@@ -1,6 +1,3 @@
-//! Hyprlayer's update manifest format (`latest.json` and `rc.json`). The `linux-*` keys carry
-//! only a URL: a package is never installed from here, only named in the command the card shows.
-
 use std::collections::BTreeMap;
 
 use semver::Version;

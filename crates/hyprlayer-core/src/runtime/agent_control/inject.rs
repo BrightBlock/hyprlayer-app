@@ -43,8 +43,6 @@ pub const CODEX_LEAD_MIN: [u64; 3] = [0, 174, 0];
 const HOOK_TIMEOUT_SECS: u32 = 5;
 /// Above the face's 90 s budget for the server's create plus its local fallback.
 const WORKTREE_CREATE_TIMEOUT_SECS: u32 = 120;
-/// The hook holds claude's permission ask open for a spawner's decision; claude keeps its dialog
-/// up meanwhile, and a person's answer there moves on at once.
 const PERMISSION_HOLD_TIMEOUT_SECS: u32 = 600;
 
 const MCP_SERVER: &str = "hyprlayer";
@@ -414,7 +412,6 @@ pub fn antigravity_settings(
         }),
     );
     obj.insert("permissions".into(), serde_json::Value::Object(permissions));
-    // Its feedback survey covers the input box, and no one is there to fill it in.
     obj.insert("showFeedbackSurvey".into(), false.into());
 
     if !bypass {

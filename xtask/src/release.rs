@@ -30,7 +30,6 @@ pub struct Options {
     pub yes: bool,
     pub smoke: bool,
     pub rebuild: bool,
-    /// Posts a stable release to Discord once the website serves its page.
     pub announce: bool,
 }
 
@@ -447,7 +446,6 @@ fn cut(config: &Config, opts: &Options, bump: &str, timer: &mut Timer) -> Result
         crate::changelog::Prepared::Draft(entry) => Some(entry),
         crate::changelog::Prepared::InTree => None,
     };
-    // A draft goes into changelog.json only here, so a run that stops earlier leaves the tree as it found it.
     let changelog_before = drafted
         .map(|_| std::fs::read(root.join("changelog.json")))
         .transpose()?;
@@ -824,7 +822,6 @@ fn publish_phases(
     step(t, Phase::Packages, timer, |_| {
         publish::publish_packages(&release)
     })?;
-    // Last, and never failing the publish: a post that did not go out prints its text to paste.
     if opts.announce && !version.is_rc() {
         timer.begin("Discord announcement");
         if let Err(e) = crate::announce::run(root, &release.work, &version) {

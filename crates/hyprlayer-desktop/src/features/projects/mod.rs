@@ -121,7 +121,6 @@ pub struct Sidebar {
     avatars: HashMap<String, (RepoAvatar, Subscription)>,
     props: SidebarProps,
     renders: u64,
-    /// The rail tile under the pointer, whose tooltip shows beside it.
     hovered_tile: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
@@ -167,7 +166,6 @@ enum PanelRow {
         depth: usize,
         children: usize,
     },
-    /// The project has no workstreams yet.
     Hint,
 }
 
@@ -222,24 +220,19 @@ fn tree<'a>(
     out
 }
 
-/// A rail tile's slot: the rail's full width, one tile tall, with the pill against its left edge.
 const SLOT_H: f32 = 40.0;
 const TILE: f32 = 40.0;
 const TILE_RADIUS: f32 = 10.0;
-/// The Discord-style corner where the panel box meets the rail.
 pub const BOX_RADIUS: f32 = 12.0;
 const PANEL_ROW_H: f32 = 32.0;
 
-/// What a rail tile shows besides its picture.
 #[derive(Clone, Copy, PartialEq)]
 enum TileState {
     Rest,
-    /// Something runs or failed in a project that isn't shown.
     Activity,
     Active,
 }
 
-/// A 2px ring drawn as an unblurred spread shadow, as the design's `box-shadow: 0 0 0 2px`.
 fn ring(color: Hsla) -> Vec<BoxShadow> {
     vec![BoxShadow {
         color,
@@ -250,9 +243,6 @@ fn ring(color: Hsla) -> Vec<BoxShadow> {
     }]
 }
 
-/// The pill flush to the rail's left edge, centred on the tile: 32 active, 8 for activity, 16 on
-/// hover of a tile that isn't active. A hover style can't change layout, so the hover pill is laid
-/// out at 16 and only shown on hover.
 fn rail_pills(group: SharedString, state: TileState, t: Tokens) -> Vec<Div> {
     let pill = |height: f32| {
         div()
@@ -274,8 +264,6 @@ fn rail_pills(group: SharedString, state: TileState, t: Tokens) -> Vec<Div> {
     }
 }
 
-/// One rail slot: the pill, the 40px rounded-square tile, its hover ring and its tooltip. The
-/// active tile has no ring: its pill marks it.
 fn rail_slot<E: IntoElement>(
     id: SharedString,
     title: SharedString,
@@ -328,14 +316,12 @@ fn rail_slot<E: IntoElement>(
         )
 }
 
-/// What a rail slot needs for its tooltip: the hovered tile, and where to say a tile is.
 #[derive(Clone)]
 struct RailHover {
     hovered: Option<SharedString>,
     sidebar: WeakEntity<Sidebar>,
 }
 
-/// The needs-you count on a project tile, in the warn amber, cut out of the rail by its border.
 fn needs_badge(count: usize, t: Tokens) -> Div {
     div()
         .absolute()
@@ -547,7 +533,6 @@ impl Sidebar {
     }
 
     /// A project's owner avatar, read once per owner however many rows show it.
-    /// The title strip's project: its name and its picture at `size`, the rail tile's look scaled.
     pub(crate) fn title_project(
         &self,
         path: &str,
@@ -585,8 +570,6 @@ impl Sidebar {
             .and_then(|n| n.read(cx).row_activity(workstream, cx))
     }
 
-    /// The selected project's workstream panel. Docked, it is the left of the box the page shares,
-    /// with its rounded corner against the rail; in the compact drawer it is a plain column.
     pub(crate) fn render_panel(
         &mut self,
         width: f32,
@@ -730,7 +713,6 @@ impl Sidebar {
             .into_any_element()
     }
 
-    /// The 40px header: the project's name, whose ▾ opens its actions, and + for a workstream.
     fn panel_header(&self, project: Option<&ProjectView>, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let row = div()
@@ -813,7 +795,6 @@ impl Sidebar {
         .into_any_element()
     }
 
-    /// The Lead row, then the project's workstreams as a tree; pinned trees come first, in pin order.
     fn build_panel_rows(
         &self,
         path: &str,
@@ -915,7 +896,6 @@ impl Sidebar {
         }
     }
 
-    /// The project's Lead: its board and chat, the route with no workstream.
     fn render_lead_row(&mut self, project: &ProjectView, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let path = project.path.clone();
@@ -923,7 +903,6 @@ impl Sidebar {
             && self.props.route.item().is_none();
         let key = format!("projects-lead:{path}");
         let nav = self.nav.clone();
-        // The rail's needs-you count takes in the Lead's own workstream, so its row shows it too.
         let needs = (self.lead_for(&path, cx).and_then(|l| l.workstream_id))
             .is_some_and(|ws| self.activity(&ws, cx) == Some(Activity::NeedsYou));
         let needs_dot = needs.then(|| {
@@ -1032,7 +1011,6 @@ impl Sidebar {
                     .child(if archiving {
                         Navigation::archiving_mark(format!("archiving:{id}"), &t)
                     } else {
-                        // Folded, it speaks for its hidden children that need you too.
                         let activity = match collapsed && hidden_needs {
                             true => Some(Activity::NeedsYou),
                             false => self.activity(&id, cx),
@@ -1129,7 +1107,6 @@ impl Sidebar {
     }
 }
 
-/// A 32px panel row: selected rows fill and carry the 3px accent bar.
 fn panel_row(id: SharedString, active: bool, t: Tokens) -> Stateful<Div> {
     div()
         .id(id)
@@ -1165,8 +1142,6 @@ fn panel_row(id: SharedString, active: bool, t: Tokens) -> Stateful<Div> {
         )
 }
 
-/// The project tree with each pinned root's subtree moved to the top, in pin order; a pinned
-/// child stays under its parent.
 fn pinned_first<'a>(
     ordered: Vec<(usize, &'a WorkstreamView)>,
     pins: &[String],
@@ -1191,7 +1166,6 @@ fn pinned_first<'a>(
     trees.into_iter().flatten().collect()
 }
 
-/// A project's actions, for the panel header's ▾ and the rail tile's context menu.
 fn project_menu(
     menu: PopupMenu,
     nav: &WeakEntity<Navigation>,
@@ -1233,7 +1207,6 @@ fn project_menu(
     )
 }
 
-/// A project tile's picture: the owner's avatar inset in the tile, else its letter filling it.
 fn tile_picture(project: &ProjectView, source: Option<Arc<Image>>, t: Tokens) -> AnyElement {
     match source {
         Some(_) => avatar(
@@ -1258,7 +1231,6 @@ fn tile_picture(project: &ProjectView, source: Option<Arc<Image>>, t: Tokens) ->
 }
 
 impl Sidebar {
-    /// A tile the pointer entered or left; leaving one never clears another's.
     fn hover_tile(&mut self, key: &SharedString, on: bool, cx: &mut Context<Self>) {
         let next = match on {
             true => Some(key.clone()),
@@ -1270,7 +1242,6 @@ impl Sidebar {
         }
     }
 
-    /// The far-left rail: the mark (Home), a project tile each, then add-project and Library.
     fn render_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let hover = RailHover {
@@ -1365,7 +1336,6 @@ impl Sidebar {
                     }
                     _ => project.mapped_name.clone(),
                 };
-                // Discord's tooltip leads with the server's badge; ours says git or plain folder.
                 let glyph = match project.source {
                     ProjectSource::Folder => Key::Folder,
                     _ => Key::Branch,
@@ -1404,7 +1374,6 @@ impl Sidebar {
                     t,
                     |tile| {
                         let nav = nav.clone();
-                        // A light disc with a dark plus, on the plain tile.
                         tile.on_click(move |_, window, cx| {
                             let _ = nav.update(cx, |this, cx| {
                                 this.add_project(Mode::Clone, None, window, cx)
@@ -1480,7 +1449,6 @@ impl Sidebar {
                         .flex_col()
                         .items_center()
                         .gap(zpx(8.0))
-                        // Room for the last tile's badge, which hangs below it.
                         .pb(zpx(8.0))
                         .children(tiles),
                 )
@@ -1512,8 +1480,6 @@ impl Render for Sidebar {
 }
 
 impl Navigation {
-    /// A rail tile's click: [`Self::show_project`], except that the selected project's tile
-    /// folds or unfolds its panel instead, or opens and closes its drawer when compact.
     pub fn open_project(&mut self, path: &str, cx: &mut Context<Self>) {
         if self.route.project_path() == Some(path) {
             return self.toggle_project_sidebar(cx);
@@ -1521,8 +1487,6 @@ impl Navigation {
         self.show_project(path, cx);
     }
 
-    /// The project at the workstream it last showed, else its Lead, with its panel shown, even
-    /// when it is the selected project: the tile menu's Open.
     pub fn show_project(&mut self, path: &str, cx: &mut Context<Self>) {
         let docked = !self.compact();
         let last = (self.last_items.get(path).cloned().flatten()).filter(|id| {
@@ -1534,7 +1498,6 @@ impl Navigation {
             None => Route::project(path),
         };
         self.go(route, cx);
-        // Compact, the panel is a drawer, so the tile opens that.
         if self.compact() && self.route.project_path().is_some() {
             self.set_drawer(Some(Drawer::Project));
         }
@@ -1544,7 +1507,6 @@ impl Navigation {
         cx.emit(NavEvent::ProjectClicked(path.to_string()));
     }
 
-    /// The panel's Lead Engineer row: the project's board, where its Lead's dock sits.
     pub fn open_lead(&mut self, path: &str, cx: &mut Context<Self>) {
         self.go(Route::project(path), cx);
         cx.emit(NavEvent::ProjectClicked(path.to_string()));
@@ -1605,13 +1567,11 @@ impl Navigation {
 }
 
 /// `ActivityDot idle="dot"`'s colour.
-/// A row's activity dot, pulsing while its agent runs.
 fn activity_dot(key: String, activity: Option<Activity>, t: &Tokens) -> AnyElement {
     let fill = activity_fill(activity, t);
     dot::pulsing(key, 6.0, fill, activity.is_some_and(Activity::running))
 }
 
-/// Whether `w` sits anywhere under `ancestor`, by parent links (a cycle ends the walk).
 fn descends_from(w: &WorkstreamView, ancestor: &str, all: &[WorkstreamView]) -> bool {
     let parent_of = |id: &str| {
         all.iter()

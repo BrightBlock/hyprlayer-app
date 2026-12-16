@@ -342,8 +342,7 @@ pub fn open(nav: &mut Navigation, window: &mut Window, cx: &mut Context<Navigati
             .h(zpx(600.0))
             .rounded(zpx(5.0))
             .bg(tokens(cx).panel)
-            // `content`, not `child`: children sit in a scroll box that lets a long list grow the
-            // panel, so only the inner list scrolls.
+            // WHY: `child` sits in a scroll box a long list grows; `content` keeps the scroll in the list.
             .content({
                 let view = view.clone();
                 move |content, _, _| content.min_h_0().child(view.clone())

@@ -16,7 +16,6 @@ pub fn sound(cx: &mut App) {
     }
 }
 
-/// `dispatch`: emits nothing before settings have loaded.
 pub fn dispatch(
     settings: Option<&AppSettings>,
     title: String,

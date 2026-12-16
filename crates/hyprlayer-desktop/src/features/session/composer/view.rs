@@ -252,7 +252,6 @@ impl Render for Composer {
                 .children(files)
         });
         let paste = cx.weak_entity();
-        // Composer body uses a 20px line height across text sizes.
         let input = Textarea::new(&self.input)
             .appearance(false)
             .bordered(false)
@@ -520,7 +519,6 @@ impl Render for Composer {
                                         .relative()
                                         .flex_1()
                                         .min_w_0()
-                                        // The textarea pads 10/8 itself; add 2px for 12/10 inner padding.
                                         .px(zpx(2.))
                                         .py(zpx(2.))
                                         .typed(Type::Body)

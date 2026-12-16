@@ -1356,8 +1356,6 @@ impl Waiter {
         true
     }
 
-    /// A turn end is told once, however many paths deliver it: a wait that returned it, or a
-    /// notice already sent for it, spends it.
     fn claimed(&self, rt: &HyprlayerRuntime) -> bool {
         let claimed = self
             .notice_guard

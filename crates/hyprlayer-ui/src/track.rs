@@ -262,9 +262,6 @@ pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> A
 
 const BESIDE_GAP: f32 = 12.0;
 
-/// Discord's server tooltip: beside its trigger, centred on it, an optional glyph and then the
-/// text in semibold. The caller shows it while its trigger is hovered, from the trigger's
-/// `.relative()` wrapper.
 pub fn beside_tip(
     key: Option<crate::icon::Key>,
     text: impl Into<SharedString>,

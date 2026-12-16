@@ -14,7 +14,6 @@ impl System {
         let conn = self.connection.read(cx);
         let config = conn.config().clone();
         let client = conn.client();
-        // Connection state labels printed in diagnostics reports.
         let (state, error) = match conn.status() {
             Status::Connected { .. } => ("Connected", None),
             Status::Lost { error } => ("Lost", error.clone()),

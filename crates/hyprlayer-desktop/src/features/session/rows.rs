@@ -35,8 +35,6 @@ pub struct Ctx<'a> {
     pub busy: bool,
     pub naming: Naming<'a>,
     pub harness_label: &'a str,
-    /// The item whose sign-in or failed-start card is open (`store::open_auth_prompt`,
-    /// `store::open_failed_start`), which shows Retry.
     pub auth_open: Option<&'a str>,
     /// A compaction is running: its pending line ends the transcript.
     pub compacting: bool,

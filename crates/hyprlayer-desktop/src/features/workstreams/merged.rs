@@ -9,8 +9,6 @@ use hyprlayer_core::pr::{PrLookup, PrState};
 use crate::features::review::flow::{PrQuery, pr_query};
 use crate::navigation::Navigation;
 
-/// Only an archive that went through holds off another: a
-/// failed one is tried again on a later read of the PR.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Attempt {
     Running,

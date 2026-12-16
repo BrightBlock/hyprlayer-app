@@ -461,6 +461,7 @@ pub fn affected(root: &Path) -> Result<()> {
 /// Every lint: no unit tests, the private names, the E2E affected map, then the server compat check.
 pub fn run(root: &Path) -> Result<()> {
     crate::unit_tests::check(root)?;
+    crate::comments::check(root, None)?;
     private(root)?;
     affected(root)?;
     crate::compat::require(root)

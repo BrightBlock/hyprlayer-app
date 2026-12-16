@@ -26,7 +26,6 @@ pub(crate) struct LeadLaunch {
     pub restart_asked: bool,
 }
 
-/// Harnesses of one session that exited before they came up, in a row, and when the last did.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct StartCrashes {
     pub count: u32,
@@ -37,7 +36,6 @@ pub(crate) struct StartCrashes {
 pub struct SessionRegistry {
     live: Mutex<HashMap<String, LiveSession>>,
     op_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    /// Kept past the harness's exit, unlike `live`: the next launch reads it.
     start_crashes: Mutex<HashMap<String, StartCrashes>>,
 }
 
@@ -148,7 +146,6 @@ impl SessionRegistry {
         self.op_locks.lock().await.remove(id);
     }
 
-    /// Counts a harness that exited before it came up; returns how many have in a row.
     pub(crate) async fn crashed_at_start(&self, id: &str) -> u32 {
         let mut crashes = self.start_crashes.lock().await;
         let entry = crashes.entry(id.to_string()).or_insert(StartCrashes {
@@ -164,7 +161,6 @@ impl SessionRegistry {
         self.start_crashes.lock().await.get(id).copied()
     }
 
-    /// The harness came up, or someone asked for it again.
     pub(crate) async fn forget_start_crashes(&self, id: &str) {
         self.start_crashes.lock().await.remove(id);
     }

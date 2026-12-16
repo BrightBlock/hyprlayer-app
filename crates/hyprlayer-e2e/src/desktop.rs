@@ -49,7 +49,6 @@ pub fn release(version: &str, summary: &str, notes: &[&str]) -> Release {
     }
 }
 
-/// A release whose notes are split into improvements and fixes; `notes` holds both, as the changelog does.
 pub fn release_split(
     version: &str,
     summary: &str,

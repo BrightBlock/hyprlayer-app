@@ -1,8 +1,3 @@
-//! `cargo xtask dev-install`: builds "Hyprlayer Dev" from origin/main (or --ref) in a throwaway clone under the
-//! cache dir and installs it beside the released app, under its own identifier. It is a build without the
-//! packaged feature, so it never checks for updates. Every name comes from packaging/desktop/names.dev.env at the
-//! built commit; a manifest lists what it installed, so --uninstall needs no checkout.
-
 use crate::cmd::{Cmd, dry_run};
 use crate::config::{env, home};
 use crate::files;
@@ -12,7 +7,6 @@ use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
 const ORIGIN_SLUG: &str = "BrightBlock/hyprlayer-app";
-/// The dev install's profile, which names.dev.env must pin.
 const APP_ID: &str = "ai.brightblock.hyprlayer.main";
 const LINUX_TRIPLE: &str = "x86_64-unknown-linux-gnu";
 const WINDOWS_TRIPLE: &str = "x86_64-pc-windows-msvc";
@@ -69,13 +63,11 @@ fn env_path(name: &str) -> Option<PathBuf> {
     env(name).map(PathBuf::from)
 }
 
-/// Where everything lives on this machine, for this run.
 struct Layout {
     cache: PathBuf,
     src: PathBuf,
     target: PathBuf,
     data: PathBuf,
-    /// The commit the install was built from.
     stamp: PathBuf,
     manifest: PathBuf,
 }
@@ -96,7 +88,6 @@ impl Layout {
         Self {
             src: cache.join("src"),
             target: cache.join("target"),
-            // --server-only has its own stamp, so it never vouches for an app install.
             stamp: cache.join(match server_only {
                 true => "installed-server",
                 false => "installed-gpui",
@@ -127,7 +118,6 @@ fn mac_appdir() -> PathBuf {
     env_path("HYPRLAYER_DEV_APPDIR").unwrap_or_else(|| home().join("Applications"))
 }
 
-/// The commit being installed.
 struct Commit {
     sha: String,
     short: String,
@@ -144,8 +134,7 @@ fn host_triple() -> Result<String> {
         .context("could not read the host triple from `rustc -vV`")
 }
 
-/// Copies `from` to `to` as an executable, through a rename, so a running copy is never written into.
-fn install_executable(from: &Path, to: &Path) -> Result<()> {
+fn install_executable_by_rename(from: &Path, to: &Path) -> Result<()> {
     if let Some(dir) = to.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -196,8 +185,7 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
     }
     if opts.fetch {
         ui::say(format!("fetching {}", opts.git_ref));
-        // --force: origin's tags win. A clone from before the repo's history rewrite holds tags of the same
-        // names on old commits, and a plain fetch refuses to move them.
+        // WHY: clones from before the history rewrite hold same-named tags on old commits, which a plain fetch will not move.
         git(&layout.src)
             .args(["fetch", "--quiet", "--force", "--prune", "--tags", "origin"])
             .run_always()
@@ -212,7 +200,6 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
         .read()
         .with_context(|| format!("no such ref in the build clone: {}", opts.git_ref))?;
     let commit = Commit {
-        // Fixed width: --short varies by repo, and --remote compares versions across hosts.
         short: sha[..8].to_string(),
         count: git(&layout.src)
             .args(["rev-list", "--count", &sha])
@@ -237,7 +224,6 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
         "checking out {} - {}",
         commit.short, commit.subject
     ));
-    // --force: a prior build leaves its +dev version stamp in Cargo.toml and Cargo.lock.
     git(&layout.src)
         .args(["checkout", "--quiet", "--force", "--detach", &commit.sha])
         .run()?;
@@ -271,7 +257,6 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
     install_remotes(opts, &layout, &commit)
 }
 
-/// The build clone: of this checkout, with its origin, so later fetches come from where this one's do.
 fn clone(root: &Path, layout: &Layout) -> Result<()> {
     if layout.src.join(".git").exists() {
         return Ok(());
@@ -296,7 +281,6 @@ fn clone(root: &Path, layout: &Layout) -> Result<()> {
         .run()
 }
 
-/// The commit the current install came from, when its files are still there.
 fn installed(os: Os, server_only: bool, layout: &Layout) -> Result<Option<String>> {
     let present = match (os, server_only) {
         (Os::Linux, true) => linux_prefix().join("bin/hyprlayer-server").is_file(),
@@ -353,8 +337,7 @@ fn install_server_only(layout: &Layout, commit: &Commit) -> Result<()> {
     ));
     cargo_build(layout, &["-p", "hyprlayer-server"]).run()?;
     let installed = linux_prefix().join("bin/hyprlayer-server");
-    // Renamed over, not written into: the server is usually running from here.
-    install_executable(&layout.target.join("release/hyprlayer-server"), &installed)?;
+    install_executable_by_rename(&layout.target.join("release/hyprlayer-server"), &installed)?;
     write_stamp(layout, commit)?;
     ui::ok(format!("installed hyprlayer-server {version}"));
     println!("    commit    {} - {}", commit.short, commit.subject);
@@ -362,7 +345,6 @@ fn install_server_only(layout: &Layout, commit: &Commit) -> Result<()> {
     Ok(())
 }
 
-/// names.dev.env's names, after checking the commit has a dev install and pins this profile.
 fn dev_names(layout: &Layout, commit: &Commit) -> Result<Names> {
     if !layout.src.join("packaging/desktop/names.dev.env").is_file() {
         bail!(
@@ -380,9 +362,7 @@ fn dev_names(layout: &Layout, commit: &Commit) -> Result<Names> {
     Ok(names)
 }
 
-/// The two release builds every desktop package ships, as scripts/desktop/compile.sh has them, with no features
-/// and the dev profile baked in. The server builds on its own, so its dependencies resolve the features a
-/// standalone server build gets.
+// WHY: the server builds alone so its dependencies resolve the features a standalone server build gets.
 fn compile_desktop(
     layout: &Layout,
     names: &Names,
@@ -429,9 +409,8 @@ fn install_linux(layout: &Layout, commit: &Commit, version: Option<String>) -> R
         .join("share/applications")
         .join(format!("{linux_bin}.desktop"));
     ui::say(format!("installing to {}", prefix.display()));
-    // Renamed over, not written into: the server is usually running from here.
-    install_executable(&bin.join("hyprlayer-native"), &app)?;
-    install_executable(&bin.join("hyprlayer-server"), &lib.join("hyprlayer-server"))?;
+    install_executable_by_rename(&bin.join("hyprlayer-native"), &app)?;
+    install_executable_by_rename(&bin.join("hyprlayer-server"), &lib.join("hyprlayer-server"))?;
     std::fs::create_dir_all(prefix.join("bin"))?;
     let _ = std::fs::remove_file(&link);
     symlink(&app, &link)?;
@@ -509,7 +488,6 @@ fn refresh_linux_caches(prefix: &Path) {
         .status();
 }
 
-/// Built by the commit's own `cargo xtask build-macos --dev`: ad hoc signed, never notarized.
 fn install_mac(layout: &Layout, commit: &Commit) -> Result<()> {
     let names = dev_names(layout, commit)?;
     let product = names.get("PRODUCT_NAME");
@@ -577,8 +555,6 @@ fn install_mac(layout: &Layout, commit: &Commit) -> Result<()> {
     Ok(())
 }
 
-/// The shortcut with its AUMID, and the sweep of processes running from a dir, need COM and CIM, which stay in
-/// scripts/dev-install/windows.ps1 under `root`.
 fn windows_half(root: &Path, phase: &str, args: &[(&str, String)]) -> Result<()> {
     args.iter()
         .fold(
@@ -603,7 +579,6 @@ fn install_windows(layout: &Layout, commit: &Commit, version: Option<String>) ->
         "building {product} {version} (release profile, no packaged feature) into {}",
         layout.target.display()
     ));
-    // A static CRT, as scripts/desktop/compile.sh builds it, so neither exe needs the VC++ redistributable.
     let rustflags = format!(
         "{} -C target-feature=+crt-static",
         env("RUSTFLAGS").unwrap_or_default()
@@ -671,8 +646,7 @@ fn start_menu() -> PathBuf {
         .join(r"Microsoft\Windows\Start Menu\Programs")
 }
 
-/// Removes `path`, retrying while Windows still holds a killed process's exe, which it lets go a moment after the
-/// process is gone.
+// WHY: Windows still holds a killed process's exe for a moment after the process is gone.
 fn remove_with_retry(path: &Path) -> Result<()> {
     for attempt in 1.. {
         let gone = match path.is_dir() {
@@ -702,7 +676,6 @@ fn uninstall_windows(root: &Path, layout: &Layout) -> Result<()> {
             .map(PathBuf::from)
     };
     let old = windows_prefix().join("Hyprlayer-Dev-GPUI");
-    // The GPUI-era dir and shortcut, from before names.dev.env.
     let dirs: Vec<PathBuf> = field("InstallDir")
         .into_iter()
         .chain([old])
@@ -727,8 +700,7 @@ fn uninstall_windows(root: &Path, layout: &Layout) -> Result<()> {
     Ok(())
 }
 
-/// Windows renames a running exe but will not overwrite it, and the server outlives the app: the old one is
-/// parked beside it and goes on the next run.
+// WHY: Windows renames a running exe but will not overwrite it, and the server outlives the app.
 fn replace_running(from: &Path, to: &Path) -> Result<()> {
     let with = |ext: &str| PathBuf::from(format!("{}.{ext}", to.display()));
     let (new, old) = (with("new"), with("old"));
@@ -778,7 +750,6 @@ fn restart_when_idle(os: Os, opts: &Options, layout: &Layout) -> Result<()> {
     }
     std::fs::create_dir_all(&logs)?;
     let out = std::fs::File::create(&log)?;
-    // Its own session on Linux (setsid), so it outlives this run and the terminal; nohup on macOS.
     let mut command = match os {
         Os::Linux => {
             let mut c = std::process::Command::new("setsid");
@@ -833,7 +804,6 @@ fn uninstall(root: &Path, os: Os, layout: &Layout) -> Result<()> {
                 .unwrap_or_default()
                 .lines()
                 .for_each(|p| remove(Path::new(p)));
-            // The GPUI-era names, from before names.dev.env.
             [
                 "lib/hyprlayer-dev-gpui",
                 "bin/Hyprlayer-Dev-GPUI",
@@ -881,10 +851,6 @@ fn uninstall(root: &Path, os: Os, layout: &Layout) -> Result<()> {
     Ok(())
 }
 
-/// Builds this commit's server (only the server: the host is usually headless, and an app there would start its
-/// own) on each Linux host, makes it that host's version-keyed slot and this app's cached copy, so both apps
-/// share one daemon. The host's alias must pin this profile (a forced command), or stopping its server would end
-/// the release profile's sessions.
 fn install_remotes(opts: &Options, layout: &Layout, commit: &Commit) -> Result<()> {
     opts.remotes.iter().try_for_each(|host| {
         install_remote(opts, layout, commit, host)
@@ -897,7 +863,6 @@ fn ssh(host: &str) -> Cmd {
 }
 
 fn install_remote(opts: &Options, layout: &Layout, commit: &Commit, host: &str) -> Result<()> {
-    // As this build stamped it: the host stamps its own build the same way, from the same commit.
     let version = crate::git::server_version(&layout.src)?;
 
     ui::say(format!("checking {host} pins the {APP_ID} profile"));
@@ -939,7 +904,6 @@ fn install_remote(opts: &Options, layout: &Layout, commit: &Commit, host: &str) 
     .filter(|(on, _)| *on)
     .map(|(_, flag)| *flag)
     .collect();
-    // The host's own build clone, fetched there from GitHub: this machine's commits reach it through origin.
     let build = format!(
         r#"set -e
 src="${{HYPRLAYER_DEV_CACHE:-${{XDG_CACHE_HOME:-$HOME/.cache}}/hyprlayer-dev}}/src"
@@ -980,7 +944,6 @@ cd "$src" && cargo xtask dev-install --server-only --ref {sha} --no-fetch{pass} 
         .context("the host named no sha for its slot")?
         .to_string();
 
-    // readiness() calls the slot Stale unless this cache holds the same bytes.
     ui::say("caching the same bytes for this app");
     let cached = layout
         .data
@@ -1002,7 +965,7 @@ cd "$src" && cargo xtask dev-install --server-only --ref {sha} --no-fetch{pass} 
         let _ = std::fs::remove_file(&tmp);
         bail!("the copied-down server does not match the host's sha");
     }
-    install_executable(&tmp, &cached)?;
+    install_executable_by_rename(&tmp, &cached)?;
     let _ = std::fs::remove_file(&tmp);
     println!("    {}", cached.display());
 

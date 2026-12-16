@@ -159,7 +159,6 @@ pub enum Place {
     AboveEnd,
     /// Left of the trigger, top edges aligned.
     Before,
-    /// Right of the trigger, centred on it across.
     After,
 }
 
@@ -180,7 +179,6 @@ pub fn float(on: Layer, place: Place, gap: Rems, panel: impl IntoElement) -> imp
                 Place::Before => (Anchor::TopLeft, Anchor::TopRight, point(-gap, px(0.))),
                 Place::After => (Anchor::TopRight, Anchor::TopLeft, point(gap, px(0.))),
             };
-            // Centred: a box as tall as the trigger holds the panel in its middle.
             let content = match place {
                 Place::After => div()
                     .h(trigger.size.height)
@@ -353,8 +351,7 @@ pub fn end_aligned<P: IntoElement, D: Fn(&mut Window, &mut App) + 'static>(
         .child(placed)
 }
 
-/// The notch over the panel's top border, offset 1px right of the trigger's centre, since
-/// its `left` counts from inside the border.
+// WHY: the notch's `left` counts from inside the panel's 1px border.
 fn notch_above(half_trigger: Pixels, fill: Hsla, edge: Hsla) -> impl IntoElement {
     notch(
         Border::Top,

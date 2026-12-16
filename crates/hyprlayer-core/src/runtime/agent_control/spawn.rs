@@ -403,8 +403,6 @@ impl AgentControlService<'_> {
         handed_over(awaiting, waited)
     }
 
-    /// With the outcome, the turns it hands over: every one opened before the look that saw the
-    /// child idle, as none of them could still be running.
     async fn wait_session_until(
         &self,
         session_id: &str,
@@ -1109,8 +1107,6 @@ impl AgentControlService<'_> {
         interrupt_turn(&self.runtime.pty_agents, terminal_id, &target.session).await
     }
 
-    /// The PTY agent's screen as plain text: its last `lines` lines, at most 500, as drawn, so a
-    /// line a TUI redraws in place (a countdown) reads once.
     pub async fn read_terminal(
         &self,
         identity: &AgentIdentity,
@@ -1163,7 +1159,6 @@ impl AgentControlService<'_> {
         handed_over(awaiting, waited)
     }
 
-    /// With the outcome, the turn count of the snapshot it read.
     async fn wait_pty_until(
         &self,
         first: PtySnapshot,
@@ -1752,7 +1747,6 @@ async fn first_prompt(
     }
 }
 
-/// Only a wait that returned an idle child hands its caller the child's turns.
 fn handed_over(
     awaiting: Awaiting,
     waited: Result<(WaitOutcome, ChildTurn)>,

@@ -286,8 +286,7 @@ impl LinkWindow {
             && sent.at >= started
             && sent.ahead <= 2 * PROBE_BYTES
         {
-            // A probe measures the whole path afresh, the way back included; on a slow
-            // link its one part's crossing comes with it, so it is no baseline.
+            // WHY: a probe times the whole round trip afresh, so on a slow link it is no baseline.
             self.min_rtt = Some(raw_rtt);
             self.min_crossing = own.min(raw_rtt);
             self.min_lag = Some(lag);

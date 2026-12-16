@@ -16,7 +16,6 @@ pub const INHERIT_MODEL: &str = "inherit";
 /// `AgentTab`: the Agents section lists yours, the System section the plugin and managed ones.
 pub use crate::workshop_state::AgentTab;
 
-/// Editor tabs: Collaborators has no backend yet, so it is omitted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EditorTab {
     #[default]
