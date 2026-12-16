@@ -320,8 +320,9 @@ impl Transcript {
         };
         let t = tokens(cx);
         let toggle_path = path.to_string();
+        let toggle_id = format!("{id}#toggle");
         let toggle = div()
-            .id(SharedString::from(format!("{id}#toggle")))
+            .id(SharedString::from(toggle_id.clone()))
             .flex()
             .items_center()
             .gap(zpx(4.))
@@ -352,8 +353,9 @@ impl Transcript {
                     .child(file_name(path)),
             );
         let external_path = path.to_string();
+        let external_id = format!("{id}#external");
         let external = div()
-            .id(SharedString::from(format!("{id}#external")))
+            .id(SharedString::from(external_id.clone()))
             .flex_shrink_0()
             .p(zpx(2.))
             .rounded(zpx(3.))
@@ -371,10 +373,10 @@ impl Transcript {
             .gap(zpx(6.))
             .max_w(zpx(PREVIEW_MAX_W))
             .typed(Type::Ui)
-            .child(toggle)
+            .child(tracked(toggle_id, toggle))
             .when(
                 matches!(self.images.shots.get(path), Some(Shot::Shown(_))),
-                |el| el.child(external),
+                |el| el.child(tracked(external_id, external)),
             );
         let card = div()
             .id(SharedString::from(id.clone()))
@@ -602,7 +604,8 @@ impl Transcript {
                                         path, shown.width, shown.height
                                     )),
                                 )
-                                .child(
+                                .child(tracked(
+                                    "image-lightbox-external",
                                     div()
                                         .id("image-lightbox-external")
                                         .flex()
@@ -618,7 +621,7 @@ impl Transcript {
                                         })
                                         .child(icon(Key::External, Size::Xs))
                                         .child("Open externally"),
-                                ),
+                                )),
                         ),
                 ))
         });
