@@ -1248,15 +1248,24 @@ impl Db {
         })
     }
 
-    pub fn session_log_mentions(&self, session_id: &str, needles: &[&str]) -> Result<bool> {
+    pub fn session_log_any(
+        &self,
+        session_id: &str,
+        needle: &str,
+        mut matches: impl FnMut(&str) -> bool,
+    ) -> Result<bool> {
         self.with(|conn| {
             let mut stmt = conn.prepare_cached(
-                "SELECT EXISTS(SELECT 1 FROM session_events
-                 WHERE session_id = ?1 AND instr(payload, ?2) > 0)",
+                "SELECT payload FROM session_events
+                 WHERE session_id = ?1 AND instr(payload, ?2) > 0",
             )?;
-            needles.iter().try_fold(false, |found, needle| {
-                Ok(found || stmt.query_row(params![session_id, needle], |row| row.get(0))?)
-            })
+            let mut rows = stmt.query(params![session_id, needle])?;
+            while let Some(row) = rows.next()? {
+                if matches(&row.get::<_, String>(0)?) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
         })
     }
 

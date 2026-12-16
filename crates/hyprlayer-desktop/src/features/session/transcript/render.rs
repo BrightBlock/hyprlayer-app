@@ -21,7 +21,7 @@ use super::widgets::{boundary, gap, held_placeholder};
 impl Render for Transcript {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
-        self.images.begin_frame();
+        self.images.begin_frame(window.scale_factor());
         let t = tokens(cx);
         let older = self.built.start > 0;
         if let Some(follow) = self.follow() {

@@ -15,6 +15,26 @@ const SETTLE: Duration = Duration::from_secs(30);
 const SHOT: &[u8] = include_bytes!("../../../docs/assets/hero.png");
 const SHOT_SIZE: (f64, f64) = (2832., 1704.);
 
+fn animated_gif(width: u16, height: u16, frames: usize) -> Vec<u8> {
+    let head = [
+        b"GIF89a".to_vec(),
+        width.to_le_bytes().to_vec(),
+        height.to_le_bytes().to_vec(),
+        vec![0x80, 0x00, 0x00, 0, 0, 0, 255, 255, 255, 0x21, 0xff, 0x0b],
+        b"NETSCAPE2.0".to_vec(),
+        vec![0x03, 0x01, 0x00, 0x00, 0x00],
+    ];
+    let frame = [
+        0x21, 0xf9, 0x04, 0x00, 0x01, 0x00, 0x00, 0x00, 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0x00, 0x02,
+        0x02, 0x44, 0x01, 0x00,
+    ];
+    head.into_iter()
+        .flatten()
+        .chain(std::iter::repeat_n(frame, frames).flatten())
+        .chain([0x3b])
+        .collect()
+}
+
 fn image<'a>(dump: &'a Value, path: &str) -> &'a Value {
     dump["session"]["images"]
         .as_array()
@@ -61,11 +81,14 @@ fn gpui_session_images() {
     let after = shots.join("after.png").display().to_string();
     std::fs::write(&before, SHOT).expect("write the before image");
     std::fs::write(&after, SHOT).expect("write the after image");
+    let anim = shots.join("spinner.gif").display().to_string();
+    std::fs::write(&anim, animated_gif(64, 48, 2)).expect("write the animated gif");
     j.alias(shots.display().to_string(), "$SHOTS");
     let replies = [
         format!("Here is the screenshot: ![tooltips]({shot})"),
         format!("The earlier capture was {gone}."),
         format!("Side by side: ![before]({before}) ![after]({after})"),
+        format!("The spinner: ![spinner]({anim}) and once more ![spinner]({anim})"),
     ];
     let script: String = replies
         .iter()
@@ -103,7 +126,7 @@ fn gpui_session_images() {
     drop(events);
 
     let mut shell = Shell::open(&io, &sandbox);
-    shell.resize(1400., 860.);
+    shell.resize(1400., 1400.);
     let project_row = format!("projects:{project}");
     shell.wait(SETTLE, |d| painted(d, &project_row));
     shell.click(&project_row);
@@ -117,6 +140,7 @@ fn gpui_session_images() {
     let row = reply_row(&d, "Here is the screenshot").unwrap_or_default();
     let gone_row = reply_row(&d, "The earlier capture").unwrap_or_default();
     let pair_row = reply_row(&d, "Side by side").unwrap_or_default();
+    let anim_row = reply_row(&d, "The spinner").unwrap_or_default();
     let card = format!("image:{row}:{shot}");
     let preview = format!("{card}#preview");
     let (painted_preview, _) = shell.wait(SETTLE, |d| painted(d, &preview));
@@ -148,6 +172,35 @@ fn gpui_session_images() {
         "the missing file reads as missing and its placeholder chip is painted",
         missing && chip,
         json!({ "missing": missing, "chip": chip }),
+    );
+
+    j.step("clicking the placeholder once the file exists tries again and shows it");
+    std::fs::write(&gone, SHOT).expect("write the missing image");
+    let retried = shell.click(&placeholder)
+        && shell
+            .wait(SETTLE, |d| {
+                image(d, &gone)["state"] == "shown"
+                    && painted(d, &format!("image:{gone_row}:{gone}#preview"))
+            })
+            .0;
+    j.guard(
+        "a click on the failed chip reads the file again and the preview replaces the chip",
+        retried,
+        json!({ "retried": retried }),
+    );
+
+    j.step("an animated GIF named twice in one reply shows one card with its first frame only");
+    let anim_card = format!("image:{anim_row}:{anim}");
+    let (single, d) = shell.wait(SETTLE, |d| {
+        painted(d, &format!("{anim_card}#preview")) && image(d, &anim)["state"] == "shown"
+    });
+    let no_gallery = !painted(&d, &format!("gallery:{anim_row}"));
+    let first_frame = d["session"]["imageCache"]["multiFrame"] == 0;
+    let size = image(&d, &anim)["width"] == 64 && image(&d, &anim)["height"] == 48;
+    j.guard(
+        "the repeated path folds into one card, and the cached GIF holds one still frame at its own size",
+        single && no_gallery && first_frame && size,
+        json!({ "single": single, "noGallery": no_gallery, "firstFrame": first_frame, "size": size }),
     );
 
     j.step("the toggle minimizes the preview to its one-line chip and expands it back");

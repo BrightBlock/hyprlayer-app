@@ -1,6 +1,6 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -8,13 +8,13 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, Image, ImageFormat, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ObjectFit, ParentElement as _, Pixels, RenderImage, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, canvas,
+    AnyElement, App, AppContext as _, Bounds, Context, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ObjectFit, ParentElement as _, Pixels, RenderImage, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, WeakEntity, Window, canvas,
     div, img, linear_color_stop, linear_gradient, px,
 };
 use gpui_component::tooltip::Tooltip;
-use hyprlayer_core::runtime::image_format::ImageFormat as WireFormat;
+use hyprlayer_core::runtime::image_paths;
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::SessionImage;
 use hyprlayer_ui::dialog::{Size as DialogSize, sized};
@@ -23,28 +23,21 @@ use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use image::imageops::{self, FilterType};
-use image::{Frame, ImageReader};
 use serde_json::{Value, json};
 
 use super::super::rows::{Body, Row, Status, Tool};
 use super::Transcript;
+use super::image_cache::{
+    self, DecodeError, ImageCache, PREVIEW_MAX_H, PREVIEW_MAX_W, THUMB_H, Tier,
+};
 use crate::effects::{self, Effect};
 
-const PREVIEW_MAX_W: f32 = 560.;
-const PREVIEW_MAX_H: f32 = 320.;
-const THUMB_H: f32 = 96.;
-const PREVIEW_LONGEST_EDGE: u32 = 1600;
-const MAX_PIXELS: u64 = 40_000_000;
-const EXTENSIONS: [&str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
-const TOKEN_EDGES: &[char] = &['`', '\'', '"', '(', ')', '<', '>', '[', ']', '*', '{', '}'];
+const MAX_FETCHES: usize = 3;
 
 type Step = dyn Fn(isize, &mut Window);
 
-#[derive(Clone)]
-pub(super) struct Shown {
-    full: Arc<Image>,
-    preview: Arc<RenderImage>,
+#[derive(Clone, Copy)]
+struct Dims {
     width: u32,
     height: u32,
 }
@@ -87,21 +80,17 @@ impl Failure {
     }
 }
 
-#[derive(Clone)]
-pub(super) enum Shot {
-    Loading,
-    Shown(Shown),
-    Failed(Failure),
-}
-
 #[derive(Default)]
 pub(super) struct Images {
-    shots: HashMap<String, Shot>,
+    dims: HashMap<String, Dims>,
+    failed: HashMap<String, Failure>,
+    loading: HashSet<(String, Tier)>,
     minimized: HashSet<String>,
     named_in_replies: HashSet<String>,
     awaiting_view: Rc<Cell<bool>>,
     lightbox: Rc<Cell<Option<(usize, usize)>>>,
     strips: HashMap<String, ScrollHandle>,
+    scale: u32,
 }
 
 impl Images {
@@ -109,8 +98,9 @@ impl Images {
         self.awaiting_view.get()
     }
 
-    pub(super) fn begin_frame(&self) {
+    pub(super) fn begin_frame(&mut self, scale: f32) {
         self.awaiting_view.set(false);
+        self.scale = image_cache::scale_key(scale);
     }
 
     pub(super) fn note_rows(&mut self, rows: &[Row]) {
@@ -155,25 +145,32 @@ impl Images {
             .into()
     }
 
-    pub(super) fn dump(&self) -> Value {
-        let mut paths: Vec<&String> = self.shots.keys().collect();
+    pub(super) fn dump(&self, session: &str, cx: &App) -> Value {
+        let mut paths: Vec<&String> = self
+            .dims
+            .keys()
+            .chain(self.failed.keys())
+            .chain(self.loading.iter().map(|(path, _)| path))
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
         paths.sort();
         json!(
             paths
                 .into_iter()
                 .map(|path| {
-                    let state = match &self.shots[path] {
-                        Shot::Loading => json!({ "state": "loading" }),
-                        Shot::Shown(s) => json!({
+                    let mut entry = match (self.failed.get(path), self.dims.get(path)) {
+                        (Some(f), _) => json!({ "state": "failed", "reason": f.key() }),
+                        (None, Some(d)) => json!({
                             "state": "shown",
-                            "width": s.width,
-                            "height": s.height,
+                            "width": d.width,
+                            "height": d.height,
                         }),
-                        Shot::Failed(f) => json!({ "state": "failed", "reason": f.key() }),
+                        (None, None) => json!({ "state": "loading" }),
                     };
-                    let mut entry = state;
                     entry["path"] = json!(path);
                     entry["minimized"] = json!(self.minimized.contains(path));
+                    entry["cached"] = json!(ImageCache::tiers(cx, session, path));
                     entry
                 })
                 .collect::<Vec<_>>()
@@ -181,64 +178,14 @@ impl Images {
     }
 }
 
-fn is_image_path(path: &str) -> bool {
-    EXTENSIONS.iter().any(|ext| {
-        path.len() >= ext.len()
-            && path
-                .get(path.len() - ext.len()..)
-                .is_some_and(|tail| tail.eq_ignore_ascii_case(ext))
-    })
-}
-
-fn names_an_image(text: &str) -> bool {
-    text.match_indices('.').any(|(at, _)| {
-        EXTENSIONS.iter().any(|ext| {
-            text.get(at..at + ext.len())
-                .is_some_and(|s| s.eq_ignore_ascii_case(ext))
-        })
-    })
-}
-
-fn is_absolute(path: &str) -> bool {
-    let bytes = path.as_bytes();
-    path.starts_with('/')
-        || (bytes.len() > 2
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && matches!(bytes[2], b'\\' | b'/'))
-}
-
-fn without_file_scheme(target: &str) -> &str {
-    target.strip_prefix("file://").unwrap_or(target)
-}
-
-fn markdown_targets(text: &str) -> impl Iterator<Item = String> + '_ {
-    text.match_indices("![").filter_map(move |(at, _)| {
-        let rest = &text[at + 2..];
-        let close = rest.find("](")?;
-        let target = rest[close + 2..].split(')').next()?.trim();
-        let target = target.split_whitespace().next()?;
-        let target = target.trim_start_matches('<').trim_end_matches('>');
-        let target = without_file_scheme(target);
-        let remote = target.contains("://") || target.starts_with("data:");
-        (!remote && is_image_path(target)).then(|| target.to_string())
-    })
-}
-
-fn bare_paths(text: &str) -> impl Iterator<Item = String> + '_ {
-    text.split(|c: char| c.is_whitespace() || TOKEN_EDGES.contains(&c))
-        .map(|token| without_file_scheme(token).trim_end_matches(['.', ',', ':', ';', '!', '?']))
-        .filter(|token| is_absolute(token) && is_image_path(token))
-        .map(str::to_string)
-}
-
 pub(super) fn in_text(text: &str) -> Vec<String> {
-    if !names_an_image(text) {
-        return Vec::new();
-    }
+    image_paths::in_text(text)
+}
+
+pub(super) fn deduped(paths: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut seen = HashSet::new();
-    markdown_targets(text)
-        .chain(bare_paths(text))
+    paths
+        .into_iter()
         .filter(|path| seen.insert(path.clone()))
         .collect()
 }
@@ -249,58 +196,11 @@ fn read_image(tool: &Tool) -> Option<String> {
     }
     let input: Value = serde_json::from_str(&tool.input).ok()?;
     let path = input.get("file_path")?.as_str()?;
-    is_image_path(path).then(|| path.to_string())
+    image_paths::is_image_path(path).then(|| path.to_string())
 }
 
 fn file_name(path: &str) -> String {
     path.rsplit(['/', '\\']).next().unwrap_or(path).to_string()
-}
-
-fn gpui_format(format: WireFormat) -> ImageFormat {
-    match format {
-        WireFormat::Png => ImageFormat::Png,
-        WireFormat::Jpeg => ImageFormat::Jpeg,
-        WireFormat::Gif => ImageFormat::Gif,
-        WireFormat::Webp => ImageFormat::Webp,
-    }
-}
-
-fn decode(format: WireFormat, bytes: Vec<u8>) -> Result<Shown, Failure> {
-    let reader = || {
-        ImageReader::new(std::io::Cursor::new(bytes.as_slice()))
-            .with_guessed_format()
-            .map_err(|_| Failure::Undecodable)
-    };
-    let (width, height) = reader()?
-        .into_dimensions()
-        .map_err(|_| Failure::Undecodable)?;
-    if u64::from(width) * u64::from(height) > MAX_PIXELS {
-        return Err(Failure::TooLarge(0));
-    }
-    let decoded = reader()?
-        .decode()
-        .map_err(|_| Failure::Undecodable)?
-        .into_rgba8();
-    let longest = width.max(height).max(1);
-    let mut preview = match longest > PREVIEW_LONGEST_EDGE {
-        true => {
-            let scale = PREVIEW_LONGEST_EDGE as f32 / longest as f32;
-            let w = ((width as f32 * scale).round() as u32).max(1);
-            let h = ((height as f32 * scale).round() as u32).max(1);
-            imageops::resize(&decoded, w, h, FilterType::Triangle)
-        }
-        false => decoded,
-    };
-    // gpui's sprite atlas takes BGRA.
-    for pixel in preview.pixels_mut() {
-        pixel.0.swap(0, 2);
-    }
-    Ok(Shown {
-        full: Arc::new(Image::from_bytes(gpui_format(format), bytes)),
-        preview: Arc::new(RenderImage::new(vec![Frame::new(preview)])),
-        width,
-        height,
-    })
 }
 
 fn fit(width: u32, height: u32, max_w: f32, max_h: f32) -> (f32, f32) {
@@ -309,12 +209,54 @@ fn fit(width: u32, height: u32, max_w: f32, max_h: f32) -> (f32, f32) {
     (w * scale, h * scale)
 }
 
-fn near_view(bounds: Bounds<Pixels>, view: Bounds<Pixels>) -> bool {
+fn near(bounds: Bounds<Pixels>, view: Bounds<Pixels>, strip: Option<Bounds<Pixels>>) -> bool {
     let margin = view.size.height;
-    bounds.bottom() > view.top() - margin && bounds.top() < view.bottom() + margin
+    let vertical = bounds.bottom() > view.top() - margin && bounds.top() < view.bottom() + margin;
+    let horizontal = strip.is_none_or(|strip| {
+        let margin = strip.size.width;
+        bounds.right() > strip.left() - margin && bounds.left() < strip.right() + margin
+    });
+    vertical && horizontal
+}
+
+fn failure_of(answer: Result<SessionImage, WireError>) -> Result<Vec<u8>, Failure> {
+    match answer {
+        Ok(SessionImage::Found { data, .. }) => B64
+            .decode(data.as_bytes())
+            .map_err(|_| Failure::Undecodable),
+        Ok(SessionImage::Missing) => Err(Failure::Missing),
+        Ok(SessionImage::TooLarge { bytes }) => Err(Failure::TooLarge(bytes)),
+        Ok(SessionImage::Unsupported) => Err(Failure::Unsupported),
+        Ok(SessionImage::Unreferenced) => Err(Failure::Unreferenced),
+        Err(_) => Err(Failure::Unavailable),
+    }
 }
 
 impl Transcript {
+    fn session_key(&self, cx: &App) -> Arc<str> {
+        Arc::from(self.model.read(cx).id().to_string())
+    }
+
+    fn image_key(&self, path: &str, tier: Tier, cx: &App) -> image_cache::Key {
+        image_cache::Key {
+            session: self.session_key(cx),
+            path: Arc::from(path),
+            tier,
+            scale: self.images.scale.max(100),
+        }
+    }
+
+    fn cached_image(
+        &self,
+        path: &str,
+        tier: Tier,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<RenderImage>> {
+        let key = self.image_key(path, tier, cx);
+        let owner = cx.weak_entity();
+        ImageCache::get(cx, &key, &owner)
+    }
+
     pub(super) fn image_cards(
         &mut self,
         owner: &str,
@@ -322,10 +264,11 @@ impl Transcript {
         under_tool: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let body = match paths {
+        let paths = deduped(paths.iter().cloned());
+        let body = match paths.as_slice() {
             [] => return None,
             [path] => self.image_card(owner, path, cx),
-            _ => self.image_gallery(owner, paths, cx),
+            _ => self.image_gallery(owner, &paths, cx),
         };
         Some(
             div()
@@ -394,12 +337,12 @@ impl Transcript {
                 cx,
             ));
         let strip = (!minimized).then(|| {
+            let handle = self.images.strips.entry(id.clone()).or_default().clone();
             let thumbs: Vec<AnyElement> = paths
                 .iter()
                 .enumerate()
-                .map(|(at, path)| self.image_thumb(owner, paths, at, path, cx))
+                .map(|(at, path)| self.image_thumb(owner, paths, at, path, &handle, cx))
                 .collect();
-            let handle = self.images.strips.entry(id.clone()).or_default().clone();
             let scrolled = -f32::from(handle.offset().x);
             let overflow = f32::from(handle.max_offset().x);
             let t = tokens(cx);
@@ -467,6 +410,7 @@ impl Transcript {
         paths: &[String],
         at: usize,
         path: &str,
+        strip: &ScrollHandle,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
@@ -480,69 +424,91 @@ impl Transcript {
             .border_1()
             .border_color(t.edge)
             .bg(t.panel);
-        let frame = match self.images.shots.get(path).cloned() {
-            Some(Shot::Shown(shown)) => {
-                let ratio = shown.width as f32 / shown.height.max(1) as f32;
-                let paths = paths.to_vec();
+        let width = |dims: Option<Dims>| {
+            dims.map_or(THUMB_H, |d| {
+                (THUMB_H * d.width as f32 / d.height.max(1) as f32)
+                    .clamp(THUMB_H / 2., PREVIEW_MAX_W)
+            })
+        };
+        let frame = match self.images.failed.get(path).cloned() {
+            Some(failure) => {
+                let retry = path.to_string();
                 frame
-                    .w(zpx((THUMB_H * ratio).clamp(THUMB_H / 2., PREVIEW_MAX_W)))
+                    .w(zpx(160.))
+                    .p(zpx(8.))
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .gap(zpx(2.))
+                    .cursor_pointer()
+                    .typed(Type::Meta)
+                    .text_color(t.ink_dim)
+                    .tooltip({
+                        let path = path.to_string();
+                        move |window, cx| Tooltip::new(path.clone()).build(window, cx)
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| this.retry_image(&retry, cx)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(zpx(4.))
+                            .child(icon(Key::Image, Size::Xs))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(t.ink)
+                                    .child(file_name(path)),
+                            ),
+                    )
+                    .child(div().min_w_0().truncate().child(failure.label()))
+            }
+            None => {
+                let dims = self.images.dims.get(path).copied();
+                let paths = paths.to_vec();
+                let frame = frame
+                    .w(zpx(width(dims)))
+                    .relative()
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_lightbox(paths.clone(), at, window, cx);
-                    }))
-                    .child(
-                        img(shown.preview.clone())
-                            .size_full()
-                            .object_fit(ObjectFit::Cover),
-                    )
+                    }));
+                match self.cached_image(path, Tier::Thumb, cx) {
+                    Some(image) => frame.child(img(image).size_full().object_fit(ObjectFit::Cover)),
+                    None => {
+                        self.images.awaiting_view.set(true);
+                        frame.child(self.view_probe(
+                            path.to_string(),
+                            Tier::Thumb,
+                            Some(strip.clone()),
+                            cx,
+                        ))
+                    }
+                }
             }
-            Some(Shot::Failed(failure)) => frame
-                .w(zpx(160.))
-                .p(zpx(8.))
-                .flex()
-                .flex_col()
-                .justify_center()
-                .gap(zpx(2.))
-                .typed(Type::Meta)
-                .text_color(t.ink_dim)
-                .tooltip({
-                    let path = path.to_string();
-                    move |window, cx| Tooltip::new(path.clone()).build(window, cx)
-                })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(zpx(4.))
-                        .child(icon(Key::Image, Size::Xs))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(t.ink)
-                                .child(file_name(path)),
-                        ),
-                )
-                .child(div().min_w_0().truncate().child(failure.label())),
-            loading => frame
-                .w(zpx(THUMB_H))
-                .relative()
-                .children(loading.is_none().then(|| {
-                    self.images.awaiting_view.set(true);
-                    self.view_probe(path.to_string(), cx)
-                })),
         };
         tracked(id, frame).into_any_element()
     }
 
-    fn view_probe(&self, path: String, cx: &mut Context<Self>) -> AnyElement {
+    fn view_probe(
+        &self,
+        path: String,
+        tier: Tier,
+        strip: Option<ScrollHandle>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let this = cx.weak_entity();
         let scroll = self.scroll.clone();
         canvas(
             move |bounds, _, cx| {
-                if near_view(bounds, scroll.bounds()) {
+                if near(
+                    bounds,
+                    scroll.bounds(),
+                    strip.as_ref().map(ScrollHandle::bounds),
+                ) {
                     cx.defer(move |cx| {
-                        let _ = this.update(cx, |this, cx| this.load_image(path, cx));
+                        let _ = this.update(cx, |this, cx| this.request_image(path, tier, cx));
                     });
                 }
             },
@@ -555,19 +521,11 @@ impl Transcript {
 
     fn image_card(&mut self, owner: &str, path: &str, cx: &mut Context<Self>) -> AnyElement {
         let id = format!("image:{owner}:{path}");
+        if let Some(failure) = self.images.failed.get(path).cloned() {
+            return self.image_placeholder(&id, path, &failure, cx);
+        }
         let minimized = self.images.minimized.contains(path);
-        let body = match self.images.shots.get(path).cloned() {
-            Some(Shot::Failed(failure)) => {
-                return self.image_placeholder(&id, path, &failure, cx);
-            }
-            _ if minimized => None,
-            Some(Shot::Shown(shown)) => Some(self.image_preview(&id, path, shown, cx)),
-            Some(Shot::Loading) => Some(self.image_loading(None, cx)),
-            None => {
-                self.images.awaiting_view.set(true);
-                Some(self.image_loading(Some(path.to_string()), cx))
-            }
-        };
+        let body = (!minimized).then(|| self.image_preview(&id, path, cx));
         let t = tokens(cx);
         let toggle = self.caption_toggle(
             format!("{id}#toggle"),
@@ -598,10 +556,9 @@ impl Transcript {
             .max_w(zpx(PREVIEW_MAX_W))
             .typed(Type::Ui)
             .child(toggle)
-            .when(
-                matches!(self.images.shots.get(path), Some(Shot::Shown(_))),
-                |el| el.child(tracked(external_id, external)),
-            );
+            .when(self.images.dims.contains_key(path), |el| {
+                el.child(tracked(external_id, external))
+            });
         let card = div()
             .id(SharedString::from(id.clone()))
             .flex()
@@ -612,18 +569,14 @@ impl Transcript {
         tracked(id, card).into_any_element()
     }
 
-    fn image_preview(
-        &self,
-        id: &str,
-        path: &str,
-        shown: Shown,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn image_preview(&mut self, id: &str, path: &str, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
-        let (w, h) = fit(shown.width, shown.height, PREVIEW_MAX_W, PREVIEW_MAX_H);
-        let path = path.to_string();
+        let dims = self.images.dims.get(path).copied();
+        let image = self.cached_image(path, Tier::Preview, cx);
+        let (w, h) = dims.map_or((PREVIEW_MAX_W, 96.), |d| {
+            fit(d.width, d.height, PREVIEW_MAX_W, PREVIEW_MAX_H)
+        });
         let frame = div()
-            .id(SharedString::from(format!("{id}#preview")))
             .flex_none()
             .w(zpx(w))
             .max_w_full()
@@ -631,44 +584,50 @@ impl Transcript {
             .rounded(zpx(6.))
             .overflow_hidden()
             .border_1()
-            .border_color(t.edge)
-            .bg(t.panel)
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_lightbox(vec![path.clone()], 0, window, cx);
-            }))
-            .child(
-                img(shown.preview.clone())
-                    .size_full()
-                    .object_fit(ObjectFit::Contain),
-            );
-        tracked(format!("{id}#preview"), frame).into_any_element()
+            .border_color(t.edge);
+        match image {
+            Some(image) => {
+                let open = path.to_string();
+                let preview_id = format!("{id}#preview");
+                tracked(
+                    preview_id.clone(),
+                    frame
+                        .id(SharedString::from(preview_id))
+                        .bg(t.panel)
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_lightbox(vec![open.clone()], 0, window, cx);
+                        }))
+                        .child(img(image).size_full().object_fit(ObjectFit::Contain)),
+                )
+                .into_any_element()
+            }
+            None => {
+                self.images.awaiting_view.set(true);
+                frame
+                    .relative()
+                    .bg(t.panel.opacity(0.6))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .typed(Type::Meta)
+                    .text_color(t.ink_dim)
+                    .child("Loading image…")
+                    .child(self.view_probe(path.to_string(), Tier::Preview, None, cx))
+                    .into_any_element()
+            }
+        }
     }
 
-    fn image_loading(&self, request: Option<String>, cx: &mut Context<Self>) -> AnyElement {
+    fn image_placeholder(
+        &self,
+        id: &str,
+        path: &str,
+        failure: &Failure,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = tokens(cx);
-        let probe = request.map(|path| self.view_probe(path, cx));
-        div()
-            .relative()
-            .w(zpx(PREVIEW_MAX_W))
-            .max_w_full()
-            .h(zpx(96.))
-            .rounded(zpx(6.))
-            .border_1()
-            .border_color(t.edge)
-            .bg(t.panel.opacity(0.6))
-            .flex()
-            .items_center()
-            .justify_center()
-            .typed(Type::Meta)
-            .text_color(t.ink_dim)
-            .child("Loading image…")
-            .children(probe)
-            .into_any_element()
-    }
-
-    fn image_placeholder(&self, id: &str, path: &str, failure: &Failure, cx: &App) -> AnyElement {
-        let t = tokens(cx);
+        let retry = path.to_string();
         let chip = div()
             .id(SharedString::from(id.to_string()))
             .flex()
@@ -681,8 +640,11 @@ impl Transcript {
             .border_1()
             .border_color(t.edge)
             .bg(t.panel)
+            .cursor_pointer()
             .typed(Type::Meta)
             .text_color(t.ink_dim)
+            .tooltip(|window, cx| Tooltip::new("Try again").build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| this.retry_image(&retry, cx)))
             .child(icon(Key::Image, Size::Xs).flex_shrink_0())
             .child(
                 div()
@@ -696,78 +658,129 @@ impl Transcript {
         tracked(id.to_string(), chip).into_any_element()
     }
 
-    pub(super) fn toggle_image(&mut self, path: &str, cx: &mut Context<Self>) {
-        if !self.images.minimized.remove(path) {
-            self.images.minimized.insert(path.to_string());
+    pub(super) fn toggle_image(&mut self, key: &str, cx: &mut Context<Self>) {
+        if !self.images.minimized.remove(key) {
+            self.images.minimized.insert(key.to_string());
         }
         cx.notify();
     }
 
-    pub(super) fn load_image(&mut self, path: String, cx: &mut Context<Self>) {
-        if self.images.shots.contains_key(&path) {
+    fn retry_image(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.images.failed.remove(path);
+        self.images.dims.remove(path);
+        let session = self.session_key(cx);
+        let path: Arc<str> = Arc::from(path);
+        ImageCache::remove_where(cx, |key| key.session != session || key.path != path);
+        cx.notify();
+    }
+
+    fn fetch(
+        &self,
+        path: String,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Task<Result<Vec<u8>, Failure>>> {
+        let client = self.connection.read(cx).client()?;
+        let session_id = self.model.read(cx).id().to_string();
+        let read = self.io.spawn(async move {
+            if !client.server_features().session_images {
+                return Err(Failure::ServerTooOld);
+            }
+            // server-compat: gated on session_images
+            failure_of(client.read_session_image(session_id, path).await)
+        });
+        Some(cx.background_spawn(async move { read.await.unwrap_or(Err(Failure::Unavailable)) }))
+    }
+
+    pub(super) fn request_image(&mut self, path: String, tier: Tier, cx: &mut Context<Self>) {
+        let key = self.image_key(&path, tier, cx);
+        let busy = self.images.failed.contains_key(&path)
+            || self.images.loading.contains(&(path.clone(), tier))
+            || self.images.loading.len() >= MAX_FETCHES
+            || ImageCache::contains(cx, &key);
+        if busy {
             return;
         }
-        let Some(client) = self.connection.read(cx).client() else {
+        let Some(fetch) = self.fetch(path.clone(), cx) else {
             return;
         };
-        self.images.shots.insert(path.clone(), Shot::Loading);
-        cx.notify();
-        if !client.server_features().session_images {
-            self.images
-                .shots
-                .insert(path, Shot::Failed(Failure::ServerTooOld));
-            return;
-        }
-        let session_id = self.model.read(cx).id().to_string();
-        let wanted = path.clone();
-        let read = self.io.spawn(async move {
-            // server-compat: gated on session_images
-            client.read_session_image(session_id, wanted).await
-        });
+        self.images.loading.insert((path.clone(), tier));
         cx.spawn(async move |this, cx| {
-            let answer = read
-                .await
-                .unwrap_or_else(|_| Err(WireError::internal("the io thread stopped")));
-            let shot = match answer {
-                Ok(SessionImage::Found { format, data }) => {
-                    let decoded = cx
-                        .background_spawn(async move {
-                            B64.decode(data.as_bytes())
-                                .map_err(|_| Failure::Undecodable)
-                                .and_then(|bytes| decode(format, bytes))
+            let decoded = match fetch.await {
+                Ok(bytes) => {
+                    let key = key.clone();
+                    cx.background_spawn(async move {
+                        image_cache::decode(bytes, &key).await.map_err(|e| match e {
+                            DecodeError::TooLarge => Failure::TooLarge(0),
+                            DecodeError::Undecodable => Failure::Undecodable,
                         })
-                        .await;
-                    decoded.map_or_else(Shot::Failed, Shot::Shown)
+                    })
+                    .await
                 }
-                Ok(SessionImage::Missing) => Shot::Failed(Failure::Missing),
-                Ok(SessionImage::TooLarge { bytes }) => Shot::Failed(Failure::TooLarge(bytes)),
-                Ok(SessionImage::Unsupported) => Shot::Failed(Failure::Unsupported),
-                Ok(SessionImage::Unreferenced) => Shot::Failed(Failure::Unreferenced),
-                Err(_) => Shot::Failed(Failure::Unavailable),
+                Err(failure) => Err(failure),
             };
             let _ = this.update(cx, |this, cx| {
-                this.images.shots.insert(path, shot);
+                this.images.loading.remove(&(path.clone(), tier));
+                match decoded {
+                    Ok(decoded) => {
+                        this.images.dims.insert(
+                            path,
+                            Dims {
+                                width: decoded.width,
+                                height: decoded.height,
+                            },
+                        );
+                        let owner = cx.weak_entity();
+                        ImageCache::insert(cx, key, decoded.image, owner);
+                    }
+                    Err(failure) => {
+                        this.images.failed.insert(path, failure);
+                    }
+                }
                 cx.notify();
             });
         })
         .detach();
     }
 
+    fn resolved(&self, path: &str) -> PathBuf {
+        let given = Path::new(path);
+        match given.is_absolute() {
+            true => given.to_path_buf(),
+            false => Path::new(&self.cwd).join(given),
+        }
+    }
+
     fn open_image_externally(&mut self, path: &str, cx: &mut Context<Self>) {
-        let Some(Shot::Shown(shown)) = self.images.shots.get(path) else {
-            return;
-        };
-        let local = !matches!(
+        let remote = matches!(
             self.connection.read(cx).target(),
             hyprlayer_client::hosts::Target::Remote(_)
         );
-        let target = match local {
-            true => Some(PathBuf::from(path)),
-            false => copy_to_temp(path, &shown.full.bytes),
-        };
-        if let Some(path) = target {
-            effects::run(Effect::OpenPath { path, app: None }, cx);
+        if !remote {
+            effects::run(
+                Effect::OpenPath {
+                    path: self.resolved(path),
+                    app: None,
+                },
+                cx,
+            );
+            return;
         }
+        let Some(fetch) = self.fetch(path.to_string(), cx) else {
+            return;
+        };
+        let name = file_name(path);
+        cx.spawn(async move |_, cx| {
+            let Ok(bytes) = fetch.await else {
+                return;
+            };
+            let copied = cx
+                .background_spawn(async move { copy_to_temp(&name, &bytes) })
+                .await;
+            if let Some(path) = copied {
+                cx.update(|cx| effects::run(Effect::OpenPath { path, app: None }, cx));
+            }
+        })
+        .detach();
     }
 
     fn open_lightbox(
@@ -796,6 +809,7 @@ impl Transcript {
                 }
             })
         };
+        let session = self.session_key(cx);
         hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
             if focus_pending.replace(false) {
                 let focus = focus.clone();
@@ -804,45 +818,33 @@ impl Transcript {
             let t = tokens(cx);
             let at = place.get().map_or(0, |(at, _)| at);
             let path = paths[at].clone();
-            let shot = this
-                .upgrade()
-                .and_then(|view| view.read(cx).images.shots.get(&path).cloned());
-            if shot.is_none() {
-                let (this, path) = (this.clone(), path.clone());
-                window.defer(cx, move |_, cx| {
-                    let _ = this.update(cx, |this, cx| this.load_image(path, cx));
-                });
-            }
+            let (image, dims, failure) = lightbox_state(&this, &path, window, cx);
             let viewport = window.viewport_size();
             let max_w = f32::from(DialogSize::X4.width().to_pixels(window.rem_size())) - 48.;
             let max_h = (f32::from(viewport.height) * 0.75).max(120.);
-            let picture = match &shot {
-                Some(Shot::Shown(shown)) => {
-                    let (w, h) = fit(shown.width, shown.height, max_w, max_h);
-                    img(shown.full.clone())
-                        .w(px(w))
-                        .h(px(h))
-                        .object_fit(ObjectFit::Contain)
-                        .into_any_element()
-                }
-                other => div()
-                    .w(px(max_w))
-                    .h(zpx(200.))
+            let (w, h) = dims.map_or((max_w, 200.), |d| fit(d.width, d.height, max_w, max_h));
+            let picture = match (&image, &failure) {
+                (Some(image), _) => img(image.clone())
+                    .w(px(w))
+                    .h(px(h))
+                    .object_fit(ObjectFit::Contain)
+                    .into_any_element(),
+                (None, failure) => div()
+                    .w(px(w))
+                    .h(px(h))
                     .flex()
                     .items_center()
                     .justify_center()
                     .typed(Type::Meta)
                     .text_color(t.ink_dim)
-                    .child(match other {
-                        Some(Shot::Failed(failure)) => failure.label(),
-                        _ => "Loading image…".into(),
-                    })
+                    .child(
+                        failure
+                            .as_ref()
+                            .map_or_else(|| "Loading image…".into(), Failure::label),
+                    )
                     .into_any_element(),
             };
-            let size = match &shot {
-                Some(Shot::Shown(shown)) => format!(" · {}×{}", shown.width, shown.height),
-                _ => String::new(),
-            };
+            let size = dims.map_or_else(String::new, |d| format!(" · {}×{}", d.width, d.height));
             let counter = (count > 1).then(|| format!("{} of {count}", at + 1));
             let arrow = |id: &'static str, key: Key, delta: isize, enabled: bool| {
                 let step = step.clone();
@@ -886,6 +888,7 @@ impl Transcript {
             let keys = step.clone();
             let (external, open_path) = (this.clone(), path.clone());
             let closed = place.clone();
+            let released = session.clone();
             sized(dialog, DialogSize::X4, window)
                 .title(
                     div()
@@ -897,7 +900,13 @@ impl Transcript {
                             div().typed(Type::Meta).text_color(t.ink_dim).child(counter)
                         })),
                 )
-                .on_close(move |_, _, _| closed.set(None))
+                .on_close(move |_, _, cx| {
+                    closed.set(None);
+                    let session = released.clone();
+                    ImageCache::remove_where(cx, |key| {
+                        key.session != session || key.tier != Tier::Full
+                    });
+                })
                 .child(tracked(
                     "image-lightbox",
                     div()
@@ -932,7 +941,7 @@ impl Transcript {
                                         .truncate()
                                         .child(format!("{path}{size}")),
                                 )
-                                .when(matches!(shot, Some(Shot::Shown(_))), |el| {
+                                .when(dims.is_some(), |el| {
                                     el.child(tracked(
                                         "image-lightbox-external",
                                         div()
@@ -962,12 +971,38 @@ impl Transcript {
     }
 }
 
-fn copy_to_temp(path: &str, bytes: &[u8]) -> Option<PathBuf> {
-    let dir = std::env::temp_dir().join("hyprlayer-images");
+fn lightbox_state(
+    this: &WeakEntity<Transcript>,
+    path: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Option<Arc<RenderImage>>, Option<Dims>, Option<Failure>) {
+    let Some(view) = this.upgrade() else {
+        return (None, None, None);
+    };
+    let (key, dims, failure) = {
+        let transcript = view.read(cx);
+        (
+            transcript.image_key(path, Tier::Full, cx),
+            transcript.images.dims.get(path).copied(),
+            transcript.images.failed.get(path).cloned(),
+        )
+    };
+    let image = ImageCache::get(cx, &key, this);
+    if image.is_none() && failure.is_none() {
+        let (this, path) = (this.clone(), path.to_string());
+        window.defer(cx, move |_, cx| {
+            let _ = this.update(cx, |this, cx| this.request_image(path, Tier::Full, cx));
+        });
+    }
+    (image, dims, failure)
+}
+
+fn copy_to_temp(name: &str, bytes: &[u8]) -> Option<PathBuf> {
+    let dir = std::env::temp_dir()
+        .join("hyprlayer-images")
+        .join(uuid::Uuid::new_v4().to_string());
     std::fs::create_dir_all(&dir).ok()?;
-    let digest = bytes.iter().fold(0xcbf29ce484222325u64, |h, b| {
-        (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
-    });
-    let dest = dir.join(format!("{digest:016x}-{}", file_name(path)));
-    (dest.exists() || std::fs::write(&dest, bytes).is_ok()).then_some(dest)
+    let dest = dir.join(name);
+    std::fs::write(&dest, bytes).ok().map(|_| dest)
 }

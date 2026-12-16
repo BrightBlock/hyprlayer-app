@@ -32,6 +32,33 @@
       "guards": [
         {
           "evidence": {
+            "retried": true
+          },
+          "guard": "a click on the failed chip reads the file again and the preview replaces the chip",
+          "ok": true
+        }
+      ],
+      "step": "clicking the placeholder once the file exists tries again and shows it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "firstFrame": true,
+            "noGallery": true,
+            "single": true,
+            "size": true
+          },
+          "guard": "the repeated path folds into one card, and the cached GIF holds one still frame at its own size",
+          "ok": true
+        }
+      ],
+      "step": "an animated GIF named twice in one reply shows one card with its first frame only"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "expanded": true,
             "minimized": true
           },

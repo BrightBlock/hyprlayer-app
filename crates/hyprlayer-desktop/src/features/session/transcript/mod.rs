@@ -30,6 +30,7 @@ use crate::connection::Connection;
 use crate::io::Io;
 
 mod cards;
+mod image_cache;
 mod images;
 mod items;
 mod render;
@@ -147,7 +148,11 @@ impl Transcript {
         (connection, io): (Entity<Connection>, Io),
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut subscriptions = vec![cx.observe(&model, |this, _, cx| this.on_model(cx))];
+        let owner = cx.entity_id();
+        let mut subscriptions = vec![
+            cx.observe(&model, |this, _, cx| this.on_model(cx)),
+            cx.on_release(move |_, cx| image_cache::ImageCache::release_owner(cx, owner)),
+        ];
         let weak = cx.weak_entity();
         if let Some(r) = &ready {
             let weak = weak.clone();
@@ -377,7 +382,8 @@ impl Transcript {
             "divider": self.divider.as_ref().map(|(_, device)| device),
             "held": self.held.then(|| json!({ "shimmer": self.syncing })),
             "markdown": markdown::dump(cx),
-            "images": self.images.dump(),
+            "images": self.images.dump(self.model.read(cx).id(), cx),
+            "imageCache": image_cache::ImageCache::dump(cx),
             "imageLightbox": self.images.lightbox_dump(),
             "imageStrips": self.images.strips_dump(),
         })
