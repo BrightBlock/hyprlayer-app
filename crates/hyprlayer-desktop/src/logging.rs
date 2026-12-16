@@ -1,6 +1,3 @@
-//! The client's log file, `hyprlayer-native.log` in the profile's log dir:
-//! rotated at 5 MB with five files kept, UTC timestamps to the millisecond, as `logging.rs` writes.
-
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};

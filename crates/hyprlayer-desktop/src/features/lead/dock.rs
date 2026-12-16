@@ -49,7 +49,6 @@ const HOST_POLL: Duration = Duration::from_secs(3);
 /// Where the open panel's top rests, in window px. Its top edge parts it from the board while it
 /// slides; at rest that edge sits clipped under the title bar's, which GPUI doesn't zoom.
 const REST_TOP: f32 = -1.0;
-/// The docked dock's header, below the board.
 const DOCK_HEADER_H: f32 = 34.0;
 const RELIST_EVERY: Duration = Duration::from_secs(1);
 const RELISTS: usize = 10;
@@ -144,7 +143,6 @@ pub struct LeadDockView {
     pub(super) nav: WeakEntity<Navigation>,
     pub(super) services: Services,
     pub(super) leads: Entity<Query<(), Vec<LeadView>>>,
-    /// Sits docked at the Lead panel's foot.
     scripts: Entity<Scripts>,
     pub(crate) dock: LeadDock,
     pub(super) lead_queue: Option<(String, LeadQueue, Subscription)>,
@@ -897,7 +895,6 @@ impl LeadDockView {
             let el = if expanded { el } else { anchor(id, el, cx) };
             tracked(id, el)
         });
-        // Expanded, it is the page header: the shared height, its own divider at the bottom.
         let row = div()
             .relative()
             .h(match expanded {

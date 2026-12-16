@@ -195,7 +195,6 @@ pub struct OpenIn {
     nav: WeakEntity<Navigation>,
     apps: Vec<Opener>,
     open: bool,
-    /// The last action's failure, kept for diagnostics and state dumps.
     failed: Option<String>,
     trigger: FocusHandle,
     focus: FocusHandle,
@@ -585,7 +584,6 @@ impl OpenIn {
 impl Render for OpenIn {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dir = self.dir(cx);
-        // Leaving the project closes the menu and drops its open state.
         if dir.is_none() && self.open {
             self.open = false;
         }

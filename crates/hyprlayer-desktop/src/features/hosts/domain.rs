@@ -201,7 +201,6 @@ pub struct Link {
     pub host: Option<Host>,
     /// Set when attached to another profile's server on this machine.
     pub local_name: Option<String>,
-    /// The other profile's data dir, for user-facing labels in dialogs.
     pub local_path: Option<PathBuf>,
     pub release: Option<String>,
     pub outdated: bool,
@@ -210,9 +209,6 @@ pub struct Link {
     pub key_changed: Option<UiError>,
 }
 
-/// A user-facing label for another profile's data dir on this machine: known Hyprlayer profiles
-/// get their app name, and any custom `--attach` path shows the path itself rather than the
-/// internal adjective-animal nickname.
 pub fn local_profile_label(dir: &Path) -> String {
     let known = dir.file_name().and_then(|n| n.to_str()).and_then(|name| {
         if name == APP_IDENTIFIER {
@@ -242,7 +238,6 @@ impl Link {
         }
     }
 
-    /// User-facing target name for dialogs: never shows the internal profile nickname.
     pub fn dialog_name(&self) -> Option<String> {
         match (&self.host, &self.local_path) {
             (Some(host), _) => Some(host_name(host).to_string()),

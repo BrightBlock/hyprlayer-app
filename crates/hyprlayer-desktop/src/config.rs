@@ -43,9 +43,6 @@ impl Release {
     }
 }
 
-/// A packaged build is the release app, on its profile. Any other build uses the dev
-/// app's, so both dev clients share one profile (ADR-0013), unless `HYPRLAYER_DESKTOP_IDENTIFIER`
-/// named another at compile time, as the dev install does.
 pub fn default_identifier() -> String {
     match option_env!("HYPRLAYER_DESKTOP_IDENTIFIER") {
         _ if cfg!(feature = "packaged") => APP_IDENTIFIER.to_string(),

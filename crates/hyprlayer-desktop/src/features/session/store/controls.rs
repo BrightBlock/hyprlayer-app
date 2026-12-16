@@ -274,7 +274,6 @@ pub fn open_auth_prompt(view: &SessionView) -> Option<&str> {
     None
 }
 
-/// The failed start nothing has retried yet: the session's last row, with no turn running.
 pub fn open_failed_start(view: &SessionView) -> Option<&str> {
     if is_busy(view) {
         return None;
@@ -325,7 +324,7 @@ pub fn retry_auth(entry: &mut SessionEntry) -> Vec<Effect> {
     if entry.link == Link::Resuming {
         return Vec::new();
     }
-    // The server stops relaunching a harness that keeps failing to start until it is restarted.
+    // WHY: the server stops relaunching a harness that keeps failing to start until it is restarted.
     if open_auth_prompt(&entry.view).is_none() {
         return match open_failed_start(&entry.view) {
             Some(_) => restart(entry, Relaunch::default(), None),

@@ -173,7 +173,7 @@ impl SignIn {
     pub(crate) fn env(&self) -> [(&'static str, OsString); 4] {
         [
             ("SSH_ASKPASS", self.broker.helper.clone().into()),
-            // Even with a terminal attached, as under `cargo run`.
+            // WHY: ssh skips SSH_ASKPASS while a terminal is attached (as under `cargo run`) unless forced.
             ("SSH_ASKPASS_REQUIRE", "force".into()),
             (SOCKET_ENV, self.broker.socket.clone().into()),
             (TOKEN_ENV, self.token.clone().into()),

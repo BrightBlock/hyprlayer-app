@@ -30,7 +30,6 @@ use crate::type_scale::{Type, Typed as _};
 /// GPUI text has no tab stops, so tabs become spaces to the next one.
 const TAB: usize = 4;
 const GUTTER: f32 = 16.;
-/// Diff change gutter colors.
 const BAR: f32 = 2.;
 const GROUP: &str = "diff-line";
 
@@ -526,7 +525,6 @@ impl DiffView {
                 .child(number.map(|n| n.to_string()).unwrap_or_default())
         });
         let (accent, accent_ink) = (t.accent, t.accent_ink);
-        // Unified view puts its comment gutter on the modified side only.
         let offered = n <= self.commentable[side_ix(side)] && !(unified && side == Side::Original);
         let add = self.on_add.clone().map(|on_add| {
             if !offered {

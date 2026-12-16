@@ -222,7 +222,6 @@ fn plan_signal(nav: &Navigation, cx: &App) -> Option<PlanSignal> {
     })
 }
 
-/// The focused tab's session id, whose plan the aside follows.
 fn plan_path(nav: &Navigation, cx: &App) -> Option<String> {
     plan_signal(nav, cx)?.plan
 }
@@ -450,7 +449,6 @@ fn plan_panel(
 /// The resize handle's drag.
 pub struct Resize;
 
-/// Whether the aside shows inline: visible when not hidden and not narrow (narrow uses a drawer).
 pub fn shows(nav: &Navigation) -> bool {
     !nav.state.changes_hidden && !nav.narrow()
 }

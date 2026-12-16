@@ -475,7 +475,6 @@ impl Render for GoalView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let title = self.title();
-        // The " · {plan}" suffix uses regular weight.
         let plan_title = title.find(" · ").map(|at| {
             let normal = HighlightStyle {
                 font_weight: Some(FontWeight::NORMAL),

@@ -1,7 +1,5 @@
 use ghostty_vt::{CellStyle, CellWide, Error, RowAt, Terminal};
 
-/// Client-side scrollback depth, kept at any width. The server's 2 MiB holds fewer, but
-/// history still ends as the server's, since frames only append to it.
 pub const SCROLLBACK_LINES: usize = 5_000;
 /// Over a ghostty page's grid bytes (about 400 KB), which hold its 8-byte rows and cells.
 const PAGE_GRID_BYTES: usize = 512 * 1024;

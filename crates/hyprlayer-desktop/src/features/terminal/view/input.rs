@@ -446,8 +446,6 @@ impl TerminalView {
     }
 }
 
-/// A bound chord the shown, focused terminal takes before the keymap: its copy and paste, and what
-/// a terminal program consumes. `terminal.*` and ctrl+_ zoom stay with the app.
 pub(super) fn program_wins(keystroke: &Keystroke, context: &[gpui::KeyContext], cx: &App) -> bool {
     if !context.iter().any(|c| c.contains("Terminal")) {
         return false;

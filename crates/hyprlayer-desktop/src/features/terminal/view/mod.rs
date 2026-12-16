@@ -618,7 +618,6 @@ impl Render for TerminalView {
                         this.dropped(dropped.paths().to_vec(), cx)
                     }))
                 })
-                // Inset the terminal grid by 8px inside the pane.
                 .child(
                     div()
                         .absolute()

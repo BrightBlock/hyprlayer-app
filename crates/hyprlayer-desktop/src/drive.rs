@@ -753,7 +753,6 @@ async fn run(program: &str, args: &[String]) -> Value {
     }
 }
 
-/// Every type token, and each weight and feature exercised in the specimen view.
 const SPECIMEN: [(Type, Option<f32>, bool, &str); 21] = [
     (Type::Display, None, false, "Your name"),
     (Type::H1, None, false, "Good afternoon, Jt"),

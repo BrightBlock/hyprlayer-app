@@ -101,7 +101,6 @@ pub fn install(tarball: &Path, bundle: &Path, codesign: &dyn CodeSign) -> Result
     result
 }
 
-/// The updater tarball holds one `<name>.app` at its root.
 fn unpack(tarball: &Path, staging: &Path) -> Result<PathBuf, UpdateError> {
     let output = Command::new("tar")
         .arg("-xzf")

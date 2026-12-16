@@ -53,7 +53,6 @@ impl From<DiffMode> for hyprlayer_ui::diff::Mode {
     }
 }
 
-/// Which panel the workstream aside shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AsideView {
@@ -73,7 +72,6 @@ impl AsideView {
     }
 }
 
-/// Docked projects sidebar width in logical px, `PROJECT_SIDEBAR_MIN`..`MAX`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct SidebarWidth(f32);
@@ -98,7 +96,6 @@ impl Default for SidebarWidth {
     }
 }
 
-/// Workstream aside width in logical px, `DIFF_SIDEBAR_MIN`..`MAX`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct AsideWidth(f32);
@@ -141,11 +138,9 @@ pub struct HostState {
     /// The server picker's Dotfiles toggle.
     pub show_dot_files: bool,
     pub diff_mode: DiffMode,
-    /// Whether the workstream page's changes aside is hidden.
     pub changes_hidden: bool,
     /// The aside's picked panel, which `partialize` does store.
     pub aside_view: AsideView,
-    /// Whether the aside's Documents card is collapsed.
     pub docs_collapsed: bool,
     /// Every session's tasks panel, folded to its header.
     pub tasks_collapsed: bool,

@@ -118,8 +118,6 @@ pub struct QuickSettings {
     workshop: Option<Workshop>,
     /// `useSettingsPopover`'s flag; shown only while connected.
     open: bool,
-    /// The store's error is shared with Settings; this shows only a
-    /// failure of a save made since it opened.
     saved: bool,
     gear: FocusHandle,
     focus: FocusHandle,
