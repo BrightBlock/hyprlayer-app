@@ -3301,6 +3301,7 @@ dependencies = [
  "which 7.0.3",
  "windows-sys 0.60.2",
  "xxhash-rust",
+ "zune-jpeg",
 ]
 
 [[package]]

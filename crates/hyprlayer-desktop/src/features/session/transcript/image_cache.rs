@@ -315,7 +315,7 @@ pub(super) async fn decode(fetched: Fetched, key: &Key) -> Result<Decoded, Scale
         return Err(ScaleError::Undecodable);
     }
     let reading = DECODES.header_read().await.ok_or(ScaleError::Undecodable)?;
-    let head = image_scale::header(&fetched.bytes, fit(key.tier, key.scale_factor()));
+    let head = image_scale::header(&fetched.bytes, fit(key.tier, key.scale_factor()), 0);
     drop(reading);
     let head = head?;
     let _permit = DECODES

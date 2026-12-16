@@ -15,6 +15,7 @@ hyprlayer-models.workspace = true
 serde.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 jpeg-decoder = { version = "0.3", default-features = false }
+zune-jpeg = "0.5"
 png = "0.18"
 gif = "0.14"
 serde_json.workspace = true

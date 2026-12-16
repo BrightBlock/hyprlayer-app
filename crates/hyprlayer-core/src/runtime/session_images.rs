@@ -279,7 +279,7 @@ async fn sized(
     fit: ImageFit,
 ) -> Result<SessionImageLookup> {
     let source_bytes = bytes.len() as u64;
-    let head = match image_scale::header(&bytes, fit) {
+    let head = match image_scale::header(&bytes, fit, source_bytes) {
         Ok(head) => head,
         Err(error) => return Ok(refused(error, source_bytes)),
     };
@@ -292,8 +292,8 @@ async fn sized(
             hold,
         });
     }
-    let extra = head.peak_bytes() + head.output_bytes();
-    let (bytes, head, hold) = match SCALES.try_memory(extra) {
+    let hold = hold.hold_only(source_bytes);
+    let (bytes, head, hold) = match SCALES.try_memory(head.peak_bytes()) {
         Some(more) => {
             let mut hold = hold;
             hold.add_memory(more);
@@ -302,14 +302,12 @@ async fn sized(
         None => {
             drop(bytes);
             let transfer = hold.into_transfer();
-            let Some(all) = SCALES.grow(transfer, source_bytes + extra).await else {
+            let Some(all) = SCALES.grow(transfer, head.reservation()).await else {
                 return Ok(refused(ScaleError::TooLarge, source_bytes));
             };
             let (_, bytes) = read_held(file, source_bytes).await?;
-            match image_scale::header(&bytes, fit) {
-                Ok(again) if again.peak_bytes() + again.output_bytes() <= extra => {
-                    (bytes, again, all)
-                }
+            match image_scale::header(&bytes, fit, source_bytes) {
+                Ok(again) if again.reservation() <= head.reservation() => (bytes, again, all),
                 Ok(_) => return Ok(refused(ScaleError::TooLarge, source_bytes)),
                 Err(error) => return Ok(refused(error, source_bytes)),
             }

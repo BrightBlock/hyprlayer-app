@@ -11,6 +11,9 @@ use image::{
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, Semaphore, SemaphorePermit};
+use zune_jpeg::zune_core::bytestream::ZCursor;
+use zune_jpeg::zune_core::colorspace::ColorSpace;
+use zune_jpeg::zune_core::options::DecoderOptions;
 
 use super::image_format::ImageFormat;
 
@@ -26,6 +29,7 @@ const DECODE_MEMORY: u64 = DECODE_MEMORY_MB as u64 * MB;
 const METADATA_BYTES: u64 = 8 * MB;
 const JPEG_DECODER_WORKERS: u64 = 4 * MB;
 const SMALL_DECODE_BYTES: u64 = 16 * MB;
+const SMALL_DECODE_LANES: usize = 2;
 const WEBP_LOSSY_WORKING: u64 = 2;
 const WEBP_ALPHA_WORKING: u64 = 7;
 
@@ -65,6 +69,10 @@ pub enum ScaleError {
 enum Source {
     Jpeg {
         dct: u32,
+        components: u64,
+    },
+    WholeJpeg {
+        decoded_bytes: u64,
     },
     Png {
         decoded_bytes: u64,
@@ -87,6 +95,15 @@ pub struct Header {
     source: Source,
     target: (u32, u32),
     peak: u64,
+    held: u64,
+}
+
+fn reservation(held: u64, peak: u64) -> u64 {
+    held + peak
+}
+
+fn within_budget(held: u64, peak: u64) -> bool {
+    reservation(held, peak) <= DECODE_MEMORY
 }
 
 fn guarded<T>(decode: impl FnOnce() -> Result<T, ScaleError>) -> Result<T, ScaleError> {
@@ -134,6 +151,10 @@ impl Header {
         self.peak
     }
 
+    pub fn reservation(&self) -> u64 {
+        reservation(self.held, self.peak)
+    }
+
     pub fn target(&self) -> (u32, u32) {
         self.target
     }
@@ -163,9 +184,9 @@ impl Shape {
         self.fit.fitted(w, h)
     }
 
-    fn header(&self, source: Source, peak: u64) -> Result<Header, ScaleError> {
+    fn header(&self, source: Source, peak: u64, held: u64) -> Result<Header, ScaleError> {
         let (width, height) = self.size();
-        match peak <= DECODE_MEMORY {
+        match within_budget(held, peak) {
             true => Ok(Header {
                 width,
                 height,
@@ -174,6 +195,7 @@ impl Shape {
                 source,
                 target: self.target(),
                 peak,
+                held,
             }),
             false => Err(ScaleError::TooLarge),
         }
@@ -195,12 +217,12 @@ impl Shape {
     }
 }
 
-pub fn header(bytes: &[u8], fit: ImageFit) -> Result<Header, ScaleError> {
+pub fn header(bytes: &[u8], fit: ImageFit, held: u64) -> Result<Header, ScaleError> {
     guarded(|| match ImageFormat::sniff(bytes) {
-        Some(ImageFormat::Png) => png_header(bytes, fit),
-        Some(ImageFormat::Jpeg) => jpeg_header(bytes, fit),
-        Some(ImageFormat::Gif) => gif_header(bytes, fit),
-        Some(ImageFormat::Webp) => webp_header(bytes, fit),
+        Some(ImageFormat::Png) => png_header(bytes, fit, held),
+        Some(ImageFormat::Jpeg) => jpeg_header(bytes, fit, held),
+        Some(ImageFormat::Gif) => gif_header(bytes, fit, held),
+        Some(ImageFormat::Webp) => webp_header(bytes, fit, held),
         None => Err(ScaleError::Undecodable),
     })
 }
@@ -209,7 +231,7 @@ pub fn dimensions(bytes: &[u8]) -> Result<(u32, u32), ScaleError> {
     guarded(|| {
         let shape = match ImageFormat::sniff(bytes) {
             Some(ImageFormat::Png) => png_shape(bytes, ImageFit::FULL)?.0,
-            Some(ImageFormat::Jpeg) => jpeg_shape(bytes, ImageFit::FULL)?.0,
+            Some(ImageFormat::Jpeg) => return jpeg_dimensions(bytes),
             Some(ImageFormat::Gif) => gif_shape(bytes, ImageFit::FULL)?.0,
             Some(ImageFormat::Webp) => webp_shape(bytes, ImageFit::FULL)?.0,
             None => return Err(ScaleError::Undecodable),
@@ -252,11 +274,11 @@ fn png_shape(bytes: &[u8], fit: ImageFit) -> Result<(Shape, u64), ScaleError> {
     ))
 }
 
-fn png_header(bytes: &[u8], fit: ImageFit) -> Result<Header, ScaleError> {
+fn png_header(bytes: &[u8], fit: ImageFit, held: u64) -> Result<Header, ScaleError> {
     let (shape, decoded_bytes) = png_shape(bytes, fit)?;
     within_source_limit(shape.raw)?;
     let peak = shape.whole_peak(decoded_bytes, METADATA_BYTES);
-    shape.header(Source::Png { decoded_bytes }, peak)
+    shape.header(Source::Png { decoded_bytes }, peak, held)
 }
 
 fn png_pixels(bytes: &[u8], decoded_bytes: u64) -> Result<DynamicImage, ScaleError> {
@@ -285,71 +307,87 @@ fn png_pixels(bytes: &[u8], decoded_bytes: u64) -> Result<DynamicImage, ScaleErr
     image.ok_or(ScaleError::Undecodable)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum JpegFrame {
-    Dct,
-    Other,
-}
-
-fn jpeg_frame(bytes: &[u8]) -> Option<JpegFrame> {
-    let mut at = 2usize;
-    loop {
-        let marker = *bytes.get(at + 1).filter(|_| bytes.get(at) == Some(&0xFF))?;
-        match marker {
-            0xFF => at += 1,
-            0x01 | 0xD0..=0xD7 => at += 2,
-            0xD8..=0xDA => return None,
-            _ => {
-                let length = usize::from(u16::from_be_bytes([
-                    *bytes.get(at + 2)?,
-                    *bytes.get(at + 3)?,
-                ]));
-                let sof = matches!(marker, 0xC0..=0xCF) && !matches!(marker, 0xC4 | 0xC8 | 0xCC);
-                if sof {
-                    let precision = *bytes.get(at + 4)?;
-                    return Some(match (marker, precision) {
-                        (0xC0..=0xC2, 8) => JpegFrame::Dct,
-                        _ => JpegFrame::Other,
-                    });
-                }
-                at = at.checked_add(2 + length)?;
-            }
-        }
-    }
-}
-
-fn jpeg_components(format: jpeg_decoder::PixelFormat) -> Result<u64, ScaleError> {
-    match format {
-        jpeg_decoder::PixelFormat::L8 => Ok(1),
-        jpeg_decoder::PixelFormat::RGB24 => Ok(3),
-        jpeg_decoder::PixelFormat::CMYK32 => Ok(4),
-        jpeg_decoder::PixelFormat::L16 => Err(ScaleError::Undecodable),
-    }
-}
-
 struct JpegInfo {
     components: u64,
     progressive: bool,
 }
 
-fn jpeg_shape(bytes: &[u8], fit: ImageFit) -> Result<(Shape, JpegInfo), ScaleError> {
-    if jpeg_frame(bytes) != Some(JpegFrame::Dct) {
-        return Err(ScaleError::Undecodable);
-    }
-    let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(bytes));
+fn dct_frame(
+    decoder: &mut jpeg_decoder::Decoder<Cursor<&[u8]>>,
+) -> Result<((u32, u32), JpegInfo), ScaleError> {
     decoder.read_info().map_err(|_| ScaleError::Undecodable)?;
     let info = decoder.info().ok_or(ScaleError::Undecodable)?;
+    let progressive = match info.coding_process {
+        jpeg_decoder::CodingProcess::DctSequential => false,
+        jpeg_decoder::CodingProcess::DctProgressive => true,
+        jpeg_decoder::CodingProcess::Lossless => return Err(ScaleError::Undecodable),
+    };
+    let components = match info.pixel_format {
+        jpeg_decoder::PixelFormat::L8 => 1,
+        jpeg_decoder::PixelFormat::RGB24 => 3,
+        jpeg_decoder::PixelFormat::CMYK32 => 4,
+        jpeg_decoder::PixelFormat::L16 => return Err(ScaleError::Undecodable),
+    };
+    Ok((
+        (u32::from(info.width), u32::from(info.height)),
+        JpegInfo {
+            components,
+            progressive,
+        },
+    ))
+}
+
+fn jpeg_shape(bytes: &[u8], fit: ImageFit) -> Result<(Shape, JpegInfo), ScaleError> {
+    let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(bytes));
+    let (raw, info) = dct_frame(&mut decoder)?;
     let orientation = exif_orientation(decoder.exif_data());
     Ok((
         Shape {
-            raw: (u32::from(info.width), u32::from(info.height)),
+            raw,
+            orientation,
+            fit,
+        },
+        info,
+    ))
+}
+
+fn zune_decoder(bytes: &[u8], max: (u32, u32)) -> zune_jpeg::JpegDecoder<ZCursor<&[u8]>> {
+    let options = DecoderOptions::default()
+        .set_strict_mode(false)
+        .set_max_width(max.0 as usize)
+        .set_max_height(max.1 as usize);
+    zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options)
+}
+
+fn zune_output(input: ColorSpace) -> ColorSpace {
+    match input {
+        ColorSpace::RGB | ColorSpace::RGBA | ColorSpace::Luma | ColorSpace::LumaA => input,
+        _ => ColorSpace::RGB,
+    }
+}
+
+fn zune_shape(bytes: &[u8], fit: ImageFit) -> Result<(Shape, JpegInfo, u64), ScaleError> {
+    let edge = u32::from(u16::MAX);
+    let mut decoder = zune_decoder(bytes, (edge, edge));
+    decoder
+        .decode_headers()
+        .map_err(|_| ScaleError::Undecodable)?;
+    let info = decoder.info().ok_or(ScaleError::Undecodable)?;
+    let input = decoder.input_colorspace().ok_or(ScaleError::Undecodable)?;
+    let raw = (u32::from(info.width), u32::from(info.height));
+    let orientation = exif_orientation(decoder.exif().map(Vec::as_slice));
+    let decoded_bytes = area(raw) * zune_output(input).num_components() as u64;
+    Ok((
+        Shape {
+            raw,
             orientation,
             fit,
         },
         JpegInfo {
-            components: jpeg_components(info.pixel_format)?,
-            progressive: info.coding_process == jpeg_decoder::CodingProcess::DctProgressive,
+            components: u64::from(info.components),
+            progressive: info.sof.is_progressive(),
         },
+        decoded_bytes,
     ))
 }
 
@@ -386,40 +424,65 @@ fn jpeg_peak(shape: &Shape, info: &JpegInfo, dct: u32) -> u64 {
         + JPEG_DECODER_WORKERS
 }
 
-fn jpeg_header(bytes: &[u8], fit: ImageFit) -> Result<Header, ScaleError> {
-    let (shape, info) = jpeg_shape(bytes, fit)?;
+fn jpeg_header(bytes: &[u8], fit: ImageFit, held: u64) -> Result<Header, ScaleError> {
+    whole_jpeg(bytes, fit, held).or_else(|_| {
+        let (shape, info) = jpeg_shape(bytes, fit)?;
+        within_source_limit(shape.raw)?;
+        scaled_jpeg(&shape, &info, held)
+    })
+}
+
+fn jpeg_dimensions(bytes: &[u8]) -> Result<(u32, u32), ScaleError> {
+    zune_shape(bytes, ImageFit::FULL)
+        .map(|(shape, _, _)| shape)
+        .or_else(|_| jpeg_shape(bytes, ImageFit::FULL).map(|(shape, _)| shape))
+        .map(|shape| shape.size())
+}
+
+fn whole_jpeg(bytes: &[u8], fit: ImageFit, held: u64) -> Result<Header, ScaleError> {
+    let (shape, info, decoded_bytes) = zune_shape(bytes, fit)?;
     within_source_limit(shape.raw)?;
-    match whole_jpeg(bytes, &shape, &info) {
-        Some(header) => Ok(header),
-        None => scaled_jpeg(&shape, &info),
+    let mcu_rows = u64::from(shape.raw.0) * 64 * info.components;
+    let working =
+        coefficient_bytes(&shape, &info) + area(shape.raw) * info.components / 16 + mcu_rows;
+    let peak = shape.whole_peak(decoded_bytes, working);
+    match peak <= WHOLE_JPEG_MAX_BYTES {
+        true => shape.header(Source::WholeJpeg { decoded_bytes }, peak, held),
+        false => Err(ScaleError::TooLarge),
     }
 }
 
-fn whole_jpeg(bytes: &[u8], shape: &Shape, info: &JpegInfo) -> Option<Header> {
-    let decoder = image_reader(bytes, image::ImageFormat::Jpeg, METADATA_BYTES)
-        .into_decoder()
-        .ok()?;
-    let decoded_bytes = decoder.total_bytes();
-    let mcu_rows = u64::from(shape.raw.0) * 64 * info.components;
-    let working =
-        coefficient_bytes(shape, info) + area(shape.raw) * info.components / 16 + mcu_rows;
-    let peak = shape.whole_peak(decoded_bytes, working);
-    (peak <= WHOLE_JPEG_MAX_BYTES)
-        .then(|| {
-            shape
-                .header(
-                    Source::Whole {
-                        format: image::ImageFormat::Jpeg,
-                        decoded_bytes,
-                    },
-                    peak,
-                )
-                .ok()
-        })
-        .flatten()
+fn whole_jpeg_pixels(
+    bytes: &[u8],
+    head: &Header,
+    decoded_bytes: u64,
+) -> Result<DynamicImage, ScaleError> {
+    let mut decoder = zune_decoder(bytes, head.raw);
+    decoder
+        .decode_headers()
+        .map_err(|_| ScaleError::Undecodable)?;
+    let output = zune_output(decoder.input_colorspace().ok_or(ScaleError::Undecodable)?);
+    decoder.set_options(decoder.options().jpeg_set_out_colorspace(output));
+    let (w, h) = head.raw;
+    let size = decoder.output_buffer_size().ok_or(ScaleError::TooLarge)?;
+    if decoder.dimensions() != Some((w as usize, h as usize)) || size as u64 > decoded_bytes {
+        return Err(ScaleError::Undecodable);
+    }
+    let mut buffer = vec![0; size];
+    decoder
+        .decode_into(&mut buffer)
+        .map_err(|_| ScaleError::Undecodable)?;
+    let image = match output {
+        ColorSpace::Luma => GrayImage::from_raw(w, h, buffer).map(DynamicImage::from),
+        ColorSpace::LumaA => GrayAlphaImage::from_raw(w, h, buffer).map(DynamicImage::from),
+        ColorSpace::RGB => RgbImage::from_raw(w, h, buffer).map(DynamicImage::from),
+        ColorSpace::RGBA => RgbaImage::from_raw(w, h, buffer).map(DynamicImage::from),
+        _ => None,
+    };
+    image.ok_or(ScaleError::Undecodable)
 }
 
-fn scaled_jpeg(shape: &Shape, info: &JpegInfo) -> Result<Header, ScaleError> {
+fn scaled_jpeg(shape: &Shape, info: &JpegInfo, held: u64) -> Result<Header, ScaleError> {
     let (rw, rh) = oriented(shape.target(), shape.orientation);
     let covering = DCT_SCALES
         .into_iter()
@@ -429,7 +492,7 @@ fn scaled_jpeg(shape: &Shape, info: &JpegInfo) -> Result<Header, ScaleError> {
         .into_iter()
         .filter(|dct| *dct >= covering)
         .rev()
-        .find(|dct| jpeg_peak(shape, info, *dct) <= DECODE_MEMORY)
+        .find(|dct| within_budget(held, jpeg_peak(shape, info, *dct)))
         .ok_or(ScaleError::TooLarge)?;
     let decoded = oriented(
         (scaled(shape.raw.0, dct), scaled(shape.raw.1, dct)),
@@ -442,16 +505,28 @@ fn scaled_jpeg(shape: &Shape, info: &JpegInfo) -> Result<Header, ScaleError> {
         height,
         raw: shape.raw,
         orientation: shape.orientation,
-        source: Source::Jpeg { dct },
+        source: Source::Jpeg {
+            dct,
+            components: info.components,
+        },
         target: (target.0.min(decoded.0), target.1.min(decoded.1)),
         peak: jpeg_peak(shape, info, dct),
+        held,
     })
 }
 
-fn jpeg_pixels(bytes: &[u8], head: &Header, dct: u32) -> Result<DynamicImage, ScaleError> {
+fn jpeg_pixels(
+    bytes: &[u8],
+    head: &Header,
+    dct: u32,
+    components: u64,
+) -> Result<DynamicImage, ScaleError> {
     let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(bytes));
     decoder.set_max_decoding_buffer_size(usize::try_from(head.peak).unwrap_or(usize::MAX));
-    decoder.read_info().map_err(|_| ScaleError::Undecodable)?;
+    let (raw, info) = dct_frame(&mut decoder)?;
+    if raw != head.raw || info.components != components {
+        return Err(ScaleError::Undecodable);
+    }
     let want = (scaled(head.raw.0, dct), scaled(head.raw.1, dct));
     decoder
         .scale(want.0 as u16, want.1 as u16)
@@ -527,7 +602,7 @@ fn gif_shape(bytes: &[u8], fit: ImageFit) -> Result<(Shape, GifFrame), ScaleErro
     ))
 }
 
-fn gif_header(bytes: &[u8], fit: ImageFit) -> Result<Header, ScaleError> {
+fn gif_header(bytes: &[u8], fit: ImageFit, held: u64) -> Result<Header, ScaleError> {
     let (shape, frame) = gif_shape(bytes, fit)?;
     within_source_limit(shape.raw)?;
     within_source_limit(frame.size)?;
@@ -538,7 +613,7 @@ fn gif_header(bytes: &[u8], fit: ImageFit) -> Result<Header, ScaleError> {
         true => shape.whole_peak(output_bytes(shape.raw), frame_bytes + indices),
         false => shape.whole_peak(frame_bytes, indices),
     };
-    shape.header(Source::Gif { canvas }, peak)
+    shape.header(Source::Gif { canvas }, peak, held)
 }
 
 fn gif_pixels(bytes: &[u8], head: &Header, canvas: bool) -> Result<DynamicImage, ScaleError> {
@@ -667,7 +742,7 @@ fn webp_shape(bytes: &[u8], fit: ImageFit) -> Result<(Shape, (u64, WebpKind)), S
     ))
 }
 
-fn webp_header(bytes: &[u8], fit: ImageFit) -> Result<Header, ScaleError> {
+fn webp_header(bytes: &[u8], fit: ImageFit, held: u64) -> Result<Header, ScaleError> {
     let (shape, (decoded_bytes, kind)) = webp_shape(bytes, fit)?;
     within_source_limit(shape.raw)?;
     let per_pixel = match kind {
@@ -681,6 +756,7 @@ fn webp_header(bytes: &[u8], fit: ImageFit) -> Result<Header, ScaleError> {
             decoded_bytes,
         },
         peak,
+        held,
     )
 }
 
@@ -706,7 +782,8 @@ pub fn scale(bytes: &[u8], head: &Header) -> Result<RgbaImage, ScaleError> {
 pub fn scale_image(bytes: &[u8], head: &Header) -> Result<DynamicImage, ScaleError> {
     guarded(|| {
         let source = match head.source {
-            Source::Jpeg { dct } => jpeg_pixels(bytes, head, dct)?,
+            Source::Jpeg { dct, components } => jpeg_pixels(bytes, head, dct, components)?,
+            Source::WholeJpeg { decoded_bytes } => whole_jpeg_pixels(bytes, head, decoded_bytes)?,
             Source::Png { decoded_bytes } => png_pixels(bytes, decoded_bytes)?,
             Source::Gif { canvas } => gif_pixels(bytes, head, canvas)?,
             Source::Whole {
@@ -843,13 +920,14 @@ impl std::fmt::Debug for Reservation {
 
 pub struct DecodeBudget {
     running: Semaphore,
+    small: Semaphore,
     memory: ByteBudget,
     transfer: ByteBudget,
 }
 
 pub struct DecodePermit {
     _memory: Reservation,
-    _running: Option<SemaphorePermit<'static>>,
+    _running: SemaphorePermit<'static>,
 }
 
 #[derive(Debug)]
@@ -863,6 +941,11 @@ pub struct TransferHold(Reservation);
 impl ImageHold {
     pub fn add_memory(&mut self, more: Reservation) {
         self.memory.absorb(more);
+    }
+
+    pub fn hold_only(mut self, bytes: u64) -> ImageHold {
+        self.memory.shrink_to(bytes);
+        self
     }
 
     pub fn into_transfer(self) -> TransferHold {
@@ -880,13 +963,14 @@ impl DecodeBudget {
     pub const fn new(running: usize) -> Self {
         Self {
             running: Semaphore::const_new(running),
+            small: Semaphore::const_new(SMALL_DECODE_LANES),
             memory: ByteBudget::new(DECODE_MEMORY),
             transfer: ByteBudget::new(TRANSFER_MEMORY_MB as u64 * MB),
         }
     }
 
     pub async fn acquire(&'static self, head: &Header) -> Option<DecodePermit> {
-        let memory = self.memory.reserve(head.peak).await?;
+        let memory = self.memory.reserve(head.reservation()).await?;
         let running = self.running_for(head.peak).await?;
         Some(DecodePermit {
             _memory: memory,
@@ -894,11 +978,12 @@ impl DecodeBudget {
         })
     }
 
-    pub async fn running_for(&'static self, peak: u64) -> Option<Option<SemaphorePermit<'static>>> {
-        match peak <= SMALL_DECODE_BYTES {
-            true => Some(None),
-            false => self.running.acquire().await.ok().map(Some),
-        }
+    pub async fn running_for(&'static self, peak: u64) -> Option<SemaphorePermit<'static>> {
+        let lane = match peak <= SMALL_DECODE_BYTES {
+            true => &self.small,
+            false => &self.running,
+        };
+        lane.acquire().await.ok()
     }
 
     pub async fn hold(&'static self, bytes: u64) -> Option<ImageHold> {
