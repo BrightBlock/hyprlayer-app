@@ -1325,14 +1325,23 @@ impl Sidebar {
                     t,
                     |tile| {
                         let nav = nav.clone();
-                        tile.text_color(t.ok)
-                            .hover(move |s| s.bg(t.ok).text_color(t.accent_ink))
-                            .on_click(move |_, window, cx| {
-                                let _ = nav.update(cx, |this, cx| {
-                                    this.add_project(Mode::Clone, None, window, cx)
-                                });
-                            })
-                            .child(icon(Key::Add, Size::Lg))
+                        // A light disc with a dark plus, on the plain tile.
+                        tile.on_click(move |_, window, cx| {
+                            let _ = nav.update(cx, |this, cx| {
+                                this.add_project(Mode::Clone, None, window, cx)
+                            });
+                        })
+                        .child(
+                            div()
+                                .size(zpx(20.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .bg(t.ink)
+                                .text_color(t.surface)
+                                .child(icon(Key::Add, Size::Sm)),
+                        )
                     },
                 ),
                 cx,
