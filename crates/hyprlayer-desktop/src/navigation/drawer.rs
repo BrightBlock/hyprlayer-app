@@ -22,7 +22,7 @@ pub(crate) const NARROW: f32 = 900.;
 pub(crate) const COMPACT: f32 = 640.;
 /// `DRAWER_PEEK`: how much of the page a drawer leaves showing.
 const PEEK: f32 = 72.;
-pub const RAIL: f32 = 48.;
+pub const RAIL: f32 = 60.;
 /// `PROJECT_SIDEBAR_MIN`: the sidebar's width when narrow, and the project drawer's.
 pub(crate) const SIDEBAR_NARROW: f32 = 180.;
 const STATUS_BAR: f32 = 34.;
@@ -65,7 +65,7 @@ impl Route {
     /// `projectDrawerRoutable` and `diffDrawerRoutable`: a route that leaves keeps no drawer.
     pub fn shows_drawer(&self, drawer: Drawer) -> bool {
         match drawer {
-            Drawer::Project => !matches!(self, Self::Library | Self::Settings | Self::Workshop),
+            Drawer::Project => self.project_path().is_some(),
             Drawer::Diff => self.project_path().is_some(),
             Drawer::Library => matches!(self, Self::Library),
         }
@@ -197,7 +197,7 @@ impl Navigation {
             && !self.state.sidebar_collapsed
             && !matches!(
                 self.route,
-                Route::Library | Route::Settings | Route::Workshop
+                Route::Home | Route::Library | Route::Settings | Route::Workshop
             );
         shown.then(|| match self.narrow() {
             true => SIDEBAR_NARROW,

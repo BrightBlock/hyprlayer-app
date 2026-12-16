@@ -418,6 +418,8 @@ pub struct Navigation {
     pub sidebar: Entity<Sidebar>,
     pub(crate) sidebar_drawer: Entity<SidebarDrawer>,
     sidebar_carry: Carry,
+    /// Each project's last shown workstream (`None`: its Lead), which a rail tile goes back to.
+    pub(crate) last_items: HashMap<String, Option<String>>,
     /// Dedicated project board entity.
     pub board: Entity<BoardView>,
     pub(crate) board_carry: Carry,
@@ -813,6 +815,7 @@ impl Navigation {
             sidebar,
             sidebar_drawer,
             sidebar_carry: Carry::default(),
+            last_items: HashMap::new(),
             board,
             board_carry: Carry::default(),
             tab_activity_rev: 0,
@@ -1109,6 +1112,9 @@ impl Navigation {
                 self.workstreams.update(cx, |q, cx| q.invalidate(cx));
             }
         }
+        if let Route::Project { path, item } = &route {
+            self.last_items.insert(path.clone(), item.clone());
+        }
         let previous = std::mem::replace(&mut self.route, route);
         self.sync_sessions_follow(cx);
         if self.route == Route::Library {
@@ -1197,8 +1203,6 @@ impl Navigation {
             sidebar_collapsed: self.state.sidebar_collapsed,
             setup_required: self.setup_required,
             pins: self.state.pins.clone(),
-            pins_collapsed: self.state.pins_collapsed,
-            collapsed_projects: self.state.collapsed_projects.clone(),
             collapsed_parents: self.state.collapsed_parents.clone(),
             archiving: self.archiving.clone(),
             tab_activity_rev: self.tab_activity_rev,
@@ -2473,12 +2477,21 @@ impl Render for Navigation {
                     )
                     .child(self.render_sidebar_slot(cx))
                     .child(
+                        // The page's half of the box the panel opens; with no panel docked it
+                        // takes the box's corner against the rail itself.
                         div()
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
                             .flex()
                             .flex_col()
+                            .bg(t.panel)
+                            .border_t_1()
+                            .border_color(t.edge)
+                            .when(self.sidebar_width().is_none(), |el| {
+                                el.border_l_1()
+                                    .rounded_tl(zpx(crate::features::projects::BOX_RADIUS))
+                            })
                             .child(self.render_outlet(page, window, cx))
                             .child(self.render_status_bar(window, cx)),
                     )
