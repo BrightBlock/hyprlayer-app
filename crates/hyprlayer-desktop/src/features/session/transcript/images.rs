@@ -1005,10 +1005,7 @@ fn copy_to_temp(name: &str, bytes: &[u8]) -> Option<PathBuf> {
     std::fs::create_dir_all(&base).ok()?;
     prune_temp(&base);
     let dir = base.join(uuid::Uuid::new_v4().to_string());
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(&dir).ok()?;
+    private_dir(&dir).ok()?;
     let dest = dir.join(temp_name(name));
     std::fs::OpenOptions::new()
         .write(true)
@@ -1017,6 +1014,17 @@ fn copy_to_temp(name: &str, bytes: &[u8]) -> Option<PathBuf> {
         .and_then(|mut file| file.write_all(bytes))
         .ok()
         .map(|_| dest)
+}
+
+#[cfg(unix)]
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    std::fs::DirBuilder::new().mode(0o700).create(dir)
+}
+
+#[cfg(not(unix))]
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir(dir)
 }
 
 fn temp_name(name: &str) -> String {
