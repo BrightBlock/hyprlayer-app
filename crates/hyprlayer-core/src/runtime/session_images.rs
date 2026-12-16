@@ -154,8 +154,14 @@ async fn read_held(file: File, len: u64) -> Result<(File, Vec<u8>)> {
     .await
 }
 
+const PERCENT_ESCAPE: &str = "%";
+
 fn named_in_log(db: &crate::store::Db, session_id: &str, path: &str) -> Result<bool> {
-    let needle = needle(path);
+    Ok(named_with(db, session_id, path, needle(path))?
+        || named_with(db, session_id, path, PERCENT_ESCAPE)?)
+}
+
+fn named_with(db: &crate::store::Db, session_id: &str, path: &str, needle: &str) -> Result<bool> {
     let mut after = i64::MIN;
     loop {
         let page = db.session_log_mentions(session_id, needle, after, LOG_PAGE)?;
@@ -216,15 +222,20 @@ impl SessionImageService<'_> {
 }
 
 fn original(format: ImageFormat, bytes: Vec<u8>, hold: ImageHold) -> SessionImageLookup {
-    let (width, height) = image_scale::header(&bytes, ImageFit::FULL)
-        .map_or((0, 0), |head| (head.width, head.height));
-    SessionImageLookup::Found {
-        format,
-        bytes,
-        width,
-        height,
-        hold,
+    match image_scale::dimensions(&bytes) {
+        Ok((width, height)) => SessionImageLookup::Found {
+            format,
+            bytes,
+            width,
+            height,
+            hold,
+        },
+        Err(error) => refused(error, bytes.len() as u64),
     }
+}
+
+fn passes_through(format: ImageFormat) -> bool {
+    matches!(format, ImageFormat::Png | ImageFormat::Jpeg)
 }
 
 const LOSSY_QUALITY: u8 = 90;
@@ -272,7 +283,7 @@ async fn sized(
         Ok(head) => head,
         Err(error) => return Ok(refused(error, source_bytes)),
     };
-    if head.fits_as_is() && source_bytes <= head.output_bytes() {
+    if passes_through(format) && head.fits_as_is() && source_bytes <= head.output_bytes() {
         return Ok(SessionImageLookup::Found {
             format,
             bytes,
@@ -305,7 +316,7 @@ async fn sized(
         }
     };
     let as_jpeg = lossy(format, &bytes);
-    let Some(_running) = SCALES.running().await else {
+    let Some(_running) = SCALES.running_for(head.peak_bytes()).await else {
         return Ok(refused(ScaleError::TooLarge, source_bytes));
     };
     let encoded = blocking(move || {
