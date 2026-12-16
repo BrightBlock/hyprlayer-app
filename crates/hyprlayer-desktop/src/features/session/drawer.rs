@@ -1,6 +1,3 @@
-//! The subagent drawer fused to the top of a session's composer: one strip while minimized, a row
-//! per running subagent when expanded, hidden with none.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
