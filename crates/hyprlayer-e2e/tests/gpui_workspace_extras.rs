@@ -393,7 +393,6 @@ fn gpui_workspace_extras() {
         ("scripts-dock:minimize", &["Minimize to sidebar"]),
         ("scripts-dock:position", &["Dock to right sidebar"]),
         ("scripts-dock:new-terminal", &["New terminal"]),
-        // Disabled with no output shows no hover title.
         ("scripts-dock:clear", &[]),
         ("scripts-dock:run", &[]),
         ("scripts-dock:options", &["Script options"]),

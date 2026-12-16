@@ -20,9 +20,7 @@ pub fn setup(root: &Path) -> Result<()> {
             .read()
             .unwrap_or_default()
     };
-    // mise's own install of the pin before a bare `zig`: a mise shim on PATH picks its version from the
-    // mise.toml of the dir it runs in, and a build script runs zig from its target dir, which for dev-install's
-    // clone is outside any mise.toml, so the shim would run mise's global Zig there.
+    // WHY: a mise shim picks Zig from its cwd's mise.toml, and dev-install's clone builds outside any, so mise's pinned install goes first.
     let installed = mise_zig_dir(&pin)
         .map(|dir| match dir.join("bin/zig").exists() {
             true => dir.join("bin"),

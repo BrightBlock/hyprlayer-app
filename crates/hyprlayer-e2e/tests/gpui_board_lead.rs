@@ -1,12 +1,3 @@
-//! The board and the Lead's chat through the GPUI shell, against `goal_stub`'s claude: the Lead's
-//! own workstream stays off the board, the columns share the width as `PipelineBoard`'s do, the
-//! expanded Lead chat's status bar carries the Lead's session controls, sessions and scripts, Send
-//! anyway past another client's Lead turn leaves no New from line, a card opens a tab only for a
-//! working session, a restore and a first open get the default first tabs, a waiting Lead gets its
-//! own card, a card weighs its PTY agents as `useFleet` does, a first open attaches an
-//! agent-spawned PTY, and the Lead's chat lists that PTY in its agent drawer.
-//! Needs `--features gpui`.
-
 use std::time::{Duration, Instant};
 
 use gpui::{Bounds, Focusable as _, Pixels};
@@ -406,7 +397,6 @@ fn gpui_board_lead() {
         clicked && seeded && tab_set(&d) == [agent_tab()],
         json!({ "tabs": tab_set(&d) }),
     );
-    // The Lead Engineer row is the way back to the board; the tile would fold the panel.
     let row = format!("projects-lead:{project}");
     shell.click(&row);
     shell.wait(SETTLE, |d| painted(d, "lead-dock"));
@@ -635,7 +625,6 @@ fn gpui_board_lead() {
 
     j.step("the Lead waiting on a question about nothing on the board shows as its own card in Waiting");
     goal_stub::control(&sandbox, "ask-question", "");
-    // The Lead Engineer row is the way back to the board; the tile would fold the panel.
     let row = format!("projects-lead:{project}");
     shell.click(&row);
     shell.wait(SETTLE, |d| painted(d, "lead-dock"));

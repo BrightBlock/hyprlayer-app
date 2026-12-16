@@ -116,7 +116,6 @@ fn gpui_workstreams() {
         json!({ "centered": centered, "stayedOpen": stayed_open }),
     );
     shell.type_text("GPUI tabs");
-    // Create waits for the branch types to load.
     shell.wait(SETTLE, |d| {
         d["shell"]["createWorkstream"]["primary"]["enabled"] == json!(true)
     });
@@ -193,12 +192,10 @@ fn gpui_workstreams() {
         let edge = shell
             .bounds_of("sidebar-resize")
             .expect("the sidebar handle");
-        // The handle is centred on the sidebar's edge, right of the 60px rail.
         f32::from(edge.center().x) - 60.0
     };
     let wider = drag_sidebar(60.0);
     let ceiling = drag_sidebar(400.0);
-    // 200 left of 360 is 20 short of the snap, so it stops at the floor.
     let floor = drag_sidebar(-200.0);
     let restored = drag_sidebar(76.0);
     let (saved, _) = shell.wait(SETTLE, |_| {
@@ -304,7 +301,6 @@ fn gpui_workstreams() {
     let (escaped, _) = shell.wait(SETTLE, |d| {
         drawer(d).is_none() && !painted(d, "drawer-scrim") && !painted(d, "drawer:project")
     });
-    // Only a project page keeps the projects drawer; Home shows no project's panel.
     shell.chord("view.toggleProjectSidebar");
     shell.chord("nav.dashboard");
     let (home, _) = shell.wait(SETTLE, |d| {
@@ -645,7 +641,6 @@ fn gpui_workstreams() {
         json!({ "panes": d["shell"]["tabs"]["panes"] }),
     );
     let (h, _) = press(&mut shell, &mut chords, "view.toggleProjectSidebar");
-    // The panel slides shut, so it is still painted for the slide's few frames.
     let (gone, _) = shell.wait(SETTLE, |d| {
         d["shell"]["sidebarCollapsed"] == json!(true) && !painted(d, "projects")
     });

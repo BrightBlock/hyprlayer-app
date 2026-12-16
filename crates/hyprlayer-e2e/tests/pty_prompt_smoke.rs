@@ -1,10 +1,3 @@
-//! The drift smoke for PTY agent control: a spawner's real claude, codex, opencode and agy child
-//! raises a permission prompt, `read_prompt` sees it, and `answer_prompt` allows one and denies
-//! another, each turn then ending. What a CLI release changes (a hook payload, an app-server
-//! approval, the opencode plugin's reply, agy's menu or its "Interrupted" line) fails it here.
-//!
-//! Run by `scripts/smoke.sh prompts`, which gives the CLIs a scratch `HOME` holding only their
-//! logins (`HYPRLAYER_SMOKE_HOME`). Real model calls; ignored by every other run.
 #![cfg(unix)]
 
 use std::path::PathBuf;
@@ -21,16 +14,13 @@ use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
 
 const IO: Duration = Duration::from_secs(30);
-/// A real model's turn, up to its permission prompt or its end.
 const TURN: Duration = Duration::from_secs(180);
 const POLL: Duration = Duration::from_secs(1);
 
 struct Engine {
     id: &'static str,
     binary: &'static str,
-    /// The tool its shell command's prompt names.
     tool: &'static str,
-    /// The single-call approval among its options, by label.
     allow: &'static [&'static str],
     deny_prefix: &'static str,
 }
@@ -94,7 +84,7 @@ async fn smoke(engine: &Engine) {
     let sandbox = Sandbox::new();
     goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let wrapper = install(&sandbox, engine.binary, &wrapper(engine, &home));
-    // opencode allows its shell tool unless a config says to ask.
+    // WHY: opencode allows its shell tool unless a config says to ask.
     let repo = sandbox.fixture_repo(
         "smoke",
         &[
@@ -172,7 +162,6 @@ async fn smoke(engine: &Engine) {
     let _ = called(&mut mcp, "kill_agent", json!({ "terminal_id": term })).await;
 }
 
-/// The real CLI with the smoke's `HOME`, and the PATH the smoke runs with for its own children.
 fn wrapper(engine: &Engine, home: &str) -> String {
     let path = std::env::var("PATH").unwrap_or_default();
     let binary = which::which_all(engine.binary)
@@ -186,8 +175,7 @@ fn wrapper(engine: &Engine, home: &str) -> String {
     )
 }
 
-/// A mise shim reads its trust list from the real `HOME`, so under the smoke's it runs nothing:
-/// the wrapper execs the binary it resolves to.
+/// WHY: a mise shim reads its trust list from the real `HOME`, so under the smoke's it runs nothing.
 fn unshimmed(binary: &str, found: PathBuf) -> PathBuf {
     if !found.to_string_lossy().contains("/mise/shims/") {
         return found;
@@ -201,7 +189,7 @@ fn unshimmed(binary: &str, found: PathBuf) -> PathBuf {
         .unwrap_or(found)
 }
 
-/// An absolute path: agy runs its shell in the first folder it was given, not always its cwd.
+/// WHY: agy runs its shell in the first folder it was given, not always its cwd.
 fn shell_ask(file: &std::path::Path) -> String {
     let file = file.display();
     format!(
@@ -210,7 +198,6 @@ fn shell_ask(file: &std::path::Path) -> String {
     )
 }
 
-/// A composer spawner in auto mode, so it may approve a shell call for its child.
 async fn start_spawner(c: &RpcClient, ws: &str) -> String {
     let (session, _prompt, _stream_id, _events) = c
         .start_stage_session_stream(
@@ -246,7 +233,6 @@ async fn called(mcp: &mut McpDriver, tool: &str, args: Value) -> Value {
     serde_json::from_str(&tool_text(&result)).unwrap_or(Value::Null)
 }
 
-/// The child's permission prompt once it shows; any other answer until then is printed.
 async fn prompt(mcp: &mut McpDriver, term: &str) -> Value {
     let deadline = tokio::time::Instant::now() + TURN;
     let mut last = String::new();
@@ -317,7 +303,6 @@ async fn send(mcp: &mut McpDriver, term: &str, message: &str) {
     .await;
 }
 
-/// Waits for the child to go idle, from its hooks or its CLI's own report, and returns its reply.
 async fn idle(c: &RpcClient, ws: &str, term: &str) -> Option<String> {
     let deadline = tokio::time::Instant::now() + TURN;
     let mut last = None;
