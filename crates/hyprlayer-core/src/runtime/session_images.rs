@@ -9,6 +9,9 @@ use crate::error::{CoreError, Result};
 use super::HyprlayerRuntime;
 use super::image_format::ImageFormat;
 use super::image_paths;
+use super::image_scale::{self, DecodeBudget, ImageFit, ScaleError};
+
+static SCALES: DecodeBudget = DecodeBudget::new(2);
 
 pub const MAX_SESSION_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 
@@ -16,9 +19,16 @@ const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 
 #[derive(Debug, Clone)]
 pub enum SessionImageLookup {
-    Found { format: ImageFormat, bytes: Vec<u8> },
+    Found {
+        format: ImageFormat,
+        bytes: Vec<u8>,
+        width: u32,
+        height: u32,
+    },
     Missing,
-    TooLarge { bytes: u64 },
+    TooLarge {
+        bytes: u64,
+    },
     Unsupported,
     Unreferenced,
 }
@@ -92,63 +102,30 @@ fn open_for_read(path: &Path) -> std::io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
     }
     options.open(path)
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn handle_path(file: &File) -> Option<PathBuf> {
-    use std::os::fd::AsRawFd;
-    std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()
-}
-
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-fn handle_path(file: &File) -> Option<PathBuf> {
-    use std::os::fd::AsRawFd;
-    use std::os::unix::ffi::OsStrExt;
-    let mut buf = vec![0u8; libc::PATH_MAX as usize];
-    // SAFETY: F_GETPATH writes at most PATH_MAX bytes, a NUL-terminated path, into buf.
-    let ok = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) } != -1;
-    let len = buf.iter().position(|b| *b == 0)?;
-    ok.then(|| PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..len])))
-}
-
-#[cfg(windows)]
-fn handle_path(file: &File) -> Option<PathBuf> {
-    use std::os::windows::ffi::OsStringExt;
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
-    let mut buf = vec![0u16; 32768];
-    // SAFETY: the handle is open for the life of file, and the call writes at most buf.len() UTF-16 units.
-    let len = unsafe {
-        GetFinalPathNameByHandleW(file.as_raw_handle(), buf.as_mut_ptr(), buf.len() as u32, 0)
-    } as usize;
-    (len > 0 && len < buf.len()).then(|| PathBuf::from(std::ffi::OsString::from_wide(&buf[..len])))
-}
-
-#[cfg(not(any(
-    target_os = "linux",
-    target_os = "android",
-    target_os = "macos",
-    target_os = "ios",
-    windows
-)))]
-fn handle_path(_file: &File) -> Option<PathBuf> {
-    None
-}
-
 fn read_image(path: &Path) -> Result<SessionImageLookup> {
-    let Ok(file) = open_for_read(path) else {
+    let Ok(canonical) = std::fs::canonicalize(path) else {
+        return Ok(SessionImageLookup::Missing);
+    };
+    if !has_image_extension(&canonical) {
+        return Ok(SessionImageLookup::Unsupported);
+    }
+    let Ok(file) = open_for_read(&canonical) else {
         return Ok(SessionImageLookup::Missing);
     };
     let Ok(meta) = file.metadata() else {
         return Ok(SessionImageLookup::Missing);
     };
     if !meta.file_type().is_file() {
-        return Ok(SessionImageLookup::Unsupported);
-    }
-    if !handle_path(&file).is_some_and(|opened| has_image_extension(&opened)) {
         return Ok(SessionImageLookup::Unsupported);
     }
     if meta.len() > MAX_SESSION_IMAGE_BYTES {
@@ -164,7 +141,12 @@ fn read_image(path: &Path) -> Result<SessionImageLookup> {
         });
     }
     Ok(match ImageFormat::sniff(&bytes) {
-        Some(format) => SessionImageLookup::Found { format, bytes },
+        Some(format) => SessionImageLookup::Found {
+            format,
+            bytes,
+            width: 0,
+            height: 0,
+        },
         None => SessionImageLookup::Unsupported,
     })
 }
@@ -186,12 +168,17 @@ fn named_in_log(db: &crate::store::Db, session_id: &str, path: &str) -> Result<b
 }
 
 impl SessionImageService<'_> {
-    pub async fn read(&self, session_id: String, path: String) -> Result<SessionImageLookup> {
+    pub async fn read(
+        &self,
+        session_id: String,
+        path: String,
+        fit: Option<ImageFit>,
+    ) -> Result<SessionImageLookup> {
         if self.runtime.coordinator.is_stopped() {
             return Err(CoreError::RuntimeStopped);
         }
         let db = self.runtime.db.clone();
-        blocking(move || {
+        let lookup = blocking(move || {
             let session =
                 db.get_session(&session_id)?
                     .ok_or_else(|| CoreError::SessionNotFound {
@@ -206,6 +193,63 @@ impl SessionImageService<'_> {
             }
             read_image(&resolve(&session.cwd, &path))
         })
-        .await
+        .await?;
+        match lookup {
+            SessionImageLookup::Found { format, bytes, .. } => match fit {
+                Some(fit) => sized(format, bytes, fit).await,
+                None => Ok(original(format, bytes)),
+            },
+            other => Ok(other),
+        }
     }
+}
+
+fn original(format: ImageFormat, bytes: Vec<u8>) -> SessionImageLookup {
+    let (width, height) = image_scale::header(&bytes, ImageFit::FULL)
+        .map_or((0, 0), |head| (head.width, head.height));
+    SessionImageLookup::Found {
+        format,
+        bytes,
+        width,
+        height,
+    }
+}
+
+async fn sized(format: ImageFormat, bytes: Vec<u8>, fit: ImageFit) -> Result<SessionImageLookup> {
+    let head = match image_scale::header(&bytes, fit) {
+        Ok(head) => head,
+        Err(ScaleError::TooLarge) => {
+            return Ok(SessionImageLookup::TooLarge {
+                bytes: bytes.len() as u64,
+            });
+        }
+        Err(ScaleError::Undecodable) => return Ok(SessionImageLookup::Unsupported),
+    };
+    let (target_w, target_h) = head.target();
+    let raw_bytes = u64::from(target_w) * u64::from(target_h) * 4;
+    if head.fits_as_is() && bytes.len() as u64 <= raw_bytes {
+        return Ok(SessionImageLookup::Found {
+            format,
+            bytes,
+            width: head.width,
+            height: head.height,
+        });
+    }
+    let Some(_permit) = SCALES.acquire(&head).await else {
+        return Ok(SessionImageLookup::Unsupported);
+    };
+    let encoded = blocking(move || {
+        Ok(image_scale::scale(&bytes, &head).and_then(|image| image_scale::encode_png(&image)))
+    })
+    .await?;
+    Ok(match encoded {
+        Ok(png) => SessionImageLookup::Found {
+            format: ImageFormat::Png,
+            bytes: png,
+            width: head.width,
+            height: head.height,
+        },
+        Err(ScaleError::TooLarge) => SessionImageLookup::TooLarge { bytes: raw_bytes },
+        Err(ScaleError::Undecodable) => SessionImageLookup::Unsupported,
+    })
 }

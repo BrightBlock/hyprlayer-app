@@ -8,6 +8,7 @@ mod doc_status;
 pub mod goals;
 pub mod image_format;
 pub mod image_paths;
+pub mod image_scale;
 pub(crate) mod lead_dirs;
 pub mod library;
 pub mod migrations;

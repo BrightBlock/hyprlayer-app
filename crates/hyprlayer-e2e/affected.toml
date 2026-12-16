@@ -208,5 +208,6 @@
 "crates/hyprlayer-desktop/src/features/session/transcript/images.rs" = ["gpui_session_images"]
 "crates/hyprlayer-desktop/src/features/session/transcript/image_cache.rs" = ["gpui_session_images"]
 "crates/hyprlayer-core/src/runtime/image_paths.rs" = ["gpui_session_images"]
+"crates/hyprlayer-core/src/runtime/image_scale.rs" = ["gpui_session_images"]
 "crates/hyprlayer-core/src/runtime/avatars.rs" = ["gpui_project_surfaces", "gpui_transcript", "gpui_session_images"]
 "crates/hyprlayer-core/src/runtime/mod.rs" = ["gpui_session_images", "gpui_project_surfaces", "gpui_transcript"]

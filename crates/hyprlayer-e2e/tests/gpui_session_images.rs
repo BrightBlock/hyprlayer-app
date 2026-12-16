@@ -303,9 +303,9 @@ fn gpui_session_images() {
     );
 
     j.step("the server refuses an image the session never named");
-    let answer = io
-        .handle()
-        .block_on(client.read_session_image(session.id.clone(), unnamed.clone()));
+    let answer =
+        io.handle()
+            .block_on(client.read_session_image(session.id.clone(), unnamed.clone(), None));
     let refused = matches!(answer, Ok(SessionImage::Unreferenced));
     j.guard(
         "read_session_image answers unreferenced for a path absent from the session's log",

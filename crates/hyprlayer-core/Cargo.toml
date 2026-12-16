@@ -13,6 +13,8 @@ doctest = false
 ghostty-vt.workspace = true
 hyprlayer-models.workspace = true
 serde.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+jpeg-decoder = { version = "0.3", default-features = false }
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

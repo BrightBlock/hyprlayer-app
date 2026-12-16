@@ -39,6 +39,7 @@ use hyprlayer_core::runtime::agent_control::{AgentIdentity, Cut};
 use hyprlayer_core::runtime::agents::{BundleInstall, BundleReport, BundleStatus};
 use hyprlayer_core::runtime::attachments::{ImportAttachmentRequest, SaveAttachmentRequest};
 use hyprlayer_core::runtime::goals::{DeriveGoalRequest, GoalPatch, StartGoalRequest};
+use hyprlayer_core::runtime::image_scale::ImageFit;
 use hyprlayer_core::runtime::library::{
     CreateDocumentRequest, Document, FrontmatterEdit, RelatedLink,
 };
@@ -2069,17 +2070,25 @@ impl Dispatch for Server {
         &self,
         session_id: String,
         path: String,
+        fit: Option<ImageFit>,
     ) -> Result<SessionImage, WireError> {
         let lookup = self
             .runtime
             .session_images()
-            .read(session_id, path)
+            .read(session_id, path, fit)
             .await
             .wire()?;
         Ok(match lookup {
-            SessionImageLookup::Found { format, bytes } => SessionImage::Found {
+            SessionImageLookup::Found {
+                format,
+                bytes,
+                width,
+                height,
+            } => SessionImage::Found {
                 format,
                 data: B64.encode(bytes),
+                width,
+                height,
             },
             SessionImageLookup::Missing => SessionImage::Missing,
             SessionImageLookup::TooLarge { bytes } => SessionImage::TooLarge { bytes },

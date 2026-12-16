@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, HashMap};
-use std::io::Cursor;
 use std::sync::Arc;
 
 use gpui::{App, EntityId, Global, RenderImage, WeakEntity};
-use image::metadata::Orientation;
-use image::{DynamicImage, Frame, ImageDecoder, ImageReader, Limits};
+use hyprlayer_core::runtime::image_scale::{
+    self, DecodeBudget, FULL_MAX_PIXELS, ImageFit, ScaleError,
+};
+use image::Frame;
 use serde_json::{Value, json};
-use tokio::sync::Semaphore;
 
 use super::Transcript;
 
@@ -14,14 +14,8 @@ pub(super) const BUDGET_BYTES: usize = 128 << 20;
 pub(super) const THUMB_H: f32 = 96.;
 pub(super) const PREVIEW_MAX_W: f32 = 560.;
 pub(super) const PREVIEW_MAX_H: f32 = 320.;
-const FULL_MAX_EDGE: u32 = 4096;
-const FULL_MAX_PIXELS: u64 = 16_000_000;
-const SOURCE_MAX_BYTES: u64 = 192 << 20;
-const DECODE_MEMORY_MB: u32 = 192;
-const MB: u64 = 1 << 20;
 
-static DECODES: Semaphore = Semaphore::const_new(2);
-static DECODE_MEMORY: Semaphore = Semaphore::const_new(DECODE_MEMORY_MB as usize);
+static DECODES: DecodeBudget = DecodeBudget::new(2);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum Tier {
@@ -111,8 +105,10 @@ impl ImageCache {
         cx.default_global::<Self>().frame += 1;
     }
 
-    pub(super) fn has_room(cx: &mut App, bytes: usize) -> bool {
-        cx.default_global::<Self>().pinned_bytes() + bytes <= BUDGET_BYTES
+    pub(super) fn may_fetch(cx: &mut App, key: &Key) -> bool {
+        key.tier == Tier::Full
+            || cx.default_global::<Self>().pinned_bytes() + estimate(key.tier, key.scale)
+                <= BUDGET_BYTES
     }
 
     fn touch(&mut self, key: &Key) {
@@ -158,7 +154,12 @@ impl ImageCache {
             let evictable: Vec<Key> = cache
                 .order
                 .values()
-                .filter(|old| cache.entries.get(*old).is_some_and(|e| !cache.pinned(e)))
+                .filter(|old| {
+                    cache
+                        .entries
+                        .get(*old)
+                        .is_some_and(|e| key.tier == Tier::Full || !cache.pinned(e))
+                })
                 .take_while(|old| {
                     let fits = total <= BUDGET_BYTES;
                     if !fits {
@@ -264,10 +265,10 @@ impl ImageCache {
     }
 }
 
-#[derive(Debug, PartialEq)]
-pub(super) enum DecodeError {
-    TooLarge,
-    Undecodable,
+pub(super) struct Fetched {
+    pub bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
 }
 
 pub(super) struct Decoded {
@@ -276,112 +277,30 @@ pub(super) struct Decoded {
     pub height: u32,
 }
 
-struct Header {
-    width: u32,
-    height: u32,
-    source_bytes: u64,
-    rotated: bool,
-}
-
-fn oriented(width: u32, height: u32, orientation: Orientation) -> (u32, u32) {
-    match orientation {
-        Orientation::Rotate90
-        | Orientation::Rotate270
-        | Orientation::Rotate90FlipH
-        | Orientation::Rotate270FlipH => (height, width),
-        _ => (width, height),
-    }
-}
-
-fn reader(bytes: &[u8]) -> Result<ImageReader<Cursor<&[u8]>>, DecodeError> {
-    ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|_| DecodeError::Undecodable)
-}
-
-fn header(bytes: &[u8]) -> Result<Header, DecodeError> {
-    let mut decoder = reader(bytes)?
-        .into_decoder()
-        .map_err(|_| DecodeError::Undecodable)?;
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let (w, h) = decoder.dimensions();
-    let (width, height) = oriented(w, h, orientation);
-    let source_bytes = decoder.total_bytes();
-    match source_bytes > SOURCE_MAX_BYTES || width == 0 || height == 0 {
-        true => Err(DecodeError::TooLarge),
-        false => Ok(Header {
-            width,
-            height,
-            source_bytes,
-            rotated: orientation != Orientation::NoTransforms,
-        }),
-    }
-}
-
-pub(super) fn target(tier: Tier, width: u32, height: u32, scale: f32) -> (u32, u32) {
-    let (w, h) = (width.max(1) as f64, height.max(1) as f64);
-    let fit = match tier {
-        Tier::Thumb => {
-            let tall = f64::from(THUMB_H * scale) / h;
-            tall.min(f64::from(PREVIEW_MAX_W * scale) / w)
-        }
-        Tier::Preview => {
-            (f64::from(PREVIEW_MAX_W * scale) / w).min(f64::from(PREVIEW_MAX_H * scale) / h)
-        }
-        Tier::Full => {
-            (f64::from(FULL_MAX_EDGE) / w.max(h)).min((FULL_MAX_PIXELS as f64 / (w * h)).sqrt())
-        }
-    }
-    .min(1.);
-    (
-        ((w * fit).round() as u32).max(1),
-        ((h * fit).round() as u32).max(1),
-    )
-}
-
-fn decode_now(bytes: &[u8], tier: Tier, scale: f32, head: &Header) -> Result<Decoded, DecodeError> {
-    let mut limits = Limits::default();
-    limits.max_alloc = Some(head.source_bytes + 16 * MB);
-    let mut source = reader(bytes)?;
-    source.limits(limits);
-    let mut decoder = source
-        .into_decoder()
-        .map_err(|_| DecodeError::Undecodable)?;
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let mut image = DynamicImage::from_decoder(decoder).map_err(|_| DecodeError::Undecodable)?;
-    image.apply_orientation(orientation);
-    let (tw, th) = target(tier, image.width(), image.height(), scale);
-    let sized = match (tw, th) == (image.width(), image.height()) {
-        true => image,
-        false => image.thumbnail_exact(tw, th),
+pub(super) fn fit(tier: Tier, scale: f32) -> ImageFit {
+    let box_of = |w: f32, h: f32| ImageFit {
+        max_width: (w * scale).round() as u32,
+        max_height: (h * scale).round() as u32,
     };
-    let mut pixels = sized.into_rgba8();
+    match tier {
+        Tier::Thumb => box_of(PREVIEW_MAX_W, THUMB_H),
+        Tier::Preview => box_of(PREVIEW_MAX_W, PREVIEW_MAX_H),
+        Tier::Full => ImageFit::FULL,
+    }
+}
+
+pub(super) async fn decode(fetched: Fetched, key: &Key) -> Result<Decoded, ScaleError> {
+    let head = image_scale::header(&fetched.bytes, fit(key.tier, key.scale_factor()))?;
+    let _permit = DECODES
+        .acquire(&head)
+        .await
+        .ok_or(ScaleError::Undecodable)?;
+    let mut pixels = image_scale::scale(&fetched.bytes, &head)?;
+    drop(fetched.bytes);
     pixels.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
     Ok(Decoded {
         image: Arc::new(RenderImage::new(vec![Frame::new(pixels)])),
-        width: head.width,
-        height: head.height,
+        width: fetched.width,
+        height: fetched.height,
     })
-}
-
-pub(super) async fn decode(bytes: Vec<u8>, key: &Key) -> Result<Decoded, DecodeError> {
-    let head = header(&bytes)?;
-    let (tw, th) = target(key.tier, head.width, head.height, key.scale_factor());
-    let out_pixels = u64::from(tw) * u64::from(th);
-    let source_per_pixel = head
-        .source_bytes
-        .div_ceil(u64::from(head.width) * u64::from(head.height));
-    let rotation = if head.rotated { head.source_bytes } else { 0 };
-    let need = (head.source_bytes + rotation + out_pixels * source_per_pixel + out_pixels * 4)
-        .div_ceil(MB)
-        .min(u64::from(DECODE_MEMORY_MB)) as u32;
-    let _running = DECODES
-        .acquire()
-        .await
-        .map_err(|_| DecodeError::Undecodable)?;
-    let _memory = DECODE_MEMORY
-        .acquire_many(need.max(1))
-        .await
-        .map_err(|_| DecodeError::Undecodable)?;
-    decode_now(&bytes, key.tier, key.scale_factor(), &head)
 }

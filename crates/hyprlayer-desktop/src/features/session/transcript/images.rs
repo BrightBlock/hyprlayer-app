@@ -15,6 +15,7 @@ use gpui::{
 };
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_core::runtime::image_paths;
+use hyprlayer_core::runtime::image_scale::{ImageFit, ScaleError};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::SessionImage;
 use hyprlayer_ui::dialog::{Size as DialogSize, sized};
@@ -27,9 +28,7 @@ use serde_json::{Value, json};
 
 use super::super::rows::{Body, Row, Status, Tool};
 use super::Transcript;
-use super::image_cache::{
-    self, DecodeError, ImageCache, PREVIEW_MAX_H, PREVIEW_MAX_W, THUMB_H, Tier,
-};
+use super::image_cache::{self, Fetched, ImageCache, PREVIEW_MAX_H, PREVIEW_MAX_W, THUMB_H, Tier};
 use crate::effects::{self, Effect};
 
 const MAX_FETCHES: usize = 3;
@@ -220,10 +219,20 @@ fn near(bounds: Bounds<Pixels>, view: Bounds<Pixels>, strip: Option<Bounds<Pixel
     vertical && horizontal
 }
 
-fn failure_of(answer: Result<SessionImage, WireError>) -> Result<Vec<u8>, Failure> {
+fn failure_of(answer: Result<SessionImage, WireError>) -> Result<Fetched, Failure> {
     match answer {
-        Ok(SessionImage::Found { data, .. }) => B64
+        Ok(SessionImage::Found {
+            data,
+            width,
+            height,
+            ..
+        }) => B64
             .decode(data.as_bytes())
+            .map(|bytes| Fetched {
+                bytes,
+                width,
+                height,
+            })
             .map_err(|_| Failure::Undecodable),
         Ok(SessionImage::Missing) => Err(Failure::Missing),
         Ok(SessionImage::TooLarge { bytes }) => Err(Failure::TooLarge(bytes)),
@@ -678,8 +687,9 @@ impl Transcript {
     fn fetch(
         &self,
         path: String,
+        fit: Option<ImageFit>,
         cx: &mut Context<Self>,
-    ) -> Option<gpui::Task<Result<Vec<u8>, Failure>>> {
+    ) -> Option<gpui::Task<Result<Fetched, Failure>>> {
         let client = self.connection.read(cx).client()?;
         let session_id = self.model.read(cx).id().to_string();
         let read = self.io.spawn(async move {
@@ -687,7 +697,7 @@ impl Transcript {
                 return Err(Failure::ServerTooOld);
             }
             // server-compat: gated on session_images
-            failure_of(client.read_session_image(session_id, path).await)
+            failure_of(client.read_session_image(session_id, path, fit).await)
         });
         Some(cx.background_spawn(async move { read.await.unwrap_or(Err(Failure::Unavailable)) }))
     }
@@ -698,11 +708,12 @@ impl Transcript {
             || self.images.loading.contains(&(path.clone(), tier))
             || self.images.loading.len() >= MAX_FETCHES
             || ImageCache::contains(cx, &key)
-            || !ImageCache::has_room(cx, image_cache::estimate(tier, key.scale));
+            || !ImageCache::may_fetch(cx, &key);
         if busy {
             return;
         }
-        let Some(fetch) = self.fetch(path.clone(), cx) else {
+        let fit = image_cache::fit(tier, key.scale_factor());
+        let Some(fetch) = self.fetch(path.clone(), Some(fit), cx) else {
             return;
         };
         self.images.loading.insert((path.clone(), tier));
@@ -712,8 +723,8 @@ impl Transcript {
                     let key = key.clone();
                     cx.background_spawn(async move {
                         image_cache::decode(bytes, &key).await.map_err(|e| match e {
-                            DecodeError::TooLarge => Failure::TooLarge(0),
-                            DecodeError::Undecodable => Failure::Undecodable,
+                            ScaleError::TooLarge => Failure::TooLarge(0),
+                            ScaleError::Undecodable => Failure::Undecodable,
                         })
                     })
                     .await
@@ -770,12 +781,12 @@ impl Transcript {
             );
             return;
         }
-        let Some(fetch) = self.fetch(path.to_string(), cx) else {
+        let Some(fetch) = self.fetch(path.to_string(), None, cx) else {
             return;
         };
         let name = file_name(path);
         cx.spawn(async move |_, cx| {
-            let Ok(bytes) = fetch.await else {
+            let Ok(Fetched { bytes, .. }) = fetch.await else {
                 return;
             };
             let copied = cx
