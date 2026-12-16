@@ -79,21 +79,12 @@ impl Navigation {
             .children(self.render_project_title(cx))
     }
 
-    /// The selected project's name, centered over the whole strip as Discord shows the server
+    /// The selected project's picture and name, centered over the whole strip as Discord shows the server
     /// you are in. It takes no events, so the strip still drags the window under it.
     fn render_project_title(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = tokens(cx);
         let path = self.route.project_path()?;
-        let name = self
-            .services
-            .bootstrap
-            .read(cx)
-            .last()?
-            .projects
-            .iter()
-            .find(|p| p.path == path)?
-            .mapped_name
-            .clone();
+        let (name, picture) = self.sidebar.read(cx).title_project(path, 20.0, t, cx)?;
         Some(
             div()
                 .absolute()
@@ -105,12 +96,20 @@ impl Navigation {
                     "titlebar-project",
                     div()
                         .relative()
-                        .max_w(zpx(360.0))
-                        .truncate()
-                        .typed(Type::Ui)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.ink)
-                        .child(name),
+                        .max_w(zpx(400.0))
+                        .flex()
+                        .items_center()
+                        .gap(zpx(8.0))
+                        .child(picture)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .typed(Type::Ui)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.ink)
+                                .child(name),
+                        ),
                 ))
                 .into_any_element(),
         )

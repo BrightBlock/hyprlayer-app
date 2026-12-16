@@ -524,6 +524,27 @@ impl Sidebar {
     }
 
     /// A project's owner avatar, read once per owner however many rows show it.
+    /// The title strip's project: its name and its picture at `size`, the rail tile's look scaled.
+    pub(crate) fn title_project(
+        &self,
+        path: &str,
+        size: f32,
+        t: Tokens,
+        cx: &App,
+    ) -> Option<(SharedString, AnyElement)> {
+        let project = self.projects(cx)?.iter().find(|p| p.path == path)?;
+        let picture = avatar(
+            &project.mapped_name,
+            self.avatar_of(Some(project), cx),
+            size,
+            (size * TILE_RADIUS / TILE).round(),
+            "titlebar-project",
+            &project.path,
+            t,
+        );
+        Some((project.mapped_name.clone().into(), picture))
+    }
+
     fn avatar_of(&self, project: Option<&ProjectView>, cx: &App) -> Option<Arc<Image>> {
         let owner = github_owner(project?.origin_url.as_deref()?)?;
         self.avatars
