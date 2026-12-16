@@ -104,7 +104,8 @@ Start a session from the UI (an Agent tab, then type and Enter), or with `$C rpc
 
 ## Activity, background tasks and the subagent drawer
 - **Drive.** Control `ask` leaves a Task running. Click `composer:background`, `drawer:row:<n>` and `drawer:minimize`.
-- **Pass.** `composer.activity`, `composer.background` (labels), and `composer.drawer` (`agents`, `rows[].title`, `expanded`).
+- **Pass.** `composer.activity`, `composer.background` (labels), and `composer.drawer` (`agents`, `rows[].title`, `rows[].workstream`, `expanded`). `rows[].workstream` names a child's workstream when it isn't the drawer's own.
+- **Lead.** The Lead's chat, on its page and in the dock, carries the same drawer: every working or waiting agent spawned by any Lead row of the project, PTY or chat. The dock's copy is `state.shell.lead.drawer`. A row opens that agent's tab in its workstream.
 - **Visual.** The background list is a 288 px float. The drawer sits above the composer without covering the send button.
 - **Reach.** here.
 
