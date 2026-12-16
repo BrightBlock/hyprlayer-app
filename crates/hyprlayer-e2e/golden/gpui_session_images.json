@@ -94,7 +94,7 @@
           "ok": true
         }
       ],
-      "step": "a reply naming two images shows one gallery card of thumbnails that minimizes as one"
+      "step": "a reply naming two images, one by a relative path with a space and (1) in its name, shows one gallery card of thumbnails that minimizes as one"
     },
     {
       "guards": [

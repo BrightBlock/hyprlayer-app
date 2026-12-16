@@ -291,20 +291,32 @@ fn closing(b: &[u8], from: usize) -> Option<usize> {
     (b.get(at) == Some(&b')')).then_some(at)
 }
 
+fn balanced(target: &str) -> bool {
+    let depth = |open: u8, close: u8| {
+        target.bytes().try_fold(0usize, |depth, c| match c {
+            c if c == open => Some(depth + 1),
+            c if c == close => depth.checked_sub(1),
+            _ => Some(depth),
+        }) == Some(0)
+    };
+    !target.contains("![")
+        && !target.contains(['<', '>', '\n'])
+        && depth(b'(', b')')
+        && depth(b'[', b']')
+}
+
 struct Markdown<'a> {
     text: &'a str,
     starts: &'a [usize],
     ends: Ends,
-    brackets: Forward<'a>,
 }
 
 impl Markdown<'_> {
     fn spaced_target(&mut self, from: usize) -> Option<(usize, usize)> {
         let end = self.ends.next(from)?;
         let within = end - from <= MAX_SPACED_TARGET
-            && !self.text[from..end].contains('\n')
             && !starts_between(self.starts, from, end)
-            && self.brackets.next(from).is_none_or(|at| at >= end);
+            && balanced(&self.text[from..end]);
         within
             .then(|| closing(self.text.as_bytes(), end))
             .flatten()
@@ -596,7 +608,6 @@ pub fn in_text(text: &str) -> Vec<String> {
         text,
         starts: &starts,
         ends: Ends::new(text),
-        brackets: Forward::new(text, |c| matches!(c, '(' | ')' | '[' | ']' | '<' | '>')),
     }
     .images()
     .into_iter()

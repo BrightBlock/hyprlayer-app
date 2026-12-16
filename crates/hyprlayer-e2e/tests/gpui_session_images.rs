@@ -92,9 +92,12 @@ fn gpui_session_images() {
     std::fs::write(&shot, SHOT).expect("write the screenshot");
     std::fs::write(&unnamed, SHOT).expect("write the unnamed image");
     let before = shots.join("before.png").display().to_string();
-    let after = shots.join("after.png").display().to_string();
+    let after = "shots/after (1).png".to_string();
+    let in_worktree = std::path::Path::new(&text(&view, "/item/worktreePath")).join(&after);
+    std::fs::create_dir_all(in_worktree.parent().expect("a parent dir"))
+        .expect("create the worktree shots dir");
     std::fs::write(&before, SHOT).expect("write the before image");
-    std::fs::write(&after, SHOT).expect("write the after image");
+    std::fs::write(&in_worktree, SHOT).expect("write the after image");
     let huge = shots.join("capture.png").display().to_string();
     let mut oversized = SHOT.to_vec();
     oversized.resize(11 * 1024 * 1024, 0);
@@ -265,7 +268,7 @@ fn gpui_session_images() {
         json!({ "opened": opened, "closed": closed }),
     );
 
-    j.step("a reply naming two images shows one gallery card of thumbnails that minimizes as one");
+    j.step("a reply naming two images, one by a relative path with a space and (1) in its name, shows one gallery card of thumbnails that minimizes as one");
     let gallery = format!("gallery:{pair_row}");
     let thumbs = [
         format!("image:{pair_row}:{before}#thumb"),
