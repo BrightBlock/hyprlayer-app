@@ -1,12 +1,3 @@
-//! The board and the Lead's chat through the GPUI shell, against `goal_stub`'s claude: the Lead's
-//! own workstream stays off the board, the columns share the width as `PipelineBoard`'s do, the
-//! expanded Lead chat's status bar carries the Lead's session controls, sessions and scripts, Send
-//! anyway past another client's Lead turn leaves no New from line, a card opens a tab only for a
-//! working session, a restore and a first open get the default first tabs, a waiting Lead gets its
-//! own card, a card weighs its PTY agents as `useFleet` does, a first open attaches an
-//! agent-spawned PTY, and the Lead's chat lists that PTY in its agent drawer.
-//! Needs `--features gpui`.
-
 use std::time::{Duration, Instant};
 
 use gpui::{Bounds, Focusable as _, Pixels};
