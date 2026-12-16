@@ -1,0 +1,103 @@
+{
+  "scenario": "gpui_session_images",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "fitted": true,
+            "painted": true,
+            "shown": true
+          },
+          "guard": "the screenshot is read through the server at full size and its preview keeps the ratio inside the bounds",
+          "ok": true
+        }
+      ],
+      "step": "a reply that names a screenshot shows it inline, fitted inside 560 by 320 at its own aspect ratio"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "chip": true,
+            "missing": true
+          },
+          "guard": "the missing file reads as missing and its placeholder chip is painted",
+          "ok": true
+        }
+      ],
+      "step": "a path to a file that is gone shows a quiet placeholder with the path"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "expanded": true,
+            "minimized": true
+          },
+          "guard": "minimize hides the preview but keeps the chip, and expand brings the preview back",
+          "ok": true
+        }
+      ],
+      "step": "the toggle minimizes the preview to its one-line chip and expands it back"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "closed": true,
+            "opened": true
+          },
+          "guard": "the lightbox opens on a click and Escape closes it",
+          "ok": true
+        }
+      ],
+      "step": "clicking the preview opens it larger, and Escape closes it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "folded": true,
+            "strip": true,
+            "thumbs": true,
+            "unfolded": true
+          },
+          "guard": "both images sit in one card as thumbnails of one height at their own ratio, and its toggle hides and shows them together",
+          "ok": true
+        }
+      ],
+      "step": "a reply naming two images shows one gallery card of thumbnails that minimizes as one"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "arrows": true,
+            "closed": true,
+            "left": true,
+            "next": true,
+            "opened": true,
+            "prev": true,
+            "right": true
+          },
+          "guard": "the lightbox opens on the clicked thumbnail, prev, next, Left and Right move its counter, and Escape closes it",
+          "ok": true
+        }
+      ],
+      "step": "a thumbnail opens the lightbox at that image, and prev, next and the arrow keys step through the set"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "refused": true
+          },
+          "guard": "read_session_image answers unreferenced for a path absent from the session's log",
+          "ok": true
+        }
+      ],
+      "step": "the server refuses an image the session never named"
+    }
+  ]
+}

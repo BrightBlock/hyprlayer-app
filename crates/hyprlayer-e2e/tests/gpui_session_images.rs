@@ -22,15 +22,12 @@ fn image<'a>(dump: &'a Value, path: &str) -> &'a Value {
         .unwrap_or(&Value::Null)
 }
 
-fn reply_row(dump: &Value) -> Option<String> {
+fn reply_row(dump: &Value, marker: &str) -> Option<String> {
     dump["session"]["rows"]
         .as_array()?
         .iter()
         .find(|r| {
-            r["kind"] == "assistant"
-                && r["text"]
-                    .as_str()
-                    .is_some_and(|t| t.contains("Here is the screenshot"))
+            r["kind"] == "assistant" && r["text"].as_str().is_some_and(|t| t.contains(marker))
         })
         .and_then(|r| r["id"].as_str().map(str::to_string))
 }
@@ -60,16 +57,26 @@ fn gpui_session_images() {
     let unnamed = shots.join("unnamed.png").display().to_string();
     std::fs::write(&shot, SHOT).expect("write the screenshot");
     std::fs::write(&unnamed, SHOT).expect("write the unnamed image");
+    let before = shots.join("before.png").display().to_string();
+    let after = shots.join("after.png").display().to_string();
+    std::fs::write(&before, SHOT).expect("write the before image");
+    std::fs::write(&after, SHOT).expect("write the after image");
     j.alias(shots.display().to_string(), "$SHOTS");
-    let reply =
-        format!("Here is the screenshot: ![tooltips]({shot})\\n\\nThe earlier capture was {gone}.");
-    goal_stub::control(
-        &sandbox,
-        "script",
-        &format!(
-            r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"{reply}"}}]}},"session_id":"{{sid}}"}}"#
-        ),
-    );
+    let replies = [
+        format!("Here is the screenshot: ![tooltips]({shot})"),
+        format!("The earlier capture was {gone}."),
+        format!("Side by side: ![before]({before}) ![after]({after})"),
+    ];
+    let script: String = replies
+        .iter()
+        .enumerate()
+        .map(|(n, reply)| {
+            format!(
+                r#"{{"type":"assistant","message":{{"id":"msg_shot_{n}","role":"assistant","content":[{{"type":"text","text":"{reply}"}}]}},"session_id":"{{sid}}"}}"#
+            ) + "\n"
+        })
+        .collect();
+    goal_stub::control(&sandbox, "script", &script);
     let (session, _, stream, events) = io
         .handle()
         .block_on(client.start_stage_session_stream(
@@ -107,7 +114,9 @@ fn gpui_session_images() {
         image(d, &shot)["state"] == "shown" && image(d, &gone)["state"] == "failed"
     });
     goal_stub::clear(&sandbox, "script");
-    let row = reply_row(&d).unwrap_or_default();
+    let row = reply_row(&d, "Here is the screenshot").unwrap_or_default();
+    let gone_row = reply_row(&d, "The earlier capture").unwrap_or_default();
+    let pair_row = reply_row(&d, "Side by side").unwrap_or_default();
     let card = format!("image:{row}:{shot}");
     let preview = format!("{card}#preview");
     let (painted_preview, _) = shell.wait(SETTLE, |d| painted(d, &preview));
@@ -132,7 +141,7 @@ fn gpui_session_images() {
     );
 
     j.step("a path to a file that is gone shows a quiet placeholder with the path");
-    let placeholder = format!("image:{row}:{gone}");
+    let placeholder = format!("image:{gone_row}:{gone}");
     let missing = image(&d, &gone)["reason"] == "missing";
     let (chip, _) = shell.wait(SETTLE, |d| painted(d, &placeholder));
     j.guard(
@@ -169,6 +178,75 @@ fn gpui_session_images() {
         "the lightbox opens on a click and Escape closes it",
         opened && closed,
         json!({ "opened": opened, "closed": closed }),
+    );
+
+    j.step("a reply naming two images shows one gallery card of thumbnails that minimizes as one");
+    let gallery = format!("gallery:{pair_row}");
+    let thumbs = [
+        format!("image:{pair_row}:{before}#thumb"),
+        format!("image:{pair_row}:{after}#thumb"),
+    ];
+    let (strip, _) = shell.wait(SETTLE, |d| {
+        painted(d, &gallery)
+            && thumbs.iter().all(|t| painted(d, t))
+            && image(d, &before)["state"] == "shown"
+            && image(d, &after)["state"] == "shown"
+    });
+    let sizes: Vec<(f64, f64)> = thumbs
+        .iter()
+        .filter_map(|t| shell.bounds_of(t))
+        .map(|b| {
+            (
+                f64::from(f32::from(b.size.width)),
+                f64::from(f32::from(b.size.height)),
+            )
+        })
+        .collect();
+    let thumb_h = sizes.len() == 2
+        && (sizes[0].1 - sizes[1].1).abs() < 0.5
+        && sizes
+            .iter()
+            .all(|(w, h)| (w / h - SHOT_SIZE.0 / SHOT_SIZE.1).abs() < 0.03);
+    let gallery_toggle = format!("{gallery}#toggle");
+    let folded = shell.click(&gallery_toggle)
+        && shell
+            .wait(SETTLE, |d| {
+                painted(d, &gallery) && !thumbs.iter().any(|t| painted(d, t))
+            })
+            .0;
+    let unfolded = shell.click(&gallery_toggle)
+        && shell
+            .wait(SETTLE, |d| thumbs.iter().all(|t| painted(d, t)))
+            .0;
+    j.guard(
+        "both images sit in one card as thumbnails of one height at their own ratio, and its toggle hides and shows them together",
+        strip && thumb_h && folded && unfolded,
+        json!({ "strip": strip, "thumbs": thumb_h, "folded": folded, "unfolded": unfolded }),
+    );
+
+    j.step("a thumbnail opens the lightbox at that image, and prev, next and the arrow keys step through the set");
+    let at = |d: &Value, index: u64| {
+        d["session"]["imageLightbox"]["index"] == index
+            && d["session"]["imageLightbox"]["count"] == 2
+    };
+    let opened_at = shell.click(&thumbs[1])
+        && shell
+            .wait(SETTLE, |d| painted(d, "image-lightbox") && at(d, 1))
+            .0;
+    let arrows = painted(&shell.dump(), "image-lightbox-prev")
+        && painted(&shell.dump(), "image-lightbox-next");
+    let prev = shell.click("image-lightbox-prev") && shell.wait(SETTLE, |d| at(d, 0)).0;
+    let next = shell.click("image-lightbox-next") && shell.wait(SETTLE, |d| at(d, 1)).0;
+    shell.key("left");
+    let back = shell.wait(SETTLE, |d| at(d, 0)).0;
+    shell.key("right");
+    let forward = shell.wait(SETTLE, |d| at(d, 1)).0;
+    shell.key("escape");
+    let gallery_closed = shell.wait(SETTLE, |d| !painted(d, "image-lightbox")).0;
+    j.guard(
+        "the lightbox opens on the clicked thumbnail, prev, next, Left and Right move its counter, and Escape closes it",
+        opened_at && arrows && prev && next && back && forward && gallery_closed,
+        json!({ "opened": opened_at, "arrows": arrows, "prev": prev, "next": next, "left": back, "right": forward, "closed": gallery_closed }),
     );
 
     j.step("the server refuses an image the session never named");

@@ -791,7 +791,7 @@ impl Transcript {
         if !streaming {
             let body = self.md(id, text, cx);
             let images = super::images::in_text(text);
-            return match self.image_cards(id, &images, cx) {
+            return match self.image_cards(id, &images, false, cx) {
                 Some(cards) => div()
                     .flex()
                     .flex_col()

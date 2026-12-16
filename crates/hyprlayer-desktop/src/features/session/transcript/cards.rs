@@ -164,7 +164,7 @@ impl Transcript {
 
     fn tool_images(&mut self, id: &str, tool: &Tool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let path = self.images.of_tool(tool)?;
-        self.image_cards(id, &[path], cx)
+        self.image_cards(id, &[path], true, cx)
     }
 
     /// `ToolResultOutput`.
@@ -235,7 +235,7 @@ impl Transcript {
                     _ => None,
                 })
                 .collect();
-            block = block.children(self.image_cards(id, &images, cx));
+            block = block.children(self.image_cards(id, &images, true, cx));
         }
         block.into_any_element()
     }

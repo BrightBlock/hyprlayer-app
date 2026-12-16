@@ -9,8 +9,9 @@ use base64::engine::general_purpose::STANDARD as B64;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Image, ImageFormat, InteractiveElement as _,
-    IntoElement, ObjectFit, ParentElement as _, Pixels, RenderImage, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, canvas, div, img, px,
+    IntoElement, KeyDownEvent, ObjectFit, ParentElement as _, Pixels, RenderImage, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, canvas,
+    div, img, linear_color_stop, linear_gradient, px,
 };
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_core::runtime::image_format::ImageFormat as WireFormat;
@@ -32,10 +33,13 @@ use crate::effects::{self, Effect};
 
 const PREVIEW_MAX_W: f32 = 560.;
 const PREVIEW_MAX_H: f32 = 320.;
+const THUMB_H: f32 = 96.;
 const PREVIEW_LONGEST_EDGE: u32 = 1600;
 const MAX_PIXELS: u64 = 40_000_000;
 const EXTENSIONS: [&str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
 const TOKEN_EDGES: &[char] = &['`', '\'', '"', '(', ')', '<', '>', '[', ']', '*', '{', '}'];
+
+type Step = dyn Fn(isize, &mut Window);
 
 #[derive(Clone)]
 pub(super) struct Shown {
@@ -96,6 +100,8 @@ pub(super) struct Images {
     minimized: HashSet<String>,
     named_in_replies: HashSet<String>,
     awaiting_view: Rc<Cell<bool>>,
+    lightbox: Rc<Cell<Option<(usize, usize)>>>,
+    strips: HashMap<String, ScrollHandle>,
 }
 
 impl Images {
@@ -124,6 +130,29 @@ impl Images {
 
     pub(super) fn of_tool(&self, tool: &Tool) -> Option<String> {
         read_image(tool).filter(|path| !self.named_in_replies.contains(path))
+    }
+
+    pub(super) fn lightbox_dump(&self) -> Value {
+        self.lightbox.get().map_or(
+            Value::Null,
+            |(at, count)| json!({ "index": at, "count": count }),
+        )
+    }
+
+    pub(super) fn strips_dump(&self) -> Value {
+        self.strips
+            .iter()
+            .map(|(id, handle)| {
+                (
+                    id.clone(),
+                    json!({
+                        "scrolled": -f32::from(handle.offset().x),
+                        "overflow": f32::from(handle.max_offset().x),
+                    }),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>()
+            .into()
     }
 
     pub(super) fn dump(&self) -> Value {
@@ -290,17 +319,238 @@ impl Transcript {
         &mut self,
         owner: &str,
         paths: &[String],
+        under_tool: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        (!paths.is_empty()).then(|| {
+        let body = match paths {
+            [] => return None,
+            [path] => self.image_card(owner, path, cx),
+            _ => self.image_gallery(owner, paths, cx),
+        };
+        Some(
             div()
                 .mt(zpx(8.))
+                .when(under_tool, |el| el.pl(zpx(16.)))
+                .child(body)
+                .into_any_element(),
+        )
+    }
+
+    fn caption_toggle(
+        &self,
+        id: String,
+        minimized_key: String,
+        name: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = tokens(cx);
+        let minimized = self.images.minimized.contains(&minimized_key);
+        let toggle = div()
+            .id(SharedString::from(id.clone()))
+            .flex()
+            .items_center()
+            .gap(zpx(4.))
+            .min_w_0()
+            .cursor_pointer()
+            .text_color(t.ink_dim)
+            .hover(move |s| s.text_color(t.ink))
+            .tooltip(move |window, cx| {
+                Tooltip::new(if minimized { "Expand" } else { "Minimize" }).build(window, cx)
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.toggle_image(&minimized_key, cx);
+            }))
+            .child(icon(
+                if minimized {
+                    Key::ChevronRight
+                } else {
+                    Key::ChevronDown
+                },
+                Size::Xs,
+            ))
+            .child(icon(Key::Image, Size::Xs))
+            .child(div().min_w_0().truncate().text_color(t.ink).child(name));
+        tracked(id, toggle).into_any_element()
+    }
+
+    fn image_gallery(
+        &mut self,
+        owner: &str,
+        paths: &[String],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = format!("gallery:{owner}");
+        let minimized = self.images.minimized.contains(&id);
+        let header = div()
+            .flex()
+            .items_center()
+            .h(zpx(18.))
+            .max_w(zpx(PREVIEW_MAX_W))
+            .typed(Type::Ui)
+            .child(self.caption_toggle(
+                format!("{id}#toggle"),
+                id.clone(),
+                format!("{} images", paths.len()),
+                cx,
+            ));
+        let strip = (!minimized).then(|| {
+            let thumbs: Vec<AnyElement> = paths
+                .iter()
+                .enumerate()
+                .map(|(at, path)| self.image_thumb(owner, paths, at, path, cx))
+                .collect();
+            let handle = self.images.strips.entry(id.clone()).or_default().clone();
+            let scrolled = -f32::from(handle.offset().x);
+            let overflow = f32::from(handle.max_offset().x);
+            let t = tokens(cx);
+            let fade = |left: bool| {
+                let (from, to) = match left {
+                    true => (t.panel, t.panel.opacity(0.)),
+                    false => (t.panel.opacity(0.), t.panel),
+                };
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .w(zpx(32.))
+                    .map(|el| if left { el.left_0() } else { el.right_0() })
+                    .bg(linear_gradient(
+                        90.,
+                        linear_color_stop(from, 0.),
+                        linear_color_stop(to, 1.),
+                    ))
+            };
+            div()
+                .relative()
+                .w_full()
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{id}#strip")))
+                        .w_full()
+                        .flex()
+                        .overflow_x_scroll()
+                        .track_scroll(&handle)
+                        .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+                        .child(div().flex_none().flex().gap(zpx(8.)).children(thumbs)),
+                )
+                .when(scrolled > 0.5, |el| el.child(fade(true)))
+                .when(overflow - scrolled > 0.5, |el| el.child(fade(false)))
+                .child({
+                    let this = cx.weak_entity();
+                    canvas(
+                        move |_, _, cx| {
+                            if (f32::from(handle.max_offset().x) - overflow).abs() > 0.5 {
+                                cx.defer(move |cx| {
+                                    let _ = this.update(cx, |_, cx| cx.notify());
+                                });
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full()
+                })
+        });
+        let card = div()
+            .id(SharedString::from(id.clone()))
+            .flex()
+            .flex_col()
+            .gap(zpx(4.))
+            .child(header)
+            .children(strip);
+        tracked(id, card).into_any_element()
+    }
+
+    fn image_thumb(
+        &mut self,
+        owner: &str,
+        paths: &[String],
+        at: usize,
+        path: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = tokens(cx);
+        let id = format!("image:{owner}:{path}#thumb");
+        let frame = div()
+            .id(SharedString::from(id.clone()))
+            .flex_none()
+            .h(zpx(THUMB_H))
+            .rounded(zpx(6.))
+            .overflow_hidden()
+            .border_1()
+            .border_color(t.edge)
+            .bg(t.panel);
+        let frame = match self.images.shots.get(path).cloned() {
+            Some(Shot::Shown(shown)) => {
+                let ratio = shown.width as f32 / shown.height.max(1) as f32;
+                let paths = paths.to_vec();
+                frame
+                    .w(zpx((THUMB_H * ratio).clamp(THUMB_H / 2., PREVIEW_MAX_W)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_lightbox(paths.clone(), at, window, cx);
+                    }))
+                    .child(
+                        img(shown.preview.clone())
+                            .size_full()
+                            .object_fit(ObjectFit::Cover),
+                    )
+            }
+            Some(Shot::Failed(failure)) => frame
+                .w(zpx(160.))
+                .p(zpx(8.))
                 .flex()
                 .flex_col()
-                .gap(zpx(8.))
-                .children(paths.iter().map(|path| self.image_card(owner, path, cx)))
-                .into_any_element()
-        })
+                .justify_center()
+                .gap(zpx(2.))
+                .typed(Type::Meta)
+                .text_color(t.ink_dim)
+                .tooltip({
+                    let path = path.to_string();
+                    move |window, cx| Tooltip::new(path.clone()).build(window, cx)
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(zpx(4.))
+                        .child(icon(Key::Image, Size::Xs))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(t.ink)
+                                .child(file_name(path)),
+                        ),
+                )
+                .child(div().min_w_0().truncate().child(failure.label())),
+            loading => frame
+                .w(zpx(THUMB_H))
+                .relative()
+                .children(loading.is_none().then(|| {
+                    self.images.awaiting_view.set(true);
+                    self.view_probe(path.to_string(), cx)
+                })),
+        };
+        tracked(id, frame).into_any_element()
+    }
+
+    fn view_probe(&self, path: String, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.weak_entity();
+        let scroll = self.scroll.clone();
+        canvas(
+            move |bounds, _, cx| {
+                if near_view(bounds, scroll.bounds()) {
+                    cx.defer(move |cx| {
+                        let _ = this.update(cx, |this, cx| this.load_image(path, cx));
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+        .into_any_element()
     }
 
     fn image_card(&mut self, owner: &str, path: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -319,39 +569,12 @@ impl Transcript {
             }
         };
         let t = tokens(cx);
-        let toggle_path = path.to_string();
-        let toggle_id = format!("{id}#toggle");
-        let toggle = div()
-            .id(SharedString::from(toggle_id.clone()))
-            .flex()
-            .items_center()
-            .gap(zpx(4.))
-            .min_w_0()
-            .cursor_pointer()
-            .text_color(t.ink_dim)
-            .hover(move |s| s.text_color(t.ink))
-            .tooltip(move |window, cx| {
-                Tooltip::new(if minimized { "Expand" } else { "Minimize" }).build(window, cx)
-            })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.toggle_image(&toggle_path, cx);
-            }))
-            .child(icon(
-                if minimized {
-                    Key::ChevronRight
-                } else {
-                    Key::ChevronDown
-                },
-                Size::Xs,
-            ))
-            .child(icon(Key::Image, Size::Xs))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(t.ink)
-                    .child(file_name(path)),
-            );
+        let toggle = self.caption_toggle(
+            format!("{id}#toggle"),
+            path.to_string(),
+            file_name(path),
+            cx,
+        );
         let external_path = path.to_string();
         let external_id = format!("{id}#external");
         let external = div()
@@ -370,10 +593,11 @@ impl Transcript {
         let header = div()
             .flex()
             .items_center()
+            .h(zpx(18.))
             .gap(zpx(6.))
             .max_w(zpx(PREVIEW_MAX_W))
             .typed(Type::Ui)
-            .child(tracked(toggle_id, toggle))
+            .child(toggle)
             .when(
                 matches!(self.images.shots.get(path), Some(Shot::Shown(_))),
                 |el| el.child(tracked(external_id, external)),
@@ -402,8 +626,8 @@ impl Transcript {
             .id(SharedString::from(format!("{id}#preview")))
             .flex_none()
             .w(zpx(w))
-            .h(zpx(h))
             .max_w_full()
+            .aspect_ratio(w / h)
             .rounded(zpx(6.))
             .overflow_hidden()
             .border_1()
@@ -411,7 +635,7 @@ impl Transcript {
             .bg(t.panel)
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_lightbox(&path, window, cx);
+                this.open_lightbox(vec![path.clone()], 0, window, cx);
             }))
             .child(
                 img(shown.preview.clone())
@@ -423,22 +647,7 @@ impl Transcript {
 
     fn image_loading(&self, request: Option<String>, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
-        let probe = request.map(|path| {
-            let this = cx.weak_entity();
-            let scroll = self.scroll.clone();
-            canvas(
-                move |bounds, _, cx| {
-                    if near_view(bounds, scroll.bounds()) {
-                        cx.defer(move |cx| {
-                            let _ = this.update(cx, |this, cx| this.load_image(path, cx));
-                        });
-                    }
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .size_full()
-        });
+        let probe = request.map(|path| self.view_probe(path, cx));
         div()
             .relative()
             .w(zpx(PREVIEW_MAX_W))
@@ -561,35 +770,153 @@ impl Transcript {
         }
     }
 
-    fn open_lightbox(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Shot::Shown(shown)) = self.images.shots.get(path).cloned() else {
+    fn open_lightbox(
+        &mut self,
+        paths: Vec<String>,
+        at: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() {
             return;
-        };
+        }
         let this = cx.weak_entity();
-        let path = path.to_string();
+        let count = paths.len();
+        let place = self.images.lightbox.clone();
+        place.set(Some((at.min(count - 1), count)));
+        let focus = cx.focus_handle();
+        let focus_pending = Rc::new(Cell::new(true));
+        let step: Rc<Step> = {
+            let place = place.clone();
+            Rc::new(move |delta, window| {
+                if let Some((at, count)) = place.get() {
+                    let next = (at as isize + delta).clamp(0, count as isize - 1) as usize;
+                    place.set(Some((next, count)));
+                    window.refresh();
+                }
+            })
+        };
         hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
+            if focus_pending.replace(false) {
+                let focus = focus.clone();
+                window.defer(cx, move |window, cx| focus.focus(window, cx));
+            }
             let t = tokens(cx);
+            let at = place.get().map_or(0, |(at, _)| at);
+            let path = paths[at].clone();
+            let shot = this
+                .upgrade()
+                .and_then(|view| view.read(cx).images.shots.get(&path).cloned());
+            if shot.is_none() {
+                let (this, path) = (this.clone(), path.clone());
+                window.defer(cx, move |_, cx| {
+                    let _ = this.update(cx, |this, cx| this.load_image(path, cx));
+                });
+            }
             let viewport = window.viewport_size();
             let max_w = f32::from(DialogSize::X4.width().to_pixels(window.rem_size())) - 48.;
             let max_h = (f32::from(viewport.height) * 0.75).max(120.);
-            let (w, h) = fit(shown.width, shown.height, max_w, max_h);
-            let (this, open_path) = (this.clone(), path.clone());
+            let picture = match &shot {
+                Some(Shot::Shown(shown)) => {
+                    let (w, h) = fit(shown.width, shown.height, max_w, max_h);
+                    img(shown.full.clone())
+                        .w(px(w))
+                        .h(px(h))
+                        .object_fit(ObjectFit::Contain)
+                        .into_any_element()
+                }
+                other => div()
+                    .w(px(max_w))
+                    .h(zpx(200.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .typed(Type::Meta)
+                    .text_color(t.ink_dim)
+                    .child(match other {
+                        Some(Shot::Failed(failure)) => failure.label(),
+                        _ => "Loading image…".into(),
+                    })
+                    .into_any_element(),
+            };
+            let size = match &shot {
+                Some(Shot::Shown(shown)) => format!(" · {}×{}", shown.width, shown.height),
+                _ => String::new(),
+            };
+            let counter = (count > 1).then(|| format!("{} of {count}", at + 1));
+            let arrow = |id: &'static str, key: Key, delta: isize, enabled: bool| {
+                let step = step.clone();
+                tracked(
+                    id,
+                    div()
+                        .id(id)
+                        .flex_shrink_0()
+                        .p(zpx(4.))
+                        .rounded(zpx(6.))
+                        .text_color(if enabled {
+                            t.ink_dim
+                        } else {
+                            t.ink_dim.opacity(0.4)
+                        })
+                        .when(enabled, |el| {
+                            el.cursor_pointer()
+                                .hover(move |s| s.text_color(t.ink).bg(t.edge.opacity(0.6)))
+                                .on_click(move |_, window, _| step(delta, window))
+                        })
+                        .child(icon(key, Size::Sm)),
+                )
+            };
+            let stage = div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(zpx(8.))
+                .when(count > 1, |el| {
+                    el.child(arrow("image-lightbox-prev", Key::ChevronLeft, -1, at > 0))
+                })
+                .child(picture)
+                .when(count > 1, |el| {
+                    el.child(arrow(
+                        "image-lightbox-next",
+                        Key::ChevronRight,
+                        1,
+                        at + 1 < count,
+                    ))
+                });
+            let keys = step.clone();
+            let (external, open_path) = (this.clone(), path.clone());
+            let closed = place.clone();
             sized(dialog, DialogSize::X4, window)
-                .title(hyprlayer_ui::dialog::title(file_name(&path)))
+                .title(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap(zpx(8.))
+                        .child(hyprlayer_ui::dialog::title(file_name(&path)))
+                        .children(counter.map(|counter| {
+                            div().typed(Type::Meta).text_color(t.ink_dim).child(counter)
+                        })),
+                )
+                .on_close(move |_, _, _| closed.set(None))
                 .child(tracked(
                     "image-lightbox",
                     div()
                         .id("image-lightbox")
+                        .track_focus(&focus)
+                        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                            let delta = match event.keystroke.key.as_str() {
+                                "left" => -1,
+                                "right" => 1,
+                                _ => return,
+                            };
+                            cx.stop_propagation();
+                            keys(delta, window);
+                        })
                         .flex()
                         .flex_col()
                         .items_center()
                         .gap(zpx(8.))
-                        .child(
-                            img(shown.full.clone())
-                                .w(px(w))
-                                .h(px(h))
-                                .object_fit(ObjectFit::Contain),
-                        )
+                        .child(stage)
                         .child(
                             div()
                                 .w_full()
@@ -599,29 +926,36 @@ impl Transcript {
                                 .typed(Type::Meta)
                                 .text_color(t.ink_dim)
                                 .child(
-                                    div().min_w_0().flex_1().truncate().child(format!(
-                                        "{} · {}×{}",
-                                        path, shown.width, shown.height
-                                    )),
-                                )
-                                .child(tracked(
-                                    "image-lightbox-external",
                                     div()
-                                        .id("image-lightbox-external")
-                                        .flex()
-                                        .flex_shrink_0()
-                                        .items_center()
-                                        .gap(zpx(4.))
-                                        .cursor_pointer()
-                                        .hover(move |s| s.text_color(t.ink))
-                                        .on_click(move |_, _, cx| {
-                                            let _ = this.update(cx, |this, cx| {
-                                                this.open_image_externally(&open_path, cx);
-                                            });
-                                        })
-                                        .child(icon(Key::External, Size::Xs))
-                                        .child("Open externally"),
-                                )),
+                                        .min_w_0()
+                                        .flex_1()
+                                        .truncate()
+                                        .child(format!("{path}{size}")),
+                                )
+                                .when(matches!(shot, Some(Shot::Shown(_))), |el| {
+                                    el.child(tracked(
+                                        "image-lightbox-external",
+                                        div()
+                                            .id("image-lightbox-external")
+                                            .flex()
+                                            .flex_shrink_0()
+                                            .items_center()
+                                            .gap(zpx(4.))
+                                            .p(zpx(2.))
+                                            .rounded(zpx(3.))
+                                            .cursor_pointer()
+                                            .hover(move |s| {
+                                                s.text_color(t.ink).bg(t.edge.opacity(0.6))
+                                            })
+                                            .on_click(move |_, _, cx| {
+                                                let _ = external.update(cx, |this, cx| {
+                                                    this.open_image_externally(&open_path, cx);
+                                                });
+                                            })
+                                            .child(icon(Key::External, Size::Xs))
+                                            .child("Open externally"),
+                                    ))
+                                }),
                         ),
                 ))
         });

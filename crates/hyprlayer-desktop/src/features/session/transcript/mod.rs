@@ -383,6 +383,8 @@ impl Transcript {
             "held": self.held.then(|| json!({ "shimmer": self.syncing })),
             "markdown": markdown::dump(cx),
             "images": self.images.dump(),
+            "imageLightbox": self.images.lightbox_dump(),
+            "imageStrips": self.images.strips_dump(),
         })
     }
 
