@@ -117,7 +117,7 @@ impl SessionView {
             }),
         };
         composer.update(cx, |c, cx| c.set_session(&row.session, cx));
-        let drawn = (!row.session.lead).then(|| row.session.workstream_id.clone());
+        let drawn = row.session.workstream_id.clone();
         transcript.update(cx, |t, cx| t.set_drawer(drawn, cx));
         let mut subscriptions = vec![
             cx.subscribe(
