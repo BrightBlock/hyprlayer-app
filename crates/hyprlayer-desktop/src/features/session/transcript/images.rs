@@ -276,8 +276,8 @@ impl Transcript {
         cx: &mut Context<Self>,
     ) -> Option<Arc<RenderImage>> {
         let key = self.image_key(path, tier, cx);
-        let owner = cx.weak_entity();
-        ImageCache::get(cx, &key, &owner)
+        let owner = cx.entity_id();
+        ImageCache::get(cx, &key, owner)
     }
 
     pub(super) fn image_cards(
@@ -760,7 +760,7 @@ impl Transcript {
                         );
                         let wanted = tier != Tier::Full || this.images.lightbox.get().is_some();
                         if wanted {
-                            let owner = cx.weak_entity();
+                            let owner = cx.entity_id();
                             ImageCache::insert(cx, key, decoded.image, owner);
                         }
                     }
@@ -1022,7 +1022,7 @@ fn lightbox_state(
             transcript.images.failed.get(path).cloned(),
         )
     };
-    let image = ImageCache::get(cx, &key, this);
+    let image = ImageCache::get(cx, &key, this.entity_id());
     if open && image.is_none() && failure.is_none() {
         let (this, path) = (this.clone(), path.to_string());
         window.defer(cx, move |_, cx| {

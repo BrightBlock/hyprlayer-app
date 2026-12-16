@@ -30,7 +30,7 @@ use crate::connection::Connection;
 use crate::io::Io;
 
 mod cards;
-mod image_cache;
+pub(in crate::features::session) mod image_cache;
 mod images;
 mod items;
 mod render;

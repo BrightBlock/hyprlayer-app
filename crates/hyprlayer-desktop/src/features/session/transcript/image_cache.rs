@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use gpui::{App, EntityId, Global, RenderImage, WeakEntity};
+use gpui::{App, EntityId, Global, RenderImage};
 use hyprlayer_core::runtime::image_format::ImageFormat;
 use hyprlayer_core::runtime::image_scale::{
     self, DecodeBudget, FULL_MAX_PIXELS, ImageFit, ScaleError,
@@ -9,17 +9,15 @@ use hyprlayer_core::runtime::image_scale::{
 use image::Frame;
 use serde_json::{Value, json};
 
-use super::Transcript;
-
-pub(super) const BUDGET_BYTES: usize = 128 << 20;
-pub(super) const THUMB_H: f32 = 96.;
-pub(super) const PREVIEW_MAX_W: f32 = 560.;
-pub(super) const PREVIEW_MAX_H: f32 = 320.;
+pub(in crate::features::session) const BUDGET_BYTES: usize = 128 << 20;
+pub(in crate::features::session) const THUMB_H: f32 = 96.;
+pub(in crate::features::session) const PREVIEW_MAX_W: f32 = 560.;
+pub(in crate::features::session) const PREVIEW_MAX_H: f32 = 320.;
 
 static DECODES: DecodeBudget = DecodeBudget::new(2);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(super) enum Tier {
+pub(in crate::features::session) enum Tier {
     Thumb,
     Preview,
     Full,
@@ -36,7 +34,7 @@ impl Tier {
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub(super) struct Key {
+pub(in crate::features::session) struct Key {
     pub session: Arc<str>,
     pub path: Arc<str>,
     pub tier: Tier,
@@ -44,29 +42,33 @@ pub(super) struct Key {
 }
 
 impl Key {
-    pub(super) fn scale_factor(&self) -> f32 {
+    pub(in crate::features::session) fn scale_factor(&self) -> f32 {
         self.scale as f32 / 100.
     }
 }
 
-pub(super) fn scale_key(scale: f32) -> u32 {
+pub(in crate::features::session) fn scale_key(scale: f32) -> u32 {
     (scale * 100.).round().max(100.) as u32
 }
 
-struct Owner {
-    view: WeakEntity<Transcript>,
-    seen: u64,
+pub(in crate::features::session) fn tray_key(owner: EntityId, path: &str, scale: u32) -> Key {
+    Key {
+        session: Arc::from(format!("composer:{owner}")),
+        path: Arc::from(path),
+        tier: Tier::Thumb,
+        scale: scale.max(100),
+    }
 }
 
 struct Entry {
     image: Arc<RenderImage>,
     bytes: usize,
     used: u64,
-    owners: HashMap<EntityId, Owner>,
+    owners: HashMap<EntityId, u64>,
 }
 
 #[derive(Default)]
-pub(super) struct ImageCache {
+pub(in crate::features::session) struct ImageCache {
     entries: HashMap<Key, Entry>,
     order: BTreeMap<u64, Key>,
     bytes: usize,
@@ -83,7 +85,7 @@ fn image_bytes(image: &RenderImage) -> usize {
     image.as_bytes(0).map_or(0, <[u8]>::len)
 }
 
-pub(super) fn estimate(tier: Tier, scale: u32) -> usize {
+pub(in crate::features::session) fn estimate(tier: Tier, scale: u32) -> usize {
     let s = f64::from(scale) / 100.;
     let pixels = match tier {
         Tier::Thumb => f64::from(PREVIEW_MAX_W) * f64::from(THUMB_H) * s * s,
@@ -102,7 +104,7 @@ impl ImageCache {
         entry
             .owners
             .iter()
-            .any(|(id, owner)| owner.seen + 1 >= self.frame(*id))
+            .any(|(id, seen)| seen + 1 >= self.frame(*id))
     }
 
     fn pinned_bytes(&self) -> usize {
@@ -113,11 +115,11 @@ impl ImageCache {
             .sum()
     }
 
-    pub(super) fn begin_frame(cx: &mut App, owner: EntityId) {
+    pub(in crate::features::session) fn begin_frame(cx: &mut App, owner: EntityId) {
         *cx.default_global::<Self>().frames.entry(owner).or_default() += 1;
     }
 
-    pub(super) fn may_fetch(cx: &mut App, key: &Key) -> bool {
+    pub(in crate::features::session) fn may_fetch(cx: &mut App, key: &Key) -> bool {
         key.tier == Tier::Full
             || cx.default_global::<Self>().pinned_bytes() + estimate(key.tier, key.scale)
                 <= BUDGET_BYTES
@@ -133,35 +135,29 @@ impl ImageCache {
         }
     }
 
-    pub(super) fn get(
+    pub(in crate::features::session) fn get(
         cx: &mut App,
         key: &Key,
-        owner: &WeakEntity<Transcript>,
+        owner: EntityId,
     ) -> Option<Arc<RenderImage>> {
         let cache = cx.default_global::<Self>();
         cache.touch(key);
-        let seen = cache.frame(owner.entity_id());
+        let seen = cache.frame(owner);
         cache.entries.get_mut(key).map(|entry| {
-            entry.owners.insert(
-                owner.entity_id(),
-                Owner {
-                    view: owner.clone(),
-                    seen,
-                },
-            );
+            entry.owners.insert(owner, seen);
             entry.image.clone()
         })
     }
 
-    pub(super) fn contains(cx: &mut App, key: &Key) -> bool {
+    pub(in crate::features::session) fn contains(cx: &mut App, key: &Key) -> bool {
         cx.default_global::<Self>().entries.contains_key(key)
     }
 
-    pub(super) fn insert(
+    pub(in crate::features::session) fn insert(
         cx: &mut App,
         key: Key,
         image: Arc<RenderImage>,
-        owner: WeakEntity<Transcript>,
+        owner: EntityId,
     ) {
         Self::remove(cx, &key);
         let bytes = image_bytes(&image);
@@ -198,7 +194,7 @@ impl ImageCache {
         cache.evicted += over.len() as u64;
         cache.tick += 1;
         let tick = cache.tick;
-        let seen = cache.frame(owner.entity_id());
+        let seen = cache.frame(owner);
         cache.order.insert(tick, key.clone());
         cache.bytes += bytes;
         cache.entries.insert(
@@ -207,30 +203,25 @@ impl ImageCache {
                 image,
                 bytes,
                 used: tick,
-                owners: HashMap::from([(owner.entity_id(), Owner { view: owner, seen })]),
+                owners: HashMap::from([(owner, seen)]),
             },
         );
         cache.peak = cache.peak.max(cache.bytes);
     }
 
-    pub(super) fn remove(cx: &mut App, key: &Key) {
+    pub(in crate::features::session) fn remove(cx: &mut App, key: &Key) {
         let cache = cx.default_global::<Self>();
         let Some(entry) = cache.entries.remove(key) else {
             return;
         };
         cache.order.remove(&entry.used);
         cache.bytes -= entry.bytes;
-        let owners: Vec<WeakEntity<Transcript>> =
-            entry.owners.into_values().map(|owner| owner.view).collect();
+        let owners: Vec<EntityId> = entry.owners.into_keys().collect();
         cx.drop_image(entry.image, None);
-        cx.defer(move |cx| {
-            owners.iter().for_each(|owner| {
-                let _ = owner.update(cx, |_, cx| cx.notify());
-            })
-        });
+        cx.defer(move |cx| owners.into_iter().for_each(|owner| cx.notify(owner)));
     }
 
-    pub(super) fn remove_where(cx: &mut App, keep: impl Fn(&Key) -> bool) {
+    pub(in crate::features::session) fn remove_where(cx: &mut App, keep: impl Fn(&Key) -> bool) {
         let gone: Vec<Key> = cx
             .default_global::<Self>()
             .entries
@@ -241,7 +232,7 @@ impl ImageCache {
         gone.iter().for_each(|key| Self::remove(cx, key));
     }
 
-    pub(super) fn release_owner(cx: &mut App, owner: EntityId) {
+    pub(in crate::features::session) fn release_owner(cx: &mut App, owner: EntityId) {
         let cache = cx.default_global::<Self>();
         cache.frames.remove(&owner);
         let orphaned: Vec<Key> = cache
@@ -255,7 +246,11 @@ impl ImageCache {
         orphaned.iter().for_each(|key| Self::remove(cx, key));
     }
 
-    pub(super) fn tiers(cx: &App, session: &str, path: &str) -> Vec<&'static str> {
+    pub(in crate::features::session) fn tiers(
+        cx: &App,
+        session: &str,
+        path: &str,
+    ) -> Vec<&'static str> {
         let mut tiers: Vec<&'static str> = cx
             .try_global::<Self>()
             .into_iter()
@@ -267,7 +262,7 @@ impl ImageCache {
         tiers
     }
 
-    pub(super) fn dump(cx: &App) -> Value {
+    pub(in crate::features::session) fn dump(cx: &App) -> Value {
         let Some(cache) = cx.try_global::<Self>() else {
             return json!({ "bytes": 0, "budget": BUDGET_BYTES, "entries": 0 });
         };
@@ -283,19 +278,19 @@ impl ImageCache {
     }
 }
 
-pub(super) struct Fetched {
+pub(in crate::features::session) struct Fetched {
     pub bytes: Vec<u8>,
     pub width: u32,
     pub height: u32,
 }
 
-pub(super) struct Decoded {
+pub(in crate::features::session) struct Decoded {
     pub image: Arc<RenderImage>,
     pub width: u32,
     pub height: u32,
 }
 
-pub(super) fn fit(tier: Tier, scale: f32) -> ImageFit {
+pub(in crate::features::session) fn fit(tier: Tier, scale: f32) -> ImageFit {
     let box_of = |w: f32, h: f32| ImageFit {
         max_width: (w * scale).round() as u32,
         max_height: (h * scale).round() as u32,
@@ -307,7 +302,10 @@ pub(super) fn fit(tier: Tier, scale: f32) -> ImageFit {
     }
 }
 
-pub(super) async fn decode(fetched: Fetched, key: &Key) -> Result<Decoded, ScaleError> {
+pub(in crate::features::session) async fn decode(
+    fetched: Fetched,
+    key: &Key,
+) -> Result<Decoded, ScaleError> {
     if !matches!(
         ImageFormat::sniff(&fetched.bytes),
         Some(ImageFormat::Png | ImageFormat::Jpeg)

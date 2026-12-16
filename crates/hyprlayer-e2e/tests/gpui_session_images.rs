@@ -15,6 +15,7 @@ const SETTLE: Duration = Duration::from_secs(30);
 const SHOT: &[u8] = include_bytes!("../../../docs/assets/hero.png");
 const SHOT_SIZE: (f64, f64) = (2832., 1704.);
 const ANIMATED_WEBP: &[u8] = include_bytes!("../fixtures/images/animated-panic.webp");
+const STILL_WEBP: &[u8] = include_bytes!("../fixtures/images/still-lossy.webp");
 const CMYK_JPEG: &[u8] = include_bytes!("../fixtures/images/cmyk-red.jpg");
 
 fn animated_gif(width: u16, height: u16, frames: usize) -> Vec<u8> {
@@ -102,6 +103,8 @@ fn gpui_session_images() {
     std::fs::write(&anim, animated_gif(64, 48, 2)).expect("write the animated gif");
     let webp = shots.join("loader.webp").display().to_string();
     std::fs::write(&webp, ANIMATED_WEBP).expect("write the animated webp");
+    let still = shots.join("banner.webp").display().to_string();
+    std::fs::write(&still, STILL_WEBP).expect("write the still webp");
     let cmyk = shots.join("print.jpg").display().to_string();
     std::fs::write(&cmyk, CMYK_JPEG).expect("write the cmyk jpeg");
     j.alias(shots.display().to_string(), "$SHOTS");
@@ -112,6 +115,7 @@ fn gpui_session_images() {
         format!("The spinner: ![spinner]({anim}) and once more ![spinner]({anim})"),
         format!("The full capture is {huge}."),
         format!("The loader is {webp}."),
+        format!("The banner is {still}."),
         format!("The print proof is {cmyk}."),
     ];
     let script: String = replies
@@ -167,6 +171,7 @@ fn gpui_session_images() {
     let anim_row = reply_row(&d, "The spinner").unwrap_or_default();
     let huge_row = reply_row(&d, "The full capture").unwrap_or_default();
     let webp_row = reply_row(&d, "The loader").unwrap_or_default();
+    let still_row = reply_row(&d, "The banner").unwrap_or_default();
     let cmyk_row = reply_row(&d, "The print proof").unwrap_or_default();
     let card = format!("image:{row}:{shot}");
     let preview = format!("{card}#preview");
@@ -351,17 +356,20 @@ fn gpui_session_images() {
         json!({ "tooLarge": too_large, "saysSo": says_so, "noExternal": no_external, "quiet": quiet }),
     );
 
-    j.step("an animated WebP that crashed a decoder fails its chip and the app keeps running");
+    j.step("any WebP, animated or still, fails its chip as unsupported and the app keeps running");
     let webp_chip = format!("image:{webp_row}:{webp}");
+    let still_chip = format!("image:{still_row}:{still}");
     let (failed, d) = shell.wait(SETTLE, |d| {
-        image(d, &webp)["state"] == "failed" && painted(d, &webp_chip)
+        [(&webp, &webp_chip), (&still, &still_chip)]
+            .iter()
+            .all(|(path, chip)| image(d, path)["state"] == "failed" && painted(d, chip))
     });
-    let reason = image(&d, &webp)["reason"].clone();
+    let reasons = [&webp, &still].map(|path| image(&d, path)["reason"].clone());
     let (alive, _) = shell.wait(SETTLE, |d| image(d, &shot)["state"] == "shown");
     j.guard(
-        "the animated WebP is refused as unsupported without decoding it, and the transcript still answers",
-        failed && reason == "unsupported" && alive,
-        json!({ "failed": failed, "reason": reason, "alive": alive }),
+        "both the animated WebP that crashed a decoder and a still lossy WebP are refused as unsupported without decoding, and the transcript still answers",
+        failed && reasons.iter().all(|r| r == "unsupported") && alive,
+        json!({ "failed": failed, "reasons": reasons, "alive": alive }),
     );
 
     j.step("a CMYK JPEG shows as an image at its own size");
@@ -376,7 +384,7 @@ fn gpui_session_images() {
         json!({ "shown": cmyk_shown, "size": cmyk_size }),
     );
 
-    j.step("an image pasted into the composer shows inline in the sent message, read through the server");
+    j.step("an image pasted into the composer shows a thumbnail in the tray, then inline in the sent message, read through the server");
     let pasted = shots.join("pasted.png").display().to_string();
     std::fs::write(&pasted, SHOT).expect("write the pasted image");
     shell.ask(json!({ "op": "clipboard", "image": pasted }));
@@ -390,6 +398,14 @@ fn gpui_session_images() {
         .as_str()
         .unwrap_or_default()
         .to_string();
+    let (tray_thumb, _) = shell.wait(SETTLE, |d| {
+        painted(d, &format!("attachment-thumb:{stored}"))
+    });
+    j.guard(
+        "the tray chip paints a thumbnail decoded from the pasted bytes",
+        tray_thumb,
+        json!({ "thumb": tray_thumb }),
+    );
     shell.click("composer:input");
     shell.type_text("E2E_PASTED");
     shell.key("enter");

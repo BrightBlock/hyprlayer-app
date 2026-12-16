@@ -30,6 +30,8 @@ use crate::navigation::toast::keep_clear;
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
+        self.set_thumb_scale(window.scale_factor());
+        let thumbs = self.thumbs(cx);
         let entry = self.entry(cx);
         let busy = entry.is_some_and(|e| store::is_busy(&e.view));
         let sync = entry.and_then(|e| e.sync.as_ref());
@@ -216,7 +218,7 @@ impl Render for Composer {
                     .flex()
                     .items_center()
                     .gap(zpx(6.))
-                    .child(attachments(&self.attachments, cx))
+                    .child(attachments(&self.attachments, &thumbs, cx))
                     .child(
                         div()
                             .flex()

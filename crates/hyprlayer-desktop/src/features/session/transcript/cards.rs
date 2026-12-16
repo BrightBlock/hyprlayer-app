@@ -810,7 +810,7 @@ impl Transcript {
                     .py(zpx(10.))
                     .child(body)
                     .when(!message.attachments.is_empty(), |el| {
-                        el.child(attachments(&message.attachments, cx))
+                        el.child(attachments(&message.attachments, &[], cx))
                     }),
             )
             .child(

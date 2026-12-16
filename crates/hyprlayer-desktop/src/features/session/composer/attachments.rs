@@ -1,16 +1,23 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use base64::Engine as _;
-use gpui::{ClipboardEntry, ClipboardItem, Context, Image, ImageFormat, PathPromptOptions};
+use gpui::{
+    AppContext as _, ClipboardEntry, ClipboardItem, Context, Image, ImageFormat, PathPromptOptions,
+    RenderImage,
+};
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::session::transcript::{Attachment, AttachmentKind};
+use hyprlayer_core::runtime::image_scale::TRANSFER_MEMORY_MB;
 use hyprlayer_proto::WireError;
 
 use super::super::tools::base_name;
+use super::super::transcript::image_cache::{self, Fetched, ImageCache};
 use super::Composer;
 use super::menus::Popup;
 
 const CLIPBOARD_IMAGE: &str = "pasted-image.png";
+const THUMB_SOURCE_MAX: u64 = (TRANSFER_MEMORY_MB as u64) << 20;
 const IMAGE_EXTENSIONS: [&str; 12] = [
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "heic", "heif", "tiff", "tif", "avif",
 ];
@@ -66,7 +73,7 @@ impl Composer {
             let Some(client) = cx.update(|cx| connection.read(cx).client()) else {
                 return;
             };
-            let data = base64::engine::general_purpose::STANDARD.encode(png);
+            let data = base64::engine::general_purpose::STANDARD.encode(&png);
             let saved = io
                 .spawn(async move {
                     client
@@ -76,11 +83,14 @@ impl Composer {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match saved {
-                    Ok(Ok(path)) => this.attachments.push(Attachment {
-                        path,
-                        name: CLIPBOARD_IMAGE.into(),
-                        kind: AttachmentKind::Image,
-                    }),
+                    Ok(Ok(path)) => {
+                        this.load_thumb(path.clone(), png, cx);
+                        this.attachments.push(Attachment {
+                            path,
+                            name: CLIPBOARD_IMAGE.into(),
+                            kind: AttachmentKind::Image,
+                        })
+                    }
                     Ok(Err(e)) => this.error = Some(crate::error::UiError::from(e)),
                     Err(_) => {}
                 }
@@ -88,6 +98,66 @@ impl Composer {
             });
         })
         .detach();
+    }
+
+    fn load_thumb(&mut self, stored: String, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        let key = image_cache::tray_key(cx.entity_id(), &stored, self.thumb_scale);
+        if ImageCache::contains(cx, &key) || !ImageCache::may_fetch(cx, &key) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let decoding = key.clone();
+            let fetched = Fetched {
+                bytes,
+                width: 0,
+                height: 0,
+            };
+            let decoded = cx
+                .background_spawn(async move { image_cache::decode(fetched, &decoding).await })
+                .await;
+            let _ = this.update(cx, |_, cx| {
+                if let Ok(decoded) = decoded {
+                    let owner = cx.entity_id();
+                    ImageCache::insert(cx, key, decoded.image, owner);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_thumb_from(&mut self, local: PathBuf, stored: String, cx: &mut Context<Self>) {
+        let read = cx.background_spawn(async move {
+            let small = std::fs::metadata(&local).is_ok_and(|meta| meta.len() <= THUMB_SOURCE_MAX);
+            small.then(|| std::fs::read(&local).ok()).flatten()
+        });
+        cx.spawn(async move |this, cx| {
+            let Some(bytes) = read.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| this.load_thumb(stored, bytes, cx));
+        })
+        .detach();
+    }
+
+    pub(super) fn thumbs(&self, cx: &mut Context<Self>) -> Vec<Option<Arc<RenderImage>>> {
+        let owner = cx.entity_id();
+        ImageCache::begin_frame(cx, owner);
+        self.attachments
+            .iter()
+            .map(|a| {
+                (a.kind == AttachmentKind::Image)
+                    .then(|| {
+                        let key = image_cache::tray_key(owner, &a.path, self.thumb_scale);
+                        ImageCache::get(cx, &key, owner)
+                    })
+                    .flatten()
+            })
+            .collect()
+    }
+
+    pub(super) fn set_thumb_scale(&mut self, scale: f32) {
+        self.thumb_scale = image_cache::scale_key(scale);
     }
 
     /// `importDroppedPaths`: an image is copied into the session's attachments, a file is attached by path.
@@ -106,6 +176,7 @@ impl Composer {
             }
             let id = self.workstream.id.clone();
             let file_name = name.clone();
+            let local = path.clone();
             self.rpc(
                 cx,
                 move |c| {
@@ -124,11 +195,14 @@ impl Composer {
                 },
                 move |this, result, cx| {
                     match result {
-                        Ok(stored) => this.attachments.push(Attachment {
-                            path: stored,
-                            name,
-                            kind: AttachmentKind::Image,
-                        }),
+                        Ok(stored) => {
+                            this.load_thumb_from(local, stored.clone(), cx);
+                            this.attachments.push(Attachment {
+                                path: stored,
+                                name,
+                                kind: AttachmentKind::Image,
+                            })
+                        }
                         Err(e) => this.error = Some(crate::error::UiError::from(e)),
                     }
                     cx.notify();

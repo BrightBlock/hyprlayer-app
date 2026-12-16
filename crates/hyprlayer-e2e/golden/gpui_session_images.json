@@ -135,13 +135,16 @@
           "evidence": {
             "alive": true,
             "failed": true,
-            "reason": "unsupported"
+            "reasons": [
+              "unsupported",
+              "unsupported"
+            ]
           },
-          "guard": "the animated WebP is refused as unsupported without decoding it, and the transcript still answers",
+          "guard": "both the animated WebP that crashed a decoder and a still lossy WebP are refused as unsupported without decoding, and the transcript still answers",
           "ok": true
         }
       ],
-      "step": "an animated WebP that crashed a decoder fails its chip and the app keeps running"
+      "step": "any WebP, animated or still, fails its chip as unsupported and the app keeps running"
     },
     {
       "guards": [
@@ -160,6 +163,13 @@
       "guards": [
         {
           "evidence": {
+            "thumb": true
+          },
+          "guard": "the tray chip paints a thumbnail decoded from the pasted bytes",
+          "ok": true
+        },
+        {
+          "evidence": {
             "attached": true,
             "ownSize": true,
             "shown": true
@@ -168,7 +178,7 @@
           "ok": true
         }
       ],
-      "step": "an image pasted into the composer shows inline in the sent message, read through the server"
+      "step": "an image pasted into the composer shows a thumbnail in the tray, then inline in the sent message, read through the server"
     },
     {
       "guards": [
