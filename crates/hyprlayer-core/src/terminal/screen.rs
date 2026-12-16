@@ -153,8 +153,6 @@ impl Screen {
         self.read()
     }
 
-    /// The last `lines` non-blank-ended rows of the history and screen as drawn, so a redraw in
-    /// place shows once; `None` when they can't be read.
     pub fn text_tail(&self, lines: usize) -> Option<String> {
         let state = self.lock();
         let total = state.terminal.total_rows().ok()?;

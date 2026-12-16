@@ -41,8 +41,6 @@ impl Process {
     }
 }
 
-/// Per-identifier log directory rule for the profile `app_data_dir` names (matching
-/// 0.9.x installs), so a server started without the desktop still logs beside it.
 pub fn log_dir(app_data_dir: &Path) -> PathBuf {
     if let Some(dir) = std::env::var_os(LOG_DIR_ENV) {
         return PathBuf::from(dir);

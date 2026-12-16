@@ -25,7 +25,6 @@ use crate::{SessionEvent, SessionLogEntry};
 const EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 const QUESTION_TOOL: &str = "AskUserQuestion";
 const PAINT_WAIT: Duration = Duration::from_secs(5);
-/// How much of an unparsed prompt's screen `read_prompt` quotes, from the bottom.
 const UNPARSED_ROWS: usize = 24;
 
 /// Single-call permission approvals observed on Antigravity CLI 1.5.27.
@@ -89,7 +88,6 @@ fn screen_gone() -> CoreError {
     }
 }
 
-/// The screen of an ask no hook holds and hyprlayer can't parse: its text, and never a guessed option.
 fn unparsed(screen: &Screen) -> CoreError {
     let rows = screen.rows().unwrap_or_default();
     let shown: Vec<&str> = rows
@@ -205,8 +203,7 @@ async fn painted_prompt(
     }
 }
 
-/// agy draws menus of its own (folder trust, its survey) that no hook reports, so its screen alone
-/// says whether it asks; another engine's prompt is read only while its hooks say it asks.
+// WHY: agy draws menus of its own (folder trust, its survey) that no hook reports.
 fn shows_prompts(target: &PtySnapshot) -> bool {
     target.agent.engine_id == ANTIGRAVITY_ENGINE || asking(target.agent.state)
 }
@@ -393,7 +390,6 @@ impl AgentControlService<'_> {
         self.answering(ask, choose).await
     }
 
-    /// Decides a held permission ask through its hook, which closes the engine's dialog itself.
     async fn answer_held(
         &self,
         identity: &AgentIdentity,
@@ -523,8 +519,6 @@ impl AgentControlService<'_> {
     }
 }
 
-/// A permission ask a hook holds, as the hook gave it; else the numbered prompt a hooked claude's
-/// screen shows while it asks, or any menu an Antigravity screen shows.
 pub(super) async fn shown_prompt(target: &PtySnapshot) -> Result<ScreenPrompt> {
     if let Some(held) = target.held.as_ref().filter(|_| target.agent.hooked) {
         return Ok(permission_holds::prompt(held));
@@ -558,7 +552,6 @@ pub(super) async fn shown_prompt(target: &PtySnapshot) -> Result<ScreenPrompt> {
         _ => target.asks.last().cloned(),
     };
     let prompt_id = shown.id();
-    // An unrecognised prompt is relayed as its text alone: no option of it is hyprlayer's to pick.
     let options = match kind {
         ScreenAsk::Unknown => Vec::new(),
         _ => shown
@@ -576,8 +569,6 @@ pub(super) async fn shown_prompt(target: &PtySnapshot) -> Result<ScreenPrompt> {
     })
 }
 
-/// An engine whose asks reach hyprlayer only through its hooks or its own API, never its screen:
-/// opencode, and a codex over its app-server. What no hold carries stays the user's.
 fn hook_backed(target: &PtySnapshot) -> bool {
     target.agent.hooked
         && (target.remote.is_some() || target.agent.engine_id == super::pty_agents::OPENCODE_ENGINE)

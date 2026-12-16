@@ -111,7 +111,6 @@ struct Entry {
     trailing: bool,
     /// An agent's paste the hooks haven't acknowledged yet; until then the agent reads as working.
     prompt_owed_until: Option<Instant>,
-    /// Permission hooks held open for a spawner's decision, oldest first.
     holds: Vec<Hold>,
     /// At a prompt it shows before its first turn, as its folder-trust one: the state the prompt
     /// covers, which an answer goes back to.
@@ -264,7 +263,6 @@ pub(crate) struct PtySnapshot {
     pub prompt_owed: bool,
     /// The tools whose asks are open, oldest first.
     pub asks: Vec<String>,
-    /// The oldest permission ask a hook holds open, which a decision answers without the screen.
     pub held: Option<HeldAsk>,
     pub session: Arc<PtySession>,
     pub screen: Option<Arc<Screen>>,
@@ -822,8 +820,6 @@ impl PtyAgents {
         self.publish(entry, terminal_id, &before);
     }
 
-    /// Holds a permission hook open on the ask the agent shows now; `None` unless it asks, or for
-    /// a tool no allow-or-deny answers.
     pub(crate) fn hold_permission(
         &self,
         terminal_id: &str,
@@ -844,7 +840,6 @@ impl PtyAgents {
         Some((id, decided))
     }
 
-    /// Hands `decision` to the hook holding `id`; `false` once the hook or the ask is gone.
     pub(crate) fn decide(&self, terminal_id: &str, id: &str, decision: PermissionDecision) -> bool {
         let mut entries = lock(&self.entries);
         let Some(entry) = entries.get_mut(terminal_id) else {
@@ -856,14 +851,12 @@ impl PtyAgents {
         entry.holds.remove(at).decide(decision)
     }
 
-    /// The hook holding `id` stopped waiting.
     pub(crate) fn release_hold(&self, terminal_id: &str, id: &str) {
         if let Some(entry) = lock(&self.entries).get_mut(terminal_id) {
             entry.holds.retain(|h| h.id() != id);
         }
     }
 
-    /// A prompt no hook reports went from the screen and the turn runs on: agy's menus.
     pub(crate) fn prompt_gone(self: &Arc<Self>, terminal_id: &str) {
         let mut entries = lock(&self.entries);
         let Some(entry) = entries.get_mut(terminal_id) else {
@@ -877,8 +870,6 @@ impl PtyAgents {
         self.publish(entry, terminal_id, &before);
     }
 
-    /// A codex app-server's turn ended; its `Stop` or `Interrupt` hook normally idled the agent
-    /// already. One still working (a turn that failed, or ended with no hook) ends as cut off.
     #[cfg(unix)]
     pub(crate) fn remote_turn_ended(self: &Arc<Self>, terminal_id: &str, turn: u64) {
         let stale = lock(&self.entries)
@@ -895,7 +886,6 @@ impl PtyAgents {
         self.apply(terminal_id, &signal);
     }
 
-    /// The turn a codex agent is in now.
     #[cfg(unix)]
     pub(crate) fn turn_of(&self, terminal_id: &str) -> Option<u64> {
         lock(&self.entries).get(terminal_id).map(|e| e.turn)
@@ -1442,9 +1432,6 @@ impl PtyAgents {
             let Some(entry) = entries.get_mut(terminal_id) else {
                 return;
             };
-            // Antigravity's screen watcher sees a cancelled turn itself. With no screen mirrored
-            // (opencode, a codex over its app-server) quiet is no evidence: their hooks and the
-            // app-server report a turn's end, an interrupt and an answer.
             if !entry.agent.hooked
                 || entry.agent.engine_id == ANTIGRAVITY_ENGINE
                 || read_screen(entry).is_none()
@@ -1530,8 +1517,6 @@ impl PtyAgents {
         if !mid_turn(entry.agent.state) {
             entry.agent.turn_started_at = None;
         }
-        // Every state change lands here, the screen's settle and an exit as well as a hook's fold,
-        // so an agent that stopped asking or asks anew lets go of its older holds' hooks.
         permission_holds::settle(
             &mut entry.holds,
             asking(entry.agent.state).then_some(entry.ask),

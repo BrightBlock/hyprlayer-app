@@ -1,9 +1,5 @@
-//! A spawned opencode's permission rules for its spawner's mode, never looser than the user's own.
-//!
-//! opencode turns each config document into a list of rules (action, resource, effect) and
-//! concatenates the lists in its load order; the last rule that matches a call wins. Inline
-//! `OPENCODE_CONFIG_CONTENT` loads after every config file, so the rules a launch adds there
-//! override the user's, and have to carry the user's stricter choices with them.
+// WHY: opencode's last matching rule wins and inline config loads last, so a spawn's rules
+// carry the user's stricter choices.
 
 use std::path::{Path, PathBuf};
 
@@ -48,7 +44,6 @@ const ANY: &str = "*";
 const SHELL: &str = "shell";
 const EDIT: &str = "edit";
 
-/// What a spawned opencode may do unasked in its spawner's mode, per action.
 fn mode_effects(mode: PermissionMode) -> &'static [(&'static str, Effect)] {
     match mode {
         PermissionMode::Plan => &[(SHELL, Effect::Ask), (EDIT, Effect::Deny)],
@@ -59,9 +54,6 @@ fn mode_effects(mode: PermissionMode) -> &'static [(&'static str, Effect)] {
     }
 }
 
-/// The config files opencode reads for a launch in `cwd`, in its load order: the global
-/// `opencode.json(c)`, `OPENCODE_CONFIG`, then every ancestor's `opencode.json(c)` from the root
-/// down (past the git root), then every ancestor's `.opencode/opencode.json(c)` from the root down.
 pub fn config_files(config_home: &Path, custom: Option<PathBuf>, cwd: &Path) -> Vec<PathBuf> {
     let names = ["opencode.json", "opencode.jsonc"];
     let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
@@ -84,10 +76,6 @@ pub fn config_files(config_home: &Path, custom: Option<PathBuf>, cwd: &Path) -> 
         .collect()
 }
 
-/// The rules a spawned opencode's inline config appends, as opencode's `permissions` entries.
-/// Per action the mode names: one `*` rule at the stricter of the mode's effect and the user's
-/// own last `*`, then the user's patterns after that `*`, unchanged, so their own denies (and
-/// allows) for a pattern still win. A file that can't be read or parsed counts for nothing.
 pub fn spawn_rules(
     mode: PermissionMode,
     files: &[PathBuf],
@@ -180,7 +168,6 @@ enum ToolPermission {
 }
 
 impl Doc {
-    /// Its `permission` rules in key order, then its `permissions` list, as opencode reads them.
     fn rules(self) -> Vec<Rule> {
         let rule = |action: &str, resource: &str, effect: &str| {
             Effect::parse(effect).map(|effect| Rule {
@@ -217,7 +204,6 @@ impl Doc {
     }
 }
 
-/// A JSON object's entries in their written order: a rule's place in it decides whether it wins.
 struct Ordered<V>(Vec<(String, V)>);
 
 impl<'de, V: Deserialize<'de>> Deserialize<'de> for Ordered<V> {
@@ -240,12 +226,10 @@ impl<'de, V: Deserialize<'de>> Deserialize<'de> for Ordered<V> {
     }
 }
 
-/// JSONC as opencode reads it: `//` and `/* */` comments and trailing commas dropped, strings kept.
 fn strip_jsonc(raw: &str) -> String {
     drop_trailing_commas(&drop_comments(raw))
 }
 
-/// Copies one string literal from `chars` (its opening quote already in `out`), escapes included.
 fn copy_string(chars: &mut impl Iterator<Item = char>, out: &mut String) {
     while let Some(c) = chars.next() {
         out.push(c);
