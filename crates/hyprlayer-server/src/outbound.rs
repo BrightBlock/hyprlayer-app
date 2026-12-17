@@ -7,6 +7,7 @@
 
 use std::collections::VecDeque;
 use std::io;
+use std::mem::discriminant;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -103,8 +104,17 @@ impl Queued {
 #[derive(Debug, PartialEq, Eq)]
 pub struct EventScope {
     pub session: String,
+    pub collapse: Option<Collapse>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Collapse {
     /// Author and whether it has turns, so a turn's end or a released send never folds into a commit.
-    pub revision: Option<(Option<String>, bool)>,
+    Revision {
+        author: Option<String>,
+        turns: bool,
+    },
+    Glance,
 }
 
 struct QueuedEvent {
@@ -335,14 +345,18 @@ impl Lanes {
 
     /// The queued event a revision in `scope` takes the place of: its session's latest, not past a gap.
     fn superseded(&self, scope: &EventScope) -> Option<usize> {
-        scope.revision.as_ref()?;
+        let collapse = scope.collapse.as_ref()?;
         for (at, item) in self.events.iter().enumerate().rev() {
             match item {
                 EventItem::Missed { .. } => return None,
                 EventItem::Frame(QueuedEvent {
                     scope: Some(queued),
                     ..
-                }) if queued.session == scope.session => return (**queued == *scope).then_some(at),
+                }) if queued.session == scope.session => match &queued.collapse {
+                    Some(other) if other == collapse => return Some(at),
+                    Some(other) if discriminant(other) != discriminant(collapse) => {}
+                    _ => return None,
+                },
                 EventItem::Frame(_) => {}
             }
         }

@@ -261,7 +261,8 @@ fn gpui_add_project() {
     shell.click("add-next");
     let still = phase(&shell.dump()) == "repository";
     shell.click("add-cancel");
-    let (closed, d) = shell.wait(SETTLE, |d| add(d).is_null());
+    let closed = shell.dismissed(|d| add(d).is_null());
+    let d = shell.dump();
     j.guard(
         "a click on the disabled Next does nothing, and Cancel closes the dialog",
         still && closed && page(&d) == "board",
@@ -290,7 +291,7 @@ fn gpui_add_project() {
         json!({ "probe": add(&d)["probe"], "primary": add(&d)["primary"] }),
     );
     shell.click("add-cancel");
-    shell.wait(SETTLE, |d| add(d).is_null());
+    shell.dismissed(|d| add(d).is_null());
 
     j.step("a plain folder adds as a folder, with no repository made");
     shell.chord("project.open");
@@ -546,7 +547,7 @@ fn gpui_add_project() {
     shell.wait(SETTLE, |d| painted(d, "add-url"));
     fill(&mut shell, "add-url", "https://example.invalid/draft.git");
     shell.click("add-cancel");
-    let (closed, _) = shell.wait(SETTLE, |d| add(d).is_null());
+    let closed = shell.dismissed(|d| add(d).is_null());
     shell.click("projects-add");
     let (reopened, d) = shell.wait(SETTLE, |d| painted(d, "add-url"));
     j.guard(
@@ -557,7 +558,7 @@ fn gpui_add_project() {
 
     j.step("an opener's URL starts Clone filled in, as a Discover pick does");
     shell.click("add-cancel");
-    shell.wait(SETTLE, |d| add(d).is_null());
+    shell.dismissed(|d| add(d).is_null());
     let seeded = path(&bare);
     let url = seeded.clone();
     shell.nav(move |n, window, cx| n.add_project(Mode::Clone, Some(url), window, cx));
@@ -570,7 +571,7 @@ fn gpui_add_project() {
         json!({ "mode": add(&d)["mode"], "url": add(&d)["url"] }),
     );
     shell.click("add-cancel");
-    shell.wait(SETTLE, |d| add(d).is_null());
+    shell.dismissed(|d| add(d).is_null());
 
     j.step("a repository imported by another client shows its Lead dock");
     let outside = sandbox.fixture_repo("outside", &[("README.md", "# outside\n")]);
