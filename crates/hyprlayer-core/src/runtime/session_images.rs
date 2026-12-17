@@ -101,7 +101,9 @@ fn legacy_attached(event: &Value, path: &str) -> bool {
         .is_some_and(|id| id.starts_with(ClientRef::AGENT_PREFIX));
     event["kind"] == "userMessage"
         && event.get("attachments").is_none()
-        && event["promptName"].is_null()
+        && !event["promptName"]
+            .as_str()
+            .is_some_and(pipeline::is_system_prompt)
         && !by_agent
         && event["text"]
             .as_str()
@@ -195,9 +197,13 @@ fn linked_elsewhere(_meta: &std::fs::Metadata) -> bool {
     false
 }
 
-fn still_at(named: &Path, canonical: &Path, opened: &std::fs::Metadata) -> bool {
+fn still_at(named: &Path, canonical: &Path, opened: &std::fs::Metadata, follow: bool) -> bool {
+    let now = match follow {
+        true => std::fs::metadata(named),
+        false => std::fs::symlink_metadata(named),
+    };
     std::fs::canonicalize(canonical).is_ok_and(|now| now == canonical)
-        && std::fs::symlink_metadata(named).is_ok_and(|now| same_file(&now, opened))
+        && now.is_ok_and(|now| same_file(&now, opened))
 }
 
 fn open_image(path: &Path, store: Option<&Path>) -> Opened {
@@ -216,7 +222,7 @@ fn open_image(path: &Path, store: Option<&Path>) -> Opened {
     let Ok(meta) = file.metadata() else {
         return Opened::Answered(SessionImageLookup::Missing);
     };
-    if !still_at(path, &canonical, &meta) {
+    if !still_at(path, &canonical, &meta, store.is_none()) {
         return Opened::Answered(SessionImageLookup::Missing);
     }
     if store.is_some() && linked_elsewhere(&meta) {

@@ -75,20 +75,19 @@ impl Attachment {
 fn sent_parts(
     text: &str,
     docs: &[String],
-    prompted: bool,
+    system_prompt: bool,
     author: Option<&ClientRef>,
 ) -> (String, Vec<Attachment>) {
     let attached = |docs: &mut dyn Iterator<Item = &str>| docs.map(Attachment::at).collect();
     if !docs.is_empty() {
-        let shown = pipeline::without_appended(text, docs).unwrap_or(text);
-        return (
-            shown.to_string(),
-            attached(&mut docs.iter().map(String::as_str)),
-        );
+        let shown = pipeline::without_appended(text, docs)
+            .or_else(|| pipeline::legacy_docs(text).map(|(shown, _)| shown))
+            .unwrap_or_else(|| text.to_string());
+        return (shown, attached(&mut docs.iter().map(String::as_str)));
     }
-    let typed = !prompted && !author.is_some_and(ClientRef::is_agent);
+    let typed = !system_prompt && !author.is_some_and(ClientRef::is_agent);
     match typed.then(|| pipeline::legacy_docs(text)).flatten() {
-        Some((shown, docs)) => (shown.to_string(), attached(&mut docs.into_iter())),
+        Some((shown, docs)) => (shown, attached(&mut docs.into_iter())),
         None => (text.to_string(), Vec::new()),
     }
 }
@@ -772,8 +771,14 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
                     return changed;
                 }
             }
-            let (text, attachments) =
-                sent_parts(text, attachments, prompt_name.is_some(), author.as_ref());
+            let (text, attachments) = sent_parts(
+                text,
+                attachments,
+                prompt_name
+                    .as_deref()
+                    .is_some_and(pipeline::is_system_prompt),
+                author.as_ref(),
+            );
             append(
                 view,
                 ItemKind::User {

@@ -137,6 +137,7 @@ pub struct LaunchAndConverseParams {
     prompt_name: Option<String>,
     /// The client's id, or one minted for it: the first send, its failure record and a replay share it.
     client_message_id: String,
+    attachments: Vec<String>,
     model: Option<String>,
     effort: Option<String>,
     permission_mode: Option<PermissionMode>,
@@ -164,9 +165,11 @@ impl LaunchAndConverseParams {
 
     /// Who is asking, ahead of the first turn, and how to reach them, after it.
     pub(crate) fn frame_prompt(&mut self, header: &str, trailer: &str) {
-        self.wire_prompt = format!(
-            "{}\n\n{trailer}",
-            pipeline::headed(header, &self.wire_prompt)
+        let body = pipeline::without_appended(&self.wire_prompt, &self.attachments)
+            .unwrap_or_else(|| self.wire_prompt.clone());
+        self.wire_prompt = pipeline::append_docs(
+            format!("{}\n\n{trailer}", pipeline::headed(header, &body)),
+            &self.attachments,
         );
     }
 
@@ -178,6 +181,7 @@ impl LaunchAndConverseParams {
             stage: self.stage,
             prompt_name: self.prompt_name,
             client_message_id: self.client_message_id,
+            attachments: self.attachments,
             followup,
         };
         let launch = LaunchSessionParams {
@@ -205,6 +209,7 @@ struct FirstTurn {
     stage: Stage,
     prompt_name: Option<String>,
     client_message_id: String,
+    attachments: Vec<String>,
     followup: Option<Followup>,
 }
 
@@ -443,6 +448,7 @@ impl SessionService<'_> {
                     nonce,
                     text: &prompt,
                     prompt_name,
+                    attachments: attached_docs,
                     author: Some(author),
                     sender: ctx.sender,
                 };
@@ -474,6 +480,13 @@ impl SessionService<'_> {
             prompt_name,
             nonce.as_deref().or(client_message_id),
         );
+        if sent.is_err() {
+            self.runtime.session_actors.sent_docs.take(
+                session_id,
+                nonce.as_deref().or(client_message_id),
+                &prompt,
+            );
+        }
         if let (Err(_), Some(nonce)) = (&sent, held) {
             super::held::release(self.runtime, session_id, nonce).await;
         }
@@ -505,6 +518,7 @@ impl SessionService<'_> {
             nonce: &nonce,
             text: turn.text,
             prompt_name: turn.prompt_name,
+            attachments: &[],
             author: turn.author.clone(),
             sender: None,
         };
@@ -875,6 +889,10 @@ impl SessionService<'_> {
         let (db, id) = (self.runtime.db.clone(), session_id.to_string());
         blocking(move || db.set_session_archived(&id, archived)).await?;
         if archived {
+            self.runtime
+                .session_actors
+                .sent_docs
+                .forget_session(session_id);
             self.remove_lead_dirs(&session).await;
         }
         self.announce(session);
@@ -1711,6 +1729,7 @@ impl SessionService<'_> {
             text: wire_prompt.clone(),
             prompt_name: prompt_name.clone(),
             client_message_id: client_message_id.clone(),
+            attachments: attached_docs.clone(),
         };
         let requested = (model.clone(), effort.clone());
 
@@ -1778,6 +1797,7 @@ impl SessionService<'_> {
                 stage,
                 prompt_name,
                 client_message_id,
+                attachments: attached_docs,
                 model,
                 effort,
                 permission_mode,
@@ -1902,8 +1922,8 @@ impl SessionService<'_> {
             stage,
             prompt_name,
             client_message_id,
+            attachments,
             followup,
-            ..
         } = first;
         let op_lock = self.op_lock(&session_id).await;
         let turns = followup.as_ref().map(|_| driver.subscribe());
@@ -1920,6 +1940,12 @@ impl SessionService<'_> {
             if matches!(followup, Some(Followup::CodexExecute(_))) {
                 driver.set_collab_mode(Some(CollabMode::Plan));
             }
+            self.runtime.session_actors.sent_docs.record(
+                &session_id,
+                Some(&client_message_id),
+                &wire_prompt,
+                &attachments,
+            );
             driver.send_user_turn(
                 &wire_prompt,
                 Some(stage.as_str()),
@@ -1939,10 +1965,15 @@ impl SessionService<'_> {
             prompt_name: first.prompt_name.clone(),
             client_message_id: Some(first.client_message_id.clone()),
             author: None,
-            attachments: Vec::new(),
+            attachments: first.attachments.clone(),
         };
         let ingress = self.runtime.session_actors.ingress(&first.session_id).await;
         let mut sent = ingress.send(prompt.clone()).await.is_ok();
+        self.runtime.session_actors.sent_docs.take(
+            &first.session_id,
+            Some(&first.client_message_id),
+            &first.wire_prompt,
+        );
         if sent {
             sent = ingress.send(failed_start(reason)).await.is_ok();
         }
@@ -2065,16 +2096,25 @@ impl SessionService<'_> {
                     text,
                     prompt_name,
                     client_message_id,
+                    attachments,
                     ..
                 } => Some(FirstTurnRecord {
                     text,
                     prompt_name,
                     client_message_id: client_message_id
                         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+                    attachments,
                 }),
                 _ => None,
             })
-            .or(stored)?;
+            .or(stored.clone())?;
+        let attachments = match turn.attachments {
+            logged if !logged.is_empty() => logged,
+            _ => stored
+                .filter(|stored| stored.client_message_id == turn.client_message_id)
+                .map(|stored| stored.attachments)
+                .unwrap_or_default(),
+        };
         let workstream = self
             .runtime
             .workstreams()
@@ -2097,6 +2137,7 @@ impl SessionService<'_> {
             stage: session.stage,
             prompt_name: turn.prompt_name,
             client_message_id: turn.client_message_id,
+            attachments,
             followup: followup::followup_for(session.harness, session.stage, &bodies),
         })
     }

@@ -25,6 +25,7 @@ pub(super) struct Hold<'a> {
     pub nonce: &'a str,
     pub text: &'a str,
     pub prompt_name: Option<&'a str>,
+    pub attachments: &'a [String],
     pub author: Option<ClientRef>,
     pub sender: Option<MessageSender>,
 }
@@ -39,6 +40,7 @@ pub(super) async fn hold(rt: &HyprlayerRuntime, session_id: &str, hold: Hold<'_>
         nonce: hold.nonce.to_string(),
         text: hold.text.to_string(),
         prompt_name: hold.prompt_name.map(str::to_string),
+        attachments: hold.attachments.to_vec(),
         author: hold.author,
         sender,
         project_path,
@@ -69,6 +71,7 @@ pub(crate) async fn keep_for_relaunch(
         nonce: &nonce,
         text,
         prompt_name: None,
+        attachments: &[],
         author: Some(author),
         sender: None,
     };
@@ -249,6 +252,12 @@ async fn send_again(
             false,
         )
         .await;
+    rt.session_actors.sent_docs.record(
+        session_id,
+        Some(&held.nonce),
+        &held.text,
+        &held.attachments,
+    );
     let sent = reserved.and_then(|()| {
         driver.send_user_turn(
             &held.text,
@@ -261,6 +270,9 @@ async fn send_again(
         Ok(()) => tracing::info!("session {session_id}: sent a held message again"),
         Err(e) => {
             tracing::warn!("session {session_id}: a held message was not sent again: {e}");
+            rt.session_actors
+                .sent_docs
+                .take(session_id, Some(&held.nonce), &held.text);
             rt.session_registry.unclaim(session_id, &held.nonce).await;
             // Left reserved, the session would read as busy and a retry would wait it out.
             rt.session_actors

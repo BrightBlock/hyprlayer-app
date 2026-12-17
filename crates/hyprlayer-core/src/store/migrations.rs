@@ -402,6 +402,7 @@ const MIGRATIONS: &[&str] = &[
     ",
     "ALTER TABLE sessions ADD COLUMN instructions_hash TEXT;",
     "ALTER TABLE pty_agents ADD COLUMN exited INTEGER NOT NULL DEFAULT 0;",
+    "ALTER TABLE held_messages ADD COLUMN attachments TEXT;",
 ];
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {

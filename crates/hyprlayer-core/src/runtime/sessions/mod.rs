@@ -313,6 +313,7 @@ impl SessionActors {
     /// Stops a deleted session's actor: its control channel closes, ending its open streams.
     pub(crate) async fn remove(&self, session_id: &str) {
         self.handles.lock().await.remove(session_id);
+        self.sent_docs.forget_session(session_id);
     }
 
     /// Asks only a running actor: a revision read must not spawn one.

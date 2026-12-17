@@ -19,6 +19,7 @@ impl SentDocs {
         }
         let mut sent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let queue = sent.entry(session_id.to_string()).or_default();
+        queue.retain(|s| id.is_none() || s.id.as_deref() != id);
         queue.push_back(Sent {
             id: id.map(str::to_string),
             text: text.to_string(),
@@ -46,6 +47,13 @@ impl SentDocs {
             sent.remove(session_id);
         }
         docs
+    }
+
+    pub(crate) fn forget_session(&self, session_id: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(session_id);
     }
 
     pub(crate) fn holds(&self, session_id: &str, path: &str) -> bool {
