@@ -1,6 +1,43 @@
 {
   "versions": [
     {
+      "version": "0.11.0-rc.1",
+      "date": "2026-12-17",
+      "summary": "This release moves projects to a rail of tiles beside a panel of the selected project's workstreams, and shows the images agents make or you attach right in the chat. It also adds an agent drawer to the Lead chat and tooltips that explain each chat mode.",
+      "headline": "Projects move to a rail,",
+      "accent": "images show inline.",
+      "improvements": [
+        "Move projects to a rail of tiles beside a panel of the selected project's workstreams; click the selected tile, or press Ctrl/Cmd+B, to fold the panel",
+        "Show the images a chat names, reads or has attached as preview cards, with a gallery and a full-size view for several images",
+        "Paste or drop an image into the composer to see its thumbnail before you send it, and keep sent images across restarts",
+        "Show the agents the Lead spawned in a drawer above the Lead chat's composer; click a row to open that agent",
+        "Explain each chat mode in a tooltip on the mode button, and show the mode menu read-only once the chat has started",
+        "Show each project's name in a tooltip beside its tile, and give tiles a visible fill in light mode",
+        "Show the project's picture and name centered in the title strip",
+        "Replace the Library icon with a graph",
+        "List release notes under Improvements and Fixes in Settings > About"
+      ],
+      "fixes": [
+        "Stop a restarted server from relaunching an agent that exited on its own",
+        "Keep a chat up to date over a slow connection without reloading it after a gap",
+        "Keep Ctrl/Cmd+B from hiding the project panel when you are on Home or Library"
+      ],
+      "notes": [
+        "Move projects to a rail of tiles beside a panel of the selected project's workstreams; click the selected tile, or press Ctrl/Cmd+B, to fold the panel",
+        "Show the images a chat names, reads or has attached as preview cards, with a gallery and a full-size view for several images",
+        "Paste or drop an image into the composer to see its thumbnail before you send it, and keep sent images across restarts",
+        "Show the agents the Lead spawned in a drawer above the Lead chat's composer; click a row to open that agent",
+        "Explain each chat mode in a tooltip on the mode button, and show the mode menu read-only once the chat has started",
+        "Show each project's name in a tooltip beside its tile, and give tiles a visible fill in light mode",
+        "Show the project's picture and name centered in the title strip",
+        "Replace the Library icon with a graph",
+        "List release notes under Improvements and Fixes in Settings > About",
+        "Stop a restarted server from relaunching an agent that exited on its own",
+        "Keep a chat up to date over a slow connection without reloading it after a gap",
+        "Keep Ctrl/Cmd+B from hiding the project panel when you are on Home or Library"
+      ]
+    },
+    {
       "version": "0.10.0",
       "date": "2026-12-15",
       "summary": "This release makes Hyprlayer a native desktop app, with a live table of every agent, agents that answer each other's permission prompts, the Lead Engineer in a dock on the board, and servers that keep running.",
