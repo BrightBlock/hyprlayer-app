@@ -460,7 +460,7 @@ The GPUI feature map's spot check of `2d32b3520` (`PtyReopen`):
     why in a toast when it can't. `PtyReopen-adopted-main` fails
     `RestartAnswers`, `-adopted-drops` fails `RestartResumes`, and
     `-exit-reopens` fails `ExitedStaysDown`.
-24. **Bug (server, open): a restarted server can bring back an agent that
+24. **Was a bug (server): a restarted server could bring back an agent that
     exited on its own after the pass read the rows.** `resume_after_restart`
     reads the stored rows once and drops the exited ones then (resume.rs:768,
     :770), waits up to `OVERLAY_WAIT` for a client, and resumes the rest one at
@@ -471,8 +471,12 @@ The GPUI feature map's spot check of `2d32b3520` (`PtyReopen`):
     `exited` flag, so `relaunch` runs. Before #511 (458211dc8) `release`
     dropped the row and this resume was refused. `PtyReopen-adopted` fails
     `ExitedStaysDown`: restart, pass reads the row, Restart in place, `/exit`,
-    pass relaunches it. Its pass at b1e24dfde was on a model that read
-    `exited` again at `ServerReads`, which the code does not.
+    pass relaunches it. Now `restart_skip` (resume.rs:80) skips an `exited`
+    row as `Skip::Exited`, and `resume_pty` holds a server restart's
+    `Restart` and `Reopen` to it on the row it reads under the resume lock, so
+    `ServerReads` reads `exited` again and `PtyReopen-adopted` passes
+    `ExitedStaysDown`. A person's Restart and a spawner's message still
+    resume an exited agent.
 
 Suggested fixes for what is left. `Fixed = TRUE` in `PtySessionRow-claude-fixed`
 models the one for 7 and passes:
@@ -584,7 +588,7 @@ it ends the old PTY.
 | `Exit` | the agent exits on its own: the exit watcher's `release` (pty_agents.rs:555) keeps the row, marked `exited` (`StoreOp::Exited`, :580); before finding 23 it dropped it |
 | `ClientRestart` | the desktop quits and reopens its tabs: `TerminalView::new` takes `TabSpec.session`; a running agent's tab hears its session again (`reconcile_agent`) |
 | `Down` | `shutdown` → `server_stopping`, or a crash: every PTY dies, rows stay |
-| `Up`, `ServerReads(t)` | `resume_after_restart` (resume.rs:764, which drops `exited` rows at its one read, :770) → `restart_skip` (:74; `None` → Restart, `Skip::Idle` → Reopen) → `resume_pty` (:157) takes the lock and reads the row again (`stored`, :414), whose `exited` flag nothing reads (finding 24) |
+| `Up`, `ServerReads(t)` | `resume_after_restart` (resume.rs:770, which drops `exited` rows at its first read, :776) → `restart_skip` (:76; `None` → Restart, `Skip::Idle` → Reopen) → `resume_pty` (:162) takes the lock, reads the row again (`stored`, :420) and leaves an `exited` one down (`restart_skip` :80, `Skip::Exited`; finding 24) |
 | `ServerLaunches(t)` | `relaunch` (:269; `resumable` decides resume or fresh) → `launch_agent` under the same id, then the lock goes; the tab follows (`follow_agent`, `come_back`) |
 | `Click` | the tab's Restart: `pty.rs` `restart` → `stream.rs` `relaunch` (:95), resuming the tab's session (for an engine checked nowhere on disk, once `conversed`, view/mod.rs); `hands_over` (:89) keeps the old PTY, else `close` first |
 | `ClickInPlace` | an adopted tab's Restart: `pty.rs` `tab_controls` (an engine-less `Focused` for an agent listed nowhere) → `restart_in_place` → `resume.rs` `restart_pty_agent` under the resume lock → `relaunch`; a refusal toasts `Agent not restarted: <reason>` |

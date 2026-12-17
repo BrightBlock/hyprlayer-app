@@ -155,22 +155,22 @@ Down ==
   /\ desk' = [at |-> "idle", sess |-> 0] /\ restarts' = restarts + 1
   /\ UNCHANGED <<row, cur, replies, tab, exited, silent, told, closed, clicks, crestarts>>
 
-\* resume_after_restart reads every stored row once, as the server starts (resume.rs:768), and
-\* drops the exited ones there (:770); it waits for a client, then resumes the rest one at a time.
+\* resume_after_restart reads every stored row once, as the server starts (resume.rs:775), and
+\* drops the exited ones there (:776); it waits for a client, then resumes the rest one at a time.
 Up ==
   /\ ~up /\ up' = TRUE
   /\ pending' = {t \in Terms : row[t].has /\ ~(SkipsExited /\ row[t].ex)}
   /\ UNCHANGED <<proc, row, lock, held, cur, replies, tab, desk, exited, silent, told, closed, restarts, clicks,
                  crestarts>>
 
-\* resume_pty takes the terminal's resume lock and reads its row (stored, resume.rs:166); a row gone (a closed
-\* tab, a superseded agent) brings back nothing. Neither stored nor restart_skip reads the row's
-\* exited flag: only the pass's first read did (Up). Before the fix only a turn cut short came back,
+\* resume_pty takes the terminal's resume lock and reads its row (stored, resume.rs:171); a row gone (a closed
+\* tab, a superseded agent) brings back nothing, and restart_skip (:80) leaves down a row exited
+\* since the pass's first read (finding 24). Before the fix only a turn cut short came back,
 \* and this model's agent is idle when the server stops (PtySessionRow covers the cut turn).
 ServerReads(t) ==
   /\ up /\ t \in pending /\ Free(t)
   /\ pending' = pending \ {t}
-  /\ IF row[t].has /\ ~proc[t] /\ ~IdleStays
+  /\ IF row[t].has /\ ~proc[t] /\ ~IdleStays /\ ~(SkipsExited /\ row[t].ex)
      THEN lock' = [lock EXCEPT ![t] = "srv"] /\ held' = [held EXCEPT ![t] = row[t]]
      ELSE UNCHANGED <<lock, held>>
   /\ UNCHANGED <<up, proc, row, cur, replies, tab, desk, exited, silent, told, closed, restarts, clicks,

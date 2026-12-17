@@ -44,6 +44,7 @@ const EXIT_LINES: usize = 6;
 pub(crate) enum Skip {
     /// It wasn't mid-turn, so it comes back with no first turn (`ResumeCause::Reopen`).
     Idle,
+    Exited,
     Archived,
     NoConversation,
     Exhausted(u32),
@@ -57,6 +58,7 @@ impl Skip {
     fn reason(&self) -> String {
         match self {
             Skip::Idle => "it was idle".into(),
+            Skip::Exited => "it exited on its own".into(),
             Skip::Archived => "its workstream is archived".into(),
             Skip::NoConversation => "it never started a conversation to resume".into(),
             Skip::Exhausted(n) => format!(
@@ -74,6 +76,9 @@ impl Skip {
 pub(crate) fn restart_skip(row: &PtyAgentRow, archived: bool, max_depth: u32) -> Option<Skip> {
     if archived {
         return Some(Skip::Archived);
+    }
+    if row.exited {
+        return Some(Skip::Exited);
     }
     if !row.needs_restart_resume() {
         return Some(Skip::Idle);
@@ -171,7 +176,7 @@ impl AgentControlService<'_> {
                 self.runtime.pty_agents.forget(terminal_id);
             }
             return match cause {
-                ResumeCause::Restart => Ok(Resumed::Skipped(skip)),
+                ResumeCause::Restart | ResumeCause::Reopen => Ok(Resumed::Skipped(skip)),
                 _ => Err(denied(&format!(
                     "that agent cannot resume: {}",
                     skip.reason()
@@ -235,6 +240,7 @@ impl AgentControlService<'_> {
                 &PtyAgentRow {
                     working: true,
                     resumes: 0,
+                    exited: row.exited && matches!(cause, ResumeCause::Reopen),
                     provider_session_id: row.provider_session_id.clone().or_else(|| {
                         matches!(cause, ResumeCause::User | ResumeCause::Reopen).then(String::new)
                     }),
@@ -818,7 +824,7 @@ pub(crate) async fn resume_after_restart(runtime: &Weak<HyprlayerRuntime>) {
         };
         match outcome {
             Ok(Resumed::Launched) => resumed += 1,
-            Ok(Resumed::Live) | Ok(Resumed::Skipped(Skip::Idle)) => {}
+            Ok(Resumed::Live) | Ok(Resumed::Skipped(Skip::Idle | Skip::Exited)) => {}
             // Its tab was closed while the server waited for a client.
             Err(_) if matches!(control.row(&row.terminal_id).await, Ok(None)) => {}
             Ok(Resumed::Skipped(Skip::Archived)) => rt.pty_agents.forget(&row.terminal_id),

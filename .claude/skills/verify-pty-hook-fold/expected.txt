@@ -188,7 +188,7 @@ PASS PtyReopen-adopted.OpenTabsComeBack
 PASS PtyReopen-adopted.ClosedStaysDown
 PASS PtyReopen-adopted.ResumesItsConversation
 PASS PtyReopen-adopted.KeepsItsReply
-FAIL PtyReopen-adopted.ExitedStaysDown                  # finding 24: an agent that exits on its own after the restart pass read the rows comes back
+PASS PtyReopen-adopted.ExitedStaysDown
 PASS PtyReopen-adopted.RestartAnswers
 PASS PtyReopen-adopted.RestartResumes
 FAIL PtyReopen-adopted.NeverBack                        # not a rule: must FAIL (an agent runs again after a restart)
