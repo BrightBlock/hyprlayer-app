@@ -307,16 +307,16 @@ async fn sized(
             }
         }
     };
-    let Some(_running) = SCALES.running_for(head.peak_bytes()).await else {
+    let Some(running) = SCALES.running_for(head.peak_bytes()).await else {
         return Ok(refused(ScaleError::TooLarge, source_bytes));
     };
-    let encoded = blocking(move || {
-        Ok(
-            image_scale::scale_image(&bytes, &head).and_then(|image| match as_jpeg {
-                true => image_scale::encode_jpeg(image, LOSSY_QUALITY),
-                false => image_scale::encode_png(image.into_rgba8()),
-            }),
-        )
+    let (encoded, hold) = blocking(move || {
+        let encoded = image_scale::scale_image(&bytes, &head).and_then(|image| match as_jpeg {
+            true => image_scale::encode_jpeg(image, LOSSY_QUALITY),
+            false => image_scale::encode_png(image.into_rgba8()),
+        });
+        drop((bytes, running));
+        Ok((encoded, hold))
     })
     .await?;
     Ok(match encoded {

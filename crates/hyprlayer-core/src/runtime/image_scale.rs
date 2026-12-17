@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Mutex, PoisonError};
@@ -396,18 +397,71 @@ fn padded((w, h): (u32, u32)) -> u64 {
     u64::from(w.next_multiple_of(16)) * u64::from(h.next_multiple_of(16))
 }
 
-fn coefficient_bytes(shape: &Shape, info: &JpegInfo) -> u64 {
+const MAX_SAMPLING: u64 = 4;
+const COEFFICIENT_BLOCK_BYTES: u64 = 64 * 2;
+
+fn coefficient_bytes(bytes: &[u8], shape: &Shape, info: &JpegInfo) -> u64 {
+    let worst = || {
+        let (w, h) = shape.raw;
+        let side = 8 * MAX_SAMPLING as u32;
+        u64::from(w.next_multiple_of(side))
+            * u64::from(h.next_multiple_of(side))
+            * info.components
+            * 2
+    };
     match info.progressive {
-        true => padded(shape.raw) * info.components * 2,
+        true => frame_blocks(bytes, shape.raw, info.components)
+            .map(|blocks| blocks * COEFFICIENT_BLOCK_BYTES)
+            .unwrap_or_else(worst),
         false => 0,
     }
+}
+
+// WHY: zune allocates each component's coefficients at its own sampling but does not expose it,
+// so this takes the largest count over every frame header in the bytes that matches zune's frame.
+fn frame_blocks(bytes: &[u8], (w, h): (u32, u32), components: u64) -> Option<u64> {
+    bytes
+        .windows(2)
+        .enumerate()
+        .filter(|(_, m)| {
+            m[0] == 0xFF && matches!(m[1], 0xC0..=0xCF) && !matches!(m[1], 0xC4 | 0xC8 | 0xCC)
+        })
+        .filter_map(|(at, _)| bytes.get(at + 4..))
+        .filter_map(|frame| frame_sampling(frame, (w, h), components))
+        .map(|(h_max, v_max, units)| {
+            u64::from(w).div_ceil(8 * h_max) * u64::from(h).div_ceil(8 * v_max) * units
+        })
+        .max()
+}
+
+fn frame_sampling(frame: &[u8], (w, h): (u32, u32), components: u64) -> Option<(u64, u64, u64)> {
+    let height = u32::from(u16::from_be_bytes([*frame.get(1)?, *frame.get(2)?]));
+    let width = u32::from(u16::from_be_bytes([*frame.get(3)?, *frame.get(4)?]));
+    let count = u64::from(*frame.get(5)?);
+    let factors: Vec<(u64, u64)> = frame
+        .get(6..6 + 3 * count as usize)?
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|c| {
+            (
+                u64::from(c[1] >> 4).clamp(1, MAX_SAMPLING),
+                u64::from(c[1] & 0x0F).clamp(1, MAX_SAMPLING),
+            )
+        })
+        .collect();
+    ((width, height, count) == (w, h, components)).then(|| {
+        let h_max = factors.iter().map(|f| f.0).max().unwrap_or(1);
+        let v_max = factors.iter().map(|f| f.1).max().unwrap_or(1);
+        (h_max, v_max, factors.iter().map(|(a, b)| a * b).sum())
+    })
 }
 
 fn jpeg_header(bytes: &[u8], fit: ImageFit, held: u64) -> Result<Header, ScaleError> {
     let (shape, info, decoded_bytes) = zune_shape(bytes, fit)?;
     within_source_limit(shape.raw)?;
     let mcu_rows = u64::from(shape.raw.0.next_multiple_of(16)) * 64 * info.components;
-    let working = coefficient_bytes(&shape, &info)
+    let working = coefficient_bytes(bytes, &shape, &info)
         + padded(shape.raw) * info.components / 16
         + mcu_rows
         + header_read_bytes(bytes.len() as u64);
@@ -600,8 +654,25 @@ pub fn encode_png(image: RgbaImage) -> Result<Vec<u8>, ScaleError> {
 
 pub struct ByteBudget {
     cap: u64,
-    used: Mutex<u64>,
+    ledger: Mutex<Ledger>,
     freed: Notify,
+}
+
+struct Ledger {
+    used: u64,
+    waiting: VecDeque<(u64, u64)>,
+    next_ticket: u64,
+}
+
+impl Ledger {
+    fn admits(&self, cap: u64, ticket: Option<u64>, bytes: u64) -> bool {
+        let ahead = match self.waiting.front() {
+            Some(&(first, _)) if Some(first) == ticket => 0,
+            Some(&(_, need)) => need,
+            None => 0,
+        };
+        self.used + bytes + ahead <= cap
+    }
 }
 
 pub struct Reservation {
@@ -609,47 +680,98 @@ pub struct Reservation {
     bytes: u64,
 }
 
+struct Waiting {
+    budget: &'static ByteBudget,
+    ticket: u64,
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.budget.leave(self.ticket);
+    }
+}
+
 impl ByteBudget {
     pub const fn new(cap: u64) -> Self {
         Self {
             cap,
-            used: Mutex::new(0),
+            ledger: Mutex::new(Ledger {
+                used: 0,
+                waiting: VecDeque::new(),
+                next_ticket: 0,
+            }),
             freed: Notify::const_new(),
         }
     }
 
-    fn take(&'static self, bytes: u64) -> Option<Reservation> {
-        let mut used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
-        (*used + bytes <= self.cap).then(|| {
-            *used += bytes;
-            Reservation {
-                budget: self,
-                bytes,
-            }
-        })
+    fn ledger(&self) -> std::sync::MutexGuard<'_, Ledger> {
+        self.ledger.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn give_back(&self, bytes: u64) {
-        let mut used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
-        *used = used.saturating_sub(bytes);
-        drop(used);
+        let mut ledger = self.ledger();
+        ledger.used = ledger.used.saturating_sub(bytes);
+        drop(ledger);
         self.freed.notify_waiters();
     }
 
+    fn leave(&self, ticket: u64) {
+        let mut ledger = self.ledger();
+        let was_first = ledger
+            .waiting
+            .front()
+            .is_some_and(|&(first, _)| first == ticket);
+        ledger.waiting.retain(|&(t, _)| t != ticket);
+        drop(ledger);
+        if was_first {
+            self.freed.notify_waiters();
+        }
+    }
+
+    fn grant(&'static self, ledger: &mut Ledger, bytes: u64) -> Reservation {
+        ledger.used += bytes;
+        Reservation {
+            budget: self,
+            bytes,
+        }
+    }
+
     pub fn try_reserve(&'static self, bytes: u64) -> Option<Reservation> {
-        (bytes <= self.cap).then(|| self.take(bytes)).flatten()
+        let mut ledger = self.ledger();
+        (bytes <= self.cap && ledger.admits(self.cap, None, bytes))
+            .then(|| self.grant(&mut ledger, bytes))
     }
 
     pub async fn reserve(&'static self, bytes: u64) -> Option<Reservation> {
         if bytes > self.cap {
             return None;
         }
+        let ticket = {
+            let mut ledger = self.ledger();
+            if ledger.admits(self.cap, None, bytes) {
+                return Some(self.grant(&mut ledger, bytes));
+            }
+            let ticket = ledger.next_ticket;
+            ledger.next_ticket += 1;
+            ledger.waiting.push_back((ticket, bytes));
+            ticket
+        };
+        let waiting = Waiting {
+            budget: self,
+            ticket,
+        };
         loop {
             let freed = self.freed.notified();
             tokio::pin!(freed);
             freed.as_mut().enable();
-            if let Some(reservation) = self.take(bytes) {
-                return Some(reservation);
+            {
+                let mut ledger = self.ledger();
+                if ledger.admits(self.cap, Some(ticket), bytes) {
+                    let reservation = self.grant(&mut ledger, bytes);
+                    drop(ledger);
+                    drop(waiting);
+                    return Some(reservation);
+                }
             }
             freed.await;
         }
