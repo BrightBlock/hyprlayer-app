@@ -10,7 +10,7 @@ use tokio::sync::Notify;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 
-use crate::outbound::{EventPush, EventScope, Outbound};
+use crate::outbound::{Collapse, EventPush, EventScope, Outbound};
 
 /// Kinds a released desktop cannot decode; a connection gets one only if it announced it.
 pub const TARGETED_EVENTS: [&str; 15] = [
@@ -403,7 +403,7 @@ impl Drop for StreamedRows {
 }
 
 fn scope(event: &RuntimeEvent) -> Option<EventScope> {
-    let (session_id, revision) = match event {
+    let (session_id, collapse) = match event {
         RuntimeEvent::SessionRevised {
             session_id,
             turns,
@@ -411,11 +411,12 @@ fn scope(event: &RuntimeEvent) -> Option<EventScope> {
             ..
         } => (
             session_id,
-            Some((
-                author.as_ref().map(|a| a.client_id.clone()),
-                !turns.is_empty(),
-            )),
+            Some(Collapse::Revision {
+                author: author.as_ref().map(|a| a.client_id.clone()),
+                turns: !turns.is_empty(),
+            }),
         ),
+        RuntimeEvent::SessionGlance { session_id, .. } => (session_id, Some(Collapse::Glance)),
         RuntimeEvent::SessionLifecycle { session_id, .. }
         | RuntimeEvent::SessionReset { session_id, .. }
         | RuntimeEvent::SessionViewers { session_id, .. }
@@ -424,7 +425,7 @@ fn scope(event: &RuntimeEvent) -> Option<EventScope> {
     };
     Some(EventScope {
         session: session_id.clone(),
-        revision,
+        collapse,
     })
 }
 
