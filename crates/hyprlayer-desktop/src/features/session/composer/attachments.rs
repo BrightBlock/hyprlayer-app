@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -21,6 +22,30 @@ const THUMB_SOURCE_MAX: u64 = (TRANSFER_MEMORY_MB as u64) << 20;
 const IMAGE_EXTENSIONS: [&str; 12] = [
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "heic", "heif", "tiff", "tif", "avif",
 ];
+
+#[derive(Clone)]
+enum ThumbSource {
+    Local(PathBuf),
+    Pasted(Arc<Vec<u8>>),
+}
+
+pub(super) struct TrayThumbs {
+    scale: u32,
+    sources: HashMap<String, ThumbSource>,
+    pending: HashSet<String>,
+    failed: HashSet<String>,
+}
+
+impl Default for TrayThumbs {
+    fn default() -> Self {
+        Self {
+            scale: 100,
+            sources: HashMap::new(),
+            pending: HashSet::new(),
+            failed: HashSet::new(),
+        }
+    }
+}
 
 impl Composer {
     /// The paste hook: images and copied files attach; text falls through to the input.
@@ -84,7 +109,7 @@ impl Composer {
             let _ = this.update(cx, |this, cx| {
                 match saved {
                     Ok(Ok(path)) => {
-                        this.load_thumb(path.clone(), png, cx);
+                        this.load_thumb(path.clone(), Arc::new(png), cx);
                         this.attachments.push(Attachment {
                             path,
                             name: CLIPBOARD_IMAGE.into(),
@@ -100,25 +125,67 @@ impl Composer {
         .detach();
     }
 
-    fn load_thumb(&mut self, stored: String, bytes: Vec<u8>, cx: &mut Context<Self>) {
-        let key = image_cache::tray_key(cx.entity_id(), &stored, self.thumb_scale);
-        if ImageCache::contains(cx, &key) || !ImageCache::may_fetch(cx, &key) {
+    fn load_thumb(&mut self, stored: String, bytes: Arc<Vec<u8>>, cx: &mut Context<Self>) {
+        self.tray
+            .sources
+            .insert(stored.clone(), ThumbSource::Pasted(bytes));
+        self.reload_thumb(stored, cx);
+    }
+
+    fn load_thumb_from(&mut self, local: PathBuf, stored: String, cx: &mut Context<Self>) {
+        self.tray
+            .sources
+            .insert(stored.clone(), ThumbSource::Local(local));
+        self.reload_thumb(stored, cx);
+    }
+
+    fn reload_thumb(&mut self, stored: String, cx: &mut Context<Self>) {
+        let owner = cx.entity_id();
+        let key = image_cache::tray_key(owner, &stored, self.tray.scale);
+        let Some(source) = self.tray.sources.get(&stored).cloned() else {
+            return;
+        };
+        if self.tray.pending.contains(&stored)
+            || self.tray.failed.contains(&stored)
+            || ImageCache::contains(cx, &key)
+            || !ImageCache::may_fetch(cx, &key, owner)
+        {
             return;
         }
+        self.tray.pending.insert(stored.clone());
         cx.spawn(async move |this, cx| {
             let decoding = key.clone();
-            let fetched = Fetched {
-                bytes,
-                width: 0,
-                height: 0,
-            };
             let decoded = cx
-                .background_spawn(async move { image_cache::decode(fetched, &decoding).await })
+                .background_spawn(async move {
+                    let bytes = match source {
+                        ThumbSource::Pasted(bytes) => Some(bytes.to_vec()),
+                        ThumbSource::Local(path) => {
+                            image_cache::read_source(&path, THUMB_SOURCE_MAX).await
+                        }
+                    };
+                    match bytes {
+                        Some(bytes) => {
+                            let fetched = Fetched {
+                                bytes,
+                                width: 0,
+                                height: 0,
+                            };
+                            image_cache::decode(fetched, &decoding).await.ok()
+                        }
+                        None => None,
+                    }
+                })
                 .await;
-            let _ = this.update(cx, |_, cx| {
-                if let Ok(decoded) = decoded {
-                    let owner = cx.entity_id();
-                    ImageCache::insert(cx, key, decoded.image, owner);
+            let _ = this.update(cx, |this, cx| {
+                this.tray.pending.remove(&stored);
+                match decoded {
+                    Some(decoded) => {
+                        let owner = cx.entity_id();
+                        ImageCache::insert(cx, key, decoded.image, owner);
+                    }
+                    None => {
+                        this.tray.failed.insert(stored);
+                    }
                 }
                 cx.notify();
             });
@@ -126,30 +193,29 @@ impl Composer {
         .detach();
     }
 
-    fn load_thumb_from(&mut self, local: PathBuf, stored: String, cx: &mut Context<Self>) {
-        let read = cx.background_spawn(async move {
-            let small = std::fs::metadata(&local).is_ok_and(|meta| meta.len() <= THUMB_SOURCE_MAX);
-            small.then(|| std::fs::read(&local).ok()).flatten()
-        });
-        cx.spawn(async move |this, cx| {
-            let Some(bytes) = read.await else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| this.load_thumb(stored, bytes, cx));
-        })
-        .detach();
-    }
-
-    pub(super) fn thumbs(&self, cx: &mut Context<Self>) -> Vec<Option<Arc<RenderImage>>> {
+    pub(super) fn thumbs(&mut self, cx: &mut Context<Self>) -> Vec<Option<Arc<RenderImage>>> {
         let owner = cx.entity_id();
         ImageCache::begin_frame(cx, owner);
+        let images: Vec<String> = self
+            .attachments
+            .iter()
+            .filter(|a| a.kind == AttachmentKind::Image)
+            .map(|a| a.path.clone())
+            .collect();
+        self.tray.sources.retain(|path, _| images.contains(path));
+        self.tray.failed.retain(|path| images.contains(path));
         self.attachments
+            .clone()
             .iter()
             .map(|a| {
                 (a.kind == AttachmentKind::Image)
                     .then(|| {
-                        let key = image_cache::tray_key(owner, &a.path, self.thumb_scale);
-                        ImageCache::get(cx, &key, owner)
+                        let key = image_cache::tray_key(owner, &a.path, self.tray.scale);
+                        let image = ImageCache::get(cx, &key, owner);
+                        if image.is_none() {
+                            self.reload_thumb(a.path.clone(), cx);
+                        }
+                        image
                     })
                     .flatten()
             })
@@ -157,7 +223,7 @@ impl Composer {
     }
 
     pub(super) fn set_thumb_scale(&mut self, scale: f32) {
-        self.thumb_scale = image_cache::scale_key(scale);
+        self.tray.scale = image_cache::scale_key(scale);
     }
 
     /// `importDroppedPaths`: an image is copied into the session's attachments, a file is attached by path.

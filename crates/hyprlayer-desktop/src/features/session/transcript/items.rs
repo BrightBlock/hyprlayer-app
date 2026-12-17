@@ -228,7 +228,7 @@ impl Transcript {
     fn user(&mut self, id: &str, user: &User, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let mut bubble = div()
-            .max_w(relative(0.85))
+            .max_w(relative(super::images::BUBBLE_SHARE))
             .min_w_0()
             .flex()
             .flex_col()
@@ -298,14 +298,24 @@ impl Transcript {
             .map(|a| a.path.clone())
             .chain(super::images::sent_with(&user.text))
             .collect();
-        if let Some(cards) = self.image_cards(id, &shown, false, cx) {
+        let fit_within = self.images.bubble_fit();
+        let cards = self.image_cards(id, &shown, false, fit_within, cx);
+        let measure = cards
+            .is_some()
+            .then(|| self.images.row_measure(cx.weak_entity()));
+        if let Some(cards) = cards {
             bubble = bubble.child(div().w_full().child(cards));
         }
         let group = SharedString::from(format!("user:{id}"));
         // The bubble shrinks to its text as a row item: GPUI's layout settles a row item's width
         // before its height, while a shrink-to-fit column item keeps a height measured wider than
         // it paints (a Markdown list with inline code then spills out below it).
-        let row = div().flex().justify_end().child(bubble);
+        let row = div()
+            .relative()
+            .flex()
+            .justify_end()
+            .child(bubble)
+            .children(measure);
         div()
             .group(group.clone())
             .flex()
@@ -804,7 +814,7 @@ impl Transcript {
         if !streaming {
             let body = self.md(id, text, cx);
             let images = super::images::in_text(text);
-            return match self.image_cards(id, &images, false, cx) {
+            return match self.image_cards(id, &images, false, None, cx) {
                 Some(cards) => div()
                     .flex()
                     .flex_col()

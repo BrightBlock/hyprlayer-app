@@ -397,10 +397,21 @@ fn gpui_session_images() {
     });
     let still_shown = image(&d, &shot)["state"] == "shown";
     std::fs::write(&shot, SHOT).expect("restore the screenshot");
+    let full_cached = |d: &Value| {
+        image(d, &shot)["cached"]
+            .as_array()
+            .is_some_and(|tiers| tiers.iter().any(|tier| tier == "full"))
+    };
+    let reopened = shell.click(&preview) && shell.wait(SETTLE, |d| painted(d, "image-lightbox")).0;
+    let (retried, _) = shell.wait(SETTLE, |d| {
+        full_cached(d) && image(d, &shot)["fullFailure"].is_null()
+    });
+    shell.key("escape");
+    shell.wait(SETTLE, |d| !painted(d, "image-lightbox"));
     j.guard(
-        "the lightbox's full read fails as missing while the card keeps its preview painted",
-        boxed && full_failed && kept && still_shown,
-        json!({ "lightbox": boxed, "fullFailed": full_failed, "kept": kept, "shown": still_shown }),
+        "the lightbox's full read fails as missing while the card keeps its preview painted, and reopening it once the file is back loads the full image",
+        boxed && full_failed && kept && still_shown && reopened && retried,
+        json!({ "lightbox": boxed, "fullFailed": full_failed, "kept": kept, "shown": still_shown, "reopened": reopened, "retried": retried }),
     );
 
     j.step("a session tab out of view stops pinning its images, and paints them again when shown");
@@ -449,12 +460,20 @@ fn gpui_session_images() {
             && row_of(d, "user", "E2E_PASTED")
                 .is_some_and(|row| painted(d, &format!("image:{row}:{stored}#preview")))
     });
+    let row = row_of(&d, "user", "E2E_PASTED").unwrap_or_default();
+    let mut height =
+        |id: String| shell.ask(json!({ "op": "find", "id": id }))["bounds"]["h"].as_f64();
+    let card = height(format!("image:{row}:{stored}"));
+    let preview = height(format!("image:{row}:{stored}#preview"));
+    let snug = card
+        .zip(preview)
+        .is_some_and(|(card, preview)| card - preview < 32.);
     let own_size = image(&d, &stored)["width"] == SHOT_SIZE.0 as u64
         && image(&d, &stored)["height"] == SHOT_SIZE.1 as u64;
     j.guard(
-        "the paste attaches the image, and the sent message paints its preview from the server's read at the image's own size",
-        paste["attached"] == true && attached && sent_shown && own_size,
-        json!({ "attached": attached, "shown": sent_shown, "ownSize": own_size }),
+        "the paste attaches the image, and the sent message paints its preview from the server's read at the image's own size, with no space left under it in the bubble",
+        paste["attached"] == true && attached && sent_shown && own_size && snug,
+        json!({ "attached": attached, "shown": sent_shown, "ownSize": own_size, "snug": snug }),
     );
 
     j.step("an image dropped under a macOS screenshot name shows inline in its sent message, and again after the app restarts");

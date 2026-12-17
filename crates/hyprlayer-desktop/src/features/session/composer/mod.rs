@@ -134,7 +134,7 @@ pub struct Composer {
     workstream: Workstream,
     input: Entity<TextareaState>,
     attachments: Vec<Attachment>,
-    thumb_scale: u32,
+    tray: attachments::TrayThumbs,
     /// The library dialog's dump callback while it is open.
     pub library: Option<LibraryDump>,
     /// The workstream's `/` commands and the app settings (custom prompts, default harness),
@@ -251,7 +251,7 @@ impl Composer {
             workstream,
             input,
             attachments: Vec::new(),
-            thumb_scale: 100,
+            tray: attachments::TrayThumbs::default(),
             library: None,
             slash,
             settings,

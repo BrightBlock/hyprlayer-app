@@ -1,4 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::{Read as _, Seek as _};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -136,11 +138,19 @@ impl ImageCache {
         *cx.default_global::<Self>().frames.entry(owner).or_default() += 1;
     }
 
-    pub(in crate::features::session) fn may_fetch(cx: &mut App, key: &Key) -> bool {
+    pub(in crate::features::session) fn may_fetch(
+        cx: &mut App,
+        key: &Key,
+        owner: EntityId,
+    ) -> bool {
         let hidden = Self::hidden(cx);
-        key.tier == Tier::Full
-            || cx.default_global::<Self>().pinned_bytes(&hidden) + estimate(key.tier, key.scale)
-                <= BUDGET_BYTES
+        match key.tier == Tier::Full && !hidden.contains(&owner) {
+            true => true,
+            false => {
+                cx.default_global::<Self>().pinned_bytes(&hidden) + estimate(key.tier, key.scale)
+                    <= BUDGET_BYTES
+            }
+        }
     }
 
     fn touch(&mut self, key: &Key) {
@@ -158,13 +168,23 @@ impl ImageCache {
         key: &Key,
         owner: EntityId,
     ) -> Option<Arc<RenderImage>> {
+        let image = Self::peek(cx, key);
+        Self::pin(cx, key, owner);
+        image
+    }
+
+    pub(in crate::features::session) fn peek(cx: &mut App, key: &Key) -> Option<Arc<RenderImage>> {
         let cache = cx.default_global::<Self>();
         cache.touch(key);
+        cache.entries.get(key).map(|entry| entry.image.clone())
+    }
+
+    pub(in crate::features::session) fn pin(cx: &mut App, key: &Key, owner: EntityId) {
+        let cache = cx.default_global::<Self>();
         let seen = cache.frame(owner);
-        cache.entries.get_mut(key).map(|entry| {
+        if let Some(entry) = cache.entries.get_mut(key) {
             entry.owners.insert(owner, seen);
-            entry.image.clone()
-        })
+        }
     }
 
     pub(in crate::features::session) fn contains(cx: &mut App, key: &Key) -> bool {
@@ -180,6 +200,7 @@ impl ImageCache {
         Self::remove(cx, &key);
         let bytes = image_bytes(&image);
         let hidden = Self::hidden(cx);
+        let may_evict_pinned = key.tier == Tier::Full && !hidden.contains(&owner);
         let over: Option<Vec<Key>> = {
             let cache = cx.default_global::<Self>();
             let mut total = cache.bytes + bytes;
@@ -190,7 +211,7 @@ impl ImageCache {
                     cache
                         .entries
                         .get(*old)
-                        .is_some_and(|e| key.tier == Tier::Full || !cache.pinned(e, &hidden))
+                        .is_some_and(|e| may_evict_pinned || !cache.pinned(e, &hidden))
                 })
                 .take_while(|old| {
                     let fits = total <= BUDGET_BYTES;
@@ -323,6 +344,25 @@ pub(in crate::features::session) fn fit(tier: Tier, scale: f32) -> ImageFit {
     }
 }
 
+pub(in crate::features::session) async fn read_source(path: &Path, max: u64) -> Option<Vec<u8>> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let mut magic = [0; 16];
+    let read = file.read(&mut magic).ok()?;
+    let decodable = matches!(
+        ImageFormat::sniff(&magic[..read]),
+        Some(ImageFormat::Png | ImageFormat::Jpeg)
+    );
+    if len > max || !decodable {
+        return None;
+    }
+    let _reading = DECODES.header_read(len).await?;
+    file.rewind().ok()?;
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.take(len).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
 pub(in crate::features::session) async fn decode(
     fetched: Fetched,
     key: &Key,
@@ -337,7 +377,8 @@ pub(in crate::features::session) async fn decode(
         .header_read(fetched.bytes.len() as u64)
         .await
         .ok_or(ScaleError::Undecodable)?;
-    let head = image_scale::header(&fetched.bytes, fit(key.tier, key.scale_factor()), 0);
+    let held = fetched.bytes.len() as u64;
+    let head = image_scale::header(&fetched.bytes, fit(key.tier, key.scale_factor()), held);
     drop(reading);
     let head = head?;
     let _permit = DECODES

@@ -166,9 +166,11 @@
             "fullFailed": true,
             "kept": true,
             "lightbox": true,
+            "reopened": true,
+            "retried": true,
             "shown": true
           },
-          "guard": "the lightbox's full read fails as missing while the card keeps its preview painted",
+          "guard": "the lightbox's full read fails as missing while the card keeps its preview painted, and reopening it once the file is back loads the full image",
           "ok": true
         }
       ],
@@ -203,9 +205,10 @@
           "evidence": {
             "attached": true,
             "ownSize": true,
-            "shown": true
+            "shown": true,
+            "snug": true
           },
-          "guard": "the paste attaches the image, and the sent message paints its preview from the server's read at the image's own size",
+          "guard": "the paste attaches the image, and the sent message paints its preview from the server's read at the image's own size, with no space left under it in the bubble",
           "ok": true
         }
       ],

@@ -21,7 +21,7 @@ use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::SessionImage;
 use hyprlayer_ui::dialog::{Size as DialogSize, sized};
 use hyprlayer_ui::icon::{Key, Size, icon};
-use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::scale::{BASE_REM, zpx};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -99,6 +99,7 @@ pub(super) struct Images {
     strips: HashMap<String, ScrollHandle>,
     scale: u32,
     retries: u32,
+    row_width: Rc<Cell<f32>>,
 }
 
 impl Images {
@@ -117,6 +118,30 @@ impl Images {
 
     pub(super) fn awaiting_view(&self) -> bool {
         self.awaiting_view.get()
+    }
+
+    pub(super) fn bubble_fit(&self) -> Option<f32> {
+        let row = self.row_width.get();
+        (row > 0.).then_some(row * BUBBLE_SHARE - BUBBLE_INSET)
+    }
+
+    pub(super) fn row_measure(&self, this: WeakEntity<Transcript>) -> AnyElement {
+        let row_width = self.row_width.clone();
+        canvas(
+            move |bounds, window, cx| {
+                let width = f32::from(bounds.size.width) * BASE_REM / f32::from(window.rem_size());
+                if (row_width.get() - width).abs() > 0.5 {
+                    row_width.set(width);
+                    cx.defer(move |cx| {
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+        .into_any_element()
     }
 
     pub(super) fn begin_frame(&mut self, scale: f32) {
@@ -207,6 +232,9 @@ impl Images {
     }
 }
 
+pub(super) const BUBBLE_SHARE: f32 = 0.85;
+const BUBBLE_INSET: f32 = 30.;
+
 pub(super) fn sent_with(text: &str) -> Vec<String> {
     pipeline::attached_docs(text)
         .filter(|doc| image_paths::is_image_path(doc))
@@ -244,6 +272,10 @@ fn fit(width: u32, height: u32, max_w: f32, max_h: f32) -> (f32, f32) {
     let (w, h) = (width.max(1) as f32, height.max(1) as f32);
     let scale = (max_w / w).min(max_h / h).min(1.);
     (w * scale, h * scale)
+}
+
+fn in_view(bounds: Bounds<Pixels>, view: Bounds<Pixels>, strip: Option<Bounds<Pixels>>) -> bool {
+    bounds.intersects(&view) && strip.is_none_or(|strip| bounds.intersects(&strip))
 }
 
 fn near(bounds: Bounds<Pixels>, view: Bounds<Pixels>, strip: Option<Bounds<Pixels>>) -> bool {
@@ -300,8 +332,34 @@ impl Transcript {
         cx: &mut Context<Self>,
     ) -> Option<Arc<RenderImage>> {
         let key = self.image_key(path, tier, cx);
+        ImageCache::peek(cx, &key)
+    }
+
+    fn pin_probe(
+        &self,
+        path: &str,
+        tier: Tier,
+        strip: Option<ScrollHandle>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = self.image_key(path, tier, cx);
         let owner = cx.entity_id();
-        ImageCache::get(cx, &key, owner)
+        let scroll = self.scroll.clone();
+        canvas(
+            move |bounds, _, cx| {
+                if in_view(
+                    bounds,
+                    scroll.bounds(),
+                    strip.as_ref().map(ScrollHandle::bounds),
+                ) {
+                    ImageCache::pin(cx, &key, owner);
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+        .into_any_element()
     }
 
     pub(super) fn image_cards(
@@ -309,12 +367,13 @@ impl Transcript {
         owner: &str,
         paths: &[String],
         under_tool: bool,
+        fit_within: Option<f32>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let paths: Rc<[String]> = deduped(paths.iter().cloned()).into();
         let body = match &*paths {
             [] => return None,
-            [path] => self.image_card(owner, path, cx),
+            [path] => self.image_card(owner, path, fit_within, cx),
             _ => self.image_gallery(owner, &paths, cx),
         };
         Some(
@@ -525,7 +584,9 @@ impl Transcript {
                         this.open_lightbox(paths.clone(), at, window, cx);
                     }));
                 match self.cached_image(path, Tier::Thumb, cx) {
-                    Some(image) => frame.child(img(image).size_full().object_fit(ObjectFit::Cover)),
+                    Some(image) => frame
+                        .child(img(image).size_full().object_fit(ObjectFit::Cover))
+                        .child(self.pin_probe(path, Tier::Thumb, Some(strip.clone()), cx)),
                     None => {
                         self.images.awaiting_view.set(true);
                         frame.child(self.view_probe(
@@ -569,13 +630,19 @@ impl Transcript {
         .into_any_element()
     }
 
-    fn image_card(&mut self, owner: &str, path: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn image_card(
+        &mut self,
+        owner: &str,
+        path: &str,
+        fit_within: Option<f32>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let id = format!("image:{owner}:{path}");
         if let Some(failure) = self.images.failure(path, Tier::Preview) {
             return self.image_placeholder(&id, path, &failure, cx);
         }
         let minimized = self.images.minimized.contains(path);
-        let body = (!minimized).then(|| self.image_preview(&id, path, cx));
+        let body = (!minimized).then(|| self.image_preview(&id, path, fit_within, cx));
         let t = tokens(cx);
         let toggle = self.caption_toggle(
             format!("{id}#toggle"),
@@ -619,12 +686,19 @@ impl Transcript {
         tracked(id, card).into_any_element()
     }
 
-    fn image_preview(&mut self, id: &str, path: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn image_preview(
+        &mut self,
+        id: &str,
+        path: &str,
+        fit_within: Option<f32>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = tokens(cx);
         let dims = self.images.dims.get(path).copied();
         let image = self.cached_image(path, Tier::Preview, cx);
-        let (w, h) = dims.map_or((PREVIEW_MAX_W, 96.), |d| {
-            fit(d.width, d.height, PREVIEW_MAX_W, PREVIEW_MAX_H)
+        let max_w = fit_within.map_or(PREVIEW_MAX_W, |within| within.clamp(THUMB_H, PREVIEW_MAX_W));
+        let (w, h) = dims.map_or((max_w, 96.), |d| {
+            fit(d.width, d.height, max_w, PREVIEW_MAX_H)
         });
         let frame = div()
             .flex_none()
@@ -645,10 +719,12 @@ impl Transcript {
                         .id(SharedString::from(preview_id))
                         .bg(t.panel)
                         .cursor_pointer()
+                        .relative()
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_lightbox(Rc::from([open.clone()]), 0, window, cx);
                         }))
-                        .child(img(image).size_full().object_fit(ObjectFit::Contain)),
+                        .child(img(image).size_full().object_fit(ObjectFit::Contain))
+                        .child(self.pin_probe(path, Tier::Preview, None, cx)),
                 )
                 .into_any_element()
             }
@@ -747,11 +823,12 @@ impl Transcript {
 
     pub(super) fn request_image(&mut self, path: String, tier: Tier, cx: &mut Context<Self>) {
         let key = self.image_key(&path, tier, cx);
+        let owner = cx.entity_id();
         let busy = self.images.failed.contains_key(&(path.clone(), tier))
             || self.images.loading.contains(&(path.clone(), tier))
             || self.images.loading.len() >= MAX_FETCHES
             || ImageCache::contains(cx, &key)
-            || !ImageCache::may_fetch(cx, &key);
+            || !ImageCache::may_fetch(cx, &key, owner);
         if busy {
             return;
         }
@@ -949,6 +1026,7 @@ impl Transcript {
             let (external, open_path) = (this.clone(), path.clone());
             let closed = place.clone();
             let released = session.clone();
+            let retried = this.clone();
             sized(dialog, DialogSize::X4, window)
                 .title(
                     div()
@@ -962,6 +1040,11 @@ impl Transcript {
                 )
                 .on_close(move |_, _, cx| {
                     closed.set(None);
+                    let _ = retried.update(cx, |this, _| {
+                        this.images
+                            .failed
+                            .retain(|(_, tier), _| *tier != Tier::Full);
+                    });
                     let session = released.clone();
                     ImageCache::remove_where(cx, |key| {
                         key.session != session || key.tier != Tier::Full
