@@ -96,7 +96,7 @@ $C sh $R 'git clone -q origin.git o2 && cd o2 && git -c user.name=e -c user.emai
   - Grouping: `review-group-by:task|folder` and `review-group:<key>`. Tabs: `review-tab:files|plan`.
   - The diff pane: `review-prev-file`, `review-next-file`, `review-file-viewed`, `review-mode:unified|split`, `review-next` and `review-open-file`, which needs `HYPRLAYER_EDITORS`.
 - **Pass.** `state.shell.review` has `{loaded, status, unsent, baseResolved, files[].{path, viewed}, selected, groupBy, tab, pane:{path, diff}, mode}`. It is `null` after `review-back`.
-- **Visual.** The tree is 288 px wide. The diff fills the rest with no horizontal page scroll.
+- **Visual.** The tree is 288 px wide. The diff fills the rest with no horizontal page scroll. A file with no line layout (binary, too large, loading or failed) that has threads or notes shows them in a strip above the diff, filled with `surface_2` at 40% (#537). It is in `state.shell.review.pane.above`; the strip itself (`review-above`) isn't tracked, so check it from a capture.
 - **Reach.** here. The Plan tab and task groups need a plan session ([plan-goals.md](plan-goals.md)).
 
 ## Comments and threads

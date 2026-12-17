@@ -31,7 +31,7 @@ A folder project is `import_local_folder '{"path":"<dir>","directoryName":null}'
 ## Discover
 - **Drive.** `click dashboard:discover`, then type in the focused `discover:filter`. Then `discover:owner:<login>`, `discover:repo:<owner/name>:clone`, `discover:refresh`.
 - **Pass.** `state.shell.dashboard.discover`, and `.recents` (`fetches`, `fetching`, `repos`). With no `gh`, `discover:empty` shows and `recents.repos` is `null`.
-- **Visual.** Size X4, 600 px tall. The refresh spins while it fetches.
+- **Visual.** Size X4, 600 px tall. The refresh spins while it fetches. The selected and hovered org row (`discover:owner:<login|-all>`) is `surface_2`: `#e9e9e9` in light.
 - **Reach.** The empty state is here; a list needs `gh` (GitHub).
 
 ## Knowledge graph
@@ -47,14 +47,30 @@ A folder project is `import_local_folder '{"path":"<dir>","directoryName":null}'
 - **Visual.** Size Md, with a spinner on each running step. `add-error` must carry a message you can act on.
 - **Reach.** Disk is here. Clone, create and the GitHub options need `gh`.
 
-## Rail tiles, panel rows and menus
+## Rail tiles, panel rows and menus (#527)
 - **Drive.**
-  - Rail: a tile per project, `projects:<path>`. It opens the project at the workstream it last showed, else its Lead. On the selected project it folds or unfolds the panel instead (opens and closes the drawer when compact). `hover projects:<path>` shows its tooltip beside it (`tooltip:<name>`, or `tooltip:Hide <name> panel` on the selected one).
+  - Rail, top to bottom: `rail-home`, a tile per project (`projects:<path>`), then `projects-add` and `rail-library`. The whole rail is `rail`. A project tile opens the project at the workstream it last showed, else its Lead. On the selected project it folds or unfolds the panel instead, like `ctrl-b`. Opening another project while the panel is folded unfolds it.
+  - Compact (below 640 logical px): a tile opens the project drawer (`drawer:project`, `drawer-scrim`), and the selected tile closes it. The window can't go below 1180 px, so zoom in instead: six `key ctrl-=` give a 2.07 factor and `compact: true`; `ctrl-0` resets.
   - Panel, for the selected project only: `projects-menu` (the name's ▾ menu), `projects-new:<path>` (the + beside it), `projects-lead:<path>` (the board and its Lead), then `workstreams:<id>`, pinned ones first.
-  - Menus: `right_click projects:<path>` or `workstreams:<id>`, then `menu:open|new-workstream|project-settings|remove-project|pin|archive`.
-- **Pass.** `state.shell.route` follows the click, and `state.shell.sidebarCollapsed` the selected tile's fold. A pin adds the id to `state.shell.pins` and moves its row to the top with a pin glyph.
-- **Visual.** The context menu floats over the panel, clear of the rail.
+  - Menus: `right_click projects:<path>` (`menu:open|new-workstream|project-settings|remove-project`) or `workstreams:<id>` (`menu:open|pin|rename|archive`, plus `menu:attach-pr`, or `menu:change-pr` and `menu:detach-pr` once a PR is attached). `projects-menu` holds the project items without `menu:open`.
+- **Pass.** `state.shell.route` follows the click, and `state.shell.sidebarCollapsed` the selected tile's fold. Compact: `state.shell.drawer` is `project` with `compact: true`, then `null` after the second click. A pin adds the id to `state.shell.pins` and moves its row to the top with a pin glyph.
+- **Visual.** The selected tile has a 32 px pill at the rail's edge, a hovered one 16 px, a busy one 8 px. The context menu floats over the panel, clear of the rail.
 - **Reach.** here.
+
+## Rail tooltip and caret (#530)
+- **Drive.** `hover` a tile and wait about 1 s. Hover another id first (`rail-home`, a tab) when the pointer already sits on a tile, or the tooltip may not show.
+- **Pass.** One `tooltip:` id in `ids`:
+  - `tooltip:Home`, `tooltip:Add a project`, `tooltip:Library`.
+  - A project tile: `tooltip:<name>`, or on the selected tile in a docked layout `tooltip:Hide <name> panel`, and `tooltip:Show <name> panel` once folded. Compact always shows the plain name.
+  - Geometry, from `find` on the tile (S, the 60×40 slot) and the tooltip (T) at zoom factor f: `T.x = S.x + S.w/2 + 33f` and T's centre y equals S's. At 1x: `rail-home` (0,40,60,40) gives `tooltip:Home` at (63,46,56,28).
+- **Visual.** The bubble sits 12 px right of the tile with a caret on its left border pointing at the tile's centre, over the page's edge rather than under it. The caret isn't tracked: crop the capture around T's left edge to see it.
+- **Reach.** here.
+
+## Light-mode tile fill (#537)
+- **Drive.** `quick-settings`, then `quick-settings:appearance:light` (or Settings → Appearance, `settings:theme:light`). An Omarchy light theme does not show this: named and Omarchy palettes set `surface_2` to their `panel_2`.
+- **Pass.** `state.theme` reads `{choice:"light", resolved:"light", surface:"#f7f7f7"}`. `state.theme` has no `surface_2`, so read the pixels: 3 px inside the left edge of `rail-home`, `projects-add` or `rail-library`, at its centre y, is `#e9e9e9` against the `#f7f7f7` rail. A letter tile is `edge`, also `#e9e9e9` in light, so it proves nothing.
+- **Visual.** Every tile shows as a distinct grey square on the rail. In dark the fill is `#222226`, as before.
+- **Reach.** here. The same token fills Discover's selected org row (`gh`) and the review's above-diff strip ([changes-review.md](changes-review.md#review-workspace)).
 
 ## Remove project
 - **Drive.** `menu:remove-project`, optionally `remove-project-delete-files`, then `remove-project-confirm` or `-cancel`.
