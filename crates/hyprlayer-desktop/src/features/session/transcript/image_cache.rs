@@ -175,7 +175,6 @@ impl ImageCache {
 
     pub(in crate::features::session) fn peek(cx: &mut App, key: &Key) -> Option<Arc<RenderImage>> {
         let cache = cx.default_global::<Self>();
-        cache.touch(key);
         cache.entries.get(key).map(|entry| entry.image.clone())
     }
 
@@ -184,6 +183,7 @@ impl ImageCache {
         let seen = cache.frame(owner);
         if let Some(entry) = cache.entries.get_mut(key) {
             entry.owners.insert(owner, seen);
+            cache.touch(key);
         }
     }
 
@@ -345,6 +345,9 @@ pub(in crate::features::session) fn fit(tier: Tier, scale: f32) -> ImageFit {
 }
 
 pub(in crate::features::session) async fn read_source(path: &Path, max: u64) -> Option<Vec<u8>> {
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
     let mut file = std::fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     let mut magic = [0; 16];

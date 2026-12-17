@@ -358,6 +358,7 @@ impl Transcript {
             |_, _, _, _| {},
         )
         .absolute()
+        .inset_0()
         .size_full()
         .into_any_element()
     }
