@@ -6,7 +6,22 @@ use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::single_instance::{self, Instance};
 use hyprlayer_desktop::{logging, shell, update};
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn unmap_large_frees() {
+    // SAFETY: runs first in main, before any other thread exists; mallopt only sets glibc's allocation policy.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, LARGE_ALLOCATION);
+    }
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const LARGE_ALLOCATION: libc::c_int = 1 << 20;
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn unmap_large_frees() {}
+
 fn main() {
+    unmap_large_frees();
     // ssh runs this binary as its SSH_ASKPASS; that must answer before anything else starts.
     if let Some(code) = hyprlayer_client::ssh::askpass_helper() {
         std::process::exit(code);

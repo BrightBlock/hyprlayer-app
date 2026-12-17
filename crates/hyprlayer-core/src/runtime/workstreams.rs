@@ -2183,6 +2183,10 @@ impl WorkstreamService<'_> {
                 .sessions()
                 .end_quietly_and_await_exit(&session.id)
                 .await;
+            self.runtime
+                .session_actors
+                .sent_docs
+                .forget_session(&session.id);
         }
         let mut killed = self.runtime.terminals.remove_for_workstream(id).await;
         for agent in self.runtime.pty_agents.list(Some(id)) {

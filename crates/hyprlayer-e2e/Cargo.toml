@@ -225,6 +225,10 @@ name = "gpui_transcript"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_session_images"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_hosts"
 required-features = ["gpui"]
 

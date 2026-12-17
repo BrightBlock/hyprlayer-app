@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use hyprlayer_core::models::session::{
     ClientRef, ExitOutcome, Question, QuestionOption, QuestionSubject, RelaunchReason, TurnStatus,
 };
+use hyprlayer_core::pipeline;
 use hyprlayer_core::{SessionEvent, SessionState};
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +37,59 @@ pub struct Attachment {
     pub path: String,
     pub name: String,
     pub kind: AttachmentKind,
+}
+
+const IMAGE_EXTENSIONS: [&str; 12] = [
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "heic", "heif", "tiff", "tif", "avif",
+];
+
+impl AttachmentKind {
+    pub fn of(path: &str) -> Self {
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        let image = name
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| IMAGE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()));
+        match image {
+            true => Self::Image,
+            false => Self::File,
+        }
+    }
+}
+
+impl Attachment {
+    pub fn at(path: &str) -> Self {
+        let trimmed = path.trim_end_matches(['/', '\\']);
+        let name = trimmed
+            .rsplit(['/', '\\'])
+            .next()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(trimmed);
+        Self {
+            path: path.to_string(),
+            name: name.to_string(),
+            kind: AttachmentKind::of(path),
+        }
+    }
+}
+
+fn sent_parts(
+    text: &str,
+    docs: &[String],
+    system_prompt: bool,
+    author: Option<&ClientRef>,
+) -> (String, Vec<Attachment>) {
+    let attached = |docs: &mut dyn Iterator<Item = &str>| docs.map(Attachment::at).collect();
+    if !docs.is_empty() {
+        let shown = pipeline::without_appended(text, docs)
+            .or_else(|| pipeline::legacy_docs(text).map(|(shown, _)| shown))
+            .unwrap_or_else(|| text.to_string());
+        return (shown, attached(&mut docs.iter().map(String::as_str)));
+    }
+    let typed = !system_prompt && !author.is_some_and(ClientRef::is_agent);
+    match typed.then(|| pipeline::legacy_docs(text)).flatten() {
+        Some((shown, docs)) => (shown, attached(&mut docs.into_iter())),
+        None => (text.to_string(), Vec::new()),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -702,6 +756,7 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
             prompt_name,
             client_message_id,
             author,
+            attachments,
         } => {
             // The sender already shows this turn optimistically; only its own echo is dropped.
             let id = client_message_id.as_deref().filter(|i| !i.is_empty());
@@ -716,12 +771,20 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
                     return changed;
                 }
             }
+            let (text, attachments) = sent_parts(
+                text,
+                attachments,
+                prompt_name
+                    .as_deref()
+                    .is_some_and(pipeline::is_system_prompt),
+                author.as_ref(),
+            );
             append(
                 view,
                 ItemKind::User {
-                    text: text.clone(),
+                    text,
                     stage: stage.clone(),
-                    attachments: Vec::new(),
+                    attachments,
                     created_at: None,
                     prompt_name: prompt_name.clone(),
                     client_message_id: client_message_id.clone(),

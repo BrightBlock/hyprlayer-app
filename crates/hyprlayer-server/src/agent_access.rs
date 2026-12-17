@@ -435,6 +435,7 @@ pub(crate) fn access(request: &Request) -> Access {
         | Request::AgentBundleVersions { .. }
         // An agent has no sidebar to draw an avatar in.
         | Request::GetRepoAvatar { .. }
+        | Request::ReadSessionImage { .. }
         // Release notes are for the person updating the app.
         | Request::GetReleaseNotes { .. } => Access::Denied,
     }

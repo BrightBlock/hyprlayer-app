@@ -75,6 +75,8 @@ pub struct FirstTurnRecord {
     pub text: String,
     pub prompt_name: Option<String>,
     pub client_message_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
 }
 
 /// What a start writes with its row.
@@ -894,6 +896,7 @@ impl Db {
                         text,
                         prompt_name: None,
                         client_message_id: uuid::Uuid::new_v4().to_string(),
+                        attachments: Vec::new(),
                     })
                 });
             let prompt = turn.map(|turn| SessionEvent::UserMessage {
@@ -902,6 +905,7 @@ impl Db {
                 prompt_name: turn.prompt_name,
                 client_message_id: Some(turn.client_message_id),
                 author: None,
+                attachments: turn.attachments,
             });
             self.append_failed_start(id, prompt, reason)?;
         }
@@ -1248,6 +1252,28 @@ impl Db {
         })
     }
 
+    pub fn session_log_mentions(
+        &self,
+        session_id: &str,
+        needle: &str,
+        after_seq: i64,
+        limit: usize,
+    ) -> Result<Vec<(i64, String)>> {
+        self.with(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT seq, payload FROM session_events
+                 WHERE session_id = ?1 AND seq > ?2 AND instr(payload, ?3) > 0
+                 ORDER BY seq
+                 LIMIT ?4",
+            )?;
+            stmt.query_map(
+                params![session_id, after_seq, needle, limit as i64],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?
+            .collect()
+        })
+    }
+
     pub fn nth_user_message_seq(&self, session_id: &str, n: usize) -> Result<Option<i64>> {
         if n == 0 {
             return Ok(None);
@@ -1431,11 +1457,15 @@ impl Db {
             .map(serde_json::to_string)
             .transpose()
             .map_err(|e| CoreError::Io(std::io::Error::other(e)))?;
+        let attachments = (!held.attachments.is_empty())
+            .then(|| serde_json::to_string(&held.attachments))
+            .transpose()
+            .map_err(|e| CoreError::Io(std::io::Error::other(e)))?;
         self.with(|conn| {
             conn.execute(
                 "INSERT OR REPLACE INTO held_messages
-                 (session_id, nonce, text, prompt_name, author_id, author_device, sender, project_path, resent)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 (session_id, nonce, text, prompt_name, author_id, author_device, sender, project_path, resent, attachments)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     held.session_id,
                     held.nonce,
@@ -1446,6 +1476,7 @@ impl Db {
                     sender,
                     held.project_path,
                     held.resent,
+                    attachments,
                 ],
             )?;
             Ok(())
@@ -1598,6 +1629,7 @@ pub struct HeldMessage {
     pub nonce: String,
     pub text: String,
     pub prompt_name: Option<String>,
+    pub attachments: Vec<String>,
     pub author: Option<ClientRef>,
     /// The agent to tell if the message is never read; `None` when no one would read it.
     pub sender: Option<AgentCaller>,
@@ -1607,7 +1639,7 @@ pub struct HeldMessage {
 
 fn held_rows(conn: &rusqlite::Connection, session_id: &str) -> rusqlite::Result<Vec<HeldMessage>> {
     let mut stmt = conn.prepare(
-        "SELECT session_id, nonce, text, prompt_name, author_id, author_device, sender, project_path, resent
+        "SELECT session_id, nonce, text, prompt_name, author_id, author_device, sender, project_path, resent, attachments
          FROM held_messages WHERE session_id = ?1 ORDER BY rowid",
     )?;
     let rows = stmt.query_map(params![session_id], |row| {
@@ -1622,6 +1654,7 @@ fn held_rows(conn: &rusqlite::Connection, session_id: &str) -> rusqlite::Result<
                     Box::new(e),
                 )
             })?;
+        let attachments: Option<String> = row.get(9)?;
         let author_id: Option<String> = row.get(4)?;
         let author_device: Option<String> = row.get(5)?;
         Ok(HeldMessage {
@@ -1629,6 +1662,9 @@ fn held_rows(conn: &rusqlite::Connection, session_id: &str) -> rusqlite::Result<
             nonce: row.get(1)?,
             text: row.get(2)?,
             prompt_name: row.get(3)?,
+            attachments: attachments
+                .and_then(|json| serde_json::from_str(&json).ok())
+                .unwrap_or_default(),
             author: author_id
                 .zip(author_device)
                 .map(|(client_id, device)| ClientRef { client_id, device }),

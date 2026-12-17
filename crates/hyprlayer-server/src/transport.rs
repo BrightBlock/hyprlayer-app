@@ -10,6 +10,8 @@ use hyprlayer_proto::frame::{self, Decoder, Frame};
 use hyprlayer_proto::{ControlFrame, Outcome, WireError};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+use hyprlayer_core::runtime::image_scale::ImageHold;
+
 use crate::dispatch::Answer;
 use crate::rpc::{Request, Response};
 use crate::streams::{StreamRequest, StreamResponse};
@@ -36,6 +38,7 @@ pub enum Body {
         head: Vec<u8>,
         raw: Vec<u8>,
         tail: Vec<u8>,
+        hold: Option<ImageHold>,
     },
 }
 
@@ -49,14 +52,18 @@ impl Body {
     pub(crate) fn len(&self) -> usize {
         match self {
             Body::Bytes(bytes) => bytes.len(),
-            Body::Base64 { head, raw, tail } => head.len() + raw.len().div_ceil(3) * 4 + tail.len(),
+            Body::Base64 {
+                head, raw, tail, ..
+            } => head.len() + raw.len().div_ceil(3) * 4 + tail.len(),
         }
     }
 
     pub(crate) fn extend(&self, range: std::ops::Range<usize>, out: &mut Vec<u8>) {
         let (head, raw, tail) = match self {
             Body::Bytes(bytes) => return out.extend_from_slice(&bytes[range]),
-            Body::Base64 { head, raw, tail } => (head, raw, tail),
+            Body::Base64 {
+                head, raw, tail, ..
+            } => (head, raw, tail),
         };
         let encoded = head.len()..head.len() + raw.len().div_ceil(3) * 4;
         out.extend_from_slice(&head[range.start.min(encoded.start)..range.end.min(encoded.start)]);
@@ -94,9 +101,13 @@ impl Body {
 /// The response frame for `outcome`; an attachment's bytes go in raw, for `Body::Base64`.
 pub(crate) fn encode_answer(id: u64, outcome: Outcome<Answer>) -> Result<Body, serde_json::Error> {
     let outcome = match outcome {
-        Outcome::Ok(Answer::Attachment(raw)) => {
+        Outcome::Ok(Answer::Base64 {
+            envelope,
+            raw,
+            hold,
+        }) => {
             // The envelope as serde writes it, split at its empty string.
-            let empty = Outcome::Ok(Response::ReadAttachment(String::new()));
+            let empty = Outcome::Ok(envelope);
             let mut head = encode_control(&Control::Response { id, outcome: empty })?;
             let at = head
                 .windows(2)
@@ -104,7 +115,12 @@ pub(crate) fn encode_answer(id: u64, outcome: Outcome<Answer>) -> Result<Body, s
                 .expect("the envelope holds the empty string")
                 + 1;
             let tail = head.split_off(at);
-            return Ok(Body::Base64 { head, raw, tail });
+            return Ok(Body::Base64 {
+                head,
+                raw,
+                tail,
+                hold,
+            });
         }
         Outcome::Ok(Answer::Response(response)) => Outcome::Ok(response),
         Outcome::Err(error) => Outcome::Err(error),

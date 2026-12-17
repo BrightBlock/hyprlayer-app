@@ -399,6 +399,7 @@ impl ClaudeDriver {
             prompt_name: prompt_name.map(str::to_string),
             client_message_id: client_message_id.map(str::to_string),
             author: None,
+            attachments: Vec::new(),
         };
         // Minted here: a client's id need not be the uuid claude expects.
         let wire = uuid::Uuid::new_v4().to_string();

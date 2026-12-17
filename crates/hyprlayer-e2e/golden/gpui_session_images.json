@@ -1,0 +1,245 @@
+{
+  "scenario": "gpui_session_images",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "fitted": true,
+            "painted": true,
+            "shown": true
+          },
+          "guard": "the screenshot is read through the server at full size and its preview keeps the ratio inside the bounds",
+          "ok": true
+        }
+      ],
+      "step": "a reply that names a screenshot shows it inline, fitted inside 560 by 320 at its own aspect ratio"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "chip": true,
+            "missing": true
+          },
+          "guard": "the missing file reads as missing and its placeholder chip is painted",
+          "ok": true
+        }
+      ],
+      "step": "a path to a file that is gone shows a quiet placeholder with the path"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "retried": true
+          },
+          "guard": "a click on the failed chip reads the file again and the preview replaces the chip",
+          "ok": true
+        }
+      ],
+      "step": "clicking the placeholder once the file exists tries again and shows it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "firstFrame": true,
+            "noGallery": true,
+            "single": true,
+            "size": true
+          },
+          "guard": "the repeated path folds into one card, and the cached GIF holds one still frame at its own size",
+          "ok": true
+        }
+      ],
+      "step": "an animated GIF named twice in one reply shows one card with its first frame only"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "expanded": true,
+            "minimized": true
+          },
+          "guard": "minimize hides the preview but keeps the chip, and expand brings the preview back",
+          "ok": true
+        }
+      ],
+      "step": "the toggle minimizes the preview to its one-line chip and expands it back"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "closed": true,
+            "opened": true
+          },
+          "guard": "the lightbox opens on a click and Escape closes it",
+          "ok": true
+        }
+      ],
+      "step": "clicking the preview opens it larger, and Escape closes it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "folded": true,
+            "strip": true,
+            "thumbs": true,
+            "unfolded": true
+          },
+          "guard": "both images sit in one card as thumbnails of one height at their own ratio, and its toggle hides and shows them together",
+          "ok": true
+        }
+      ],
+      "step": "a reply naming two images, one by a relative path with a space and (1) in its name, shows one gallery card of thumbnails that minimizes as one"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "arrows": true,
+            "closed": true,
+            "left": true,
+            "next": true,
+            "opened": true,
+            "prev": true,
+            "right": true
+          },
+          "guard": "the lightbox opens on the clicked thumbnail, prev, next, Left and Right move its counter, and Escape closes it",
+          "ok": true
+        }
+      ],
+      "step": "a thumbnail opens the lightbox at that image, and prev, next and the arrow keys step through the set"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "noExternal": true,
+            "quiet": true,
+            "saysSo": true,
+            "tooLarge": true
+          },
+          "guard": "the too-large chip says the image is too large, shows no Open externally, and a click neither opens nor retries",
+          "ok": true
+        }
+      ],
+      "step": "an image too large to preview says so, offers no Open externally, and a click does nothing"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "alive": true,
+            "failed": true,
+            "reasons": [
+              "unsupported",
+              "unsupported"
+            ]
+          },
+          "guard": "both the animated WebP that crashed a decoder and a still lossy WebP are refused as unsupported without decoding, and the transcript still answers",
+          "ok": true
+        }
+      ],
+      "step": "any WebP, animated or still, fails its chip as unsupported and the app keeps running"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "shown": true,
+            "size": true
+          },
+          "guard": "the CMYK JPEG decodes and its preview is painted at 96 by 64",
+          "ok": true
+        }
+      ],
+      "step": "a CMYK JPEG shows as an image at its own size"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "fullFailed": true,
+            "kept": true,
+            "lightbox": true,
+            "reopened": true,
+            "retried": true,
+            "shown": true
+          },
+          "guard": "the lightbox's full read fails as missing while the card keeps its preview painted, and reopening it once the file is back loads the full image",
+          "ok": true
+        }
+      ],
+      "step": "a lightbox whose full image fails leaves the painted preview card in place"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "back": true,
+            "cached": true,
+            "held": true,
+            "released": true,
+            "repainted": true
+          },
+          "guard": "the shown tab pins its images, a hidden one pins none though its images stay cached, and coming back pins them again",
+          "ok": true
+        }
+      ],
+      "step": "a session tab out of view stops pinning its images, and paints them again when shown"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "thumb": true
+          },
+          "guard": "the tray chip paints a thumbnail decoded from the pasted bytes",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "attached": true,
+            "ownSize": true,
+            "shown": true,
+            "snug": true
+          },
+          "guard": "the paste attaches the image, and the sent message paints its preview from the server's read at the image's own size, with no space left under it in the bubble",
+          "ok": true
+        }
+      ],
+      "step": "an image pasted into the composer shows a thumbnail in the tray, then inline in the sent message, read through the server"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "attached": true,
+            "reopened": true,
+            "restored": true,
+            "shown": true
+          },
+          "guard": "the dropped screenshot is read by the server for its own message, before and after a restart folds the session from its log",
+          "ok": true
+        }
+      ],
+      "step": "an image dropped under a macOS screenshot name shows inline in its sent message, and again after the app restarts"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "refused": true
+          },
+          "guard": "read_session_image answers unreferenced for a path absent from the session's log",
+          "ok": true
+        }
+      ],
+      "step": "the server refuses an image the session never named"
+    }
+  ]
+}

@@ -29,6 +29,7 @@ use super::history::Nav;
 use super::model::{SessionModel, SessionNotice};
 use super::question::Question;
 use super::store::{self, SessionEntry};
+use super::transcript::image_cache::ImageCache;
 use crate::connection::{self, Connection};
 use crate::events::Topic;
 use crate::features::goals::{Launch, StartRequest};
@@ -133,6 +134,7 @@ pub struct Composer {
     workstream: Workstream,
     input: Entity<TextareaState>,
     attachments: Vec<Attachment>,
+    tray: attachments::TrayThumbs,
     /// The library dialog's dump callback while it is open.
     pub library: Option<LibraryDump>,
     /// The workstream's `/` commands and the app settings (custom prompts, default harness),
@@ -209,8 +211,10 @@ impl Composer {
             let topics = &[Topic::Bootstrap, Topic::Settings];
             Query::new((), topics, fetch, connection.clone(), io.clone(), cx)
         });
+        let owner = cx.entity_id();
         let subscriptions =
             vec![
+                cx.on_release(move |_, cx| ImageCache::release_owner(cx, owner)),
                 cx.subscribe(&drawer, |_, _, event: &DrawerEvent, cx| {
                     let DrawerEvent::ShowAsk(item) = event;
                     cx.emit(ComposerEvent::ShowAsk(item.clone()));
@@ -247,6 +251,7 @@ impl Composer {
             workstream,
             input,
             attachments: Vec::new(),
+            tray: attachments::TrayThumbs::default(),
             library: None,
             slash,
             settings,

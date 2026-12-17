@@ -30,6 +30,12 @@ use crate::connection::Connection;
 use crate::io::Io;
 
 mod cards;
+pub(in crate::features::session) mod image_cache;
+
+pub(crate) fn image_cache_dump(cx: &App) -> Value {
+    image_cache::ImageCache::dump(cx)
+}
+mod images;
 mod items;
 mod render;
 mod scroll;
@@ -125,6 +131,7 @@ pub struct Transcript {
     plan_facts: HashMap<String, PlanFacts>,
     /// Whether each plan card's content box fit its hint last frame, by tool use id.
     plan_wide: Rc<RefCell<HashMap<String, bool>>>,
+    images: images::Images,
     connection: Entity<Connection>,
     io: Io,
     /// `None` without a subagent drawer; else the spawned agents it was last built around.
@@ -145,7 +152,11 @@ impl Transcript {
         (connection, io): (Entity<Connection>, Io),
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut subscriptions = vec![cx.observe(&model, |this, _, cx| this.on_model(cx))];
+        let owner = cx.entity_id();
+        let mut subscriptions = vec![
+            cx.observe(&model, |this, _, cx| this.on_model(cx)),
+            cx.on_release(move |_, cx| image_cache::ImageCache::release_owner(cx, owner)),
+        ];
         let weak = cx.weak_entity();
         if let Some(r) = &ready {
             let weak = weak.clone();
@@ -211,6 +222,7 @@ impl Transcript {
             _spawns: Vec::new(),
             plan_facts: HashMap::new(),
             plan_wide: Rc::default(),
+            images: images::Images::default(),
             connection,
             io,
             _subscriptions: subscriptions,
@@ -374,6 +386,11 @@ impl Transcript {
             "divider": self.divider.as_ref().map(|(_, device)| device),
             "held": self.held.then(|| json!({ "shimmer": self.syncing })),
             "markdown": markdown::dump(cx),
+            "images": self.images.dump(self.model.read(cx).id(), cx),
+            "imageRetries": self.images.retries(),
+            "imageCache": image_cache::ImageCache::dump(cx),
+            "imageLightbox": self.images.lightbox_dump(),
+            "imageStrips": self.images.strips_dump(),
         })
     }
 

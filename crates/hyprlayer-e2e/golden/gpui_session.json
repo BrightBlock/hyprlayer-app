@@ -797,7 +797,7 @@
         },
         {
           "evidence": {},
-          "guard": "the message carries it, and the log names the stored file",
+          "guard": "the message carries it, and the log records the stored file as its attachment",
           "ok": true
         }
       ],

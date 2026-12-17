@@ -68,6 +68,7 @@ pub fn fold_log(
             if let Some(kept) = client_message_id
                 .as_deref()
                 .and_then(|id| attachments.get(id))
+                .filter(|kept| !kept.is_empty())
             {
                 shown.clone_from(kept);
             }

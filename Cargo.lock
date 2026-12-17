@@ -3268,14 +3268,17 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.2",
  "ghostty-vt",
+ "gif",
  "git2",
  "globset",
  "hyprlayer-models",
+ "image",
  "junction",
  "libc",
  "memchr",
  "notify 8.2.0",
  "notify-debouncer-full",
+ "png 0.18.1",
  "portable-pty",
  "regex",
  "reqwest",
@@ -3297,6 +3300,7 @@ dependencies = [
  "which 7.0.3",
  "windows-sys 0.60.2",
  "xxhash-rust",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -3319,6 +3323,7 @@ dependencies = [
  "hyprlayer-server",
  "hyprlayer-ui",
  "image",
+ "libc",
  "log",
  "notify-rust",
  "objc2 0.6.4",

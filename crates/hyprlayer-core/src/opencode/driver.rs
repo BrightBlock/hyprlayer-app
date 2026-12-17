@@ -1201,6 +1201,7 @@ impl AgentDriver for OpenCodeDriver {
             prompt_name: prompt_name.map(str::to_string),
             client_message_id: client_message_id.map(str::to_string),
             author: None,
+            attachments: Vec::new(),
         };
         let id = message_id();
         let post = self.invocation_body(&id, text, prompt_name);

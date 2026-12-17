@@ -7,6 +7,7 @@ pub(crate) mod held;
 pub(crate) mod lead_summary;
 mod recap;
 pub mod registry;
+mod sent_docs;
 mod service;
 pub(crate) mod titles;
 pub(crate) mod wake;
@@ -30,6 +31,7 @@ pub use delivery::{LiveReceiver, SessionAttachment, SessionStreamError};
 pub use forwarder::ActorRevState;
 pub(crate) use forwarder::OnCut;
 pub use held::MessageSender;
+pub(crate) use sent_docs::SentDocs;
 pub use service::{
     ActiveSession, LaunchAndConverseParams, LaunchSessionParams, RewindSessionOutcome,
     RewindSessionRequest, SendContext, SessionLineage, SessionService, StartStageSessionRequest,
@@ -45,6 +47,7 @@ pub(crate) struct SessionActors {
     reaper: mpsc::UnboundedSender<String>,
     retiring: StdMutex<Option<mpsc::UnboundedReceiver<String>>>,
     glances: glance::Glances,
+    pub(crate) sent_docs: SentDocs,
 }
 
 impl SessionActors {
@@ -63,6 +66,7 @@ impl SessionActors {
             reaper,
             retiring: StdMutex::new(Some(retiring)),
             glances: Arc::default(),
+            sent_docs: SentDocs::default(),
         }
     }
 
@@ -99,6 +103,7 @@ impl SessionActors {
             self.stopping.clone(),
             self.reaper.clone(),
             self.glances.clone(),
+            self.sent_docs.clone(),
         )
     }
 
@@ -308,6 +313,7 @@ impl SessionActors {
     /// Stops a deleted session's actor: its control channel closes, ending its open streams.
     pub(crate) async fn remove(&self, session_id: &str) {
         self.handles.lock().await.remove(session_id);
+        self.sent_docs.forget_session(session_id);
     }
 
     /// Asks only a running actor: a revision read must not spawn one.

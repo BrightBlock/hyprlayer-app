@@ -13,6 +13,10 @@ doctest = false
 ghostty-vt.workspace = true
 hyprlayer-models.workspace = true
 serde.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
+zune-jpeg = "0.5"
+png = "0.18"
+gif = "0.14"
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
@@ -50,6 +54,7 @@ junction = "2.0.0"
 windows-sys = { version = "0.60", features = [
   "Win32_Foundation",
   "Win32_Security",
+  "Win32_Storage_FileSystem",
   "Win32_System_JobObjects",
   "Win32_System_Threading",
 ] }

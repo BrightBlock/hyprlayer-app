@@ -1600,14 +1600,12 @@ fn gpui_session() {
         matches!(&it.kind, ItemKind::User { text, attachments, .. }
             if text == "E2E_IMAGE" && attachments.iter().any(|a| a.path == stored))
     });
-    // The server logs attachments as the prompt's "Relevant documents" list, so a fold shows
-    // them as text, as the webview's does; the live card and the log differ there by design.
     let logged = folded.iter().any(|it| {
-        matches!(&it.kind, ItemKind::User { text, .. }
-            if text.starts_with("E2E_IMAGE") && text.contains(&stored))
+        matches!(&it.kind, ItemKind::User { text, attachments, .. }
+            if text == "E2E_IMAGE" && attachments.iter().any(|a| a.path == stored))
     });
     j.guard(
-        "the message carries it, and the log names the stored file",
+        "the message carries it, and the log records the stored file as its attachment",
         sent && carried && logged,
         json!({}),
     );

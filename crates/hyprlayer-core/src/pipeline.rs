@@ -559,6 +559,57 @@ pub fn append_docs(mut prompt: String, attached_docs: &[String]) -> String {
     prompt
 }
 
+pub fn without_appended(prompt: &str, docs: &[String]) -> Option<String> {
+    let block = append_docs(String::new(), docs);
+    let at = prompt.rfind(&block)?;
+    let rest = &prompt[at + block.len()..];
+    (rest.is_empty() || rest.starts_with("\n\n")).then(|| format!("{}{rest}", &prompt[..at]))
+}
+
+pub fn legacy_docs(prompt: &str) -> Option<(String, Vec<&str>)> {
+    let (before, block) = prompt.rsplit_once(DOCS_HEADER.trim_start())?;
+    let text = before
+        .strip_suffix("\n\n")
+        .or_else(|| before.strip_suffix("\r\n\r\n"))?;
+    let block = block
+        .trim_start_matches([' ', '\t', '\r'])
+        .strip_prefix('\n')?;
+    let lines: Vec<&str> = block.split_inclusive('\n').collect();
+    let listed = lines
+        .iter()
+        .position(|line| line.trim().is_empty())
+        .unwrap_or(lines.len());
+    let docs = lines[..listed]
+        .iter()
+        .map(|line| line.trim().strip_prefix('-').map(str::trim))
+        .collect::<Option<Vec<&str>>>()
+        .filter(|docs| !docs.is_empty())?;
+    let rest = lines[listed..].concat();
+    let shown = match rest.trim() {
+        "" => text.to_string(),
+        rest => format!("{text}\n\n{rest}"),
+    };
+    Some((
+        shown,
+        docs.into_iter()
+            .filter(|doc| is_absolute_doc(doc))
+            .collect(),
+    ))
+}
+
+pub fn is_system_prompt(prompt_name: &str) -> bool {
+    prompt_name.starts_with("hyprlayer:")
+}
+
+fn is_absolute_doc(doc: &str) -> bool {
+    let bytes = doc.as_bytes();
+    let drive = bytes.len() > 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/');
+    (doc.starts_with('/') || doc.starts_with("\\\\") || drive) && !doc.chars().any(char::is_control)
+}
+
 /// The `prompt_name` every iteration turn is sent under, so a client can tell it from a typed message.
 pub const GOAL_PROMPT_NAME: &str = "hyprlayer:goal";
 

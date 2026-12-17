@@ -39,6 +39,8 @@ use hyprlayer_core::runtime::agent_control::{AgentIdentity, Cut};
 use hyprlayer_core::runtime::agents::{BundleInstall, BundleReport, BundleStatus};
 use hyprlayer_core::runtime::attachments::{ImportAttachmentRequest, SaveAttachmentRequest};
 use hyprlayer_core::runtime::goals::{DeriveGoalRequest, GoalPatch, StartGoalRequest};
+use hyprlayer_core::runtime::image_scale::ImageFit;
+use hyprlayer_core::runtime::image_scale::ImageHold;
 use hyprlayer_core::runtime::library::{
     CreateDocumentRequest, Document, FrontmatterEdit, RelatedLink,
 };
@@ -61,6 +63,7 @@ use hyprlayer_core::runtime::scripts::{
     RunLifecycleRequest, RunScriptRequest, ScriptOutputRequest, ScriptRuntimeRequest,
     ScriptSettingsRequest, StartedBy, StopScriptRequest,
 };
+use hyprlayer_core::runtime::session_images::SessionImageLookup;
 use hyprlayer_core::runtime::sessions::{ActiveSession, SendContext};
 use hyprlayer_core::runtime::settings_service::{
     CliInstallMethod, CliInstallMethodId, CliUpdateResult,
@@ -109,18 +112,19 @@ use crate::agent_access;
 use crate::events::{Clients, Decoder, TRANSCRIPT_SYNC};
 use crate::rpc::{
     AnnouncedClient, ArchivedWorkstreamView, CreatedProject, Dispatch, PromptContext, RepoAvatar,
-    Request, ResolvedBranchPrefixes, Response, ScriptRefusal, WatchedSession, WorkstreamView,
-    WorktreeFile,
+    Request, ResolvedBranchPrefixes, Response, ScriptRefusal, SessionImage, WatchedSession,
+    WorkstreamView, WorktreeFile,
 };
 use crate::streams::StreamState;
 
 /// What a response frame is encoded from.
-// Transient, like `Response` itself, so boxing it would only add an allocation per call.
-#[expect(clippy::large_enum_variant)]
 pub(crate) enum Answer {
     Response(Response),
-    /// `read_attachment`'s bytes, which go out as base64.
-    Attachment(Vec<u8>),
+    Base64 {
+        envelope: Response,
+        raw: Vec<u8>,
+        hold: Option<ImageHold>,
+    },
 }
 
 pub struct Server {
@@ -198,7 +202,22 @@ impl Server {
                 .attachments()
                 .read(path)
                 .await
-                .map(Answer::Attachment)
+                .map(|raw| Answer::Base64 {
+                    envelope: Response::ReadAttachment(String::new()),
+                    raw,
+                    hold: None,
+                })
+                .wire(),
+            Request::ReadSessionImage {
+                session_id,
+                path,
+                fit,
+            } if self.agent_token().is_none() => self
+                .runtime
+                .session_images()
+                .read(session_id, path, fit)
+                .await
+                .map(image_answer)
                 .wire(),
             body => self.dispatch_checked(body).await.map(Answer::Response),
         }
@@ -2064,6 +2083,38 @@ impl Dispatch for Server {
         Ok(B64.encode(bytes))
     }
 
+    async fn read_session_image(
+        &self,
+        session_id: String,
+        path: String,
+        fit: Option<ImageFit>,
+    ) -> Result<SessionImage, WireError> {
+        let lookup = self
+            .runtime
+            .session_images()
+            .read(session_id, path, fit)
+            .await
+            .wire()?;
+        Ok(match lookup {
+            SessionImageLookup::Found {
+                format,
+                bytes,
+                width,
+                height,
+                ..
+            } => SessionImage::Found {
+                format,
+                data: B64.encode(bytes),
+                width,
+                height,
+            },
+            SessionImageLookup::Missing => SessionImage::Missing,
+            SessionImageLookup::TooLarge { bytes } => SessionImage::TooLarge { bytes },
+            SessionImageLookup::Unsupported => SessionImage::Unsupported,
+            SessionImageLookup::Unreferenced => SessionImage::Unreferenced,
+        })
+    }
+
     async fn set_binary_override(
         &self,
         kind: BinaryKind,
@@ -3486,4 +3537,32 @@ impl Dispatch for Server {
             .await
             .ok_or_else(|| WireError::internal("host stats are not available on this host"))
     }
+}
+
+fn image_answer(lookup: SessionImageLookup) -> Answer {
+    let refusal = match lookup {
+        SessionImageLookup::Found {
+            format,
+            bytes,
+            width,
+            height,
+            hold,
+        } => {
+            return Answer::Base64 {
+                envelope: Response::ReadSessionImage(SessionImage::Found {
+                    format,
+                    data: String::new(),
+                    width,
+                    height,
+                }),
+                raw: bytes,
+                hold: Some(hold),
+            };
+        }
+        SessionImageLookup::Missing => SessionImage::Missing,
+        SessionImageLookup::TooLarge { bytes } => SessionImage::TooLarge { bytes },
+        SessionImageLookup::Unsupported => SessionImage::Unsupported,
+        SessionImageLookup::Unreferenced => SessionImage::Unreferenced,
+    };
+    Answer::Response(Response::ReadSessionImage(refusal))
 }
