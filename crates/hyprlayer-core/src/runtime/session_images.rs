@@ -2,12 +2,13 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 
+use hyprlayer_models::ClientRef;
 use serde_json::Value;
 
 use crate::error::{CoreError, Result};
+use crate::pipeline;
 
 use super::HyprlayerRuntime;
-use super::attachments;
 use super::image_format::ImageFormat;
 use super::image_paths;
 use super::image_scale::{self, DecodeBudget, ImageFit, ImageHold, ScaleError};
@@ -78,11 +79,34 @@ fn resolve(cwd: &str, path: &str) -> PathBuf {
     }
 }
 
-fn attached_in(event: &Value, path: &str) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Reference {
+    Legacy,
+    Recorded,
+}
+
+fn reference_in(event: &Value, path: &str) -> Option<Reference> {
+    let attached = event["attachments"]
+        .as_array()
+        .is_some_and(|docs| docs.iter().any(|doc| doc == path));
+    if attached || names_in(event, path, 0) {
+        return Some(Reference::Recorded);
+    }
+    legacy_attached(event, path).then_some(Reference::Legacy)
+}
+
+fn legacy_attached(event: &Value, path: &str) -> bool {
+    let by_agent = event["author"]["clientId"]
+        .as_str()
+        .is_some_and(|id| id.starts_with(ClientRef::AGENT_PREFIX));
     event["kind"] == "userMessage"
+        && event.get("attachments").is_none()
+        && event["promptName"].is_null()
+        && !by_agent
         && event["text"]
             .as_str()
-            .is_some_and(|text| crate::pipeline::attached_docs(text).any(|doc| doc == path))
+            .and_then(pipeline::legacy_docs)
+            .is_some_and(|(_, docs)| docs.contains(&path))
 }
 
 fn names_in(value: &Value, path: &str, depth: u8) -> bool {
@@ -126,12 +150,65 @@ enum Opened {
     File(File, u64),
 }
 
-fn open_image(path: &Path) -> Opened {
+fn store_dir(worktree: &str) -> Option<PathBuf> {
+    std::fs::canonicalize(Path::new(worktree).join(".hyprlayer").join("attachments")).ok()
+}
+
+fn stored_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() > 9
+        && bytes[..8]
+            .iter()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+        && bytes[8] == b'-'
+}
+
+fn in_store(store: &Path, canonical: &Path) -> bool {
+    canonical.parent() == Some(store)
+        && canonical
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(stored_name)
+}
+
+#[cfg(unix)]
+fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+#[cfg(not(unix))]
+fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    a.len() == b.len()
+        && a.modified().ok() == b.modified().ok()
+        && a.created().ok() == b.created().ok()
+}
+
+#[cfg(unix)]
+fn linked_elsewhere(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.nlink() > 1
+}
+
+#[cfg(not(unix))]
+fn linked_elsewhere(_meta: &std::fs::Metadata) -> bool {
+    false
+}
+
+fn still_at(named: &Path, canonical: &Path, opened: &std::fs::Metadata) -> bool {
+    std::fs::canonicalize(canonical).is_ok_and(|now| now == canonical)
+        && std::fs::symlink_metadata(named).is_ok_and(|now| same_file(&now, opened))
+}
+
+fn open_image(path: &Path, store: Option<&Path>) -> Opened {
     let Ok(canonical) = std::fs::canonicalize(path) else {
         return Opened::Answered(SessionImageLookup::Missing);
     };
     if !has_image_extension(&canonical) {
         return Opened::Answered(SessionImageLookup::Unsupported);
+    }
+    if store.is_some_and(|store| !in_store(store, &canonical)) {
+        return Opened::Answered(SessionImageLookup::Unreferenced);
     }
     let Ok(file) = open_for_read(&canonical) else {
         return Opened::Answered(SessionImageLookup::Missing);
@@ -139,6 +216,12 @@ fn open_image(path: &Path) -> Opened {
     let Ok(meta) = file.metadata() else {
         return Opened::Answered(SessionImageLookup::Missing);
     };
+    if !still_at(path, &canonical, &meta) {
+        return Opened::Answered(SessionImageLookup::Missing);
+    }
+    if store.is_some() && linked_elsewhere(&meta) {
+        return Opened::Answered(SessionImageLookup::Unreferenced);
+    }
     match (meta.file_type().is_file(), meta.len()) {
         (false, _) => Opened::Answered(SessionImageLookup::Unsupported),
         (true, len) if len > MAX_SESSION_IMAGE_BYTES => {
@@ -164,23 +247,37 @@ async fn read_held(file: File, len: u64) -> Result<(File, Vec<u8>)> {
 
 const PERCENT_ESCAPE: &str = "%";
 
-fn named_in_log(db: &crate::store::Db, session_id: &str, path: &str) -> Result<bool> {
-    Ok(named_with(db, session_id, path, needle(path))?
-        || named_with(db, session_id, path, PERCENT_ESCAPE)?)
+fn referenced_in_log(
+    db: &crate::store::Db,
+    session_id: &str,
+    path: &str,
+) -> Result<Option<Reference>> {
+    let by_name = referenced_with(db, session_id, path, needle(path))?;
+    if by_name == Some(Reference::Recorded) {
+        return Ok(by_name);
+    }
+    Ok(by_name.max(referenced_with(db, session_id, path, PERCENT_ESCAPE)?))
 }
 
-fn named_with(db: &crate::store::Db, session_id: &str, path: &str, needle: &str) -> Result<bool> {
+fn referenced_with(
+    db: &crate::store::Db,
+    session_id: &str,
+    path: &str,
+    needle: &str,
+) -> Result<Option<Reference>> {
     let mut after = i64::MIN;
+    let mut found = None;
     loop {
         let page = db.session_log_mentions(session_id, needle, after, LOG_PAGE)?;
-        let named = page.iter().any(|(_, payload)| {
-            serde_json::from_str::<Value>(payload)
-                .is_ok_and(|event| attached_in(&event, path) || names_in(&event, path, 0))
-        });
-        match (named, page.last()) {
-            (true, _) => return Ok(true),
-            (false, Some((seq, _))) if page.len() == LOG_PAGE => after = *seq,
-            _ => return Ok(false),
+        found = page
+            .iter()
+            .filter_map(|(_, payload)| serde_json::from_str::<Value>(payload).ok())
+            .filter_map(|event| reference_in(&event, path))
+            .fold(found, |best, reference| best.max(Some(reference)));
+        match (found, page.last()) {
+            (Some(Reference::Recorded), _) => return Ok(found),
+            (_, Some((seq, _))) if page.len() == LOG_PAGE => after = *seq,
+            _ => return Ok(found),
         }
     }
 }
@@ -196,6 +293,11 @@ impl SessionImageService<'_> {
             return Err(CoreError::RuntimeStopped);
         }
         let db = self.runtime.db.clone();
+        let pending = self
+            .runtime
+            .session_actors
+            .sent_docs
+            .holds(&session_id, &path);
         let opened = blocking(move || {
             let session =
                 db.get_session(&session_id)?
@@ -206,13 +308,22 @@ impl SessionImageService<'_> {
                 return Ok(Opened::Answered(SessionImageLookup::Unsupported));
             }
             let resolved = resolve(&session.cwd, &path);
-            let stored = db
-                .get_workstream(&session.workstream_id)?
-                .is_some_and(|ws| attachments::is_stored_attachment(&ws.worktree_path, &resolved));
-            if !stored && !named_in_log(&db, &session_id, &path)? {
-                return Ok(Opened::Answered(SessionImageLookup::Unreferenced));
-            }
-            Ok(open_image(&resolved))
+            let reference = match pending {
+                true => Some(Reference::Recorded),
+                false => referenced_in_log(&db, &session_id, &path)?,
+            };
+            let store = match reference {
+                None => return Ok(Opened::Answered(SessionImageLookup::Unreferenced)),
+                Some(Reference::Recorded) => None,
+                Some(Reference::Legacy) => match db
+                    .get_workstream(&session.workstream_id)?
+                    .and_then(|ws| store_dir(&ws.worktree_path))
+                {
+                    Some(store) => Some(store),
+                    None => return Ok(Opened::Answered(SessionImageLookup::Unreferenced)),
+                },
+            };
+            Ok(open_image(&resolved, store.as_deref()))
         })
         .await?;
         let (file, len) = match opened {

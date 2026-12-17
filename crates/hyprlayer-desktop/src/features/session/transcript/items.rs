@@ -293,11 +293,12 @@ impl Transcript {
                     .child(attachments(&files, &[], cx)),
             );
         }
-        let shown: Vec<String> = images
-            .into_iter()
-            .map(|a| a.path.clone())
-            .chain(super::images::sent_with(&user.text))
-            .collect();
+        let shown = super::images::deduped(
+            images
+                .into_iter()
+                .map(|a| a.path.clone())
+                .chain(super::images::in_text(&user.text)),
+        );
         let fit_within = self.images.bubble_fit();
         let cards = self.image_cards(id, &shown, false, fit_within, cx);
         let measure = cards

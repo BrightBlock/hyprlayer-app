@@ -414,6 +414,7 @@ impl SessionService<'_> {
         client_message_id: Option<&str>,
         ctx: SendContext,
     ) -> Result<()> {
+        plain_docs(attached_docs)?;
         let op = self.op_lock(session_id).await;
         let guard = op.lock().await;
 
@@ -460,6 +461,12 @@ impl SessionService<'_> {
         {
             return Ok(());
         }
+        self.runtime.session_actors.sent_docs.record(
+            session_id,
+            nonce.as_deref().or(client_message_id),
+            &prompt,
+            attached_docs,
+        );
         // A failure from here keeps the reservation: the driver broadcast its UserMessage first.
         let sent = driver.send_user_turn(
             &prompt,
@@ -1683,6 +1690,7 @@ impl SessionService<'_> {
             parent_session_id: _,
         } = request;
 
+        plain_docs(&attached_docs)?;
         let harness = harness.unwrap_or_default();
         let first_input = Some(input.trim().to_string()).filter(|t| !t.is_empty());
         let bodies = self.action_prompt_bodies(stage, &workstream).await;
@@ -1735,6 +1743,12 @@ impl SessionService<'_> {
             })
             .await?
         };
+        self.runtime.session_actors.sent_docs.record(
+            &session.id,
+            Some(&client_message_id),
+            &wire_prompt,
+            &attached_docs,
+        );
         // Before the launch: its identity's depth is read from the link.
         if let Some((terminal_id, depth)) = parent_terminal {
             self.runtime.agent_links.link(
@@ -1925,6 +1939,7 @@ impl SessionService<'_> {
             prompt_name: first.prompt_name.clone(),
             client_message_id: Some(first.client_message_id.clone()),
             author: None,
+            attachments: Vec::new(),
         };
         let ingress = self.runtime.session_actors.ingress(&first.session_id).await;
         let mut sent = ingress.send(prompt.clone()).await.is_ok();
@@ -3047,6 +3062,13 @@ fn failed_start(reason: &str) -> SessionEvent {
 
 /// No init, and the start ended failed: no failed exit means a harness is still coming up with
 /// the prompt, as in a restart before its init.
+fn plain_docs(docs: &[String]) -> Result<()> {
+    match docs.iter().find(|doc| doc.chars().any(char::is_control)) {
+        Some(doc) => Err(CoreError::InvalidPath { path: doc.clone() }),
+        None => Ok(()),
+    }
+}
+
 fn owes_first_turn(log: &[SessionLogEntry]) -> bool {
     if log
         .iter()

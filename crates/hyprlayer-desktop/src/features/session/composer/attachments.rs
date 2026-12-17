@@ -19,10 +19,6 @@ use super::menus::Popup;
 
 const CLIPBOARD_IMAGE: &str = "pasted-image.png";
 const THUMB_SOURCE_MAX: u64 = (TRANSFER_MEMORY_MB as u64) << 20;
-const IMAGE_EXTENSIONS: [&str; 12] = [
-    "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "heic", "heif", "tiff", "tif", "avif",
-];
-
 #[derive(Clone)]
 enum ThumbSource {
     Local(PathBuf),
@@ -232,6 +228,13 @@ impl Composer {
         for path in paths {
             let shown = path.display().to_string();
             let name = base_name(&shown).to_string();
+            if shown.chars().any(char::is_control) {
+                self.error = Some(crate::error::UiError::local(format!(
+                    "Can't attach {}: its name has a line break or another control character.",
+                    name.escape_debug()
+                )));
+                continue;
+            }
             if !is_image(&path) {
                 self.attachments.push(Attachment {
                     path: shown,
@@ -320,9 +323,7 @@ impl Composer {
 }
 
 fn is_image(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| IMAGE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+    AttachmentKind::of(&path.to_string_lossy()) == AttachmentKind::Image
 }
 
 fn png_bytes(image: &Image, svg: gpui::SvgRenderer) -> Option<Vec<u8>> {

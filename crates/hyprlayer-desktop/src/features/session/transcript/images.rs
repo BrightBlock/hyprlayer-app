@@ -14,7 +14,6 @@ use gpui::{
     div, img, linear_color_stop, linear_gradient, px,
 };
 use gpui_component::tooltip::Tooltip;
-use hyprlayer_core::pipeline;
 use hyprlayer_core::runtime::image_paths;
 use hyprlayer_core::runtime::image_scale::{ImageFit, ScaleError};
 use hyprlayer_proto::WireError;
@@ -234,14 +233,6 @@ impl Images {
 
 pub(super) const BUBBLE_SHARE: f32 = 0.85;
 const BUBBLE_INSET: f32 = 30.;
-
-pub(super) fn sent_with(text: &str) -> Vec<String> {
-    pipeline::attached_docs(text)
-        .filter(|doc| image_paths::is_image_path(doc))
-        .map(str::to_string)
-        .chain(in_text(pipeline::without_docs(text)))
-        .collect()
-}
 
 pub(super) fn in_text(text: &str) -> Vec<String> {
     image_paths::in_text(text)

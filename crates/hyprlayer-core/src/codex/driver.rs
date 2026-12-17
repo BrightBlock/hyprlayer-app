@@ -418,6 +418,7 @@ impl CodexDriver {
             prompt_name: prompt_name.map(str::to_string),
             client_message_id: client_message_id.map(str::to_string),
             author: None,
+            attachments: Vec::new(),
         };
         let running = self
             .state

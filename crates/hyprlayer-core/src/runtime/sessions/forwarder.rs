@@ -21,6 +21,7 @@ use crate::store::{
 
 use super::delivery::{INGRESS_CAPACITY, LiveAttachment, SessionAttachment, SessionDelivery};
 use super::glance::{GlanceFold, Glances};
+use super::sent_docs::SentDocs;
 use super::service::blocking;
 use super::workflow_bridge::{self, WorkflowChannel};
 
@@ -342,6 +343,7 @@ fn actor_gone() -> CoreError {
 
 pub(crate) const ACTOR_IDLE: Duration = Duration::from_secs(60);
 
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn spawn(
     session_id: String,
     db: Arc<Db>,
@@ -350,6 +352,7 @@ pub(crate) fn spawn(
     server_stopping: Arc<AtomicBool>,
     reaper: mpsc::UnboundedSender<String>,
     glances: Glances,
+    sent_docs: SentDocs,
 ) -> ActorHandle {
     let (ingress_tx, ingress_rx) = mpsc::channel(INGRESS_CAPACITY);
     let (control_tx, control_rx) = mpsc::unbounded_channel();
@@ -364,6 +367,7 @@ pub(crate) fn spawn(
             ingress_sender,
             reaper,
             glances,
+            sent_docs,
         )
         .await;
         state.publish_glance();
@@ -516,6 +520,7 @@ struct ActorState {
     reaper: mpsc::UnboundedSender<String>,
     glance: GlanceFold,
     glances: Glances,
+    sent_docs: SentDocs,
 }
 
 /// The glance folded over the whole log; an unreadable log folds as empty.
@@ -554,6 +559,7 @@ impl ActorState {
         ingress_sender: mpsc::Sender<SessionEvent>,
         reaper: mpsc::UnboundedSender<String>,
         glances: Glances,
+        sent_docs: SentDocs,
     ) -> Self {
         let glance = read_glance(&db, &session_id).await;
         let sid = session_id.clone();
@@ -615,6 +621,7 @@ impl ActorState {
             reaper,
             glance,
             glances,
+            sent_docs,
         }
     }
 
@@ -1109,10 +1116,19 @@ impl ActorState {
         let was_working = self.in_turn;
         let author = self.author_for(&event);
         if let SessionEvent::UserMessage {
-            author: stamped, ..
+            author: stamped,
+            attachments,
+            text,
+            client_message_id,
+            ..
         } = &mut event
         {
             *stamped = author.clone();
+            if attachments.is_empty() {
+                *attachments =
+                    self.sent_docs
+                        .take(&self.session_id, client_message_id.as_deref(), text);
+            }
         }
         let resumed = self.settles_last_ask(&event);
         let turn_kind = event.turn_kind();

@@ -902,6 +902,7 @@ impl Db {
                 prompt_name: turn.prompt_name,
                 client_message_id: Some(turn.client_message_id),
                 author: None,
+                attachments: Vec::new(),
             });
             self.append_failed_start(id, prompt, reason)?;
         }

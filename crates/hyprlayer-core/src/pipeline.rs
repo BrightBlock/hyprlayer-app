@@ -559,18 +559,27 @@ pub fn append_docs(mut prompt: String, attached_docs: &[String]) -> String {
     prompt
 }
 
-pub fn attached_docs(prompt: &str) -> impl Iterator<Item = &str> {
-    prompt
-        .rsplit_once(DOCS_HEADER)
-        .map_or("", |(_, docs)| docs)
-        .lines()
-        .filter_map(|line| line.strip_prefix("- "))
+pub fn without_appended<'a>(prompt: &'a str, docs: &[String]) -> Option<&'a str> {
+    prompt.strip_suffix(append_docs(String::new(), docs).as_str())
 }
 
-pub fn without_docs(prompt: &str) -> &str {
-    prompt
-        .rsplit_once(DOCS_HEADER)
-        .map_or(prompt, |(text, _)| text)
+pub fn legacy_docs(prompt: &str) -> Option<(&str, Vec<&str>)> {
+    let (text, block) = prompt.rsplit_once(DOCS_HEADER)?;
+    let docs = block
+        .strip_prefix('\n')?
+        .split('\n')
+        .map(|line| line.strip_prefix("- ").filter(|doc| is_absolute_doc(doc)))
+        .collect::<Option<Vec<&str>>>()?;
+    Some((text, docs))
+}
+
+fn is_absolute_doc(doc: &str) -> bool {
+    let bytes = doc.as_bytes();
+    let drive = bytes.len() > 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/');
+    (doc.starts_with('/') || doc.starts_with("\\\\") || drive) && !doc.chars().any(char::is_control)
 }
 
 /// The `prompt_name` every iteration turn is sent under, so a client can tell it from a typed message.
