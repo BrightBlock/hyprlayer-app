@@ -472,11 +472,11 @@ impl Discover {
                         .cursor_pointer()
                         .map(|el| {
                             if active {
-                                el.bg(t.panel_2)
+                                el.bg(t.surface_2)
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(t.ink)
                             } else {
-                                el.text_color(t.ink_dim).hover(move |s| s.bg(t.panel_2))
+                                el.text_color(t.ink_dim).hover(move |s| s.bg(t.surface_2))
                             }
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {

@@ -24,6 +24,7 @@ impl Mode {
 #[derive(Clone, Copy, Debug)]
 pub struct Tokens {
     pub surface: Hsla,
+    pub surface_2: Hsla,
     pub panel: Hsla,
     pub panel_2: Hsla,
     pub edge: Hsla,
@@ -170,6 +171,7 @@ impl Tokens {
     pub fn dark() -> Self {
         Self {
             surface: c(0x111113),
+            surface_2: c(0x222226),
             panel: c(0x18181b),
             panel_2: c(0x222226),
             edge: c(0x2c2c31),
@@ -216,6 +218,7 @@ impl Tokens {
     pub fn light() -> Self {
         Self {
             surface: c(0xf7f7f7),
+            surface_2: c(0xe9e9e9),
             panel: c(0xffffff),
             panel_2: c(0xf5f5f5),
             edge: c(0xe9e9e9),
@@ -428,6 +431,7 @@ impl Tokens {
         let stages = Stages::of(if light { Mode::Light } else { Mode::Dark });
         Self {
             surface: rgb3(p.surface),
+            surface_2: rgb3(p.panel_2),
             panel: rgb3(p.panel),
             panel_2: rgb3(p.panel_2),
             edge: rgb3(p.edge),

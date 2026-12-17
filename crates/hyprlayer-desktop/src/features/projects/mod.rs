@@ -288,7 +288,7 @@ fn rail_slot<E: IntoElement>(
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .bg(t.panel_2)
+        .bg(t.surface_2)
         .text_color(t.ink_dim)
         .on_hover(move |on, _, cx| {
             let _ = sidebar.update(cx, |this, cx| this.hover_tile(&key, *on, cx));

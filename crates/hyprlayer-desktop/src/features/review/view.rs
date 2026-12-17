@@ -794,7 +794,7 @@ impl ReviewTab {
                 .overflow_y_scroll()
                 .border_b_1()
                 .border_color(t.edge)
-                .bg(t.panel_2.opacity(0.4))
+                .bg(t.surface_2.opacity(0.4))
                 .px(zpx(16.))
                 .pt(zpx(10.))
                 .pb(zpx(12.))
