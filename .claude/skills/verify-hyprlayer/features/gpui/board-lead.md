@@ -10,7 +10,7 @@ $C sh $R 'env -i $(cat <gc>/<lead sid>/agent-env) /opt/hl/hyprlayer-server mcp' 
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"spawn_agent","arguments":{"prompt":"hi","title":"watched","stage":"general","harness":"claude","workstream_id":"<ws>"}}}
 EOF
 ```
-`crates/hyprlayer-e2e/src/flows/gpui_lead_ask.rs` drives the same calls. The sweep needs agent access at Full ([settings.md](settings.md#agent-access)).
+`crates/hyprlayer-e2e/tests/gpui_lead_ask.rs` drives the same calls. With `"harness":"claude"` the child is a chat, which the stub finishes at once; leave `harness` out (with the multiplexer on, a PTY child) or `touch <gc>/hold` first to keep a child busy for the [Lead's drawer](#lead-chat-agent-drawer-531). The sweep needs agent access at Full ([settings.md](settings.md#agent-access)).
 
 ## Board page
 - **Drive.** `click projects:<path>`, then `board-view-triage|board|table`.
@@ -83,7 +83,7 @@ EOF
 - **Reach.** `gh`.
 
 ## Lead dock and ask bar
-- **Drive.** On a git project's board the dock shows before the Lead starts. `click lead-dock-input`, `type`, then `key enter` or `click lead-ask-send`.
+- **Drive.** On a git project's board the dock shows before the Lead starts. `click lead-dock-input`, then one `key` per character (`space` for a space), then `key enter` or `click lead-ask-send`. `type` and `paste` answer `no session is open` here and in the expanded dock's `composer:input`: the bridge reaches only a tab's composer. `shift-;` types `;`, so keep `:` out of a typed prompt.
 - **Pass.** `state.shell.lead` has `sending:true`, then `ask:""`. `session` gets an id, the dock opens (`dock:"open"`), and `reply` holds `counter is 1`.
 - **Visual.** Send stays disabled while sending. The collapsed header shows the latest reply and its age.
 - **Reach.** here.
@@ -95,11 +95,20 @@ EOF
   - Queue: `$C rpc $R add_lead_queue_item '{"project_path":"<p>","title":"t","summary":"s"}'`.
   - Remote Control: `lead-dock-remote`, then `lead-dock-open` and `lead-dock-copy` under record.
 - **Pass.**
-  - Dock: `dock` goes `growing`, `open`, `shrinking`, `closed`. `chat` holds the rows and `width` rises 80.
+  - Dock: `dock` goes `growing`, `open`, `shrinking`, `closed`. `chat` holds the rows (only the rows since #531; the drawer is `drawer`) and `width` rises 80.
   - Panel: `queue` lists the item as `lead-queue:<id>`, `running` lists `lead-running:<ws>`, and `host.cores > 0` with `lead-host:cpu|memory|swap`.
   - Remote Control: `remoteUrl` is set and `state.effects` gets the open or copy.
 - **Visual.** It slides over the board, and a spinner shows until the chat loads. Meters stay inside the panel at 2x.
 - **Reach.** here. The queue's move and remove buttons have no id.
+
+## Lead chat agent drawer (#531)
+- **Drive.** Start the Lead, then have it spawn a child that stays busy:
+  - A real claude Lead (shared): ask it to call `spawn_agent` once with the workstream id, a title and a prompt that runs `sleep 150`.
+  - The stub Lead: the MCP heredoc above as the Lead, with a held chat child or a PTY child kept working (`hold` typed into PTY_CLAUDE, [terminal.md](terminal.md)).
+  - Then `lead-dock-expand`, `drawer:strip`, `drawer:minimize`, `drawer:strip`, `drawer:row:0`.
+- **Pass.** `state.shell.lead.drawer` (the expanded chat's `composer.drawer`, `null` until it has a row) reads `{agents:"1 agent", rows:[{title, workstream:<child's workstream title>, harness, step, ask:null, timed:true}]}` within seconds of the spawn. `expanded` follows the strip and minimize, and `drawer:row:0` is painted only while expanded. The row's click routes to the child's workstream with its tab open (`state.shell.route.workstream`, the tab's title in `state.shell.tabs`). A child of a replaced Lead row still counts; a finished one drops out.
+- **Visual.** Expanded, an "Agents N running" panel sits directly above the Lead's composer with the title, workstream, harness, step and a timer per row; it doesn't cover the send button.
+- **Reach.** here with the stub. A real Lead calling `spawn_agent` itself is shared.
 
 ## Restart Lead (#443)
 - **Drive.** `lead-dock-expand`, then `lead-dock-panel-restart`. For a busy Lead: `touch <gc>/<lead sid>/hold`, send, click Restart, then `touch <gc>/release`.

@@ -70,24 +70,57 @@ Start a session from the UI (an Agent tab, then type and Enter), or with `$C rpc
 ## Composer, `/` menu and mode
 - **Drive.**
   - The `/` menu: type `/`, then `escape`, `enter`, or `composer:suggestion:<n>`. `/model`, `/effort` and `/permissions` open the status bar's menu. `/vim` is refused.
-  - Mode, before the start: `composer:mode`, then `composer:mode:<stage>`.
+  - Mode, before the start: `composer:mode`, then `composer:mode:<stage>` (`general|research|plan|implement|validate`). The tab badge `tab-mode:<tab>:<stage>` in `ids` names the mode; the composer dump has no stage, only `modeCursor` while the menu is open.
+  - Mode after the start (#528): `composer:mode` still opens the menu, read-only, with the footer `composer:mode:locked`. A row click changes nothing.
+  - Mode tooltip (#528): hover another id, then `hover composer:mode` and wait about 1 s.
   - Clear: `composer:clear` or `ctrl-shift-k`. On a live session, confirm with `clear-context-confirm`.
 - **Pass.**
   - The menu: `composer.menu` is `{kind, query, active, rows}`, and the controls open `state.shell.controls.open`.
   - `/vim`: `composer.error` is `/vim only works in the Claude Code terminal UI.`
   - Clear: gives a new session, or an unstarted one.
-- **Visual.** The menu floats above the box, and its rows aren't clipped by the transcript. The clear dialog is size Md.
-- **Reach.** here.
+  - Mode: after the pick, `tab-mode:<tab>:<stage>` follows it. Started: `composer:mode:locked` is painted, and after `composer:mode:plan` then `escape` the badge is unchanged.
+  - Tooltip: one `tooltip:<Label>. <purpose>. <rules>` id, before and after the start. A claude General chat reads `tooltip:General. Open chat outside the spec flow. Asks before edits and commands`; Research reads `tooltip:Research. Maps how the code works today into a research doc. Edits files; asks before commands; never pushes`. The rules follow the harness: codex's sandbox, and OpenCode's own permission settings.
+- **Visual.** The menu floats above the box, and its rows aren't clipped by the transcript. The clear dialog is size Md. The mode menu is 288 px wide with a purpose line under each mode; started, the other modes are greyed and the footer reads "A chat keeps its mode once it starts. Start a new chat to switch." The tooltip has a bold label, the purpose, then the rules muted.
+- **Reach.** here. Another harness's rules string needs codex or opencode (shared).
 
 ## Attachments and doc chips
 - **Drive.**
   - Files: `{"op":"pick","path":…}` first, then `composer:attach` and `composer:attach:files`.
-  - Drop: `{"op":"drop","id":"composer:input","paths":[…]}`.
-  - Paste: `clipboard {image}`, then `paste`.
+  - Drop: `{"op":"drop","id":"composer:input","paths":[…]}`. An image is copied in; any other file attaches by path. Name one `Screenshot <date> at <time>.png` to cover a path with spaces.
+  - Paste: `{"op":"clipboard","image":"<abs png>"}` (answers `images: 1`), then `paste` (answers `attached: true`). Any format is re-encoded to PNG.
   - Library: `composer:attach:library` opens the docs browser (`ws-docs-row:<id>`, `ws-docs-attach:<id>`; size X2). It shows on a git project only.
   - Docs: `attach_workstream_doc` adds `doc-chip:<path>`, removed with `doc-detach:<path>`.
-- **Pass.** `composer.attachments`, `composer.docs` and `composer.library.rows[].attached`. The sent row lists the attachments.
+- **Pass.** `composer.attachments` (`[{path, name, kind}]`, under `state.shell.tabs…view.composer` on an unstarted tab), `composer.docs` and `composer.library.rows[].attached`.
+  - Images (#535): a pasted image is stored as `<worktree>/.hyprlayer/attachments/<8hex>-pasted-image.png`, a dropped one as `<8hex>-<its name>`, both `kind: "image"`. A PNG or JPEG paints the tray thumbnail `attachment-thumb:<stored path>`; a GIF or WebP gets an icon.
+  - Sent: the user row reads `… [N attached]`. One image paints `image:<row>:<stored>#preview`, two or more `gallery:<row>` with a `#thumb` each, and `session.images[]` has each stored path `shown` at its own size.
+- **Visual.** A 22 px thumbnail at the start of each tray chip. The remove buttons (`composer:attachment:<n>:remove`) sit together after the last chip, not beside their own (older than #535).
+- **Reach.** here: the stub takes images too. A real claude reading them is shared.
+
+## Images in the transcript (#535)
+- **Drive.** Make a reply name an image: the stub's `script` with an assistant line such as `Here: ![s](/abs/shot.png)`, or ask a real claude to repeat an absolute path. A path is picked up as an absolute bare path, a markdown image (relative allowed), or a finished `Read` of an image file; not inside a code fence or a URL. Extensions png, jpg, jpeg, gif, webp. A path with spaces needs quotes or a `Screenshot `/`CleanShot `-style name.
+  - Card: `image:<row>:<path>`, its `#toggle` (minimise), `#preview` (opens the lightbox) and `#external` (Open externally, under record).
+  - Gallery (two or more paths in a row): `gallery:<row>`, `gallery:<row>#toggle`, and `image:<row>:<path>#thumb` per image.
+  - Lightbox: `image-lightbox`, `image-lightbox-prev|next` (more than one image), `image-lightbox-external`; `key left|right` step, `escape` closes.
+- **Pass.** `state.session.images[]` is `{path, state: shown|failed|loading, width, height, reason, label, fullFailure, minimized, cached}` for each path near the view; `imageLightbox` is `{index, count}` or `null`; `imageStrips["gallery:<row>"]` has `{scrolled, overflow}`; `imageCache` (also top-level `state.imageCache`) has `{bytes, budget, peak, entries, pinned, evicted, refused, multiFrame}`. A path the session never named reads `unreferenced`.
+- **Visual.** A card's preview fits 560×320 at the image's ratio and is never scaled up. Gallery thumbnails are 96 px tall. The lightbox is size X4.
+- **Reach.** here. `crates/hyprlayer-e2e/tests/gpui_session_images.rs` is the scenario.
+
+## Image failure chips (#535)
+- **Drive.** Name a file over 10 MiB (`cp` a PNG, `truncate -s 11534336`), a `.webp`, or a path that doesn't exist. Click the chip (`image:<row>:<path>`).
+- **Pass.**
+  - Too large: `{state:"failed", reason:"tooLarge", label:"Image too large to preview (11.5 MB)"}` (decimal MB). No `#external`, and a click leaves `imageRetries`, `effects` and `imageLightbox` unchanged.
+  - Can't preview: `reason:"unsupported"`, label "Can't preview this kind of image" (every WebP, a wrong magic number, an unknown extension).
+  - Missing: `reason:"missing"`, "File not found". Create the file and click: `imageRetries` rises and the image shows.
+- **Visual.** A one-line chip with an image glyph, the path in mono and the label muted. A user message that names the path gets the same chip.
 - **Reach.** here.
+
+## Sent images across a restart (#535)
+- **Drive.** Send a pasted and a dropped image. Then:
+  1. `{"op":"quit"}`, relaunch the client, open the workstream and `key ctrl-home`.
+  2. `kill -9` the server's own pid and serve it again; wait for `connected`.
+  3. Quit and relaunch the client again, so its image cache is empty and the new server must serve the images from the session log.
+- **Pass.** After each step, `state.session.id` is the same, the sent row's `gallery:<row>` (or `#preview`) is painted, and every stored path in `session.images` is `shown`. The log carries them in `UserMessage.attachments`; `sent_docs` is in memory only.
+- **Reach.** here, in socket mode: SKILL.md has the server kill and `serve`.
 
 ## History, drafts and kept unsent
 - **Drive.**
@@ -104,10 +137,10 @@ Start a session from the UI (an Agent tab, then type and Enter), or with `$C rpc
 
 ## Activity, background tasks and the subagent drawer
 - **Drive.** Control `ask` leaves a Task running. Click `composer:background`, `drawer:row:<n>` and `drawer:minimize`.
-- **Pass.** `composer.activity`, `composer.background` (labels), and `composer.drawer` (`agents`, `rows[].title`, `rows[].workstream`, `expanded`). `rows[].workstream` names a child's workstream when it isn't the drawer's own.
-- **Lead.** The Lead's chat, on its page and in the dock, carries the same drawer: every working or waiting agent spawned by any Lead row of the project, PTY or chat. The dock's copy is `state.shell.lead.drawer`. A row opens that agent's tab in its workstream.
-- **Visual.** The background list is a 288 px float. The drawer sits above the composer without covering the send button.
-- **Reach.** here.
+  - The drawer: `drawer:strip` expands it, `drawer:minimize` folds it, `drawer:row:<n>` opens a child's tab or toggles a run's detail (`drawer:detail:<n>`), and `drawer:answer:<n>` shows on a row that needs you.
+- **Pass.** `composer.activity`, `composer.background` (labels), and `composer.drawer`, absent while it has no rows: `{expanded, agents:"N agent(s)", needsYou, ticker:"<title> · <step>", rows:[{title, workstream, harness, step, ask, open, timed}]}`. `rows[].workstream` names a child's workstream when it isn't the drawer's own.
+- **Visual.** The background list is a 288 px float. The drawer sits above the composer without covering the send button: its bottom is at or above `composer:input`'s top.
+- **Reach.** here. The Lead's copy is [board-lead.md](board-lead.md#lead-chat-agent-drawer-531).
 
 ## Handoff banner
 - **Drive.** Control `usage` at `130000 200000`, send, then `handoff:action` or `handoff:dismiss`.
