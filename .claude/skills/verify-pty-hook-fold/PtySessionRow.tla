@@ -26,7 +26,7 @@ CONSTANTS
 Claude == Engine = "claude"
 Sess == 1..MaxSess
 Tag == 0..MaxSess
-MaxResumes == 3   \* MAX_PTY_RESUMES, resume.rs:34
+MaxResumes == 3   \* MAX_PTY_RESUMES, resume.rs:36
 Rec(w, p, r, t, c) == [working |-> w, psid |-> p, reply |-> r, tasks |-> t, ctx |-> c]
 
 VARIABLES
@@ -77,7 +77,7 @@ AgentReady == Async \/ pipe = <<>>
 Emit(hs) == Len(pipe) + Len(hs) <= MaxPipe /\ pipe' = pipe \o hs
 H(e, s) == [ev |-> e, s |-> s]
 
-(* ---------------- save_entry and next_saved, pty_agents.rs:1171, :1275 ---------------- *)
+(* ---------------- save_entry and next_saved, pty_agents.rs:1551, :1680 ---------------- *)
 
 \* What a change leaves the row: an Idle agent still owed its nudge, or one Starting or
 \* Exited, keeps the stored turn. The session id falls back to the stored one (next_saved's
@@ -111,7 +111,7 @@ Write ==
   /\ UNCHANGED <<alive, sess, began, turn, owed, up, live, st, psid, reply, tasks, ctx, nudge, saved,
                  pipe, side, cutSess, begun, lastSess, resumedSess, verdict, turns, restarts>>
 
-(* ---------------- apply and fold, pty_agents.rs:707, :1425 ---------------- *)
+(* ---------------- apply and fold, pty_agents.rs:1058, :1871 ---------------- *)
 
 \* A claude hook on UserPromptSubmit, PostToolUse or Stop starts a transcript read of its own
 \* transcript_path, tagged with the session the hook names (signal_session); it lands only
@@ -153,13 +153,13 @@ Deliver ==
   /\ UNCHANGED <<alive, sess, began, turn, owed, up, live, row, resumes, cutSess, lastSess, resumedSess,
                  verdict, turns, restarts>>
 
-\* read_claude_tasks (:981): the task list, only while the entry is in the session it read for.
+\* read_claude_tasks (:1346): the task list, only while the entry is in the session it read for.
 \* read_rollout: codex's context, only while the entry is in the session it read for.
 \* report_status: claude's statusLine names its session and context. stale_report drops one
 \* naming another session than the hooks set; with no session yet, it sets it.
-\* codex's app-server, codex_remote.rs notified (:440): tokenUsage lands only for the thread the
-\* remote follows (`ours`, :455), here the entry's session. thread/started for a thread in place
-\* of the one it follows (replaced_by, :108) is thread_started (pty_agents.rs:801): apply with a
+\* codex's app-server, codex_remote.rs notified (:493): tokenUsage lands only for the thread the
+\* remote follows (`ours`, :581), here the entry's session. thread/started for a thread in place
+\* of the one it follows (replaced_by, :129) is thread_started (pty_agents.rs:1166): apply with a
 \* bare SessionStart, so fold's new-session clear and no read.
 Land ==
   /\ up /\ live
@@ -198,7 +198,7 @@ Unchanged_server == UNCHANGED <<up, live, st, psid, reply, tasks, ctx, nudge, sa
                                 resumes, cutSess, begun, lastSess, resumedSess, verdict, restarts>>
 
 \* claude starts its session at launch. codex (0.174) fires SessionStart only with a session's
-\* first prompt (spawn.rs:1675), at launch, on a resume and after /new.
+\* first prompt (spawn.rs:1698), at launch, on a resume and after /new.
 Boot ==
   /\ Claude /\ AgentReady /\ alive /\ ~began
   /\ Emit(<<H("SessionStart", sess)>>)
@@ -211,7 +211,7 @@ PromptHooks ==
   ELSE <<H("UserPromptSubmit", sess)>>
 
 \* A prompt: the person's, or the restart nudge (send_first_prompt) once the agent reads Idle,
-\* or for codex after a quiet spell while still Starting (spawn.rs:1675).
+\* or for codex after a quiet spell while still Starting (spawn.rs:1698).
 Prompt ==
   /\ AgentReady /\ alive /\ (began \/ ~Claude) /\ turn = "idle" /\ turns < MaxTurns
   /\ (nudge => st = "Idle" \/ (~Claude /\ st = "Starting"))
@@ -261,8 +261,8 @@ Usage ==
 
 (* ---------------- stop, crash, restart and resume ---------------- *)
 
-\* shutdown, runtime/mod.rs:754: server_stopping saves every entry and flushes the writer (:267),
-\* then the PTYs are killed; their exits keep the rows (release, :431). A crash loses the
+\* shutdown, runtime/mod.rs:774: server_stopping saves every entry and flushes the writer (:361),
+\* then the PTYs are killed; their exits keep the rows (release, :555). A crash loses the
 \* writer's queue. Either way the agent dies with the server, and hooks in flight are lost.
 Down(graceful) ==
   /\ up /\ restarts < MaxRestarts
@@ -290,9 +290,9 @@ Down(graceful) ==
   /\ restarts' = restarts + 1 /\ verdict' = "none"
   /\ UNCHANGED <<sess, began, turn, owed, st, psid, reply, tasks, ctx, nudge, saved, turns, begun>>
 
-\* resume_after_restart → resume_pty → restart_skip (resume.rs:72): a row that was mid-turn,
-\* with a conversation, under MAX_PTY_RESUMES, resumes its turn; an idle one comes back. relaunch (:260) bumps resumes
-\* (record_pty_resume), launches `--resume <row's session>`, and terminals.rs:696-732 seeds the
+\* resume_after_restart → resume_pty → restart_skip (resume.rs:74): a row that was mid-turn,
+\* with a conversation, under MAX_PTY_RESUMES, resumes its turn; an idle one comes back. relaunch (:269) bumps resumes
+\* (record_pty_resume), launches `--resume <row's session>`, and terminals.rs:705-792 seeds the
 \* entry from the row with the nudge owed. A codex with its app-server follows the thread it
 \* resumes (CodexRemote::resume), and learns when the TUI has loaded it; an embedded one's
 \* server watches its screen for the composer (terminals.rs → watch_codex_tui).

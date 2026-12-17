@@ -105,7 +105,7 @@ When one of these is fixed in the code, change the model to match, run
 Run this from the repo root:
 
 ```sh
-git diff --stat b1e24dfde9fc76f40b9d8eeb0de6b93bc0dba30b -- \
+git diff --stat f3de2861d23e1671af4b5c23021049bd8b4fe085 -- \
   crates/hyprlayer-proto/src/lib.rs \
   crates/hyprlayer-proto/src/frame.rs \
   crates/hyprlayer-server/src/client.rs \
@@ -129,7 +129,7 @@ client counts `lost` does move them.
 | Model action | Code (at the sync commit) |
 |---|---|
 | `Batch` | `credit_batch` in `RpcClient`'s hello handling, client.rs:243 (`stream_window / 4`, at least 1, only with `flow_control`) |
-| `Window`, `Announced` | `STREAM_WINDOW`, proto lib.rs:167; the server's hello, server lib.rs:783; `spawn_stream`'s `Credit::new(window)`, streams.rs:1239 |
+| `Window`, `Announced` | `STREAM_WINDOW`, proto lib.rs:173; the server's hello, server lib.rs:783; `spawn_stream`'s `Credit::new(window)`, streams.rs:1239 |
 | `SrvRespond` | `streams.reserve` then `push_frame_written`, server lib.rs:1034–1039 |
 | `SrvSpawn` | `spawn_stream`, streams.rs:1225 (the `Reserved { cancelled: true }` check at 1250, under the registry lock) |
 | `SrvReady` | `StreamTx::ready`, streams.rs:515 (`credit.available()`: at least 1 byte) |
@@ -215,4 +215,4 @@ is wrong: fix the action, re-run, and say what you changed.
    forward only after you have read the covered code at the new commit and
    confirmed the models describe it.
 
-Last confirmed against: `b1e24dfde9fc76f40b9d8eeb0de6b93bc0dba30b`.
+Last confirmed against: `f3de2861d23e1671af4b5c23021049bd8b4fe085`.

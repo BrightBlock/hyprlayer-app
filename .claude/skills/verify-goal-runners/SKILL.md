@@ -111,7 +111,7 @@ When one of these is fixed in the code, change the model to match, run
 Run this from the repo root:
 
 ```sh
-git diff --stat 9d36afc67ae2ea3f0f98ef9081369675aa1bbe77 -- \
+git diff --stat f3de2861d23e1671af4b5c23021049bd8b4fe085 -- \
   crates/hyprlayer-core/src/runtime/goals/mod.rs \
   crates/hyprlayer-core/src/runtime/sessions/goal_loop.rs \
   crates/hyprlayer-core/src/runtime/sessions/wake.rs
@@ -125,21 +125,21 @@ check commands, prompts, spend arithmetic or `decide_boundary`'s order beyond
 
 | Model action | Code (at the sync commit) |
 |---|---|
-| `Spawn` | `GoalRunners::spawn`, goals/mod.rs:389 (no-op on a live runner; chain after a finishing one) |
+| `Spawn` | `GoalRunners::spawn`, goals/mod.rs:385 (no-op on a live runner; chain after a finishing one) |
 | `RunnerChain` | the `earlier.changed()` wait in `spawn`'s task |
-| `RunnerOpen` | `Run::open`, goal_loop.rs:670 (under `transitions`: marks finishing and exits when status ≠ running); `run` (638) concludes a `control_request` straight after |
-| `RunnerResume` | `Run::resume`, goal_loop.rs:780 |
-| `RunnerApply` | `apply`/`request_pause`, goal_loop.rs:1606/1626, from `drain_controls` (1587) or the selects in `working` (1091) and `check` (1463) |
-| `RunnerToGate`, `RunnerGate` | `boundary` (886) → `gate` (920; ends at `max_iterations`) → `send` (1024) |
-| `RunnerTurnEnds` | `after` (1215) → `close_iteration(.., Some(Checking))`, goal_loop.rs:1232 |
-| `RunnerJudge` | `judge` (1305) → `decide_boundary` → `follow` |
-| `RunnerFinishing` … `RunnerWrite` | `conclude`, goal_loop.rs:1704 (`finishing`, `transition`, read `control_request`, write; the write clears it) |
-| `RunnerLift`, `RunnerExit` | `lift_cap` (1725); `Registration::drop`, goals/mod.rs:370 |
-| `Pause*` | `GoalService::pause` (708) → `try_pause` (1065; writes `control_request` on `Delivered`), `wait_exit` (453) |
-| `Stop*` | `stop` (757) → `end` (1051) → `try_end` (1100; writes `control_request` on `Delivered`) |
-| `Resume*` | `GoalService::resume` (723), `running_again` (303) |
-| `Restart` | server exit + `stop_all`; `spawn_after_restart` (wake.rs:29, from runtime/mod.rs:527) runs the `Srv*` steps, then the waker's (`held::sweep_after_restart` after them, and the PTY agents' `resume_after_restart` beside them, are not modeled) |
-| `Srv*` | `resume_running` (474) → `resume_one` (515) |
+| `RunnerOpen` | `Run::open`, goal_loop.rs:656 (under `transitions`: marks finishing and exits when status ≠ running); `run` (624) concludes a `control_request` straight after |
+| `RunnerResume` | `Run::resume`, goal_loop.rs:766 |
+| `RunnerApply` | `apply`/`request_pause`, goal_loop.rs:1592/1612, from `drain_controls` (1573) or the selects in `working` (1077) and `check` (1449) |
+| `RunnerToGate`, `RunnerGate` | `boundary` (872) → `gate` (906; ends at `max_iterations`) → `send` (1010) |
+| `RunnerTurnEnds` | `after` (1201) → `close_iteration(.., Some(Checking))`, goal_loop.rs:1218 |
+| `RunnerJudge` | `judge` (1291) → `decide_boundary` → `follow` |
+| `RunnerFinishing` … `RunnerWrite` | `conclude`, goal_loop.rs:1690 (`finishing`, `transition`, read `control_request`, write; the write clears it) |
+| `RunnerLift`, `RunnerExit` | `lift_cap` (1711); `Registration::drop`, goals/mod.rs:366 |
+| `Pause*` | `GoalService::pause` (704) → `try_pause` (1061; writes `control_request` on `Delivered`), `wait_exit` (449) |
+| `Stop*` | `stop` (753) → `end` (1047) → `try_end` (1096; writes `control_request` on `Delivered`) |
+| `Resume*` | `GoalService::resume` (719), `running_again` (299) |
+| `Restart` | server exit + `stop_all`; `spawn_after_restart` (wake.rs:29, from runtime/mod.rs:530) runs the `Srv*` steps, then the waker's (`held::sweep_after_restart` after them, and the PTY agents' `resume_after_restart` beside them, are not modeled) |
+| `Srv*` | `resume_running` (470) → `resume_one` (511) |
 | `WakerCheck`, `WakerWake` | `wake::check`, wake.rs:159–167 (skips a running goal's session); `wake_one` (197; skips a session a person stopped, wake.rs:207, and records the wake before sending it, 220) |
 
 Granularity: an action is one step only where the code makes it one. That means
@@ -188,4 +188,4 @@ what you changed.
    forward only after you have read the covered code at the new commit and
    confirmed the model describes it.
 
-Last confirmed against: `9d36afc67ae2ea3f0f98ef9081369675aa1bbe77`.
+Last confirmed against: `f3de2861d23e1671af4b5c23021049bd8b4fe085`.

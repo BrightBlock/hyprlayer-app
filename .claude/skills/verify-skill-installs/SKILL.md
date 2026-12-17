@@ -97,7 +97,7 @@ that rule's lines in `expected.txt` to `PASS`.
 Run this from the repo root:
 
 ```sh
-git diff --stat 9d36afc67ae2ea3f0f98ef9081369675aa1bbe77 -- \
+git diff --stat f3de2861d23e1671af4b5c23021049bd8b4fe085 -- \
   crates/hyprlayer-core/src/skill_sources/install.rs \
   crates/hyprlayer-core/src/skill_sources/layout.rs \
   crates/hyprlayer-core/src/skill_sources/lock.rs \
@@ -168,4 +168,4 @@ the way a new call does. Fix the action, re-run, and say what you changed.
    after you have read the covered code at the new commit and confirmed the model
    describes it.
 
-Last confirmed against: `9d36afc67ae2ea3f0f98ef9081369675aa1bbe77`.
+Last confirmed against: `f3de2861d23e1671af4b5c23021049bd8b4fe085`.

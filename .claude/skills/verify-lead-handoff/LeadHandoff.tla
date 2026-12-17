@@ -48,7 +48,7 @@ vars == <<rows, harness, archived, pstopped, live, convo, recs, holder, setting,
 Max(S) == CHOOSE x \in S : \A y \in S : y <= x
 Existing == 1..rows
 
-(* lead_successor, lead_handoffs.rs:106: the latest unreverted handoff from r, to the chain's end.
+(* lead_successor, lead_handoffs.rs:118: the latest unreverted handoff from r, to the chain's end.
    The to_session of a later handoff is always a newer row, so the latest seq is the highest. *)
 Hop(r) == LET tos == {t \in Rows : <<r, t>> \in recs} IN IF tos = {} THEN 0 ELSE Max(tos)
 RECURSIVE ChainEnd(_, _)
@@ -58,19 +58,19 @@ Successor(r) == IF Hop(r) = 0 THEN 0 ELSE ChainEnd(r, MaxRows)
 (* lead_replacement, lead_handoffs.rs:71: only a person-stopped Lead has been replaced. *)
 Replacement(r) == IF pstopped[r] THEN Successor(r) ELSE 0
 
-(* newest_lead, leads.rs:669 (through sitting_lead, :592): the Lead row with the latest
+(* newest_lead, leads.rs:739 (through sitting_lead, :656): the Lead row with the latest
    started_at that is neither archived nor in replaced_leads (lead_handoffs.rs:79, the rows
    lead_replacement names a successor for). started_at is now_ms() at insert
-   (store/sessions.rs:383), so the latest is the highest row. seat_any drops the replaced
+   (store/sessions.rs:385), so the latest is the highest row. seat_any drops the replaced
    filter, as the code before it did. *)
 NewestLead ==
   LET open == {r \in Existing : ~archived[r] /\ (Design = "seat_any" \/ Replacement(r) = 0)} IN
   IF open = {} THEN 0 ELSE Max(open)
 
-(* lead_holds, lead_handoffs.rs:93 *)
+(* lead_holds, lead_handoffs.rs:105 *)
 Holds(r) == \E k \in Kids : holder[k] = r
 
-(* archived_lead, leads.rs:599: the newest archived, unreplaced Lead that holds something.
+(* archived_lead, leads.rs:663: the newest archived, unreplaced Lead that holds something.
    no_adopt takes over from nobody, as the code before it did. *)
 Adoptee ==
   LET holding == {r \in Existing : archived[r] /\ Replacement(r) = 0 /\ Holds(r)} IN
@@ -84,11 +84,11 @@ Stop(f, r) == IF r = 0 THEN f ELSE [f EXCEPT ![r] = FALSE]
 StopOnFailure(f, k) == IF Design = "no_retire" THEN f ELSE Stop(f, k)
 
 (* A row that runs has been given what was held for it: held::resend at a relaunch
-   (sessions/held.rs), deliver_held_notices after a takeover (leads.rs:431). *)
+   (sessions/held.rs), deliver_held_notices after a takeover (leads.rs:430). *)
 Given(r) == held \ {r}
 
 (* Whatever a Lead holds moves to another row with it, in one write (move_holdings,
-   lead_handoffs.rs:183, which moves hyprlayer's held_messages too). *)
+   lead_handoffs.rs:195, which moves hyprlayer's held_messages too). *)
 MoveAll(f, t) ==
   /\ holder' = IF Design = "no_move" THEN holder
                ELSE [k \in Kids |-> IF holder[k] = f THEN t ELSE holder[k]]
@@ -112,14 +112,14 @@ Init ==
   /\ held = {}
   /\ lastEngine = "none" /\ unasked = FALSE /\ lost = FALSE
 
-(* deliver_lead, leads.rs:339, entered under the project's Lead lock (lock_lead, :505)
+(* deliver_lead, leads.rs:338, entered under the project's Lead lock (lock_lead, :504)
    with previous = p, from a person's send into row k (0 for message_lead). *)
 Deliver(p, k) ==
   IF p # 0 /\ harness[p] # setting /\ NeverRan(p) /\ Design # "from_unlaunched"
   THEN
-    (* :359 a Lead that never ran is no handoff source: retire (:563) archives it and takes
+    (* :358 a Lead that never ran is no handoff source: retire (:562) archives it and takes
        back the handoff that seated it (retire_unlaunched_lead, lead_handoffs.rs:49, one
-       transaction), then the seat is read again (:367). from_unlaunched skips this, as the
+       transaction), then the seat is read again (:366). from_unlaunched skips this, as the
        code before it did. *)
     LET back == {f \in Existing : <<f, p>> \in recs} IN
     /\ archived' = [archived EXCEPT ![p] = TRUE]
@@ -131,8 +131,8 @@ Deliver(p, k) ==
     /\ UNCHANGED <<rows, harness, live, convo, prev, new, lastEngine, unasked, lost>>
   ELSE IF p # 0 /\ harness[p] = setting
   THEN
-    (* :369 the previous Lead is on the configured engine: it is relaunched if it has
-       exited (resume: true clears person_stopped, sessions/service.rs:2325) and sent the
+    (* :368 the previous Lead is on the configured engine: it is relaunched if it has
+       exited (resume: true clears person_stopped, sessions/service.rs:2371) and sent the
        message; then send_session_message stops the row it was sent into unless that row
        is the one that sits (:315). *)
     \/ /\ live' = Stop([live EXCEPT ![p] = TRUE], IF k = p THEN 0 ELSE k)
@@ -149,11 +149,11 @@ Deliver(p, k) ==
        /\ UNCHANGED <<rows, harness, archived, pstopped, convo, recs, holder, held,
                       new, lastEngine, unasked, lost>>
   ELSE
-    (* :390 prepare_start_with inserts a new Lead row on the configured engine. It takes
+    (* :389 prepare_start_with inserts a new Lead row on the configured engine. It takes
        over from the previous Lead, or with none sitting from the archived Lead that still
-       holds something (:384). insert_started_session (store/sessions.rs:451) writes the
+       holds something (:383). insert_started_session (store/sessions.rs:453) writes the
        row, marks it lead, marks the old Lead person-stopped and moves what it holds, in
-       one transaction (take_over, lead_handoffs.rs:139). split_start writes the row first
+       one transaction (take_over, lead_handoffs.rs:151). split_start writes the row first
        and the handoff after two awaits, as the code before it did. *)
     LET from == IF p # 0 THEN p ELSE Adoptee
         n == rows + 1 IN
@@ -177,14 +177,14 @@ MessageLead ==
   /\ Deliver(NewestLead, 0)
   /\ UNCHANGED <<setting, changes, crashes, wake>>
 
-(* After a retire, deliver_lead goes on with the Lead that sits now (:367). *)
+(* After a retire, deliver_lead goes on with the Lead that sits now (:366). *)
 Redeliver ==
   /\ pc = "retired"
   /\ Deliver(NewestLead, kill)
   /\ UNCHANGED <<setting, changes, crashes, wake>>
 
 (* A client resumes a Lead row to send into it (ResumeSession, hyprlayer-server
-   streams.rs:961, resume: true clears person_stopped, sessions/service.rs:2325). *)
+   streams.rs:961, resume: true clears person_stopped, sessions/service.rs:2371). *)
 PersonResumes(r) ==
   /\ Resumes /\ pc = "idle" /\ r \in Existing
   /\ live' = [live EXCEPT ![r] = TRUE]
@@ -195,9 +195,9 @@ PersonResumes(r) ==
   /\ UNCHANGED <<rows, harness, archived, recs, holder, setting, changes, crashes,
                  wake, prev, new, lastEngine, unasked, lost>>
 
-(* A person's Restart of the Lead that sits: restart_lead (leads.rs:472) under the Lead lock
-   (:473) and the row's op lock. An exited row resumes on its own engine, whatever the
-   setting says (resume_exited_lead, :439): the launch clears person_stopped and resends its
+(* A person's Restart of the Lead that sits: restart_lead (leads.rs:471) under the Lead lock
+   (:472) and the row's op lock. An exited row resumes on its own engine, whatever the
+   setting says (resume_exited_lead, :438): the launch clears person_stopped and resends its
    held reports (sessions/service.rs launch_driver). A running one relaunches in place, a
    stutter step. Under Resumes, the other person-resume gesture. *)
 RestartLead ==
@@ -227,7 +227,7 @@ PersonSends ==
           /\ UNCHANGED <<rows, harness, archived, live, convo, recs, holder, held, new,
                          kill, lastEngine, unasked, lost>>
         [] switching -> Deliver(sitting, 0)                            \* :290
-        (* :326 a plain send, which unarchives the row (sessions/service.rs:428). *)
+        (* :325 a plain send, which unarchives the row (sessions/service.rs:434). *)
         [] OTHER ->
           /\ archived' = [archived EXCEPT ![r] = FALSE]
           /\ lastEngine' = harness[r]
@@ -259,8 +259,8 @@ MoveHoldings ==
   /\ UNCHANGED <<rows, harness, archived, pstopped, live, convo, setting, changes,
                  crashes, wake, prev, new, kill, lastEngine, unasked, lost>>
 
-(* :420 launch_and_converse succeeds; :427 the previous Lead is stopped (keep_from leaves
-   it running) and the new one is given what was held for it (:431); send_session_message
+(* :419 launch_and_converse succeeds; :426 the previous Lead is stopped (keep_from leaves
+   it running) and the new one is given what was held for it (:430); send_session_message
    stops the row the person sent into (:315). *)
 Launched ==
   /\ pc = "launching"
@@ -273,8 +273,8 @@ Launched ==
   /\ UNCHANGED <<rows, harness, archived, pstopped, recs, holder, setting, changes,
                  crashes, wake, unasked, lost>>
 
-(* :420 the launch fails with the server up. Without a handoff nothing is undone (:433),
-   and send_session_message stops row k (:315). With one, retire (:424 -> :563) archives
+(* :419 the launch fails with the server up. Without a handoff nothing is undone (:432),
+   and send_session_message stops row k (:315). With one, retire (:423 -> :562) archives
    the new row and takes the handoff back in one transaction. split_start archives first
    and takes back in a second write, as the code before it did. *)
 LaunchFailed ==
@@ -307,7 +307,7 @@ TakeBack ==
                  lastEngine, unasked, lost>>
 
 (* The server dies at any await. Every harness dies with it, the Lead lock and the
-   in-flight deliver_lead are gone, and settle_stale_sessions (store/sessions.rs:826)
+   in-flight deliver_lead are gone, and settle_stale_sessions (store/sessions.rs:828)
    queues a wake for each row that was mid-turn: any live one may have been. *)
 Crash ==
   /\ Crashes /\ crashes < MaxCrashes
@@ -336,14 +336,14 @@ ChangeSetting(h) ==
   /\ UNCHANGED <<rows, harness, archived, pstopped, live, convo, recs, holder, held,
                  crashes, wake, pc, prev, new, kill, lastEngine, unasked, lost>>
 
-(* A Lead's harness exits, or an agent stops it (kill_session, hyprlayer-server dispatch.rs:1852). *)
+(* A Lead's harness exits, or an agent stops it (kill_session, hyprlayer-server dispatch.rs:1863). *)
 LeadExits(r) ==
   /\ live[r]
   /\ live' = [live EXCEPT ![r] = FALSE]
   /\ UNCHANGED <<rows, harness, archived, pstopped, convo, recs, holder, held, setting,
                  changes, crashes, wake, pc, prev, new, kill, lastEngine, unasked, lost>>
 
-(* A person stops a Lead: stop_by_person (sessions/service.rs:698) sets person_stopped. *)
+(* A person stops a Lead: stop_by_person (sessions/service.rs:718) sets person_stopped. *)
 PersonStops(r) ==
   /\ live[r]
   /\ live' = [live EXCEPT ![r] = FALSE]
@@ -351,9 +351,9 @@ PersonStops(r) ==
   /\ UNCHANGED <<rows, harness, archived, convo, recs, holder, held, setting, changes,
                  crashes, wake, pc, prev, new, kill, lastEngine, unasked, lost>>
 
-(* set_archived (sessions/service.rs:856), for a person (dispatch) or an agent (MCP
-   archive_agent). No Lead lock. A starting row is working (store/sessions.rs:397) and a
-   running Lead is refused (:864); archive_live drops that refusal, as the code before it did. *)
+(* set_archived (sessions/service.rs:876), for a person (dispatch) or an agent (MCP
+   archive_agent). No Lead lock. A starting row is working (store/sessions.rs:391) and a
+   running Lead is refused (:884); archive_live drops that refusal, as the code before it did. *)
 Archive(r) ==
   /\ Archives /\ r \in Existing /\ ~archived[r]
   /\ (Design = "archive_live" \/ ~live[r])
@@ -362,8 +362,8 @@ Archive(r) ==
   /\ UNCHANGED <<rows, harness, pstopped, live, convo, recs, holder, held, setting, changes,
                  crashes, wake, pc, prev, new, kill, lastEngine, unasked, lost>>
 
-(* A live Lead starts an agent or a worktree: hold_lead_seat (leads.rs:514) takes the Lead
-   lock and refuses only a Lead with a lead_replacement (:528). *)
+(* A live Lead starts an agent or a worktree: hold_lead_seat (leads.rs:513) takes the Lead
+   lock and refuses only a Lead with a lead_replacement (:527). *)
 LeadSpawns(r, k) ==
   /\ pc = "idle" /\ live[r] /\ holder[k] = 0
   /\ Replacement(r) = 0
@@ -371,15 +371,33 @@ LeadSpawns(r, k) ==
   /\ UNCHANGED <<rows, harness, archived, pstopped, live, convo, recs, held, setting, changes,
                  crashes, wake, pc, prev, new, kill, lastEngine, unasked, lost>>
 
-(* A child reports to its spawner (Waiter::run, agent_control/wake.rs:944): after the Lead
-   lock (:962), to the lead_replacement if there is one (:971), else to its own exited Lead,
-   which revive_with (:1356 -> revive_session, agent_control/spawn.rs:536) relaunches unless
-   it is archived, has no conversation, or a person stopped it. Then keep_notice (:896)
-   holds the report for the Lead's next relaunch, or for whoever takes over from it;
-   drop_stopped throws it away when a person stopped the Lead, as the code before it did. *)
+(* lead_heir, leads.rs:605: who hears in place of Lead row h. The lead_replacement if there
+   is one; else nobody for the Lead that sits or one that runs; else the Lead that sits
+   (lead_seat, :620, through sitting_lead), which is nobody when none sits. *)
+Heir(h) ==
+  IF Replacement(h) # 0 THEN Replacement(h)
+  ELSE IF h = NewestLead \/ live[h] THEN 0
+  ELSE NewestLead
+
+(* A notice forwarded to an heir runs its own Waiter, which asks lead_heir again
+   (forward_to, agent_control/wake.rs:1027 -> notify_spawner_guarded): the end of a handoff
+   chain has no replacement, and the Lead that sits has no heir, so two hops reach the row
+   that hears. *)
+Hearer(h) ==
+  LET a == Heir(h) IN
+  IF a = 0 THEN h ELSE IF Heir(a) = 0 THEN a ELSE Heir(a)
+
+(* A child reports to its spawner (Waiter::run, agent_control/wake.rs:952): after the Lead
+   lock (:976), to its Hearer (successor, :985 -> lead_heir), which revive_with (:1396 ->
+   revive_session, agent_control/spawn.rs:541) relaunches when it has exited, unless it is
+   archived, has no conversation, or a person stopped it. Then keep_notice (:902) holds the
+   report for the Lead's next relaunch, or for whoever takes over from it; drop_stopped throws it away when a person stopped the Lead, as the code
+   before it did. The heir the notice resolved when it was raised (hearer,
+   agent_control/notices.rs:914) is left out: the Waiter resolves it again under the Lead
+   lock, and while holdings follow the seat both name the row that holds the child. *)
 ChildReports(k) ==
   /\ pc = "idle" /\ holder[k] # 0
-  /\ LET t == IF Replacement(holder[k]) # 0 THEN Replacement(holder[k]) ELSE holder[k] IN
+  /\ LET t == Hearer(holder[k]) IN
      /\ ~live[t]
      /\ IF ~archived[t] /\ convo[t] /\ ~pstopped[t]
         THEN /\ live' = [live EXCEPT ![t] = TRUE]
