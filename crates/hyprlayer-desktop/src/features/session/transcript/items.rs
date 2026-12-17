@@ -296,7 +296,7 @@ impl Transcript {
         let shown: Vec<String> = images
             .into_iter()
             .map(|a| a.path.clone())
-            .chain(super::images::in_text(&user.text))
+            .chain(super::images::sent_with(&user.text))
             .collect();
         if let Some(cards) = self.image_cards(id, &shown, false, cx) {
             bubble = bubble.child(div().w_full().child(cards));

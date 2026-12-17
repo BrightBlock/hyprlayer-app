@@ -559,6 +559,20 @@ pub fn append_docs(mut prompt: String, attached_docs: &[String]) -> String {
     prompt
 }
 
+pub fn attached_docs(prompt: &str) -> impl Iterator<Item = &str> {
+    prompt
+        .rsplit_once(DOCS_HEADER)
+        .map_or("", |(_, docs)| docs)
+        .lines()
+        .filter_map(|line| line.strip_prefix("- "))
+}
+
+pub fn without_docs(prompt: &str) -> &str {
+    prompt
+        .rsplit_once(DOCS_HEADER)
+        .map_or(prompt, |(text, _)| text)
+}
+
 /// The `prompt_name` every iteration turn is sent under, so a client can tell it from a typed message.
 pub const GOAL_PROMPT_NAME: &str = "hyprlayer:goal";
 

@@ -112,6 +112,10 @@ fn validate_attachment_path(worktrees: &[String], path: &Path) -> Result<PathBuf
     Ok(canonical)
 }
 
+pub(crate) fn is_stored_attachment(worktree: &str, path: &Path) -> bool {
+    validate_attachment_path(&[worktree.to_string()], path).is_ok()
+}
+
 fn read_attachment_bytes(worktrees: &[String], path: &Path) -> Result<Vec<u8>> {
     let validated = validate_attachment_path(worktrees, path)?;
     let meta = std::fs::metadata(&validated).map_err(|e| io_context("stat attachment", e))?;

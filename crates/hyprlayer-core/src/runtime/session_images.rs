@@ -7,6 +7,7 @@ use serde_json::Value;
 use crate::error::{CoreError, Result};
 
 use super::HyprlayerRuntime;
+use super::attachments;
 use super::image_format::ImageFormat;
 use super::image_paths;
 use super::image_scale::{self, DecodeBudget, ImageFit, ImageHold, ScaleError};
@@ -75,6 +76,13 @@ fn resolve(cwd: &str, path: &str) -> PathBuf {
     } else {
         Path::new(cwd).join(given)
     }
+}
+
+fn attached_in(event: &Value, path: &str) -> bool {
+    event["kind"] == "userMessage"
+        && event["text"]
+            .as_str()
+            .is_some_and(|text| crate::pipeline::attached_docs(text).any(|doc| doc == path))
 }
 
 fn names_in(value: &Value, path: &str, depth: u8) -> bool {
@@ -166,7 +174,8 @@ fn named_with(db: &crate::store::Db, session_id: &str, path: &str, needle: &str)
     loop {
         let page = db.session_log_mentions(session_id, needle, after, LOG_PAGE)?;
         let named = page.iter().any(|(_, payload)| {
-            serde_json::from_str::<Value>(payload).is_ok_and(|event| names_in(&event, path, 0))
+            serde_json::from_str::<Value>(payload)
+                .is_ok_and(|event| attached_in(&event, path) || names_in(&event, path, 0))
         });
         match (named, page.last()) {
             (true, _) => return Ok(true),
@@ -196,11 +205,14 @@ impl SessionImageService<'_> {
             if path.is_empty() || !has_image_extension(Path::new(&path)) {
                 return Ok(Opened::Answered(SessionImageLookup::Unsupported));
             }
-            let named = named_in_log(&db, &session_id, &path)?;
-            if !named {
+            let resolved = resolve(&session.cwd, &path);
+            let stored = db
+                .get_workstream(&session.workstream_id)?
+                .is_some_and(|ws| attachments::is_stored_attachment(&ws.worktree_path, &resolved));
+            if !stored && !named_in_log(&db, &session_id, &path)? {
                 return Ok(Opened::Answered(SessionImageLookup::Unreferenced));
             }
-            Ok(open_image(&resolve(&session.cwd, &path)))
+            Ok(open_image(&resolved))
         })
         .await?;
         let (file, len) = match opened {

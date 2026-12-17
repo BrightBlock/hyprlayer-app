@@ -457,6 +457,42 @@ fn gpui_session_images() {
         json!({ "attached": attached, "shown": sent_shown, "ownSize": own_size }),
     );
 
+    j.step("an image dropped under a macOS screenshot name shows inline in its sent message, and again after the app restarts");
+    let screenshot = shots.join("Screenshot 2026-12-16 at 10.32.45 AM.png");
+    std::fs::write(&screenshot, SHOT).expect("write the dropped screenshot");
+    shell.click("composer:input");
+    let drop = shell.ask(json!({ "op": "drop", "id": "composer:input", "paths": [screenshot] }));
+    let (attached, d) = shell.wait(SETTLE, |d| {
+        d["session"]["composer"]["attachments"]
+            .as_array()
+            .is_some_and(|a| a.len() == 1)
+    });
+    let stored = d["session"]["composer"]["attachments"][0]["path"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    shell.click("composer:input");
+    shell.type_text("E2E_DROPPED");
+    shell.key("enter");
+    let shown_in_sent = |d: &Value| {
+        image(d, &stored)["state"] == "shown"
+            && row_of(d, "user", "E2E_DROPPED")
+                .is_some_and(|row| painted(d, &format!("image:{row}:{stored}#preview")))
+    };
+    let (sent_shown, _) = shell.wait(SETTLE, shown_in_sent);
+    shell.quit();
+    let mut shell = Shell::open_with(&io, &sandbox, "proxy-2", None);
+    shell.resize(1400., 1800.);
+    shell.wait(SETTLE, |d| painted(d, &project_row));
+    shell.click(&project_row);
+    let reopened = shell.open_session(&ws, &session.id, SETTLE);
+    let (restored, _) = shell.wait(SETTLE, shown_in_sent);
+    j.guard(
+        "the dropped screenshot is read by the server for its own message, before and after a restart folds the session from its log",
+        drop["ok"] == true && attached && sent_shown && reopened && restored,
+        json!({ "attached": attached, "shown": sent_shown, "reopened": reopened, "restored": restored }),
+    );
+
     j.step("the server refuses an image the session never named");
     let answer =
         io.handle()

@@ -215,6 +215,21 @@
       "guards": [
         {
           "evidence": {
+            "attached": true,
+            "reopened": true,
+            "restored": true,
+            "shown": true
+          },
+          "guard": "the dropped screenshot is read by the server for its own message, before and after a restart folds the session from its log",
+          "ok": true
+        }
+      ],
+      "step": "an image dropped under a macOS screenshot name shows inline in its sent message, and again after the app restarts"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "refused": true
           },
           "guard": "read_session_image answers unreferenced for a path absent from the session's log",
