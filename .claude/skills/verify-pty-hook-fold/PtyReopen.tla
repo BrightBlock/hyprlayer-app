@@ -155,20 +155,22 @@ Down ==
   /\ desk' = [at |-> "idle", sess |-> 0] /\ restarts' = restarts + 1
   /\ UNCHANGED <<row, cur, replies, tab, exited, silent, told, closed, clicks, crestarts>>
 
-\* resume_after_restart reads every stored row once a client is back.
+\* resume_after_restart reads every stored row once, as the server starts (resume.rs:768), and
+\* drops the exited ones there (:770); it waits for a client, then resumes the rest one at a time.
 Up ==
   /\ ~up /\ up' = TRUE
-  /\ pending' = {t \in Terms : row[t].has}
+  /\ pending' = {t \in Terms : row[t].has /\ ~(SkipsExited /\ row[t].ex)}
   /\ UNCHANGED <<proc, row, lock, held, cur, replies, tab, desk, exited, silent, told, closed, restarts, clicks,
                  crestarts>>
 
-\* resume_pty takes the terminal's resume lock and reads its row (stored); a row gone (a closed
-\* tab, a superseded agent) brings back nothing. Before the fix only a turn cut short came back,
+\* resume_pty takes the terminal's resume lock and reads its row (stored, resume.rs:166); a row gone (a closed
+\* tab, a superseded agent) brings back nothing. Neither stored nor restart_skip reads the row's
+\* exited flag: only the pass's first read did (Up). Before the fix only a turn cut short came back,
 \* and this model's agent is idle when the server stops (PtySessionRow covers the cut turn).
 ServerReads(t) ==
   /\ up /\ t \in pending /\ Free(t)
   /\ pending' = pending \ {t}
-  /\ IF row[t].has /\ ~proc[t] /\ ~IdleStays /\ ~(SkipsExited /\ row[t].ex)
+  /\ IF row[t].has /\ ~proc[t] /\ ~IdleStays
      THEN lock' = [lock EXCEPT ![t] = "srv"] /\ held' = [held EXCEPT ![t] = row[t]]
      ELSE UNCHANGED <<lock, held>>
   /\ UNCHANGED <<up, proc, row, cur, replies, tab, desk, exited, silent, told, closed, restarts, clicks,
@@ -179,7 +181,7 @@ ServerReads(t) ==
 \* the server can't find on disk, before RowResumes, started fresh with no reply.
 ServerLaunches(t) ==
   /\ up /\ lock[t] = "srv"
-  /\ LET launched == IF Unseen /\ ~RowResumes THEN Row(Fresh, 0) ELSE held[t]
+  /\ LET launched == IF Unseen /\ ~RowResumes THEN Row(Fresh, 0) ELSE [held[t] EXCEPT !.ex = FALSE]
      IN /\ row' = [row EXCEPT ![t] = launched]
         /\ tab' = IF tab.term = t THEN [tab EXCEPT !.sess = launched.sess] ELSE tab
   /\ proc' = [proc EXCEPT ![t] = TRUE]

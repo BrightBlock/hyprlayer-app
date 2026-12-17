@@ -91,7 +91,7 @@ FAIL seat_any-archive NoUnaskedHandoff
 PASS seat_any-archive OneLiveLead
 FAIL seat_any-archive HoldingsFollowSeat
 FAIL seat_any-archive SeatedLeadHolds
-PASS seat_any-archive ReportsKept
+FAIL seat_any-archive ReportsKept
 FAIL seat_any-archive IncidentUnreachable
 PASS split_start-crash TypeOK
 PASS split_start-crash NoUnaskedHandoff

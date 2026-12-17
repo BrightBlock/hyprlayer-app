@@ -2,6 +2,7 @@ interface Vars {
   procs: number;
   dying: boolean;
   row: string;
+  exited: boolean;
   working: boolean;
   tasks: boolean;
   resumes: number;
@@ -13,7 +14,8 @@ export const title = "Resuming a PTY agent after server restarts";
 
 export const state = (v: Vars) => {
   const live = v.procs === 0 ? "no process" : v.procs === 1 ? "one process" : `${v.procs} processes`;
-  const row = v.row === "stored" ? (v.working ? "stored mid-turn" : v.tasks ? "stored waiting on background tasks" : "stored idle") : "no row";
+  const kept = v.working ? "stored mid-turn" : v.tasks ? "stored waiting on background tasks" : "stored idle";
+  const row = v.row === "stored" ? (v.exited ? `${kept}, marked exited` : kept) : "no row";
   const lock = v.lock === "none" ? "" : `, ${v.lock} holds the lock`;
   const held = v.dying ? ", an ended codex still holds the conversation" : "";
   const ws = v.archived ? ", workstream archived" : "";
@@ -29,7 +31,7 @@ const labels: Record<string, string> = {
   FinishTurn: "the agent finishes its turn",
   TaskStart: "the turn starts a background task",
   TaskDone: "the background task stops",
-  ExitsOnItsOwn: "the agent exits while the server runs",
+  ExitsOnItsOwn: "the agent exits while the server runs, and its row is marked exited",
   Dies: "the ended codex exits and lets go of the conversation",
   Restart: "the server restarts",
   PassCheck: "the startup pass looks at the row",
@@ -50,7 +52,7 @@ const labels: Record<string, string> = {
   UserEnd: "the Restart ends the running agent",
   UserLaunch: "the Restart relaunches it in place",
   Close: "you close the tab",
-  Archive: "you archive the workstream",
+  Archive: "you archive the workstream, which stops its agents and drops their rows",
 };
 
 export const step = (action: string) => labels[action] ?? action;
