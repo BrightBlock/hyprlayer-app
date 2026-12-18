@@ -1910,9 +1910,6 @@ impl Navigation {
     }
 
     fn on_cycle_stage(&mut self, _: &WsCycleStage, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.route.item().map(str::to_string) else {
-            return;
-        };
         // Only an agent tab with no session yet picks its stage.
         let fresh = self
             .current_tabs()
@@ -1920,8 +1917,9 @@ impl Navigation {
             .is_some_and(|tab| {
                 tab.spec.kind == crate::tabs::tree::SESSION && tab.spec.key.is_none()
             });
-        if fresh {
-            self.cycle_stage(&id, window, cx);
+        match self.route.item().map(str::to_string).filter(|_| fresh) {
+            Some(id) => self.cycle_stage(&id, window, cx),
+            None => cx.propagate(),
         }
     }
 

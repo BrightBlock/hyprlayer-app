@@ -337,6 +337,24 @@ fn gpui_session_images() {
         json!({ "opened": opened_at, "arrows": arrows, "prev": prev, "next": next, "left": back, "right": forward, "closed": gallery_closed }),
     );
 
+    j.step("Shift-Tab from a thumbnail moves to the one before it, and from the first one leaves the thumbnails");
+    shell.key("shift-tab");
+    shell.key("enter");
+    let to_first = shell.wait(SETTLE, |d| at(d, 0)).0;
+    shell.key("escape");
+    let first_closed = shell.wait(SETTLE, |d| !painted(d, "image-lightbox")).0;
+    shell.key("shift-tab");
+    shell.key("tab");
+    shell.key("enter");
+    let left_and_back = shell.wait(SETTLE, |d| at(d, 0)).0;
+    shell.key("escape");
+    let back_closed = shell.wait(SETTLE, |d| !painted(d, "image-lightbox")).0;
+    j.guard(
+        "after Escape returns focus to thumbnail 2, Shift-Tab and Enter open thumbnail 1; Shift-Tab from thumbnail 1 leaves the strip, so Tab and Enter open thumbnail 1 again",
+        to_first && first_closed && left_and_back && back_closed,
+        json!({ "toFirst": to_first, "firstClosed": first_closed, "leftAndBack": left_and_back, "backClosed": back_closed }),
+    );
+
     j.step("an image too large to preview says so, offers no Open externally, and a click does nothing");
     let huge_chip = format!("image:{huge_row}:{huge}");
     let (too_large, d) = shell.wait(SETTLE, |d| {
