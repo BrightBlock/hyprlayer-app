@@ -285,7 +285,53 @@ fn gpui_thoughts_sync() {
         open,
         json!({ "card": open }),
     );
+
+    j.step("the Library page shows the same failure on arrival, without syncing");
+    let message = status_sync(&d)["error"].clone();
+    shell.hover("board-blank-lede");
+    shell.click("rail-library");
+    let (arrived, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["page"] == json!("library") && sync(d)["tone"] == json!("bad")
+    });
+    j.guard(
+        "the page's button reads sync failed with the icon's message and remedy",
+        arrived
+            && sync(&d)["label"] == json!("sync failed")
+            && sync(&d)["syncing"] == json!(false)
+            && sync(&d)["error"] == message,
+        json!({ "sync": shown(sync(&d)), "tone": sync(&d)["tone"], "same": sync(&d)["error"] == message }),
+    );
+    shell.hover("library-sync");
+    let (open, _) = shell.wait(SETTLE, |d| {
+        painted(d, "library-sync-card") && painted(d, "library-sync-retry")
+    });
+    j.guard(
+        "hovering it opens the failure card with a retry",
+        open,
+        json!({ "card": open }),
+    );
+
+    j.step("a retry that lands clears the failure on both surfaces");
     std::fs::remove_file(remote.join("hooks").join("pre-receive")).expect("stop refusing pushes");
+    shell.click("library-sync-retry");
+    let (cleared, d) = shell.wait(SETTLE, |d| {
+        sync(d)["syncing"] == json!(false) && sync(d)["error"].is_null()
+    });
+    let pushed = head(&sandbox, &thoughts) == head(&sandbox, &remote);
+    j.guard(
+        "the page's button clears and the note reaches the remote",
+        cleared && pushed && sync(&d)["tone"] != json!("bad"),
+        json!({ "cleared": cleared, "pushed": pushed, "red": sync(&d)["tone"] == json!("bad") }),
+    );
+    shell.click(&project_row);
+    let (shown_again, d) = shell.wait(SETTLE, |d| status_sync(d)["hidden"] == json!(false));
+    j.guard(
+        "back on the project the icon's form has no failure either",
+        shown_again
+            && status_sync(&d)["error"].is_null()
+            && status_sync(&d)["label"] != json!("sync failed"),
+        json!({ "error": status_sync(&d)["error"], "label": status_sync(&d)["label"] }),
+    );
 
     shell.quit();
     drop(server);
