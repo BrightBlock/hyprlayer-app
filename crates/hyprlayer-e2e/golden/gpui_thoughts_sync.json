@@ -165,6 +165,85 @@
         }
       ],
       "step": "the Library tile's status follows the shown project"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "badge": true,
+            "hookMessage": true,
+            "pushed": false,
+            "remedy": "The thoughts remote refused the push. Fix what its message asks, then sync again.",
+            "sync": {
+              "hidden": false,
+              "label": "sync failed",
+              "noRemote": false,
+              "pending": false,
+              "syncing": false
+            },
+            "tone": "bad"
+          },
+          "guard": "the sync fails red with the hook's message, the remote's refusal as the remedy, and the icon's badge",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "card": true
+          },
+          "guard": "the Library icon's card stays open on the failure and offers a retry",
+          "ok": true
+        }
+      ],
+      "step": "a push the remote refuses turns the Library icon red with the remote's message"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "same": true,
+            "sync": {
+              "hidden": false,
+              "label": "sync failed",
+              "noRemote": false,
+              "pending": false,
+              "syncing": false
+            },
+            "tone": "bad"
+          },
+          "guard": "the page's button reads sync failed with the icon's message and remedy",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "card": true
+          },
+          "guard": "hovering it opens the failure card with a retry",
+          "ok": true
+        }
+      ],
+      "step": "the Library page shows the same failure on arrival, without syncing"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "cleared": true,
+            "pushed": true,
+            "red": false
+          },
+          "guard": "the page's button clears and the note reaches the remote",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "error": null,
+            "label": "thoughts synced"
+          },
+          "guard": "back on the project the icon's form has no failure either",
+          "ok": true
+        }
+      ],
+      "step": "a retry that lands clears the failure on both surfaces"
     }
   ]
 }

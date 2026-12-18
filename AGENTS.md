@@ -135,9 +135,9 @@ call `RpcClient` directly.
 A fix's proof is a scenario that fails without it, a TLA+ rule, or a live verify-hyprlayer check. A scenario
 is needed when it is a user-facing surface's one smoke or guards a bug that shipped; add one only on those
 terms. `crates/hyprlayer-e2e` runs the real `hyprlayer-server`
-in a sandboxed profile (needs `git` and a released hyprlayer CLI: each sandbox is seeded
-from that release's agent bundle in `target/e2e/cli-assets/`, fetched once per CLI version;
-nothing in the build and test path runs `node`). Each
+in a sandboxed profile (needs `git`; each sandbox runs the CLI release pinned by `CLI_VERSION` in
+`crates/hyprlayer-e2e/src/cli_assets.rs`, seeded with that release's agent bundle, both fetched once per
+version into `target/e2e/cli/` and `target/e2e/cli-assets/`; nothing in the build and test path runs `node`). Each
 scenario writes `target/e2e/<scenario>/` and compares its `report.json` with
 `crates/hyprlayer-e2e/golden/`: `HYPRLAYER_E2E_BLESS=1` rewrites a golden (review the
 diff like code), `HYPRLAYER_E2E_KEEP=1` keeps the sandbox, and `HYPRLAYER_E2E_SERVER_BIN`

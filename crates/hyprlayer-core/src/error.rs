@@ -536,6 +536,26 @@ pub enum CoreError {
     Io(#[from] std::io::Error),
 }
 
+fn thoughts_sync_remedy(stderr: &str) -> Option<String> {
+    let behind = ["[rejected]", "non-fast-forward", "fetch first"]
+        .iter()
+        .any(|m| stderr.contains(m));
+    match () {
+        _ if stderr.contains("git pull --rebase") => Some(
+            "Pull in the thoughts repo and resolve the conflict there, then sync again.".into(),
+        ),
+        _ if stderr.contains("git push failed") && behind => Some(
+            "The remote has commits the thoughts repo lacks. Pull in the thoughts repo, then sync again."
+                .into(),
+        ),
+        _ if stderr.contains("git push failed") => Some(
+            "The thoughts remote refused the push. Fix what its message asks, then sync again."
+                .into(),
+        ),
+        _ => None,
+    }
+}
+
 fn fmt_exec(
     program: &str,
     exit: &Option<i32>,
@@ -636,6 +656,9 @@ impl CoreError {
             }
             CoreError::WorkstreamWorktreeMissing { .. } => {
                 Some("The worktree may have been deleted; archive this workstream.".into())
+            }
+            CoreError::Exec { program, stderr_tail, .. } if program == "hyprlayer" => {
+                thoughts_sync_remedy(stderr_tail)
             }
             CoreError::Exec { program, stderr_tail, .. } => {
                 if program.contains("gh") && crate::repos::is_github_auth_failure(stderr_tail) {

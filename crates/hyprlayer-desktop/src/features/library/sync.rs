@@ -86,6 +86,10 @@ pub(super) fn refetch_all(cx: &mut App) {
         .for_each(|q| q.update(cx, |q, cx| q.invalidate(cx)));
 }
 
+#[derive(Default)]
+struct Failures(HashMap<String, Failure>);
+impl Global for Failures {}
+
 #[derive(Clone, Debug)]
 struct Failure {
     project: String,
@@ -98,7 +102,7 @@ pub struct ThoughtsSync {
     status: Option<(StatusQuery, Subscription)>,
     syncable: bool,
     syncing: bool,
-    failure: Option<Failure>,
+    failures: Option<Subscription>,
     flash: Option<Task<()>>,
     hover: (bool, Option<Task<()>>),
     over: (bool, bool),
@@ -132,7 +136,7 @@ impl ThoughtsSync {
             status: None,
             syncable: false,
             syncing: false,
-            failure: None,
+            failures: None,
             flash: None,
             hover: (false, None),
             over: (false, false),
@@ -146,6 +150,9 @@ impl ThoughtsSync {
             return;
         }
         self.path = path.clone();
+        if self.failures.is_none() {
+            self.failures = Some(cx.observe_global::<Failures>(|_, cx| cx.notify()));
+        }
         self.syncable = false;
         self.over = (false, false);
         self.status = path.map(|p| {
@@ -241,7 +248,6 @@ impl ThoughtsSync {
             return;
         };
         self.syncing = true;
-        self.failure = None;
         self.flash = None;
         let services = cx.global::<ShellServices>();
         let client = services.connection.read(cx).client();
@@ -257,13 +263,17 @@ impl ThoughtsSync {
             let _ = this.update(cx, |this, cx| {
                 this.syncing = false;
                 match result {
-                    Ok(_) => this.show_flash(cx),
+                    Ok(_) => {
+                        cx.default_global::<Failures>().0.remove(&path);
+                        this.show_flash(cx);
+                    }
                     Err(e) => {
-                        this.failure = Some(Failure {
-                            project: path,
+                        let failure = Failure {
+                            project: path.clone(),
                             message: e.message,
                             remedy: e.remedy,
-                        })
+                        };
+                        cx.default_global::<Failures>().0.insert(path, failure);
                     }
                 }
                 refetch_all(cx);
@@ -284,11 +294,9 @@ impl ThoughtsSync {
         }));
     }
 
-    /// A failure inside the cooldown would otherwise follow a project switch.
-    fn failure(&self) -> Option<&Failure> {
-        self.failure
-            .as_ref()
-            .filter(|f| Some(&f.project) == self.path.as_ref())
+    fn failure<'a>(&self, cx: &'a App) -> Option<&'a Failure> {
+        let path = self.path.as_ref()?;
+        cx.try_global::<Failures>()?.0.get(path)
     }
 
     pub(crate) fn open_card(&mut self, cx: &mut Context<Self>) {
@@ -318,7 +326,7 @@ impl ThoughtsSync {
         let status = self.data(cx).filter(|_| !self.hidden(cx))?;
         match () {
             _ if self.syncing => Some(Mark::Syncing),
-            _ if self.failure().is_some() => Some(Mark::Failed),
+            _ if self.failure(cx).is_some() => Some(Mark::Failed),
             _ if self.flash.is_some() => Some(Mark::Done),
             _ if !status.has_remote => None,
             _ => match status.dirty + status.ahead + status.behind {
@@ -358,7 +366,7 @@ impl ThoughtsSync {
     fn view(&self, cx: &App) -> View {
         let t = tokens(cx);
         let status = self.data(cx);
-        let failed = self.failure();
+        let failed = self.failure(cx);
         let flash = self.flash.is_some();
         let no_remote = status.is_some_and(|s| !s.has_remote);
         let to_push = status.map_or(0, |s| s.dirty + s.ahead);
@@ -446,12 +454,12 @@ impl ThoughtsSync {
             "pending": v.pending,
             "noRemote": v.no_remote,
             "tone": match () {
-                _ if self.failure().is_some() => "bad",
+                _ if self.failure(cx).is_some() => "bad",
                 _ if self.flash.is_some() => "ok",
                 _ => "dim",
             },
-            "error": self.failure().map(|f| json!({ "message": f.message, "remedy": f.remedy })),
-            "card": self.failure().is_some() && self.hover.0,
+            "error": self.failure(cx).map(|f| json!({ "message": f.message, "remedy": f.remedy })),
+            "card": self.failure(cx).is_some() && self.hover.0,
             "status": self.data(cx).map(|s| json!({
                 "dirty": s.dirty, "ahead": s.ahead, "behind": s.behind, "hasRemote": s.has_remote,
             })),
@@ -487,13 +495,23 @@ fn output_box(id: String, text: String, bg: Hsla, edge: Hsla, ink: Hsla) -> impl
 
 fn failure_card(sync: &Entity<ThoughtsSync>, id: &str, cx: &App) -> Option<AnyElement> {
     let s = sync.read(cx);
-    let f = s.failure().filter(|_| s.hover.0)?.clone();
+    let f = s.failure(cx).filter(|_| s.hover.0)?.clone();
     let t = tokens(cx);
     let name = crate::plan_doc::basename(&f.project).to_string();
     let text = f.message.trim().to_string();
     let output = (!text.is_empty())
         .then(|| output_box(format!("{id}-output"), text, t.panel_2, t.edge, t.ink_dim));
     let weak = sync.downgrade();
+    let run = sync.downgrade();
+    let retry_id = SharedString::from(format!("{id}-retry"));
+    let retry = tracked(
+        retry_id.clone(),
+        button::button(retry_id, "Retry sync", Variant::Primary, Ground::Panel, cx).on_click(
+            move |_, _, cx| {
+                let _ = run.update(cx, |s, cx| s.sync_now(cx));
+            },
+        ),
+    );
     let card = tracked(
         SharedString::from(format!("{id}-card")),
         bar_panel(cx)
@@ -533,7 +551,8 @@ fn failure_card(sync: &Entity<ThoughtsSync>, id: &str, cx: &App) -> Option<AnyEl
                     .typed(Type::UiSm)
                     .text_color(t.ink_2)
                     .child(r)
-            })),
+            }))
+            .child(div().mt(zpx(10.0)).px(zpx(6.0)).pb(zpx(4.0)).child(retry)),
     );
     // `sideOffset={10}` as padding: anchored's offset is in pixels, and this keeps the zoom.
     let placed = div().pt(zpx(10.0)).child(card);
@@ -562,7 +581,7 @@ fn hover_target(
 ) -> AnyElement {
     let s = sync.read(cx);
     let title = s.view(cx).title;
-    let failed = s.failure().is_some();
+    let failed = s.failure(cx).is_some();
     let weak = sync.downgrade();
     let card = failure_card(sync, id, cx);
     div()
@@ -654,7 +673,7 @@ pub(crate) fn rail_card(
     }
     let t = tokens(cx);
     let v = s.view(cx);
-    let failed = s.failure().cloned();
+    let failed = s.failure(cx).cloned();
     let syncing = s.syncing;
     let can_sync = !syncing && !v.no_remote;
     let output = failed
@@ -677,7 +696,7 @@ pub(crate) fn rail_card(
             .text_color(t.ink_2)
             .child(r)
     });
-    let label = if s.failure().is_some() {
+    let label = if s.failure(cx).is_some() {
         "Retry sync"
     } else {
         "Sync now"

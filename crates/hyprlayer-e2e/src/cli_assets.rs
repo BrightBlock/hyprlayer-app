@@ -8,6 +8,8 @@ use std::sync::OnceLock;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+pub(crate) const CLI_VERSION: &str = "1.6.5";
+
 const RELEASES: &str = "https://api.github.com/repos/BrightBlock/hyprlayer-cli/releases/tags";
 const KINDS: [&str; 2] = ["claude", "codex"];
 /// Bounded, because a stalled fetch would hold the cache lock for every test process.
@@ -21,23 +23,31 @@ const CURL: [&str; 7] = [
     "2",
 ];
 
-/// The installed CLI's version. Clap answers `--version` before the CLI's
-/// startup checks, so this provisions and fetches nothing.
-pub(crate) fn version(hyprlayer: &Path) -> &'static str {
-    static VERSION: OnceLock<String> = OnceLock::new();
-    VERSION.get_or_init(|| {
-        let output = Command::new(hyprlayer)
-            .arg("--version")
-            .output()
-            .expect("run hyprlayer --version");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        match stdout.split_whitespace().collect::<Vec<_>>()[..] {
-            ["hyprlayer", version, sha] if sha.starts_with('(') && sha.ends_with(')') => {
-                version.to_string()
-            }
-            _ => panic!("unexpected `hyprlayer --version` output: {stdout:?}"),
-        }
+pub(crate) fn cli() -> &'static Path {
+    static CLI: OnceLock<PathBuf> = OnceLock::new();
+    CLI.get_or_init(|| {
+        let file = format!("hyprlayer{}", std::env::consts::EXE_SUFFIX);
+        cached("cli", CLI_VERSION, |root, tmp| {
+            let release = release(CLI_VERSION, root, tmp);
+            let name = release_binary();
+            let downloaded = tmp.join(&name);
+            let bytes = download(&release, &name, &downloaded, root);
+            hyprlayer_core::process::write_executable(&tmp.join(&file), bytes)
+                .expect("stage the CLI");
+            std::fs::remove_file(&downloaded).expect("remove the downloaded CLI");
+        })
+        .join(file)
     })
+}
+
+fn release_binary() -> String {
+    let arch = std::env::consts::ARCH;
+    match std::env::consts::OS {
+        "linux" => format!("hyprlayer-{arch}-unknown-linux-gnu"),
+        "macos" => format!("hyprlayer-{arch}-apple-darwin"),
+        "windows" => format!("hyprlayer-{arch}-pc-windows-msvc.exe"),
+        os => panic!("the CLI ships no release build for {os}"),
+    }
 }
 
 /// Copies the bundle into a sandbox's agent store; the CLI links it into the
@@ -87,83 +97,88 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-/// `target/e2e/cli-assets/<version>`, filled under a lock shared by every
-/// test process and published by rename, so a reader never sees half of it.
 fn cache(version: &str) -> &'static Path {
     static CACHE: OnceLock<PathBuf> = OnceLock::new();
     CACHE.get_or_init(|| {
-        let root = crate::journey::target_dir().join("e2e").join("cli-assets");
-        let dir = root.join(version);
-        if dir.is_dir() {
-            return dir;
-        }
-        std::fs::create_dir_all(&root).expect("create the CLI assets cache");
-        let lock = std::fs::File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(root.join(".lock"))
-            .expect("open the CLI assets lock");
-        lock.lock().expect("lock the CLI assets cache");
-        if !dir.is_dir() {
-            fill(version, &root, &dir);
-        }
-        dir
+        cached("cli-assets", version, |root, tmp| {
+            let release = release(version, root, tmp);
+            for kind in KINDS {
+                let name = format!("hyprlayer-assets-{kind}-{version}.tar.gz");
+                let tarball = tmp.join(&name);
+                download(&release, &name, &tarball, root);
+                let unpacked = tmp.join(kind);
+                std::fs::create_dir_all(&unpacked).expect("create a bundle dir");
+                run(
+                    Command::new("tar")
+                        .arg("-xzf")
+                        .arg(&tarball)
+                        .arg("-C")
+                        .arg(&unpacked),
+                    root,
+                );
+                std::fs::remove_file(&tarball).expect("remove a downloaded bundle");
+            }
+        })
     })
 }
 
-fn fill(version: &str, root: &Path, dir: &Path) {
+fn cached(kind: &str, version: &str, fill: impl FnOnce(&Path, &Path)) -> PathBuf {
+    let root = crate::journey::target_dir().join("e2e").join(kind);
+    let dir = root.join(version);
+    if dir.is_dir() {
+        return dir;
+    }
+    std::fs::create_dir_all(&root).expect("create the CLI cache");
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.join(".lock"))
+        .expect("open the CLI cache lock");
+    lock.lock().expect("lock the CLI cache");
+    if dir.is_dir() {
+        return dir;
+    }
     // Under the lock no other fill runs, so any temp dir is a failed fill's.
-    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+    for entry in std::fs::read_dir(&root).into_iter().flatten().flatten() {
         if entry.file_name().to_string_lossy().contains(".tmp-") {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
     let tmp = root.join(format!("{version}.tmp-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).expect("create the CLI assets temp dir");
-    let release = release(version, root, &tmp);
-    for kind in KINDS {
-        let name = format!("hyprlayer-assets-{kind}-{version}.tar.gz");
-        let asset = release["assets"]
-            .as_array()
-            .and_then(|assets| assets.iter().find(|a| a["name"] == name.as_str()))
-            .unwrap_or_else(|| {
-                panic!("the v{version} release has no {name}; install a CLI release that ships it")
-            });
-        let Some(expected) = asset["digest"].as_str() else {
-            panic!("the v{version} release lists no digest for {name}, so it can't be verified");
-        };
-        let url = asset["browser_download_url"].as_str().unwrap_or_default();
-        let tarball = tmp.join(&name);
-        run(
-            Command::new("curl")
-                .args(CURL)
-                .args(["-f", "-o"])
-                .arg(&tarball)
-                .arg(url),
+    std::fs::create_dir_all(&tmp).expect("create the CLI cache temp dir");
+    fill(&root, &tmp);
+    std::fs::rename(&tmp, &dir).expect("publish the CLI cache");
+    dir
+}
+
+fn download(release: &Value, name: &str, dest: &Path, root: &Path) -> Vec<u8> {
+    let version = release["tag_name"].as_str().unwrap_or_default();
+    let asset = release["assets"]
+        .as_array()
+        .and_then(|assets| assets.iter().find(|a| a["name"] == name))
+        .unwrap_or_else(|| panic!("the {version} release has no {name}"));
+    let Some(expected) = asset["digest"].as_str() else {
+        panic!("the {version} release lists no digest for {name}, so it can't be verified");
+    };
+    let url = asset["browser_download_url"].as_str().unwrap_or_default();
+    run(
+        Command::new("curl")
+            .args(CURL)
+            .args(["-f", "-o"])
+            .arg(dest)
+            .arg(url),
+        root,
+    );
+    let bytes = std::fs::read(dest).expect("read a downloaded asset");
+    let digest = format!("sha256:{:x}", Sha256::digest(&bytes));
+    if digest != expected {
+        fail(
             root,
+            &format!("{name} is {digest}; the release says {expected}"),
         );
-        let bytes = std::fs::read(&tarball).expect("read a downloaded bundle");
-        let digest = format!("sha256:{:x}", Sha256::digest(&bytes));
-        if digest != expected {
-            fail(
-                root,
-                &format!("{name} is {digest}; the release says {expected}"),
-            );
-        }
-        let unpacked = tmp.join(kind);
-        std::fs::create_dir_all(&unpacked).expect("create a bundle dir");
-        run(
-            Command::new("tar")
-                .arg("-xzf")
-                .arg(&tarball)
-                .arg("-C")
-                .arg(&unpacked),
-            root,
-        );
-        std::fs::remove_file(&tarball).expect("remove a downloaded bundle");
     }
-    std::fs::rename(&tmp, dir).expect("publish the CLI assets cache");
+    bytes
 }
 
 /// The release's JSON, or a failure naming why GitHub withheld it.
@@ -192,10 +207,9 @@ fn release(version: &str, root: &Path, tmp: &Path) -> Value {
         "200" => serde_json::from_str(body)
             .unwrap_or_else(|e| fail(root, &format!("the v{version} release is not JSON: {e}"))),
         // Not transient, so not `fail`: a re-run never finds a release that doesn't exist.
-        "404" => panic!(
-            "hyprlayer {version} has no GitHub release (a local build?); the sandbox seeds a \
-             released CLI's agent bundle, so install a released CLI"
-        ),
+        "404" => {
+            panic!("hyprlayer {version} has no GitHub release; pin `CLI_VERSION` to a released CLI")
+        }
         code @ ("403" | "429") => fail(
             root,
             &format!(

@@ -39,6 +39,14 @@ fn hook(remote: &Path, gate: &Path) {
     hyprlayer_core::process::write_executable(&path, script).expect("write the pre-receive hook");
 }
 
+const REFUSAL: &str = "policy: the thoughts remote is frozen";
+
+fn refuse(remote: &Path) {
+    let script = format!("#!/bin/sh\necho '{REFUSAL}' >&2\nexit 1\n");
+    let path = remote.join("hooks").join("pre-receive");
+    hyprlayer_core::process::write_executable(&path, script).expect("write the refusing hook");
+}
+
 fn note(dir: &Path, name: &str) {
     std::fs::write(
         dir.join(format!("{name}.md")),
@@ -226,6 +234,7 @@ fn gpui_thoughts_sync() {
             && status_sync(&d)["status"]["hasRemote"] == json!(true),
         json!({ "shown": shown_status, "hidden": status_sync(&d)["hidden"], "hasRemote": status_sync(&d)["status"]["hasRemote"] }),
     );
+
     let folder_row = format!("projects:{folder_project}");
     shell.wait(SETTLE, |d| painted(d, &folder_row));
     shell.click(&folder_row);
@@ -235,6 +244,93 @@ fn gpui_thoughts_sync() {
         "on a folder project it hides, so the tile shows no badge",
         hidden,
         json!({ "status": shown(status_sync(&d)), "page": d["shell"]["route"]["page"] }),
+    );
+
+    j.step("a push the remote refuses turns the Library icon red with the remote's message");
+    shell.click(&project_row);
+    shell.wait(SETTLE, |d| status_sync(d)["hidden"] == json!(false));
+    refuse(&remote);
+    note(&notes, "refused");
+    shell.hover("rail-library");
+    shell.wait(SETTLE, |d| painted(d, "rail-library-sync-now"));
+    shell.click("rail-library-sync-now");
+    let (refused, d) = shell.wait(SETTLE, |d| {
+        status_sync(d)["syncing"] == json!(false)
+            && status_sync(d)["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains(REFUSAL))
+    });
+    let pushed = head(&sandbox, &thoughts) == head(&sandbox, &remote);
+    j.guard(
+        "the sync fails red with the hook's message, the remote's refusal as the remedy, and the icon's badge",
+        refused
+            && !pushed
+            && status_sync(&d)["tone"] == json!("bad")
+            && status_sync(&d)["label"] == json!("sync failed")
+            && status_sync(&d)["error"]["remedy"]
+                .as_str()
+                .is_some_and(|r| r.contains("refused the push"))
+            && painted(&d, "rail-library-sync"),
+        json!({
+            "sync": shown(status_sync(&d)), "tone": status_sync(&d)["tone"], "pushed": pushed,
+            "hookMessage": refused, "remedy": status_sync(&d)["error"]["remedy"],
+            "badge": painted(&d, "rail-library-sync"),
+        }),
+    );
+    let (open, _) = shell.wait(SETTLE, |d| {
+        painted(d, "rail-library-card") && painted(d, "rail-library-sync-now")
+    });
+    j.guard(
+        "the Library icon's card stays open on the failure and offers a retry",
+        open,
+        json!({ "card": open }),
+    );
+
+    j.step("the Library page shows the same failure on arrival, without syncing");
+    let message = status_sync(&d)["error"].clone();
+    shell.hover("board-blank-lede");
+    shell.click("rail-library");
+    let (arrived, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["page"] == json!("library") && sync(d)["tone"] == json!("bad")
+    });
+    j.guard(
+        "the page's button reads sync failed with the icon's message and remedy",
+        arrived
+            && sync(&d)["label"] == json!("sync failed")
+            && sync(&d)["syncing"] == json!(false)
+            && sync(&d)["error"] == message,
+        json!({ "sync": shown(sync(&d)), "tone": sync(&d)["tone"], "same": sync(&d)["error"] == message }),
+    );
+    shell.hover("library-sync");
+    let (open, _) = shell.wait(SETTLE, |d| {
+        painted(d, "library-sync-card") && painted(d, "library-sync-retry")
+    });
+    j.guard(
+        "hovering it opens the failure card with a retry",
+        open,
+        json!({ "card": open }),
+    );
+
+    j.step("a retry that lands clears the failure on both surfaces");
+    std::fs::remove_file(remote.join("hooks").join("pre-receive")).expect("stop refusing pushes");
+    shell.click("library-sync-retry");
+    let (cleared, d) = shell.wait(SETTLE, |d| {
+        sync(d)["syncing"] == json!(false) && sync(d)["error"].is_null()
+    });
+    let pushed = head(&sandbox, &thoughts) == head(&sandbox, &remote);
+    j.guard(
+        "the page's button clears and the note reaches the remote",
+        cleared && pushed && sync(&d)["tone"] != json!("bad"),
+        json!({ "cleared": cleared, "pushed": pushed, "red": sync(&d)["tone"] == json!("bad") }),
+    );
+    shell.click(&project_row);
+    let (shown_again, d) = shell.wait(SETTLE, |d| status_sync(d)["hidden"] == json!(false));
+    j.guard(
+        "back on the project the icon's form has no failure either",
+        shown_again
+            && status_sync(&d)["error"].is_null()
+            && status_sync(&d)["label"] != json!("sync failed"),
+        json!({ "error": status_sync(&d)["error"], "label": status_sync(&d)["label"] }),
     );
 
     shell.quit();
