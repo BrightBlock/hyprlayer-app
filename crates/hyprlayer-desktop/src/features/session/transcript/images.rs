@@ -8,10 +8,10 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ObjectFit, ParentElement as _, Pixels, RenderImage, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, WeakEntity, Window, canvas,
-    div, img, linear_color_stop, linear_gradient, px,
+    AnyElement, App, AppContext as _, Bounds, Context, FocusHandle, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ObjectFit, ParentElement as _, Pixels, RenderImage, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, WeakEntity,
+    Window, canvas, div, img, linear_color_stop, linear_gradient, px,
 };
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_core::runtime::image_paths;
@@ -95,6 +95,7 @@ pub(super) struct Images {
     named_in_replies: HashSet<String>,
     awaiting_view: Rc<Cell<bool>>,
     lightbox: Rc<Cell<Option<(usize, usize)>>>,
+    opener: Option<(String, FocusHandle)>,
     strips: HashMap<String, ScrollHandle>,
     scale: u32,
     retries: u32,
@@ -577,6 +578,14 @@ impl Transcript {
                     .relative()
                     .cursor_pointer()
                     .tab_index(0)
+                    .when_some(
+                        self.images
+                            .opener
+                            .as_ref()
+                            .filter(|(opener, _)| *opener == id)
+                            .map(|(_, handle)| handle),
+                        |el, handle| el.track_focus(handle),
+                    )
                     .hover(move |s| s.border_color(t.ink_dim).bg(t.edge.opacity(0.6)))
                     .focus_visible(move |s| s.border_color(t.ink_dim).bg(t.edge.opacity(0.6)))
                     .tooltip({
@@ -587,19 +596,22 @@ impl Transcript {
                         move |window, cx| Tooltip::new(label.clone()).build(window, cx)
                     })
                     .on_key_down(cx.listener({
-                        let paths = paths.clone();
+                        let (paths, id) = (paths.clone(), id.clone());
                         move |this, event: &KeyDownEvent, window, cx| {
                             let activates =
                                 matches!(event.keystroke.key.as_str(), "enter" | "space")
                                     && !event.keystroke.modifiers.modified();
                             if activates {
                                 cx.stop_propagation();
-                                this.open_lightbox(paths.clone(), at, window, cx);
+                                this.open_from_thumb(&id, paths.clone(), at, window, cx);
                             }
                         }
                     }))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_lightbox(paths.clone(), at, window, cx);
+                    .on_click(cx.listener({
+                        let id = id.clone();
+                        move |this, _, window, cx| {
+                            this.open_from_thumb(&id, paths.clone(), at, window, cx);
+                        }
                     }));
                 match self.cached_image(path, Tier::Thumb, cx) {
                     Some(image) => frame
@@ -739,7 +751,7 @@ impl Transcript {
                         .cursor_pointer()
                         .relative()
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_lightbox(Rc::from([open.clone()]), 0, window, cx);
+                            this.open_lightbox(Rc::from([open.clone()]), 0, None, window, cx);
                         }))
                         .child(img(image).size_full().object_fit(ObjectFit::Contain))
                         .child(self.pin_probe(path, Tier::Preview, None, cx)),
@@ -937,10 +949,28 @@ impl Transcript {
         .detach();
     }
 
+    fn open_from_thumb(
+        &mut self,
+        id: &str,
+        paths: Rc<[String]>,
+        at: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = match self.images.opener.take() {
+            Some((opener, handle)) if opener == id => handle,
+            _ => cx.focus_handle().tab_index(0).tab_stop(true),
+        };
+        self.images.opener = Some((id.to_string(), handle.clone()));
+        cx.notify();
+        self.open_lightbox(paths, at, Some(handle), window, cx);
+    }
+
     fn open_lightbox(
         &mut self,
         paths: Rc<[String]>,
         at: usize,
+        restore: Option<FocusHandle>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1045,6 +1075,7 @@ impl Transcript {
             let closed = place.clone();
             let released = session.clone();
             let retried = this.clone();
+            let restore = restore.clone();
             sized(dialog, DialogSize::X4, window)
                 .title(
                     div()
@@ -1056,7 +1087,10 @@ impl Transcript {
                             div().typed(Type::Meta).text_color(t.ink_dim).child(counter)
                         })),
                 )
-                .on_close(move |_, _, cx| {
+                .on_close(move |_, window, cx| {
+                    if let Some(handle) = restore.clone() {
+                        window.defer(cx, move |window, cx| handle.focus(window, cx));
+                    }
                     closed.set(None);
                     let _ = retried.update(cx, |this, _| {
                         this.images
