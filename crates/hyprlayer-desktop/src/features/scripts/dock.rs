@@ -19,7 +19,7 @@ use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::{BASE_REM, zpx};
 use hyprlayer_ui::splitter::{self, Axis, Extent};
-use hyprlayer_ui::theme::{Tokens, tokens};
+use hyprlayer_ui::theme::{Ground, Tokens, tokens};
 use hyprlayer_ui::track::{tip, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
@@ -820,8 +820,8 @@ fn clipped(scroll: &ScrollHandle) -> (bool, bool) {
 }
 
 /// A 24px icon button (`grid h-6 w-6 rounded`).
-fn icon_button(id: &'static str, key: Key, cx: &App) -> Stateful<Div> {
-    hyprlayer_ui::button::small_icon_button(id, false, cx)
+fn icon_button(id: &'static str, key: Key, ground: Ground, cx: &App) -> Stateful<Div> {
+    hyprlayer_ui::button::small_icon_button(id, false, ground, cx)
         .rounded(zpx(4.0))
         .child(icon(key, Size::Sm))
 }
@@ -862,7 +862,7 @@ fn running_dot(id: &'static str, t: Tokens) -> Div {
 }
 
 /// Bordered, panel-2 and rounded-md: the dock's text buttons.
-fn chip_button(id: &'static str, t: Tokens) -> Stateful<Div> {
+fn chip_button(id: &'static str, ground: Ground, t: Tokens) -> Stateful<Div> {
     div()
         .id(id)
         .relative()
@@ -872,7 +872,7 @@ fn chip_button(id: &'static str, t: Tokens) -> Stateful<Div> {
         .rounded(zpx(6.0))
         .border_1()
         .border_color(t.edge)
-        .bg(t.panel_2)
+        .bg(t.fill(ground))
         .text_color(t.ink)
         .cursor_pointer()
         .hover(move |s| s.bg(t.edge.opacity(0.6)))
@@ -906,9 +906,11 @@ impl DockView {
         label: SharedString,
         extra: Option<AnyElement>,
         close: Option<u32>,
+        ground: Ground,
         t: Tokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let fill = t.fill(ground);
         let id = format!("scripts-dock:tab:{key}");
         let close = close.map(|n| {
             let close_id = format!("{id}:close");
@@ -925,7 +927,7 @@ impl DockView {
                     .justify_center()
                     .cursor_pointer()
                     .text_color(t.ink_dim.opacity(0.7))
-                    .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
+                    .hover(move |s| s.bg(fill).text_color(t.ink))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.close_shell(n, window, cx)
@@ -950,7 +952,7 @@ impl DockView {
                 .map(|el| {
                     if active {
                         el.border_color(t.edge)
-                            .bg(t.panel_2)
+                            .bg(fill)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.ink)
                     } else {
@@ -991,6 +993,7 @@ impl DockView {
         shared: &Shared,
         ws: &WsDock,
         right: bool,
+        ground: Ground,
         t: Tokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1004,6 +1007,7 @@ impl DockView {
                 } else {
                     Key::ChevronDown
                 },
+                ground,
                 cx,
             )
             .tooltip(tip(match (right, folded) {
@@ -1030,6 +1034,7 @@ impl DockView {
             icon_button(
                 "scripts-dock:position",
                 if right { Key::PanelBottom } else { Key::Panels },
+                ground,
                 cx,
             )
             .tooltip(tip(if right {
@@ -1081,6 +1086,7 @@ impl DockView {
                     name.into(),
                     extra,
                     None,
+                    ground,
                     t,
                     cx,
                 )
@@ -1108,13 +1114,14 @@ impl DockView {
                 name.clone(),
                 None,
                 Some(shell.n),
+                ground,
                 t,
                 cx,
             ));
         }
         let new_terminal = tracked(
             "scripts-dock:new-terminal",
-            icon_button("scripts-dock:new-terminal", Key::Add, cx)
+            icon_button("scripts-dock:new-terminal", Key::Add, ground, cx)
                 .tooltip(tip("New terminal"))
                 .on_click(cx.listener(|this, _, window, cx| this.add_shell(window, cx))),
         );
@@ -1139,7 +1146,7 @@ impl DockView {
         let open_port = shared.port.filter(|_| shared.running).map(|port| {
             tracked(
                 "scripts-dock:open-port",
-                chip_button("scripts-dock:open-port", t)
+                chip_button("scripts-dock:open-port", ground, t)
                     .h(zpx(28.0))
                     .px(zpx(10.0))
                     .gap(zpx(6.0))
@@ -1166,7 +1173,7 @@ impl DockView {
                 self.run.as_ref().is_some_and(|r| r.kind == kind) || self.has_output(kind, cx);
             tracked(
                 "scripts-dock:clear",
-                icon_button("scripts-dock:clear", Key::Clear, cx)
+                icon_button("scripts-dock:clear", Key::Clear, ground, cx)
                     .when(!can, |el| el.opacity(0.4).cursor_default())
                     .when(can, |el| {
                         el.tooltip(tip("Clear output"))
@@ -1174,7 +1181,7 @@ impl DockView {
                     }),
             )
         });
-        let run_split = self.render_run_split(shared, main, right, t, cx);
+        let run_split = self.render_run_split(shared, main, right, ground, t, cx);
         div()
             .size_full()
             .flex()
@@ -1285,9 +1292,11 @@ impl DockView {
         shared: &Shared,
         main: ScriptKind,
         compact: bool,
+        ground: Ground,
         t: Tokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let fill = t.fill(ground);
         let running = shared.running;
         let label = match main {
             ScriptKind::Setup => "Run setup",
@@ -1324,7 +1333,7 @@ impl DockView {
                 .when(open, |el| el.rounded_bl(zpx(0.0)))
                 .border_1()
                 .border_color(t.edge)
-                .bg(t.panel_2)
+                .bg(fill)
                 .typed(Type::Ui)
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if running { t.bad } else { t.ink })
@@ -1369,7 +1378,7 @@ impl DockView {
                 .border_1()
                 .border_l_0()
                 .border_color(t.edge)
-                .bg(t.panel_2)
+                .bg(fill)
                 .text_color(t.ink_dim)
                 .cursor_pointer()
                 .hover(move |s| s.bg(t.edge.opacity(0.6)))
@@ -1401,7 +1410,7 @@ impl DockView {
                     .border_1()
                     .border_t_0()
                     .border_color(t.edge)
-                    .bg(t.panel_2)
+                    .bg(fill)
                     .on_mouse_down_out(cx.listener(|this, e: &MouseDownEvent, _, cx| {
                         this.menu = Menu::Closed(Some(e.position));
                         cx.notify();
@@ -1437,11 +1446,12 @@ impl DockView {
     fn render_idle(
         &self,
         empty: bool,
-        bg: gpui::Hsla,
+        ground: Ground,
         run_key: Option<String>,
         t: Tokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let bg = t.ground(ground);
         let body = div()
             .flex_1()
             .min_h_0()
@@ -1462,7 +1472,7 @@ impl DockView {
                 )
                 .child(tracked(
                     "scripts-dock:edit-scripts",
-                    chip_button("scripts-dock:edit-scripts", t)
+                    chip_button("scripts-dock:edit-scripts", ground, t)
                         .px(zpx(12.0))
                         .py(zpx(6.0))
                         .gap(zpx(6.0))
@@ -1480,7 +1490,7 @@ impl DockView {
         )
         .child(tracked(
             "scripts-dock:start-run",
-            chip_button("scripts-dock:start-run", t)
+            chip_button("scripts-dock:start-run", ground, t)
                 .px(zpx(14.0))
                 .py(zpx(8.0))
                 .gap(zpx(8.0))
@@ -1502,7 +1512,8 @@ impl DockView {
         .into_any_element()
     }
 
-    fn render_setup(&self, bg: gpui::Hsla, t: Tokens, cx: &mut Context<Self>) -> AnyElement {
+    fn render_setup(&self, ground: Ground, t: Tokens, cx: &mut Context<Self>) -> AnyElement {
+        let (bg, fill) = (t.ground(ground), t.fill(ground));
         let status = self.status(ScriptKind::Setup, cx);
         let text = match &status {
             None => "Runs once when this workstream is created.".to_string(),
@@ -1570,7 +1581,7 @@ impl DockView {
                             .gap(zpx(4.0))
                             .rounded(zpx(4.0))
                             .cursor_pointer()
-                            .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
+                            .hover(move |s| s.bg(fill).text_color(t.ink))
                             .on_click(cx.listener(|this, _, window, cx| this.configure(window, cx)))
                             .child("Configure")
                             .child(icon(Key::External, Size::Xs)),
@@ -1607,7 +1618,12 @@ impl Render for DockView {
         let t = tokens(cx);
         let ws = shared.dock.ws(&self.ws);
         let right = shared.dock.position == Position::Right;
-        let bg = if right { t.panel } else { t.surface };
+        let ground = if right {
+            Ground::Panel
+        } else {
+            Ground::Surface
+        };
+        let bg = t.ground(ground);
         let folded = ws.folded(shared.dock.position);
         let height = shared.dock.body_height();
         let shared = Shared {
@@ -1632,12 +1648,12 @@ impl Render for DockView {
                 .map(|(_, view)| terminal_box(view.clone(), t).into_any_element()),
             Body::Idle => {
                 let empty = !self.can_run(ScriptKind::Run, cx);
-                Some(self.render_idle(empty, bg, run_key, t, cx))
+                Some(self.render_idle(empty, ground, run_key, t, cx))
             }
-            Body::Setup => Some(self.render_setup(bg, t, cx)),
+            Body::Setup => Some(self.render_setup(ground, t, cx)),
         };
         let header_height = if right { 36.0 } else { 42.0 };
-        let header = self.render_header(&shared, &ws, right, t, cx);
+        let header = self.render_header(&shared, &ws, right, ground, t, cx);
         let resize = (!folded).then(|| {
             let extent = Extent {
                 size: height,

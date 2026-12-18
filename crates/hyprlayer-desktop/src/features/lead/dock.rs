@@ -25,7 +25,7 @@ use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::splitter::{self, Axis, Extent};
-use hyprlayer_ui::theme::{Tokens, tokens};
+use hyprlayer_ui::theme::{Ground, Tokens, tokens};
 use hyprlayer_ui::track::{anchor, tip, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
@@ -952,7 +952,7 @@ impl LeadDockView {
                 .into_any_element(),
                 tracked(
                     copy_id.clone(),
-                    icon_button(copy_id, false, cx)
+                    icon_button(copy_id, false, Ground::Panel, cx)
                         .tooltip(tip("Copy link"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.copy_remote_link(copy_url.clone(), cx)
@@ -978,7 +978,7 @@ impl LeadDockView {
             toggle_id,
             anchor(
                 toggle_id,
-                icon_button(toggle_id, on, cx)
+                icon_button(toggle_id, on, Ground::Panel, cx)
                     .tooltip(tip(title))
                     .when(pending, |el| {
                         el.opacity(0.5).cursor_default().child(spinner(t))
@@ -1009,7 +1009,7 @@ impl LeadDockView {
         let pending = self.dock.restart_pending;
         tracked(
             id,
-            icon_button(id, false, cx)
+            icon_button(id, false, Ground::Panel, cx)
                 .tooltip(tip(
                     "Restart the Lead in its own conversation. A turn in progress finishes first.",
                 ))
@@ -1098,7 +1098,12 @@ impl LeadDockView {
         }
     }
 
-    fn note_strip(&self, workstream: Option<&str>, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn note_strip(
+        &self,
+        workstream: Option<&str>,
+        ground: Ground,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let note = self.dock.note(workstream)?.clone();
         let ws = workstream.map(str::to_string);
         let t = tokens(cx);
@@ -1135,7 +1140,7 @@ impl LeadDockView {
                             ),
                     )
                     .child(
-                        icon_button("lead-note-dismiss", false, cx)
+                        icon_button("lead-note-dismiss", false, ground, cx)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.dock.clear_note(ws.as_deref());
                                 cx.notify();
@@ -1160,7 +1165,7 @@ impl LeadDockView {
         let focused =
             gpui::Focusable::focus_handle(ask.read(cx).input.read(cx), cx).is_focused(window);
         let header = self.header(&lead, false, cx);
-        let note = self.note_strip(lead.workstream_id.as_deref(), cx);
+        let note = self.note_strip(lead.workstream_id.as_deref(), Ground::Surface, cx);
         let question = self.dock.question.clone();
         let effective = lead.harness;
         let session_harness = self
@@ -1266,7 +1271,7 @@ impl LeadDockView {
         let t = tokens(cx);
         let header = self.header(&lead, true, cx);
         let content = self.dock.mounted().then(|| {
-            let note = self.note_strip(lead.workstream_id.as_deref(), cx);
+            let note = self.note_strip(lead.workstream_id.as_deref(), Ground::Panel, cx);
             let split = self.render_split(project, &lead, cx);
             let body = div()
                 .flex_1()

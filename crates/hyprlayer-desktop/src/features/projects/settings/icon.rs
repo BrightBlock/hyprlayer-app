@@ -17,7 +17,7 @@ use hyprlayer_ui::button::{icon_button, icon_label_button};
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{pick, segmented_with};
-use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::theme::{Ground, tokens};
 use hyprlayer_ui::track::tracked;
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt as _;
@@ -418,6 +418,7 @@ impl ProjectSettings {
                 };
                 let _ = this.update(cx, |this, cx| this.pick_choice(choice, window, cx));
             }),
+            Ground::Panel,
             cx,
         );
         let detail = match choice {

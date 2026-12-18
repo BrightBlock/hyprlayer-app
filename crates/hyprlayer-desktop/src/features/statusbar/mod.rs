@@ -12,7 +12,7 @@ use gpui_component::spinner::Spinner;
 use hyprlayer_ui::button::{Variant, button};
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{Tokens, tokens};
+use hyprlayer_ui::theme::{Ground, Tokens, tokens};
 use hyprlayer_ui::track::{anchor, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
@@ -498,7 +498,7 @@ impl Navigation {
                         .child(
                             div().flex().child(tracked(
                                 "recovery-retry",
-                                button("recovery-retry", retry, Variant::Subtle, cx)
+                                button("recovery-retry", retry, Variant::Subtle, Ground::Panel, cx)
                                     // Unoccluded, a click on Retry also lands on what sits beneath it.
                                     .occlude()
                                     .on_click(cx.listener(|this, _, _, cx| {

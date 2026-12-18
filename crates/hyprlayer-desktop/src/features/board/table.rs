@@ -18,7 +18,7 @@ use hyprlayer_ui::meter::{Fill, Palette, meter, segments};
 use hyprlayer_ui::rows::{Tier, row};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{bordered, segment};
-use hyprlayer_ui::theme::{Tokens, tokens};
+use hyprlayer_ui::theme::{Ground, Tokens, tokens};
 use hyprlayer_ui::track::{tip, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
@@ -723,7 +723,7 @@ impl BoardView {
             .items_center()
             .gap(zpx(12.0))
             .child(
-                bordered(cx)
+                bordered(Ground::Panel, cx)
                     .child(option(
                         "table-rows-workstreams",
                         Key::Branch,
@@ -740,7 +740,7 @@ impl BoardView {
                     )),
             )
             .child(
-                bordered(cx).child(tracked(
+                bordered(Ground::Panel, cx).child(tracked(
                     "table-details",
                     segment("table-details", open, cx)
                         .gap(zpx(6.0))

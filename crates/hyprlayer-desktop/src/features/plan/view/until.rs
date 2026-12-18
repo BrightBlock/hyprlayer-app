@@ -15,7 +15,7 @@ use hyprlayer_ui::button::{Variant, button};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{compact as segmented, compact_segment as segment};
-use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::theme::{Ground, tokens};
 use hyprlayer_ui::track;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
@@ -367,7 +367,7 @@ impl PlanView {
         let scope = until.scope;
         let scope_seg =
             |id: &'static str, label: &'static str, s: Scope, cx: &mut Context<Self>| {
-                segment(id, label, scope == s, cx)
+                segment(id, label, scope == s, Ground::Panel, cx)
                     .when(scope == s, |el| el.font_weight(FontWeight::SEMIBOLD))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(u) = &mut this.until {
@@ -385,6 +385,7 @@ impl PlanView {
                         format!("plan-{prefix}:{l}"),
                         format!("Phase {l}"),
                         current == l,
+                        Ground::Panel,
                         cx,
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -463,9 +464,11 @@ impl PlanView {
                     }))
                     .child(div().mt(zpx(6.0)).flex().child(track::tracked(
                         "plan-review",
-                        button("plan-review", label, Variant::Subtle, cx).on_click(cx.listener(
-                            move |this, _, _, cx| this.open_start_tab(start.clone(), cx),
-                        )),
+                        button("plan-review", label, Variant::Subtle, Ground::Panel, cx).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.open_start_tab(start.clone(), cx)
+                            }),
+                        ),
                     )));
             }
         }
@@ -522,7 +525,7 @@ impl PlanView {
         let change_start = spec
             .as_ref()
             .map(|s| self.sheet_request(phases.clone(), manual.clone(), Some(s.clone())));
-        let change = button("plan-change", "Change", Variant::Subtle, cx);
+        let change = button("plan-change", "Change", Variant::Subtle, Ground::Panel, cx);
         let change = match change_start {
             Some(start) => change.on_click(
                 cx.listener(move |this, _, _, cx| this.open_start_tab(start.clone(), cx)),
@@ -538,6 +541,7 @@ impl PlanView {
                 "Approve & build until met"
             },
             Variant::Primary,
+            Ground::Panel,
             cx,
         )
         .typed(Type::UiSm)

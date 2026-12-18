@@ -583,6 +583,7 @@ impl Render for TerminalView {
                             "terminal-restart",
                             "Restart",
                             hyprlayer_ui::button::Variant::Subtle,
+                            hyprlayer_ui::theme::Ground::Surface,
                             cx,
                         )
                         .occlude()

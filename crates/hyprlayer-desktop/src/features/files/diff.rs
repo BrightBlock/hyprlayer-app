@@ -14,7 +14,7 @@ use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_ui::diff::{DiffView, Mode};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::theme::{Ground, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
@@ -264,7 +264,8 @@ impl DiffTab {
             Some(view) => view.update(cx, |v, cx| v.set_prepared(built, cx)),
             None => {
                 let mode = self.mode.into();
-                self.view = Some(cx.new(|cx| DiffView::from_prepared(built, mode, cx)));
+                self.view =
+                    Some(cx.new(|cx| DiffView::from_prepared(built, mode, Ground::Panel, cx)));
             }
         }
         cx.notify();

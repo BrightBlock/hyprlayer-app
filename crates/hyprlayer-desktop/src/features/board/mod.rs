@@ -21,7 +21,7 @@ use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{bordered, segment};
-use hyprlayer_ui::theme::{Tokens, tokens};
+use hyprlayer_ui::theme::{Ground, Tokens, tokens};
 use hyprlayer_ui::track::{Anchors, menu_item, sized_menu, tip, tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
@@ -1003,12 +1003,19 @@ impl Render for BoardView {
             )
         };
         let new_label = match frame.folder {
-            true => button("board-new", "New session", Variant::Primary, cx),
+            true => button(
+                "board-new",
+                "New session",
+                Variant::Primary,
+                Ground::Panel,
+                cx,
+            ),
             false => with_icon(
                 "board-new",
                 Key::Branch,
                 "New worktree",
                 Variant::Primary,
+                Ground::Panel,
                 cx,
             ),
         };
@@ -1034,7 +1041,7 @@ impl Render for BoardView {
             )
             .children((view == BoardMode::Table).then(|| self.render_table_controls(cx)))
             .child(
-                bordered(cx)
+                bordered(Ground::Panel, cx)
                     .child(option(
                         "board-view-triage",
                         Key::ViewTriage,
