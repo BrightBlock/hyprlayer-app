@@ -456,10 +456,10 @@ impl Drawer {
                     title: spec.title.clone(),
                     workstream: self.elsewhere(&agent.workstream_id, cx),
                     harness: agent.engine_id.clone(),
-                    step: agent
-                        .activity
-                        .clone()
-                        .unwrap_or_else(|| "running in a terminal".into()),
+                    step: agent.activity.as_deref().map_or_else(
+                        || "running in a terminal".into(),
+                        |a| a.split_whitespace().collect::<Vec<_>>().join(" "),
+                    ),
                     since: agent.turn_started_at,
                     ask: subagents::pty_ask(agent.state),
                     answer: None,
