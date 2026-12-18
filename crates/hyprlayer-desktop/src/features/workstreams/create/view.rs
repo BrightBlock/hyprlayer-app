@@ -14,7 +14,7 @@ use hyprlayer_ui::fonts::MONO;
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::input::Input;
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::theme::{Ground, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
@@ -422,6 +422,7 @@ impl CreateWorkstream {
             ],
             form.place.key(),
             pick,
+            Ground::Panel,
             cx,
         );
         let control = div().flex().child(match current {

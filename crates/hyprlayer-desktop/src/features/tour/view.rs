@@ -12,7 +12,7 @@ use hyprlayer_ui::elevation;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::scale::{BASE_REM, zpx};
-use hyprlayer_ui::theme::{Tokens, scrim, tokens};
+use hyprlayer_ui::theme::{Ground, Tokens, scrim, tokens};
 use hyprlayer_ui::track::{Anchors, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
@@ -107,7 +107,13 @@ fn label(path: TourPath, index: usize, total: usize) -> String {
 }
 
 /// `Button size="sm"`: ghost or primary, 24px.
-fn sm_button(id: impl Into<ElementId>, primary: bool, enabled: bool, t: Tokens) -> Stateful<Div> {
+fn sm_button(
+    id: impl Into<ElementId>,
+    primary: bool,
+    enabled: bool,
+    ground: Ground,
+    t: Tokens,
+) -> Stateful<Div> {
     let el = div()
         .id(id)
         .relative()
@@ -124,7 +130,7 @@ fn sm_button(id: impl Into<ElementId>, primary: bool, enabled: bool, t: Tokens) 
     let (bg, hover) = if primary {
         (t.accent, t.accent_hover)
     } else {
-        (t.panel_2, t.edge.opacity(0.6))
+        (t.fill(ground), t.edge.opacity(0.6))
     };
     let el = el
         .border_color(if primary { t.accent } else { t.edge })
@@ -350,7 +356,7 @@ impl Tour {
             .map(|(prompt, project)| {
                 div().flex().px(zpx(12.0)).pt(zpx(10.0)).child(tracked(
                     "tour-use-prompt",
-                    sm_button("tour-use-prompt", false, true, t)
+                    sm_button("tour-use-prompt", false, true, Ground::Surface, t)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let project = project.clone();
                             this.nav.update(cx, |n, cx| {
@@ -647,7 +653,7 @@ impl Tour {
                 .gap(zpx(6.0))
                 .child(tracked(
                     "tour-fix",
-                    sm_button("tour-fix", false, true, t)
+                    sm_button("tour-fix", false, true, Ground::Panel, t)
                         .on_click(cx.listener(move |this, _, window, cx| this.fix(fix, window, cx)))
                         .child(fix.label()),
                 ))
@@ -714,14 +720,14 @@ impl Tour {
             .when(!can_advance && step.try_it.is_none(), |el| {
                 el.child(tracked(
                     "tour-skip-step",
-                    sm_button("tour-skip-step", false, true, t)
+                    sm_button("tour-skip-step", false, true, Ground::Panel, t)
                         .on_click(cx.listener(|this, _, _, cx| this.update_store(cx, |s| s.next())))
                         .child("Skip this step"),
                 ))
             })
             .child(tracked(
                 "tour-next",
-                sm_button("tour-next", true, can_advance, t)
+                sm_button("tour-next", true, can_advance, Ground::Panel, t)
                     .when(can_advance, |el| {
                         el.on_click(
                             cx.listener(|this, _, _, cx| this.update_store(cx, |s| s.next())),
@@ -926,7 +932,7 @@ impl Tour {
                     .child(
                         div().mt(zpx(14.0)).child(tracked(
                             "whats-new-walkthrough",
-                            sm_button("whats-new-walkthrough", true, true, t)
+                            sm_button("whats-new-walkthrough", true, true, Ground::Panel, t)
                                 .h(zpx(32.0))
                                 .px(zpx(12.0))
                                 .gap(zpx(8.0))
@@ -1045,7 +1051,7 @@ impl Tour {
                 let all = shown.clone();
                 el.child(tracked(
                     "whats-new-tour",
-                    sm_button("whats-new-tour", true, true, t)
+                    sm_button("whats-new-tour", true, true, Ground::Panel, t)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.update_store(cx, |s| s.start(TourPath::WhatsNew, &all, None))
                         }))
@@ -1179,7 +1185,7 @@ impl Tour {
         });
         let tours = tracked(
             "release-notes-tours",
-            sm_button("release-notes-tours", false, true, t)
+            sm_button("release-notes-tours", false, true, Ground::Panel, t)
                 .on_click(cx.listener(|this, _, _, cx| this.show_feature_tours(cx)))
                 .child(icon(Key::Run, IconSize::Xs))
                 .child("Feature tours"),

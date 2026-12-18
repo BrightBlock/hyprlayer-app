@@ -18,7 +18,7 @@ use hyprlayer_core::skill_sources::{SkillInstallPreview, SkillSourceInput};
 use hyprlayer_ui::badge::{Tone, badge};
 use hyprlayer_ui::markdown;
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::theme::{Ground, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{PROSE, Type, Typed as _};
 use serde_json::{Value, json};
@@ -442,7 +442,7 @@ impl SkillSourceBrowse {
                                 .mt(zpx(8.0))
                                 .w_full()
                                 .flex()
-                                .child(segmented(segments, true, cx).flex_1()),
+                                .child(segmented(segments, true, Ground::Panel, cx).flex_1()),
                         )
                     }),
             )

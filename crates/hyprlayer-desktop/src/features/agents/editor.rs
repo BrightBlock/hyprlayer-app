@@ -13,7 +13,7 @@ use hyprlayer_core::settings::AgentLibrarySettings;
 use hyprlayer_ui::badge::{Tone, badge};
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::theme::{Ground, tokens};
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
@@ -546,19 +546,25 @@ impl AgentLibrary {
             ))
             .child(form_row(
                 "Reasoning effort",
-                div().flex().child(segmented(efforts.into(), false, cx)),
+                div()
+                    .flex()
+                    .child(segmented(efforts.into(), false, Ground::Panel, cx)),
                 None,
                 cx,
             ))
             .child(form_row(
                 "Harness",
-                div().flex().child(segmented(harnesses.into(), false, cx)),
+                div()
+                    .flex()
+                    .child(segmented(harnesses.into(), false, Ground::Panel, cx)),
                 None,
                 cx,
             ))
             .child(form_row(
                 "Persistent memory",
-                div().flex().child(segmented(scopes, false, cx)),
+                div()
+                    .flex()
+                    .child(segmented(scopes, false, Ground::Panel, cx)),
                 Some(memory_hint),
                 cx,
             ))

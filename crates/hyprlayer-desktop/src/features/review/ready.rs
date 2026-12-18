@@ -22,7 +22,7 @@ use hyprlayer_ui::button::{Variant, button, sm};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::theme::{Ground, tokens};
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde::Serialize;
@@ -828,6 +828,7 @@ fn render_review_card(card: &Card, workstream: &Workstream, cx: &App) -> AnyElem
                             "ready-review",
                             "Review changes",
                             Variant::Primary,
+                            Ground::Panel,
                             cx,
                         ))
                         .children(

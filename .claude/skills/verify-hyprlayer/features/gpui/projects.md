@@ -72,6 +72,11 @@ A folder project is `import_local_folder '{"path":"<dir>","directoryName":null}'
 - **Visual.** Every tile shows as a distinct grey square on the rail. In dark the fill is `#222226`, as before.
 - **Reach.** here. The same token fills Discover's selected org row (`gh`) and the review's above-diff strip ([changes-review.md](changes-review.md#review-workspace)).
 
+## Light-mode control fills on surface
+- **Drive.** Light appearance as above. A control takes its fill from the `Ground` it sits on (`Tokens::fill`): `surface_2` on `surface`, `panel_2` on `panel`. Surface sites: Home's `dashboard:discover`, the review tab's file pane header (`review-mode:*`, the Open button, the notes tag) and its collapsed band (`diff-expand:<n>`), the goal tab's pickers and footer buttons, the scripts dock docked at the bottom, the setup wizard's Browse in Clone and Disk modes, the tour's `tour-use-prompt`, the terminal's `terminal-restart`, and the docked lead note's dismiss.
+- **Pass.** Each fill reads `#e9e9e9` against `#f7f7f7`. In dark every pixel matches the build before the change. `cargo xtask lint`'s contrast check holds the token pairs (`crates/hyprlayer-ui/src/ground.rs`).
+- **Reach.** here.
+
 ## Remove project
 - **Drive.** `menu:remove-project`, optionally `remove-project-delete-files`, then `remove-project-confirm` or `-cancel`.
 - **Pass.** `state.shell.removeProject` (`deleteFiles`, `pending`, `error`), then the path leaves `state.lists.projects`.

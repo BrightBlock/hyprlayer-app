@@ -23,7 +23,7 @@ use hyprlayer_ui::button::{Variant, bare, button, faded_primary, sm, with_icon};
 use hyprlayer_ui::dialog::{Size, sized};
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::theme::{Ground, tokens};
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{PROSE, Type, Typed as _};
 
@@ -301,7 +301,7 @@ pub fn ship_button(
     Some(
         tracked(
             id,
-            sm(bare(id, variant, cx))
+            sm(bare(id, variant, Ground::Panel, cx))
                 .children(busy)
                 .child(icon(Key::Ship, IconSize::Sm))
                 .child("Ship")
@@ -451,6 +451,7 @@ fn check_dialog(
                                 "ship-check-cancel",
                                 if all_ok { "Cancel" } else { "Keep reviewing" },
                                 Variant::Subtle,
+                                Ground::Panel,
                                 cx,
                             )
                             .on_click(close),
@@ -462,6 +463,7 @@ fn check_dialog(
                                 Key::Ship,
                                 if all_ok { "Ship" } else { "Ship anyway" },
                                 Variant::Primary,
+                                Ground::Panel,
                                 cx,
                             )
                             .when(working || shipping, |b| b.opacity(0.6))

@@ -464,5 +464,6 @@ pub fn run(root: &Path) -> Result<()> {
     crate::comments::check(root, None)?;
     private(root)?;
     affected(root)?;
+    crate::contrast::check()?;
     crate::compat::require(root)
 }

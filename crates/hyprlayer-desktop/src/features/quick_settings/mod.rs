@@ -25,7 +25,7 @@ use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{pick, segmented};
 use hyprlayer_ui::select::{Choice, Menus, select};
 use hyprlayer_ui::switch::track;
-use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::theme::{Ground, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _, chord_hint};
 use serde_json::{Value, json};
@@ -500,6 +500,7 @@ impl QuickSettings {
                 &APPEARANCE,
                 value,
                 set,
+                Ground::Panel,
                 cx,
             ));
         tracked("quick-settings:appearance", row)

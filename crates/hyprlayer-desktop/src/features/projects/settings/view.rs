@@ -15,7 +15,7 @@ use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::input::{Input, InputState};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::theme::{Ground, tokens};
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
@@ -377,6 +377,7 @@ impl ProjectSettings {
                     let _ = this.update(cx, |this, cx| this.set_harness(next, window, cx));
                 }
             }),
+            Ground::Panel,
             cx,
         );
         let lead = self.lead_view(cx);

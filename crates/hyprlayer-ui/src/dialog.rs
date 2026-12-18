@@ -12,7 +12,7 @@ use gpui_component::dialog::{Dialog, DialogEntrance, DialogId};
 use crate::button::{Variant, button};
 use crate::icon::{Key, Size as IconSize, icon};
 use crate::scale::zpx;
-use crate::theme::tokens;
+use crate::theme::{Ground, tokens};
 use crate::track::tracked;
 use crate::type_scale::{Type, Typed};
 
@@ -96,13 +96,19 @@ pub fn confirm_footer(
     cx: &App,
 ) -> impl IntoElement {
     footer(
-        button("dialog-cancel", "Cancel", Variant::Subtle, cx)
-            .typed(Type::Body)
-            .font_weight(FontWeight::MEDIUM)
-            .on_click(move |_, w, cx| cancel(w, cx)),
+        button(
+            "dialog-cancel",
+            "Cancel",
+            Variant::Subtle,
+            Ground::Panel,
+            cx,
+        )
+        .typed(Type::Body)
+        .font_weight(FontWeight::MEDIUM)
+        .on_click(move |_, w, cx| cancel(w, cx)),
         tracked(
             confirm_id,
-            button(confirm_id, confirm, variant, cx)
+            button(confirm_id, confirm, variant, Ground::Panel, cx)
                 .typed(Type::Body)
                 .font_weight(FontWeight::MEDIUM)
                 .on_click(move |_, w, cx| on_confirm(w, cx)),

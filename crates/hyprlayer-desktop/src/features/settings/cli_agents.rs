@@ -15,7 +15,7 @@ use hyprlayer_ui::button::{Variant, button};
 use hyprlayer_ui::dialog::{Size, sized};
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::theme::{Ground, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
@@ -191,6 +191,7 @@ impl CliAgents {
                                 "settings:cli-agents:engine-add:cancel",
                                 "Cancel",
                                 Variant::Subtle,
+                                Ground::Panel,
                                 cx,
                             )
                             .on_click(|_, w, cx| w.close_dialog(cx)),
@@ -201,6 +202,7 @@ impl CliAgents {
                                 "settings:cli-agents:engine-add:submit",
                                 "Add",
                                 Variant::Primary,
+                                Ground::Panel,
                                 cx,
                             )
                             .when(!ready, |b| b.opacity(0.5).cursor_default())

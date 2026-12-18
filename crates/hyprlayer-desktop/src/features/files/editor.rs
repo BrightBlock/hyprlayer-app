@@ -24,7 +24,7 @@ use hyprlayer_ui::button::{Variant, button};
 use hyprlayer_ui::editor::Look;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::theme::{Ground, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
@@ -603,8 +603,14 @@ impl Render for TextEditor {
                 };
                 el.child(tracked(
                     "editor-preview-toggle",
-                    button("editor-preview-toggle", label, Variant::Subtle, cx)
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_preview(cx))),
+                    button(
+                        "editor-preview-toggle",
+                        label,
+                        Variant::Subtle,
+                        Ground::Panel,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_preview(cx))),
                 ))
             })
             // `FileViewerTab` saves with the chord alone; `DocDetail` has the button.
@@ -613,7 +619,7 @@ impl Render for TextEditor {
                 |el| {
                     el.child(tracked(
                         "editor-save",
-                        button("editor-save", "Save", Variant::Primary, cx)
+                        button("editor-save", "Save", Variant::Primary, Ground::Panel, cx)
                             .when(clean, |b| b.opacity(0.5).cursor_default())
                             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                     ))
@@ -642,12 +648,21 @@ impl Render for TextEditor {
                         .map(|r| div().typed(Type::Body).text_color(t.ink_dim).child(r)),
                 )
                 .when(conflict, |el| {
-                    el.child(div().flex().child(tracked(
-                        "editor-reload",
-                        button("editor-reload", "Reload from disk", Variant::Subtle, cx).on_click(
-                            cx.listener(|this, _, window, cx| this.read(Then::Reload, window, cx)),
-                        ),
-                    )))
+                    el.child(
+                        div().flex().child(tracked(
+                            "editor-reload",
+                            button(
+                                "editor-reload",
+                                "Reload from disk",
+                                Variant::Subtle,
+                                Ground::Panel,
+                                cx,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| this.read(Then::Reload, window, cx),
+                            )),
+                        )),
+                    )
                 })
         });
         let body = match (&self.editor, &self.unreadable) {

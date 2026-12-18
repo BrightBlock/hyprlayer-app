@@ -8,7 +8,7 @@ use gpui::{
 };
 use hyprlayer_ui::button::{Variant, button};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::theme::{Ground, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
@@ -212,7 +212,7 @@ impl Keyboard {
                         })
                         .child(tracked(
                             key("save"),
-                            button(key("save"), "Save", Variant::Primary, cx)
+                            button(key("save"), "Save", Variant::Primary, Ground::Panel, cx)
                                 .h(zpx(32.0))
                                 .typed(Type::Body)
                                 .font_weight(gpui::FontWeight::MEDIUM)

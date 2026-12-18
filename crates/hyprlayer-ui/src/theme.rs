@@ -5,6 +5,8 @@ use gpui::{App, Global, Hsla, WindowAppearance, rgb, rgba};
 use gpui_component::{Theme, ThemeMode};
 
 use crate::code;
+pub use crate::ground::Ground;
+use crate::ground::{self, Shade};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -170,11 +172,11 @@ fn c(hex: u32) -> Hsla {
 impl Tokens {
     pub fn dark() -> Self {
         Self {
-            surface: c(0x111113),
-            surface_2: c(0x222226),
-            panel: c(0x18181b),
-            panel_2: c(0x222226),
-            edge: c(0x2c2c31),
+            surface: c(ground::DARK.surface),
+            surface_2: c(ground::DARK.surface_2),
+            panel: c(ground::DARK.panel),
+            panel_2: c(ground::DARK.panel_2),
+            edge: c(ground::DARK.edge),
             edge_2: c(0x232327),
             line_strong: c(0x3a3a40),
             ink: c(0xececee),
@@ -217,11 +219,11 @@ impl Tokens {
 
     pub fn light() -> Self {
         Self {
-            surface: c(0xf7f7f7),
-            surface_2: c(0xe9e9e9),
-            panel: c(0xffffff),
-            panel_2: c(0xf5f5f5),
-            edge: c(0xe9e9e9),
+            surface: c(ground::LIGHT.surface),
+            surface_2: c(ground::LIGHT.surface_2),
+            panel: c(ground::LIGHT.panel),
+            panel_2: c(ground::LIGHT.panel_2),
+            edge: c(ground::LIGHT.edge),
             edge_2: c(0xf0f0f0),
             line_strong: c(0xe9e9e9),
             ink: c(0x111111),
@@ -250,6 +252,24 @@ impl Tokens {
             nebula: Nebula::of(hex7(NEBULA_LIGHT)),
             tints: Tints::light(),
         }
+    }
+
+    pub fn shade(&self, shade: Shade) -> Hsla {
+        match shade {
+            Shade::Surface => self.surface,
+            Shade::Surface2 => self.surface_2,
+            Shade::Panel => self.panel,
+            Shade::Panel2 => self.panel_2,
+            Shade::Edge => self.edge,
+        }
+    }
+
+    pub fn ground(&self, ground: Ground) -> Hsla {
+        self.shade(ground.shade())
+    }
+
+    pub fn fill(&self, ground: Ground) -> Hsla {
+        self.shade(ground.fill())
     }
 
     pub fn for_mode(mode: Mode) -> Self {

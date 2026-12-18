@@ -46,6 +46,7 @@ use hyprlayer_models::review::ReviewSide;
 use hyprlayer_models::{Session, Stage, Workstream, WorktreeMode};
 use hyprlayer_proto::WireError;
 use hyprlayer_ui::diff::{DiffView, Side};
+use hyprlayer_ui::theme::Ground;
 use serde_json::{Value, json};
 
 use crate::connection::Notice;
@@ -1146,7 +1147,7 @@ impl ReviewTab {
         match &pane.diff {
             Some(diff) => diff.update(cx, |d, cx| d.set_prepared(built, cx)),
             None => {
-                let diff = cx.new(|cx| DiffView::from_prepared(built, mode, cx));
+                let diff = cx.new(|cx| DiffView::from_prepared(built, mode, Ground::Surface, cx));
                 let on_add: hyprlayer_ui::diff::OnAdd = Rc::new(move |side, line, window, cx| {
                     let _ = tab.update(cx, |t, cx| t.compose_line(side, line, window, cx));
                 });

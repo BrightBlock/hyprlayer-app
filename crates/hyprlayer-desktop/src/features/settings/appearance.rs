@@ -9,7 +9,7 @@ use gpui::{
 };
 use hyprlayer_core::omarchy::OmarchyTheme;
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{Named, Tokens, rgb_hex, tokens};
+use hyprlayer_ui::theme::{Ground, Named, Tokens, rgb_hex, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
@@ -170,6 +170,7 @@ impl Render for AppearanceTab {
                     set(&nav, |a| a.text_size = size, cx);
                 }
             }),
+            Ground::Panel,
             cx,
         );
         let nav = self.nav.clone();

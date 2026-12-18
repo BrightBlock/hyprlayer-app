@@ -8,6 +8,7 @@ mod cmd;
 mod comments;
 mod compat;
 mod config;
+mod contrast;
 mod dev_install;
 mod files;
 mod gate;
