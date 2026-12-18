@@ -380,49 +380,52 @@ fn count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-pub fn explore_label(kinds: &[Explore]) -> String {
-    let (mut read, mut search, mut list, mut command, mut other) = (0, 0, 0, 0, 0);
-    let mut servers: Vec<(String, usize)> = Vec::new();
-    for k in kinds {
-        match k {
-            Explore::Read => read += 1,
-            Explore::Search => search += 1,
-            Explore::List => list += 1,
-            Explore::Command => command += 1,
-            Explore::Other => other += 1,
-            Explore::Mcp(server) => match servers.iter_mut().find(|(s, _)| s == server) {
-                Some((_, n)) => *n += 1,
-                None => servers.push((server.clone(), 1)),
-            },
+pub fn explore_label(kinds: &[Explore], active: bool) -> String {
+    let mut tally: Vec<(&Explore, usize)> = Vec::new();
+    for kind in kinds {
+        match tally.iter_mut().find(|(seen, _)| *seen == kind) {
+            Some((_, n)) => *n += 1,
+            None => tally.push((kind, 1)),
         }
     }
-    let only_commands = command == kinds.len();
-    let only_other = other == kinds.len();
-    let counted = [
-        (command > 0).then(|| match only_commands {
-            true => format!("ran {}", count(command, "bash command", "bash commands")),
-            false => format!("ran {}", count(command, "command", "commands")),
-        }),
-        (read > 0).then(|| format!("read {}", count(read, "file", "files"))),
-        (search > 0).then(|| format!("searched for {}", count(search, "pattern", "patterns"))),
-        (list > 0).then(|| format!("listed {}", count(list, "directory", "directories"))),
-    ];
-    let called = servers.into_iter().map(|(server, n)| {
-        let times = match n {
-            0 | 1 => String::new(),
-            _ => format!(" {n} times"),
-        };
-        format!("called {server}{times}")
-    });
-    let tail = [(other > 0).then(|| match only_other {
-        true => format!("used {}", count(other, "tool", "tools")),
-        false => format!("used {}", count(other, "other tool", "other tools")),
-    })];
-    let parts: Vec<String> = counted
+    let alone = tally.len() == 1;
+    let verb = |now: &'static str, done: &'static str| if active { now } else { done };
+    let parts: Vec<String> = tally
         .into_iter()
-        .flatten()
-        .chain(called)
-        .chain(tail.into_iter().flatten())
+        .map(|(kind, n)| match kind {
+            Explore::Command => format!(
+                "{} {}",
+                verb("running", "ran"),
+                count(n, "shell command", "shell commands")
+            ),
+            Explore::Read => format!("{} {}", verb("reading", "read"), count(n, "file", "files")),
+            Explore::Search => format!(
+                "{} for {}",
+                verb("searching", "searched"),
+                count(n, "pattern", "patterns")
+            ),
+            Explore::List => format!(
+                "{} {}",
+                verb("listing", "listed"),
+                count(n, "directory", "directories")
+            ),
+            Explore::Mcp(server) => format!(
+                "{} {server}{}",
+                verb("calling", "called"),
+                match n {
+                    1 => String::new(),
+                    _ => format!(" {n} times"),
+                }
+            ),
+            Explore::Other => format!(
+                "{} {}",
+                verb("using", "used"),
+                match alone {
+                    true => count(n, "tool", "tools"),
+                    false => count(n, "other tool", "other tools"),
+                }
+            ),
+        })
         .collect();
     let text = parts.join(", ");
     let mut chars = text.chars();
@@ -430,7 +433,7 @@ pub fn explore_label(kinds: &[Explore]) -> String {
         .next()
         .map(|c| c.to_uppercase().collect())
         .unwrap_or_default();
-    format!("{head}{}", chars.as_str())
+    format!("{head}{}{}", chars.as_str(), if active { "…" } else { "" })
 }
 
 pub fn summary(name: &str, input: &str, naming: Naming) -> String {
