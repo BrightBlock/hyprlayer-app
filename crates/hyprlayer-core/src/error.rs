@@ -393,6 +393,9 @@ pub enum CoreError {
     #[error("That image's dimensions are too large to use as an icon.")]
     ProjectIconTooManyPixels,
 
+    #[error("The project's icon changed while the image uploaded.")]
+    ProjectIconStale,
+
     #[error("That file isn't a PNG or JPEG image.")]
     ProjectIconUnsupported,
 
@@ -898,6 +901,7 @@ impl CoreError {
             CoreError::ProjectIconTooManyPixels => Some(format!(
                 "Choose a smaller image (under about {MAX_PROJECT_ICON_MEGAPIXELS} megapixels)."
             )),
+            CoreError::ProjectIconStale => Some("Choose the image again.".into()),
             CoreError::ProjectIconUnsupported => Some("Choose a PNG or JPEG image.".into()),
             CoreError::PromptsFileUnreadable { .. } => {
                 Some("The file may be corrupted or not a Hyprlayer prompt export.".into())
@@ -1069,6 +1073,7 @@ impl CoreError {
             CoreError::ProjectIconNeedsUpload => "project_icon_needs_upload",
             CoreError::ProjectIconTooLarge => "project_icon_too_large",
             CoreError::ProjectIconTooManyPixels => "project_icon_too_many_pixels",
+            CoreError::ProjectIconStale => "project_icon_stale",
             CoreError::ProjectIconUnsupported => "project_icon_unsupported",
             CoreError::PromptsFileUnreadable { .. } => "prompts_file_unreadable",
             CoreError::PromptsFileInvalid { .. } => "prompts_file_invalid",

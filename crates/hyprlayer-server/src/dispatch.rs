@@ -832,10 +832,11 @@ impl Dispatch for Server {
         &self,
         path: String,
         data: String,
+        expected: ProjectIcon,
     ) -> Result<ProjectIcon, WireError> {
         self.runtime
             .projects()
-            .upload_icon(&path, &data)
+            .upload_icon(&path, &data, expected)
             .await
             .wire()
     }

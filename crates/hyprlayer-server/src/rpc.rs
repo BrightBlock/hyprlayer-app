@@ -216,7 +216,7 @@ hyprlayer_proto::commands! {
     ProjectSourceOf: project_source_of(path: String) -> ProjectSource;
     GetRepoAvatar: get_repo_avatar(owner: String, size: u32) -> Option<RepoAvatar>;
     SetProjectIcon: set_project_icon(path: String, icon: ProjectIcon) -> ProjectView;
-    UploadProjectIcon: upload_project_icon(path: String, data: String) -> ProjectIcon;
+    UploadProjectIcon: upload_project_icon(path: String, data: String, expected: ProjectIcon) -> ProjectIcon;
     GetProjectIconImage: get_project_icon_image(path: String) -> Option<RepoAvatar>;
     GetReleaseNotes: get_release_notes() -> Vec<ReleaseNotes>;
 

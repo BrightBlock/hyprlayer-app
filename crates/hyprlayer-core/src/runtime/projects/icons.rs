@@ -134,6 +134,32 @@ fn read_icon(path: &Path) -> Option<Vec<u8>> {
     .then_some(bytes)
 }
 
+struct Upload {
+    png: Vec<u8>,
+    expected: ProjectIcon,
+}
+
+fn replace_icon(
+    db: &Db,
+    dir: &Path,
+    path: &str,
+    icon: &ProjectIcon,
+    upload: Option<Upload>,
+) -> Result<ProjectIcon> {
+    if let (ProjectIcon::Image { image }, Some(upload)) = (icon, upload) {
+        let current = db
+            .get_project_record(path)?
+            .ok_or_else(|| not_found(path))?
+            .icon;
+        if current != upload.expected {
+            return Err(CoreError::ProjectIconStale);
+        }
+        write_icon(dir, image, &upload.png)?;
+    }
+    db.set_project_icon(path, icon)?
+        .ok_or_else(|| not_found(path))
+}
+
 fn named_images(db: &Db) -> Result<HashSet<String>> {
     Ok(db
         .list_projects()?
@@ -179,7 +205,12 @@ impl ProjectService<'_> {
         self.find(path).await?.ok_or_else(|| not_found(path))
     }
 
-    pub async fn upload_icon(&self, path: &str, data: &str) -> Result<ProjectIcon> {
+    pub async fn upload_icon(
+        &self,
+        path: &str,
+        data: &str,
+        expected: ProjectIcon,
+    ) -> Result<ProjectIcon> {
         ensure_running(self.runtime)?;
         if data.len() > MAX_PROJECT_ICON_SOURCE_BYTES.div_ceil(3) * 4 {
             return Err(CoreError::ProjectIconTooLarge);
@@ -207,7 +238,8 @@ impl ProjectService<'_> {
         let icon = ProjectIcon::Image {
             image: format!("{:x}", Sha256::digest(&png)),
         };
-        self.store_icon(path, icon.clone(), Some(png)).await?;
+        self.store_icon(path, icon.clone(), Some(Upload { png, expected }))
+            .await?;
         Ok(icon)
     }
 
@@ -223,20 +255,21 @@ impl ProjectService<'_> {
         .await
     }
 
-    async fn store_icon(&self, path: &str, icon: ProjectIcon, png: Option<Vec<u8>>) -> Result<()> {
+    async fn store_icon(
+        &self,
+        path: &str,
+        icon: ProjectIcon,
+        upload: Option<Upload>,
+    ) -> Result<()> {
         let _files = ICON_FILES.lock().await;
         let (db, key, dir) = (self.runtime.db.clone(), path.to_string(), self.icons_dir());
         let next = icon.clone();
         let replaced = blocking(move || {
-            if let (ProjectIcon::Image { image }, Some(png)) = (&next, &png) {
-                write_icon(&dir, image, png)?;
-            }
-            let replaced = db.set_project_icon(&key, &next);
+            let replaced = replace_icon(&db, &dir, &key, &next, upload);
             sweep(&db, &dir);
             replaced
         })
-        .await?
-        .ok_or_else(|| not_found(path))?;
+        .await?;
         if replaced != icon {
             let _ = self.runtime.events.send(RuntimeEvent::ProjectsChanged);
         }

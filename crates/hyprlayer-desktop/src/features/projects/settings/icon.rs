@@ -229,6 +229,7 @@ impl ProjectSettings {
             cx.notify();
             return;
         }
+        let expected = self.current_icon(cx);
         self.icon.save = Save::Pending;
         self.call(
             move |c, path| async move {
@@ -237,9 +238,13 @@ impl ProjectSettings {
                 }
                 let data = read_source(file).await?;
                 // server-compat: gated on project_icons
-                c.upload_project_icon(path, data).await
+                c.upload_project_icon(path, data, expected).await
             },
             |this, result, _, cx| {
+                let stale = CoreError::ProjectIconStale.code();
+                if result.as_ref().is_err_and(|error| error.code == stale) {
+                    this.icon.choice = None;
+                }
                 this.icon.save = result.err().map_or(Save::Idle, Save::Failed);
                 cx.notify();
             },
