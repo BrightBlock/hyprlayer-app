@@ -487,6 +487,20 @@
         }
       ],
       "step": "a narrower window reflows what a reader is on without taking their place, and focusing the composer leaves it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "groups": [
+              "Ran 4 shell commands, read 1 file (5 rows)"
+            ]
+          },
+          "guard": "four Bash calls and a Read, each its own assistant message, read as one row, not five",
+          "ok": true
+        }
+      ],
+      "step": "sequential calls, each its own assistant message with a task update between, fold into one counted row"
     }
   ]
 }
