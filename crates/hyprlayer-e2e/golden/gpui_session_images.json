@@ -118,6 +118,21 @@
       "guards": [
         {
           "evidence": {
+            "backClosed": true,
+            "firstClosed": true,
+            "leftAndBack": true,
+            "toFirst": true
+          },
+          "guard": "after Escape returns focus to thumbnail 2, Shift-Tab and Enter open thumbnail 1; Shift-Tab from thumbnail 1 leaves the strip, so Tab and Enter open thumbnail 1 again",
+          "ok": true
+        }
+      ],
+      "step": "Shift-Tab from a thumbnail moves to the one before it, and from the first one leaves the thumbnails"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "noExternal": true,
             "quiet": true,
             "saysSo": true,
