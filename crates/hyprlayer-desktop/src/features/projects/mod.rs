@@ -1489,7 +1489,7 @@ impl Sidebar {
             .is_some_and(|sync| sync.read(cx).rail_dim(cx));
         let card = thoughts
             .as_ref()
-            .and_then(|sync| rail_card(sync, nav.clone(), TILE, cx));
+            .and_then(|sync| rail_card(sync, nav.clone(), cx));
         let glyph = match &thoughts {
             Some(sync) => rail_glyph(sync, cx),
             None => icon(Key::Library, Size::Lg).into_any_element(),

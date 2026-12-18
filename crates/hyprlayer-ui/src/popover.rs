@@ -374,6 +374,15 @@ pub fn caret_below(trigger: Rc<Cell<Bounds<Pixels>>>, fill: Hsla, edge: Hsla) ->
     )
 }
 
+pub fn caret_beside(trigger: Rc<Cell<Bounds<Pixels>>>, fill: Hsla, edge: Hsla) -> impl IntoElement {
+    notch(
+        Border::Left,
+        move |_, _| trigger.get().center().y,
+        fill,
+        edge,
+    )
+}
+
 pub fn caret_centred(border: Border, fill: Hsla, edge: Hsla) -> impl IntoElement {
     notch(
         border,

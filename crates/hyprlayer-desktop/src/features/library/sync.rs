@@ -1,19 +1,22 @@
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, Global, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, WeakEntity, anchored, div,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, Global, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, anchored, canvas,
+    div,
 };
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::gitops::ThoughtsRepoStatus;
 use hyprlayer_ui::button::{self, Variant};
 use hyprlayer_ui::icon::{Key, Size, fading, icon, spinner, spinning};
-use hyprlayer_ui::popover::{self, Border, Layer, Place, bar_panel};
+use hyprlayer_ui::popover::{self, Layer, Place, bar_panel};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Ground, Tokens, tokens};
 use hyprlayer_ui::track::tracked;
@@ -643,7 +646,6 @@ pub(crate) fn rail_badge(
 pub(crate) fn rail_card(
     sync: &Entity<ThoughtsSync>,
     nav: WeakEntity<Navigation>,
-    tile: f32,
     cx: &App,
 ) -> Option<AnyElement> {
     let s = sync.read(cx);
@@ -681,6 +683,8 @@ pub(crate) fn rail_card(
         "Sync now"
     };
     let (run, hold, open) = (sync.downgrade(), sync.downgrade(), sync.downgrade());
+    let anchor: Rc<Cell<Bounds<gpui::Pixels>>> = Rc::default();
+    let measured = anchor.clone();
     let sync_button = can_sync.then(|| {
         tracked(
             "rail-library-sync-now",
@@ -759,15 +763,23 @@ pub(crate) fn rail_card(
                     .children(sync_button)
                     .child(open_button),
             )
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .bottom_0()
-                    .w_full()
-                    .h(zpx(tile))
-                    .child(popover::caret_centred(Border::Left, t.panel, t.edge)),
-            ),
+            .child(popover::caret_beside(anchor, t.panel, t.edge)),
     );
-    Some(popover::float(Layer::Page, Place::AfterEnd, zpx(12.0), panel).into_any_element())
+    Some(
+        div()
+            .absolute()
+            .inset_0()
+            .child(
+                canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            )
+            .child(popover::float(
+                Layer::Page,
+                Place::AfterEnd,
+                zpx(12.0),
+                panel,
+            ))
+            .into_any_element(),
+    )
 }
