@@ -46,7 +46,7 @@ use hyprlayer_desktop::shell;
 use hyprlayer_e2e::agent_stub::{
     McpDriver, agent_env, env_var, set_level, tool_text, update_settings,
 };
-use hyprlayer_e2e::desktop::{panes, settle};
+use hyprlayer_e2e::desktop::{draw_requested_frames, panes, settle};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::plans::{PLAN, shared_thoughts};
 use hyprlayer_e2e::proxy::Proxy;
@@ -121,7 +121,7 @@ impl Run {
     fn wait(&mut self, within: Duration, done: impl Fn(&Value) -> bool) -> (bool, Value) {
         let deadline = Instant::now() + within;
         loop {
-            self.cx.run_until_parked();
+            draw_requested_frames(&mut self.cx);
             let dump = self.dump();
             if done(&dump) {
                 return (true, dump);

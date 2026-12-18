@@ -514,6 +514,7 @@ impl DockView {
                 self.shell_focus.focus(window, cx);
             }
             self.run = None;
+            self.sync_views(window, cx);
         }
         cx.notify();
     }

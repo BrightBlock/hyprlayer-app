@@ -47,10 +47,9 @@ fn idle_frames(shell: &mut Shell) -> usize {
     shell.next_frames(IDLE_FRAMES)
 }
 
-/// Escape, then a frame per poll until the exit transition ends: test mode draws none unasked.
 fn close(shell: &mut Shell, id: &str) -> bool {
     shell.key("escape");
-    shell.dismissed(|d| !painted(d, id))
+    shell.wait(SETTLE, |d| !painted(d, id)).0
 }
 
 #[test]

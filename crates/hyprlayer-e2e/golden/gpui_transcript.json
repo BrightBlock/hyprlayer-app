@@ -63,8 +63,7 @@
         },
         {
           "evidence": {
-            "redraws": 0,
-            "settling": 3
+            "redraws": 0
           },
           "guard": "with Explore still running and no turn running, twenty frames ask for no view redraw",
           "ok": true

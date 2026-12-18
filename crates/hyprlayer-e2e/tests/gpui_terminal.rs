@@ -26,7 +26,7 @@ use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::tabs::tree::TabSpec;
 use hyprlayer_desktop::{keymap, shell};
 use hyprlayer_e2e::agent_stub::{SCREEN_TUI, install, set_engine};
-use hyprlayer_e2e::desktop::settle;
+use hyprlayer_e2e::desktop::{draw_requested_frames, settle};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json, keystrokes, text};
 use hyprlayer_ui::track::Tracker;
@@ -101,7 +101,7 @@ fn wait(
 ) -> (bool, Value) {
     let deadline = Instant::now() + within;
     loop {
-        cx.run_until_parked();
+        draw_requested_frames(cx);
         let dump = cx.read(|cx| desktop.read(cx).dump(cx));
         if done(&dump) {
             return (true, dump);
