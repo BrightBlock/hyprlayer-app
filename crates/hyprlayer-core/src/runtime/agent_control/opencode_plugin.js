@@ -33,15 +33,19 @@ const asks = new Map();
 const prompts = new Map();
 const replies = new Map();
 const holders = new Map();
+const waiting = new Set();
 const runs = new Map();
 let queue = Promise.resolve();
 
 // A permission ask's hook holds it for a spawner's decision and prints opencode's reply to it.
 // It starts once the reports before it are in, but holds no report behind it; no decision, a dead
-// server or the timeout leaves the ask to the TUI's dialog.
+// server or the timeout leaves the ask to the TUI's dialog. An ask answered before its turn comes
+// is never held, and the answer's report waits for a hold already running to end.
 function hold(api, payload) {
   const ask = payload.data;
+  waiting.add(ask.id);
   queue = queue.then(() => {
+    if (!waiting.delete(ask.id)) return;
     let hook;
     try {
       hook = spawn(CTL, ["hook", "opencode"], {
@@ -51,14 +55,18 @@ function hold(api, payload) {
     } catch {
       return;
     }
-    holders.set(ask.id, hook);
+    const exited = new Promise((done) => {
+      hook.once("exit", done);
+      hook.once("error", done);
+    });
+    holders.set(ask.id, { hook, exited });
     const timer = setTimeout(() => hook.kill(), HOLD_TIMEOUT_MS);
     let out = "";
     hook.stdout.on("data", (chunk) => (out += chunk));
     hook.once("error", () => {});
     hook.once("exit", () => {
       clearTimeout(timer);
-      if (holders.get(ask.id) !== hook) return;
+      if (holders.get(ask.id)?.hook !== hook) return;
       holders.delete(ask.id);
       const decision = out.trim();
       if (decision !== "once" && decision !== "reject") return;
@@ -72,9 +80,11 @@ function hold(api, payload) {
 }
 
 function letGo(id) {
-  const hook = holders.get(id);
+  waiting.delete(id);
+  const held = holders.get(id);
   holders.delete(id);
-  hook?.kill();
+  held?.hook.kill();
+  return held?.exited;
 }
 
 // One hook run; true once the server took the report.
@@ -104,8 +114,9 @@ function send(payload) {
 
 // In order, each sent again in its place while the server doesn't take it; `still` is asked once
 // the reports before it are in.
-function report(payload, still = () => true) {
+function report(payload, still = () => true, after) {
   queue = queue.then(async () => {
+    await after;
     if (!still()) return;
     for (let tries = 0; tries < REPORT_TRIES && !(await send(payload)); tries++);
   });
@@ -155,6 +166,7 @@ function observe(api, event) {
   if (!FORWARDED.has(event.type)) return;
   const subagent = subagents.has(session);
   const extra = {};
+  let after;
   switch (event.type) {
     case "session.execution.started":
       if (!subagent) {
@@ -187,7 +199,7 @@ function observe(api, event) {
       break;
     case "permission.replied":
       extra.ask = take(asks, data.requestID);
-      letGo(data.requestID);
+      after = letGo(data.requestID);
       break;
     case "form.replied":
     case "form.cancelled":
@@ -200,7 +212,7 @@ function observe(api, event) {
   }
   const payload = { type: event.type, data, subagent, busy, ...extra };
   if (event.type === "permission.asked") hold(api, payload);
-  else report(payload);
+  else report(payload, undefined, after);
 }
 
 export default {

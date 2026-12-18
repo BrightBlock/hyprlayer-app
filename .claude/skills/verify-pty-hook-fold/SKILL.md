@@ -24,8 +24,8 @@ forwards, one at a time, and `trim_opencode` makes each into claude's hook. They
   through the hold (`answer_held`: `decide`, then `answered`), and for codex
   the screen watch that reads its composer and the startup dialogs it draws
   over it (`watch_codex_tui`). It also models a codex app-server's
-  `turn/completed`, which idles a turn no hook ended 5 s later
-  (`remote_turn_ended`), and opencode's plugin reporting a Stop of its own once
+  `turn/completed`, which idles the turn it names 5 s later if no hook ended
+  it (`remote_turn_ended`), and opencode's plugin reporting a Stop of its own once
   its session is idle (`hyprlayer.idle`).
 - `PtySessionRow.tla` covers sessions and the stored row. It models `/clear`
   or `/new` starting a new session, the per-session data (last reply, task
@@ -61,7 +61,7 @@ Each model runs in several configs, one `.cfg` each:
 | `-codex-decline` | `PtyAskFold`: codex going on with the turn after a declined call. codex 0.174 doesn't (finding 3, expected); this config is the probe for one that does, and its app-server's `serverRequest/resolved` now closes that ask too. |
 | `-claude-crash` | `PtySessionRow`: a restart may also be a crash, which loses the writer's queue. |
 | `-opencode` | `PtyAskFold`: opencode 2.5.1 through the plugin, with parallel calls as it runs them. It sends its plugin's ready at boot (`SessionStart`), a session's `SessionStart` with its first prompt, a reply when an ask is allowed (`PostToolUse` naming the ask) and, on a decline, the reply, the call's failure and `Interrupt`. A question is a form, folded as claude's AskUserQuestion. |
-| `-claude-async`, `-codex-async`, `-opencode-async` | Hooks folded in any order, and parallel tool calls. That happens when a hook's report outlives `REPORT_BUDGET` (500 ms, hook.rs:20; opencode's `PLUGIN_REPORT_BUDGET`, 4 s, :22): the hook exits, the agent goes on, and the server may fold it later, behind newer hooks on other connections. For codex it also lets the remote read `turn/completed` after the next turn's hooks. |
+| `-claude-async`, `-codex-async`, `-opencode-async` | Hooks folded in any order, and parallel tool calls. That happens when a hook's report outlives `REPORT_BUDGET` (500 ms, hook.rs:20; opencode's `PLUGIN_REPORT_BUDGET`, 4 s, :22): the hook exits, the agent goes on, and the server may fold it later, behind newer hooks on other connections. |
 | `-claude-fixed` | `PtySessionRow` with crashes and `Fixed = TRUE`: finding 7's suggested crash-safe turn flag. Every rule passes, so the crash failures are not artifacts of the model. |
 | `PtyReopen` | The code: the resume lock (`Locked`), the tab following its agent's session (`Follows`), a Restart of a named conversation handing the old PTY over (`HandOver`), idle agents brought back (`IdleStays = FALSE`), the tab keeping its session across a desktop restart (`TabKeeps`), and a launch resuming a conversation no row holds taking its transcript's reply (`ReadsTranscript`), for an engine the server checks on disk (`Unseen = FALSE`). |
 | `PtyReopen-opencode` | The code for an engine the server can't check on disk (`Unseen`), which the relaunch resumes as its row names it (`RowResumes`). |
@@ -221,11 +221,6 @@ Hooks out of order (`-async`):
    session back, and nothing tells it from a real new session. Every other `-async` rule fails but `RowMatchesLive`: the row
    follows the live agent whatever order its hooks land in. This needs a
    hook to outlive its 500 ms budget, or parallel tool calls' hooks to race.
-   For a codex over its app-server it also covers `remote_turn_ended`
-   (#514): the remote reads `entry.turn` when `turn/completed` arrives
-   (`turn_of`, codex_remote.rs:540), so a `turn/completed` read after the
-   next turn's `UserPromptSubmit` folded idles that turn 5 s later. In order
-   the remote reads it first (`RemoteCaughtUp`).
 
 An allowed ask (`AnsweredNotAsking`):
 
@@ -477,6 +472,35 @@ The GPUI feature map's spot check of `2d32b3520` (`PtyReopen`):
     `ServerReads` reads `exited` again and `PtyReopen-adopted` passes
     `ExitedStaysDown`. A person's Restart and a spawner's message still
     resume an exited agent.
+25. **Was a bug (codex, race): a `turn/completed` read after the next turn's
+    `UserPromptSubmit` idled that turn.** The remote read `entry.turn` when
+    the notification arrived (`turn_of`), not the turn it named, and
+    `remote_turn_ended` idled that turn 5 s later unless it was `Idle`. With
+    a message queued in codex 0.174's TUI, the next turn's `UserPromptSubmit`
+    folded 15 ms after the remote read `turn/completed` on an idle machine.
+    With the read held back 100 ms, the remote read the new turn and idled it
+    5 s into its `sleep 20`: the agent read Idle for 17.6 s while codex
+    worked. Now the remote keeps the turn id the notification names
+    (`turn.id`, codex_remote.rs:540), `apply` keeps the id of the hook that
+    started the entry's turn (`entry.turn_id`, pty_agents.rs:1115), and
+    `remote_turn_ended` (:876) idles only that turn. `PtyAskFold` no longer
+    holds the remote ahead of the hooks (`RemoteCaughtUp` is gone): a turn
+    that starts before the remote hears marks the completion `passed`, and
+    `RemoteHears` arms a stale timer for it.
+26. **Was a bug (opencode, race): an ask answered before its hold started
+    read asking until the call ended.** The plugin's `hold` starts its hook
+    once the reports before it are in and lets the next report go at once.
+    With the queue behind (a slow report ahead of the ask) and the person
+    answering the TUI's dialog meanwhile, `letGo` found no hook to stop, the
+    hold and the reply's report started together, and the reply's
+    `PostToolUse` folded first (3 runs of 3 on opencode 2.5.1, the hold
+    1.5 s behind). The late `PermissionRequest` then held an answered ask:
+    the agent read `AwaitingPermission` for the 14 s its allowed `sleep 15`
+    ran. Now an ask answered before its hold starts is never held
+    (`waiting`, opencode_plugin.js:44), and the reply's report waits for a
+    running hold to exit (`letGo`, :82; `report`'s `after`, :117). A reply in
+    the milliseconds between a hold hook's start and its fold can still
+    overtake it.
 
 Suggested fixes for what is left. `Fixed = TRUE` in `PtySessionRow-claude-fixed`
 models the one for 7 and passes:
@@ -552,8 +576,8 @@ it ends the old PTY.
 | `SettleWake` | `settle` (:1460): stale on a newer signal or a state `settles` (:1863) rejects; idles on 2 s quiet with claude's input box (`ready`) or an embedded codex's composer (`codex_ready`) shown (`read_screen`, :1852), ends on a prompt on screen, gives up after 30 s of output; output under the input box while asking closes the ask (`close_ask`, :1821) and the settle goes on (`AnswerShown`). `note_input` (:1429) arms it only with a screen to read, so a codex over its app-server and opencode never settle on quiet (`Settles`) |
 | `RequestSeen` | codex_remote.rs `receive` (:460) → `requested` (:590): an approval request for the thread it follows, kept with `ask_of`, and held for a spawner (`hold`, :606 → `hold_permission`, pty_agents.rs:823) while the agent asks |
 | `ResolvedLands` | `notified`'s `serverRequest/resolved` (codex_remote.rs:514) → `release_hold`, `approval_resolved(terminal_id, ask)` (pty_agents.rs:903) |
-| `RemoteHears` | `notified`'s `turn/completed` (codex_remote.rs:540): reads `entry.turn` (`turn_of`, pty_agents.rs:890) and sleeps `TURN_HOOK_WAIT` (5 s) |
-| `RemoteTurnEnded` | `remote_turn_ended` (pty_agents.rs:874): on the turn it read and not `Idle`, `apply` of a bare `Interrupt` |
+| `RemoteHears` | `notified`'s `turn/completed` (codex_remote.rs:540): keeps the turn id it names (`turn.id`) and sleeps `TURN_HOOK_WAIT` (5 s); a turn that started before it heard (`passed`) leaves the timer stale |
+| `RemoteTurnEnded` | `remote_turn_ended` (pty_agents.rs:876): when the entry's turn (`entry.turn_id`, set where `entry.turn` bumps, :1115) is the one it names and not `Idle`, `apply` of a bare `Interrupt` |
 | `PluginIdle` | `opencode_plugin.js` `settle` (:116): once `session.wait` resolves and `SETTLE_GRACE_MS` pass, `report`s `hyprlayer.idle` if no newer run or prompt (`still`), which `trim_opencode` (hook.rs:595) makes a `Stop` |
 | `StartupPoll` | `first_prompt`'s loop (spawn.rs `first_prompt`, :1613) → `startup_prompt` (pty_agents.rs:1040): claude's prompt read is `covered`, codex's `codex_dialog`; a prompt covers `Starting`, or a codex `Idle` before any hook, and its end goes back to what it covered (`unprompt`) |
 | `WatchPoll` | `watch_codex_tui` (pty_agents.rs:927), every `COMPOSER_POLL` while `before_first_turn` (:1011): `codex_dialog` → `startup_prompt(true)`, `codex_ready` → `startup_prompt(false)` then `tui_up` (:1023); it skips the dialog read while the input lock is held (an app action driving a picker) and the hook review a resume over the app-server dismisses itself; `watch_claude_startup` (:975) for claude |
@@ -614,16 +638,15 @@ folds it on its own connection.
   hook. That holds while each report answers within `REPORT_BUDGET`. Beyond
   that, see `-async`. A held `PermissionRequest` folds before it holds
   (`hold_permission`), so the hold does not change this for claude. opencode's
-  plugin no longer waits for a `permission.asked` hook before it sends the
-  next report (`hold`, #514), so a person's answer could overtake the
-  `PermissionRequest` fold if the hook process starts slower than the person
-  answers; in order the model keeps them in order, as it does claude's
-  dialog and its hook, and `-opencode-async` covers the rest.
-- In order, the remote reads `turn/completed` before the next turn's hooks
-  fold (`RemoteCaughtUp`): the app-server sends it before the TUI can start
-  that turn, and a hook takes a process and a socket round trip. One
-  `remote_turn_ended` timer runs at a time in the model; the code runs one per
-  `turn/completed`.
+  plugin does not wait for a `permission.asked` hook's fold before it sends
+  the next report (`hold`, #514), but it holds no ask answered before its hold
+  starts, and the answer's report waits for a running hold to exit (finding
+  26). In order the model keeps them in order, as it does claude's dialog and
+  its hook; an answer in the milliseconds between the hold hook's start and
+  its fold, and `-opencode-async`, are the rest.
+- The remote hears `turn/completed` in any order with the hooks (finding 25).
+  One `remote_turn_ended` timer runs at a time in the model; the code runs
+  one per `turn/completed`.
 - A spawner's deny through a hold lets claude and codex go on with the turn
   without the call: hyprlayer asks no interrupt of claude's
   `PermissionRequest` decision, and codex's JSON-RPC `decline` is not its
@@ -745,11 +768,11 @@ also takes the session claude's first statusLine names before its
    - `PtyAskFold-claude.AnsweredNotAsking`, `.AskingIffAsk`: `answer_held`
      without its `answered` (`state' = state`, `asks' = asks` in
      `SpawnerHeld`); nothing arms a settle on that path.
-   - `PtyAskFold-codex.BusyWhileTurn`: `remote_turn_ended` ignores the turn
-     it read (`ending # "none"` for `ending = "live"` in `RemoteTurnEnded`).
-   - `PtyAskFold-codex.BusyWhileTurn`: the remote reads `turn/completed`
-     after the next turn's hooks (`RemoteCaughtUp == TRUE`), finding 8's
-     window in order.
+   - `PtyAskFold-codex.BusyWhileTurn`, `.AskingIffAsk`: `remote_turn_ended`
+     ignores the turn it names (`ending # "none"` for `ending = "live"` in `RemoteTurnEnded`).
+   - `PtyAskFold-codex.BusyWhileTurn`, `.AskingIffAsk`: the remote takes the
+     entry's turn when it hears, as before finding 25's fix
+     (`ending' = "live"` in `RemoteHears`).
    - `PtyAskFold-opencode.BusyWhileTurn`: the plugin's idle report skips its
      `still` check (drop `phase = "prompt"` from `PluginIdle`).
    - `PtyAskFold-claude.IdleAfterStop`, `.FirstPromptLands`: an answered

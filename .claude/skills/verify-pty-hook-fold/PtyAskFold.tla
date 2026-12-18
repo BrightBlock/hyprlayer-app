@@ -72,8 +72,8 @@ VARIABLES
   seen,       \* approvals the remote holds (CodexRemote approvals): <<call, the ask gen it came in>>
   resolving,  \* their serverRequest/resolved, sent and not yet folded
   turns, idleNoted,
-  completed,  \* codex's app-server sent turn/completed, and the remote hasn't read it yet
-  ending,     \* remote_turn_ended's timer: "none", "live" (entry.turn as read), "stale" (it bumped)
+  completed,  \* turn/completed the remote hasn't read: "no", "current", or "passed" (the next turn began)
+  ending,     \* remote_turn_ended's timer: "none", "live" (on the turn it names), "stale" (a newer one began)
   waitOwed    \* opencode's plugin waits on session.wait for its last run (settle in the plugin)
 
 vars == <<phase, started, running, open, asked, allowed, state, asks, askGen, startup, signalled, settle,
@@ -96,7 +96,7 @@ TypeOK ==
   /\ first \in {"owed", "sent"}
   /\ answering \in {-1} \cup Nat
   /\ seen \subseteq AllTools \X Nat /\ resolving \subseteq AllTools \X Nat
-  /\ completed \in BOOLEAN /\ ending \in {"none", "live", "stale"} /\ waitOwed \in BOOLEAN
+  /\ completed \in {"no", "current", "passed"} /\ ending \in {"none", "live", "stale"} /\ waitOwed \in BOOLEAN
 
 Init ==
   /\ phase = CASE Claude /\ Trust -> "trust"
@@ -108,7 +108,7 @@ Init ==
   /\ settle = "off"
   /\ pipe = <<>> /\ first = (IF Prompted THEN "owed" ELSE "sent") /\ answering = -1 /\ seen = {} /\ resolving = {}
   /\ turns = 0 /\ idleNoted = FALSE
-  /\ completed = FALSE /\ ending = "none" /\ waitOwed = FALSE
+  /\ completed = "no" /\ ending = "none" /\ waitOwed = FALSE
 
 (* ---------------- The server ---------------- *)
 
@@ -172,9 +172,11 @@ Deliver ==
        IN /\ Apply(h)
           /\ ending' = IF ending = "live" /\ TurnStarts(h, state, Fold(S0, asks, h)[1])
                        THEN "stale" ELSE ending
+          /\ completed' = IF completed = "current" /\ TurnStarts(h, state, Fold(S0, asks, h)[1])
+                          THEN "passed" ELSE completed
           /\ pipe' = SubSeq(pipe, 1, i - 1) \o SubSeq(pipe, i + 1, Len(pipe))
   /\ UNCHANGED <<phase, started, running, open, asked, allowed, first, answering, seen, resolving, turns, idleNoted,
-                 completed, waitOwed>>
+                 waitOwed>>
 
 \* settle: 2 s with no output and no signal since the last input idles it, once the screen
 \* shows claude's input box or an embedded codex's composer (read_screen; with no screen no
@@ -257,10 +259,6 @@ Emit(hs) == Len(pipe) + Len(hs) <= MaxPipe /\ pipe' = pipe \o hs
 \* on while the server may still fold it later, behind newer hooks on other connections.
 AgentReady == Async \/ pipe = <<>>
 
-\* In order, the remote reads turn/completed before the next turn's hooks fold: the app-server sends
-\* it to every client before the TUI can start that turn, and the hook takes a process and a socket.
-RemoteCaughtUp == Async \/ ~completed
-
 \* idle(), spawn.rs:1649: paste once it is Idle at its input box. codex fires no hook before its
 \* first turn, so its launch pastes after a quiet spell while still Starting (:1698).
 CanPaste == phase = "prompt" /\ open = {} /\
@@ -271,7 +269,7 @@ PromptHooks == IF (Codex /\ ~started) \/ (Opencode /\ turns = 0)
                THEN <<Hook("SessionStart", NoTool, ""), Hook("UserPromptSubmit", NoTool, "")>>
                ELSE <<Hook("UserPromptSubmit", NoTool, "")>>
 SendFirst ==
-  /\ AgentReady /\ RemoteCaughtUp
+  /\ AgentReady
   /\ first = "owed" /\ CanPaste /\ turns < MaxTurns
   /\ Emit(PromptHooks)
   /\ phase' = "turn" /\ started' = TRUE /\ asked' = {} /\ first' = "sent" /\ turns' = turns + 1
@@ -324,15 +322,15 @@ ResolvedLands ==
   /\ UNCHANGED <<phase, started, running, open, asked, allowed, askGen, settle, pipe, first, answering,
                  seen, turns, idleNoted, completed, ending, waitOwed>>
 
-\* codex_remote.rs notified's turn/completed, on the remote's own connection: it reads entry.turn
-\* (turn_of) and arms a 5 s timer (TURN_HOOK_WAIT).
+\* codex_remote.rs notified's turn/completed, on the remote's own connection, in any order with the
+\* hooks: it keeps the turn id the notification names and arms a 5 s timer (TURN_HOOK_WAIT).
 RemoteHears ==
-  /\ completed /\ ending = "none"
-  /\ completed' = FALSE /\ ending' = "live"
+  /\ completed # "no" /\ ending = "none"
+  /\ completed' = "no" /\ ending' = IF completed = "passed" THEN "stale" ELSE "live"
   /\ UNCHANGED <<phase, started, running, open, asked, allowed, state, asks, askGen, startup, settle,
                  pipe, first, answering, seen, resolving, turns, idleNoted, waitOwed>>
 
-\* remote_turn_ended: when the timer fires, an agent still on the turn the remote read and not Idle
+\* remote_turn_ended: when the timer fires, an agent whose last hook was of that turn and not Idle
 \* gets an Interrupt signal through apply, as a turn its hooks never ended.
 RemoteTurnEnded ==
   /\ ending # "none"
@@ -396,7 +394,7 @@ Boot ==
 
 \* The person types a prompt.
 PersonPrompt ==
-  /\ AgentReady /\ RemoteCaughtUp
+  /\ AgentReady
   /\ phase = "prompt" /\ open = {} /\ turns < MaxTurns /\ (started \/ Codex)
   /\ Emit(PromptHooks)
   /\ phase' = "turn" /\ started' = TRUE /\ asked' = {} /\ turns' = turns + 1
@@ -505,7 +503,7 @@ DeclineEnds(t, by) ==
   /\ phase' = "prompt" /\ running' = {} /\ open' = {} /\ allowed' = {}
   /\ IF Claude THEN UNCHANGED pipe ELSE Emit(DeclineHooks(t))
   /\ Resolve({t})
-  /\ completed' = (completed \/ OverServer)
+  /\ completed' = IF OverServer THEN "current" ELSE completed
   /\ IF by = "person"
      THEN settle' = NoteInput(state) /\ UNCHANGED answering
      ELSE answering' = askGen /\ UNCHANGED settle
@@ -550,7 +548,7 @@ TurnEnds ==
   /\ phase = "turn" /\ running = {} /\ open = {}
   /\ Emit(<<Hook("Stop", NoTool, "")>>)
   /\ phase' = "prompt"
-  /\ completed' = (completed \/ OverServer)
+  /\ completed' = IF OverServer THEN "current" ELSE completed
   /\ UNCHANGED <<started, running, open, asked, allowed, state, asks, askGen, startup, settle, first,
                  answering, seen, resolving, turns, idleNoted, ending, waitOwed>>
 
@@ -564,7 +562,7 @@ Interrupt ==
   /\ phase' = "prompt" /\ running' = {} /\ open' = {} /\ allowed' = {}
   /\ settle' = NoteInput(state)
   /\ Resolve(AllTools)
-  /\ completed' = (completed \/ OverServer)
+  /\ completed' = IF OverServer THEN "current" ELSE completed
   /\ UNCHANGED <<started, asked, state, asks, askGen, startup, first, answering, turns, idleNoted, ending, waitOwed>>
 
 \* claude's idle_prompt Notification, after a minute at its input box: long after any settle
