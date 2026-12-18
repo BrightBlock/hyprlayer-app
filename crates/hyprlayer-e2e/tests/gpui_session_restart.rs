@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{Shell, painted};
+use hyprlayer_e2e::desktop::{Shell, draw_requested_frames, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
@@ -89,6 +89,7 @@ fn watch(shell: &mut Shell, within: Duration) -> Vec<Value> {
     let deadline = Instant::now() + within;
     let mut seen: Vec<Value> = Vec::new();
     while Instant::now() < deadline {
+        draw_requested_frames(&mut shell.cx);
         let now = composer(&shell.dump());
         if seen.last() != Some(&now) {
             seen.push(now);
