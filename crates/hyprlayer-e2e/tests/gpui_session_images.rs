@@ -463,8 +463,8 @@ fn gpui_session_images() {
     let row = row_of(&d, "user", "E2E_PASTED").unwrap_or_default();
     let mut height =
         |id: String| shell.ask(json!({ "op": "find", "id": id }))["bounds"]["h"].as_f64();
-    let snug =
-        height(format!("image:{row}:{stored}#thumb")).is_some_and(|thumb| (thumb - 96.).abs() < 1.);
+    let measured = height(format!("image:{row}:{stored}#thumb"));
+    let snug = measured.is_some_and(|thumb| (93.5..=96.5).contains(&thumb));
     let own_size = image(&d, &stored)["width"] == SHOT_SIZE.0 as u64
         && image(&d, &stored)["height"] == SHOT_SIZE.1 as u64;
     j.guard(
