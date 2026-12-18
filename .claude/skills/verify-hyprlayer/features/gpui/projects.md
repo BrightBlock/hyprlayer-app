@@ -58,7 +58,7 @@ A folder project is `import_local_folder '{"path":"<dir>","directoryName":null}'
 - **Reach.** here.
 
 ## Rail tooltip and caret (#530)
-- **Drive.** `hover` a tile and wait about 1 s. Hover another id first (`rail-home`, a tab) when the pointer already sits on a tile, or the tooltip may not show.
+- **Drive.** `hover` a tile and wait about 1 s, straight from another tile or from anywhere else.
 - **Pass.** One `tooltip:` id in `ids`:
   - `tooltip:Home`, `tooltip:Add a project`, `tooltip:Library`.
   - A project tile: `tooltip:<name>`, or on the selected tile in a docked layout `tooltip:Hide <name> panel`, and `tooltip:Show <name> panel` once folded. Compact always shows the plain name.
@@ -71,6 +71,11 @@ A folder project is `import_local_folder '{"path":"<dir>","directoryName":null}'
 - **Pass.** `state.theme` reads `{choice:"light", resolved:"light", surface:"#f7f7f7"}`. `state.theme` has no `surface_2`, so read the pixels: 3 px inside the left edge of `rail-home`, `projects-add` or `rail-library`, at its centre y, is `#e9e9e9` against the `#f7f7f7` rail. A letter tile is `edge`, also `#e9e9e9` in light, so it proves nothing.
 - **Visual.** Every tile shows as a distinct grey square on the rail. In dark the fill is `#222226`, as before.
 - **Reach.** here. The same token fills Discover's selected org row (`gh`) and the review's above-diff strip ([changes-review.md](changes-review.md#review-workspace)).
+
+## Light-mode control fills on surface
+- **Drive.** Light appearance as above. A control takes its fill from the `Ground` it sits on (`Tokens::fill`): `surface_2` on `surface`, `panel_2` on `panel`. Surface sites: Home's `dashboard:discover`, the review tab's file pane header (`review-mode:*`, the Open button, the notes tag) and its collapsed band (`diff-expand:<n>`), the goal tab's pickers and footer buttons, the scripts dock docked at the bottom, the setup wizard's Browse in Clone and Disk modes, the tour's `tour-use-prompt`, the terminal's `terminal-restart`, and the docked lead note's dismiss.
+- **Pass.** Each fill reads `#e9e9e9` against `#f7f7f7`. In dark every pixel matches the build before the change. `cargo xtask lint`'s contrast check holds the token pairs (`crates/hyprlayer-ui/src/ground.rs`).
+- **Reach.** here.
 
 ## Remove project
 - **Drive.** `menu:remove-project`, optionally `remove-project-delete-files`, then `remove-project-confirm` or `-cancel`.

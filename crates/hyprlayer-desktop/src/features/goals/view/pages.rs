@@ -12,7 +12,7 @@ use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::rows::{Tier, row};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{compact as segmented, compact_segment as segment};
-use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::theme::{Ground, tokens};
 use hyprlayer_ui::track;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
@@ -160,7 +160,7 @@ impl GoalView {
             let seg =
                 |id: &'static str, label: &'static str, value: RunIn, cx: &mut Context<Self>| {
                     let on = run_in == value;
-                    segment(id, label, on, cx)
+                    segment(id, label, on, Ground::Surface, cx)
                         .when(on, |el| el.font_weight(FontWeight::SEMIBOLD))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.edit_form(cx, |f| f.run_in = value)
@@ -197,6 +197,7 @@ impl GoalView {
                     format!("goal-harness:{}", h.as_str()),
                     harness_label(h),
                     harness == h,
+                    Ground::Surface,
                     cx,
                 )
                 .typed(Type::Body)
@@ -210,15 +211,21 @@ impl GoalView {
             });
             let model = form.model.clone();
             let mut models = vec![
-                segment("goal-model:default", "Default model", model.is_none(), cx)
-                    .typed(Type::Body)
-                    .on_click(cx.listener(|this, _, _, cx| this.edit_form(cx, |f| f.model = None))),
+                segment(
+                    "goal-model:default",
+                    "Default model",
+                    model.is_none(),
+                    Ground::Surface,
+                    cx,
+                )
+                .typed(Type::Body)
+                .on_click(cx.listener(|this, _, _, cx| this.edit_form(cx, |f| f.model = None))),
             ];
             for id in choices {
                 let on = model.as_deref() == Some(id.as_str());
                 let pick = id.clone();
                 models.push(
-                    segment(format!("goal-model:{id}"), id, on, cx)
+                    segment(format!("goal-model:{id}"), id, on, Ground::Surface, cx)
                         .typed(Type::Body)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let pick = pick.clone();
@@ -238,6 +245,7 @@ impl GoalView {
                         format!("goal-permission:{}", m.as_str()),
                         permission_label(m),
                         shown == m,
+                        Ground::Surface,
                         cx,
                     )
                     .typed(Type::Body)
@@ -414,9 +422,15 @@ impl GoalView {
             Some(GoalRequest::Extend(_)) => "Extend and resume",
             _ => "Start goal",
         };
-        let cancel = button("goal-cancel", "Cancel", Variant::Subtle, cx)
-            .typed(Type::Body)
-            .font_weight(FontWeight::MEDIUM);
+        let cancel = button(
+            "goal-cancel",
+            "Cancel",
+            Variant::Subtle,
+            Ground::Surface,
+            cx,
+        )
+        .typed(Type::Body)
+        .font_weight(FontWeight::MEDIUM);
         let cancel = if busy {
             cancel.opacity(0.5)
         } else {
@@ -426,6 +440,7 @@ impl GoalView {
             "goal-submit",
             if busy { "Working…" } else { label },
             Variant::Primary,
+            Ground::Surface,
             cx,
         )
         .typed(Type::Body)

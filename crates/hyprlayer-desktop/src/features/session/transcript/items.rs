@@ -290,7 +290,12 @@ impl Transcript {
             bubble = bubble.child(
                 div()
                     .when(!user.text.is_empty(), |el| el.mt(zpx(8.)))
-                    .child(attachments(&files, &[], cx)),
+                    .child(attachments(
+                        &files,
+                        &[],
+                        |_, chip| chip.into_any_element(),
+                        cx,
+                    )),
             );
         }
         let shown = super::images::deduped(

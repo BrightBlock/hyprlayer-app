@@ -4,7 +4,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{App, Div, FontWeight, Hsla, ParentElement as _, SharedString, Styled as _, div};
 
 use crate::scale::zpx;
-use crate::theme::{Tokens, tokens};
+use crate::theme::{Ground, Tokens, tokens};
 use crate::type_scale::{Type, Typed as _};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,22 +44,22 @@ pub fn badge(label: impl Into<SharedString>, tone: Tone, cx: &App) -> Div {
 }
 
 /// Compact soft-tinted pill (`py-px`, `0.12` alpha) used in review headers and thread cards.
-pub fn soft(label: impl Into<SharedString>, tone: Tone, t: &Tokens) -> Div {
-    soft_pill(label, tone, t)
+pub fn soft(label: impl Into<SharedString>, tone: Tone, ground: Ground, t: &Tokens) -> Div {
+    soft_pill(label, tone, ground, t)
         .typed(Type::Ui)
         .font_weight(FontWeight::MEDIUM)
 }
 
 /// Compact `Type::Meta` semibold tag matching `soft`'s palette.
-pub fn tag(label: impl Into<SharedString>, tone: Tone, t: &Tokens) -> Div {
-    soft_pill(label, tone, t)
+pub fn tag(label: impl Into<SharedString>, tone: Tone, ground: Ground, t: &Tokens) -> Div {
+    soft_pill(label, tone, ground, t)
         .typed(Type::Meta)
         .font_weight(FontWeight::SEMIBOLD)
 }
 
-fn soft_pill(label: impl Into<SharedString>, tone: Tone, t: &Tokens) -> Div {
+fn soft_pill(label: impl Into<SharedString>, tone: Tone, ground: Ground, t: &Tokens) -> Div {
     let (bg, ink): (Hsla, Hsla) = match tone {
-        Tone::Dim => (t.panel_2, t.ink_dim),
+        Tone::Dim => (t.fill(ground), t.ink_dim),
         Tone::Accent => (t.accent_soft, t.accent),
         Tone::Warn => (t.warn.opacity(0.12), t.warn_ink),
         Tone::Ok => (t.ok.opacity(0.12), t.ok),

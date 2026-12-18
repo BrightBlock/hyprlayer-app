@@ -1646,6 +1646,23 @@ fn gpui_session() {
             "kinds": attachments.iter().map(|a| a["kind"].clone()).collect::<Vec<_>>(),
         }),
     );
+    run.draw();
+    let beside: Vec<bool> = (0..2)
+        .map(|i| {
+            let find = |id: String| run.cx.read(|cx| Tracker::find(cx, &id));
+            let chip = find(format!("composer:attachment:{i}"));
+            let remove = find(format!("composer:attachment:{i}:remove"));
+            chip.zip(remove).is_some_and(|(chip, remove)| {
+                let (c, r) = (chip.center(), remove.center());
+                chip.contains(&r) && f32::from(r.x) > f32::from(c.x)
+            })
+        })
+        .collect();
+    j.guard(
+        "each chip carries its own ×, at its right end",
+        beside == [true, true],
+        json!({ "beside": beside }),
+    );
     let cleared = run.click("composer:attachment:1:remove")
         && run.click("composer:attachment:0:remove")
         && run

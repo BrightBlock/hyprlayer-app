@@ -25,7 +25,7 @@ use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::note;
 use hyprlayer_ui::popover;
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{Tokens, tokens};
+use hyprlayer_ui::theme::{Ground, Tokens, tokens};
 use hyprlayer_ui::track::{self, tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
@@ -627,6 +627,7 @@ impl ArchivePanel {
                             SharedString::from(format!("archive-keep:{keep_id}")),
                             "Keep",
                             Variant::Subtle,
+                            Ground::Panel,
                             cx,
                         )
                         .typed(Type::UiSm)
@@ -923,6 +924,7 @@ impl Render for ArchivePanel {
                                 } else {
                                     Variant::Subtle
                                 },
+                                Ground::Panel,
                                 cx,
                             )
                             .typed(Type::UiSm)
@@ -1016,18 +1018,23 @@ impl Render for ArchivePanel {
                             )
                             .child(tracked(
                                 "archive-purge",
-                                button("archive-purge", "Purge merged", Variant::Subtle, cx)
-                                    .typed(Type::UiSm)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .when(!can_purge, |el| el.opacity(0.5).cursor_default())
-                                    .when(can_purge, |el| {
-                                        el.on_click(move |_, window, cx| {
-                                            let ids = purge_ids.clone();
-                                            let _ = nav.update(cx, |n, cx| {
-                                                n.purge_dialog(ids, window, cx)
-                                            });
-                                        })
-                                    }),
+                                button(
+                                    "archive-purge",
+                                    "Purge merged",
+                                    Variant::Subtle,
+                                    Ground::Panel,
+                                    cx,
+                                )
+                                .typed(Type::UiSm)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .when(!can_purge, |el| el.opacity(0.5).cursor_default())
+                                .when(can_purge, |el| {
+                                    el.on_click(move |_, window, cx| {
+                                        let ids = purge_ids.clone();
+                                        let _ =
+                                            nav.update(cx, |n, cx| n.purge_dialog(ids, window, cx));
+                                    })
+                                }),
                             )),
                     ))
                 }),
@@ -1105,16 +1112,22 @@ fn confirm(
                     .justify_end()
                     .gap(zpx(8.0))
                     .child(
-                        button("dialog-cancel", "Cancel", Variant::Subtle, cx)
-                            .typed(Type::Body)
-                            .font_weight(FontWeight::MEDIUM)
-                            .when(busy, |el| el.opacity(0.5).cursor_default())
-                            .when(!busy, |el| el.on_click(|_, w, cx| w.close_dialog(cx))),
+                        button(
+                            "dialog-cancel",
+                            "Cancel",
+                            Variant::Subtle,
+                            Ground::Panel,
+                            cx,
+                        )
+                        .typed(Type::Body)
+                        .font_weight(FontWeight::MEDIUM)
+                        .when(busy, |el| el.opacity(0.5).cursor_default())
+                        .when(!busy, |el| el.on_click(|_, w, cx| w.close_dialog(cx))),
                     )
                     .child(tracked(
                         c.id,
                         if busy {
-                            bare(c.id, Variant::Danger, cx)
+                            bare(c.id, Variant::Danger, Ground::Panel, cx)
                                 .opacity(0.6)
                                 .cursor_default()
                                 .typed(Type::Body)
@@ -1122,7 +1135,7 @@ fn confirm(
                                 .child(spinner(IconSize::Sm, t.bad_ink))
                                 .child(c.label)
                         } else {
-                            button(c.id, c.label, Variant::Danger, cx)
+                            button(c.id, c.label, Variant::Danger, Ground::Panel, cx)
                                 .typed(Type::Body)
                                 .font_weight(FontWeight::MEDIUM)
                                 .on_click(move |_, w, cx| {
@@ -1261,23 +1274,35 @@ impl Navigation {
                         .justify_end()
                         .gap(zpx(8.0))
                         .child(
-                            button("dialog-cancel", "Cancel", Variant::Subtle, cx)
-                                .typed(Type::Body)
-                                .font_weight(FontWeight::MEDIUM)
-                                .on_click(|_, w, cx| w.close_dialog(cx)),
+                            button(
+                                "dialog-cancel",
+                                "Cancel",
+                                Variant::Subtle,
+                                Ground::Panel,
+                                cx,
+                            )
+                            .typed(Type::Body)
+                            .font_weight(FontWeight::MEDIUM)
+                            .on_click(|_, w, cx| w.close_dialog(cx)),
                         )
                         .child(tracked(
                             "restore-target-submit",
-                            button("restore-target-submit", "Restore", Variant::Primary, cx)
-                                .typed(Type::Body)
-                                .font_weight(FontWeight::MEDIUM)
-                                .on_click(move |_, w, cx| {
-                                    let target = input.read(cx).value().trim().to_string();
-                                    w.close_dialog(cx);
-                                    nav.update(cx, |n, cx| {
-                                        n.restore_workstream(&id, Some(target), w, cx)
-                                    });
-                                }),
+                            button(
+                                "restore-target-submit",
+                                "Restore",
+                                Variant::Primary,
+                                Ground::Panel,
+                                cx,
+                            )
+                            .typed(Type::Body)
+                            .font_weight(FontWeight::MEDIUM)
+                            .on_click(move |_, w, cx| {
+                                let target = input.read(cx).value().trim().to_string();
+                                w.close_dialog(cx);
+                                nav.update(cx, |n, cx| {
+                                    n.restore_workstream(&id, Some(target), w, cx)
+                                });
+                            }),
                         )),
                 )
         });

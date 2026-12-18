@@ -17,7 +17,7 @@ use hyprlayer_ui::button::{Variant, button};
 use hyprlayer_ui::dialog::{Size, sized};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::theme::{Ground, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
@@ -533,22 +533,34 @@ impl ChangesPanel {
                         .gap(zpx(8.0))
                         .child(tracked(
                             "discard-cancel",
-                            button("discard-cancel", "Cancel", Variant::Subtle, cx)
-                                .typed(Type::Body)
-                                .font_weight(FontWeight::MEDIUM)
-                                .on_click(move |_, window, cx| {
-                                    if !busy {
-                                        window.close_dialog(cx)
-                                    }
-                                }),
+                            button(
+                                "discard-cancel",
+                                "Cancel",
+                                Variant::Subtle,
+                                Ground::Panel,
+                                cx,
+                            )
+                            .typed(Type::Body)
+                            .font_weight(FontWeight::MEDIUM)
+                            .on_click(move |_, window, cx| {
+                                if !busy {
+                                    window.close_dialog(cx)
+                                }
+                            }),
                         ))
                         .child(tracked(
                             "discard-confirm",
-                            button("discard-confirm", "Discard", Variant::Danger, cx)
-                                .typed(Type::Body)
-                                .font_weight(FontWeight::MEDIUM)
-                                .when(busy, |b| b.opacity(0.6))
-                                .when(!busy, |b| b.on_click(discard)),
+                            button(
+                                "discard-confirm",
+                                "Discard",
+                                Variant::Danger,
+                                Ground::Panel,
+                                cx,
+                            )
+                            .typed(Type::Body)
+                            .font_weight(FontWeight::MEDIUM)
+                            .when(busy, |b| b.opacity(0.6))
+                            .when(!busy, |b| b.on_click(discard)),
                         )),
                 )
         });

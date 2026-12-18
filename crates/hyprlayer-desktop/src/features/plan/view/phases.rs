@@ -11,7 +11,7 @@ use hyprlayer_ui::button::{Variant, button};
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{compact as segmented, compact_segment as segment};
-use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::theme::{Ground, tokens};
 use hyprlayer_ui::track;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
@@ -572,7 +572,7 @@ impl PlanView {
             "Approve & build"
         };
         // `size="sm"` with `h-[26px]`.
-        let el = button("plan-approve", label, Variant::Primary, cx)
+        let el = button("plan-approve", label, Variant::Primary, Ground::Panel, cx)
             .h(zpx(26.0))
             .px(zpx(8.0))
             .typed(Type::UiSm)
@@ -628,6 +628,7 @@ impl PlanView {
                     "plan-build-mode:once",
                     "Build once",
                     build == Build::Once,
+                    Ground::Panel,
                     cx,
                 )
                 .when(build == Build::Once, |el| {
@@ -640,6 +641,7 @@ impl PlanView {
                     "plan-build-mode:until",
                     "Build until met",
                     build == Build::Until,
+                    Ground::Panel,
                     cx,
                 )
                 .when(build == Build::Until, |el| {

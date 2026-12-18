@@ -390,6 +390,7 @@ pub(super) fn card_title(key: Key, title: &str, cx: &App) -> impl IntoElement {
 pub fn attachments(
     list: &[Attachment],
     thumbs: &[Option<Arc<RenderImage>>],
+    chip: impl Fn(usize, Div) -> AnyElement,
     cx: &App,
 ) -> impl IntoElement {
     let t = tokens(cx);
@@ -437,7 +438,7 @@ pub fn attachments(
                     .into_any_element(),
             };
             let path = std::path::PathBuf::from(&a.path);
-            div()
+            let card = div()
                 .max_w(zpx(224.))
                 .flex()
                 .flex_shrink_0()
@@ -465,7 +466,8 @@ pub fn attachments(
                                 .on_click(move |_, _, cx| cx.open_with_system(&path))
                         })
                         .child(a.name.clone()),
-                )
+                );
+            chip(i, card)
         }))
 }
 

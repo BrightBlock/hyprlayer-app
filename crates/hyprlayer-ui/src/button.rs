@@ -15,7 +15,7 @@ use gpui_component::spinner::Spinner;
 use gpui_component::{Disableable as _, Sizable as _};
 
 use crate::icon::{Key, Size, icon, spinner};
-use crate::theme::tokens;
+use crate::theme::{Ground, tokens};
 use crate::track::tracked;
 use crate::type_scale::{Type, Typed};
 
@@ -40,9 +40,10 @@ pub fn button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     variant: Variant,
+    ground: Ground,
     cx: &App,
 ) -> Stateful<Div> {
-    frame(id, variant, cx).child(label.into())
+    frame(id, variant, ground, cx).child(label.into())
 }
 
 /// `button` with a leading icon, as `<Button><Icon size="sm" />label</Button>`.
@@ -51,16 +52,17 @@ pub fn with_icon(
     key: Key,
     label: impl Into<SharedString>,
     variant: Variant,
+    ground: Ground,
     cx: &App,
 ) -> Stateful<Div> {
-    frame(id, variant, cx)
+    frame(id, variant, ground, cx)
         .child(icon(key, Size::Sm))
         .child(label.into())
 }
 
 /// An unlabelled `button`; the caller adds its children, as a busy one's spinner first.
-pub fn bare(id: impl Into<ElementId>, variant: Variant, cx: &App) -> Stateful<Div> {
-    frame(id, variant, cx)
+pub fn bare(id: impl Into<ElementId>, variant: Variant, ground: Ground, cx: &App) -> Stateful<Div> {
+    frame(id, variant, ground, cx)
 }
 
 /// The webview's `disabled:opacity-50` on an accent fill. GPUI fades each primitive on its own, so
@@ -76,8 +78,9 @@ fn faded_ink(cx: &App) -> Hsla {
     t.panel.blend(t.accent_ink.opacity(0.5))
 }
 
-fn frame(id: impl Into<ElementId>, variant: Variant, cx: &App) -> Stateful<Div> {
+fn frame(id: impl Into<ElementId>, variant: Variant, ground: Ground, cx: &App) -> Stateful<Div> {
     let t = tokens(cx);
+    let fill = t.fill(ground);
     let base = div()
         .id(id)
         .relative()
@@ -97,11 +100,11 @@ fn frame(id: impl Into<ElementId>, variant: Variant, cx: &App) -> Stateful<Div> 
             .border_1()
             .border_color(t.edge)
             .text_color(t.ink)
-            .hover(move |s| s.bg(t.panel_2)),
+            .hover(move |s| s.bg(fill)),
         Variant::Ghost => base
             .border_1()
             .border_color(t.edge)
-            .bg(t.panel_2)
+            .bg(fill)
             .text_color(t.ink)
             .hover(move |s| s.bg(t.edge.opacity(0.6))),
         Variant::Primary => base
@@ -438,8 +441,14 @@ pub fn row_icon_button(
 
 /// Untracked 24px icon button (`rounded(3)`, `panel_2` hover, optional active state); caller adds
 /// glyph or `on_click`.
-pub fn small_icon_button(id: impl Into<SharedString>, active: bool, cx: &App) -> Stateful<Div> {
+pub fn small_icon_button(
+    id: impl Into<SharedString>,
+    active: bool,
+    ground: Ground,
+    cx: &App,
+) -> Stateful<Div> {
     let t = tokens(cx);
+    let fill = t.fill(ground);
     div()
         .id(id.into())
         .relative()
@@ -452,10 +461,10 @@ pub fn small_icon_button(id: impl Into<SharedString>, active: bool, cx: &App) ->
         .cursor_pointer()
         .map(|el| {
             if active {
-                el.bg(t.panel_2).text_color(t.ink)
+                el.bg(fill).text_color(t.ink)
             } else {
                 el.text_color(t.ink_dim)
-                    .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
+                    .hover(move |s| s.bg(fill).text_color(t.ink))
             }
         })
 }

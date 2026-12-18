@@ -5,11 +5,15 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+use std::collections::HashSet;
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
 use std::rc::Rc;
 
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+use gpui::EntityId;
 use gpui::{
     AnyElement, AnyView, App, Bounds, Global, InteractiveElement, IntoElement, ParentElement,
-    Pixels, SharedString, Styled, Window, canvas, div,
+    Pixels, SharedString, StyleRefinement, Styled, Window, canvas, div,
 };
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
@@ -79,7 +83,19 @@ pub fn anchor<E: ParentElement + Styled>(id: impl Into<SharedString>, el: E, cx:
 /// Bounds by id, and the ids in the order this frame recorded them.
 #[cfg(any(debug_assertions, feature = "drive-bridge"))]
 #[derive(Default)]
-pub struct Tracker(BTreeMap<SharedString, Bounds<Pixels>>, Vec<SharedString>);
+pub struct Tracker {
+    bounds: BTreeMap<SharedString, Bounds<Pixels>>,
+    order: Vec<Recorded>,
+    last: Vec<Recorded>,
+}
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+#[derive(Clone)]
+struct Recorded {
+    id: SharedString,
+    view: EntityId,
+    bounds: Bounds<Pixels>,
+}
 
 #[cfg(any(debug_assertions, feature = "drive-bridge"))]
 impl Global for Tracker {}
@@ -89,17 +105,22 @@ impl Tracker {
     /// Called by the root view at the top of its render, before this frame's elements record.
     pub fn clear(cx: &mut App) {
         let t = cx.default_global::<Self>();
-        t.0.clear();
-        t.1.clear();
+        t.bounds.clear();
+        t.last = std::mem::take(&mut t.order);
     }
 
     pub fn find(cx: &App, id: &str) -> Option<Bounds<Pixels>> {
-        cx.try_global::<Self>()?.0.get(id).copied()
+        cx.try_global::<Self>()?.bounds.get(id).copied()
+    }
+
+    fn push(&mut self, recorded: Recorded) {
+        self.bounds.insert(recorded.id.clone(), recorded.bounds);
+        self.order.push(recorded);
     }
 
     pub fn ids(cx: &App) -> Vec<(SharedString, Bounds<Pixels>)> {
         cx.try_global::<Self>()
-            .map(|t| t.0.iter().map(|(k, v)| (k.clone(), *v)).collect())
+            .map(|t| t.bounds.iter().map(|(k, v)| (k.clone(), *v)).collect())
             .unwrap_or_default()
     }
 }
@@ -130,9 +151,11 @@ impl Tracker {
 pub fn record(id: impl Into<SharedString>, bounds: Bounds<Pixels>, window: &Window, cx: &mut App) {
     let visible = bounds.intersect(&window.content_mask().bounds);
     if !visible.is_empty() {
-        let (t, id) = (cx.default_global::<Tracker>(), id.into());
-        t.1.push(id.clone());
-        t.0.insert(id, visible);
+        cx.default_global::<Tracker>().push(Recorded {
+            id: id.into(),
+            view: window.current_view(),
+            bounds: visible,
+        });
     }
 }
 
@@ -151,7 +174,14 @@ pub struct Carry(Rc<RefCell<Carried>>);
 struct Carried {
     from: usize,
     renders: u64,
-    ids: Vec<(SharedString, Bounds<Pixels>)>,
+    ids: Vec<Recorded>,
+    deferred: Option<Deferred>,
+}
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+struct Deferred {
+    after: usize,
+    views: HashSet<EntityId>,
 }
 
 #[cfg(any(debug_assertions, feature = "drive-bridge"))]
@@ -159,10 +189,12 @@ impl Carry {
     /// `view` between two probes; `renders` counts the view's renders, which stand still on reuse.
     pub fn around(
         &self,
-        view: AnyElement,
+        view: AnyView,
+        style: StyleRefinement,
         renders: impl Fn(&App) -> u64 + 'static,
     ) -> impl IntoIterator<Item = AnyElement> {
         let (start, end) = (self.0.clone(), self.0.clone());
+        let entity = view.entity_id();
         let probe = |f: Box<dyn FnOnce(&mut App)>| {
             canvas(move |_, _, cx| f(cx), |_, _, _, _| {})
                 .absolute()
@@ -171,19 +203,30 @@ impl Carry {
         };
         [
             probe(Box::new(move |cx| {
-                start.borrow_mut().from = cx.default_global::<Tracker>().1.len();
+                let t = cx.default_global::<Tracker>();
+                let mut carried = start.borrow_mut();
+                if let Some(Deferred { after, views }) = carried.deferred.take() {
+                    let drawn = t.last.get(after..).unwrap_or_default().iter();
+                    let deferred: Vec<Recorded> =
+                        drawn.filter(|r| views.contains(&r.view)).cloned().collect();
+                    carried.ids.extend(deferred);
+                }
+                carried.from = t.order.len();
             })),
-            view,
+            view.cached(style).into_any_element(),
             probe(Box::new(move |cx| {
                 let now = renders(cx);
                 let mut carried = end.borrow_mut();
                 let t = cx.default_global::<Tracker>();
                 if now == carried.renders {
-                    t.0.extend(carried.ids.iter().cloned());
+                    carried.ids.iter().cloned().for_each(|r| t.push(r));
                 } else {
-                    carried.ids = (t.1.get(carried.from..).unwrap_or_default().iter())
-                        .filter_map(|id| t.0.get(id).map(|b| (id.clone(), *b)))
-                        .collect();
+                    let drawn = t.order.get(carried.from..).unwrap_or_default();
+                    carried.ids = drawn.to_vec();
+                    carried.deferred = Some(Deferred {
+                        after: t.order.len(),
+                        views: drawn.iter().map(|r| r.view).chain([entity]).collect(),
+                    });
                     carried.renders = now;
                 }
             })),
@@ -200,10 +243,11 @@ impl Carry {
     #[inline(always)]
     pub fn around(
         &self,
-        view: AnyElement,
+        view: AnyView,
+        style: StyleRefinement,
         _: impl Fn(&App) -> u64 + 'static,
     ) -> impl IntoIterator<Item = AnyElement> {
-        [view]
+        [view.cached(style).into_any_element()]
     }
 }
 

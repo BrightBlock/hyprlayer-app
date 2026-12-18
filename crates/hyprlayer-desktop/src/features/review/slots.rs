@@ -17,7 +17,7 @@ use hyprlayer_ui::dialog::{Size, sized};
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::input::{Escape, Textarea};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{Tokens, tokens};
+use hyprlayer_ui::theme::{Ground, Tokens, tokens};
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{PROSE, Type, Typed as _};
 
@@ -243,9 +243,15 @@ fn line_context(side: ReviewSide, line: u32, text: &str, t: &Tokens) -> Div {
 }
 
 fn small(id: String, label: &'static str, cx: &App) -> gpui::Stateful<Div> {
-    button(SharedString::from(id), label, Variant::Subtle, cx)
-        .h(zpx(24.))
-        .px(zpx(10.))
+    button(
+        SharedString::from(id),
+        label,
+        Variant::Subtle,
+        Ground::Panel,
+        cx,
+    )
+    .h(zpx(24.))
+    .px(zpx(10.))
 }
 
 /// `CommentThread`; `embedded` drops the card, for a thread answering a note inside its box.
@@ -393,7 +399,7 @@ fn comment_body(
                 .flex()
                 .items_center()
                 .gap(zpx(8.))
-                .child(badge(label, tone, &t))
+                .child(badge(label, tone, Ground::Panel, &t))
                 .child(
                     div()
                         .typed(Type::Meta)
@@ -442,13 +448,25 @@ fn confirm_delete(tab: &WeakEntity<ReviewTab>, id: &str, window: &mut Window, cx
                     .justify_end()
                     .gap(zpx(8.))
                     .child(
-                        button("review-delete-cancel", "Cancel", Variant::Subtle, cx)
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                        button(
+                            "review-delete-cancel",
+                            "Cancel",
+                            Variant::Subtle,
+                            Ground::Panel,
+                            cx,
+                        )
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
                     .child(tracked(
                         "review-delete-confirm",
-                        button("review-delete-confirm", "Delete", Variant::Danger, cx)
-                            .on_click(confirm),
+                        button(
+                            "review-delete-confirm",
+                            "Delete",
+                            Variant::Danger,
+                            Ground::Panel,
+                            cx,
+                        )
+                        .on_click(confirm),
                     )),
             )
     });
@@ -456,8 +474,10 @@ fn confirm_delete(tab: &WeakEntity<ReviewTab>, id: &str, window: &mut Window, cx
 
 fn kind_tag(kind: ReviewNoteKind, t: &Tokens) -> Div {
     match kind {
-        ReviewNoteKind::Note => tag("Note", Tone::Dim, t),
-        ReviewNoteKind::OutsidePlanScope => tag("Outside plan scope", Tone::Accent, t),
+        ReviewNoteKind::Note => tag("Note", Tone::Dim, Ground::Panel, t),
+        ReviewNoteKind::OutsidePlanScope => {
+            tag("Outside plan scope", Tone::Accent, Ground::Panel, t)
+        }
     }
 }
 
@@ -510,7 +530,9 @@ fn note_conversation(
                 .child(icon(Key::Doc, IconSize::Xs)),
         )
         .child(kind_tag(note.kind, &t))
-        .when(outdated, |d| d.child(tag("Outdated", Tone::Warn, &t)))
+        .when(outdated, |d| {
+            d.child(tag("Outdated", Tone::Warn, Ground::Panel, &t))
+        })
         .child(
             div()
                 .typed(Type::Meta)

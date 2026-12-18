@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use super::model::{self, Diff, Kind, Line, Row, Side, SplitRow};
 use crate::editor::language_for_path;
 use crate::fonts;
-use crate::theme::{Tokens, tokens};
+use crate::theme::{Ground, Tokens, tokens};
 use crate::track::tracked_with;
 use crate::type_scale::{Type, Typed as _};
 
@@ -67,6 +67,7 @@ pub struct DiffView {
     language: Option<&'static str>,
     syntax: [Option<Syntax>; 2],
     mode: Mode,
+    ground: Ground,
     expanded: BTreeSet<u32>,
     rows: Rows,
     list: ListState,
@@ -107,6 +108,7 @@ impl DiffView {
         modified: &str,
         path: Option<&str>,
         mode: Mode,
+        ground: Ground,
         cx: &mut Context<Self>,
     ) -> Self {
         Self::with_diff(
@@ -115,18 +117,25 @@ impl DiffView {
             modified,
             path,
             mode,
+            ground,
             cx,
         )
     }
 
     /// Builds a `DiffView` from a [`PreparedDiff`] computed off the UI thread (zero tree-sitter
     /// parsing on the UI thread).
-    pub fn from_prepared(prepared: PreparedDiff, mode: Mode, _: &mut Context<Self>) -> Self {
+    pub fn from_prepared(
+        prepared: PreparedDiff,
+        mode: Mode,
+        ground: Ground,
+        _: &mut Context<Self>,
+    ) -> Self {
         let mut this = Self {
             diff: prepared.diff,
             language: prepared.language,
             syntax: prepared.syntax,
             mode,
+            ground,
             expanded: BTreeSet::new(),
             rows: Rows::Unified(Vec::new()),
             list: ListState::new(0, ListAlignment::Top, gpui::px(200.)),
@@ -148,6 +157,7 @@ impl DiffView {
         modified: &str,
         path: Option<&str>,
         mode: Mode,
+        ground: Ground,
         cx: &mut Context<Self>,
     ) -> Self {
         let language = path.and_then(language_for_path);
@@ -157,7 +167,7 @@ impl DiffView {
             syntax: [syntax(language, original), syntax(language, modified)],
             commentable: commentable(original, modified),
         };
-        Self::from_prepared(prepared, mode, cx)
+        Self::from_prepared(prepared, mode, ground, cx)
     }
 
     pub fn diff(&self) -> &Diff {
@@ -591,7 +601,7 @@ impl DiffView {
             .w_full()
             .py(zpx(4.))
             .pl(zpx(12.))
-            .bg(t.panel_2)
+            .bg(t.fill(self.ground))
             .border_t_1()
             .border_b_1()
             .border_color(t.edge)
