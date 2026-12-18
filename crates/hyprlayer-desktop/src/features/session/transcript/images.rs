@@ -586,6 +586,18 @@ impl Transcript {
                         };
                         move |window, cx| Tooltip::new(label.clone()).build(window, cx)
                     })
+                    .on_key_down(cx.listener({
+                        let paths = paths.clone();
+                        move |this, event: &KeyDownEvent, window, cx| {
+                            let activates =
+                                matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                    && !event.keystroke.modifiers.modified();
+                            if activates {
+                                cx.stop_propagation();
+                                this.open_lightbox(paths.clone(), at, window, cx);
+                            }
+                        }
+                    }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_lightbox(paths.clone(), at, window, cx);
                     }));
