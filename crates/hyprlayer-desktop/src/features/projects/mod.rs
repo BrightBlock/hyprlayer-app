@@ -1511,7 +1511,6 @@ impl Sidebar {
                     let nav = nav.clone();
                     let (menu, keys, dismiss) =
                         (thoughts.clone(), thoughts.clone(), thoughts.clone());
-                    let activate = nav.clone();
                     tile.when(library_on, |el| el.text_color(t.ink))
                         .when(dim && !library_on, |el| el.text_color(t.ink_4))
                         .hover(move |s| s.text_color(t.ink))
@@ -1528,11 +1527,6 @@ impl Sidebar {
                         })
                         .on_key_down(move |event, _, cx| {
                             let key = event.keystroke.key.as_str();
-                            if matches!(key, "enter" | "space")
-                                && event.keystroke.modifiers.number_of_modifiers() == 0
-                            {
-                                toggle_library(&activate, cx);
-                            }
                             let opens =
                                 key == "menu" || (key == "f10" && event.keystroke.modifiers.shift);
                             if let Some(sync) = keys.as_ref().filter(|_| opens) {
