@@ -14,12 +14,12 @@ pub fn default_rules() -> Vec<GuardrailRule> {
         (
             "merge-after-validation",
             "Merge only after validation",
-            "Merge a PR only after a plan validation says promote.",
+            "Merge a PR only after its validation says promote: a plan validation, or a validator whose brief ends it with a `verdict:` line.",
         ),
         (
             "git-and-gh",
-            "Git through git and gh",
-            "Every agent commits, pushes, opens PRs and merges with the git and gh CLIs, never with hyprlayer app actions.",
+            "Land through commit and ship",
+            "When a change and its proof are done, spawn a `ship` stage agent in its workstream to commit, push, open the PR and describe it, or a `commit` stage agent to commit only. The agent that made the change pushes nothing and opens no PR. Every agent commits, pushes, opens PRs and merges with the git and gh CLIs, never with hyprlayer app actions.",
         ),
         (
             "ask-before-irreversible",
@@ -44,12 +44,12 @@ pub fn default_rules() -> Vec<GuardrailRule> {
         (
             "briefs-open-with-goal",
             "Briefs open with the goal",
-            "Every brief opens with the goal.",
+            "Every brief opens with the goal. A brief that runs a skill puts the skill's slash command on line 1 and the goal on line 2.",
         ),
         (
             "named-skills-only",
             "Skills only when named",
-            "Use a skill, plugin or workflow only when the user names it for that work. Otherwise briefs use only hyprlayer's own stage commands, through spawn_agent's stage.",
+            "Use a skill, plugin or workflow only when the user or the project rules name it for that work. Then spawn with stage general and put its slash command on the brief's first line. Otherwise briefs use only hyprlayer's own stage commands, through spawn_agent's stage.",
         ),
         (
             "no-plan-unless-asked",
@@ -77,7 +77,20 @@ pub fn default_rules() -> Vec<GuardrailRule> {
     .collect()
 }
 
-const RETIRED_RULE_TEXTS: [(&str, &str); 2] = [
+const RETIRED_RULE_TEXTS: &[(&str, &str)] = &[
+    (
+        "merge-after-validation",
+        "Merge a PR only after a plan validation says promote.",
+    ),
+    (
+        "git-and-gh",
+        "Every agent commits, pushes, opens PRs and merges with the git and gh CLIs, never with hyprlayer app actions.",
+    ),
+    ("briefs-open-with-goal", "Every brief opens with the goal."),
+    (
+        "named-skills-only",
+        "Use a skill, plugin or workflow only when the user names it for that work. Otherwise briefs use only hyprlayer's own stage commands, through spawn_agent's stage.",
+    ),
     (
         "briefs-open-with-goal",
         "Every brief opens with the goal. When the poteto-mode skill is installed, agents run in it.",

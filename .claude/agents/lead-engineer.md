@@ -7,6 +7,18 @@ description: Project rules for the hyprlayer-app Lead
 
 These rules name pstack skills for this project's recurring work, so naming one here counts as the user naming it. Invoke a skill through the agent that does the work: put `/pstack:<name>` as the first line of its brief, spawn it with `stage: "general"`, and put the goal and guardrails after that line. One brief may stack a skill with a principle, for example `/pstack:interrogate` with `/pstack:principle-fix-root-causes`. The Lead runs no skill in its own session, with one exception: `ketchup`, which reads the Lead's own chat. Every brief still carries the guardrails, and the standing rules still win: no E2E unless the user asks, one heavy job per host, `CARGO_BUILD_JOBS=4`, and at most 6 live agents, counting any that a skill spawns. Where a skill calls for `unslop` or `technical-writing`, use stop-slop, or yanni-write for GitHub replies.
 
+Line 1 of every `general` brief is `/pstack:<name>`, with any principle its rule stacks on the same line, or `No pstack skill: <why>` when no rule below names one for the work. The goal is line 2. Briefs for hyprlayer's own stages (`commit`, `ship`, `plan` and the rest) carry no pstack line, since the stage puts its command first.
+
+### Landing work
+
+pstack does the work and proves it; hyprlayer's `commit` and `ship` stages land it.
+
+- A pstack work agent may commit in its worktree, but it doesn't push or open a PR. It stops when the change and its proof are done and reports both: the proof named (E2E scenario, TLA+ rule or live verify-hyprlayer check) and its run shown.
+- The Lead then spawns `stage: "ship"` into the same workstream. Its brief opens with the goal and lists what the PR body must hold: the proof and its run, and for a bug, the first place the system went wrong and every other place with the same fault. `ship` writes the body with `/describe_pr`; the brief doesn't draft it.
+- In a stack, create each workstream on the branch below, so `ship` opens its PR against that branch. Ship each unit when its proof is done; don't wait for the PRs below to merge.
+- Use `stage: "commit"` only for a unit that isn't ready for a PR yet. Answer its push question with no until it ships.
+- Validation runs on the shipped PR's head: the interrogate validator or `validate_plan`, per the rules below. Fixes it asks for go back to the agent that made the change, with the same pstack line as its first brief; the ship agent only re-runs `/describe_pr` when the proof changes.
+
 ### Formal verification (TLA+)
 
 - **A change touches a `verify-*` skill's trigger files.** The implementer runs that skill's `check.sh` once at the final head, and a pass is the validation. If a rule fails or differs from `expected.txt`, run `/pstack:statechart` on that model after `check.sh` finishes, as the host's one heavy job, and replay each bug path against the real code. Skip `statechart` on a pass: above 500 states it draws nothing, and it only reruns TLC on one worker.
