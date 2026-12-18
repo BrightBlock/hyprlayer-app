@@ -448,7 +448,6 @@ pub struct Navigation {
     pub toast: Option<toast::Shown>,
     /// When the link dropped, for the bar's "offline · Ns".
     pub lost_at: Option<Instant>,
-    pub pending_stage: Option<(String, hyprlayer_models::Stage)>,
     /// `workstreams.fetches()` when the route last moved to an item.
     route_read: u64,
     /// Workstreams some client is archiving, from `WorkstreamArchiving`.
@@ -821,7 +820,6 @@ impl Navigation {
             session_controls,
             toast: None,
             lost_at: None,
-            pending_stage: None,
             route_read: 0,
             archiving: Default::default(),
             stage_write: None,
@@ -1766,7 +1764,7 @@ impl Navigation {
         self.open_in.update(cx, |o, cx| o.dismiss(window, cx));
     }
 
-    fn active_session_tab(&self) -> Option<Entity<SessionTab>> {
+    pub(crate) fn active_session_tab(&self) -> Option<Entity<SessionTab>> {
         self.active_view().and_then(|v| SessionTab::of(&v))
     }
 

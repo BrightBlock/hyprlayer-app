@@ -112,6 +112,42 @@
           },
           "guard": "the mode menu's keys start on the checked mode, Enter picks, and Escape leaves typing in the composer",
           "ok": true
+        }
+      ],
+      "step": "an unstarted tab's mode tile picks the stage its first send starts in, and its goal button opens the goal sheet with the draft"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "badges": [
+              [
+                "plan",
+                "plan"
+              ],
+              [
+                "implement",
+                "implement"
+              ],
+              [
+                "validate",
+                "validate"
+              ],
+              [
+                "general",
+                "general"
+              ],
+              [
+                "research",
+                "research"
+              ]
+            ],
+            "handled": true,
+            "stage": "research",
+            "typed": "E2E_CYCLE"
+          },
+          "guard": "five presses from research go plan, implement, validate, general, research on the pill's badge and the composer, each handled, with the composer still taking typing and the workstream's stage settling on the last",
+          "ok": true
         },
         {
           "evidence": {
@@ -135,7 +171,7 @@
           "ok": true
         }
       ],
-      "step": "an unstarted tab's mode tile picks the stage its first send starts in, and its goal button opens the goal sheet with the draft"
+      "step": "shift-tab on an unstarted tab steps its mode one stage a press, wraps, and leaves typing in the composer"
     },
     {
       "guards": [

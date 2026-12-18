@@ -585,6 +585,29 @@ fn gpui_agent_tab() {
             && restored,
         json!({ "walk": walk, "typed": typed, "planned": planned, "restored": restored }),
     );
+    j.step("shift-tab on an unstarted tab steps its mode one stage a press, wraps, and leaves typing in the composer");
+    let mut stepped = Vec::new();
+    let mut handled = true;
+    for _ in 0..5 {
+        handled &= shell.chord("ws.cycleStage").1;
+        let d = shell.dump();
+        let icon = start_view(&d).map(|v| v["composer"]["stage"].clone());
+        stepped.push((mode_badge(&d), icon));
+    }
+    shell.type_text("E2E_CYCLE");
+    let kept = start_text(&shell.dump());
+    shell.clear_field();
+    let (written, d) = shell.wait(SETTLE, |d| d["shell"]["workstream"]["stage"] == "research");
+    j.guard(
+        "five presses from research go plan, implement, validate, general, research on the pill's badge and the composer, each handled, with the composer still taking typing and the workstream's stage settling on the last",
+        handled
+            && stepped
+                == ["plan", "implement", "validate", "general", "research"]
+                    .map(|s| (Some(s.to_string()), Some(json!(s))))
+            && kept.as_deref() == Some("E2E_CYCLE")
+            && written,
+        json!({ "handled": handled, "badges": stepped, "typed": kept, "stage": d["shell"]["workstream"]["stage"] }),
+    );
     shell.type_text("Map the auth flow");
     let goal = shell.click("composer:goal");
     let (sheet, d) = shell.wait(SETTLE, |d| tabs(d).iter().any(|(kind, _)| kind == "goal"));

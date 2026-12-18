@@ -767,16 +767,6 @@ fn gpui_workstreams() {
         json!({ "status": d["shell"]["status"] }),
     );
 
-    j.step("shift-tab cycles a fresh agent tab's stage");
-    // Three quick presses settle as one write of the third stage.
-    let pressed = (0..3).all(|_| shell.chord("ws.cycleStage").1);
-    let (cycled, d) = shell.wait(SETTLE, |d| stage_of(d, &ws) == Some("implement".into()));
-    j.guard(
-        "general steps through research and plan to implement on the server",
-        pressed && cycled,
-        json!({ "stage": stage_of(&d, &ws) }),
-    );
-
     j.step("rename it");
     shell.nav(|n, window, cx| n.rename_workstream(&ws, "GPUI renamed", window, cx));
     let (renamed, d) = shell.wait(SETTLE, |d| {
@@ -900,11 +890,6 @@ impl TabKind for Probe {
             .borrow_mut()
             .push((place.spec.title.clone(), archived));
     }
-}
-
-fn stage_of(dump: &Value, ws: &str) -> Option<String> {
-    let shown = &dump["shell"]["workstream"];
-    (shown["id"].as_str() == Some(ws)).then(|| shown["stage"].as_str().map(str::to_string))?
 }
 
 fn label_of(dump: &Value, ws: &str) -> Option<String> {
