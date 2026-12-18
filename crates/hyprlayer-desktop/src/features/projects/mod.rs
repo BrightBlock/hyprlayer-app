@@ -8,10 +8,10 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, BoxShadow, Context, Div, Entity, FontWeight, Hsla, Image,
-    ImageFormat, InteractiveElement as _, IntoElement, ListAlignment, ListState,
-    ParentElement as _, Render, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Subscription, WeakEntity, Window, div, list,
+    AnyElement, App, AppContext as _, BoxShadow, Context, Div, Entity, FocusHandle, FontWeight,
+    Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement, ListAlignment, ListState,
+    MouseButton, ParentElement as _, Render, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div, list,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu};
@@ -35,8 +35,10 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::connection::Status;
 use crate::features::dashboard::{self, fleet::Activity};
+use crate::features::library::{ThoughtsSync, rail_badge, rail_card, rail_glyph};
 use crate::features::session::tab::SessionTab;
 use crate::features::workstreams;
+use crate::keymap::Dismiss;
 use crate::list::changed_span;
 use crate::navigation::{Drawer, NavEvent, Navigation, Route};
 use crate::query::{Query, fetch};
@@ -109,6 +111,7 @@ pub(crate) struct SidebarProps {
     pub archiving: BTreeSet<String>,
     pub tab_activity_rev: u64,
     pub tabs_rev: u64,
+    pub thoughts: Option<Entity<ThoughtsSync>>,
 }
 
 impl Default for SidebarProps {
@@ -125,6 +128,7 @@ impl Default for SidebarProps {
             archiving: BTreeSet::new(),
             tab_activity_rev: 0,
             tabs_rev: 0,
+            thoughts: None,
         }
     }
 }
@@ -140,6 +144,8 @@ pub struct Sidebar {
     props: SidebarProps,
     renders: u64,
     hovered_tile: Option<SharedString>,
+    library_focus: FocusHandle,
+    thoughts: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -284,11 +290,11 @@ fn rail_pills(group: SharedString, state: TileState, t: Tokens) -> Vec<Div> {
 
 fn rail_slot<E: IntoElement>(
     id: SharedString,
-    title: SharedString,
-    glyph: Option<Key>,
+    (title, glyph): (SharedString, Option<Key>),
     hover: &RailHover,
     state: TileState,
     t: Tokens,
+    card: Option<AnyElement>,
     build: impl FnOnce(Stateful<Div>) -> E,
 ) -> Div {
     let group = SharedString::from(format!("rail-slot:{id}"));
@@ -330,7 +336,7 @@ fn rail_slot<E: IntoElement>(
                 .flex_none()
                 .size(zpx(TILE))
                 .child(build(tile))
-                .children(tip),
+                .children(card.or(tip)),
         )
 }
 
@@ -340,7 +346,18 @@ struct RailHover {
     sidebar: WeakEntity<Sidebar>,
 }
 
-fn needs_badge(count: usize, t: Tokens) -> Div {
+fn toggle_library(nav: &WeakEntity<Navigation>, cx: &mut App) {
+    let _ = nav.update(cx, |n, cx| {
+        let to = if n.route == Route::Library {
+            Route::Home
+        } else {
+            Route::Library
+        };
+        n.go(to, cx)
+    });
+}
+
+fn badge_shell(fill: Hsla, t: Tokens) -> Div {
     div()
         .absolute()
         .right(zpx(2.0))
@@ -351,12 +368,16 @@ fn needs_badge(count: usize, t: Tokens) -> Div {
         .rounded(zpx(10.0))
         .border(zpx(3.0))
         .border_color(t.surface)
-        .bg(t.warn)
+        .bg(fill)
         .flex()
         .items_center()
         .justify_center()
         .typed(Type::Meta)
         .font_weight(FontWeight::BOLD)
+}
+
+fn needs_badge(count: usize, t: Tokens) -> Div {
+    badge_shell(t.warn, t)
         .text_color(t.accent_ink)
         .child(count.to_string())
 }
@@ -450,6 +471,8 @@ impl Sidebar {
             props: SidebarProps::default(),
             renders: 0,
             hovered_tile: None,
+            library_focus: cx.focus_handle().tab_stop(true),
+            thoughts: None,
             _subscriptions: subscriptions,
         };
         this.sync_pictures(cx);
@@ -458,6 +481,12 @@ impl Sidebar {
 
     pub(crate) fn sync(&mut self, props: SidebarProps, cx: &mut Context<Self>) {
         if self.props != props {
+            if self.props.thoughts != props.thoughts {
+                self.thoughts = props
+                    .thoughts
+                    .as_ref()
+                    .map(|sync| cx.observe(sync, |_, _, cx| cx.notify()));
+            }
             self.props = props;
             cx.notify();
         }
@@ -1262,6 +1291,11 @@ fn project_menu(
 
 impl Sidebar {
     fn hover_tile(&mut self, key: &SharedString, on: bool, cx: &mut Context<Self>) {
+        if key.as_ref() == "rail-library"
+            && let Some(sync) = &self.props.thoughts
+        {
+            sync.update(cx, |s, cx| s.hover_trigger(on, cx));
+        }
         let next = match on {
             true => Some(key.clone()),
             false => self.hovered_tile.clone().filter(|k| k != key),
@@ -1298,11 +1332,11 @@ impl Sidebar {
             "rail-home",
             rail_slot(
                 "rail-home".into(),
-                home_title.into(),
-                None,
+                (home_title.into(), None),
                 &hover,
                 state_of(route == Route::Home),
                 t,
+                None,
                 |tile| {
                     let nav = nav.clone();
                     tile.text_color(t.ink)
@@ -1383,11 +1417,11 @@ impl Sidebar {
                 };
                 let slot = rail_slot(
                     key.clone(),
-                    title.into(),
-                    Some(glyph),
+                    (title.into(), Some(glyph)),
                     &hover,
                     state,
                     t,
+                    None,
                     |tile| {
                         div()
                             .relative()
@@ -1420,11 +1454,11 @@ impl Sidebar {
                 "projects-add",
                 rail_slot(
                     "projects-add".into(),
-                    "Add a project".into(),
-                    None,
+                    ("Add a project".into(), None),
                     &hover,
                     TileState::Rest,
                     t,
+                    None,
                     |tile| {
                         let nav = nav.clone();
                         tile.on_click(move |_, window, cx| {
@@ -1449,32 +1483,72 @@ impl Sidebar {
             ),
         );
         let library_on = route == Route::Library;
+        let thoughts = self.props.thoughts.clone();
+        let dim = thoughts
+            .as_ref()
+            .is_some_and(|sync| sync.read(cx).rail_dim(cx));
+        let card = thoughts
+            .as_ref()
+            .and_then(|sync| rail_card(sync, nav.clone(), cx));
+        let glyph = match &thoughts {
+            Some(sync) => rail_glyph(sync, cx),
+            None => icon(Key::Library, Size::Lg).into_any_element(),
+        };
+        let sync_badge = thoughts
+            .as_ref()
+            .and_then(|sync| rail_badge(sync, |fill| badge_shell(fill, t), cx));
+        let (focus, focus_on_menu) = (self.library_focus.clone(), self.library_focus.clone());
         let library = tracked(
             "rail-library",
             rail_slot(
                 "rail-library".into(),
-                "Library".into(),
-                None,
+                ("Library".into(), None),
                 &hover,
                 state_of(library_on),
                 t,
+                card,
                 |tile| {
                     let nav = nav.clone();
+                    let (menu, keys, dismiss) =
+                        (thoughts.clone(), thoughts.clone(), thoughts.clone());
+                    let activate = nav.clone();
                     tile.when(library_on, |el| el.text_color(t.ink))
+                        .when(dim && !library_on, |el| el.text_color(t.ink_4))
                         .hover(move |s| s.text_color(t.ink))
-                        .on_click(move |_, _, cx| {
-                            let _ = nav.update(cx, |n, cx| {
-                                let to = if n.route == Route::Library {
-                                    Route::Home
-                                } else {
-                                    Route::Library
-                                };
-                                n.go(to, cx)
-                            });
+                        .track_focus(&focus)
+                        .on_click(move |_, _, cx| toggle_library(&nav, cx))
+                        .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                            window.focus(&focus_on_menu, cx);
+                            if let Some(sync) = &menu {
+                                sync.update(cx, |s, cx| s.open_card(cx));
+                            }
                         })
-                        .child(icon(Key::Library, Size::Lg))
+                        .focus_visible(move |s| {
+                            s.text_color(t.ink).shadow(ring(t.ink.opacity(0.14)))
+                        })
+                        .on_key_down(move |event, _, cx| {
+                            let key = event.keystroke.key.as_str();
+                            if matches!(key, "enter" | "space")
+                                && event.keystroke.modifiers.number_of_modifiers() == 0
+                            {
+                                toggle_library(&activate, cx);
+                            }
+                            let opens =
+                                key == "menu" || (key == "f10" && event.keystroke.modifiers.shift);
+                            if let Some(sync) = keys.as_ref().filter(|_| opens) {
+                                sync.update(cx, |s, cx| s.open_card(cx));
+                            }
+                        })
+                        .on_action(move |_: &Dismiss, _, cx| match &dismiss {
+                            Some(sync) if sync.read(cx).card_open(cx) => {
+                                sync.update(cx, |s, cx| s.close_card(cx))
+                            }
+                            _ => cx.propagate(),
+                        })
+                        .child(glyph)
                 },
-            ),
+            )
+            .children(sync_badge),
         );
         tracked(
             "rail",

@@ -671,6 +671,44 @@ pub fn spinner_with_stroke(size: Size, stroke: &'static str, color: Hsla) -> imp
         ))
 }
 
+pub fn spinning(key: Key, size: Size, color: Hsla) -> impl IntoElement {
+    key.svg(size)
+        .flex_shrink_0()
+        .size(size.px())
+        .text_color(color)
+        .with_timed_transformation(TimedTransformation::rotation(
+            Duration::from_secs(1),
+            Transformation::default(),
+        ))
+}
+
+pub fn fading(key: Key, size: Size) -> impl IntoElement {
+    Fading { key, size }
+}
+
+#[derive(IntoElement)]
+struct Fading {
+    key: Key,
+    size: Size,
+}
+
+impl RenderOnce for Fading {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        self.key
+            .svg(self.size)
+            .flex_shrink_0()
+            .size(self.size.px())
+            .text_color(window.text_style().color)
+            .with_timed_transformation(
+                TimedTransformation::new(Duration::from_millis(1100))
+                    .from(Transformation::default().with_alpha(0.35))
+                    .to(Transformation::default())
+                    .alternate()
+                    .with_easing(Easing::EaseInOut),
+            )
+    }
+}
+
 /// `animate-work-pulse`'s swell to 1.05 and brightening to full, every 1.5s.
 fn pulse() -> TimedTransformation {
     let pose =

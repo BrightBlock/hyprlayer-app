@@ -144,9 +144,9 @@
           "evidence": {
             "hasRemote": true,
             "hidden": false,
-            "painted": true
+            "shown": true
           },
-          "guard": "on a git project the bar mounts the form itself, labelled, with the repo's status",
+          "guard": "on a git project the tile follows the repo's status",
           "ok": true
         },
         {
@@ -160,11 +160,11 @@
               "syncing": false
             }
           },
-          "guard": "on a folder project it hides, so the bar gets no thoughts item",
+          "guard": "on a folder project it hides, so the tile shows no badge",
           "ok": true
         }
       ],
-      "step": "the status bar's form follows the shown project"
+      "step": "the Library tile's status follows the shown project"
     }
   ]
 }

@@ -160,6 +160,7 @@ pub enum Place {
     /// Left of the trigger, top edges aligned.
     Before,
     After,
+    AfterEnd,
 }
 
 /// A floating panel as a child of its trigger's `.relative()` wrapper, on `on`: hung from
@@ -178,6 +179,7 @@ pub fn float(on: Layer, place: Place, gap: Rems, panel: impl IntoElement) -> imp
                 Place::AboveEnd => (Anchor::TopRight, Anchor::BottomRight, point(px(0.), -gap)),
                 Place::Before => (Anchor::TopLeft, Anchor::TopRight, point(-gap, px(0.))),
                 Place::After => (Anchor::TopRight, Anchor::TopLeft, point(gap, px(0.))),
+                Place::AfterEnd => (Anchor::BottomRight, Anchor::BottomLeft, point(gap, px(0.))),
             };
             let content = match place {
                 Place::After => div()
@@ -367,6 +369,15 @@ pub fn caret_below(trigger: Rc<Cell<Bounds<Pixels>>>, fill: Hsla, edge: Hsla) ->
     notch(
         Border::Bottom,
         move |_, scale| trigger.get().center().x + px(scale),
+        fill,
+        edge,
+    )
+}
+
+pub fn caret_beside(trigger: Rc<Cell<Bounds<Pixels>>>, fill: Hsla, edge: Hsla) -> impl IntoElement {
+    notch(
+        Border::Left,
+        move |_, _| trigger.get().center().y,
         fill,
         edge,
     )

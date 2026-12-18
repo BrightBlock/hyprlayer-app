@@ -1,30 +1,31 @@
-//! `useThoughtsSync` and its two forms: the Library's title-bar `ThoughtsSyncButton` and the status
-//! bar's labelled `ThoughtsSyncStatus`.
-
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, Global, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, WeakEntity, anchored, div,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, Global, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, anchored, canvas,
+    div,
 };
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::gitops::ThoughtsRepoStatus;
-use hyprlayer_ui::icon::{Key, Size, icon, spinner};
-use hyprlayer_ui::popover::bar_panel;
+use hyprlayer_ui::button::{self, Variant};
+use hyprlayer_ui::icon::{Key, Size, fading, icon, spinner, spinning};
+use hyprlayer_ui::popover::{self, Layer, Place, bar_panel};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{Tokens, tokens};
+use hyprlayer_ui::theme::{Ground, Tokens, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
 use crate::error::UiError;
 use crate::events::Topic;
-use crate::navigation::ShellServices;
+use crate::navigation::{Navigation, Route, ShellServices};
 use crate::query::{Query, fetch};
 
 /// Codes whose repo never syncs through git, so the control hides.
@@ -100,7 +101,15 @@ pub struct ThoughtsSync {
     failure: Option<Failure>,
     flash: Option<Task<()>>,
     hover: (bool, Option<Task<()>>),
+    over: (bool, bool),
     _poll: Option<Task<()>>,
+}
+
+enum Mark {
+    Count(String),
+    Syncing,
+    Done,
+    Failed,
 }
 
 /// `syncView`: what both forms say.
@@ -109,6 +118,8 @@ struct View {
     pending: bool,
     title: String,
     label: String,
+    line: String,
+    chip: &'static str,
     tone: Hsla,
 }
 
@@ -124,6 +135,7 @@ impl ThoughtsSync {
             failure: None,
             flash: None,
             hover: (false, None),
+            over: (false, false),
             _poll: None,
         }
     }
@@ -135,6 +147,7 @@ impl ThoughtsSync {
         }
         self.path = path.clone();
         self.syncable = false;
+        self.over = (false, false);
         self.status = path.map(|p| {
             let query = status_query(&p, cx);
             let observed = cx.observe(&query, |this, _, cx| this.on_status(cx));
@@ -229,6 +242,7 @@ impl ThoughtsSync {
         };
         self.syncing = true;
         self.failure = None;
+        self.flash = None;
         let services = cx.global::<ShellServices>();
         let client = services.connection.read(cx).client();
         let call = path.clone();
@@ -275,6 +289,54 @@ impl ThoughtsSync {
         self.failure
             .as_ref()
             .filter(|f| Some(&f.project) == self.path.as_ref())
+    }
+
+    pub(crate) fn open_card(&mut self, cx: &mut Context<Self>) {
+        self.hover = (true, None);
+        cx.notify();
+    }
+
+    pub(crate) fn close_card(&mut self, cx: &mut Context<Self>) {
+        self.hover = (false, None);
+        self.over = (false, false);
+        cx.notify();
+    }
+
+    pub(crate) fn card_open(&self, cx: &App) -> bool {
+        self.hover.0 && !self.hidden(cx)
+    }
+
+    pub(crate) fn rail_dim(&self, cx: &App) -> bool {
+        !self.hidden(cx) && self.data(cx).is_some_and(|s| !s.has_remote)
+    }
+
+    pub(crate) fn rail_syncing(&self, cx: &App) -> bool {
+        self.syncing && !self.hidden(cx)
+    }
+
+    fn mark(&self, cx: &App) -> Option<Mark> {
+        let status = self.data(cx).filter(|_| !self.hidden(cx))?;
+        match () {
+            _ if self.syncing => Some(Mark::Syncing),
+            _ if self.failure().is_some() => Some(Mark::Failed),
+            _ if self.flash.is_some() => Some(Mark::Done),
+            _ if !status.has_remote => None,
+            _ => match status.dirty + status.ahead + status.behind {
+                0 => None,
+                n if n > 99 => Some(Mark::Count("99+".into())),
+                n => Some(Mark::Count(n.to_string())),
+            },
+        }
+    }
+
+    pub(crate) fn hover_trigger(&mut self, over: bool, cx: &mut Context<Self>) {
+        self.over.0 = over;
+        self.hovered(self.over.0 || self.over.1, cx);
+    }
+
+    fn hover_card(&mut self, over: bool, cx: &mut Context<Self>) {
+        self.over.1 = over;
+        self.hovered(self.over.0 || self.over.1, cx);
     }
 
     /// `useHoverIntent`: the trigger and the card share one hover.
@@ -330,6 +392,23 @@ impl ThoughtsSync {
             _ if status.is_some() || flash => "thoughts synced".into(),
             _ => "thoughts".into(),
         };
+        let line = match () {
+            _ if self.syncing => "Syncing thoughts…".to_string(),
+            _ if failed.is_some() => "Thoughts sync failed".into(),
+            _ if flash => "Thoughts synced".into(),
+            _ if status.is_none() => "Reading the thoughts repo…".into(),
+            _ if no_remote => "The thoughts repo has no remote to sync with".into(),
+            _ if !parts.is_empty() => parts.join(" · "),
+            _ => "Everything is synced".into(),
+        };
+        let chip = match () {
+            _ if self.syncing => "syncing",
+            _ if failed.is_some() => "failed",
+            _ if flash => "synced",
+            _ if no_remote => "no remote",
+            _ if pending => "pending",
+            _ => "synced",
+        };
         let tone = match () {
             _ if failed.is_some() => t.bad,
             _ if flash => t.ok,
@@ -340,6 +419,8 @@ impl ThoughtsSync {
             pending,
             title,
             label,
+            line,
+            chip,
             tone,
         }
     }
@@ -388,28 +469,30 @@ fn pending_dot(t: Tokens) -> gpui::Div {
     div().absolute().size(zpx(6.0)).rounded_full().bg(t.warn)
 }
 
-/// `FailureCard` in a `BAR_POPOVER`, `align="end"` ten points off the trigger: below it, or above.
-fn failure_card(sync: &Entity<ThoughtsSync>, id: &str, up: bool, cx: &App) -> Option<AnyElement> {
+fn output_box(id: String, text: String, bg: Hsla, edge: Hsla, ink: Hsla) -> impl IntoElement {
+    div()
+        .id(SharedString::from(id))
+        .mt(zpx(8.0))
+        .max_h(zpx(160.0))
+        .overflow_y_scroll()
+        .p(zpx(10.0))
+        .rounded(zpx(3.0))
+        .border_1()
+        .border_color(edge)
+        .bg(bg)
+        .typed(Type::Meta)
+        .text_color(ink)
+        .child(text)
+}
+
+fn failure_card(sync: &Entity<ThoughtsSync>, id: &str, cx: &App) -> Option<AnyElement> {
     let s = sync.read(cx);
     let f = s.failure().filter(|_| s.hover.0)?.clone();
     let t = tokens(cx);
     let name = crate::plan_doc::basename(&f.project).to_string();
     let text = f.message.trim().to_string();
-    let output = (!text.is_empty()).then(|| {
-        div()
-            .id(SharedString::from(format!("{id}-output")))
-            .mt(zpx(8.0))
-            .max_h(zpx(160.0))
-            .overflow_y_scroll()
-            .p(zpx(10.0))
-            .rounded(zpx(3.0))
-            .border_1()
-            .border_color(t.edge)
-            .bg(t.panel_2)
-            .typed(Type::Meta)
-            .text_color(t.ink_dim)
-            .child(text)
-    });
+    let output = (!text.is_empty())
+        .then(|| output_box(format!("{id}-output"), text, t.panel_2, t.edge, t.ink_dim));
     let weak = sync.downgrade();
     let card = tracked(
         SharedString::from(format!("{id}-card")),
@@ -417,7 +500,7 @@ fn failure_card(sync: &Entity<ThoughtsSync>, id: &str, up: bool, cx: &App) -> Op
             .id(SharedString::from(format!("{id}-card")))
             .relative()
             .on_hover(move |over, _, cx| {
-                let _ = weak.update(cx, |s, cx| s.hovered(*over, cx));
+                let _ = weak.update(cx, |s, cx| s.hover_card(*over, cx));
             })
             .child(
                 div()
@@ -453,24 +536,18 @@ fn failure_card(sync: &Entity<ThoughtsSync>, id: &str, up: bool, cx: &App) -> Op
             })),
     );
     // `sideOffset={10}` as padding: anchored's offset is in pixels, and this keeps the zoom.
-    let anchor = if up {
-        gpui::Anchor::BottomRight
-    } else {
-        gpui::Anchor::TopRight
-    };
-    let placed = div()
-        .when(up, |d| d.pb(zpx(10.0)))
-        .when(!up, |d| d.pt(zpx(10.0)))
-        .child(card);
+    let placed = div().pt(zpx(10.0)).child(card);
     Some(
         div()
             .absolute()
             .right_0()
-            .when(up, |d| d.top_0())
-            .when(!up, |d| d.bottom_0())
+            .bottom_0()
             .child(hyprlayer_ui::popover::layer(
                 hyprlayer_ui::popover::Layer::Page,
-                anchored().anchor(anchor).snap_to_window().child(placed),
+                anchored()
+                    .anchor(gpui::Anchor::TopRight)
+                    .snap_to_window()
+                    .child(placed),
             ))
             .into_any_element(),
     )
@@ -480,7 +557,6 @@ fn failure_card(sync: &Entity<ThoughtsSync>, id: &str, up: bool, cx: &App) -> Op
 fn hover_target(
     sync: &Entity<ThoughtsSync>,
     id: &str,
-    up: bool,
     trigger: gpui::Stateful<gpui::Div>,
     cx: &App,
 ) -> AnyElement {
@@ -488,7 +564,7 @@ fn hover_target(
     let title = s.view(cx).title;
     let failed = s.failure().is_some();
     let weak = sync.downgrade();
-    let card = failure_card(sync, id, up, cx);
+    let card = failure_card(sync, id, cx);
     div()
         .relative()
         .flex()
@@ -496,7 +572,7 @@ fn hover_target(
         .child(
             trigger
                 .on_hover(move |over, _, cx| {
-                    let _ = weak.update(cx, |s, cx| s.hovered(*over, cx));
+                    let _ = weak.update(cx, |s, cx| s.hover_trigger(*over, cx));
                 })
                 .when(!failed, |el| {
                     el.tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
@@ -537,55 +613,173 @@ pub fn button(sync: &Entity<ThoughtsSync>, cx: &App) -> Option<AnyElement> {
     Some(hover_target(
         sync,
         "library-sync",
-        false,
         tracked("library-sync", el),
         cx,
     ))
 }
 
-/// `ThoughtsSyncStatus`: the status bar's form, labelled unless `compact`.
-pub fn status(sync: &Entity<ThoughtsSync>, compact: bool, cx: &App) -> Option<AnyElement> {
+pub(crate) fn rail_glyph(sync: &Entity<ThoughtsSync>, cx: &App) -> AnyElement {
+    match sync.read(cx).rail_syncing(cx) {
+        true => fading(Key::Library, Size::Lg).into_any_element(),
+        false => icon(Key::Library, Size::Lg).into_any_element(),
+    }
+}
+
+pub(crate) fn rail_badge(
+    sync: &Entity<ThoughtsSync>,
+    shell: impl FnOnce(Hsla) -> gpui::Div,
+    cx: &App,
+) -> Option<AnyElement> {
+    let t = tokens(cx);
+    let mark = sync.read(cx).mark(cx)?;
+    let badge = match mark {
+        Mark::Count(n) => shell(t.ink).text_color(t.surface).child(n),
+        Mark::Syncing => shell(t.ink).child(spinning(Key::Sync, Size::Xs, t.surface)),
+        Mark::Done => shell(t.ok)
+            .text_color(t.surface)
+            .child(icon(Key::Check, Size::Xs)),
+        Mark::Failed => shell(t.bad).text_color(gpui::white()).child("!"),
+    };
+    Some(tracked("rail-library-sync", badge.id("rail-library-sync")).into_any_element())
+}
+
+pub(crate) fn rail_card(
+    sync: &Entity<ThoughtsSync>,
+    nav: WeakEntity<Navigation>,
+    cx: &App,
+) -> Option<AnyElement> {
     let s = sync.read(cx);
-    if s.hidden(cx) {
+    if !s.card_open(cx) {
         return None;
     }
     let t = tokens(cx);
     let v = s.view(cx);
-    let enabled = !(s.syncing || v.no_remote);
-    let target = sync.clone();
-    let el = div()
-        .id("status-thoughts")
-        .relative()
-        .h(zpx(24.0))
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(zpx(6.0))
-        .rounded(zpx(3.0))
-        .px(zpx(6.0))
-        .text_color(v.tone)
-        .when(enabled, |el| {
-            el.cursor_pointer()
-                .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
-                .on_click(move |_, _, cx| target.update(cx, |s, cx| s.sync_now(cx)))
-        })
-        .child(
-            div()
-                .relative()
-                .flex()
-                .child(s.glyph(cx))
-                .when(v.pending, |el| {
-                    el.child(pending_dot(t).right(zpx(-2.0)).top(zpx(-2.0)))
-                }),
-        )
-        .when(!compact, |el| {
-            el.child(div().whitespace_nowrap().child(v.label))
+    let failed = s.failure().cloned();
+    let syncing = s.syncing;
+    let can_sync = !syncing && !v.no_remote;
+    let output = failed
+        .as_ref()
+        .map(|f| f.message.trim().to_string())
+        .filter(|m| !m.is_empty())
+        .map(|m| {
+            output_box(
+                "rail-library-output".into(),
+                m,
+                t.tints.fail_card_bg,
+                t.tints.fail_card_border,
+                t.bad_ink,
+            )
         });
-    Some(hover_target(
-        sync,
-        "status-thoughts",
-        true,
-        tracked("status-thoughts", el),
-        cx,
-    ))
+    let remedy = failed.and_then(|f| f.remedy).map(|r| {
+        div()
+            .mt(zpx(6.0))
+            .typed(Type::UiSm)
+            .text_color(t.ink_2)
+            .child(r)
+    });
+    let label = if s.failure().is_some() {
+        "Retry sync"
+    } else {
+        "Sync now"
+    };
+    let (run, hold, open) = (sync.downgrade(), sync.downgrade(), sync.downgrade());
+    let anchor: Rc<Cell<Bounds<gpui::Pixels>>> = Rc::default();
+    let measured = anchor.clone();
+    let sync_button = can_sync.then(|| {
+        tracked(
+            "rail-library-sync-now",
+            button::button(
+                "rail-library-sync-now",
+                label,
+                Variant::Primary,
+                Ground::Panel,
+                cx,
+            )
+            .on_click(move |_, _, cx| {
+                let _ = run.update(cx, |s, cx| s.sync_now(cx));
+            }),
+        )
+    });
+    let open_button = tracked(
+        "rail-library-open",
+        button::button(
+            "rail-library-open",
+            "Open Library",
+            Variant::Ghost,
+            Ground::Panel,
+            cx,
+        )
+        .on_click(move |_, _, cx| {
+            let _ = nav.update(cx, |n, cx| n.go(Route::Library, cx));
+            let _ = open.update(cx, |s, cx| s.close_card(cx));
+        }),
+    );
+    let panel = tracked(
+        "rail-library-card",
+        popover::panel(cx)
+            .id("rail-library-card")
+            .relative()
+            .w(zpx(280.0))
+            .p(zpx(12.0))
+            .on_hover(move |over, _, cx| {
+                let _ = hold.update(cx, |s, cx| s.hover_card(*over, cx));
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .typed(Type::Label)
+                            .text_color(t.ink_dim)
+                            .child("THOUGHTS"),
+                    )
+                    .child(
+                        div()
+                            .px(zpx(6.0))
+                            .rounded(zpx(3.0))
+                            .border_1()
+                            .border_color(t.edge)
+                            .typed(Type::Meta)
+                            .text_color(v.tone)
+                            .child(v.chip),
+                    ),
+            )
+            .child(
+                div()
+                    .mt(zpx(6.0))
+                    .typed(Type::Ui)
+                    .text_color(t.ink)
+                    .child(v.line),
+            )
+            .children(output)
+            .children(remedy)
+            .child(
+                div()
+                    .mt(zpx(12.0))
+                    .flex()
+                    .gap(zpx(8.0))
+                    .children(sync_button)
+                    .child(open_button),
+            )
+            .child(popover::caret_beside(anchor, t.panel, t.edge)),
+    );
+    Some(
+        div()
+            .absolute()
+            .inset_0()
+            .child(
+                canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            )
+            .child(popover::float(
+                Layer::Page,
+                Place::AfterEnd,
+                zpx(12.0),
+                panel,
+            ))
+            .into_any_element(),
+    )
 }
