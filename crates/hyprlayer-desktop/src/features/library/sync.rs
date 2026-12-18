@@ -98,6 +98,7 @@ pub struct ThoughtsSync {
     failure: Option<Failure>,
     flash: Option<Task<()>>,
     hover: (bool, Option<Task<()>>),
+    over: (bool, bool),
     _poll: Option<Task<()>>,
 }
 
@@ -131,6 +132,7 @@ impl ThoughtsSync {
             failure: None,
             flash: None,
             hover: (false, None),
+            over: (false, false),
             _poll: None,
         }
     }
@@ -322,7 +324,17 @@ impl ThoughtsSync {
         }
     }
 
-    pub(crate) fn hovered(&mut self, over: bool, cx: &mut Context<Self>) {
+    pub(crate) fn hover_trigger(&mut self, over: bool, cx: &mut Context<Self>) {
+        self.over.0 = over;
+        self.hovered(self.over.0 || self.over.1, cx);
+    }
+
+    fn hover_card(&mut self, over: bool, cx: &mut Context<Self>) {
+        self.over.1 = over;
+        self.hovered(self.over.0 || self.over.1, cx);
+    }
+
+    fn hovered(&mut self, over: bool, cx: &mut Context<Self>) {
         let delay = match (over, self.hover.0) {
             (true, true) => Duration::ZERO,
             (true, false) => SHOW_DELAY,
@@ -482,7 +494,7 @@ fn failure_card(sync: &Entity<ThoughtsSync>, id: &str, cx: &App) -> Option<AnyEl
             .id(SharedString::from(format!("{id}-card")))
             .relative()
             .on_hover(move |over, _, cx| {
-                let _ = weak.update(cx, |s, cx| s.hovered(*over, cx));
+                let _ = weak.update(cx, |s, cx| s.hover_card(*over, cx));
             })
             .child(
                 div()
@@ -554,7 +566,7 @@ fn hover_target(
         .child(
             trigger
                 .on_hover(move |over, _, cx| {
-                    let _ = weak.update(cx, |s, cx| s.hovered(*over, cx));
+                    let _ = weak.update(cx, |s, cx| s.hover_trigger(*over, cx));
                 })
                 .when(!failed, |el| {
                     el.tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
@@ -625,12 +637,13 @@ pub(crate) fn rail_badge(
             .child(icon(Key::Check, Size::Xs)),
         Mark::Failed => shell(t.bad).text_color(gpui::white()).child("!"),
     };
-    Some(badge.id("rail-library-sync").into_any_element())
+    Some(tracked("rail-library-sync", badge.id("rail-library-sync")).into_any_element())
 }
 
 pub(crate) fn rail_card(
     sync: &Entity<ThoughtsSync>,
     nav: WeakEntity<Navigation>,
+    tile: f32,
     cx: &App,
 ) -> Option<AnyElement> {
     let s = sync.read(cx);
@@ -705,7 +718,7 @@ pub(crate) fn rail_card(
             .w(zpx(280.0))
             .p(zpx(12.0))
             .on_hover(move |over, _, cx| {
-                let _ = hold.update(cx, |s, cx| s.hovered(*over, cx));
+                let _ = hold.update(cx, |s, cx| s.hover_card(*over, cx));
             })
             .child(
                 div()
@@ -746,7 +759,15 @@ pub(crate) fn rail_card(
                     .children(sync_button)
                     .child(open_button),
             )
-            .child(popover::caret_centred(Border::Left, t.panel, t.edge)),
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .bottom_0()
+                    .w_full()
+                    .h(zpx(tile))
+                    .child(popover::caret_centred(Border::Left, t.panel, t.edge)),
+            ),
     );
-    Some(popover::float(Layer::Page, Place::After, zpx(12.0), panel).into_any_element())
+    Some(popover::float(Layer::Page, Place::AfterEnd, zpx(12.0), panel).into_any_element())
 }

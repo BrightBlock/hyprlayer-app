@@ -38,6 +38,7 @@ use crate::features::dashboard::{self, fleet::Activity};
 use crate::features::library::{ThoughtsSync, rail_badge, rail_card, rail_glyph};
 use crate::features::session::tab::SessionTab;
 use crate::features::workstreams;
+use crate::keymap::Dismiss;
 use crate::list::changed_span;
 use crate::navigation::{Drawer, NavEvent, Navigation, Route};
 use crate::query::{Query, fetch};
@@ -1282,7 +1283,7 @@ impl Sidebar {
         if key.as_ref() == "rail-library"
             && let Some(sync) = &self.props.thoughts
         {
-            sync.update(cx, |s, cx| s.hovered(on, cx));
+            sync.update(cx, |s, cx| s.hover_trigger(on, cx));
         }
         let next = match on {
             true => Some(key.clone()),
@@ -1477,7 +1478,7 @@ impl Sidebar {
             .is_some_and(|sync| sync.read(cx).rail_dim(cx));
         let card = thoughts
             .as_ref()
-            .and_then(|sync| rail_card(sync, nav.clone(), cx));
+            .and_then(|sync| rail_card(sync, nav.clone(), TILE, cx));
         let glyph = match &thoughts {
             Some(sync) => rail_glyph(sync, library_on, cx),
             None => icon(Key::Library, Size::Lg).into_any_element(),
@@ -1485,7 +1486,7 @@ impl Sidebar {
         let sync_badge = thoughts
             .as_ref()
             .and_then(|sync| rail_badge(sync, |fill| badge_shell(fill, t), cx));
-        let focus = self.library_focus.clone();
+        let (focus, focus_on_menu) = (self.library_focus.clone(), self.library_focus.clone());
         let library = tracked(
             "rail-library",
             rail_slot(
@@ -1497,7 +1498,8 @@ impl Sidebar {
                 card,
                 |tile| {
                     let nav = nav.clone();
-                    let (menu, keys) = (thoughts.clone(), thoughts.clone());
+                    let (menu, keys, dismiss) =
+                        (thoughts.clone(), thoughts.clone(), thoughts.clone());
                     tile.when(library_on, |el| el.text_color(t.ink))
                         .when(dim && !library_on, |el| el.text_color(t.ink_4))
                         .hover(move |s| s.text_color(t.ink))
@@ -1512,7 +1514,8 @@ impl Sidebar {
                                 n.go(to, cx)
                             });
                         })
-                        .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                        .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                            window.focus(&focus_on_menu, cx);
                             if let Some(sync) = &menu {
                                 sync.update(cx, |s, cx| s.open_card(cx));
                             }
@@ -1521,13 +1524,15 @@ impl Sidebar {
                             let key = event.keystroke.key.as_str();
                             let opens =
                                 key == "menu" || (key == "f10" && event.keystroke.modifiers.shift);
-                            if let Some(sync) = &keys {
-                                match key {
-                                    _ if opens => sync.update(cx, |s, cx| s.open_card(cx)),
-                                    "escape" => sync.update(cx, |s, cx| s.close_card(cx)),
-                                    _ => {}
-                                }
+                            if let Some(sync) = keys.as_ref().filter(|_| opens) {
+                                sync.update(cx, |s, cx| s.open_card(cx));
                             }
+                        })
+                        .on_action(move |_: &Dismiss, _, cx| match &dismiss {
+                            Some(sync) if sync.read(cx).card_open(cx) => {
+                                sync.update(cx, |s, cx| s.close_card(cx))
+                            }
+                            _ => cx.propagate(),
                         })
                         .child(glyph)
                 },
