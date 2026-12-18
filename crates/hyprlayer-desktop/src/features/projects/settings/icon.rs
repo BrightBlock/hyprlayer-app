@@ -201,6 +201,9 @@ impl ProjectSettings {
     }
 
     fn choose_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(file) = crate::features::prompts::injected_pick(cx) {
+            return self.upload_image(file, window, cx);
+        }
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
