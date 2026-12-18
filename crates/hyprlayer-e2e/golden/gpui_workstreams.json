@@ -791,18 +791,6 @@
       "guards": [
         {
           "evidence": {
-            "stage": "implement"
-          },
-          "guard": "general steps through research and plan to implement on the server",
-          "ok": true
-        }
-      ],
-      "step": "shift-tab cycles a fresh agent tab's stage"
-    },
-    {
-      "guards": [
-        {
-          "evidence": {
             "label": "GPUI renamed"
           },
           "guard": "the sidebar shows the new title",

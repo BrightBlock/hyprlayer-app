@@ -456,6 +456,17 @@ impl Composer {
         self.stage
     }
 
+    pub fn cycle_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Stage> {
+        self.session.is_none().then(|| {
+            let next = MODES
+                .iter()
+                .position(|m| *m == self.stage)
+                .map_or(Stage::General, |at| MODES[(at + 1) % MODES.len()]);
+            self.pick_mode(next, window, cx);
+            next
+        })
+    }
+
     pub fn set_launch(&mut self, launch: LaunchFor) {
         self.launch = Some(launch);
     }
@@ -524,6 +535,7 @@ impl Composer {
         let notice = self.sync_notice(cx);
         let mut dump = json!({
             "text": self.text(cx),
+            "stage": self.stage.as_str(),
             "attachments": self.attachments,
             "library": self.library.as_ref().and_then(|dump| dump(cx)),
             "menu": menu.map(|(trigger, rows)| json!({

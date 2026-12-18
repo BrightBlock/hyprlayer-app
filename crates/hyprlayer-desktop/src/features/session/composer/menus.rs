@@ -494,7 +494,7 @@ impl Composer {
         true
     }
 
-    fn pick_mode(&mut self, stage: Stage, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn pick_mode(&mut self, stage: Stage, window: &mut Window, cx: &mut Context<Self>) {
         self.open = Popup::None;
         if self.session.is_none() {
             self.stage = stage;

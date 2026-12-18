@@ -57,15 +57,6 @@ impl Written {
 
 const STAGE_SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// `ws.cycleStage`'s order.
-const STAGES: [Stage; 5] = [
-    Stage::General,
-    Stage::Research,
-    Stage::Plan,
-    Stage::Implement,
-    Stage::Validate,
-];
-
 impl Navigation {
     pub fn rename_workstream(
         &mut self,
@@ -228,49 +219,30 @@ impl Navigation {
     }
 
     pub fn cycle_stage(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(current) = self.shown_stage(id, cx) else {
+        let Some(composer) = self
+            .active_session_tab()
+            .and_then(|tab| tab.read(cx).composer(cx))
+        else {
             return;
         };
-        // `nextModeStage`: a stage off the cycle starts it over.
-        let stage = STAGES
-            .iter()
-            .position(|s| *s == current)
-            .map_or(Stage::General, |at| STAGES[(at + 1) % STAGES.len()]);
-        self.pending_stage = Some((id.to_string(), stage));
-        cx.notify();
-        // `settleWorkstreamStage`: quick presses write once, the last stage.
+        let Some(stage) = composer.update(cx, |c, cx| c.cycle_mode(window, cx)) else {
+            return;
+        };
+        let id = id.to_string();
         self.stage_write = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(STAGE_SETTLE).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let Some((id, stage)) = this.pending_stage.clone() else {
-                    return;
-                };
-                let sent = (id.clone(), stage);
                 this.rpc(
                     move |c| async move { c.set_workstream_stage(id, stage).await },
-                    move |this, result, _, cx| {
-                        // A press during the write has queued a newer stage; keep it.
-                        if this.pending_stage.as_ref() == Some(&sent) {
-                            this.pending_stage = None;
-                        }
-                        match result {
-                            Ok(()) => this.workstreams.update(cx, |q, cx| q.invalidate(cx)),
-                            Err(e) => this.fail(&e, cx),
-                        }
+                    move |this, result, _, cx| match result {
+                        Ok(()) => this.workstreams.update(cx, |q, cx| q.invalidate(cx)),
+                        Err(e) => this.fail(&e, cx),
                     },
                     window,
                     cx,
                 );
             });
         }));
-    }
-
-    /// The stage a press of shift-tab has picked but not yet written, else the server's.
-    fn shown_stage(&self, id: &str, cx: &gpui::App) -> Option<Stage> {
-        match &self.pending_stage {
-            Some((pending, stage)) if pending == id => Some(*stage),
-            _ => self.workstream(id, cx).map(|w| w.item.stage),
-        }
     }
 
     /// The saved spec of a workstream's tab.

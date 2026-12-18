@@ -224,6 +224,10 @@ fn context(cmd: &Command, chord: &str) -> String {
         return COMPOSER_SCROLL_CONTEXT.to_string();
     }
     let scope = cmd.when.context();
+    // WHY: the composer's `Input` binds shift-tab to outdent, so the stage cycle must match inside it.
+    if cmd.id == "ws.cycleStage" {
+        return format!("({scope} && !Input) || (Composer > Input)");
+    }
     if primary {
         scope.to_string()
     } else {
