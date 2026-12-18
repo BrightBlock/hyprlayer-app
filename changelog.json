@@ -1,6 +1,33 @@
 {
   "versions": [
     {
+      "version": "0.11.0-rc.2",
+      "date": "2026-12-18",
+      "summary": "This release lets you choose each project's icon: the organization's avatar, letters on a color, a glyph or your own image. Projects from the same owner now get badges that tell them apart, and controls in light mode get a fill you can see.",
+      "headline": "Projects get their",
+      "accent": "own icons.",
+      "improvements": [
+        "Choose a project's icon on the new Icon page in Project settings: the organization's avatar, letters on one of eight colors, one of sixteen glyphs, or a PNG or JPEG you upload",
+        "Show each project's icon on the rail and in the title bar, with a badge of the repo's initials when projects share an owner",
+        "Give buttons and pickers a visible fill in light mode",
+        "Put each attachment's remove button inside its chip in the composer"
+      ],
+      "fixes": [
+        "Keep a Codex agent working while it runs a queued message, instead of showing it idle",
+        "Clear an OpenCode permission ask you already answered, instead of showing the agent waiting",
+        "Show a passed Setup run's output in the scripts dock, instead of an empty panel"
+      ],
+      "notes": [
+        "Choose a project's icon on the new Icon page in Project settings: the organization's avatar, letters on one of eight colors, one of sixteen glyphs, or a PNG or JPEG you upload",
+        "Show each project's icon on the rail and in the title bar, with a badge of the repo's initials when projects share an owner",
+        "Give buttons and pickers a visible fill in light mode",
+        "Put each attachment's remove button inside its chip in the composer",
+        "Keep a Codex agent working while it runs a queued message, instead of showing it idle",
+        "Clear an OpenCode permission ask you already answered, instead of showing the agent waiting",
+        "Show a passed Setup run's output in the scripts dock, instead of an empty panel"
+      ]
+    },
+    {
       "version": "0.11.0-rc.1",
       "date": "2026-12-17",
       "summary": "This release moves projects to a rail of tiles beside a panel of the selected project's workstreams, and shows the images agents make or you attach right in the chat. It also adds an agent drawer to the Lead chat and tooltips that explain each chat mode.",
