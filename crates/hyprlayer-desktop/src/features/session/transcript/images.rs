@@ -359,13 +359,14 @@ impl Transcript {
         owner: &str,
         paths: &[String],
         under_tool: bool,
+        thumbs: bool,
         fit_within: Option<f32>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let paths: Rc<[String]> = deduped(paths.iter().cloned()).into();
         let body = match &*paths {
             [] => return None,
-            [path] => self.image_card(owner, path, fit_within, cx),
+            [path] if !thumbs => self.image_card(owner, path, fit_within, cx),
             _ => self.image_gallery(owner, &paths, cx),
         };
         Some(
@@ -422,18 +423,21 @@ impl Transcript {
     ) -> AnyElement {
         let id = format!("gallery:{owner}");
         let minimized = self.images.minimized.contains(&id);
-        let header = div()
-            .flex()
-            .items_center()
-            .h(zpx(18.))
-            .max_w(zpx(PREVIEW_MAX_W))
-            .typed(Type::Ui)
-            .child(self.caption_toggle(
-                format!("{id}#toggle"),
-                id.clone(),
-                format!("{} images", paths.len()),
-                cx,
-            ));
+        let header = (paths.len() > 1).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .h(zpx(18.))
+                .max_w(zpx(PREVIEW_MAX_W))
+                .typed(Type::Ui)
+                .child(self.caption_toggle(
+                    format!("{id}#toggle"),
+                    id.clone(),
+                    format!("{} images", paths.len()),
+                    cx,
+                ))
+        });
+        let minimized = minimized && header.is_some();
         let strip = (!minimized).then(|| {
             let handle = self.images.strips.entry(id.clone()).or_default().clone();
             let thumbs: Vec<AnyElement> = paths
@@ -497,7 +501,7 @@ impl Transcript {
             .flex()
             .flex_col()
             .gap(zpx(4.))
-            .child(header)
+            .children(header)
             .children(strip);
         tracked(id, card).into_any_element()
     }
@@ -572,6 +576,28 @@ impl Transcript {
                     .w(zpx(width(dims)))
                     .relative()
                     .cursor_pointer()
+                    .tab_index(0)
+                    .hover(move |s| s.border_color(t.ink_dim).bg(t.edge.opacity(0.6)))
+                    .focus_visible(move |s| s.border_color(t.ink_dim).bg(t.edge.opacity(0.6)))
+                    .tooltip({
+                        let label = match dims {
+                            Some(d) => format!("{} · {}×{}", file_name(path), d.width, d.height),
+                            None => file_name(path),
+                        };
+                        move |window, cx| Tooltip::new(label.clone()).build(window, cx)
+                    })
+                    .on_key_down(cx.listener({
+                        let paths = paths.clone();
+                        move |this, event: &KeyDownEvent, window, cx| {
+                            let activates =
+                                matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                    && !event.keystroke.modifiers.modified();
+                            if activates {
+                                cx.stop_propagation();
+                                this.open_lightbox(paths.clone(), at, window, cx);
+                            }
+                        }
+                    }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_lightbox(paths.clone(), at, window, cx);
                     }));

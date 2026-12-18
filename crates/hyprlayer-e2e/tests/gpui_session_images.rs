@@ -458,25 +458,22 @@ fn gpui_session_images() {
     let (sent_shown, d) = shell.wait(SETTLE, |d| {
         image(d, &stored)["state"] == "shown"
             && row_of(d, "user", "E2E_PASTED")
-                .is_some_and(|row| painted(d, &format!("image:{row}:{stored}#preview")))
+                .is_some_and(|row| painted(d, &format!("image:{row}:{stored}#thumb")))
     });
     let row = row_of(&d, "user", "E2E_PASTED").unwrap_or_default();
     let mut height =
         |id: String| shell.ask(json!({ "op": "find", "id": id }))["bounds"]["h"].as_f64();
-    let card = height(format!("image:{row}:{stored}"));
-    let preview = height(format!("image:{row}:{stored}#preview"));
-    let snug = card
-        .zip(preview)
-        .is_some_and(|(card, preview)| card - preview < 32.);
+    let measured = height(format!("image:{row}:{stored}#thumb"));
+    let snug = measured.is_some_and(|thumb| (93.5..=96.5).contains(&thumb));
     let own_size = image(&d, &stored)["width"] == SHOT_SIZE.0 as u64
         && image(&d, &stored)["height"] == SHOT_SIZE.1 as u64;
     j.guard(
-        "the paste attaches the image, and the sent message paints its preview from the server's read at the image's own size, with no space left under it in the bubble",
+        "the paste attaches the image, and the sent message paints a 96px thumbnail from the server's read of the image at its own size",
         paste["attached"] == true && attached && sent_shown && own_size && snug,
         json!({ "attached": attached, "shown": sent_shown, "ownSize": own_size, "snug": snug }),
     );
 
-    j.step("an image dropped under a macOS screenshot name shows inline in its sent message, and again after the app restarts");
+    j.step("an image dropped under a macOS screenshot name shows as a thumbnail in its sent message, and again after the app restarts");
     let screenshot = shots.join("Screenshot 2026-12-16 at 10.32.45 AM.png");
     std::fs::write(&screenshot, SHOT).expect("write the dropped screenshot");
     shell.click("composer:input");
@@ -496,7 +493,7 @@ fn gpui_session_images() {
     let shown_in_sent = |d: &Value| {
         image(d, &stored)["state"] == "shown"
             && row_of(d, "user", "E2E_DROPPED")
-                .is_some_and(|row| painted(d, &format!("image:{row}:{stored}#preview")))
+                .is_some_and(|row| painted(d, &format!("image:{row}:{stored}#thumb")))
     };
     let (sent_shown, _) = shell.wait(SETTLE, shown_in_sent);
     shell.quit();
