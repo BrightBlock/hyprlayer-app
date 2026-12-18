@@ -346,6 +346,17 @@ struct RailHover {
     sidebar: WeakEntity<Sidebar>,
 }
 
+fn toggle_library(nav: &WeakEntity<Navigation>, cx: &mut App) {
+    let _ = nav.update(cx, |n, cx| {
+        let to = if n.route == Route::Library {
+            Route::Home
+        } else {
+            Route::Library
+        };
+        n.go(to, cx)
+    });
+}
+
 fn badge_shell(fill: Hsla, t: Tokens) -> Div {
     div()
         .absolute()
@@ -1480,7 +1491,7 @@ impl Sidebar {
             .as_ref()
             .and_then(|sync| rail_card(sync, nav.clone(), TILE, cx));
         let glyph = match &thoughts {
-            Some(sync) => rail_glyph(sync, library_on, cx),
+            Some(sync) => rail_glyph(sync, cx),
             None => icon(Key::Library, Size::Lg).into_any_element(),
         };
         let sync_badge = thoughts
@@ -1500,28 +1511,28 @@ impl Sidebar {
                     let nav = nav.clone();
                     let (menu, keys, dismiss) =
                         (thoughts.clone(), thoughts.clone(), thoughts.clone());
+                    let activate = nav.clone();
                     tile.when(library_on, |el| el.text_color(t.ink))
                         .when(dim && !library_on, |el| el.text_color(t.ink_4))
                         .hover(move |s| s.text_color(t.ink))
                         .track_focus(&focus)
-                        .on_click(move |_, _, cx| {
-                            let _ = nav.update(cx, |n, cx| {
-                                let to = if n.route == Route::Library {
-                                    Route::Home
-                                } else {
-                                    Route::Library
-                                };
-                                n.go(to, cx)
-                            });
-                        })
+                        .on_click(move |_, _, cx| toggle_library(&nav, cx))
                         .on_mouse_down(MouseButton::Right, move |_, window, cx| {
                             window.focus(&focus_on_menu, cx);
                             if let Some(sync) = &menu {
                                 sync.update(cx, |s, cx| s.open_card(cx));
                             }
                         })
+                        .focus_visible(move |s| {
+                            s.text_color(t.ink).shadow(ring(t.ink.opacity(0.14)))
+                        })
                         .on_key_down(move |event, _, cx| {
                             let key = event.keystroke.key.as_str();
+                            if matches!(key, "enter" | "space")
+                                && event.keystroke.modifiers.number_of_modifiers() == 0
+                            {
+                                toggle_library(&activate, cx);
+                            }
                             let opens =
                                 key == "menu" || (key == "f10" && event.keystroke.modifiers.shift);
                             if let Some(sync) = keys.as_ref().filter(|_| opens) {

@@ -144,6 +144,7 @@ impl ThoughtsSync {
         }
         self.path = path.clone();
         self.syncable = false;
+        self.over = (false, false);
         self.status = path.map(|p| {
             let query = status_query(&p, cx);
             let observed = cx.observe(&query, |this, _, cx| this.on_status(cx));
@@ -238,6 +239,7 @@ impl ThoughtsSync {
         };
         self.syncing = true;
         self.failure = None;
+        self.flash = None;
         let services = cx.global::<ShellServices>();
         let client = services.connection.read(cx).client();
         let call = path.clone();
@@ -286,7 +288,6 @@ impl ThoughtsSync {
             .filter(|f| Some(&f.project) == self.path.as_ref())
     }
 
-    /// `useHoverIntent`: the trigger and the card share one hover.
     pub(crate) fn open_card(&mut self, cx: &mut Context<Self>) {
         self.hover = (true, None);
         cx.notify();
@@ -294,6 +295,7 @@ impl ThoughtsSync {
 
     pub(crate) fn close_card(&mut self, cx: &mut Context<Self>) {
         self.hover = (false, None);
+        self.over = (false, false);
         cx.notify();
     }
 
@@ -334,6 +336,7 @@ impl ThoughtsSync {
         self.hovered(self.over.0 || self.over.1, cx);
     }
 
+    /// `useHoverIntent`: the trigger and the card share one hover.
     fn hovered(&mut self, over: bool, cx: &mut Context<Self>) {
         let delay = match (over, self.hover.0) {
             (true, true) => Duration::ZERO,
@@ -388,8 +391,8 @@ impl ThoughtsSync {
         };
         let line = match () {
             _ if self.syncing => "Syncing thoughts…".to_string(),
-            _ if flash => "Thoughts synced".into(),
             _ if failed.is_some() => "Thoughts sync failed".into(),
+            _ if flash => "Thoughts synced".into(),
             _ if status.is_none() => "Reading the thoughts repo…".into(),
             _ if no_remote => "The thoughts repo has no remote to sync with".into(),
             _ if !parts.is_empty() => parts.join(" · "),
@@ -397,8 +400,8 @@ impl ThoughtsSync {
         };
         let chip = match () {
             _ if self.syncing => "syncing",
-            _ if flash => "synced",
             _ if failed.is_some() => "failed",
+            _ if flash => "synced",
             _ if no_remote => "no remote",
             _ if pending => "pending",
             _ => "synced",
@@ -612,13 +615,10 @@ pub fn button(sync: &Entity<ThoughtsSync>, cx: &App) -> Option<AnyElement> {
     ))
 }
 
-pub(crate) fn rail_glyph(sync: &Entity<ThoughtsSync>, lit: bool, cx: &App) -> AnyElement {
-    let t = tokens(cx);
-    let s = sync.read(cx);
-    let ink = if lit { t.ink } else { t.ink_dim };
-    match () {
-        _ if s.rail_syncing(cx) => fading(Key::Library, Size::Lg, ink).into_any_element(),
-        _ => icon(Key::Library, Size::Lg).into_any_element(),
+pub(crate) fn rail_glyph(sync: &Entity<ThoughtsSync>, cx: &App) -> AnyElement {
+    match sync.read(cx).rail_syncing(cx) {
+        true => fading(Key::Library, Size::Lg).into_any_element(),
+        false => icon(Key::Library, Size::Lg).into_any_element(),
     }
 }
 
