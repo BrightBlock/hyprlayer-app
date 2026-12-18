@@ -569,6 +569,14 @@ impl Sidebar {
         self.project_tile(path, face::Look::bare(size), "titlebar-project", t, cx)
     }
 
+    pub(crate) fn features(&self) -> Features {
+        self.features
+    }
+
+    pub(crate) fn project<'a>(&self, path: &str, cx: &'a App) -> Option<&'a ProjectView> {
+        self.projects(cx)?.iter().find(|p| p.path == path)
+    }
+
     fn avatar_of(&self, project: Option<&ProjectView>, cx: &App) -> Option<Arc<Image>> {
         let owner = github_owner(project?.origin_url.as_deref()?)?;
         self.avatars

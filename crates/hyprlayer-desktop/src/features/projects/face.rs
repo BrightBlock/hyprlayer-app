@@ -55,6 +55,13 @@ impl Look {
         picture_radius: 6.0,
     };
 
+    pub const PREVIEW: Look = Look {
+        size: 64.0,
+        radius: 16.0,
+        picture: 48.0,
+        picture_radius: 10.0,
+    };
+
     pub fn bare(size: f32) -> Look {
         let radius = (size * TILE_RADIUS / TILE).round();
         Look {
