@@ -21,6 +21,11 @@ use super::{ProjectService, ProjectView, blocking, ensure_running};
 pub const MAX_PROJECT_ICON_SOURCE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_STORED_ICON_BYTES: u64 = 256 * 1024;
 const ICON_EDGE: u32 = 128;
+const MAX_COVER_PIXELS: u64 = FULL_MAX_EDGE as u64 * ICON_EDGE as u64;
+pub const MAX_PROJECT_ICON_MEGAPIXELS: u64 = image_scale::pixels_always_within_budget(
+    MAX_PROJECT_ICON_SOURCE_BYTES as u64,
+    MAX_COVER_PIXELS,
+) / 1_000_000;
 const ICONS_DIR: &str = "project-icons";
 
 static ICON_FILES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -33,7 +38,7 @@ fn not_found(path: &str) -> CoreError {
 
 fn refused(error: ScaleError) -> CoreError {
     match error {
-        ScaleError::TooLarge => CoreError::ProjectIconTooLarge,
+        ScaleError::TooLarge => CoreError::ProjectIconTooManyPixels,
         ScaleError::Undecodable => CoreError::ProjectIconUnsupported,
     }
 }
@@ -66,7 +71,7 @@ async fn square_png(source: Vec<u8>) -> Result<Vec<u8>> {
     let hold = SCALES
         .hold(len)
         .await
-        .ok_or(CoreError::ProjectIconTooLarge)?;
+        .ok_or(CoreError::ProjectIconTooManyPixels)?;
     let (width, height) = image_scale::dimensions(&source).map_err(refused)?;
     let head = image_scale::header(&source, cover(width, height), len)
         .and_then(|head| head.encoding(false))
@@ -82,13 +87,13 @@ async fn square_png(source: Vec<u8>) -> Result<Vec<u8>> {
             SCALES
                 .hold_answer(0, head.reservation())
                 .await
-                .ok_or(CoreError::ProjectIconTooLarge)?
+                .ok_or(CoreError::ProjectIconTooManyPixels)?
         }
     };
     let running = SCALES
         .running_for(head.peak_bytes())
         .await
-        .ok_or(CoreError::ProjectIconTooLarge)?;
+        .ok_or(CoreError::ProjectIconTooManyPixels)?;
     blocking(move || {
         let squared = image_scale::scale_image(&source, &head).map(centre_square);
         drop((source, running, hold));

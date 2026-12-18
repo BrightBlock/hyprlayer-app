@@ -24,7 +24,7 @@ use super::workstreams::ArchiveWorkstreamRequest;
 
 mod icons;
 
-pub use icons::MAX_PROJECT_ICON_SOURCE_BYTES;
+pub use icons::{MAX_PROJECT_ICON_MEGAPIXELS, MAX_PROJECT_ICON_SOURCE_BYTES};
 
 fn ensure_running(runtime: &HyprlayerRuntime) -> Result<()> {
     if runtime.coordinator.is_stopped() {

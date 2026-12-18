@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use crate::runtime::projects::MAX_PROJECT_ICON_MEGAPIXELS;
 use crate::scripts::ScriptKind;
 
 #[derive(Debug, thiserror::Error)]
@@ -388,6 +389,9 @@ pub enum CoreError {
 
     #[error("That image is too large to use as an icon.")]
     ProjectIconTooLarge,
+
+    #[error("That image's dimensions are too large to use as an icon.")]
+    ProjectIconTooManyPixels,
 
     #[error("That file isn't a PNG or JPEG image.")]
     ProjectIconUnsupported,
@@ -891,6 +895,9 @@ impl CoreError {
                 Some("Choose the image from the project's Icon settings.".into())
             }
             CoreError::ProjectIconTooLarge => Some("Choose a PNG or JPEG of 4 MB or less.".into()),
+            CoreError::ProjectIconTooManyPixels => Some(format!(
+                "Choose a smaller image (under about {MAX_PROJECT_ICON_MEGAPIXELS} megapixels)."
+            )),
             CoreError::ProjectIconUnsupported => Some("Choose a PNG or JPEG image.".into()),
             CoreError::PromptsFileUnreadable { .. } => {
                 Some("The file may be corrupted or not a Hyprlayer prompt export.".into())
@@ -1061,6 +1068,7 @@ impl CoreError {
             CoreError::AttachmentTooLarge => "attachment_too_large",
             CoreError::ProjectIconNeedsUpload => "project_icon_needs_upload",
             CoreError::ProjectIconTooLarge => "project_icon_too_large",
+            CoreError::ProjectIconTooManyPixels => "project_icon_too_many_pixels",
             CoreError::ProjectIconUnsupported => "project_icon_unsupported",
             CoreError::PromptsFileUnreadable { .. } => "prompts_file_unreadable",
             CoreError::PromptsFileInvalid { .. } => "prompts_file_invalid",

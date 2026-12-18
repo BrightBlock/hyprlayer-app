@@ -26,6 +26,9 @@ const SMALL_DECODE_BYTES: u64 = 16 * MB;
 const SMALL_DECODE_LANES: usize = 2;
 const PNG_CHUNK: usize = 256 << 10;
 const ENCODER_WORKING: u64 = 4 * MB;
+const MAX_PIXEL_BYTES: u64 = 4;
+const MAX_JPEG_COMPONENTS: u64 = 4;
+const MAX_JPEG_EDGE: u64 = u16::MAX as u64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -78,12 +81,35 @@ pub struct Header {
     held: u64,
 }
 
-fn reservation(held: u64, peak: u64) -> u64 {
+const fn reservation(held: u64, peak: u64) -> u64 {
     held + peak
 }
 
-fn header_read_bytes(source: u64) -> u64 {
+const fn header_read_bytes(source: u64) -> u64 {
     METADATA_BYTES + source
+}
+
+const fn worst_reservation(pixels: u64, held: u64, target_pixels: u64) -> u64 {
+    let edges = 2 * MAX_JPEG_EDGE;
+    let decoded_bytes = MAX_PIXEL_BYTES * pixels;
+    let coefficients = 2 * MAX_JPEG_COMPONENTS * (pixels + 31 * edges + 31 * 31);
+    let padded = MAX_JPEG_COMPONENTS * (pixels + 15 * edges + 15 * 15) / 16;
+    let mcu_rows = (MAX_JPEG_EDGE + 1) * 64 * MAX_JPEG_COMPONENTS;
+    let working = coefficients + padded + mcu_rows + header_read_bytes(held);
+    let resized = MAX_PIXEL_BYTES * target_pixels;
+    reservation(held, decoded_bytes + working + resized + MB)
+}
+
+pub const fn pixels_always_within_budget(held: u64, target_pixels: u64) -> u64 {
+    let (mut fits, mut over) = (0, MAX_SOURCE_PIXELS + 1);
+    while over - fits > 1 {
+        let mid = fits + (over - fits) / 2;
+        match worst_reservation(mid, held, target_pixels) <= DECODE_MEMORY {
+            true => fits = mid,
+            false => over = mid,
+        }
+    }
+    fits
 }
 
 fn within_budget(held: u64, peak: u64) -> bool {
