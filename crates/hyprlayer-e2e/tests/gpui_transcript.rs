@@ -306,10 +306,11 @@ fn gpui_transcript() {
     // The first frames may finish a one-off fade.
     let settling = shell.next_frames(20);
     let asked = shell.next_frames(20);
+    j.note("explore.settling", json!(settling));
     j.guard(
         "with Explore still running and no turn running, twenty frames ask for no view redraw",
         asked == 0,
-        json!({ "settling": settling, "redraws": asked }),
+        json!({ "redraws": asked }),
     );
     let jump = "composer:background:t-task";
     let listed = shell.click("composer:background") && shell.wait(SETTLE, |d| painted(d, jump)).0;
