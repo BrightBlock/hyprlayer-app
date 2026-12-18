@@ -34,7 +34,9 @@ pub use goal::{
     GoalEndReason, GoalIteration, GoalIterationNote, GoalLimits, GoalPauseReason, GoalSource,
     GoalSpec, GoalStatus, GoalStep,
 };
-pub use project::{CreateStep, ProjectRecord, ProjectSource, StepStatus};
+pub use project::{
+    CreateStep, ProjectGlyph, ProjectIcon, ProjectRecord, ProjectSource, StepStatus, TileColor,
+};
 pub use release::ReleaseNotes;
 pub use review::{
     FileChangeKind, ReviewCommentState, ReviewNoteKind, ReviewSide, ReviewStatus, ReviewVerdict,
