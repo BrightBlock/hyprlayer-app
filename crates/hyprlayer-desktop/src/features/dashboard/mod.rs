@@ -28,7 +28,7 @@ use hyprlayer_models::{PtyAgent, Stage};
 use hyprlayer_ui::dot::pulsing as dot;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{Tokens, tokens};
+use hyprlayer_ui::theme::{Ground, Tokens, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
@@ -400,7 +400,7 @@ fn frosted(t: Tokens, alpha: f32) -> Hsla {
 }
 
 /// `Button` at its default size: ghost, or the filled primary.
-fn button(id: &'static str, primary: bool, t: Tokens) -> Stateful<Div> {
+fn button(id: &'static str, primary: bool, ground: Ground, t: Tokens) -> Stateful<Div> {
     let base = div()
         .id(id)
         .relative()
@@ -422,7 +422,7 @@ fn button(id: &'static str, primary: bool, t: Tokens) -> Stateful<Div> {
             .hover(move |s| s.bg(t.accent_hover))
     } else {
         base.border_color(t.edge)
-            .bg(t.panel_2)
+            .bg(t.fill(ground))
             .text_color(t.ink)
             .hover(move |s| s.bg(t.edge.opacity(0.6)))
     }
@@ -642,7 +642,7 @@ impl Dashboard {
             .child(tracked(
                 "dashboard:discover",
                 on_click(
-                    button("dashboard:discover", false, t),
+                    button("dashboard:discover", false, Ground::Surface, t),
                     &self.nav,
                     Arc::new(discover::open),
                 )
@@ -651,7 +651,7 @@ impl Dashboard {
             .child(tracked(
                 "dashboard:add-repo",
                 on_click(
-                    button("dashboard:add-repo", true, t).gap(zpx(6.0)),
+                    button("dashboard:add-repo", true, Ground::Surface, t).gap(zpx(6.0)),
                     &self.nav,
                     Arc::new(|n, window, cx| add_project(n, Mode::Clone, None, window, cx)),
                 )
@@ -838,8 +838,12 @@ impl Dashboard {
             });
             tracked(
                 "dashboard:start-agent",
-                on_click(button("dashboard:start-agent", true, t), &self.nav, go)
-                    .child("Start an agent"),
+                on_click(
+                    button("dashboard:start-agent", true, Ground::Panel, t),
+                    &self.nav,
+                    go,
+                )
+                .child("Start an agent"),
             )
         });
         div()
@@ -865,7 +869,7 @@ impl Dashboard {
                     .child(tracked(
                         "dashboard:open-library",
                         on_click(
-                            button("dashboard:open-library", false, t),
+                            button("dashboard:open-library", false, Ground::Panel, t),
                             &self.nav,
                             Arc::new(|n, _, cx| n.open_library_unscoped(cx)),
                         )

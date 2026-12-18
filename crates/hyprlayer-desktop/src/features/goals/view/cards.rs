@@ -11,7 +11,7 @@ use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::rows::{Tier, row};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::switch::compact as toggle;
-use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::theme::{Ground, tokens};
 use hyprlayer_ui::track;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
@@ -168,17 +168,24 @@ impl GoalView {
                 ));
             if added {
                 let remove_id = format!("goal-remove:{id}");
-                edit = edit.child(div().pl(zpx(82.0)).flex().child(track::tracked(
-                    remove_id.clone(),
-                    button(SharedString::from(remove_id), "Remove", Variant::Danger, cx).on_click(
-                        cx.listener(move |this, _, _, cx| {
+                edit = edit.child(
+                    div().pl(zpx(82.0)).flex().child(track::tracked(
+                        remove_id.clone(),
+                        button(
+                            SharedString::from(remove_id),
+                            "Remove",
+                            Variant::Danger,
+                            Ground::Surface,
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             this.editors
                                 .retain(|f, _| !matches!(f, Field::Command(row, _) if *row == id));
                             this.editing = None;
                             this.edit_form(cx, |f| f.remove_row(id))
-                        }),
-                    ),
-                )));
+                        })),
+                    )),
+                );
             }
             card = card.child(edit);
         } else if !command.trim().is_empty() {
@@ -278,18 +285,24 @@ impl GoalView {
     ) -> AnyElement {
         track::tracked(
             "goal-add",
-            button("goal-add", "Add command", Variant::Subtle, cx)
-                .child(icon(Key::Add, Size::Xs))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let Some(form) = &mut this.form else {
-                        return;
-                    };
-                    let id = form.add_command(phase.as_deref(), cwd.clone());
-                    this.editing = Some(id);
-                    this.sync_editors(window, cx);
-                    this.focus(&Field::Command(id, CommandField::Command), window, cx);
-                    cx.notify();
-                })),
+            button(
+                "goal-add",
+                "Add command",
+                Variant::Subtle,
+                Ground::Surface,
+                cx,
+            )
+            .child(icon(Key::Add, Size::Xs))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let Some(form) = &mut this.form else {
+                    return;
+                };
+                let id = form.add_command(phase.as_deref(), cwd.clone());
+                this.editing = Some(id);
+                this.sync_editors(window, cx);
+                this.focus(&Field::Command(id, CommandField::Command), window, cx);
+                cx.notify();
+            })),
         )
         .into_any_element()
     }

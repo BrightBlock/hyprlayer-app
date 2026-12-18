@@ -15,7 +15,7 @@ use hyprlayer_ui::button::{Variant, button, sm};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{Tokens, tokens};
+use hyprlayer_ui::theme::{Ground, Tokens, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
@@ -710,6 +710,7 @@ impl Drawer {
                         SharedString::from(id),
                         "Answer",
                         Variant::Primary,
+                        Ground::Panel,
                         cx,
                     ))
                     .flex_shrink_0()

@@ -17,7 +17,7 @@ use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::input::{Input, InputState};
 use hyprlayer_ui::scale::{BASE_REM, zpx};
-use hyprlayer_ui::theme::{Tokens, tokens};
+use hyprlayer_ui::theme::{Ground, Tokens, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
@@ -194,7 +194,13 @@ fn spinner(t: Tokens) -> impl IntoElement {
 }
 
 /// `Button`: ghost or primary at the default size.
-fn button(id: impl Into<ElementId>, primary: bool, enabled: bool, t: Tokens) -> Stateful<Div> {
+fn button(
+    id: impl Into<ElementId>,
+    primary: bool,
+    enabled: bool,
+    ground: Ground,
+    t: Tokens,
+) -> Stateful<Div> {
     let el = div()
         .id(id)
         .relative()
@@ -211,7 +217,7 @@ fn button(id: impl Into<ElementId>, primary: bool, enabled: bool, t: Tokens) -> 
     let (border, bg, ink, hover) = if primary {
         (t.accent, t.accent, t.accent_ink, t.accent_hover)
     } else {
-        (t.edge, t.panel_2, t.ink, t.edge.opacity(0.6))
+        (t.edge, t.fill(ground), t.ink, t.edge.opacity(0.6))
     };
     let el = el.border_color(border).bg(bg).text_color(ink);
     if enabled {
@@ -223,7 +229,7 @@ fn button(id: impl Into<ElementId>, primary: bool, enabled: bool, t: Tokens) -> 
 
 /// `BLANK_CTA`: the wizard's 38px primary.
 fn cta(id: &'static str, enabled: bool, t: Tokens) -> Stateful<Div> {
-    button(id, true, enabled, t)
+    button(id, true, enabled, Ground::Surface, t)
         .h(zpx(38.0))
         .px(zpx(16.0))
         .py_0()
@@ -575,7 +581,7 @@ impl Onboarding {
                         .gap(zpx(8.0))
                         .child(tracked(
                             "setup-redetect",
-                            button("setup-redetect", false, !cli.redetecting, t)
+                            button("setup-redetect", false, !cli.redetecting, Ground::Panel, t)
                                 .on_click(cx.listener(|this, _, _, cx| this.redetect(cx)))
                                 .when(cli.redetecting, |el| el.child(spinner(t)))
                                 .child("Re-detect"),
@@ -604,7 +610,7 @@ impl Onboarding {
                     el.child(
                         div().flex().child(tracked(
                             "setup-terminal-back",
-                            button("setup-terminal-back", false, true, t)
+                            button("setup-terminal-back", false, true, Ground::Panel, t)
                                 .on_click(cx.listener(|this, _, _, cx| this.close_install(cx)))
                                 .child("Back"),
                         )),
@@ -646,7 +652,7 @@ impl Onboarding {
                 let method = m.clone();
                 tracked(
                     key.clone(),
-                    button(SharedString::from(key), true, true, t)
+                    button(SharedString::from(key), true, true, Ground::Panel, t)
                         .h(zpx(34.0))
                         .py_0()
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -763,7 +769,7 @@ impl Onboarding {
                 )
                 .child(tracked(
                     key.clone(),
-                    button(SharedString::from(key), false, true, t)
+                    button(SharedString::from(key), false, true, Ground::Panel, t)
                         .typed(Type::Ui)
                         .on_click(cx.listener(move |this, _, _, cx| this.copy(&method, cx)))
                         .child(icon(Key::Copy, IconSize::Sm))
@@ -805,7 +811,7 @@ impl Onboarding {
                     .child(
                         div().pt(zpx(4.0)).flex().child(tracked(
                             "setup-locate",
-                            button("setup-locate", false, !cli.locating, t)
+                            button("setup-locate", false, !cli.locating, Ground::Panel, t)
                                 .on_click(cx.listener(|this, _, window, cx| this.locate(window, cx)))
                                 .child(if cli.locating {
                                     spinner(t).into_any_element()
@@ -843,7 +849,7 @@ impl Onboarding {
         let repair = |primary: bool, label: &'static str, cx: &mut Context<Self>| {
             tracked(
                 "setup-repair",
-                button("setup-repair", primary, true, t)
+                button("setup-repair", primary, true, Ground::Panel, t)
                     .on_click(cx.listener(|this, _, window, cx| this.repair(window, cx)))
                     .when(!primary, |el| el.child(icon(Key::Tool, IconSize::Sm)))
                     .child(label),
@@ -995,6 +1001,7 @@ impl Onboarding {
         input: &Entity<InputState>,
         id: &'static str,
         title: &'static str,
+        ground: Ground,
         cx: &mut Context<Self>,
     ) -> Div {
         let t = tokens(cx);
@@ -1012,7 +1019,7 @@ impl Onboarding {
             )
             .child(tracked(
                 id,
-                button(id, false, !busy, t)
+                button(id, false, !busy, ground, t)
                     .when(!busy, |el| {
                         el.on_click(cx.listener(move |this, _, window, cx| {
                             this.browse(target.clone(), title, window, cx)
@@ -1145,6 +1152,7 @@ impl Onboarding {
                             &th.create,
                             "setup-browse",
                             "Choose where to create the repo",
+                            Ground::Panel,
                             cx,
                         )))
                         .into_any_element(),
@@ -1157,6 +1165,7 @@ impl Onboarding {
                             &th.location,
                             "setup-browse",
                             "Choose where to clone",
+                            Ground::Surface,
                             cx,
                         )))
                         .into_any_element(),
@@ -1165,6 +1174,7 @@ impl Onboarding {
                             &th.disk,
                             "setup-browse",
                             "Select a git repository",
+                            Ground::Surface,
                             cx,
                         ))
                         .into_any_element(),
@@ -1209,7 +1219,7 @@ impl Onboarding {
             .gap(zpx(10.0))
             .child(tracked(
                 "setup-skip",
-                button("setup-skip", false, !th.busy, t)
+                button("setup-skip", false, !th.busy, Ground::Surface, t)
                     .h(zpx(38.0))
                     .px(zpx(15.0))
                     .py_0()

@@ -24,7 +24,7 @@ use hyprlayer_ui::input::Input;
 use hyprlayer_ui::rows::{Tier, row};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{Pick, segmented, segmented_with};
-use hyprlayer_ui::theme::{Tokens, tokens};
+use hyprlayer_ui::theme::{Ground, Tokens, tokens};
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
@@ -161,14 +161,19 @@ impl ReviewTab {
                     .relative()
                     .cursor_pointer()
                     .when(delivering, |d| d.opacity(0.6))
-                    .child(badge("Not delivered · Resend", Tone::Bad, &t))
+                    .child(badge(
+                        "Not delivered · Resend",
+                        Tone::Bad,
+                        Ground::Panel,
+                        &t,
+                    ))
                     .when(!delivering, |d| {
                         d.on_click(act(weak, |tab, _, cx| tab.resend(cx)))
                     }),
             )
             .into_any_element(),
             Chip::Shipped(n) => {
-                badge(format!("Shipped · PR #{n}"), Tone::Ok, &t).into_any_element()
+                badge(format!("Shipped · PR #{n}"), Tone::Ok, Ground::Panel, &t).into_any_element()
             }
             Chip::ChangesRequested { fixing } => badge(
                 if fixing {
@@ -177,10 +182,11 @@ impl ReviewTab {
                     "Changes requested".into()
                 },
                 Tone::Warn,
+                Ground::Panel,
                 &t,
             )
             .into_any_element(),
-            Chip::Approved => badge("Approved", Tone::Ok, &t).into_any_element(),
+            Chip::Approved => badge("Approved", Tone::Ok, Ground::Panel, &t).into_any_element(),
         });
         let viewed = self.viewed(cx);
         let total = review.map_or(0, |r| r.files.files.len());
@@ -205,6 +211,7 @@ impl ReviewTab {
                             "review-mark-all",
                             "Mark all viewed",
                             Variant::Ghost,
+                            Ground::Panel,
                             cx,
                         ))
                         .when(busy, |b| b.opacity(0.5).cursor_default())
@@ -231,14 +238,20 @@ impl ReviewTab {
         });
         let submit = tracked(
             "review-submit",
-            sm(button("review-submit", "Submit review", Variant::Ghost, cx))
-                .when(unsent > 0, |b| {
-                    b.child(badge(unsent.to_string(), Tone::Dim, &t))
-                })
-                .when(blocked, |b| b.opacity(0.5).cursor_default())
-                .when(!blocked, |b| {
-                    b.on_click(act(weak, |tab, window, cx| tab.open_submit(window, cx)))
-                }),
+            sm(button(
+                "review-submit",
+                "Submit review",
+                Variant::Ghost,
+                Ground::Panel,
+                cx,
+            ))
+            .when(unsent > 0, |b| {
+                b.child(badge(unsent.to_string(), Tone::Dim, Ground::Panel, &t))
+            })
+            .when(blocked, |b| b.opacity(0.5).cursor_default())
+            .when(!blocked, |b| {
+                b.on_click(act(weak, |tab, window, cx| tab.open_submit(window, cx)))
+            }),
         );
         let ws = self.workstream(cx);
         let plan_doc = self.plan_doc.as_ref().map(|(path, _, _)| {
@@ -362,8 +375,14 @@ impl ReviewTab {
         Some(
             tracked(
                 "review-open-file",
-                sm(button("review-open-file", "Open", Variant::Ghost, cx))
-                    .on_click(move |_, _, cx| effects::run(effect.clone(), cx)),
+                sm(button(
+                    "review-open-file",
+                    "Open",
+                    Variant::Ghost,
+                    Ground::Surface,
+                    cx,
+                ))
+                .on_click(move |_, _, cx| effects::run(effect.clone(), cx)),
             )
             .into_any_element(),
         )
@@ -580,6 +599,7 @@ impl ReviewTab {
                     &[("task", "Plan task"), ("folder", "Folder")],
                     value,
                     pick,
+                    Ground::Panel,
                     cx,
                 ))
         });
@@ -700,6 +720,7 @@ impl ReviewTab {
             ],
             shown,
             pick,
+            Ground::Surface,
             cx,
         );
         let step = |id: &'static str, forward: bool, key: Key| {
@@ -746,11 +767,12 @@ impl ReviewTab {
                 d.child(tag(
                     crate::format::plural(open_notes.len(), "note"),
                     Tone::Dim,
+                    Ground::Surface,
                     &t,
                 ))
             })
             .when(out_of_scope, |d| {
-                d.child(tag("Outside plan scope", Tone::Accent, &t))
+                d.child(tag("Outside plan scope", Tone::Accent, Ground::Surface, &t))
             })
             .child(
                 div()

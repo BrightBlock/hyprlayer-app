@@ -232,6 +232,7 @@ fn no_match(
                     "library-clear-search",
                     clear,
                     hyprlayer_ui::button::Variant::Ghost,
+                    hyprlayer_ui::theme::Ground::Panel,
                     cx,
                 ))
                 .on_click(on_clear),
@@ -1037,6 +1038,7 @@ impl LibraryPage {
                     "library-filters-clear",
                     "Clear filters",
                     hyprlayer_ui::button::Variant::Ghost,
+                    hyprlayer_ui::theme::Ground::Panel,
                     cx,
                 ))
                 .w_full()

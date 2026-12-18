@@ -26,7 +26,7 @@ use hyprlayer_ui::note::{dismissible, error_note};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{bordered, segment};
 use hyprlayer_ui::splitter::{self, Axis, Extent};
-use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::theme::{Ground, tokens};
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value as Json, json};
@@ -452,7 +452,7 @@ impl DocDetail {
                     .child(label),
             )
         };
-        let widths = bordered(cx)
+        let widths = bordered(Ground::Panel, cx)
             .child(width("narrow", "Narrow", narrow))
             .child(width("wide", "Wide", !narrow));
         let reveal = tracked(

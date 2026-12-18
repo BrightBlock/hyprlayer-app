@@ -28,7 +28,7 @@ use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::popover::{self, popover};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{Tokens, tokens};
+use hyprlayer_ui::theme::{Ground, Tokens, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
@@ -765,6 +765,7 @@ fn segmented(
             ),
         ],
         false,
+        Ground::Panel,
         cx,
     )
 }
@@ -901,16 +902,28 @@ fn confirm_delete(
                     .justify_end()
                     .gap(zpx(8.0))
                     .child(
-                        ui_button("dialog-cancel", "Cancel", Variant::Subtle, cx)
-                            .on_click(|_, w, cx| w.close_dialog(cx)),
+                        ui_button(
+                            "dialog-cancel",
+                            "Cancel",
+                            Variant::Subtle,
+                            Ground::Panel,
+                            cx,
+                        )
+                        .on_click(|_, w, cx| w.close_dialog(cx)),
                     )
                     .child(tracked(
                         "archived-delete-confirm",
-                        ui_button("archived-delete-confirm", "Delete", Variant::Danger, cx)
-                            .on_click(move |_, w, cx| {
-                                w.close_dialog(cx);
-                                go(w, cx);
-                            }),
+                        ui_button(
+                            "archived-delete-confirm",
+                            "Delete",
+                            Variant::Danger,
+                            Ground::Panel,
+                            cx,
+                        )
+                        .on_click(move |_, w, cx| {
+                            w.close_dialog(cx);
+                            go(w, cx);
+                        }),
                     )),
             )
     });

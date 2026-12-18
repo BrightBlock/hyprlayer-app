@@ -11,7 +11,7 @@ use gpui::{
 };
 
 use crate::scale::zpx;
-use crate::theme::tokens;
+use crate::theme::{Ground, tokens};
 use crate::track::tracked;
 use crate::type_scale::{Type, Typed as _};
 
@@ -55,7 +55,7 @@ pub fn segment(id: impl Into<SharedString>, on: bool, cx: &App) -> Stateful<Div>
         })
 }
 
-pub fn bordered(cx: &App) -> Div {
+pub fn bordered(ground: Ground, cx: &App) -> Div {
     let t = tokens(cx);
     div()
         .flex()
@@ -66,13 +66,20 @@ pub fn bordered(cx: &App) -> Div {
         .rounded(zpx(3.0))
         .border_1()
         .border_color(t.edge)
-        .bg(t.panel_2)
+        .bg(t.fill(ground))
 }
 
 /// `SegmentedControl`'s default variant: one tracked `id:value` per option.
-pub fn segmented(id: &str, options: &[(&str, &str)], value: &str, on: Pick, cx: &App) -> Div {
+pub fn segmented(
+    id: &str,
+    options: &[(&str, &str)],
+    value: &str,
+    on: Pick,
+    ground: Ground,
+    cx: &App,
+) -> Div {
     let options: Vec<(&str, &str, bool)> = options.iter().map(|(v, l)| (*v, *l, false)).collect();
-    segmented_with(id, &options, value, on, cx)
+    segmented_with(id, &options, value, on, ground, cx)
 }
 
 /// `segmented` whose `(value, label, disabled)` options may be disabled: dimmed and deaf to clicks.
@@ -81,6 +88,7 @@ pub fn segmented_with(
     options: &[(&str, &str, bool)],
     value: &str,
     on: Pick,
+    ground: Ground,
     cx: &App,
 ) -> Div {
     let t = tokens(cx);
@@ -88,7 +96,7 @@ pub fn segmented_with(
         .flex()
         .p(zpx(2.0))
         .rounded(zpx(3.0))
-        .bg(t.panel_2)
+        .bg(t.fill(ground))
         .children(options.iter().map(|(v, label, disabled)| {
             let selected = *v == value;
             let (on, v) = (on.clone(), v.to_string());
@@ -136,13 +144,13 @@ pub struct Segment {
 }
 
 /// Default `panel_2` segmented control from explicit `Segment`s; `fill` stretches options equally.
-pub fn pill_row(segments: Vec<Segment>, fill: bool, cx: &App) -> Div {
+pub fn pill_row(segments: Vec<Segment>, fill: bool, ground: Ground, cx: &App) -> Div {
     let t = tokens(cx);
     div()
         .flex()
         .when(!fill, |el| el.flex_none())
         .rounded(zpx(3.0))
-        .bg(t.panel_2)
+        .bg(t.fill(ground))
         .p(zpx(2.0))
         .children(segments.into_iter().map(move |s| {
             let el = div()
@@ -183,6 +191,7 @@ pub fn compact_segment(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     on: bool,
+    ground: Ground,
     cx: &App,
 ) -> Stateful<Div> {
     let t = tokens(cx);
@@ -200,7 +209,7 @@ pub fn compact_segment(
             .cursor_pointer()
             .typed(Type::Ui)
             .text_color(if on { t.ink } else { t.ink_dim })
-            .when(on, |el| el.bg(t.panel_2))
+            .when(on, |el| el.bg(t.fill(ground)))
             .hover(move |s| s.text_color(t.ink))
             .child(label.into()),
     )

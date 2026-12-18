@@ -18,6 +18,7 @@ use hyprlayer_models::{Harness, PermissionMode};
 use hyprlayer_ui::button::{Variant, button};
 use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::theme::Ground;
 use hyprlayer_ui::track::tracked;
 use serde_json::{Value, json};
 
@@ -327,6 +328,7 @@ impl Lead {
                     this.lead(move |l| l.harness = Some(next), cx)
                 });
             }),
+            Ground::Panel,
             cx,
         );
 
@@ -597,6 +599,7 @@ impl Lead {
                             "settings:agent-control:rules:draft:add",
                             "Add",
                             Variant::Primary,
+                            Ground::Panel,
                             cx,
                         )
                         .h(zpx(24.0))

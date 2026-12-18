@@ -24,7 +24,7 @@ use hyprlayer_ui::badge::{Tone, badge};
 use hyprlayer_ui::dialog::{Size, sized};
 use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::theme::{Ground, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
@@ -385,7 +385,11 @@ impl InstallFlow {
                     .flex_col()
                     .gap(zpx(6.0))
                     .child(dim_label("Install to", cx))
-                    .child(div().flex().child(segmented(segments, false, cx)))
+                    .child(
+                        div()
+                            .flex()
+                            .child(segmented(segments, false, Ground::Panel, cx)),
+                    )
                     .children(hint),
                 div()
                     .flex()

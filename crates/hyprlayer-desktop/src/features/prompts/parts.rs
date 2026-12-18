@@ -74,7 +74,7 @@ pub fn code_chip(text: impl Into<SharedString>, tint: Hsla) -> Div {
 
 /// The list header's 24px icon buttons.
 pub fn icon_button(id: &'static str, glyph: Key, cx: &App) -> Stateful<Div> {
-    hyprlayer_ui::button::small_icon_button(id, false, cx)
+    hyprlayer_ui::button::small_icon_button(id, false, hyprlayer_ui::theme::Ground::Panel, cx)
         .rounded(zpx(4.0))
         .child(icon(glyph, Size::Sm))
 }
