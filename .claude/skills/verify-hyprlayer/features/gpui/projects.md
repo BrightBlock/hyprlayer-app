@@ -54,13 +54,15 @@ A folder project is `import_local_folder '{"path":"<dir>","directoryName":null}'
   - Panel, for the selected project only: `projects-menu` (the name's ▾ menu), `projects-new:<path>` (the + beside it), `projects-lead:<path>` (the board and its Lead), then `workstreams:<id>`, pinned ones first.
   - Menus: `right_click projects:<path>` (`menu:open|new-workstream|project-settings|remove-project`) or `workstreams:<id>` (`menu:open|pin|rename|archive`, plus `menu:attach-pr`, or `menu:change-pr` and `menu:detach-pr` once a PR is attached). `projects-menu` holds the project items without `menu:open`.
 - **Pass.** `state.shell.route` follows the click, and `state.shell.sidebarCollapsed` the selected tile's fold. Compact: `state.shell.drawer` is `project` with `compact: true`, then `null` after the second click. A pin adds the id to `state.shell.pins` and moves its row to the top with a pin glyph.
-- **Visual.** The selected tile has a 32 px pill at the rail's edge, a hovered one 16 px, a busy one 8 px. The context menu floats over the panel, clear of the rail.
+- **Visual.** The selected tile has a 32 px pill at the rail's edge, a hovered one 16 px, a busy one 8 px. The first tile's 2 px hover ring is whole at the top (#550). The context menu floats over the panel, clear of the rail.
+  - Each tile draws its project's face (#544): `project-avatar:<path>` (the owner's avatar), `project-icon-letters:<path>:<initials>:<colour>`, `project-icon-glyph:<path>:<glyph>`, `project-icon-image:<path>`, or the grey fallback `project-avatar-letter:<path>` while no avatar is loaded (a folder project, or no reachable GitHub owner). Avatar tiles of one owner get a badge `project-avatar-badge:<path>:<initials>:<colour>` at the bottom-left; two of one owner never share initials and colour. The title bar draws the same face with a `titlebar-` prefix and no badge.
 - **Reach.** here.
 
 ## Rail tooltip and caret (#530)
 - **Drive.** `hover` a tile and wait about 1 s, straight from another tile or from anywhere else.
 - **Pass.** One `tooltip:` id in `ids`:
   - `tooltip:Home`, `tooltip:Add a project`, `tooltip:Library`.
+  - `tooltip:Home · Multiplexer mode on (Settings → CLI agents)` while the multiplexer is on. While the Library's sync card is open it replaces `tooltip:Library` ([library.md](library.md#library-rail-tile-and-sync-card-552-554-561)).
   - A project tile: `tooltip:<name>`, or on the selected tile in a docked layout `tooltip:Hide <name> panel`, and `tooltip:Show <name> panel` once folded. Compact always shows the plain name.
   - Geometry, from `find` on the tile (S, the 60×40 slot) and the tooltip (T) at zoom factor f: `T.x = S.x + S.w/2 + 33f` and T's centre y equals S's. At 1x: `rail-home` (0,40,60,40) gives `tooltip:Home` at (63,46,56,28).
 - **Visual.** The bubble sits 12 px right of the tile with a caret on its left border pointing at the tile's centre, over the page's edge rather than under it. The caret isn't tracked: crop the capture around T's left edge to see it.
@@ -68,7 +70,7 @@ A folder project is `import_local_folder '{"path":"<dir>","directoryName":null}'
 
 ## Light-mode tile fill (#537)
 - **Drive.** `quick-settings`, then `quick-settings:appearance:light` (or Settings → Appearance, `settings:theme:light`). An Omarchy light theme does not show this: named and Omarchy palettes set `surface_2` to their `panel_2`.
-- **Pass.** `state.theme` reads `{choice:"light", resolved:"light", surface:"#f7f7f7"}`. `state.theme` has no `surface_2`, so read the pixels: 3 px inside the left edge of `rail-home`, `projects-add` or `rail-library`, at its centre y, is `#e9e9e9` against the `#f7f7f7` rail. A letter tile is `edge`, also `#e9e9e9` in light, so it proves nothing.
+- **Pass.** `state.theme` reads `{choice:"light", resolved:"light", surface:"#f7f7f7"}`. `state.theme` has no `surface_2`, so read the pixels: 3 px inside the left edge of `rail-home`, `projects-add` or `rail-library`, at its centre y, is `#e9e9e9` against the `#f7f7f7` rail. The fallback `project-avatar-letter:` tile is `edge`, also `#e9e9e9` in light, so it proves nothing; a Glyph tile is `surface_2` and a Letters tile its colour.
 - **Visual.** Every tile shows as a distinct grey square on the rail. In dark the fill is `#222226`, as before.
 - **Reach.** here. The same token fills Discover's selected org row (`gh`) and the review's above-diff strip ([changes-review.md](changes-review.md#review-workspace)).
 
@@ -84,13 +86,22 @@ A folder project is `import_local_folder '{"path":"<dir>","directoryName":null}'
 - **Reach.** here.
 
 ## Project settings
-- **Drive.** `{"op":"project-settings","path":"<p>"}` or `menu:project-settings`, then `psettings-nav:lead|files|branches|scripts|health`.
+- **Drive.** `{"op":"project-settings","path":"<p>"}` or `menu:project-settings`, then `psettings-nav:scripts|lead|files|branches|icon|health`, in that order. Lead, Files and Branches show for a git project only, Icon only when the server announces `project_icons` ([Icon page](#project-icon-page-544)).
   - Lead: `psettings-lead:harness`, `:remote`, `:open-rules`, `:rules-file`.
   - Files: type in `psettings-pattern-input`, then `psettings-pattern-add` and `psettings-pattern-remove:<n>`.
   - Scripts: `psettings-script:<kind>`. Health: `psettings-run-checks`.
-- **Pass.** `state.shell.projectSettings` (`section`, `files.patterns`, `scripts.status`, `health.runs`, `lead.harness`).
+- **Pass.** `state.shell.projectSettings` (`section`, `files.patterns`, `scripts.status`, `health.runs`, `lead.harness`, `icon`).
 - **Visual.** Size X4, with a "Saving…" spinner.
 - **Reach.** here. A real backend's health checks need `shared`.
+
+## Project icon page (#544)
+- **Drive.** Project settings, then `psettings-nav:icon` (`psettings-icon`). Each pick saves at once, with no Save button.
+  - `icon-choice:owner|letters|glyph|image` (labelled Organization avatar, Letters, Icon, Image); Letters' swatches `icon-color:<slate|red|orange|amber|green|teal|blue|violet>`; Glyph's `icon-glyph:<name>` (`code`, `terminal`, `ship`…).
+  - Image: `{"op":"pick","path":"<abs png>"}` first, then `icon-image-choose`; the pick answers the file dialog. The path is on the client's machine: the desktop reads it and uploads it. `crates/hyprlayer-e2e/fixtures/images/wide-300x200.png` works. A `.gif`, or a text file named `.png`, is refused; `icon-error:dismiss` clears it.
+- **Pass.** `state.shell.projectSettings.icon` is `{available, current:{kind, color|glyph|image}, choice, saving, uploading, error, errorCode}`. Letters gives `current.kind:"letters"` with the hashed colour and paints `project-icon-letters:<p>:<initials>:<colour>` on the rail and with `titlebar-` in the title bar; `icon-color:teal` makes it `…:teal`. Glyph starts at `code`. An upload gives `kind:"image"`, `saving:false`, `project-icon-image:<p>`, and one 128×128 PNG in the server's `<data dir>/project-icons/`; any other choice, the RPC's included, removes it. A refused file gives `errorCode:"project_icon_unsupported"` and leaves `current` alone. `list_projects` reads the same icon back.
+  - Stale: `set_project_icon` over RPC to Letters, then `upload_project_icon` with `expected:{"kind":"owner"}` is refused with `project_icon_stale`, and the page and rail keep Letters.
+- **Visual.** The preview at the top matches the tile. The selected swatch has a 2 px ink border and a check. While an upload runs every choice dims and the button reads "Uploading…".
+- **Reach.** here. The upload lock is too brief to catch live (the E2E scenario holds the link); the owner avatar and its badge need avatars from GitHub, or a debug server with `HYPRLAYER_AVATAR_BASE_URL` on a loopback stub. `crates/hyprlayer-e2e/tests/gpui_project_surfaces.rs` is the scenario.
 
 ## Server status menu
 - **Drive.** `click status`, which opens `status-popover` while connected. The menu holds `server-menu:<rowKey>`, `server-menu-update` and `server-menu-manage`.
