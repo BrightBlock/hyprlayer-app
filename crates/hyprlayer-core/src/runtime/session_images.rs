@@ -13,7 +13,7 @@ use super::image_format::ImageFormat;
 use super::image_paths;
 use super::image_scale::{self, DecodeBudget, ImageFit, ImageHold, ScaleError};
 
-static SCALES: DecodeBudget = DecodeBudget::new(2);
+pub(super) static SCALES: DecodeBudget = DecodeBudget::new(2);
 
 pub const MAX_SESSION_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 

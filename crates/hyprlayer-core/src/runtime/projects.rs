@@ -13,7 +13,7 @@ use crate::process::binaries::{BinaryKind, BinaryStatus};
 use crate::repo_settings;
 use crate::repos;
 use crate::settings::AppSettings;
-use crate::store::{NewProject, ProjectRecord, ProjectSource};
+use crate::store::{NewProject, ProjectIcon, ProjectRecord, ProjectSource};
 use crate::thoughts_repo::{self, RootState, classify_root};
 use crate::worktree::seed::{self, SeedReport};
 use crate::worktree::thoughts_links;
@@ -21,6 +21,10 @@ use serde::{Deserialize, Serialize};
 
 use super::HyprlayerRuntime;
 use super::workstreams::ArchiveWorkstreamRequest;
+
+mod icons;
+
+pub use icons::MAX_PROJECT_ICON_SOURCE_BYTES;
 
 fn ensure_running(runtime: &HyprlayerRuntime) -> Result<()> {
     if runtime.coordinator.is_stopped() {
@@ -114,6 +118,15 @@ pub struct ProjectView {
     pub exists_on_disk: bool,
     pub origin_url: Option<String>,
     pub source: ProjectSource,
+    #[serde(default, deserialize_with = "lenient_icon")]
+    pub icon: ProjectIcon,
+}
+
+fn lenient_icon<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<ProjectIcon, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 /// Older clients read `thoughts_project` as a string, so "no scope" stays `""` on the wire.
@@ -458,6 +471,7 @@ impl ProjectService<'_> {
                     backend_kind,
                     origin_url: r.origin_url,
                     source: r.source,
+                    icon: r.icon,
                 }
             })
             .collect()
@@ -1252,6 +1266,7 @@ impl ProjectService<'_> {
             let key = path.to_string();
             blocking(move || db.delete_project(&key)).await?;
         }
+        self.sweep_icons().await;
 
         if delete_files && repo.is_dir() {
             let owned = repo.clone();

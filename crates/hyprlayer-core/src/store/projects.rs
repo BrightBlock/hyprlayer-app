@@ -12,7 +12,7 @@ pub struct NewProject {
     pub source: ProjectSource,
 }
 
-pub fn is_icon_hash(hash: &str) -> bool {
+fn is_icon_hash(hash: &str) -> bool {
     hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
