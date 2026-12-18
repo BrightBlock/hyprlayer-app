@@ -219,7 +219,7 @@
             "choice": "owner",
             "kind": "owner"
           },
-          "guard": "with the server back, project settings list an Icon page that opens on the organisation avatar",
+          "guard": "with the server back, project settings list an Icon page that opens on the organization avatar",
           "ok": true
         },
         {
@@ -300,7 +300,7 @@
           "ok": true
         }
       ],
-      "step": "the organisation avatar again deletes the stored image"
+      "step": "the organization avatar again deletes the stored image"
     },
     {
       "guards": [

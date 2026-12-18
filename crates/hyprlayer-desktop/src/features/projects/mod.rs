@@ -1315,7 +1315,8 @@ impl Sidebar {
         );
         let separator = div()
             .flex_none()
-            .my(zpx(8.0))
+            .mt(zpx(8.0))
+            .mb(zpx(4.0))
             .w(zpx(24.0))
             .h(zpx(2.0))
             .rounded(zpx(1.0))
@@ -1501,6 +1502,7 @@ impl Sidebar {
                         .flex_col()
                         .items_center()
                         .gap(zpx(8.0))
+                        .pt(zpx(4.0))
                         .pb(zpx(8.0))
                         .children(tiles),
                 )

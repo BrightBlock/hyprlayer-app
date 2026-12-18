@@ -512,7 +512,7 @@ fn gpui_project_surfaces() {
         painted(d, "psettings-icon") && painted(d, "icon-choice:owner")
     });
     j.guard(
-        "with the server back, project settings list an Icon page that opens on the organisation avatar",
+        "with the server back, project settings list an Icon page that opens on the organization avatar",
         back && listed && opened && icon(&d)["choice"] == json!("owner"),
         json!({ "choice": icon(&d)["choice"], "kind": icon_kind(&d) }),
     );
@@ -618,7 +618,7 @@ fn gpui_project_surfaces() {
         json!({ "kind": icon_kind(&d), "stored": stored }),
     );
 
-    j.step("the organisation avatar again deletes the stored image");
+    j.step("the organization avatar again deletes the stored image");
     shell.click("icon-choice:owner");
     let (owned, d) = shell.wait(SETTLE, |d| {
         icon_kind(d) == "owner" && badge(d, &project, "HA").is_some() && painted(d, &picture)
