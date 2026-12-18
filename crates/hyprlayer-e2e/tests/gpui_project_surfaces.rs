@@ -7,7 +7,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
 use gpui::Focusable as _;
+use hyprlayer_core::models::{ProjectIcon, TileColor};
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{Shell, page, painted};
@@ -84,6 +87,13 @@ fn avatar_ids(dump: &Value) -> Vec<String> {
         .filter(|id| id.contains("avatar"))
         .map(str::to_string)
         .collect()
+}
+
+fn badge(dump: &Value, path: &str, initials: &str) -> Option<String> {
+    painted_like(dump, &format!("project-avatar-badge:{path}:{initials}:"))
+        .first()
+        .and_then(|id| id.rsplit(':').next())
+        .map(str::to_string)
 }
 
 fn icon(dump: &Value) -> &Value {
@@ -186,6 +196,16 @@ fn gpui_project_surfaces() {
             "add",
             "origin",
             &format!("{AVATAR_OWNER}/hyprlayer-cli"),
+        ],
+    );
+    let cache = sandbox.fixture_repo("cache", &[("README.md", "# cache\n")]);
+    sandbox.git(
+        &cache,
+        &[
+            "remote",
+            "add",
+            "origin",
+            &format!("{AVATAR_OWNER}/hyprlayer-cache"),
         ],
     );
 
@@ -381,45 +401,54 @@ fn gpui_project_surfaces() {
     j.step(
         "the sidebar draws the owner's avatar, badged per repo, and a letter tile with no origin",
     );
-    let second = io.handle().block_on(async {
-        let imported = j
-            .call(
-                &client,
-                Request::ImportProject {
-                    path: sandbox.as_given(&tools).display().to_string(),
-                    branch: None,
-                    directory_name: None,
-                    thoughts_dir: None,
-                    profile: None,
-                    bootstrap_user: None,
-                },
-            )
-            .await
-            .expect("import_project");
-        text(&imported, "/path")
+    let (second, third) = io.handle().block_on(async {
+        let mut import = async |repo: &Path| {
+            let imported = j
+                .call(
+                    &client,
+                    Request::ImportProject {
+                        path: sandbox.as_given(repo).display().to_string(),
+                        branch: None,
+                        directory_name: None,
+                        thoughts_dir: None,
+                        profile: None,
+                        bootstrap_user: None,
+                    },
+                )
+                .await
+                .expect("import_project");
+            text(&imported, "/path")
+        };
+        (import(&tools).await, import(&cache).await)
     });
     let picture = format!("project-avatar:{project}");
-    let second_picture = format!("project-avatar:{second}");
-    let badges = [
-        format!("project-avatar-badge:{project}:HA"),
-        format!("project-avatar-badge:{second}:HC"),
-    ];
+    let pictures = [&project, &second, &third].map(|p| format!("project-avatar:{p}"));
+    let badged = |d: &Value| {
+        [(&project, "HA"), (&second, "HC"), (&third, "HC")]
+            .iter()
+            .all(|(path, initials)| badge(d, path, initials).is_some())
+    };
     let tile = format!("project-avatar-letter:{folder_path}");
     let no_tile = format!("project-avatar-letter:{project}");
     let folder_badge = format!("project-avatar-badge:{folder_path}");
     let (drawn, d) = shell.wait(SETTLE, |d| {
-        painted(d, &picture)
-            && painted(d, &second_picture)
-            && badges.iter().all(|b| painted(d, b))
+        pictures.iter().all(|p| painted(d, p))
+            && badged(d)
             && painted(d, &tile)
             && !painted(d, &no_tile)
             && painted_like(d, &folder_badge).is_empty()
     });
     let fetched = served.load(Ordering::SeqCst);
     j.guard(
-        "both GitHub projects show the owner's picture on one fetch, told apart by their initials; the folder project shows its letter and no badge",
+        "the three GitHub projects show the owner's picture on one fetch, told apart by their initials; the folder project shows its letter and no badge",
         drawn && fetched == 1,
         json!({ "fetched": fetched, "avatars": avatar_ids(&d) }),
+    );
+    let (cli, cached) = (badge(&d, &second, "HC"), badge(&d, &third, "HC"));
+    j.guard(
+        "hyprlayer-cli and hyprlayer-cache share initials and a hashed colour, and their badges differ in colour",
+        cli.is_some() && cached.is_some() && cli != cached,
+        json!({ "hyprlayer-cli": cli, "hyprlayer-cache": cached }),
     );
 
     j.step("the kept draft, sent with the server gone, stays");
@@ -466,7 +495,7 @@ fn gpui_project_surfaces() {
     });
     j.guard(
         "Letters draws the repo's initials on its colour, and a swatch recolours the rail and title bar",
-        lettered && recoloured && !painted(&d, &format!("project-avatar-badge:{project}:HA")),
+        lettered && recoloured && badge(&d, &project, "HA").is_none(),
         json!({ "default": default_tile, "kind": icon_kind(&d), "color": icon(&d)["current"]["color"] }),
     );
     shell.click("icon-choice:glyph");
@@ -523,11 +552,30 @@ fn gpui_project_surfaces() {
         shell.click("icon-image-choose");
         shell.pick_paths(vec![WIDE_PNG.into()]);
     };
+    shell.link().stalled.store(true, Ordering::Relaxed);
     upload(&mut shell);
+    let (held, during) = shell.wait(SETTLE, |d| icon(d)["uploading"] == json!(true));
+    shell.click("icon-choice:letters");
+    let clicked = shell.dump();
+    shell.link().stalled.store(false, Ordering::Relaxed);
     let image = format!("project-icon-image:{project}");
     let (uploaded, d) = shell.wait(SETTLE, |d| {
         icon_kind(d) == "image" && icon(d)["saving"] == json!(false) && painted(d, &image)
     });
+    j.guard(
+        "while the image uploads the page reports it and a click on Letters does nothing; once it lands the page is free again",
+        held
+            && icon(&clicked)["uploading"] == json!(true)
+            && icon(&clicked)["choice"] == "image"
+            && icon_kind(&clicked) == "glyph"
+            && uploaded
+            && icon(&d)["uploading"] == json!(false),
+        json!({
+            "during": { "uploading": icon(&during)["uploading"], "choice": icon(&during)["choice"] },
+            "clicked": { "uploading": icon(&clicked)["uploading"], "choice": icon(&clicked)["choice"] },
+            "landed": { "uploading": icon(&d)["uploading"], "kind": icon_kind(&d) },
+        }),
+    );
     let stored = stored_icons(&icons_dir);
     j.guard(
         "the PNG is stored as one 128x128 PNG and drawn on the rail",
@@ -538,13 +586,53 @@ fn gpui_project_surfaces() {
     j.step("the organisation avatar again deletes the stored image");
     shell.click("icon-choice:owner");
     let (owned, d) = shell.wait(SETTLE, |d| {
-        icon_kind(d) == "owner" && painted(d, &badges[0]) && painted(d, &picture)
+        icon_kind(d) == "owner" && badge(d, &project, "HA").is_some() && painted(d, &picture)
     });
     let left = stored_icons(&icons_dir);
     j.guard(
         "the tile is the badged avatar and no image is left on the server",
         owned && left.is_empty() && !painted(&d, &image),
         json!({ "kind": icon_kind(&d), "stored": left }),
+    );
+
+    j.step("an upload made over an icon that has since changed is refused, and the change stays");
+    let rpc = server.client();
+    let wide = B64.encode(std::fs::read(WIDE_PNG).expect("read the wide PNG"));
+    let (set, refused, kept) = io.handle().block_on(async {
+        let letters = ProjectIcon::Letters {
+            color: TileColor::Green,
+        };
+        let set = rpc.set_project_icon(project.clone(), letters).await.is_ok();
+        let refused = rpc
+            .upload_project_icon(project.clone(), wide, ProjectIcon::Owner)
+            .await
+            .err()
+            .map(|e| e.code);
+        let kept = rpc
+            .find_project(project.clone())
+            .await
+            .ok()
+            .flatten()
+            .map(|p| p.icon);
+        (set, refused, kept)
+    });
+    let green = format!("project-icon-letters:{project}:HA:green");
+    let (agreed, d) = shell.wait(SETTLE, |d| {
+        icon_kind(d) == "letters" && icon(d)["choice"] == "letters" && painted(d, &green)
+    });
+    let left = stored_icons(&icons_dir);
+    j.guard(
+        "the server refuses the stale upload and keeps Letters, which the page and the rail both show",
+        set && refused.as_deref() == Some("project_icon_stale")
+            && kept == Some(ProjectIcon::Letters { color: TileColor::Green })
+            && agreed
+            && left.is_empty(),
+        json!({
+            "refused": refused,
+            "kind": icon_kind(&d),
+            "choice": icon(&d)["choice"],
+            "stored": left,
+        }),
     );
 
     j.step("an image icon survives a relaunch and a server restart");
@@ -575,15 +663,13 @@ fn gpui_project_surfaces() {
     shell.link().hide_features(&["project_icons"]);
     shell = shell.reopen(&io, &sandbox);
     let (older, d) = shell.wait(SETTLE, |d| {
-        d["connection"]["state"] == json!("connected")
-            && painted(d, &picture)
-            && badges.iter().all(|b| painted(d, b))
+        d["connection"]["state"] == json!("connected") && painted(d, &picture) && badged(d)
     });
     let path = project.clone();
     shell.nav(move |n, window, cx| n.project_settings(&path, window, cx));
     let (settings, s) = shell.wait(SETTLE, |d| painted(d, "psettings-nav:scripts"));
     j.guard(
-        "the stored image is not drawn, both tiles keep their badge, and settings have no Icon page",
+        "the stored image is not drawn, the three tiles keep their badges, and settings have no Icon page",
         older
             && settings
             && !painted(&d, &image)
