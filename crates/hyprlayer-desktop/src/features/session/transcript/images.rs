@@ -576,6 +576,9 @@ impl Transcript {
                     .w(zpx(width(dims)))
                     .relative()
                     .cursor_pointer()
+                    .tab_index(0)
+                    .hover(move |s| s.border_color(t.ink_dim).bg(t.edge.opacity(0.6)))
+                    .focus_visible(move |s| s.border_color(t.ink_dim).bg(t.edge.opacity(0.6)))
                     .tooltip({
                         let label = match dims {
                             Some(d) => format!("{} · {}×{}", file_name(path), d.width, d.height),
