@@ -98,9 +98,10 @@ The settings travel camelCase (`agentControl`, `binaryOverrides`). A new engine 
   - Seed: `$C rpc $R set_scripts '{"project_path":"<p>","scripts":{"setup":"echo setup","run":"python3 -m http.server 8765","archive":""}}'`.
   - Open and run: `key` ``ctrl-` `` toggles it, `ctrl-r` runs, `ctrl-shift-f` is full height. Or click `scripts-button`, `scripts-dock:run`, `scripts-dock:open-port`, `scripts-dock:new-terminal`, `scripts-dock:position` or `scripts-dock:resize`.
   - Tabs: `scripts-dock:tab:setup|run|terminal:<n>`.
+  - Setup (#548): `scripts-dock:tab:setup`, then `scripts-dock:run`; `scripts-dock:clear` clears its output.
   - Options: `scripts-dock:options`, then `scripts-dock:menu` and `scripts-dock:configure`.
-- **Pass.** `state.shell.scripts` has `{position, height, maximized, running, dock:{shown, fold, tab, shells, running, status, view}}`, and `open-port` lands in `state.effects`.
-- **Visual.** On the right it is 420 px wide, 760 maximized. At the bottom it resizes 140–760 px. Run turns into a red Stop while running, and the options menu floats above the dock.
+- **Pass.** `state.shell.scripts` has `{position, height, maximized, running, dock:{shown, fold, tab, shells, running, body, status, view}}`, and `open-port` lands in `state.effects`. `body` is `idle|script|output|setup|terminal`: Setup's tab reads `script` while its run is live, then `setup` with `status:"passed"` and the output in `view.screen` once it exits, whichever lands first (#548). After `scripts-dock:clear`, `view` is `null`.
+- **Visual.** On the right it is 420 px wide, 760 maximized. At the bottom it resizes 140–760 px. Run turns into a red Stop while running, and the options menu floats above the dock. In light, its buttons show a fill against the dock: `surface_2` docked at the bottom, `panel_2` on the right.
 - **Reach.** here. The container has no `python3`, so pick a run command it has.
 
 ## File viewer and editor

@@ -10,11 +10,11 @@ Every capture here gets [the visual checklist](README.md#visual-checklist).
   $C rpc $R create_doc '{"input":{"project_repo_path":"'$H'/proj","scope":"shared","doc_type":"plan","title":"Verify plan","date":"2026-12-12","ticket":null,"tags":[]}}'
   ```
   Take `.id` from the answer. A doc in no project uses `"scope":"global","project_repo_path":null`.
-- View on GitHub needs `git -C $H/thoughts remote add origin https://github.com/acme/t.git`.
+- View on GitHub needs `git -C $H/thoughts remote add origin https://github.com/acme/t.git`. That origin can't take a push, so drive [Thoughts sync](#thoughts-sync) on its bare remote first, or set the GitHub one afterwards.
 
 ## Open the Library
 - **Drive.** `click rail-library` (which toggles back to Home), or `key alt-2`.
-- **Pass.** `state.shell.route.page` is `library`. `state.shell.library` has `{scope, box, filters, q, sort, counts, projects, list:{total, rows}, blank, detail, sync}`, and is `null` before the first visit.
+- **Pass.** `state.shell.route.page` is `library`. `state.shell.library` has `{scope, box, filters, q, sort, counts, projects, list:{total, rows}, blank, detail, sync, statusSync, create}`, and is `null` before the first visit.
 - **Visual.** Three columns (`library-nav`, `library-list`, `library-detail`); `library-separator` drags. Widths survive a relaunch.
 - **Reach.** here.
 
@@ -87,10 +87,23 @@ Every capture here gets [the visual checklist](README.md#visual-checklist).
 - **Reach.** here.
 
 ## Thoughts sync
-- **Drive.** Scope to `proj`; it syncs on its own every 60 s. `hover library-sync` shows its card, and `click library-sync` syncs now. `status-thoughts` is the status-bar copy.
-- **Pass.** `library.sync` has `{syncing, label, noRemote, tone, error, status:{dirty, ahead, behind, hasRemote}}`.
-- **Visual.** It spins while syncing and flashes ok after.
-- **Reach.** here for a local commit: the thoughts repo has no remote, so `noRemote:true` and the button is disabled. A remote needs a bare repo as `origin` in the container.
+- **Seed a remote.** `init_thoughts_repo` sets none, so a fresh server shows `noRemote:true` and no sync button. Give the thoughts repo a bare `origin`:
+  ```bash
+  T=$(git -C $H/thoughts rev-parse --show-toplevel); git init -q --bare $H/thoughts-remote.git
+  git -C $T commit -qm seed --allow-empty; git -C $T remote add origin $H/thoughts-remote.git; git -C $T push -q -u origin HEAD
+  ```
+  A pre-receive hook in the bare repo that prints `policy: the thoughts remote is frozen` to stderr and exits 1 makes the push refused; delete it to let pushes land again.
+- **Drive.** Scope to `proj`; arriving on the Library syncs on its own at most once per 60 s, shared with the rail tile. `click library-sync` syncs now. Hovering it shows its title as a tooltip, and on a failure its card instead: `library-sync-card` with `library-sync-retry` (Retry sync, #561).
+- **Pass.** `state.shell.library.sync` has `{path, hidden, syncing, flash, label, title, pending, noRemote, tone, error, card, status:{dirty, ahead, behind, hasRemote}}`. `label` reads `syncing thoughts`, `sync failed`, `thoughts · no remote`, `<n> unsynced`, `<n> to pull`, `thoughts synced` or `thoughts`. After a sync the local HEAD equals the bare repo's. A failure is kept once per project and shared with the rail tile (next): the page shows the tile's `error` without syncing again, and a sync that lands from either place clears both. `error.remedy` follows the cause (`crates/hyprlayer-core/src/error.rs`, `thoughts_sync_remedy`): a refused push says "The thoughts remote refused the push…", a push behind the remote "The remote has commits the thoughts repo lacks…", a rebase conflict "Pull in the thoughts repo and resolve the conflict there…".
+- **Visual.** It spins while syncing and flashes ok after. The failure card shows the message, the remedy and git's output.
+- **Reach.** here, with the bare remote above.
+
+## Library rail tile and sync card (#552, #554, #561)
+- **Drive.** On a project's page (the tile follows the shown project and is hidden on Home and on the Library page). `state.shell.library` is `null` until the Library page has been opened once, so open it once first or `statusSync` can't be read. `rail-library` opens the Library (a second click goes back). Its badge `rail-library-sync`. `hover rail-library` (about 250 ms) or `right_click rail-library` opens `rail-library-card`, with `rail-library-sync-now` ("Sync now", or "Retry sync" on a failure; absent while syncing or with no remote) and `rail-library-open`. `key escape` closes the card. Shift-F10 or the Menu key on the focused tile opens it too.
+- **Pass.** `state.shell.library.statusSync` has the same shape as `sync`, for the shown project: `hidden:false` on a project page, `hidden:true` on a folder project. After `rail-library-sync-now`: `syncing:true`, then `flash:true` with `tone:"ok"` and `label:"thoughts synced"`, then `tone:"dim"`. Refused: `tone:"bad"`, `label:"sync failed"`, `error.message` holds the hook's text, the card stays open with Retry sync, and the bare repo's HEAD doesn't move. Then `click rail-library`: `sync.error` equals `statusSync.error` and `sync.syncing` stays false.
+- **Visual.** The badge is a spinner while syncing, a red `!` on a failure, a green check for 2 s after a sync, the pending count (`99+` at most) with a remote, and nothing with no remote, when the tile's glyph dims instead. The 280 px card hangs beside the tile inside the window with its caret on the tile's centre, and replaces the tile's tooltip while open. The status bar has no sync item.
+- **Keyboard.** `key enter` or `key space` on a focused `rail-library` does nothing over the bridge: the tile opens through GPUI's keyboard click, which fires on key-up, and `key` sends key-down only (SKILL.md). Prove it with `click`, `key alt-2` (`ctrl-2` on macOS), or on Hyprland `right_click rail-library` (it focuses the tile), `key escape`, then `{"op":"key","keystroke":"enter","mode":"compositor"}` without `focus`: `route.page` turns `library`.
+- **Reach.** here. `crates/hyprlayer-e2e/tests/gpui_thoughts_sync.rs` is the scenario.
 
 ## View on GitHub
 - **Drive.** With the fake `origin`, open a doc, then `click library-web-url`.
