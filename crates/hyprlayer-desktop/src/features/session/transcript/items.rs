@@ -305,7 +305,7 @@ impl Transcript {
                 .chain(super::images::in_text(&user.text)),
         );
         let fit_within = self.images.bubble_fit();
-        let cards = self.image_cards(id, &shown, false, fit_within, cx);
+        let cards = self.image_cards(id, &shown, false, true, fit_within, cx);
         let measure = cards
             .is_some()
             .then(|| self.images.row_measure(cx.weak_entity()));
@@ -820,7 +820,7 @@ impl Transcript {
         if !streaming {
             let body = self.md(id, text, cx);
             let images = super::images::in_text(text);
-            return match self.image_cards(id, &images, false, None, cx) {
+            return match self.image_cards(id, &images, false, false, None, cx) {
                 Some(cards) => div()
                     .flex()
                     .flex_col()
