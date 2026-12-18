@@ -591,7 +591,12 @@ impl<'a> Fold<'a> {
         } else {
             self.explored_units(&shown)
         };
-        let last = units.len().saturating_sub(1);
+        let last = units
+            .iter()
+            .rposition(
+                |u| !matches!(u, Unit::Single(it) if matches!(it.kind, ItemKind::Thinking { .. })),
+            )
+            .unwrap_or(0);
         units
             .into_iter()
             .enumerate()
@@ -634,7 +639,7 @@ impl<'a> Fold<'a> {
                 .rposition(|it| matches!(it.kind, ItemKind::Tool { .. }))
                 .map_or(0, |i| i + 1);
             let tail = run.split_off(end);
-            if kinds.len() >= 2 {
+            if !kinds.is_empty() {
                 units.push(Unit::Group {
                     items: std::mem::take(run),
                     explored: Some(std::mem::take(kinds)),
@@ -694,23 +699,12 @@ impl<'a> Fold<'a> {
                         (self.ctx.busy && r.is_none()) || self.background.contains(*id)
                     });
                 let asking = calls.iter().any(|(_, id)| self.asking.contains(*id));
-                let latest = live
-                    .then(|| {
-                        items.iter().rev().find_map(|it| match &it.kind {
-                            ItemKind::Tool { name, input, .. } => {
-                                Some(tools::tool_line(name, input, self.ctx.naming))
-                            }
-                            _ => None,
-                        })
-                    })
-                    .flatten();
                 let failed = calls
                     .iter()
                     .filter(|(r, _)| r.as_ref().is_some_and(|r| r.is_error))
                     .count();
                 let label = match &explored {
-                    Some(_) if latest.is_some() => latest.unwrap_or_default(),
-                    Some(kinds) => tools::explore_label(kinds),
+                    Some(kinds) => tools::explore_label(kinds, live),
                     None if !calls.is_empty() => format!(
                         "{} tool call{}",
                         calls.len(),

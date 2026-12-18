@@ -1120,7 +1120,7 @@ fn gpui_transcript() {
         r["kind"] == "group"
             && r["text"]
                 .as_str()
-                .is_some_and(|t| t.starts_with("Read 160 files"))
+                .is_some_and(|t| t.contains("read 160 files"))
     });
     // Opening mounts the newest 120 rows; a pinned start would mount about 300 more.
     j.guard(
