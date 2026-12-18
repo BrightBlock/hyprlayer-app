@@ -2,6 +2,7 @@
 //! board's triage and table views, the Lead's queue and a failed ask, a plain folder imported
 //! and worked in place, and owner avatars. A sent ask is `gpui_lead_ask`. Needs `--features gpui`.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -29,6 +30,11 @@ const AVATAR_PNG: &[u8] = &[
     0x15, 0x31, 0x0c, 0x2d, 0x09, 0x00, 0xaf, 0x99, 0x50, 0xc1, 0x1e, 0xf5, 0x66, 0x85, 0x00, 0x00,
     0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
 ];
+
+const WIDE_PNG: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/fixtures/images/wide-300x200.png"
+);
 
 /// github.com's avatar route on loopback: `GET /<owner>.png` and nothing else.
 /// Returns its base URL and the count of requests it answered.
@@ -77,6 +83,37 @@ fn avatar_ids(dump: &Value) -> Vec<String> {
         .filter_map(|p| p.as_str())
         .filter(|id| id.contains("avatar"))
         .map(str::to_string)
+        .collect()
+}
+
+fn icon(dump: &Value) -> &Value {
+    &dump["shell"]["projectSettings"]["icon"]
+}
+
+fn icon_kind(dump: &Value) -> &Value {
+    &icon(dump)["current"]["kind"]
+}
+
+fn painted_like(dump: &Value, prefix: &str) -> Vec<String> {
+    dump["painted"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.as_str())
+        .filter(|id| id.starts_with(prefix))
+        .map(str::to_string)
+        .collect()
+}
+
+fn stored_icons(dir: &Path) -> Vec<(u32, u32)> {
+    let edge = |b: &[u8]| u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| std::fs::read(entry.path()).ok())
+        .filter(|png| png.len() > 24 && png.starts_with(b"\x89PNG"))
+        .map(|png| (edge(&png[16..20]), edge(&png[20..24])))
         .collect()
 }
 
@@ -134,7 +171,22 @@ fn gpui_project_surfaces() {
     // the parser takes the owner from it, but git cannot reach off the machine.
     sandbox.git(
         &repo,
-        &["remote", "add", "origin", &format!("{AVATAR_OWNER}/demo")],
+        &[
+            "remote",
+            "add",
+            "origin",
+            &format!("{AVATAR_OWNER}/hyprlayer-app"),
+        ],
+    );
+    let tools = sandbox.fixture_repo("tools", &[("README.md", "# tools\n")]);
+    sandbox.git(
+        &tools,
+        &[
+            "remote",
+            "add",
+            "origin",
+            &format!("{AVATAR_OWNER}/hyprlayer-cli"),
+        ],
     );
 
     j.step("a launch that never connects blocks behind the server dialog until the server is up");
@@ -326,16 +378,46 @@ fn gpui_project_surfaces() {
         }),
     );
 
-    j.step("the sidebar draws the owner's avatar, and a letter tile with no origin");
+    j.step(
+        "the sidebar draws the owner's avatar, badged per repo, and a letter tile with no origin",
+    );
+    let second = io.handle().block_on(async {
+        let imported = j
+            .call(
+                &client,
+                Request::ImportProject {
+                    path: sandbox.as_given(&tools).display().to_string(),
+                    branch: None,
+                    directory_name: None,
+                    thoughts_dir: None,
+                    profile: None,
+                    bootstrap_user: None,
+                },
+            )
+            .await
+            .expect("import_project");
+        text(&imported, "/path")
+    });
     let picture = format!("project-avatar:{project}");
+    let second_picture = format!("project-avatar:{second}");
+    let badges = [
+        format!("project-avatar-badge:{project}:HA"),
+        format!("project-avatar-badge:{second}:HC"),
+    ];
     let tile = format!("project-avatar-letter:{folder_path}");
     let no_tile = format!("project-avatar-letter:{project}");
+    let folder_badge = format!("project-avatar-badge:{folder_path}");
     let (drawn, d) = shell.wait(SETTLE, |d| {
-        painted(d, &picture) && painted(d, &tile) && !painted(d, &no_tile)
+        painted(d, &picture)
+            && painted(d, &second_picture)
+            && badges.iter().all(|b| painted(d, b))
+            && painted(d, &tile)
+            && !painted(d, &no_tile)
+            && painted_like(d, &folder_badge).is_empty()
     });
     let fetched = served.load(Ordering::SeqCst);
     j.guard(
-        "the GitHub project shows its picture, the folder project its letter, on one fetch",
+        "both GitHub projects show the owner's picture on one fetch, told apart by their initials; the folder project shows its letter and no badge",
         drawn && fetched == 1,
         json!({ "fetched": fetched, "avatars": avatar_ids(&d) }),
     );
@@ -353,6 +435,161 @@ fn gpui_project_surfaces() {
         "the send fails at once and the draft stays",
         killed && lost && kept,
         json!({ "ask": lead(&d)["ask"] }),
+    );
+
+    j.step("the Icon page sets letters and a glyph, each at once");
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let (back, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == json!("connected"));
+    let path = project.clone();
+    shell.nav(move |n, window, cx| n.project_settings(&path, window, cx));
+    let (listed, _) = shell.wait(SETTLE, |d| painted(d, "psettings-nav:icon"));
+    shell.click("psettings-nav:icon");
+    let (opened, d) = shell.wait(SETTLE, |d| {
+        painted(d, "psettings-icon") && painted(d, "icon-choice:owner")
+    });
+    j.guard(
+        "with the server back, project settings list an Icon page that opens on the organisation avatar",
+        back && listed && opened && icon(&d)["choice"] == json!("owner"),
+        json!({ "choice": icon(&d)["choice"], "kind": icon_kind(&d) }),
+    );
+    shell.click("icon-choice:letters");
+    let letters = format!("project-icon-letters:{project}:HA:");
+    let (lettered, d) = shell.wait(SETTLE, |d| {
+        icon_kind(d) == "letters" && !painted_like(d, &letters).is_empty()
+    });
+    let default_tile = painted_like(&d, &letters);
+    shell.click("icon-color:teal");
+    let teal = format!("project-icon-letters:{project}:HA:teal");
+    let title_teal = format!("titlebar-project-icon-letters:{project}:HA:teal");
+    let (recoloured, d) = shell.wait(SETTLE, |d| {
+        icon(d)["current"]["color"] == "teal" && painted(d, &teal) && painted(d, &title_teal)
+    });
+    j.guard(
+        "Letters draws the repo's initials on its colour, and a swatch recolours the rail and title bar",
+        lettered && recoloured && !painted(&d, &format!("project-avatar-badge:{project}:HA")),
+        json!({ "default": default_tile, "kind": icon_kind(&d), "color": icon(&d)["current"]["color"] }),
+    );
+    shell.click("icon-choice:glyph");
+    let (coded, _) = shell.wait(SETTLE, |d| {
+        painted(d, &format!("project-icon-glyph:{project}:code"))
+    });
+    shell.click("icon-glyph:ship");
+    let ship = format!("project-icon-glyph:{project}:ship");
+    let (shipped, d) = shell.wait(SETTLE, |d| {
+        icon(d)["current"]["glyph"] == "ship" && painted(d, &ship)
+    });
+    j.guard(
+        "Icon starts on the code glyph and a pick changes it",
+        coded && shipped,
+        json!({ "kind": icon_kind(&d), "glyph": icon(&d)["current"]["glyph"] }),
+    );
+
+    j.step("Image refuses what isn't a PNG or JPEG, then crops a wide PNG to a 128-pixel square");
+    let icons_dir = sandbox.app_data.join("project-icons");
+    let gif = sandbox.home.join("icon.gif");
+    std::fs::write(&gif, b"GIF89a\x01\x00\x01\x00\x00\x00\x00;").expect("write a gif");
+    let fake = sandbox.home.join("notes.png");
+    std::fs::write(&fake, "not an image\n").expect("write a text file named .png");
+    shell.click("icon-choice:image");
+    let (chooser, _) = shell.wait(SETTLE, |d| painted(d, "icon-image-choose"));
+    let refuses = |shell: &mut Shell, file: &Path| {
+        shell.click("icon-image-choose");
+        shell.pick_paths(vec![file.to_path_buf()]);
+        shell.wait(SETTLE, |d| {
+            painted(d, "icon-error")
+                && icon(d)["saving"] == json!(false)
+                && icon(d)["errorCode"] == "project_icon_unsupported"
+        })
+    };
+    let (gif_refused, gif_dump) = refuses(&mut shell, &gif);
+    shell.click("icon-error:dismiss");
+    let (fake_refused, d) = refuses(&mut shell, &fake);
+    j.guard(
+        "a GIF and a text file named .png are refused in the page, and the icon stays",
+        chooser
+            && gif_refused
+            && fake_refused
+            && icon(&d)["current"]["glyph"] == "ship"
+            && painted(&d, &ship)
+            && stored_icons(&icons_dir).is_empty(),
+        json!({
+            "gif": icon(&gif_dump)["error"],
+            "fake": icon(&d)["error"],
+            "kind": icon_kind(&d),
+        }),
+    );
+    shell.click("icon-error:dismiss");
+    let upload = |shell: &mut Shell| {
+        shell.click("icon-image-choose");
+        shell.pick_paths(vec![WIDE_PNG.into()]);
+    };
+    upload(&mut shell);
+    let image = format!("project-icon-image:{project}");
+    let (uploaded, d) = shell.wait(SETTLE, |d| {
+        icon_kind(d) == "image" && icon(d)["saving"] == json!(false) && painted(d, &image)
+    });
+    let stored = stored_icons(&icons_dir);
+    j.guard(
+        "the PNG is stored as one 128x128 PNG and drawn on the rail",
+        uploaded && stored == [(128, 128)] && !painted(&d, "icon-error"),
+        json!({ "kind": icon_kind(&d), "stored": stored }),
+    );
+
+    j.step("the organisation avatar again deletes the stored image");
+    shell.click("icon-choice:owner");
+    let (owned, d) = shell.wait(SETTLE, |d| {
+        icon_kind(d) == "owner" && painted(d, &badges[0]) && painted(d, &picture)
+    });
+    let left = stored_icons(&icons_dir);
+    j.guard(
+        "the tile is the badged avatar and no image is left on the server",
+        owned && left.is_empty() && !painted(&d, &image),
+        json!({ "kind": icon_kind(&d), "stored": left }),
+    );
+
+    j.step("an image icon survives a relaunch and a server restart");
+    shell.click("icon-choice:image");
+    shell.wait(SETTLE, |d| painted(d, "icon-image-choose"));
+    upload(&mut shell);
+    let (again, _) = shell.wait(SETTLE, |d| icon_kind(d) == "image" && painted(d, &image));
+    shell.click("psettings-close");
+    shell = shell.reopen(&io, &sandbox);
+    let (relaunched, _) = shell.wait(SETTLE, |d| painted(d, &image));
+    let mut server = server;
+    let mut restarted = None;
+    shell = shell.reopen_after(&io, &sandbox, |_| {
+        let killed = io.handle().block_on(server.kill());
+        restarted = Some((killed, io.handle().block_on(Server::start(&sandbox))));
+    });
+    let (killed, server) = restarted.expect("the server restarted");
+    let (restored, d) = shell.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected") && painted(d, &image)
+    });
+    j.guard(
+        "the rail draws the image after the desktop relaunches and again after the server restarts",
+        again && relaunched && killed && restored && stored_icons(&icons_dir) == [(128, 128)],
+        json!({ "icons": painted_like(&d, "project-icon-") }),
+    );
+
+    j.step("a server without project icons hides the Icon page and draws the badged avatar");
+    shell.link().hide_features(&["project_icons"]);
+    shell = shell.reopen(&io, &sandbox);
+    let (older, d) = shell.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected")
+            && painted(d, &picture)
+            && badges.iter().all(|b| painted(d, b))
+    });
+    let path = project.clone();
+    shell.nav(move |n, window, cx| n.project_settings(&path, window, cx));
+    let (settings, s) = shell.wait(SETTLE, |d| painted(d, "psettings-nav:scripts"));
+    j.guard(
+        "the stored image is not drawn, both tiles keep their badge, and settings have no Icon page",
+        older
+            && settings
+            && !painted(&d, &image)
+            && !painted(&s, "psettings-nav:icon")
+            && icon(&s)["available"] == json!(false),
+        json!({ "avatars": avatar_ids(&d), "available": icon(&s)["available"] }),
     );
 
     shell.quit();
