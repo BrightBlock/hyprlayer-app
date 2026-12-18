@@ -258,6 +258,23 @@ pub enum Explore {
     Search,
     List,
     Mcp(String),
+    Command,
+    Other,
+}
+
+pub fn is_ask(name: &str) -> bool {
+    name == "AskUserQuestion"
+}
+
+pub fn is_edit(name: &str) -> bool {
+    ["Write", "Edit", "MultiEdit", "NotebookEdit"].contains(&name)
+}
+
+pub fn run_kind(name: &str, input: &str, naming: Naming) -> Explore {
+    explore_kind(name, input, naming).unwrap_or(match name {
+        "Bash" | "BashOutput" => Explore::Command,
+        _ => Explore::Other,
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -363,51 +380,57 @@ fn count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// Claude Code's one-line summary of a collapsed run of reads, searches and MCP calls.
-pub fn explore_label(kinds: &[Explore], active: bool) -> String {
-    let (mut read, mut search, mut list) = (0, 0, 0);
+pub fn explore_label(kinds: &[Explore]) -> String {
+    let (mut read, mut search, mut list, mut command, mut other) = (0, 0, 0, 0, 0);
     let mut servers: Vec<(String, usize)> = Vec::new();
     for k in kinds {
         match k {
             Explore::Read => read += 1,
             Explore::Search => search += 1,
             Explore::List => list += 1,
+            Explore::Command => command += 1,
+            Explore::Other => other += 1,
             Explore::Mcp(server) => match servers.iter_mut().find(|(s, _)| s == server) {
                 Some((_, n)) => *n += 1,
                 None => servers.push((server.clone(), 1)),
             },
         }
     }
-    let verb = |now: &str, done: &str| if active { now } else { done }.to_string();
+    let only_commands = command == kinds.len();
+    let only_other = other == kinds.len();
     let counted = [
-        (read > 0).then(|| {
-            let files = count(read, "file", "files");
-            format!("{} {files}", verb("reading", "read"))
+        (command > 0).then(|| match only_commands {
+            true => format!("ran {}", count(command, "bash command", "bash commands")),
+            false => format!("ran {}", count(command, "command", "commands")),
         }),
-        (search > 0).then(|| {
-            let patterns = count(search, "pattern", "patterns");
-            format!("{} for {patterns}", verb("searching", "searched"))
-        }),
-        (list > 0).then(|| {
-            let directories = count(list, "directory", "directories");
-            format!("{} {directories}", verb("listing", "listed"))
-        }),
+        (read > 0).then(|| format!("read {}", count(read, "file", "files"))),
+        (search > 0).then(|| format!("searched for {}", count(search, "pattern", "patterns"))),
+        (list > 0).then(|| format!("listed {}", count(list, "directory", "directories"))),
     ];
     let called = servers.into_iter().map(|(server, n)| {
         let times = match n {
             0 | 1 => String::new(),
             _ => format!(" {n} times"),
         };
-        format!("{} {server}{times}", verb("calling", "called"))
+        format!("called {server}{times}")
     });
-    let parts: Vec<String> = counted.into_iter().flatten().chain(called).collect();
+    let tail = [(other > 0).then(|| match only_other {
+        true => format!("used {}", count(other, "tool", "tools")),
+        false => format!("used {}", count(other, "other tool", "other tools")),
+    })];
+    let parts: Vec<String> = counted
+        .into_iter()
+        .flatten()
+        .chain(called)
+        .chain(tail.into_iter().flatten())
+        .collect();
     let text = parts.join(", ");
     let mut chars = text.chars();
     let head: String = chars
         .next()
         .map(|c| c.to_uppercase().collect())
         .unwrap_or_default();
-    format!("{head}{}{}", chars.as_str(), if active { "…" } else { "" })
+    format!("{head}{}", chars.as_str())
 }
 
 pub fn summary(name: &str, input: &str, naming: Naming) -> String {

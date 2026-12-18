@@ -178,6 +178,7 @@ impl Transcript {
             explored,
             running,
             failed,
+            asking,
             members,
         } = body
         else {
@@ -185,7 +186,7 @@ impl Transcript {
         };
         let (explored, running, failed) = (*explored, *running, *failed);
         let t = tokens(cx);
-        let open = self.open.contains(id);
+        let open = *asking || self.open.contains(id);
         let header = step(&format!("{id}#toggle"), cx)
             .on_click(self.toggler(id.to_string(), cx))
             .text_color(t.ink_dim)
@@ -208,8 +209,12 @@ impl Transcript {
                 el.child(
                     div()
                         .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(zpx(4.))
                         .text_color(t.bad.opacity(0.9))
-                        .child(format!("· {failed} failed")),
+                        .child(icon(Key::Failed, Size::Xs))
+                        .child(format!("{failed} failed")),
                 )
             })
             .child(chevron(open, None, cx));

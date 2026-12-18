@@ -86,6 +86,7 @@ pub enum Body {
         explored: bool,
         running: bool,
         failed: usize,
+        asking: bool,
         members: Vec<Row>,
     },
     Subagent {
@@ -452,6 +453,17 @@ pub fn build(items: &[TranscriptItem], first: Option<&str>, last: Option<&str>, 
             .into_iter()
             .map(|t| t.tool_use_id)
             .collect(),
+        asking: items
+            .iter()
+            .filter_map(|it| match &it.kind {
+                ItemKind::Permission {
+                    tool_use_id: Some(id),
+                    decision: None,
+                    ..
+                } => Some(id.clone()),
+                _ => None,
+            })
+            .collect(),
         ctx,
     };
     let pending = (fold.ctx.compacting && end == top.len()).then(|| Row {
@@ -461,9 +473,11 @@ pub fn build(items: &[TranscriptItem], first: Option<&str>, last: Option<&str>, 
         },
     });
     Built {
-        rows: (fold.list(&top[start..end], false).into_iter())
-            .chain(pending)
-            .collect(),
+        rows: (fold
+            .list(&top[start..end], false, end == top.len())
+            .into_iter())
+        .chain(pending)
+        .collect(),
         start,
         end,
         top_level: top.len(),
@@ -507,6 +521,7 @@ struct Fold<'a> {
     plans: HashMap<String, Plan>,
     /// `OpenBackgroundIds`: a spawn's launch ack says nothing about whether its work still runs.
     background: HashSet<String>,
+    asking: HashSet<String>,
     ctx: Ctx<'a>,
 }
 
@@ -565,7 +580,7 @@ impl<'a> Fold<'a> {
     }
 
     /// `ItemList`: a subagent's runs fold whole; the main list folds only read/search runs.
-    fn list(&self, items: &[&'a TranscriptItem], fold_tools: bool) -> Vec<Row> {
+    fn list(&self, items: &[&'a TranscriptItem], fold_tools: bool, tail: bool) -> Vec<Row> {
         let shown: Vec<&TranscriptItem> = items
             .iter()
             .copied()
@@ -576,7 +591,12 @@ impl<'a> Fold<'a> {
         } else {
             self.explored_units(&shown)
         };
-        units.into_iter().filter_map(|u| self.row(u)).collect()
+        let last = units.len().saturating_sub(1);
+        units
+            .into_iter()
+            .enumerate()
+            .filter_map(|(at, u)| self.row(u, tail && at == last))
+            .collect()
     }
 
     fn units(&self, items: &[&'a TranscriptItem]) -> Vec<Unit<'a>> {
@@ -602,7 +622,6 @@ impl<'a> Fold<'a> {
         units
     }
 
-    /// Claude Code's collapsed read/search runs: thinking between calls folds in, trailing thinking stays out.
     fn explored_units(&self, items: &[&'a TranscriptItem]) -> Vec<Unit<'a>> {
         let mut units = Vec::new();
         let mut run: Vec<&TranscriptItem> = Vec::new();
@@ -629,8 +648,13 @@ impl<'a> Fold<'a> {
         };
         for &item in items {
             let kind = match &item.kind {
-                ItemKind::Tool { name, input, .. } if !self.keep_out(item) => {
-                    tools::explore_kind(name, input, self.ctx.naming)
+                ItemKind::Tool { name, input, .. }
+                    if !self.keep_out(item)
+                        && !tools::is_ask(name)
+                        && !tools::is_edit(name)
+                        && name != "Skill" =>
+                {
+                    Some(tools::run_kind(name, input, self.ctx.naming))
                 }
                 _ => None,
             };
@@ -648,7 +672,7 @@ impl<'a> Fold<'a> {
         units
     }
 
-    fn row(&self, unit: Unit<'a>) -> Option<Row> {
+    fn row(&self, unit: Unit<'a>, tail: bool) -> Option<Row> {
         match unit {
             Unit::Single(item) => self.single(item),
             Unit::Group { items, explored } => {
@@ -664,15 +688,29 @@ impl<'a> Fold<'a> {
                         _ => None,
                     })
                     .collect();
-                let running = calls
-                    .iter()
-                    .any(|(r, id)| (self.ctx.busy && r.is_none()) || self.background.contains(*id));
+                let live = explored.is_some() && tail && self.ctx.busy;
+                let running = live
+                    || calls.iter().any(|(r, id)| {
+                        (self.ctx.busy && r.is_none()) || self.background.contains(*id)
+                    });
+                let asking = calls.iter().any(|(_, id)| self.asking.contains(*id));
+                let latest = live
+                    .then(|| {
+                        items.iter().rev().find_map(|it| match &it.kind {
+                            ItemKind::Tool { name, input, .. } => {
+                                Some(tools::tool_line(name, input, self.ctx.naming))
+                            }
+                            _ => None,
+                        })
+                    })
+                    .flatten();
                 let failed = calls
                     .iter()
                     .filter(|(r, _)| r.as_ref().is_some_and(|r| r.is_error))
                     .count();
                 let label = match &explored {
-                    Some(kinds) => tools::explore_label(kinds, running),
+                    Some(_) if latest.is_some() => latest.unwrap_or_default(),
+                    Some(kinds) => tools::explore_label(kinds),
                     None if !calls.is_empty() => format!(
                         "{} tool call{}",
                         calls.len(),
@@ -688,6 +726,7 @@ impl<'a> Fold<'a> {
                         explored: explored.is_some(),
                         running,
                         failed,
+                        asking,
                         members,
                     },
                 })
@@ -850,7 +889,7 @@ impl<'a> Fold<'a> {
                         children: self
                             .children
                             .get(tool_use_id.as_str())
-                            .map_or_else(Vec::new, |kids| self.list(kids, true)),
+                            .map_or_else(Vec::new, |kids| self.list(kids, true, false)),
                     }
                 } else if let Some(kids) = self.children.get(tool_use_id.as_str()) {
                     let tool = self.tool(item)?;
@@ -862,7 +901,7 @@ impl<'a> Fold<'a> {
                             .filter(|k| matches!(k.kind, ItemKind::Tool { .. }))
                             .count(),
                         running,
-                        children: self.list(kids, true),
+                        children: self.list(kids, true, false),
                         tool,
                     }
                 } else if let Some(plan) = self.plans.get(tool_use_id) {
