@@ -538,18 +538,17 @@ mod unix {
                     }
                 }
                 "turn/completed" => {
-                    let turn = self
-                        .agents
-                        .upgrade()
-                        .and_then(|agents| agents.turn_of(&self.terminal_id));
-                    let (remote, turn) = (Arc::downgrade(self), turn);
+                    let Some(turn) = params.pointer("/turn/id").and_then(Value::as_str) else {
+                        return;
+                    };
+                    let (remote, turn) = (Arc::downgrade(self), turn.to_string());
                     tokio::spawn(async move {
                         tokio::time::sleep(TURN_HOOK_WAIT).await;
                         let Some(remote) = remote.upgrade() else {
                             return;
                         };
-                        if let (Some(agents), Some(turn)) = (remote.agents.upgrade(), turn) {
-                            agents.remote_turn_ended(&remote.terminal_id, turn);
+                        if let Some(agents) = remote.agents.upgrade() {
+                            agents.remote_turn_ended(&remote.terminal_id, &turn);
                         }
                     });
                 }

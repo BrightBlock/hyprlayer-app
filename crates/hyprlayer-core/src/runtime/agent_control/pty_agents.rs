@@ -99,6 +99,7 @@ struct Entry {
     signals: u64,
     /// Bumps when a new turn starts, so a queued turn-end notice can tell the child moved on.
     turn: u64,
+    turn_id: Option<String>,
     /// Bumps each time it starts asking, so a queued ask notice can tell its ask was answered.
     ask: u64,
     /// The last reply whole; `agent.last_reply` holds it cut to `LAST_REPLY_BYTES`.
@@ -509,6 +510,7 @@ impl PtyAgents {
                 session,
                 signals: 0,
                 turn: 0,
+                turn_id: None,
                 ask: 0,
                 reply: None,
                 asks: Vec::new(),
@@ -871,10 +873,10 @@ impl PtyAgents {
     }
 
     #[cfg(unix)]
-    pub(crate) fn remote_turn_ended(self: &Arc<Self>, terminal_id: &str, turn: u64) {
-        let stale = lock(&self.entries)
-            .get(terminal_id)
-            .is_none_or(|e| e.turn != turn || e.agent.state == PtyAgentState::Idle);
+    pub(crate) fn remote_turn_ended(self: &Arc<Self>, terminal_id: &str, turn_id: &str) {
+        let stale = lock(&self.entries).get(terminal_id).is_none_or(|e| {
+            e.turn_id.as_deref() != Some(turn_id) || e.agent.state == PtyAgentState::Idle
+        });
         if stale {
             return;
         }
@@ -884,11 +886,6 @@ impl PtyAgents {
             ..Default::default()
         };
         self.apply(terminal_id, &signal);
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn turn_of(&self, terminal_id: &str) -> Option<u64> {
-        lock(&self.entries).get(terminal_id).map(|e| e.turn)
     }
 
     /// The ask a codex app-server's approval request arrived in.
@@ -1115,6 +1112,7 @@ impl PtyAgents {
         };
         if fold_turn(&mut entry.agent, before.state, signal, now_ms()) {
             entry.turn += 1;
+            entry.turn_id = signal.turn_id.clone();
             // Once the resumed agent runs a new turn, a re-run task matching a pre-restart screen
             // label is a fresh run; transcript task ids stay retired because they are unique.
             entry.dead_task_ids.retain(|id| !id.starts_with("screen:"));
