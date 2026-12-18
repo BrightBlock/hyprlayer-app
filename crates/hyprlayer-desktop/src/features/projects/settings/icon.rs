@@ -59,7 +59,7 @@ impl Choice {
 
     fn label(self) -> &'static str {
         match self {
-            Choice::Owner => "Organisation avatar",
+            Choice::Owner => "Organization avatar",
             Choice::Letters => "Letters",
             Choice::Glyph => "Icon",
             Choice::Image => "Image",
