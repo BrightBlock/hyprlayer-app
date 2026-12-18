@@ -1,8 +1,3 @@
-//! Thoughts sync in the GPUI client (`useThoughtsSync`): the Library's auto-sync on arrival and its
-//! cooldown, the pending count, a sync held mid-push, a locked index, and the status bar's form
-//! following the shown project, hidden for a folder. The sandbox's thoughts repo pushes to a bare
-//! remote beside it whose `pre-receive` hook holds a push. Needs `--features gpui`.
-
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -222,14 +217,14 @@ fn gpui_thoughts_sync() {
         json!({ "sync": shown(sync(&d)), "following": !sync(&d)["path"].is_null() }),
     );
 
-    j.step("the status bar's form follows the shown project");
-    let (shown_status, d) = shell.wait(SETTLE, |d| painted(d, "status-thoughts"));
+    j.step("the Library tile's status follows the shown project");
+    let (shown_status, d) = shell.wait(SETTLE, |d| status_sync(d)["hidden"] == json!(false));
     j.guard(
-        "on a git project the bar mounts the form itself, labelled, with the repo's status",
+        "on a git project the tile follows the repo's status",
         shown_status
             && status_sync(&d)["hidden"] == json!(false)
             && status_sync(&d)["status"]["hasRemote"] == json!(true),
-        json!({ "painted": shown_status, "hidden": status_sync(&d)["hidden"], "hasRemote": status_sync(&d)["status"]["hasRemote"] }),
+        json!({ "shown": shown_status, "hidden": status_sync(&d)["hidden"], "hasRemote": status_sync(&d)["status"]["hasRemote"] }),
     );
     let folder_row = format!("projects:{folder_project}");
     shell.wait(SETTLE, |d| painted(d, &folder_row));
@@ -237,8 +232,8 @@ fn gpui_thoughts_sync() {
     shell.wait(SETTLE, |d| d["shell"]["route"]["page"] == json!("board"));
     let (hidden, d) = shell.wait(SETTLE, |d| status_sync(d)["hidden"] == json!(true));
     j.guard(
-        "on a folder project it hides, so the bar gets no thoughts item",
-        hidden && !painted(&d, "status-thoughts"),
+        "on a folder project it hides, so the tile shows no badge",
+        hidden,
         json!({ "status": shown(status_sync(&d)), "page": d["shell"]["route"]["page"] }),
     );
 

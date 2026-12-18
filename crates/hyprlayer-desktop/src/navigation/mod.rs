@@ -1207,6 +1207,7 @@ impl Navigation {
             archiving: self.archiving.clone(),
             tab_activity_rev: self.tab_activity_rev,
             tabs_rev: self.tabs_rev,
+            thoughts: self.library.status_sync.clone(),
         }
     }
 

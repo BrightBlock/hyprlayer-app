@@ -72,7 +72,6 @@ fn compact(n: u32) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Drops {
     Diff,
-    ThoughtsLabel,
     Context,
     ServerLabel,
     Effort,
@@ -83,7 +82,6 @@ impl Drops {
     fn below(self) -> f32 {
         match self {
             Self::Diff => 960.,
-            Self::ThoughtsLabel => 920.,
             Self::Context => 780.,
             Self::ServerLabel => 660.,
             Self::Effort => 500.,
@@ -222,14 +220,7 @@ impl Navigation {
         };
         let workstream = self.scripts_workstream(cx);
         let sessions = crate::features::session_extras::sessions::button(workstream.as_deref(), cx);
-        let compact = self.compact();
-        let thoughts =
-            self.thoughts_sync_status(compact || !self.bar_shows(Drops::ThoughtsLabel), cx);
         let server_label = self.bar_shows(Drops::ServerLabel);
-        // `SyncStatus`'s `divided`: the server item leads with a rule only when thoughts shows.
-        let divider = thoughts
-            .is_some()
-            .then(|| div().flex_none().h(zpx(16.0)).w(zpx(1.0)).bg(t.edge));
         let server = tracked(
             "status",
             anchor(
@@ -357,8 +348,6 @@ impl Navigation {
                         .when_some(floor, |el, w| {
                             el.flex_basis(zpx(w - 12.0)).flex_shrink(1000.)
                         })
-                        .children(thoughts)
-                        .children(divider)
                         // `SyncStatus` leads with the sessions button, flush against it.
                         .child(div().flex().items_center().children(sessions).child(server))
                         .children(update),

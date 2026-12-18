@@ -53,6 +53,7 @@ use create::CreateDoc;
 pub(crate) use list::status_pill;
 pub use page::{Breadcrumb, LibraryPage};
 pub use sync::ThoughtsSync;
+pub(crate) use sync::{rail_badge, rail_card, rail_glyph};
 use tab::DocPreviewTab;
 
 use model::Search;
@@ -311,7 +312,7 @@ pub struct Library {
     leaving: Option<Leave>,
     create: Option<WeakEntity<CreateDoc>>,
     /// `ThoughtsSyncStatus`'s, built in `Navigation::new` and updated on route changes.
-    status_sync: Option<Entity<ThoughtsSync>>,
+    pub(crate) status_sync: Option<Entity<ThoughtsSync>>,
     /// Notified when route/arrival/leave changes so the window observer syncs `page` outside `render`.
     signal: Option<Entity<()>>,
     /// The open doc's web-URL read, watched so the title bar's action paints when it lands.
@@ -346,7 +347,6 @@ pub fn text_editor(view: &AnyView, cx: &App) -> Option<Entity<TextEditor>> {
 }
 
 impl Navigation {
-    /// Wires Library's status-bar sync and route-transition observer once at shell construction.
     pub(crate) fn init_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.library.status_sync.is_none() {
             let sync = cx.new(|_| ThoughtsSync::new());
@@ -372,7 +372,6 @@ impl Navigation {
         }
     }
 
-    /// Updates the status bar's `ThoughtsSync` on route transitions (outside `render`).
     pub(crate) fn sync_thoughts_status(&mut self, cx: &mut Context<Self>) {
         let Some(sync) = self.library.status_sync.clone() else {
             return;
@@ -462,13 +461,6 @@ impl Navigation {
         self.library.arrival = Some((Search::default(), from, Some(id)));
         self.poke_library(cx);
         cx.notify();
-    }
-
-    /// The status bar's `ThoughtsSyncStatus` for the shown project, labelled unless `compact`;
-    /// `None` while it is hidden (`Root.tsx` passes `thoughts={null}` then).
-    pub fn thoughts_sync_status(&self, compact: bool, cx: &App) -> Option<AnyElement> {
-        let sync = self.library.status_sync.as_ref()?;
-        sync::status(sync, compact, cx)
     }
 
     /// `doc.new` on the Library.
