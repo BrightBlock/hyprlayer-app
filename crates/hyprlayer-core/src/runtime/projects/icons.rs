@@ -105,7 +105,7 @@ fn stored(dir: &Path, hash: &str) -> PathBuf {
 
 fn write_icon(dir: &Path, hash: &str, png: &[u8]) -> Result<()> {
     let path = stored(dir, hash);
-    if path.is_file() {
+    if read_icon(&path).is_some_and(|kept| kept == png) {
         return Ok(());
     }
     std::fs::create_dir_all(dir)?;
