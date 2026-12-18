@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
-use gpui::Focusable as _;
+use gpui::{Focusable as _, point, px};
 use hyprlayer_core::models::{ProjectIcon, TileColor};
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_desktop::io::Io;
@@ -234,6 +234,41 @@ fn gpui_project_surfaces() {
         "the paced retry connects and the dialog clears",
         up && !painted(&dump, "hosts-dialog"),
         json!({ "state": dump["connection"]["state"] }),
+    );
+
+    j.step("the pointer moved straight from one rail tile to the next shows each tile's tooltip");
+    let tile = format!("projects:{project}");
+    shell.move_to(point(px(600.0), px(300.0)));
+    let moves = [
+        ("hover", "rail-home", "Home"),
+        ("hover", tile.as_str(), "demo"),
+        ("click", tile.as_str(), "Hide demo panel"),
+        ("hover", "rail-library", "Library"),
+        ("hover", "rail-home", "Home"),
+        ("hover", tile.as_str(), "Hide demo panel"),
+        ("click", "rail-library", "Library"),
+        ("hover", "rail-home", "Home"),
+        ("hover", "rail-library", "Library"),
+    ];
+    let shown: Vec<Vec<String>> = moves
+        .iter()
+        .map(|(op, id, _)| {
+            match *op {
+                "click" => shell.click(id),
+                _ => shell.hover(id),
+            };
+            shell.advance_clock(Duration::from_millis(700));
+            painted_like(&shell.dump(), "tooltip:")
+        })
+        .collect();
+    let expected: Vec<Vec<String>> = moves
+        .iter()
+        .map(|(_, _, tip)| vec![format!("tooltip:{tip}")])
+        .collect();
+    j.guard(
+        "each tile's own tooltip is painted, a clicked tile's too, with no stop off the rail",
+        shown == expected,
+        json!({ "tips": shown }),
     );
 
     j.step("the board's triage and table views list the project's workstreams");

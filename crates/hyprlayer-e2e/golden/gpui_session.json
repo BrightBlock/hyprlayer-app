@@ -820,6 +820,16 @@
           "ok": true
         },
         {
+          "evidence": {
+            "beside": [
+              true,
+              true
+            ]
+          },
+          "guard": "each chip carries its own ×, at its right end",
+          "ok": true
+        },
+        {
           "evidence": {},
           "guard": "removing them empties the tray",
           "ok": true

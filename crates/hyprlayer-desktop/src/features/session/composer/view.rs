@@ -193,39 +193,45 @@ impl Render for Composer {
                 )
         });
         let files = (!self.attachments.is_empty()).then(|| {
-            let removes = (0..self.attachments.len()).map(|i| {
-                let id = format!("composer:attachment:{i}:remove");
+            let composer = cx.weak_entity();
+            let remove = move |i: usize| {
+                let (composer, id) = (composer.clone(), format!("composer:attachment:{i}:remove"));
                 tracked(
                     id.clone(),
                     div()
                         .id(SharedString::from(id))
                         .relative()
+                        .flex_shrink_0()
                         .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if i < this.attachments.len() {
-                                this.attachments.remove(i);
-                            }
-                            cx.notify();
-                        }))
+                        .text_color(t.ink_dim)
+                        .on_click(move |_, _, cx| {
+                            let _ = composer.update(cx, |this, cx| {
+                                if i < this.attachments.len() {
+                                    this.attachments.remove(i);
+                                }
+                                cx.notify();
+                            });
+                        })
                         .child(icon(Key::Close, Size::Xs)),
                 )
-            });
+            };
             tracked(
                 "composer:attachments",
                 div()
                     .id("composer:attachments")
                     .relative()
-                    .flex()
-                    .items_center()
-                    .gap(zpx(6.))
-                    .child(attachments(&self.attachments, &thumbs, cx))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(zpx(4.))
-                            .text_color(t.ink_dim)
-                            .children(removes),
-                    ),
+                    .child(attachments(
+                        &self.attachments,
+                        &thumbs,
+                        |i, chip| {
+                            tracked(
+                                format!("composer:attachment:{i}"),
+                                chip.relative().child(remove(i)),
+                            )
+                            .into_any_element()
+                        },
+                        cx,
+                    )),
             )
         });
         let docs = self.chips(cx);

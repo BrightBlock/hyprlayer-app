@@ -282,17 +282,14 @@ impl Render for SessionView {
             .flex()
             .flex_col()
             // Cached: a keystroke redraws the composer, not every mounted row.
-            .children(
-                self.carry.around(
-                    AnyView::from(self.transcript.clone())
-                        .cached(StyleRefinement::default().flex_1().min_h_0().w_full())
-                        .into_any_element(),
-                    {
-                        let transcript = self.transcript.clone();
-                        move |cx| transcript.read(cx).renders()
-                    },
-                ),
-            )
+            .children(self.carry.around(
+                AnyView::from(self.transcript.clone()),
+                StyleRefinement::default().flex_1().min_h_0().w_full(),
+                {
+                    let transcript = self.transcript.clone();
+                    move |cx| transcript.read(cx).renders()
+                },
+            ))
             .child(self.composer.clone())
             // `PromptHistoryStack`, over the chat's top right corner.
             .children(history::stack(&self.composer, cx));

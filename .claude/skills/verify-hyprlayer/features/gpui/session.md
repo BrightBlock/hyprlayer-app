@@ -93,7 +93,7 @@ Start a session from the UI (an Agent tab, then type and Enter), or with `$C rpc
 - **Pass.** `composer.attachments` (`[{path, name, kind}]`, under `state.shell.tabs…view.composer` on an unstarted tab), `composer.docs` and `composer.library.rows[].attached`.
   - Images (#535): a pasted image is stored as `<worktree>/.hyprlayer/attachments/<8hex>-pasted-image.png`, a dropped one as `<8hex>-<its name>`, both `kind: "image"`. A PNG or JPEG paints the tray thumbnail `attachment-thumb:<stored path>`; a GIF or WebP gets an icon.
   - Sent: the user row reads `… [N attached]`. One image paints `image:<row>:<stored>#preview`, two or more `gallery:<row>` with a `#thumb` each, and `session.images[]` has each stored path `shown` at its own size.
-- **Visual.** A 22 px thumbnail at the start of each tray chip. The remove buttons (`composer:attachment:<n>:remove`) sit together after the last chip, not beside their own (older than #535).
+- **Visual.** A 22 px thumbnail at the start of each tray chip. Each chip (`composer:attachment:<n>`) ends in its own remove button (`composer:attachment:<n>:remove`).
 - **Reach.** here: the stub takes images too. A real claude reading them is shared.
 
 ## Images in the transcript (#535)

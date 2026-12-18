@@ -58,7 +58,7 @@ A folder project is `import_local_folder '{"path":"<dir>","directoryName":null}'
 - **Reach.** here.
 
 ## Rail tooltip and caret (#530)
-- **Drive.** `hover` a tile and wait about 1 s. Hover another id first (`rail-home`, a tab) when the pointer already sits on a tile, or the tooltip may not show.
+- **Drive.** `hover` a tile and wait about 1 s, straight from another tile or from anywhere else.
 - **Pass.** One `tooltip:` id in `ids`:
   - `tooltip:Home`, `tooltip:Add a project`, `tooltip:Library`.
   - A project tile: `tooltip:<name>`, or on the selected tile in a docked layout `tooltip:Hide <name> panel`, and `tooltip:Show <name> panel` once folded. Compact always shows the plain name.

@@ -1188,9 +1188,8 @@ impl Navigation {
             let renders = board.clone();
             self.board_carry
                 .around(
-                    AnyView::from(board)
-                        .cached(StyleRefinement::default().flex_1().min_h_0().w_full())
-                        .into_any_element(),
+                    AnyView::from(board),
+                    StyleRefinement::default().flex_1().min_h_0().w_full(),
                     move |cx| renders.read(cx).renders(),
                 )
                 .into_iter()
