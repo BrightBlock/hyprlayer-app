@@ -67,7 +67,7 @@ pub struct Sandbox {
 impl Sandbox {
     pub fn new() -> Self {
         let git = find_tool("git");
-        let hyprlayer = find_tool("hyprlayer");
+        let hyprlayer = cli_assets::cli().to_path_buf();
         let dir = tempfile::Builder::new()
             .prefix("hl-e2e-")
             .tempdir()
@@ -116,7 +116,7 @@ impl Sandbox {
         let cli_config = sandbox.cli_config();
         let cli_dir = cli_config.parent().expect("CLI config dir");
         std::fs::create_dir_all(cli_dir).expect("create the CLI config dir");
-        let version = cli_assets::version(&sandbox.hyprlayer);
+        let version = cli_assets::CLI_VERSION;
         let mut config: Value = serde_json::from_str(CLI_CONFIG).expect("CLI_CONFIG is JSON");
         config["agentsInstalledVersion"] = json!(version);
         if cfg!(windows) {
@@ -163,7 +163,7 @@ impl Sandbox {
             .or_else(|_| hyprlayer_core::process::copy_executable(&wrapper, &staged))
             .unwrap_or_else(|e| panic!("stage the CLI wrapper {}: {e}", wrapper.display()));
         let real = std::mem::replace(&mut self.hyprlayer, staged);
-        self.set_env("HYPRLAYER_E2E_CLI_VERSION", cli_assets::version(&real));
+        self.set_env("HYPRLAYER_E2E_CLI_VERSION", cli_assets::CLI_VERSION);
         self.set_env("HYPRLAYER_E2E_REAL_CLI", real);
         self
     }

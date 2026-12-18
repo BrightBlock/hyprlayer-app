@@ -59,9 +59,10 @@ build() {
       && for b in hyprlayer-server goal_claude; do cp /target/release/$b /out/.$b.tmp && mv -f /out/.$b.tmp /out/$b; done'
   [ -z "$REMOTE" ] || rsync -a -e "$ROOT/scripts/remote-host-ssh/ssh -p 22" \
     "$DEST:$out/hyprlayer-server" "$DEST:$out/goal_claude" "$OUT/"
-  # The host's CLI version, as the E2E tier pins it; a git import runs `thoughts init` through it.
+  # The CLI release the E2E tier pins; a git import runs `thoughts init` through it.
   local cli
-  cli=$(hyprlayer --version | awk '{print $2}')
+  cli=$(sed -n 's/^pub(crate) const CLI_VERSION: &str = "\(.*\)";$/\1/p' "$ROOT/crates/hyprlayer-e2e/src/cli_assets.rs")
+  [ -n "$cli" ] || die "no CLI_VERSION in crates/hyprlayer-e2e/src/cli_assets.rs"
   [ -x "$OUT/hyprlayer-$cli" ] || { curl -fsSL -o "$OUT/hyprlayer-$cli" \
     "https://github.com/BrightBlock/hyprlayer-cli/releases/download/v$cli/hyprlayer-x86_64-unknown-linux-gnu" \
     && chmod +x "$OUT/hyprlayer-$cli"; }
