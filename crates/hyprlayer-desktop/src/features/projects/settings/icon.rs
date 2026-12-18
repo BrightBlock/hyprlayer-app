@@ -350,12 +350,13 @@ impl ProjectSettings {
         let t = tokens(cx);
         let current = self.current_icon(cx);
         let choice = self.shown_choice(cx);
-        let preview = self
-            .icon
-            .sidebar
-            .read(cx)
-            .project_tile(&self.path, Look::PREVIEW, "icon-preview", t, cx)
-            .map(|(_, tile)| tile);
+        let preview = self.icon.sidebar.read(cx).project_tile(
+            &self.path,
+            Look::PREVIEW,
+            "icon-preview",
+            t,
+            cx,
+        );
         let choices: Vec<(&str, &str)> = Choice::ALL.iter().map(|c| (c.id(), c.label())).collect();
         let this = self.this.clone();
         let picker = segmented(

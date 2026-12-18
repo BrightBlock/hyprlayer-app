@@ -550,13 +550,19 @@ impl Sidebar {
         kind: &str,
         t: Tokens,
         cx: &App,
-    ) -> Option<(SharedString, AnyElement)> {
+    ) -> Option<AnyElement> {
         let projects = self.projects(cx)?;
         let project = projects.iter().find(|p| p.path == path)?;
         let owners = face::owner_counts(projects, self.features);
         let face = self.face_of(project, &owners, cx);
-        let tile = face::face_tile(&face, &project.mapped_name, look, kind, &project.path, t);
-        Some((project.mapped_name.clone().into(), tile))
+        Some(face::face_tile(
+            &face,
+            &project.mapped_name,
+            look,
+            kind,
+            &project.path,
+            t,
+        ))
     }
 
     pub(crate) fn title_project(
@@ -566,7 +572,17 @@ impl Sidebar {
         t: Tokens,
         cx: &App,
     ) -> Option<(SharedString, AnyElement)> {
-        self.project_tile(path, face::Look::bare(size), "titlebar-project", t, cx)
+        let project = self.project(path, cx)?;
+        let face = self.face_of(project, &HashMap::new(), cx);
+        let picture = face::face_body(
+            &face,
+            &project.mapped_name,
+            face::Look::bare(size),
+            "titlebar-project",
+            &project.path,
+            t,
+        );
+        Some((project.mapped_name.clone().into(), picture))
     }
 
     pub(crate) fn features(&self) -> Features {
