@@ -86,17 +86,6 @@ pub(crate) fn effective_icon(project: &ProjectView, features: Features) -> &Proj
     }
 }
 
-pub(crate) fn owner_counts(projects: &[ProjectView], features: Features) -> HashMap<String, usize> {
-    projects
-        .iter()
-        .filter(|p| *effective_icon(p, features) == ProjectIcon::Owner)
-        .filter_map(|p| github_owner(p.origin_url.as_deref()?))
-        .fold(HashMap::new(), |mut counts, owner| {
-            *counts.entry(owner).or_default() += 1;
-            counts
-        })
-}
-
 pub(crate) fn repo_name(project: &ProjectView) -> String {
     project
         .origin_url
@@ -143,23 +132,58 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     })
 }
 
-pub(crate) fn default_color(project: &ProjectView) -> TileColor {
-    let at = fnv1a(repo_name(project).as_bytes()) % TileColor::ALL.len() as u64;
-    TileColor::ALL[at as usize]
+fn default_slot(project: &ProjectView) -> usize {
+    (fnv1a(repo_name(project).as_bytes()) % TileColor::ALL.len() as u64) as usize
 }
 
-fn shares_owner(project: &ProjectView, owners: &HashMap<String, usize>) -> bool {
-    project
-        .origin_url
-        .as_deref()
-        .and_then(github_owner)
-        .and_then(|owner| owners.get(&owner))
-        .is_some_and(|count| *count > 1)
+pub(crate) fn default_color(project: &ProjectView) -> TileColor {
+    TileColor::ALL[default_slot(project)]
+}
+
+fn free_color(project: &ProjectView, initials: &str, placed: &[(String, Badge)]) -> TileColor {
+    let start = default_slot(project);
+    let taken = |color: TileColor| {
+        placed
+            .iter()
+            .any(|(_, badge)| badge.initials == initials && badge.color == color)
+    };
+    (0..TileColor::ALL.len())
+        .map(|step| TileColor::ALL[(start + step) % TileColor::ALL.len()])
+        .find(|color| !taken(*color))
+        .unwrap_or(TileColor::ALL[start])
+}
+
+fn owner_badges(mut group: Vec<&ProjectView>) -> Vec<(String, Badge)> {
+    group.sort_by(|a, b| a.path.cmp(&b.path));
+    group.into_iter().fold(Vec::new(), |mut placed, project| {
+        let initials = initials(&repo_name(project));
+        let color = free_color(project, &initials, &placed);
+        placed.push((project.path.clone(), Badge { initials, color }));
+        placed
+    })
+}
+
+pub(crate) fn badges(projects: &[ProjectView], features: Features) -> HashMap<String, Badge> {
+    projects
+        .iter()
+        .filter(|p| *effective_icon(p, features) == ProjectIcon::Owner)
+        .filter_map(|p| Some((github_owner(p.origin_url.as_deref()?)?, p)))
+        .fold(
+            HashMap::<String, Vec<&ProjectView>>::new(),
+            |mut owners, (owner, p)| {
+                owners.entry(owner).or_default().push(p);
+                owners
+            },
+        )
+        .into_values()
+        .filter(|group| group.len() > 1)
+        .flat_map(owner_badges)
+        .collect()
 }
 
 pub(crate) fn tile_face(
     project: &ProjectView,
-    owners: &HashMap<String, usize>,
+    badges: &HashMap<String, Badge>,
     features: Features,
     avatar: Option<Arc<Image>>,
     image: Option<Arc<Image>>,
@@ -168,10 +192,7 @@ pub(crate) fn tile_face(
         ProjectIcon::Owner => match avatar {
             Some(picture) => TileFace::Owner {
                 picture,
-                badge: shares_owner(project, owners).then(|| Badge {
-                    initials: initials(&repo_name(project)),
-                    color: default_color(project),
-                }),
+                badge: badges.get(&project.path).cloned(),
             },
             None => TileFace::Fallback,
         },
@@ -336,7 +357,13 @@ pub(crate) fn face_badge(
     };
     let px = |v: f32| zpx(v * look.scale());
     Some(tracked_with(
-        || format!("{kind}-avatar-badge:{key}:{}", badge.initials),
+        || {
+            format!(
+                "{kind}-avatar-badge:{key}:{}:{}",
+                badge.initials,
+                badge.color.as_str()
+            )
+        },
         div()
             .absolute()
             .left(px(-4.0))

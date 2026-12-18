@@ -531,12 +531,12 @@ impl Sidebar {
     fn face_of(
         &self,
         project: &ProjectView,
-        owners: &HashMap<String, usize>,
+        badges: &HashMap<String, face::Badge>,
         cx: &App,
     ) -> face::TileFace {
         face::tile_face(
             project,
-            owners,
+            badges,
             self.features,
             self.avatar_of(Some(project), cx),
             self.image_of(project, cx),
@@ -553,8 +553,8 @@ impl Sidebar {
     ) -> Option<AnyElement> {
         let projects = self.projects(cx)?;
         let project = projects.iter().find(|p| p.path == path)?;
-        let owners = face::owner_counts(projects, self.features);
-        let face = self.face_of(project, &owners, cx);
+        let badges = face::badges(projects, self.features);
+        let face = self.face_of(project, &badges, cx);
         Some(face::face_tile(
             &face,
             &project.mapped_name,
@@ -1321,7 +1321,7 @@ impl Sidebar {
             .rounded(zpx(1.0))
             .bg(t.edge);
         let projects = self.projects(cx).map(<[_]>::to_vec).unwrap_or_default();
-        let owners = face::owner_counts(&projects, self.features);
+        let badges = face::badges(&projects, self.features);
         let all = self
             .services
             .workstreams
@@ -1355,7 +1355,7 @@ impl Sidebar {
                     (false, true) => TileState::Activity,
                     (false, false) => TileState::Rest,
                 };
-                let face = self.face_of(project, &owners, cx);
+                let face = self.face_of(project, &badges, cx);
                 let body = face::face_body(
                     &face,
                     &project.mapped_name,
