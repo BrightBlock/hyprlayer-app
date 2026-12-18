@@ -20,17 +20,16 @@ use hyprlayer_core::repos::RepoPathStatus;
 use hyprlayer_core::runtime::avatars::{AvatarFormat, github_owner};
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::worktree::thoughts_links::LinkStatus;
-use hyprlayer_models::{LeadView, ProjectSource, WorktreeMode};
-use hyprlayer_proto::WireError;
+use hyprlayer_models::{LeadView, ProjectIcon, ProjectSource, WorktreeMode};
+use hyprlayer_proto::{Features, WireError};
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::dot;
 use hyprlayer_ui::icon::{Key, Size, icon};
-use hyprlayer_ui::picture::picture;
 use hyprlayer_ui::rows::header_height;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::{
-    anchor, beside_tip, danger_menu_item, menu_item, sized_menu, tip, tracked, tracked_with,
+    anchor, beside_tip, danger_menu_item, menu_item, sized_menu, tip, tracked,
 };
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
@@ -45,6 +44,7 @@ use crate::services::Services;
 
 pub(crate) mod add;
 pub mod browse;
+pub(crate) mod face;
 pub mod path;
 pub(crate) mod remove;
 pub(crate) mod settings;
@@ -54,6 +54,8 @@ pub use add::Mode;
 pub use crate::navigation::drawer::RAIL as RAIL_W;
 
 type RepoAvatar = Entity<Query<String, Option<Arc<Image>>>>;
+type IconKey = (String, String);
+type IconImage = Entity<Query<IconKey, Option<Arc<Image>>>>;
 
 /// Decoded on the io thread so render never turns bytes into an image.
 async fn read_avatar(
@@ -77,6 +79,20 @@ async fn read_avatar(
         AvatarFormat::Webp => ImageFormat::Webp,
     };
     Ok(Some(Arc::new(Image::from_bytes(format, bytes))))
+}
+
+async fn read_icon_image(
+    client: Arc<RpcClient>,
+    (path, _): IconKey,
+) -> Result<Option<Arc<Image>>, WireError> {
+    if !client.server_features().project_icons {
+        return Ok(None);
+    }
+    // server-compat: gated on project_icons
+    let found = client.get_project_icon_image(path).await?;
+    Ok(found
+        .and_then(|found| B64.decode(&found.data).ok())
+        .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes))))
 }
 
 /// Shell state the sidebar reflects; synced from `Navigation` without reading `Navigation` in `new()`.
@@ -119,6 +135,8 @@ pub struct Sidebar {
     leads: Entity<Query<(), Vec<LeadView>>>,
     list: ProjectsList,
     avatars: HashMap<String, (RepoAvatar, Subscription)>,
+    icons: HashMap<IconKey, (IconImage, Subscription)>,
+    features: Features,
     props: SidebarProps,
     renders: u64,
     hovered_tile: Option<SharedString>,
@@ -384,58 +402,6 @@ fn git_chip_view(t: Tokens, view: &WorkstreamView) -> Option<AnyElement> {
 /// The size asked of the server, drawn at both 16 and 22 so one read serves every row.
 pub(crate) const AVATAR_PX: u32 = 128;
 
-/// `RepoAvatar`'s fallback: the project's initial on a filled square.
-fn letter_tile(name: &str, size: f32, radius: f32, t: Tokens) -> Div {
-    let letter = name
-        .chars()
-        .next()
-        .map_or_else(|| "?".to_string(), |c| c.to_uppercase().to_string());
-    div()
-        .relative()
-        .flex_none()
-        .size(zpx(size))
-        .rounded(zpx(radius))
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(t.edge)
-        .text_size(zpx((size * 0.5).round()))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(t.ink_dim)
-        .child(letter)
-}
-
-/// `RepoAvatar`: the owner's picture once it is in hand, else the letter tile,
-/// tracked as `<kind>-avatar:<key>` and `<kind>-avatar-letter:<key>`.
-fn avatar(
-    name: &str,
-    source: Option<Arc<Image>>,
-    size: f32,
-    radius: f32,
-    kind: &str,
-    key: &str,
-    t: Tokens,
-) -> AnyElement {
-    let Some(source) = source else {
-        return tracked_with(
-            || format!("{kind}-avatar-letter:{key}"),
-            letter_tile(name, size, radius, t),
-        )
-        .into_any_element();
-    };
-    let owned = name.to_string();
-    let fallback = move || letter_tile(&owned, size, radius, t).into_any_element();
-    tracked_with(
-        || format!("{kind}-avatar:{key}"),
-        div()
-            .relative()
-            .flex_none()
-            .size(zpx(size))
-            .child(picture(source, size, radius, fallback)),
-    )
-    .into_any_element()
-}
-
 /// The location icon: a worktree's branch, the main checkout, or the main checkout branched off base.
 fn location_icon(w: &WorkstreamView, t: Tokens) -> impl IntoElement {
     let item = &w.item;
@@ -464,7 +430,7 @@ impl Sidebar {
     ) -> Self {
         let subscriptions = vec![
             cx.observe(&services.bootstrap, |this, _, cx| {
-                this.sync_avatars(cx);
+                this.sync_pictures(cx);
                 cx.notify();
             }),
             cx.observe(&services.workstreams, |_, _, cx| cx.notify()),
@@ -479,12 +445,14 @@ impl Sidebar {
             leads,
             list: ProjectsList::default(),
             avatars: HashMap::new(),
+            icons: HashMap::new(),
+            features: Features::default(),
             props: SidebarProps::default(),
             renders: 0,
             hovered_tile: None,
             _subscriptions: subscriptions,
         };
-        this.sync_avatars(cx);
+        this.sync_pictures(cx);
         this
     }
 
@@ -512,7 +480,11 @@ impl Sidebar {
     }
 
     /// Ensures one avatar query exists per GitHub owner in the bootstrapped project list.
-    fn sync_avatars(&mut self, cx: &mut Context<Self>) {
+    fn sync_pictures(&mut self, cx: &mut Context<Self>) {
+        if let Some(client) = self.services.connection.read(cx).client() {
+            self.features = client.server_features();
+        }
+        self.sync_icons(cx);
         let owners: Vec<String> = self
             .projects(cx)
             .into_iter()
@@ -532,7 +504,61 @@ impl Sidebar {
         }
     }
 
-    /// A project's owner avatar, read once per owner however many rows show it.
+    fn sync_icons(&mut self, cx: &mut Context<Self>) {
+        let features = self.features;
+        let wanted: Vec<IconKey> = self
+            .projects(cx)
+            .into_iter()
+            .flatten()
+            .filter_map(|p| match face::effective_icon(p, features) {
+                ProjectIcon::Image { image } => Some((p.path.clone(), image.clone())),
+                _ => None,
+            })
+            .collect();
+        self.icons.retain(|key, _| wanted.contains(key));
+        for key in wanted {
+            if self.icons.contains_key(&key) {
+                continue;
+            }
+            let (connection, io) = (self.services.connection.clone(), self.services.io.clone());
+            let read = fetch(|c: Arc<RpcClient>, key: IconKey| read_icon_image(c, key));
+            let query = cx.new(|cx| Query::new(key.clone(), &[], read, connection, io, cx));
+            let observed = cx.observe(&query, |_, _, cx| cx.notify());
+            self.icons.insert(key, (query, observed));
+        }
+    }
+
+    fn face_of(
+        &self,
+        project: &ProjectView,
+        owners: &HashMap<String, usize>,
+        cx: &App,
+    ) -> face::TileFace {
+        face::tile_face(
+            project,
+            owners,
+            self.features,
+            self.avatar_of(Some(project), cx),
+            self.image_of(project, cx),
+        )
+    }
+
+    pub(crate) fn project_tile(
+        &self,
+        path: &str,
+        look: face::Look,
+        kind: &str,
+        t: Tokens,
+        cx: &App,
+    ) -> Option<(SharedString, AnyElement)> {
+        let projects = self.projects(cx)?;
+        let project = projects.iter().find(|p| p.path == path)?;
+        let owners = face::owner_counts(projects, self.features);
+        let face = self.face_of(project, &owners, cx);
+        let tile = face::face_tile(&face, &project.mapped_name, look, kind, &project.path, t);
+        Some((project.mapped_name.clone().into(), tile))
+    }
+
     pub(crate) fn title_project(
         &self,
         path: &str,
@@ -540,23 +566,26 @@ impl Sidebar {
         t: Tokens,
         cx: &App,
     ) -> Option<(SharedString, AnyElement)> {
-        let project = self.projects(cx)?.iter().find(|p| p.path == path)?;
-        let picture = avatar(
-            &project.mapped_name,
-            self.avatar_of(Some(project), cx),
-            size,
-            (size * TILE_RADIUS / TILE).round(),
-            "titlebar-project",
-            &project.path,
-            t,
-        );
-        Some((project.mapped_name.clone().into(), picture))
+        self.project_tile(path, face::Look::bare(size), "titlebar-project", t, cx)
     }
 
     fn avatar_of(&self, project: Option<&ProjectView>, cx: &App) -> Option<Arc<Image>> {
         let owner = github_owner(project?.origin_url.as_deref()?)?;
         self.avatars
             .get(&owner)?
+            .0
+            .read(cx)
+            .last()
+            .cloned()
+            .flatten()
+    }
+
+    fn image_of(&self, project: &ProjectView, cx: &App) -> Option<Arc<Image>> {
+        let ProjectIcon::Image { image } = &project.icon else {
+            return None;
+        };
+        self.icons
+            .get(&(project.path.clone(), image.clone()))?
             .0
             .read(cx)
             .last()
@@ -1207,29 +1236,6 @@ fn project_menu(
     )
 }
 
-fn tile_picture(project: &ProjectView, source: Option<Arc<Image>>, t: Tokens) -> AnyElement {
-    match source {
-        Some(_) => avatar(
-            &project.mapped_name,
-            source,
-            30.0,
-            6.0,
-            "project",
-            &project.path,
-            t,
-        ),
-        None => avatar(
-            &project.mapped_name,
-            None,
-            TILE,
-            TILE_RADIUS,
-            "project",
-            &project.path,
-            t,
-        ),
-    }
-}
-
 impl Sidebar {
     fn hover_tile(&mut self, key: &SharedString, on: bool, cx: &mut Context<Self>) {
         let next = match on {
@@ -1291,6 +1297,7 @@ impl Sidebar {
             .rounded(zpx(1.0))
             .bg(t.edge);
         let projects = self.projects(cx).map(<[_]>::to_vec).unwrap_or_default();
+        let owners = face::owner_counts(&projects, self.features);
         let all = self
             .services
             .workstreams
@@ -1324,7 +1331,16 @@ impl Sidebar {
                     (false, true) => TileState::Activity,
                     (false, false) => TileState::Rest,
                 };
-                let picture = self.avatar_of(Some(project), cx);
+                let face = self.face_of(project, &owners, cx);
+                let body = face::face_body(
+                    &face,
+                    &project.mapped_name,
+                    face::Look::RAIL,
+                    "project",
+                    &path,
+                    t,
+                );
+                let badge = face::face_badge(&face, face::Look::RAIL, "project", &path, t);
                 let key = SharedString::from(format!("projects:{path}"));
                 let (nav, menu_nav, menu_path) = (nav.clone(), nav.clone(), path.clone());
                 let title = match (state, self.props.compact, self.props.sidebar_collapsed) {
@@ -1348,13 +1364,25 @@ impl Sidebar {
                     state,
                     t,
                     |tile| {
-                        tile.on_click(move |_, _, cx| {
-                            let _ = nav.update(cx, |n, cx| n.open_project(&path, cx));
-                        })
-                        .context_menu(move |menu, window, _| {
-                            project_menu(sized_menu(menu, window), &menu_nav, &menu_path, true)
-                        })
-                        .child(tile_picture(project, picture, t))
+                        div()
+                            .relative()
+                            .flex_none()
+                            .size(zpx(TILE))
+                            .child(
+                                tile.on_click(move |_, _, cx| {
+                                    let _ = nav.update(cx, |n, cx| n.open_project(&path, cx));
+                                })
+                                .context_menu(move |menu, window, _| {
+                                    project_menu(
+                                        sized_menu(menu, window),
+                                        &menu_nav,
+                                        &menu_path,
+                                        true,
+                                    )
+                                })
+                                .child(body),
+                            )
+                            .children(badge)
                     },
                 )
                 .when(needs > 0, |el| el.child(needs_badge(needs, t)));
