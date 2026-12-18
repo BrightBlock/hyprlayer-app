@@ -24,6 +24,46 @@
     {
       "guards": [
         {
+          "evidence": {
+            "tips": [
+              [
+                "tooltip:Home"
+              ],
+              [
+                "tooltip:demo"
+              ],
+              [
+                "tooltip:Hide demo panel"
+              ],
+              [
+                "tooltip:Library"
+              ],
+              [
+                "tooltip:Home"
+              ],
+              [
+                "tooltip:Hide demo panel"
+              ],
+              [
+                "tooltip:Library"
+              ],
+              [
+                "tooltip:Home"
+              ],
+              [
+                "tooltip:Library"
+              ]
+            ]
+          },
+          "guard": "each tile's own tooltip is painted, a clicked tile's too, with no stop off the rail",
+          "ok": true
+        }
+      ],
+      "step": "the pointer moved straight from one rail tile to the next shows each tile's tooltip"
+    },
+    {
+      "guards": [
+        {
           "evidence": {},
           "guard": "the board view lists both cards",
           "ok": true

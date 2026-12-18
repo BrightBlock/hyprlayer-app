@@ -1232,14 +1232,11 @@ impl Navigation {
             let renders = sidebar.clone();
             self.sidebar_carry
                 .around(
-                    AnyView::from(sidebar)
-                        .cached(
-                            StyleRefinement::default()
-                                .w(zpx(total_w))
-                                .h_full()
-                                .flex_none(),
-                        )
-                        .into_any_element(),
+                    AnyView::from(sidebar),
+                    StyleRefinement::default()
+                        .w(zpx(total_w))
+                        .h_full()
+                        .flex_none(),
                     move |cx| renders.read(cx).renders(),
                 )
                 .into_iter()
