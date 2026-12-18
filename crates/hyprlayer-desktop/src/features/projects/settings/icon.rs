@@ -16,14 +16,14 @@ use hyprlayer_proto::WireError;
 use hyprlayer_ui::button::{icon_button, icon_label_button};
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::segmented::{pick, segmented};
+use hyprlayer_ui::segmented::{pick, segmented_with};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt as _;
 
+use super::ProjectSettings;
 use super::view::{card_copy, section, section_heading};
-use super::{ProjectSettings, Save};
 use crate::error::UiError;
 use crate::features::projects::Sidebar;
 use crate::features::projects::face::{self, Look};
@@ -71,18 +71,46 @@ impl Choice {
     }
 }
 
+pub(super) enum IconSave {
+    Idle,
+    Setting,
+    Uploading,
+    Failed(UiError),
+}
+
+impl IconSave {
+    fn settled<T>(result: Result<T, UiError>) -> Self {
+        result.err().map_or(Self::Idle, Self::Failed)
+    }
+
+    fn pending(&self) -> bool {
+        matches!(self, Self::Setting | Self::Uploading)
+    }
+
+    fn uploading(&self) -> bool {
+        matches!(self, Self::Uploading)
+    }
+
+    fn error(&self) -> Option<&UiError> {
+        match self {
+            Self::Failed(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
 pub(super) struct IconCard {
     pub sidebar: Entity<Sidebar>,
-    pub choice: Option<Choice>,
-    pub save: Save,
+    pub picked: Option<(Choice, ProjectIcon)>,
+    pub save: IconSave,
 }
 
 impl IconCard {
     pub fn new(sidebar: Entity<Sidebar>) -> Self {
         Self {
             sidebar,
-            choice: None,
-            save: Save::Idle,
+            picked: None,
+            save: IconSave::Idle,
         }
     }
 }
@@ -145,15 +173,18 @@ impl ProjectSettings {
     }
 
     fn shown_choice(&self, cx: &App) -> Choice {
+        let current = self.current_icon(cx);
         self.icon
-            .choice
-            .unwrap_or_else(|| Choice::of(&self.current_icon(cx)))
+            .picked
+            .as_ref()
+            .filter(|(_, over)| *over == current)
+            .map_or_else(|| Choice::of(&current), |(choice, _)| *choice)
     }
 
     fn pick_choice(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.current_icon(cx);
-        self.icon.choice = Some(choice);
-        self.icon.save = Save::Idle;
+        self.icon.picked = Some((choice, current.clone()));
+        self.icon.save = IconSave::Idle;
         let default_color = self
             .icon_project(cx)
             .map_or(TileColor::Slate, face::default_color);
@@ -175,7 +206,8 @@ impl ProjectSettings {
     }
 
     fn set_icon(&mut self, icon: ProjectIcon, window: &mut Window, cx: &mut Context<Self>) {
-        self.icon.save = Save::Pending;
+        self.icon.picked = Some((Choice::of(&icon), self.current_icon(cx)));
+        self.icon.save = IconSave::Setting;
         self.call(
             move |c, path| async move {
                 if !c.server_features().project_icons {
@@ -185,13 +217,10 @@ impl ProjectSettings {
                 c.set_project_icon(path, icon).await
             },
             |this, result, _, cx| {
-                this.icon.save = match result {
-                    Ok(_) => Save::Idle,
-                    Err(error) => {
-                        this.icon.choice = None;
-                        Save::Failed(error)
-                    }
-                };
+                if result.is_err() {
+                    this.icon.picked = None;
+                }
+                this.icon.save = IconSave::settled(result);
                 cx.notify();
             },
             window,
@@ -225,12 +254,12 @@ impl ProjectSettings {
     fn upload_image(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if !takes_extension(&file) {
             self.icon.save =
-                Save::Failed(UiError::from(refusal(CoreError::ProjectIconUnsupported)));
+                IconSave::Failed(UiError::from(refusal(CoreError::ProjectIconUnsupported)));
             cx.notify();
             return;
         }
         let expected = self.current_icon(cx);
-        self.icon.save = Save::Pending;
+        self.icon.save = IconSave::Uploading;
         self.call(
             move |c, path| async move {
                 if !c.server_features().project_icons {
@@ -243,9 +272,9 @@ impl ProjectSettings {
             |this, result, _, cx| {
                 let stale = CoreError::ProjectIconStale.code();
                 if result.as_ref().is_err_and(|error| error.code == stale) {
-                    this.icon.choice = None;
+                    this.icon.picked = None;
                 }
-                this.icon.save = result.err().map_or(Save::Idle, Save::Failed);
+                this.icon.save = IconSave::settled(result);
                 cx.notify();
             },
             window,
@@ -260,12 +289,13 @@ impl ProjectSettings {
             "current": self.current_icon(cx),
             "choice": self.shown_choice(cx).id(),
             "saving": self.icon.save.pending(),
+            "uploading": self.icon.save.uploading(),
             "error": self.icon.save.error().map(|e| &e.message),
             "errorCode": self.icon.save.error().map(|e| &e.code),
         })
     }
 
-    fn render_swatches(&self, current: &ProjectIcon, cx: &App) -> Div {
+    fn render_swatches(&self, current: &ProjectIcon, locked: bool, cx: &App) -> Div {
         let t = tokens(cx);
         let chosen = match current {
             ProjectIcon::Letters { color } => Some(*color),
@@ -279,7 +309,6 @@ impl ProjectSettings {
                 let key: SharedString = format!("icon-color:{}", color.as_str()).into();
                 let on = chosen == Some(color);
                 let pick = self.on(move |this, window, cx| {
-                    this.icon.choice = Some(Choice::Letters);
                     this.set_icon(ProjectIcon::Letters { color }, window, cx)
                 });
                 tracked(
@@ -293,18 +322,22 @@ impl ProjectSettings {
                         .rounded(zpx(6.0))
                         .bg(face::tile_fill(color))
                         .text_color(white())
-                        .cursor_pointer()
                         .when(on, |el| {
                             el.border_2()
                                 .border_color(t.ink)
                                 .child(icon(Key::Check, Size::Xs))
                         })
-                        .on_click(move |_, window, cx| pick(window, cx)),
+                        .map(|el| match locked {
+                            true => el.opacity(0.5),
+                            false => el
+                                .cursor_pointer()
+                                .on_click(move |_, window, cx| pick(window, cx)),
+                        }),
                 )
             }))
     }
 
-    fn render_glyphs(&self, current: &ProjectIcon, cx: &App) -> Div {
+    fn render_glyphs(&self, current: &ProjectIcon, locked: bool, cx: &App) -> Div {
         let t = tokens(cx);
         let chosen = match current {
             ProjectIcon::Glyph { glyph } => Some(*glyph),
@@ -319,22 +352,26 @@ impl ProjectSettings {
                 let key: SharedString = format!("icon-glyph:{}", glyph.as_str()).into();
                 let on = chosen == Some(glyph);
                 let pick = self.on(move |this, window, cx| {
-                    this.icon.choice = Some(Choice::Glyph);
                     this.set_icon(ProjectIcon::Glyph { glyph }, window, cx)
                 });
                 tracked(
                     key.clone(),
-                    icon_button(ElementId::Name(key), on, false, cx)
+                    icon_button(ElementId::Name(key), on, locked, cx)
                         .border_1()
                         .border_color(if on { t.ink } else { t.edge })
                         .child(icon(face::glyph_key(glyph), Size::Md))
-                        .on_click(move |_, window, cx| pick(window, cx)),
+                        .when(!locked, |el| {
+                            el.on_click(move |_, window, cx| pick(window, cx))
+                        }),
                 )
             }))
     }
 
     fn render_image_choice(&self, cx: &App) -> Div {
-        let saving = self.icon.save.pending();
+        let label = match self.icon.save.uploading() {
+            true => "Uploading…",
+            false => "Choose image…",
+        };
         div()
             .flex()
             .flex_col()
@@ -343,8 +380,8 @@ impl ProjectSettings {
             .child(icon_label_button(
                 "icon-image-choose",
                 Some(Key::Image),
-                "Choose image…",
-                saving,
+                label,
+                self.icon.save.pending(),
                 self.on(|this, window, cx| this.choose_image(window, cx)),
                 cx,
             ))
@@ -358,6 +395,7 @@ impl ProjectSettings {
         let t = tokens(cx);
         let current = self.current_icon(cx);
         let choice = self.shown_choice(cx);
+        let locked = self.icon.save.uploading();
         let preview = self.icon.sidebar.read(cx).project_tile(
             &self.path,
             Look::PREVIEW,
@@ -365,9 +403,12 @@ impl ProjectSettings {
             t,
             cx,
         );
-        let choices: Vec<(&str, &str)> = Choice::ALL.iter().map(|c| (c.id(), c.label())).collect();
+        let choices: Vec<(&str, &str, bool)> = Choice::ALL
+            .iter()
+            .map(|c| (c.id(), c.label(), locked))
+            .collect();
         let this = self.this.clone();
-        let picker = segmented(
+        let picker = segmented_with(
             "icon-choice",
             &choices,
             choice.id(),
@@ -384,12 +425,12 @@ impl ProjectSettings {
                 "The GitHub owner's avatar. When another project shares the owner, a badge with this repo's initials sets them apart.",
                 cx,
             ),
-            Choice::Letters => self.render_swatches(&current, cx),
-            Choice::Glyph => self.render_glyphs(&current, cx),
+            Choice::Letters => self.render_swatches(&current, locked, cx),
+            Choice::Glyph => self.render_glyphs(&current, locked, cx),
             Choice::Image => self.render_image_choice(cx),
         };
         let dismiss = self.on(|this, _, cx| {
-            this.icon.save = Save::Idle;
+            this.icon.save = IconSave::Idle;
             cx.notify();
         });
         section("psettings-icon")
