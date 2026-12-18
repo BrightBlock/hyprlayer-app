@@ -1255,6 +1255,41 @@ fn gpui_transcript() {
         json!({ "away": away, "narrow": held(&narrow), "focused": held(&typing), "wide": held(&wide) }),
     );
 
+    j.step("sequential calls, each its own assistant message with a task update between, fold into one counted row");
+    let sequential = (1..=4)
+        .flat_map(|i| {
+            [
+                format!(r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"t-seq-{i}","name":"Bash","input":{{"command":"sleep 3 && echo {i}","description":"Wait 3 seconds then print {i}"}}}}],"usage":{{"input_tokens":3,"cache_read_input_tokens":{}}}}},"session_id":"{{sid}}"}}"#, 58000 + i * 100),
+                format!(r#"{{"type":"system","subtype":"task_notification","task_id":"t-bg-{i}","tool_use_id":"t-seq-{i}","status":"completed","summary":"done","session_id":"{{sid}}"}}"#),
+                format!(r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"t-seq-{i}","content":"{i}","is_error":false}}]}},"session_id":"{{sid}}"}}"#),
+            ]
+        })
+        .chain([
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t-seq-read","name":"Read","input":{"file_path":"README.md"}}]},"session_id":"{sid}"}"#.to_string(),
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t-seq-read","content":"readme","is_error":false}]},"session_id":"{sid}"}"#.to_string(),
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":""},{"type":"text","text":"Ran them in order."}]},"session_id":"{sid}"}"#.to_string(),
+        ])
+        .collect::<Vec<_>>()
+        .join("\n");
+    goal_stub::control(&sandbox, "script", &sequential);
+    let folded_session = start(&io, &mut j, &client, &shown, "E2E_SEQUENTIAL");
+    j.alias(&folded_session, "$SEQUENTIAL_SESSION");
+    let (replied, d) = open(&mut shell, &shown, &folded_session, "Ran them in order.");
+    goal_stub::clear(&sandbox, "script");
+    let groups: Vec<Value> = rows(&d)
+        .into_iter()
+        .filter(|r| r["kind"] == "group")
+        .collect();
+    j.guard(
+        "four Bash calls and a Read, each its own assistant message, read as one row, not five",
+        replied
+            && groups.len() == 1
+            && groups[0]["text"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("Ran 4 shell commands, read 1 file")),
+        json!({ "groups": groups.iter().map(|g| g["text"].clone()).collect::<Vec<_>>() }),
+    );
+
     shell.quit();
     j.finish();
 }

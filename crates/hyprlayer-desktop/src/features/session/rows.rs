@@ -556,6 +556,7 @@ fn visible(item: &TranscriptItem) -> bool {
             !tools::is_hidden(name, result.as_ref().is_some_and(|r| r.is_error))
         }
         ItemKind::Relaunched { quiet, .. } => !quiet,
+        ItemKind::TaskUpdate { .. } => false,
         _ => true,
     }
 }
@@ -957,7 +958,6 @@ impl<'a> Fold<'a> {
                 label: label.clone(),
                 detail: detail.clone(),
             },
-            // TS's `renderSingle` draws nothing for a task update; it still ends a folded run.
             ItemKind::TaskUpdate { .. } => return None,
             ItemKind::NativeContinuation { reason, native } => Body::NativeContinuation {
                 lead: match native {
