@@ -208,7 +208,7 @@
             "shown": true,
             "snug": true
           },
-          "guard": "the paste attaches the image, and the sent message paints its preview from the server's read at the image's own size, with no space left under it in the bubble",
+          "guard": "the paste attaches the image, and the sent message paints a 96px thumbnail from the server's read of the image at its own size",
           "ok": true
         }
       ],
@@ -227,7 +227,7 @@
           "ok": true
         }
       ],
-      "step": "an image dropped under a macOS screenshot name shows inline in its sent message, and again after the app restarts"
+      "step": "an image dropped under a macOS screenshot name shows as a thumbnail in its sent message, and again after the app restarts"
     },
     {
       "guards": [
