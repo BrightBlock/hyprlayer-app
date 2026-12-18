@@ -482,7 +482,8 @@ async fn answer_rows(client: &RpcClient, sid: &str) -> Vec<serde_json::Value> {
             .filter(|e| e.kind == "permissionResolved")
             .filter_map(|e| serde_json::to_value(e.event).ok())
             .collect();
-        if !rows.is_empty() || tokio::time::Instant::now() >= deadline {
+        let answered = rows.iter().any(|row| row["requestId"] == "req-ask");
+        if answered || tokio::time::Instant::now() >= deadline {
             return rows;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
