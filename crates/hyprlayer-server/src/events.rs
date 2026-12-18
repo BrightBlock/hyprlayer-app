@@ -1,7 +1,8 @@
 //! One subscription to the runtime's event broadcast, fanned out to every
 //! connected client as an unsolicited control frame.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use hyprlayer_core::{HyprlayerRuntime, RuntimeEvent};
@@ -63,7 +64,7 @@ struct Announced {
 struct Conn {
     outbound: Outbound,
     /// Events lost in the current episode of not draining.
-    dropped: u64,
+    dropped: Dropped,
     announced: Option<Announced>,
     watching: HashSet<String>,
     /// The workstream whose worktree changes this connection hears.
@@ -131,7 +132,7 @@ impl Clients {
             conn,
             Conn {
                 outbound,
-                dropped: 0,
+                dropped: Dropped::default(),
                 announced: None,
                 watching: HashSet::new(),
                 worktree: None,
@@ -162,11 +163,8 @@ impl Clients {
         };
         self.note_departure(&clients, outbound.announced.is_some());
         drop(clients);
-        if outbound.dropped > 0 {
-            tracing::warn!(
-                "conn {conn}: closed having dropped {} runtime event(s)",
-                outbound.dropped
-            );
+        if outbound.dropped.any() {
+            tracing::warn!("conn {conn}: closed having dropped {}", outbound.dropped);
         }
         outbound.watching.into_iter().collect()
     }
@@ -315,12 +313,9 @@ impl Clients {
             });
             match pushed {
                 EventPush::Queued => {
-                    if client.dropped > 0 {
-                        tracing::info!(
-                            "conn {conn}: draining again after dropping {} runtime event(s)",
-                            client.dropped
-                        );
-                        client.dropped = 0;
+                    if client.dropped.any() {
+                        let dropped = std::mem::take(&mut client.dropped);
+                        tracing::info!("conn {conn}: draining again after dropping {dropped}");
                     }
                     true
                 }
@@ -329,10 +324,10 @@ impl Clients {
                     false
                 }
                 EventPush::Dropped => {
-                    if client.dropped == 0 {
+                    if !client.dropped.any() {
                         tracing::warn!("conn {conn}: event queue full; dropping runtime events, starting with {kind}");
                     }
-                    client.dropped += 1;
+                    client.dropped.add(kind);
                     true
                 }
             }
@@ -366,6 +361,33 @@ impl Clients {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Conn>> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[derive(Default)]
+struct Dropped(BTreeMap<&'static str, u64>);
+
+impl Dropped {
+    fn add(&mut self, kind: &'static str) {
+        *self.0.entry(kind).or_default() += 1;
+    }
+
+    fn any(&self) -> bool {
+        !self.0.is_empty()
+    }
+}
+
+impl fmt::Display for Dropped {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut kinds: Vec<_> = self.0.iter().collect();
+        kinds.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+        let total: u64 = self.0.values().sum();
+        let each = kinds
+            .iter()
+            .map(|(kind, n)| format!("{kind} {n}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        write!(f, "{total} runtime event(s): {each}")
     }
 }
 
