@@ -649,7 +649,10 @@ impl<'a> Fold<'a> {
         for &item in items {
             let kind = match &item.kind {
                 ItemKind::Tool { name, input, .. }
-                    if !self.keep_out(item) && !tools::is_ask(name) && name != "Skill" =>
+                    if !self.keep_out(item)
+                        && !tools::is_ask(name)
+                        && !tools::is_edit(name)
+                        && name != "Skill" =>
                 {
                     Some(tools::run_kind(name, input, self.ctx.naming))
                 }

@@ -259,7 +259,6 @@ pub enum Explore {
     List,
     Mcp(String),
     Command,
-    Edit,
     Other,
 }
 
@@ -267,10 +266,13 @@ pub fn is_ask(name: &str) -> bool {
     name == "AskUserQuestion"
 }
 
+pub fn is_edit(name: &str) -> bool {
+    ["Write", "Edit", "MultiEdit", "NotebookEdit"].contains(&name)
+}
+
 pub fn run_kind(name: &str, input: &str, naming: Naming) -> Explore {
     explore_kind(name, input, naming).unwrap_or(match name {
         "Bash" | "BashOutput" => Explore::Command,
-        "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => Explore::Edit,
         _ => Explore::Other,
     })
 }
@@ -379,7 +381,7 @@ fn count(n: usize, one: &str, many: &str) -> String {
 }
 
 pub fn explore_label(kinds: &[Explore]) -> String {
-    let (mut read, mut search, mut list, mut command, mut edit, mut other) = (0, 0, 0, 0, 0, 0);
+    let (mut read, mut search, mut list, mut command, mut other) = (0, 0, 0, 0, 0);
     let mut servers: Vec<(String, usize)> = Vec::new();
     for k in kinds {
         match k {
@@ -387,7 +389,6 @@ pub fn explore_label(kinds: &[Explore]) -> String {
             Explore::Search => search += 1,
             Explore::List => list += 1,
             Explore::Command => command += 1,
-            Explore::Edit => edit += 1,
             Explore::Other => other += 1,
             Explore::Mcp(server) => match servers.iter_mut().find(|(s, _)| s == server) {
                 Some((_, n)) => *n += 1,
@@ -413,13 +414,10 @@ pub fn explore_label(kinds: &[Explore]) -> String {
         };
         format!("called {server}{times}")
     });
-    let tail = [
-        (edit > 0).then(|| format!("made {}", count(edit, "edit", "edits"))),
-        (other > 0).then(|| match only_other {
-            true => format!("used {}", count(other, "tool", "tools")),
-            false => format!("used {}", count(other, "other tool", "other tools")),
-        }),
-    ];
+    let tail = [(other > 0).then(|| match only_other {
+        true => format!("used {}", count(other, "tool", "tools")),
+        false => format!("used {}", count(other, "other tool", "other tools")),
+    })];
     let parts: Vec<String> = counted
         .into_iter()
         .flatten()
