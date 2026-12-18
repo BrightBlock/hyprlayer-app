@@ -19,7 +19,7 @@ use crate::tabs::kinds::TabPlace;
 pub use library::PromptLibrary;
 pub use model::{BUILTIN_PROMPTS, BuiltinId};
 pub use palette::{PaletteEvent, PromptPalette};
-pub use share::answer_next_pick;
+pub use share::{answer_next_pick, injected_pick};
 
 pub fn custom_prompts(settings: &AppSettings) -> &[CustomPrompt] {
     &settings.prompts.custom

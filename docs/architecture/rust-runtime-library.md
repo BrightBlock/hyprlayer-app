@@ -338,13 +338,22 @@ one still waiting.
 `backend_health(&str)`, `worktree_files(&str)`,
 `set_worktree_files(&str, Vec<String>)`, `check_worktree_files(&str)`,
 `ai_status()`, `probe_default_thoughts()` (sync),
-`run_onboarding(RunOnboardingRequest)`.
+`run_onboarding(RunOnboardingRequest)`, `set_icon(&str, ProjectIcon)`,
+`upload_icon(&str, &str)`, `icon_image(&str)`.
 
 `find` returns `Ok(None)` for an unregistered path rather than an error.
 `import_folder` is the cheapest useful mutation in the whole facade — filesystem
 classification plus two database statements, no CLI and no network — which is
 why both headless proofs use it. `remove(path, delete_files: true)` deletes the
 registered project directory.
+
+A project's `ProjectIcon` is stored as JSON in `projects.icon`; anything unreadable is
+`Owner`. `set_icon` takes every kind but `Image`, which only `upload_icon` sets: it takes
+a base64 PNG or JPEG of up to 4 MiB, decodes it under the session images' decode budget,
+crops the centre square to 128 × 128 and stores the PNG under
+`RuntimePaths::app_data_dir/project-icons/<sha256>.png`. Every icon change and every
+`remove` deletes the stored images no project names. `icon_image` reads the current one,
+256 KiB at most.
 
 ### `LibraryService`
 

@@ -135,17 +135,30 @@
         {
           "evidence": {
             "avatars": [
+              "project-avatar-badge:$SANDBOX/home/code/cache:HC:blue",
+              "project-avatar-badge:$SANDBOX/home/code/demo:HA:violet",
+              "project-avatar-badge:$SANDBOX/home/code/tools:HC:violet",
               "project-avatar-letter:$FOLDER",
+              "project-avatar:$SANDBOX/home/code/cache",
               "project-avatar:$SANDBOX/home/code/demo",
+              "project-avatar:$SANDBOX/home/code/tools",
               "titlebar-project-avatar-letter:$FOLDER"
             ],
             "fetched": 1
           },
-          "guard": "the GitHub project shows its picture, the folder project its letter, on one fetch",
+          "guard": "the three GitHub projects show the owner's picture on one fetch, told apart by their initials; the folder project shows its letter and no badge",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "hyprlayer-cache": "blue",
+            "hyprlayer-cli": "violet"
+          },
+          "guard": "hyprlayer-cli and hyprlayer-cache share initials and a hashed colour, and their badges differ in colour",
           "ok": true
         }
       ],
-      "step": "the sidebar draws the owner's avatar, and a letter tile with no origin"
+      "step": "the sidebar draws the owner's avatar, badged per repo, and a letter tile with no origin"
     },
     {
       "guards": [
@@ -158,6 +171,146 @@
         }
       ],
       "step": "the kept draft, sent with the server gone, stays"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "choice": "owner",
+            "kind": "owner"
+          },
+          "guard": "with the server back, project settings list an Icon page that opens on the organisation avatar",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "color": "teal",
+            "default": [
+              "project-icon-letters:$SANDBOX/home/code/demo:HA:violet"
+            ],
+            "kind": "letters"
+          },
+          "guard": "Letters draws the repo's initials on its colour, and a swatch recolours the rail and title bar",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "glyph": "ship",
+            "kind": "glyph"
+          },
+          "guard": "Icon starts on the code glyph and a pick changes it",
+          "ok": true
+        }
+      ],
+      "step": "the Icon page sets letters and a glyph, each at once"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "fake": "That file isn't a PNG or JPEG image.",
+            "gif": "That file isn't a PNG or JPEG image.",
+            "kind": "glyph"
+          },
+          "guard": "a GIF and a text file named .png are refused in the page, and the icon stays",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "clicked": {
+              "choice": "image",
+              "uploading": true
+            },
+            "during": {
+              "choice": "image",
+              "uploading": true
+            },
+            "landed": {
+              "kind": "image",
+              "uploading": false
+            }
+          },
+          "guard": "while the image uploads the page reports it and a click on Letters does nothing; once it lands the page is free again",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "kind": "image",
+            "stored": [
+              [
+                128,
+                128
+              ]
+            ]
+          },
+          "guard": "the PNG is stored as one 128x128 PNG and drawn on the rail",
+          "ok": true
+        }
+      ],
+      "step": "Image refuses what isn't a PNG or JPEG, then crops a wide PNG to a 128-pixel square"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "kind": "owner",
+            "stored": []
+          },
+          "guard": "the tile is the badged avatar and no image is left on the server",
+          "ok": true
+        }
+      ],
+      "step": "the organisation avatar again deletes the stored image"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "choice": "letters",
+            "kind": "letters",
+            "refused": "project_icon_stale",
+            "stored": []
+          },
+          "guard": "the server refuses the stale upload and keeps Letters, which the page and the rail both show",
+          "ok": true
+        }
+      ],
+      "step": "an upload made over an icon that has since changed is refused, and the change stays"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "icons": [
+              "project-icon-image:$SANDBOX/home/code/demo"
+            ]
+          },
+          "guard": "the rail draws the image after the desktop relaunches and again after the server restarts",
+          "ok": true
+        }
+      ],
+      "step": "an image icon survives a relaunch and a server restart"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "available": false,
+            "avatars": [
+              "project-avatar-badge:$SANDBOX/home/code/cache:HC:blue",
+              "project-avatar-badge:$SANDBOX/home/code/demo:HA:violet",
+              "project-avatar-badge:$SANDBOX/home/code/tools:HC:violet",
+              "project-avatar-letter:$FOLDER",
+              "project-avatar:$SANDBOX/home/code/cache",
+              "project-avatar:$SANDBOX/home/code/demo",
+              "project-avatar:$SANDBOX/home/code/tools"
+            ]
+          },
+          "guard": "the stored image is not drawn, the three tiles keep their badges, and settings have no Icon page",
+          "ok": true
+        }
+      ],
+      "step": "a server without project icons hides the Icon page and draws the badged avatar"
     }
   ]
 }

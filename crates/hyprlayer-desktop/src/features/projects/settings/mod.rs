@@ -1,6 +1,7 @@
 //! `ProjectSettingsDialog`: one project's scripts, Lead Engineer, worktree files, branch types and
 //! backend health. Each card is its own read and its own save, as the webview's queries are.
 
+mod icon;
 mod script;
 mod view;
 
@@ -170,6 +171,7 @@ pub struct ProjectSettings {
     lead: LeadCard,
     scripts: Scripts,
     health: Health,
+    icon: icon::IconCard,
     body: ScrollHandle,
     page: view::Page,
     focus: FocusHandle,
@@ -243,12 +245,14 @@ impl ProjectSettings {
                 checking: false,
                 runs: 0,
             },
+            icon: icon::IconCard::new(nav.sidebar.clone()),
             focus: cx.focus_handle(),
             _subs: vec![cx.on_release(|this: &mut Self, cx| this.flush(cx))],
         };
         let watched = [
             cx.observe(&this.lead.leads, |_, _, cx| cx.notify()),
             cx.observe(&this.lead.store, |_, _, cx| cx.notify()),
+            cx.observe(&this.icon.sidebar, |_, _, cx| cx.notify()),
         ];
         this._subs.extend(watched);
         this.load_detail(window, cx);
@@ -793,8 +797,12 @@ impl ProjectSettings {
     }
 
     /// The selected section, or the first when a plain folder has no such section.
-    fn current_page(&self) -> view::Page {
-        let pages = view::pages(self.is_git_backed());
+    fn pages(&self, cx: &App) -> Vec<view::Page> {
+        view::pages(self.is_git_backed(), self.icons_available(cx))
+    }
+
+    fn current_page(&self, cx: &App) -> view::Page {
+        let pages = self.pages(cx);
         pages
             .iter()
             .copied()
@@ -885,7 +893,8 @@ impl ProjectSettings {
                 "saving": self.lead.save.pending(),
                 "saveError": error(self.lead.save.error()),
             },
-            "section": self.current_page().id(),
+            "section": self.current_page(cx).id(),
+            "icon": self.icon_dump(cx),
             "scripts": {
                 "state": self.scripts.saved.state(),
                 "error": error(self.scripts.saved.error()),

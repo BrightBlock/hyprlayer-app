@@ -101,7 +101,7 @@ pub(super) fn status_label(status: HealthStatus) -> &'static str {
 }
 
 /// `SectionHeading`.
-fn section_heading(text: &str, cx: &App) -> Div {
+pub(super) fn section_heading(text: &str, cx: &App) -> Div {
     div()
         .typed(Type::Label)
         .text_color(tokens(cx).ink_dim)
@@ -109,7 +109,7 @@ fn section_heading(text: &str, cx: &App) -> Div {
 }
 
 /// `SettingsSection`, alone in the body.
-fn section(id: &str) -> Div {
+pub(super) fn section(id: &str) -> Div {
     tracked(
         id.to_string(),
         div().relative().flex_none().flex().flex_col().px(zpx(16.0)),
@@ -117,7 +117,7 @@ fn section(id: &str) -> Div {
 }
 
 /// The card copy under a heading: `mb-3 mt-1.5 max-w-xl text-ui leading-prose`.
-fn card_copy(text: impl IntoElement, cx: &App) -> Div {
+pub(super) fn card_copy(text: impl IntoElement, cx: &App) -> Div {
     div()
         .mt(zpx(6.0))
         .mb(zpx(12.0))
@@ -176,6 +176,7 @@ pub(super) enum Page {
     Lead,
     Files,
     Branches,
+    Icon,
     Health,
 }
 
@@ -185,6 +186,7 @@ impl Page {
             Page::Lead => "lead",
             Page::Files => "files",
             Page::Branches => "branches",
+            Page::Icon => "icon",
             Page::Scripts => "scripts",
             Page::Health => "health",
         }
@@ -195,17 +197,19 @@ impl Page {
             Page::Lead => "Lead Engineer",
             Page::Files => "Worktree files",
             Page::Branches => "Branch types",
+            Page::Icon => "Icon",
             Page::Scripts => "Scripts",
             Page::Health => "Backend health",
         }
     }
 }
 
-pub(super) fn pages(git: bool) -> Vec<Page> {
+pub(super) fn pages(git: bool, icons: bool) -> Vec<Page> {
     let git_only = [Page::Lead, Page::Files, Page::Branches];
     [Page::Scripts]
         .into_iter()
         .chain(git_only.into_iter().filter(|_| git))
+        .chain([Page::Icon].into_iter().filter(|_| icons))
         .chain([Page::Health])
         .collect()
 }
@@ -236,7 +240,7 @@ const DEFAULT_HARNESS: &str = "default";
 use crate::format::harness_name as harness_label;
 
 impl ProjectSettings {
-    fn on(
+    pub(super) fn on(
         &self,
         f: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> hyprlayer_ui::button::Click {
@@ -246,7 +250,7 @@ impl ProjectSettings {
         })
     }
 
-    fn note(
+    pub(super) fn note(
         &self,
         id: &str,
         error: &UiError,
@@ -303,7 +307,7 @@ impl ProjectSettings {
     /// Settings' nav rows: the selected one carries the spine on the accent wash.
     fn render_nav(&self, cx: &App) -> Div {
         let t = tokens(cx);
-        let current = self.current_page();
+        let current = self.current_page(cx);
         div()
             .flex_none()
             .flex()
@@ -313,7 +317,7 @@ impl ProjectSettings {
             .p(zpx(8.0))
             .border_r_1()
             .border_color(t.edge)
-            .children(pages(self.is_git_backed()).into_iter().map(|page| {
+            .children(self.pages(cx).into_iter().map(|page| {
                 let key: SharedString = format!("psettings-nav:{}", page.id()).into();
                 let selected = page == current;
                 tracked(
@@ -886,6 +890,7 @@ impl ProjectSettings {
             Page::Lead => Some(self.render_lead(cx)),
             Page::Files => self.render_files(window, cx),
             Page::Branches => self.render_types(cx),
+            Page::Icon => Some(self.render_icon(cx)),
             Page::Scripts => Some(self.render_scripts(cx)),
             Page::Health => Some(self.render_health(cx)),
         }
@@ -911,7 +916,7 @@ impl ProjectSettings {
                         .overflow_y_scroll()
                         .track_scroll(&self.body)
                         .py(zpx(16.0))
-                        .children(self.render_page(self.current_page(), window, cx)),
+                        .children(self.render_page(self.current_page(cx), window, cx)),
                 ),
         )
     }

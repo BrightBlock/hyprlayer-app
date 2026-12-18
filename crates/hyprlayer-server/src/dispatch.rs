@@ -23,7 +23,7 @@ use hyprlayer_core::index::{DocCounts, DocMeta, QueryResult, ThoughtQuery};
 use hyprlayer_core::models::AgentCaller;
 use hyprlayer_core::models::goal::{Goal, GoalDetail, GoalSpec};
 use hyprlayer_core::models::session::QuestionAnswers;
-use hyprlayer_core::models::{ReleaseNotes, SkillScope, SkillTarget};
+use hyprlayer_core::models::{ProjectIcon, ReleaseNotes, SkillScope, SkillTarget};
 use hyprlayer_core::opencode::catalog::OpencodeCatalog;
 use hyprlayer_core::opencode::config::{
     OpencodeAuthEntry, OpencodeSignInAttempt, OpencodeSignInMethod, OpencodeSignInStatus,
@@ -38,6 +38,7 @@ use hyprlayer_core::runtime::account::{AccountStatus, SignInStart};
 use hyprlayer_core::runtime::agent_control::{AgentIdentity, Cut};
 use hyprlayer_core::runtime::agents::{BundleInstall, BundleReport, BundleStatus};
 use hyprlayer_core::runtime::attachments::{ImportAttachmentRequest, SaveAttachmentRequest};
+use hyprlayer_core::runtime::avatars::AvatarFormat;
 use hyprlayer_core::runtime::goals::{DeriveGoalRequest, GoalPatch, StartGoalRequest};
 use hyprlayer_core::runtime::image_scale::ImageFit;
 use hyprlayer_core::runtime::image_scale::ImageHold;
@@ -816,6 +817,35 @@ impl Dispatch for Server {
         Ok(found.map(|avatar| RepoAvatar {
             format: avatar.format,
             data: B64.encode(&avatar.bytes),
+        }))
+    }
+
+    async fn set_project_icon(
+        &self,
+        path: String,
+        icon: ProjectIcon,
+    ) -> Result<ProjectView, WireError> {
+        self.runtime.projects().set_icon(&path, icon).await.wire()
+    }
+
+    async fn upload_project_icon(
+        &self,
+        path: String,
+        data: String,
+        expected: ProjectIcon,
+    ) -> Result<ProjectIcon, WireError> {
+        self.runtime
+            .projects()
+            .upload_icon(&path, &data, expected)
+            .await
+            .wire()
+    }
+
+    async fn get_project_icon_image(&self, path: String) -> Result<Option<RepoAvatar>, WireError> {
+        let found = self.runtime.projects().icon_image(&path).await.wire()?;
+        Ok(found.map(|png| RepoAvatar {
+            format: AvatarFormat::Png,
+            data: B64.encode(png),
         }))
     }
 

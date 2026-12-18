@@ -2,10 +2,11 @@
 //! desktop), so a scenario can stall or cut that client's link while the server runs on.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use hyprlayer_proto::frame::encode_control;
 use hyprlayer_server::socket;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::runtime::Handle;
@@ -15,6 +16,7 @@ use tokio::sync::watch;
 pub struct Proxy {
     pub stalled: Arc<AtomicBool>,
     cut: watch::Sender<bool>,
+    hidden: Arc<Mutex<Vec<String>>>,
 }
 
 impl Proxy {
@@ -27,6 +29,8 @@ impl Proxy {
         let stalled = Arc::new(AtomicBool::new(false));
         let (cut, cuts) = watch::channel(false);
         let pipes = stalled.clone();
+        let hidden = Arc::new(Mutex::new(Vec::new()));
+        let hides = hidden.clone();
         rt.spawn(async move {
             while let Ok(down) = listener.accept().await {
                 // Dropping `down`, cut or with the server down, is the refused connect the client sees.
@@ -34,11 +38,21 @@ impl Proxy {
                     continue;
                 }
                 if let Ok(up) = socket::connect(&upstream).await {
-                    tokio::spawn(pipe(down, up, pipes.clone(), cuts.clone()));
+                    let hide = hides.lock().expect("the hidden features").clone();
+                    tokio::spawn(pipe(down, up, pipes.clone(), cuts.clone(), hide));
                 }
             }
         });
-        Self { stalled, cut }
+        Self {
+            stalled,
+            cut,
+            hidden,
+        }
+    }
+
+    pub fn hide_features(&self, features: &[&str]) {
+        *self.hidden.lock().expect("the hidden features") =
+            features.iter().map(|f| f.to_string()).collect();
     }
 
     /// Closes every connection it carries and refuses new ones, until called with `false`.
@@ -52,6 +66,7 @@ async fn pipe(
     up: impl AsyncRead + AsyncWrite,
     stalled: Arc<AtomicBool>,
     mut cut: watch::Receiver<bool>,
+    hidden: Vec<String>,
 ) {
     let (mut down_rd, mut down_wr) = tokio::io::split(down);
     let (mut up_rd, mut up_wr) = tokio::io::split(up);
@@ -59,6 +74,14 @@ async fn pipe(
         let _ = tokio::io::copy(&mut down_rd, &mut up_wr).await;
     };
     let to_client = async {
+        if !hidden.is_empty() {
+            let Some(hello) = read_line(&mut up_rd).await else {
+                return;
+            };
+            if down_wr.write_all(&without(&hello, &hidden)).await.is_err() {
+                return;
+            }
+        }
         let mut buf = vec![0u8; 16 * 1024];
         loop {
             unstalled(&stalled).await;
@@ -81,6 +104,31 @@ async fn pipe(
         () = to_client => {}
         () = cut => {}
     }
+}
+
+async fn read_line(from: &mut (impl AsyncRead + Unpin)) -> Option<Vec<u8>> {
+    let mut line = Vec::new();
+    loop {
+        let byte = from.read_u8().await.ok()?;
+        line.push(byte);
+        if byte == b'\n' {
+            return Some(line);
+        }
+    }
+}
+
+fn without(hello: &[u8], hidden: &[String]) -> Vec<u8> {
+    let rewritten = hello
+        .strip_prefix(b"C")
+        .and_then(|rest| rest.strip_suffix(b"\n"))
+        .and_then(|json| serde_json::from_slice::<serde_json::Value>(json).ok())
+        .map(|mut frame| {
+            if let Some(features) = frame["hello"]["features"].as_array_mut() {
+                features.retain(|f| !f.as_str().is_some_and(|f| hidden.iter().any(|h| h == f)));
+            }
+            encode_control(&frame.to_string())
+        });
+    rewritten.unwrap_or_else(|| hello.to_vec())
 }
 
 async fn unstalled(stalled: &AtomicBool) {

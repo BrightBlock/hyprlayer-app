@@ -49,7 +49,7 @@ pub fn answer_next_pick(path: PathBuf, cx: &mut App) {
     cx.default_global::<Picks>().0.push(path);
 }
 
-fn injected(cx: &mut App) -> Option<PathBuf> {
+pub fn injected_pick(cx: &mut App) -> Option<PathBuf> {
     let picks = &mut cx.default_global::<Picks>().0;
     (!picks.is_empty()).then(|| picks.remove(0))
 }
@@ -185,7 +185,7 @@ impl PromptLibrary {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Option<PathBuf>, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        if let Some(path) = injected(cx) {
+        if let Some(path) = injected_pick(cx) {
             return then(self, Some(path), window, cx);
         }
         let picked = cx.prompt_for_new_path(&start_dir(), Some(&suggested));
@@ -202,7 +202,7 @@ impl PromptLibrary {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Option<PathBuf>, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        if let Some(path) = injected(cx) {
+        if let Some(path) = injected_pick(cx) {
             return then(self, Some(path), window, cx);
         }
         let picked = cx.prompt_for_paths(PathPromptOptions {

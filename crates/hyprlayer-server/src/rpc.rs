@@ -22,6 +22,7 @@ use hyprlayer_core::gitops::{
 };
 use hyprlayer_core::hyprcli::{AiStatus, AiVersions, CliUpdateCheck};
 use hyprlayer_core::index::{DocCounts, DocMeta, QueryResult, ThoughtQuery};
+use hyprlayer_core::models::ProjectIcon;
 use hyprlayer_core::models::goal::{Goal, GoalDetail, GoalSpec};
 use hyprlayer_core::models::session::QuestionAnswers;
 use hyprlayer_core::models::{ReleaseNotes, SkillScope, SkillTarget};
@@ -214,6 +215,9 @@ hyprlayer_proto::commands! {
     FindProject: find_project(path: String) -> Option<ProjectView>;
     ProjectSourceOf: project_source_of(path: String) -> ProjectSource;
     GetRepoAvatar: get_repo_avatar(owner: String, size: u32) -> Option<RepoAvatar>;
+    SetProjectIcon: set_project_icon(path: String, icon: ProjectIcon) -> ProjectView;
+    UploadProjectIcon: upload_project_icon(path: String, data: String, expected: ProjectIcon) -> ProjectIcon;
+    GetProjectIconImage: get_project_icon_image(path: String) -> Option<RepoAvatar>;
     GetReleaseNotes: get_release_notes() -> Vec<ReleaseNotes>;
 
     QueryDocs: query_docs(query: ThoughtQuery) -> QueryResult;

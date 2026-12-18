@@ -3,7 +3,7 @@ use rusqlite::{Row, params};
 use super::{Db, now_ms};
 use crate::error::Result;
 
-pub use hyprlayer_models::project::{ProjectRecord, ProjectSource};
+pub use hyprlayer_models::project::{ProjectIcon, ProjectRecord, ProjectSource};
 
 pub struct NewProject {
     pub path: String,
@@ -12,18 +12,33 @@ pub struct NewProject {
     pub source: ProjectSource,
 }
 
+fn is_icon_hash(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn parse_icon(raw: Option<&str>) -> ProjectIcon {
+    raw.and_then(|json| serde_json::from_str(json).ok())
+        .filter(|icon| match icon {
+            ProjectIcon::Image { image } => is_icon_hash(image),
+            _ => true,
+        })
+        .unwrap_or_default()
+}
+
 fn row_to_project(row: &Row<'_>) -> rusqlite::Result<ProjectRecord> {
     let source: String = row.get("source")?;
+    let icon: Option<String> = row.get("icon")?;
     Ok(ProjectRecord {
         path: row.get("path")?,
         name: row.get("name")?,
         origin_url: row.get("origin_url")?,
         source: ProjectSource::parse(&source),
         created_at: row.get("created_at")?,
+        icon: parse_icon(icon.as_deref()),
     })
 }
 
-const COLS: &str = "path, name, origin_url, source, created_at";
+const COLS: &str = "path, name, origin_url, source, created_at, icon";
 
 impl Db {
     pub fn insert_project(&self, new: NewProject) -> Result<ProjectRecord> {
@@ -33,6 +48,7 @@ impl Db {
             origin_url: new.origin_url,
             source: new.source,
             created_at: now_ms(),
+            icon: ProjectIcon::Owner,
         };
         self.with(|conn| {
             conn.execute(
@@ -91,6 +107,35 @@ impl Db {
                 rusqlite::Error::QueryReturnedNoRows => Ok(None),
                 other => Err(other),
             })
+        })
+    }
+
+    pub fn set_project_icon(&self, path: &str, icon: &ProjectIcon) -> Result<Option<ProjectIcon>> {
+        let stored = match icon {
+            ProjectIcon::Owner => None,
+            other => Some(serde_json::to_string(other).map_err(std::io::Error::other)?),
+        };
+        self.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let before = tx
+                .query_row(
+                    "SELECT icon FROM projects WHERE path = ?1",
+                    params![path],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .map(|raw| Some(parse_icon(raw.as_deref())))
+                .or_else(|e| match e {
+                    rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                    other => Err(other),
+                })?;
+            if before.is_some() {
+                tx.execute(
+                    "UPDATE projects SET icon = ?1 WHERE path = ?2",
+                    params![stored, path],
+                )?;
+            }
+            tx.commit()?;
+            Ok(before)
         })
     }
 
