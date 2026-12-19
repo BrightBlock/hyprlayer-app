@@ -15,7 +15,11 @@ case ${1:-} in
 esac
 mode=$1
 shift
-cmd="cargo test -p hyprlayer-e2e --test $test --$(printf ' %q' "$@") --ignored"
+# Each smoke is a module of the e2e binary: every filter is scoped to `<smoke>::`, and no filter runs the whole module.
+filters=()
+for a in "$@"; do [[ $a == -* ]] && filters+=("$a") || filters+=("$test::$a"); done
+((${#filters[@]})) || filters=("$test::")
+cmd="cargo test -p hyprlayer-e2e --test e2e --$(printf ' %q' "${filters[@]}") --ignored"
 if [[ $mode == prompts ]]; then
   cmd="$cmd --test-threads=1 --nocapture"
 fi

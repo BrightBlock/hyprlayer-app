@@ -21,6 +21,7 @@ mod macos;
 mod names;
 mod notes;
 mod preflight;
+mod prune;
 mod publish;
 mod release;
 mod retract;
@@ -79,6 +80,10 @@ cargo xtask [--dry-run] <command>
   check-comments [--base <rev>] [--root <repo>]
       Fails on each comment line the branch adds to a Rust file since its merge-base with origin/main (or
       since <rev>) that no `// WHY:`, `// SAFETY:` or tool-directive marker justifies (AGENTS.md \"Comments\").
+  prune-target [--target-dir <dir>]
+      Removes the workspace's stale build units from the target dir (default CARGO_TARGET_DIR, then target/):
+      per package, unit and feature set it keeps the two newest, the four newest incremental dirs per crate, and
+      anything built in the last hour.
   check-server-compat [--root <repo>]
       Fails when the app calls an RPC that MIN_SERVER_VERSION's server lacks or has with another signature.
   changelog-entry <version> --since <tag> [--promote] [--headless] [--root <repo>]
@@ -137,6 +142,7 @@ const VALUED: &[&str] = &[
     "--publisher",
     "--ref",
     "--remote",
+    "--target-dir",
 ];
 
 impl Args {
@@ -241,6 +247,11 @@ fn run(raw: Vec<String>) -> Result<()> {
         args.at_most(1)?;
         let root = args.value("--root").map(PathBuf::from).unwrap_or(root);
         return comments::check(&root, args.value("--base").as_deref());
+    }
+    if command == "prune-target" {
+        args.only(&["--target-dir"])?;
+        args.at_most(1)?;
+        return prune::run(&root, args.value("--target-dir").map(PathBuf::from));
     }
     if command == "check-server-compat" {
         args.only(&["--root"])?;

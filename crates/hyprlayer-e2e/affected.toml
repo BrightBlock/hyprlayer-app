@@ -130,7 +130,7 @@
 "crates/hyprlayer-client/src/editors.rs" = ["@window"]
 "crates/hyprlayer-client/src/update/*" = ["gpui_updates"]
 # hyprlayer-e2e harness. lib, sandbox, server, journey, cli_assets and flows reach nearly every scenario, so
-# they stay unmapped (full). e2e.sh reads Cargo.toml itself: a changed [[test]] block runs that scenario.
+# they stay unmapped (full), as does Cargo.toml. e2e.sh reads tests/e2e.rs and tests/e2e_gpui.rs itself: a scenario a change adds there runs.
 "crates/hyprlayer-e2e/src/desktop.rs" = ["@window", "gpui_hosts"]
 "crates/hyprlayer-e2e/fixtures/transcript-showcase.jsonl" = ["gpui_transcript"]
 "crates/hyprlayer-e2e/fixtures/images/*" = ["gpui_session_images", "gpui_project_surfaces"]

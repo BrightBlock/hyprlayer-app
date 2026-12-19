@@ -414,7 +414,7 @@ fn rerun_under_utf8() -> bool {
     let exe = std::env::current_exe().expect("the test binary");
     let mut rerun = std::process::Command::new(exe);
     rerun
-        .args(["gpui_terminal", "--exact", "--nocapture"])
+        .args(["gpui_terminal::gpui_terminal", "--exact", "--nocapture"])
         .env("LANG", UTF8);
     lc_vars().into_iter().for_each(|key| {
         rerun.env_remove(key);

@@ -82,28 +82,15 @@ golden_owner() {
   grep -l -- "\"$(basename "$1" .json)\"" "$e2e"/tests/*.rs 2>/dev/null | xargs -n1 basename 2>/dev/null | sed 's/\.rs$//'
 }
 
-# Cargo.toml as `R <line>` outside [[test]] blocks and one `T <block>` line per block.
-manifest_parts() {
-  awk '
-    function flush() { if (blk != "") print "T " blk; blk = "" }
-    /^\[\[test\]\]/ { flush(); blk = $0; next }
-    /^\[/ { flush() }
-    blk != "" { if ($0 ~ /[^[:space:]]/) blk = blk " " $0; next }
-    { print "R " $0 }
-    END { flush() }'
-}
-block_names() { sed -nE 's/.*name = "([^"]+)".*/\1/p'; }
+# The scenarios a test binary's root (tests/e2e.rs, tests/e2e_gpui.rs) declares, one `mod` line each.
+root_mods() { sed -nE 's/^mod ([a-z0-9_]+);.*/\1/p'; }
 
-# A changed [[test]] block runs its scenario; any other manifest change runs the full tier.
-manifest_tests() {
-  local was now
-  was=$(git show "$1:$e2e/Cargo.toml" | manifest_parts)
-  now=$(manifest_parts <"$e2e/Cargo.toml")
-  [[ $(grep '^R ' <<<"$was") == "$(grep '^R ' <<<"$now")" ]] || { say "$e2e/Cargo.toml changed outside [[test]]"; echo full; return; }
-  comm -13 <(grep '^T ' <<<"$was" | sort) <(grep '^T ' <<<"$now" | sort) | block_names
+# A root's added `mod` lines run those scenarios.
+root_tests() {
+  comm -13 <(git show "$1:$2" 2>/dev/null | root_mods | sort) <(root_mods <"$2" | sort)
 }
 
-gpui_tests() { manifest_parts <"$e2e/Cargo.toml" | grep '^T .*required-features = \[[^]]*"gpui"' | block_names; }
+gpui_tests() { root_mods <"$e2e/tests/e2e_gpui.rs"; }
 
 # Prints the scenarios to run, one per line, or `full` when a change falls outside the map.
 select_tests() {
@@ -111,8 +98,8 @@ select_tests() {
   load_map
   while IFS= read -r f; do
     case $f in
+      "$e2e"/tests/e2e.rs | "$e2e"/tests/e2e_gpui.rs) [[ -f $f ]] && { root_tests "$1" "$f"; continue; } ;;
       "$e2e"/tests/*.rs) [[ -f $f ]] && basename "$f" .rs; continue ;;
-      "$e2e"/Cargo.toml) [[ -f $f ]] && { manifest_tests "$1"; continue; } ;;
       "$e2e"/golden/*.json)
         owners=$(golden_owner "$f")
         [[ -n $owners ]] && { echo "$owners"; continue; } ;;
@@ -193,22 +180,28 @@ shared_server() {
   echo "$bin"
 }
 
+# A filterset admitting the named scenarios: each is a module of its binary, so its tests are `<scenario>::…`.
+scenarios() { printf "%s" "-E test(/^($(tr ' ' '|' <<<"$*"))::/)"; }
+
 # One nextest invocation per line: plain scenarios skip compiling the GPUI crates.
 invocations() {
   local -a gpui=($(gpui_tests)) plain=() ui=()
   local t base="nextest run -p hyprlayer-e2e"
   if [[ $1 == full ]]; then
-    echo "$base"
-    ui=("${gpui[@]}")
-  else
-    for t in "$@"; do
-      if [[ " ${gpui[*]} " == *" $t "* ]]; then ui+=("$t"); else plain+=("$t"); fi
-    done
-    ((${#plain[@]})) && echo "$base$(printf ' --test %s' "${plain[@]}")"
+    echo "$base --test e2e"
+    echo "$base --features gpui --test e2e_gpui"
+    return 0
   fi
-  ((${#ui[@]})) && echo "$base --features gpui$(printf ' --test %s' "${ui[@]}")"
+  for t in "$@"; do
+    if [[ " ${gpui[*]} " == *" $t "* ]]; then ui+=("$t"); else plain+=("$t"); fi
+  done
+  ((${#plain[@]})) && echo "$base --test e2e $(scenarios "${plain[@]}")"
+  ((${#ui[@]})) && echo "$base --features gpui --test e2e_gpui $(scenarios "${ui[@]}")"
   return 0
 }
+
+# Cargo keeps every unit graph it ever built: drop the workspace's stale ones so target/ stays bounded.
+prune() { cargo xtask prune-target >&2 || say "prune-target failed; target/ keeps its stale units"; }
 
 # run <base> <scenario…|full> -- <nextest args…>; runs every invocation, fails if any failed.
 run() {
@@ -223,6 +216,7 @@ run() {
     say "cargo $line $*"
     cargo $line "$@" || status=$?
   done 3< <(invocations "${sel[@]}")
+  prune
   return $status
 }
 
@@ -248,7 +242,7 @@ remote_full() {
   say "remote: $(tr '\n' ';' <<<"$lines")"
   cmd="s=0"
   while IFS= read -r line; do cmd+="; cargo $line$(printf ' %q' "$@") || s=1"; done <<<"$lines"
-  "$nd" run "$cmd; exit \$s" >"$root/target/e2e-remote.log" 2>&1 &
+  "$nd" run "$cmd; cargo xtask prune-target; exit \$s" >"$root/target/e2e-remote.log" 2>&1 &
   r=$!
   say "remote log: target/e2e-remote.log"
   # shellcheck disable=SC2086
@@ -305,7 +299,8 @@ case $cmd in
     q=$(printf ' %q' "$@")
     "$root/scripts/remote-host.sh" run "s=0
       cargo nextest run -p hyprlayer-e2e --run-ignored only \
-        -E 'binary_id(hyprlayer-e2e::remote_*) | test(=remote_server_memory) | binary_id(hyprlayer-e2e::ssh_sign_in) | binary_id(hyprlayer-e2e::remote_login_shell)'$q || s=1
+        --test e2e -E 'test(/^remote_/) | test(=server_memory::remote_server_memory) | test(/^ssh_sign_in::/)'$q || s=1
+      cargo xtask prune-target
       exit \$s"
     ;;
   check) load_map && say "$map: ${#globs[@]} paths, all tracked" ;;

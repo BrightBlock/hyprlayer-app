@@ -42,6 +42,13 @@ After merging main into a branch, rerun only the compile gate and the scenarios 
 (verify-hyprlayer) drive only what the builder didn't capture; validators reuse the builder's parity captures.
 Only one heavy job (full E2E, the container tier, TLC) runs at a time per host, across all agents.
 A new scenario, or one that starts covering a new area, adds its lines to `affected.toml`.
+The scenarios build into two test binaries, `e2e` and `e2e_gpui` (GPUI feature): each `tests/<scenario>.rs` is a
+`mod <scenario>;` line in `tests/e2e.rs` or `tests/e2e_gpui.rs` (`cargo xtask lint` checks each is in exactly one), so
+its tests are named `<scenario>::<test>`: select one with `cargo nextest run -p hyprlayer-e2e --test e2e -E
+'test(/^<scenario>::/)'`. Test builds (`[profile.test]`) keep line tables for the workspace's crates only, so a
+debugger or backtrace in a test shows no file:line inside dependencies. Cargo never removes a unit graph it built
+before: the gate and `scripts/e2e.sh` end with `cargo xtask prune-target`, which keeps the two newest units of each
+workspace crate.
 
 **The test hosts.** Remote work goes to the Linux and Windows test hosts named in the untracked
 `~/.config/hyprlayer-dev/hosts.env` (copy `scripts/hosts.env.example`; `scripts/hosts.sh` loads it, and the environment wins).
@@ -61,7 +68,9 @@ tracked and unignored files, pruning the rest except the host's own `target/`.
 here). The test host's codex login is a free plan, so `HYPRLAYER_CODEX_MODEL` defaults to one it allows.
 
 TLA+ runs only when its skill's trigger files are touched, and each `verify-*/check.sh` runs TLC on the Linux test host
-(`.claude/skills/tlc.sh`; `TLC_HOST=local` runs it on the Mac). nextest defaults to 8 threads (`-j` overrides).
+(`.claude/skills/tlc.sh`; `TLC_HOST=local` runs it on the Mac). nextest defaults to 8 threads (`-j` overrides): nextest's
+`-j` is test threads, not build jobs, which are `--build-jobs` or `CARGO_BUILD_JOBS`; the gate sets
+`CARGO_BUILD_JOBS` to half the cores unless it is set.
 
 Every Rust build compiles `crates/ghostty-vt`, whose build script needs Zig 0.16.0:
 `mise install` reads the pin in `mise.toml`, or set `ZIG` to the binary. The scripts that build Rust put the pinned
