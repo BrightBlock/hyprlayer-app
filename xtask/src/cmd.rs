@@ -20,6 +20,7 @@ pub fn dry_run() -> bool {
 
 /// One external command. `read` and `status` always run (they only look); `run` changes something, so a dry
 /// run prints it instead.
+#[derive(Clone)]
 pub struct Cmd {
     program: String,
     args: Vec<OsString>,
@@ -97,6 +98,28 @@ impl Cmd {
     pub fn forward_signals(mut self) -> Self {
         self.forward = true;
         self
+    }
+
+    pub fn program(&self) -> &str {
+        &self.program
+    }
+
+    pub fn words(&self) -> Vec<String> {
+        self.args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    pub fn with_args<I, S>(&self, args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<OsString>,
+    {
+        Self {
+            args: args.into_iter().map(Into::into).collect(),
+            ..self.clone()
+        }
     }
 
     /// The command line as a person would type it, with secrets masked.
@@ -371,6 +394,38 @@ impl Cmd {
             self.spawn_output(Stdio::inherit(), Stdio::inherit())?
                 .status,
         ))
+    }
+
+    pub fn code_lines(&self, mut on_line: impl FnMut(&str)) -> Result<i32> {
+        use std::io::BufRead;
+        if dry_run() {
+            println!("  \x1b[2mwould run: {}\x1b[0m", self.display());
+            return Ok(0);
+        }
+        let mut cmd = self.command();
+        cmd.stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .stdin(Stdio::inherit());
+        let spawned = match self.forward {
+            true => crate::cleanup::spawn_forwarded(&mut cmd),
+            false => cmd.spawn(),
+        };
+        let mut child = spawned.with_context(|| format!("could not start `{}`", self.display()))?;
+        let pid = child.id();
+        if let Some(stdout) = child.stdout.take() {
+            std::io::BufReader::new(stdout)
+                .split(b'\n')
+                .map_while(std::io::Result::ok)
+                .for_each(|line| on_line(&String::from_utf8_lossy(&line)));
+        }
+        let code = child
+            .wait()
+            .map(exit_code)
+            .with_context(|| format!("`{}` did not finish", self.display()));
+        if self.forward {
+            crate::cleanup::reaped(pid, *code.as_ref().unwrap_or(&1));
+        }
+        code
     }
 
     pub fn code_logged(&self, log: &std::fs::File) -> Result<i32> {

@@ -147,14 +147,15 @@ fn build(root: &Path, key: &str) -> Result<Option<i32>> {
             key,
         ])
         .read()?;
-    let code = Cmd::new("cargo")
-        .args(["build", "-q", "-p", BIN, "--bin", BIN, "--manifest-path"])
-        .arg(src.join("Cargo.toml"))
-        .arg("--target-dir")
-        .arg(cache.join("target"))
-        .dir(root)
-        .forward_signals()
-        .code()?;
+    let code = crate::prune::step(
+        &Cmd::new("cargo")
+            .args(["build", "-q", "-p", BIN, "--bin", BIN, "--manifest-path"])
+            .arg(src.join("Cargo.toml"))
+            .env("CARGO_TARGET_DIR", cache.join("target"))
+            .dir(root)
+            .forward_signals(),
+    )?;
+    crate::prune::after_dir(&cache.join("target"));
     if code != 0 {
         return Ok(Some(code));
     }

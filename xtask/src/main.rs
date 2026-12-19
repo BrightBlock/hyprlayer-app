@@ -22,6 +22,7 @@ mod macos;
 mod names;
 mod notes;
 mod preflight;
+mod prune;
 mod publish;
 mod release;
 mod retract;
@@ -86,6 +87,13 @@ cargo xtask [--dry-run] <command>
   check-comments [--base <rev>] [--root <repo>]
       Fails on each comment line the branch adds to a Rust file since its merge-base with origin/main (or
       since <rev>) that no `// WHY:`, `// SAFETY:` or tool-directive marker justifies (AGENTS.md \"Comments\").
+  prune-target [--target-dir <dir>]
+      Removes from the cargo build dir (default: the one cargo resolves here) each unit no recorded step uses any
+      more, each crate's incremental dirs past the newest max(4, its units in use) and an hour old, and each
+      unit's .rcgu.o files none of its artifacts names. The gate and `cargo xtask e2e` run it after their steps.
+  prune-target --run -- cargo <args…>
+      Runs one cargo step with its JSON messages on and records the units they name, pass or fail, in
+      <build-dir>/hl-prune.json; exits with the step's code.
   check-server-compat [--root <repo>]
       Fails when the app calls an RPC that MIN_SERVER_VERSION's server lacks or has with another signature.
   changelog-entry <version> --since <tag> [--promote] [--headless] [--root <repo>]
@@ -122,6 +130,10 @@ fn main() -> ExitCode {
                 e2e::select::say(format!("{err:#}"));
                 Ok(1)
             }),
+        Some("prune-target") => repo_root().and_then(|root| {
+            cmd::set_dry_run(dry);
+            prune::cli(&root, &rest[1..])
+        }),
         _ => run(raw).map(|()| 0),
     };
     cleanup::yield_to_signal();
