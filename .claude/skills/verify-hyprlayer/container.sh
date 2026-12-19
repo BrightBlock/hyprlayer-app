@@ -74,7 +74,7 @@ build() {
 hypr_rule() {
   [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl > /dev/null || return 0
   if [ "$2" = on ]; then
-    hyprctl eval "hl.window_rule({ name = \"$1\", match = { class = \"^Hyprlayer-Debug-$1\$\" }, workspace = \"name:$1 silent\", no_initial_focus = true, render_unfocused = true })" > /dev/null
+    hyprctl eval "hl.window_rule({ name = \"$1\", match = { class = \"^Hyprlayer-Debug-$1\$\" }, workspace = \"${HL_VERIFY_WORKSPACE:-2} silent\", no_initial_focus = true, render_unfocused = true })" > /dev/null
   else
     hyprctl eval "hl.window_rule({ name = \"$1\", enabled = false })" > /dev/null
   fi

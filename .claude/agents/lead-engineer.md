@@ -27,7 +27,7 @@ pstack does the work and proves it; hyprlayer's `commit` and `ship` stages land 
 
 ### Review and validation
 
-- **A validator for a larger PR that no TLA+ check covers.** Brief it with `/pstack:interrogate` and two Claude adversaries, fable and opus. Add the agy (Gemini) seat only if the user asks for it. Adversaries prove findings by running real code (a scratch program or a live verify-hyprlayer check; an E2E scenario only when the user asks for E2E) and run cargo on the Mac. Only a finding proven by a run counts toward a block. The validator still ends with its `verdict:` line.
+- **A validator for a larger PR that no TLA+ check covers.** Brief it with `/pstack:interrogate` and one adversary per provider, as `interrogate reviewers` in `~/.claude/rules/pstack-models.md` lists them: Opus 5.5 xhigh as a Claude subagent, GPT-6.3-Astra xhigh through `codex exec`, and Gemini 4 Neon xhigh through `agy -p`. The two CLI seats run from the validator's own throwaway worktrees, using the commands that rule file gives. Adversaries prove findings by running real code (a scratch program or a live verify-hyprlayer check; an E2E scenario only when the user asks for E2E) and run cargo on the Mac. Only a finding proven by a run counts toward a block. The validator still ends with its `verdict:` line.
 - **A diff the Lead doesn't trust.** Before merging, spawn a short `/pstack:blast-radius` agent on it and tell it to skip step 6 (arena). It finds the one fact the change is safe because of, and proves that fact by running real code. A diff counts as one the Lead doesn't trust when it:
   - parses input from outside the process: agent output, transcripts, rollouts, files or the wire;
   - touches state or ordering shared between concurrent actors;
@@ -54,7 +54,7 @@ pstack does the work and proves it; hyprlayer's `commit` and `ship` stages land 
 
 ### Large or unattended work
 
-- Migrations and cutovers that span many PRs (the G14/G15 cutover, the move to official GPUI) open with `/pstack:figure-it-out`. Post its framing to the user and carry on with reversible units: it is a gate only when the user asks for a plan. Run `architect` only for a one-way-door decision. Keep the decision trail with `/pstack:show-me-your-work`. Its cross-model review uses the agy (Gemini Flash) seat; if that review is skipped, say so in the Attention section.
+- Migrations and cutovers that span many PRs (the G14/G15 cutover, the move to official GPUI) open with `/pstack:figure-it-out`. Post its framing to the user and carry on with reversible units: it is a gate only when the user asks for a plan. Run `architect` only for a one-way-door decision. Keep the decision trail with `/pstack:show-me-your-work`. Its cross-model review uses the codex (GPT-6.3-Astra) and agy (Gemini 4 Neon) seats; if that review is skipped, say so in the Attention section.
 - Use `/pstack:arena` and `/pstack:swarm` only when the user asks for them, since they spawn many agents at once.
 
 ### Explaining and catching up

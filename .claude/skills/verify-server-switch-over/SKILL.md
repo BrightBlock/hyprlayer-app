@@ -43,7 +43,7 @@ and `BadPassesVersion`, whether that binary still answers `--version`:
 
 | Constant | When `TRUE` | Where the code does it |
 |---|---|---|
-| `AtomicIdleStop` | The server refuses an update's stop while an agent is in progress. | `shutdown_when_idle` (dispatch.rs:2730) closes the request gate (`Admission::close`, admission.rs:55), reads `idle_for_swap` (models swap.rs:24) and stops only if idle; the auto-update calls it (`shut_down`, hosts mod.rs:1136; a host's `stop --if-idle`, provision.rs:167). A server without `idle_shutdown` is stopped as before. |
+| `AtomicIdleStop` | The server refuses an update's stop while an agent is in progress. | `shutdown_when_idle` (dispatch.rs:2760) closes the request gate (`Admission::close`, admission.rs:55), reads `idle_for_swap` (models swap.rs:24) and stops only if idle; the auto-update calls it (`shut_down`, hosts mod.rs:1136; a host's `stop --if-idle`, provision.rs:167). A server without `idle_shutdown` is stopped as before. |
 | `IdleCountsShells` | A running script or plain shell holds an update too. | Not done: the user's call (finding 5). |
 | `SpawnNewest` | An update records the version it installs before it stops the server, and a desktop that finds no server starts the recorded target when it is newer than its own. | `record_local_swap` (supervisor.rs:1289) or `stop_script`'s record (provision.rs:158); `swap_record::start` (swap_record.rs:91) from `server_to_start` (supervisor.rs:1231) and `ssh_relay_connect` (supervisor.rs:669). |
 | `Rollback` | A target that cannot start brings back the version it replaced and is not tried again. On this machine the update also runs its own server with `--version` first and stops nothing when that fails. | `mark_failed` in `start_own` (supervisor.rs:1648) and `provision::mark_failed` (supervisor.rs:807); `swap_record::may_update` (swap_record.rs:106) in `update_when_idle` (update.rs:223); `preflight_local_swap` (supervisor.rs:1401). |
@@ -279,7 +279,7 @@ failing without the mechanism that keeps it.
 A change to any of these files since the sync commit may move the model:
 
 ```sh
-git diff --stat f3de2861d23e1671af4b5c23021049bd8b4fe085 -- \
+git diff --stat 49f66af266b42c1e08985eb88a2994e3e8208c75 -- \
   crates/hyprlayer-desktop/src/features/hosts/mod.rs \
   crates/hyprlayer-desktop/src/features/hosts/update.rs \
   crates/hyprlayer-models/src/swap.rs \
@@ -305,4 +305,4 @@ git diff --stat f3de2861d23e1671af4b5c23021049bd8b4fe085 -- \
 4. Move the sync commit forward only after confirming the model still describes the code
    at the new commit.
 
-Last confirmed against: `f3de2861d23e1671af4b5c23021049bd8b4fe085`.
+Last confirmed against: `49f66af266b42c1e08985eb88a2994e3e8208c75`.

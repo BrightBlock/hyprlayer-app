@@ -1,6 +1,53 @@
 {
   "versions": [
     {
+      "version": "0.11.0-rc.2.1",
+      "date": "2026-12-19",
+      "summary": "This release folds runs of tool calls into one counted row in the chat and shows chat images as thumbnails until you open them. It also moves thoughts sync status onto the Library tile and reports a refused push as a sync failure.",
+      "headline": "Tool runs fold into",
+      "accent": "one live row.",
+      "improvements": [
+        "Fold runs of consecutive tool calls into one expandable row, such as \"Ran 3 commands, read 2 files\", with edits and writes kept as their own cards",
+        "Count tool runs up live while they work, such as \"Running 3 shell commands…\", and settle to past tense when done",
+        "Show images you attach and images from tool results as thumbnails until you open them, reachable with Tab and opened with Enter or Space",
+        "Show thoughts sync on the Library tile with a badge and a card offering Sync now, Retry sync and Open Library, instead of in the status bar",
+        "Report a thoughts push the remote refuses as a sync failure, with a remedy that fits the cause",
+        "Show the same sync failure on the Library page and the Library tile, with a Retry sync button on the page",
+        "Step a new agent tab's mode with Shift-Tab from the composer, keeping focus there",
+        "Let the Lead use skills named in project rules, with the slash command on the first line of a brief",
+        "Have the Lead land work through a commit or ship agent instead of the agent that made the change"
+      ],
+      "fixes": [
+        "Return focus to the image thumbnail that opened the full-size view when you close it",
+        "Keep background-task updates from splitting a folded tool run into several rows",
+        "Let Shift-Tab move focus back on a started session's page",
+        "Keep the Library tile from opening and closing the Library when you press Enter or Space",
+        "Keep the Library sync card inside the window and reachable by keyboard",
+        "Keep a terminal agent's multi-line step on one line in the agents strip",
+        "Keep the first project tile's hover ring from being clipped on the rail",
+        "Spell Organization in the project icon choice"
+      ],
+      "notes": [
+        "Fold runs of consecutive tool calls into one expandable row, such as \"Ran 3 commands, read 2 files\", with edits and writes kept as their own cards",
+        "Count tool runs up live while they work, such as \"Running 3 shell commands…\", and settle to past tense when done",
+        "Show images you attach and images from tool results as thumbnails until you open them, reachable with Tab and opened with Enter or Space",
+        "Show thoughts sync on the Library tile with a badge and a card offering Sync now, Retry sync and Open Library, instead of in the status bar",
+        "Report a thoughts push the remote refuses as a sync failure, with a remedy that fits the cause",
+        "Show the same sync failure on the Library page and the Library tile, with a Retry sync button on the page",
+        "Step a new agent tab's mode with Shift-Tab from the composer, keeping focus there",
+        "Let the Lead use skills named in project rules, with the slash command on the first line of a brief",
+        "Have the Lead land work through a commit or ship agent instead of the agent that made the change",
+        "Return focus to the image thumbnail that opened the full-size view when you close it",
+        "Keep background-task updates from splitting a folded tool run into several rows",
+        "Let Shift-Tab move focus back on a started session's page",
+        "Keep the Library tile from opening and closing the Library when you press Enter or Space",
+        "Keep the Library sync card inside the window and reachable by keyboard",
+        "Keep a terminal agent's multi-line step on one line in the agents strip",
+        "Keep the first project tile's hover ring from being clipped on the rail",
+        "Spell Organization in the project icon choice"
+      ]
+    },
+    {
       "version": "0.11.0-rc.2",
       "date": "2026-12-18",
       "summary": "This release lets you choose each project's icon: the organization's avatar, letters on a color, a glyph or your own image. Projects from the same owner now get badges that tell them apart, and controls in light mode get a fill you can see.",

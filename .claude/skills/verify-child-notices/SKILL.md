@@ -275,7 +275,7 @@ live run (`NoWaitedNotice` was added for it). All are fixed in the code. Finding
 Run this from the repo root:
 
 ```sh
-git diff --stat f3de2861d23e1671af4b5c23021049bd8b4fe085 -- \
+git diff --stat 49f66af266b42c1e08985eb88a2994e3e8208c75 -- \
   crates/hyprlayer-core/src/runtime/agent_control/notices.rs \
   crates/hyprlayer-core/src/runtime/agent_control/wake.rs \
   crates/hyprlayer-core/src/runtime/agent_control/spawn.rs \
@@ -310,7 +310,7 @@ spawner (`session_spawner`'s `hearer`, through leads.rs `lead_heir`).
 |---|---|
 | `StartTurn`, `HaltSend` (`Open`) | forwarder.rs `open_turn` :1313 (`turn_since`), then `announce_revision` :1403 (`working: true`, `closed_turn: None`) |
 | `EndTurn`, `IdleCommit` | `handle_event_inner` reads `closed_turn` (`turn_started_at`, :1138) before `close_turn` :1347, then the persist and `announce_revision` (`working: false`). An idle commit (lapsed reservations, `release_reservation`) carries `closed_turn: None`. The actor answers `rev_state` only between events, so this is one step to `is_idle` |
-| `HaltBegin` | `AgentControlService::cut`, notices.rs:1344: `halting` :1328 (is the caller the spawner, as `session_spawner` resolves it through `hearer`? forget its relays). Callers: dispatch.rs:1838 (`interrupt_session`), :1863 (`kill_session`), spawn.rs:501 (`send_message` with interrupt, after its own `is_idle`; an idle child gets only `halting`, :510) |
+| `HaltBegin` | `AgentControlService::cut`, notices.rs:1344: `halting` :1328 (is the caller the spawner, as `session_spawner` resolves it through `hearer`? forget its relays). Callers: dispatch.rs:1868 (`interrupt_session`), :1893 (`kill_session`), spawn.rs:501 (`send_message` with interrupt, after its own `is_idle`; an idle child gets only `halting`, :510) |
 | `HaltStamp` | `Old` only: the former `halting` stamped `now_ms()` after `is_idle` |
 | `HaltAct` | `sessions.interrupt_marking`/`kill_marking` (service.rs:680, :709) → `SessionActors::cut` (sessions/mod.rs:290) → `Control::Cut` → `ActorState::cut` (forwarder.rs:1319): `turn_started_at`, then `on_cut` (`ChildNotices::halt`, notices.rs:268, the spawner only), then `driver.interrupt()` or `driver.kill()`, in one step. A kill's Exited event commits a `working: false` revision with the closed turn, then `SessionLifecycle` Killed (`lifecycle_for` :1674) |
 | `HaltSettle`, `HaltSend` | spawn.rs:503–508 (poll `is_idle` up to `INTERRUPT_SETTLE`), then the message is sent |
@@ -343,7 +343,7 @@ spawner (`session_spawner`'s `hearer`, through leads.rs `lead_heir`).
 | `RelayToUser` | the spawner's AskUserQuestion with `metadata.source = relay:<child>` (claude/driver.rs:497, `question_source`) |
 | `CheckRelayQuestion` | the worker reads the spawner's `SessionLifecycle` AwaitingQuestion (forwarder.rs emits one per `QuestionAsk`) → `on_event` → `withdraw_dead_relays` |
 | `UserAnswers`, `AnswerLands` | `answering`, notices.rs:1381 (`take_relay`; on error `put_back`, `settle_relays`, and `read_settles` and `end_told` for `PromptAnswered`); callers prompts.rs:340 (`answer_session`), :390 (a PTY screen prompt), :416 (a PTY ask its hook holds, `answer_held`) |
-| `TabClose` | dispatch.rs:1878 → `withdraw_relays`, notices.rs:1359 (`forget` only if it answered a question) |
+| `TabClose` | dispatch.rs:1908 → `withdraw_relays`, notices.rs:1359 (`forget` only if it answered a question) |
 | `Restart` | runtime/mod.rs:774: both processes die with their ask and question; `relayed`, `settled`, `noticed`, `watched` are memory |
 
 Granularity: an action is one step only where the code makes it one. That
@@ -469,4 +469,4 @@ action, re-run, and say what you changed.
    forward only after you have read the covered code at the new commit and
    confirmed the models describe it.
 
-Last confirmed against: `f3de2861d23e1671af4b5c23021049bd8b4fe085`.
+Last confirmed against: `49f66af266b42c1e08985eb88a2994e3e8208c75`.

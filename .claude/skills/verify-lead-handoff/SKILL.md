@@ -131,7 +131,7 @@ Paths are under `crates/hyprlayer-core/src/` unless they name another crate.
 | `Crash`, `RestartWake` | `settle_stale_sessions`, `store/sessions.rs:828`; `check` and `wake_one`, `runtime/sessions/wake.rs:159`, `:197` |
 | `ChangeSetting` | `set_lead_harness`, `leads.rs:137`, or the global harness it falls back to |
 | `RestartLead`; (no action) the reload | `restart_lead`, `leads.rs:471`, under `lock_lead` (`:472`) and the row's op lock, for the Lead that sits only (`:484`). An exited row resumes on its own engine whatever the setting says (`resume_exited_lead` `:438`; the launch clears person_stopped and resends its held reports), which `RestartLead` models, under `Resumes`. A running row relaunches in place (`SessionService::restart_lead`, `sessions/service.rs:395`), as does a send that finds the rules changed (`live_on_current_settings`, `:297`), under its op lock and the Lead lock every send to a Lead holds (`send_session_message`, `message_lead`, the notice `Waiter`'s `wait_out_lead_switch`): a stutter step when it comes back, `LeadExits` when its launch fails. |
-| `PersonStops`, `LeadExits` | `stop_by_person`, `sessions/service.rs:718`; `kill_session`, `hyprlayer-server/src/dispatch.rs:1863` |
+| `PersonStops`, `LeadExits` | `stop_by_person`, `sessions/service.rs:718`; `kill_session`, `hyprlayer-server/src/dispatch.rs:1893` |
 | `Archive` | `set_archived`, `sessions/service.rs:876`, for a person (dispatch) or an agent (MCP `archive_agent`). A starting row is working (`store/sessions.rs:391`) and a running Lead is refused (`:884`). |
 | `LeadSpawns` | `hold_lead_seat`, `leads.rs:513` (`:527`) |
 | `Heir`, `Hearer` | `lead_heir`, `leads.rs:605`, over `lead_seat` (`:620`): the `lead_replacement`; else none for the Lead that sits or a running row; else the Lead that sits. `Hearer` follows a forwarded notice (`forward_to`, `runtime/agent_control/wake.rs:1027`), whose own `Waiter` asks `lead_heir` again: at most two hops. |
@@ -169,7 +169,7 @@ Paths are under `crates/hyprlayer-core/src/` unless they name another crate.
 Run this from the repo root and read anything it lists against the table above:
 
 ```sh
-git diff --stat f3de2861d23e1671af4b5c23021049bd8b4fe085 -- \
+git diff --stat 49f66af266b42c1e08985eb88a2994e3e8208c75 -- \
   crates/hyprlayer-core/src/runtime/agent_control/leads.rs \
   crates/hyprlayer-core/src/runtime/agent_control/wake.rs \
   crates/hyprlayer-core/src/runtime/agent_control/spawn.rs \
@@ -194,4 +194,4 @@ git diff --stat f3de2861d23e1671af4b5c23021049bd8b4fe085 -- \
 4. Move the commit in the `git diff` above and the line below forward only once
    the model describes the code at the new commit.
 
-Last confirmed against: `f3de2861d23e1671af4b5c23021049bd8b4fe085`.
+Last confirmed against: `49f66af266b42c1e08985eb88a2994e3e8208c75`.

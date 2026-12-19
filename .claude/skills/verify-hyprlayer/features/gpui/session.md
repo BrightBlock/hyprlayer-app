@@ -36,6 +36,13 @@ Start a session from the UI (an Agent tab, then type and Enter), or with `$C rpc
 - **Visual.** Rows don't overlap. Code blocks scroll sideways and don't widen the pane. Text is crisp at 2x.
 - **Reach.** here.
 
+## Folded tool runs (#551, #555, #559)
+- **Drive.** Write `<gc>/script` with stream-json lines, one assistant `tool_use` then one user `tool_result` per call: two `Bash` calls, a `system` `task_notification` line between a call and its result, then a `Read`, then the reply text (the shape `crates/hyprlayer-e2e/tests/gpui_transcript.rs` builds). Send a message. The header's `<gid>#toggle` is not tracked, and `click row:<gid>` lands on the row's centre, which misses the header once a thumbnail sits under it: take `row:<gid>`'s bounds from `find` and click the header line with `{"op":"drag","from":{"x":<x+44>,"y":<y+9>}}` (no `to`: a press and release in place). The same point folds it again. An `Edit`, `Write`, `MultiEdit` or `NotebookEdit` call, a question, a subagent or a skill breaks the run.
+  - Live tail: control `queue` (one `sleep 600` Bash, held) and send once. The stub can't hold a tail of two or more calls.
+- **Pass.** `state.session.rows` has one `kind:"group"` row whose id is its first call's and whose `text` is `"<label> (<n> rows)"`: `Ran 2 shell commands, read 1 file (3 rows)`. Parts follow the order each kind first appeared, and a shell call always reads "shell commands". A lone call is a group of 1. The task notification doesn't split the run. With `queue` the group reads `Running 1 shell command… (1 rows)` with `running:true`. Under `ask` the asked Bash is a group of 1, forced open while the card waits. `row:<gid>`'s height from `find` grows when it opens (128 to 357 logical px for three calls and an image) and comes back when it folds. There is no open or closed field in `state`.
+- **Visual.** One row with a spinner while live, the counted label, "N failed" with an error mark when a call failed, and a chevron. Open, the calls list under it. Collapsed, a `Read` image shows as a thumbnail under the header.
+- **Reach.** here.
+
 ## Permission card
 - **Drive.** Control `ask`, send, then `click permission:perm-<turn>:allow|session|deny`.
 - **Pass.** `state.session.pendingPermission` goes from set to `null`, and the turn ends with `counter is n`. After `session`, the next Bash runs with no card.
@@ -70,7 +77,8 @@ Start a session from the UI (an Agent tab, then type and Enter), or with `$C rpc
 ## Composer, `/` menu and mode
 - **Drive.**
   - The `/` menu: type `/`, then `escape`, `enter`, or `composer:suggestion:<n>`. `/model`, `/effort` and `/permissions` open the status bar's menu. `/vim` is refused.
-  - Mode, before the start: `composer:mode`, then `composer:mode:<stage>` (`general|research|plan|implement|validate`). The tab badge `tab-mode:<tab>:<stage>` in `ids` names the mode; the composer dump has no stage, only `modeCursor` while the menu is open.
+  - Mode, before the start: `composer:mode`, then `composer:mode:<stage>` (`general|research|plan|implement|validate`). The tab badge `tab-mode:<tab>:<stage>` in `ids` names the mode, and so does the composer dump's `stage` (`state.shell.tabs…view.composer.stage` on an unstarted tab); `modeCursor` is there while the menu is open.
+  - Shift-Tab, before the start (#563): with `composer:input` focused, `key shift-tab` steps the mode general → research → plan → implement → validate and wraps. Each answer has `handled:true` and focus stays in the composer. On a started session's page the stage cycle lets Shift-Tab through and GPUI's focus-back takes it (`handled:true`): from `composer:input`, one `key shift-tab` then `key enter` opens the nearest thumbnail above (#560).
   - Mode after the start (#528): `composer:mode` still opens the menu, read-only, with the footer `composer:mode:locked`. A row click changes nothing.
   - Mode tooltip (#528): hover another id, then `hover composer:mode` and wait about 1 s.
   - Clear: `composer:clear` or `ctrl-shift-k`. On a live session, confirm with `clear-context-confirm`.
@@ -78,7 +86,7 @@ Start a session from the UI (an Agent tab, then type and Enter), or with `$C rpc
   - The menu: `composer.menu` is `{kind, query, active, rows}`, and the controls open `state.shell.controls.open`.
   - `/vim`: `composer.error` is `/vim only works in the Claude Code terminal UI.`
   - Clear: gives a new session, or an unstarted one.
-  - Mode: after the pick, `tab-mode:<tab>:<stage>` follows it. Started: `composer:mode:locked` is painted, and after `composer:mode:plan` then `escape` the badge is unchanged.
+  - Mode: after the pick, `tab-mode:<tab>:<stage>` follows it. After Shift-Tab presses the badge and `composer.stage` follow each press, a `type` still lands in `composer.text`, and `state.shell.workstream.stage` settles on the last stage about 500 ms after the last press. Started: `composer:mode:locked` is painted, and after `composer:mode:plan` then `escape` the badge is unchanged.
   - Tooltip: one `tooltip:<Label>. <purpose>. <rules>` id, before and after the start. A claude General chat reads `tooltip:General. Open chat outside the spec flow. Asks before edits and commands`; Research reads `tooltip:Research. Maps how the code works today into a research doc. Edits files; asks before commands; never pushes`. The rules follow the harness: codex's sandbox, and OpenCode's own permission settings.
 - **Visual.** The menu floats above the box, and its rows aren't clipped by the transcript. The clear dialog is size Md. The mode menu is 288 px wide with a purpose line under each mode; started, the other modes are greyed and the footer reads "A chat keeps its mode once it starts. Start a new chat to switch." The tooltip has a bold label, the purpose, then the rules muted.
 - **Reach.** here. Another harness's rules string needs codex or opencode (shared).
@@ -92,17 +100,18 @@ Start a session from the UI (an Agent tab, then type and Enter), or with `$C rpc
   - Docs: `attach_workstream_doc` adds `doc-chip:<path>`, removed with `doc-detach:<path>`.
 - **Pass.** `composer.attachments` (`[{path, name, kind}]`, under `state.shell.tabs…view.composer` on an unstarted tab), `composer.docs` and `composer.library.rows[].attached`.
   - Images (#535): a pasted image is stored as `<worktree>/.hyprlayer/attachments/<8hex>-pasted-image.png`, a dropped one as `<8hex>-<its name>`, both `kind: "image"`. A PNG or JPEG paints the tray thumbnail `attachment-thumb:<stored path>`; a GIF or WebP gets an icon.
-  - Sent: the user row reads `… [N attached]`. One image paints `image:<row>:<stored>#preview`, two or more `gallery:<row>` with a `#thumb` each, and `session.images[]` has each stored path `shown` at its own size.
+  - Sent: the user row reads `… [N attached]`. Since #556 a sent row paints `gallery:<row>` and one `image:<row>:<stored>#thumb` per image (about 96 px tall), whatever the count, and `gallery:<row>#toggle` only with two or more, and `session.images[]` has each stored path `shown` at its own size.
 - **Visual.** A 22 px thumbnail at the start of each tray chip. Each chip (`composer:attachment:<n>`) ends in its own remove button (`composer:attachment:<n>:remove`).
 - **Reach.** here: the stub takes images too. A real claude reading them is shared.
 
 ## Images in the transcript (#535)
 - **Drive.** Make a reply name an image: the stub's `script` with an assistant line such as `Here: ![s](/abs/shot.png)`, or ask a real claude to repeat an absolute path. A path is picked up as an absolute bare path, a markdown image (relative allowed), or a finished `Read` of an image file; not inside a code fence or a URL. Extensions png, jpg, jpeg, gif, webp. A path with spaces needs quotes or a `Screenshot `/`CleanShot `-style name.
-  - Card: `image:<row>:<path>`, its `#toggle` (minimise), `#preview` (opens the lightbox) and `#external` (Open externally, under record).
-  - Gallery (two or more paths in a row): `gallery:<row>`, `gallery:<row>#toggle`, and `image:<row>:<path>#thumb` per image.
+  - Card, for one image an assistant reply names: `image:<row>:<path>`, its `#toggle` (minimise), `#preview` (opens the lightbox) and `#external` (Open externally, under record).
+  - Thumbnails (#556), for user rows, tool results and two or more paths in a reply: `gallery:<owner>` and `image:<owner>:<path>#thumb` per image; `gallery:<owner>#toggle` only with two or more. A finished `Read` of an image is owned by its folded run's id while the run is collapsed, and by the call's own row while it is open. A `Read` image a reply also names shows once, in the reply.
   - Lightbox: `image-lightbox`, `image-lightbox-prev|next` (more than one image), `image-lightbox-external`; `key left|right` step, `escape` closes.
-- **Pass.** `state.session.images[]` is `{path, state: shown|failed|loading, width, height, reason, label, fullFailure, minimized, cached}` for each path near the view; `imageLightbox` is `{index, count}` or `null`; `imageStrips["gallery:<row>"]` has `{scrolled, overflow}`; `imageCache` (also top-level `state.imageCache`) has `{bytes, budget, peak, entries, pinned, evicted, refused, multiFrame}`. A path the session never named reads `unreferenced`.
-- **Visual.** A card's preview fits 560×320 at the image's ratio and is never scaled up. Gallery thumbnails are 96 px tall. The lightbox is size X4.
+  - Keyboard (#556, #558, #560): `key tab` reaches the thumbnails, and `key enter` or `key space` on a focused one opens the lightbox: the thumbnail handles key-down itself, which the bridge's key-down-only `key` reaches. `escape` returns focus to the thumbnail that opened it, so `key shift-tab` then `key enter` opens the one before.
+- **Pass.** After a click or Enter on a `#thumb`, `imageLightbox` is `{index:<its position>, count}`; after `escape` it is `null` and the focus is back on that thumbnail. `state.session.images[]` is `{path, state: shown|failed|loading, width, height, reason, label, fullFailure, minimized, cached}` for each path near the view; `imageLightbox` is `{index, count}` or `null`; `imageStrips["gallery:<row>"]` has `{scrolled, overflow}`; `imageCache` (also top-level `state.imageCache`) has `{bytes, budget, peak, entries, pinned, evicted, refused, multiFrame}`. A path the session never named reads `unreferenced`.
+- **Visual.** A card's preview fits 560×320 at the image's ratio and is never scaled up. Thumbnails are 96 px tall. The lightbox is size X4.
 - **Reach.** here. `crates/hyprlayer-e2e/tests/gpui_session_images.rs` is the scenario.
 
 ## Image failure chips (#535)
@@ -119,7 +128,7 @@ Start a session from the UI (an Agent tab, then type and Enter), or with `$C rpc
   1. `{"op":"quit"}`, relaunch the client, open the workstream and `key ctrl-home`.
   2. `kill -9` the server's own pid and serve it again; wait for `connected`.
   3. Quit and relaunch the client again, so its image cache is empty and the new server must serve the images from the session log.
-- **Pass.** After each step, `state.session.id` is the same, the sent row's `gallery:<row>` (or `#preview`) is painted, and every stored path in `session.images` is `shown`. The log carries them in `UserMessage.attachments`; `sent_docs` is in memory only.
+- **Pass.** After each step, `state.session.id` is the same, the sent row's `gallery:<row>` is painted, and every stored path in `session.images` is `shown`. The log carries them in `UserMessage.attachments`; `sent_docs` is in memory only.
 - **Reach.** here, in socket mode: SKILL.md has the server kill and `serve`.
 
 ## History, drafts and kept unsent
@@ -138,7 +147,7 @@ Start a session from the UI (an Agent tab, then type and Enter), or with `$C rpc
 ## Activity, background tasks and the subagent drawer
 - **Drive.** Control `ask` leaves a Task running. Click `composer:background`, `drawer:row:<n>` and `drawer:minimize`.
   - The drawer: `drawer:strip` expands it, `drawer:minimize` folds it, `drawer:row:<n>` opens a child's tab or toggles a run's detail (`drawer:detail:<n>`), and `drawer:answer:<n>` shows on a row that needs you.
-- **Pass.** `composer.activity`, `composer.background` (labels), and `composer.drawer`, absent while it has no rows: `{expanded, agents:"N agent(s)", needsYou, ticker:"<title> · <step>", rows:[{title, workstream, harness, step, ask, open, timed}]}`. `rows[].workstream` names a child's workstream when it isn't the drawer's own.
+- **Pass.** `composer.activity`, `composer.background` (labels), and `composer.drawer`, absent while it has no rows: `{expanded, agents:"N agent(s)", needsYou, ticker:"<title> · <step>", rows:[{title, workstream, harness, step, ask, open, timed}]}`. `rows[].workstream` names a child's workstream when it isn't the drawer's own. A terminal child's `step` is its activity on one line, whitespace collapsed (#553), while `list_pty_agents` keeps the raw `activity` with its newlines.
 - **Visual.** The background list is a 288 px float. The drawer sits above the composer without covering the send button: its bottom is at or above `composer:input`'s top.
 - **Reach.** here. The Lead's copy is [board-lead.md](board-lead.md#lead-chat-agent-drawer-531).
 
