@@ -467,13 +467,13 @@ fn install_linux(layout: &Layout, commit: &Commit, version: Option<String>) -> R
 }
 
 #[cfg(unix)]
-fn symlink(target: &Path, link: &Path) -> Result<()> {
+pub fn symlink(target: &Path, link: &Path) -> Result<()> {
     std::os::unix::fs::symlink(target, link)
         .with_context(|| format!("cannot link {}", link.display()))
 }
 
 #[cfg(not(unix))]
-fn symlink(_: &Path, _: &Path) -> Result<()> {
+pub fn symlink(_: &Path, _: &Path) -> Result<()> {
     bail!("the Linux install links its launcher on a Unix host")
 }
 

@@ -125,10 +125,6 @@ const EXPECTED_IGNORED: &[&str] = &[
     "hyprlayer-e2e::e2e ssh_sign_in::ssh_sign_in",
 ];
 
-/// The real-CLI driver and prompt smokes (scripts/smoke.sh) and Linux's screen baseline stay out; nextest can't
-/// filter on #[ignore]. The GPUI scenarios run on their own after the server's.
-const GATE_FILTER: &str = "not (test(/^claude_driver_smoke::/) | test(/^codex_driver_smoke::/) | test(/^opencode_driver_smoke::/) | test(/^pty_prompt_smoke::/) | test(=shared_terminal_screen::baseline::shared_terminal_screen_baseline))";
-
 /// One timed step.
 fn step(cmd: Cmd) -> Result<()> {
     let what = cmd.display();
@@ -272,6 +268,7 @@ pub fn here(root: &Path) -> Result<()> {
     // --no-fail-fast whatever the profile: a tier stopped at its first failure hides the rest until the next run.
     // nextest refuses it alongside --no-run, so the build step goes without.
     let nextest = |extra: &[&str]| build(&[&["--no-fail-fast"], extra].concat());
+    let gate_filter = crate::e2e::select::gate_filter();
     let gate = [
         "--test",
         "e2e",
@@ -280,22 +277,22 @@ pub fn here(root: &Path) -> Result<()> {
         "--run-ignored",
         "all",
         "-E",
-        GATE_FILTER,
+        &gate_filter,
     ];
     step(build(&[&gate[..], &["--no-run"]].concat()))?;
     if !dry_run() {
-        let ignored = matching(root, &jobs, &["--run-ignored", "only", "-E", GATE_FILTER])?;
+        let ignored = matching(root, &jobs, &["--run-ignored", "only", "-E", &gate_filter])?;
         if ignored != EXPECTED_IGNORED {
             bail!(
-                "the gate filter admits a different set of ignored tests:\n{}\nupdate GATE_FILTER or EXPECTED_IGNORED in xtask/src/gate.rs",
+                "the gate filter admits a different set of ignored tests:\n{}\nupdate gate_filter in xtask/src/e2e/select.rs or EXPECTED_IGNORED in xtask/src/gate.rs",
                 ignored.join("\n")
             );
         }
         // WHY: it excludes whole scenario modules, so a test added to one without #[ignore] would silently skip the gate.
-        let dropped = matching(root, &jobs, &["-E", &format!("not ({GATE_FILTER})")])?;
+        let dropped = matching(root, &jobs, &["-E", &format!("not ({gate_filter})")])?;
         if !dropped.is_empty() {
             bail!(
-                "the gate filter drops tests that aren't ignored:\n{}\nnarrow GATE_FILTER in xtask/src/gate.rs",
+                "the gate filter drops tests that aren't ignored:\n{}\nnarrow gate_filter in xtask/src/e2e/select.rs",
                 dropped.join("\n")
             );
         }
@@ -459,7 +456,7 @@ impl TestHost {
         })
     }
 
-    fn with_tree(mut self, root: &Path) -> Self {
+    pub fn with_tree(mut self, root: &Path) -> Self {
         self.tree = format!(
             "hl-src/{}",
             root.file_name().unwrap_or_default().to_string_lossy()
@@ -591,15 +588,30 @@ impl TestHost {
     /// the synced scripts/zig.sh's hl_toolchain, which finds them when the session's PATH has no mise, and
     /// fails naming what it could not find. Under bash whatever the login shell: base64 passes any shell intact.
     pub fn run_in(&self, tree: &str, command: &str) -> Result<()> {
+        self.script_in(tree, command).run()
+    }
+
+    pub fn script_in(&self, tree: &str, command: &str) -> Cmd {
         let script = format!(
             "cd '{tree}' || exit 1\n. scripts/zig.sh && hl_toolchain \"$PWD\" || exit 1\n{command}\n"
         );
-        self.ssh(false)
-            .arg(format!(
-                "bash -c \"$(echo {} | base64 -d)\"",
-                base64_of(&script)
-            ))
-            .run()
+        self.ssh(false).arg(format!(
+            "bash -c \"$(echo {} | base64 -d)\"",
+            base64_of(&script)
+        ))
+    }
+
+    pub fn fetch(&self, path: &str, dest: &str, extra: &[&str]) -> Result<i32> {
+        let shell_ssh = std::iter::once("ssh".to_string())
+            .chain(Self::ssh_options(true))
+            .collect::<Vec<_>>()
+            .join(" ");
+        Cmd::new("rsync")
+            .args(["-a", "-e", &shell_ssh])
+            .args(extra)
+            .arg(format!("{}:{}/{path}", self.dest, self.tree))
+            .arg(dest)
+            .code()
     }
 }
 

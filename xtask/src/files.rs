@@ -61,6 +61,20 @@ pub fn utc_now() -> String {
     )
 }
 
+#[cfg(unix)]
+pub fn private_dir(path: &Path) -> Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(path)
+        .with_context(|| format!("cannot make {}", path.display()))
+}
+
+#[cfg(not(unix))]
+pub fn private_dir(path: &Path) -> Result<()> {
+    std::fs::create_dir(path).with_context(|| format!("cannot make {}", path.display()))
+}
+
 pub fn free_gb(path: &Path) -> Option<u64> {
     crate::cmd::Cmd::new("df")
         .arg("-Pk")

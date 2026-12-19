@@ -658,7 +658,7 @@ fn check_gate(ctx: &Ctx) -> Check {
                         }
                     ),
                     format!(
-                        "to have the release skip it, run `cargo xtask gate` here at {short} first: only a pass it records counts (`gate --here` and e2e.sh record none)"
+                        "to have the release skip it, run `cargo xtask gate` here at {short} first: only a pass it records counts (`gate --here` and `cargo xtask e2e` record none)"
                     ),
                 ),
                 Err(e) => fail(

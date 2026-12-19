@@ -1,4 +1,4 @@
-# Path glob → the scenarios a change there can reach. `scripts/e2e.sh affected` reads it.
+# Path glob → the scenarios a change there can reach. `cargo xtask e2e affected` reads it.
 # `*` crosses `/`. A path takes the union of every line it matches; a path no line matches runs the
 # full tier, so leave a path out rather than guess. `[]` means no scenario covers it. `@name` names a
 # group line. Never start a glob with `*`: it would catch files the server embeds.
@@ -130,7 +130,7 @@
 "crates/hyprlayer-client/src/editors.rs" = ["@window"]
 "crates/hyprlayer-client/src/update/*" = ["gpui_updates"]
 # hyprlayer-e2e harness. lib, sandbox, server, journey, cli_assets and flows reach nearly every scenario, so
-# they stay unmapped (full), as does Cargo.toml. e2e.sh reads tests/e2e.rs and tests/e2e_gpui.rs itself: a `mod` line
+# they stay unmapped (full), as does Cargo.toml. `cargo xtask e2e` reads tests/e2e.rs and tests/e2e_gpui.rs itself: a `mod` line
 # a change adds there runs that scenario, and any other change to them runs the full tier.
 "crates/hyprlayer-e2e/src/desktop.rs" = ["@window", "gpui_hosts"]
 "crates/hyprlayer-e2e/fixtures/transcript-showcase.jsonl" = ["gpui_transcript"]
@@ -169,14 +169,12 @@
 "scripts/test-server-compat.sh" = []
 "scripts/builders/*" = []
 "scripts/zoomable-px.mjs" = []
-"scripts/e2e.sh" = []
 "scripts/zig.sh" = []
 "scripts/remote-host.sh" = []
 "scripts/remote-host-prune.py" = []
 "scripts/sweep-target-volumes.sh" = []
 "scripts/vendor-zig-pkg.sh" = []
 "xtask/*" = []
-"scripts/smoke.sh" = []
 "vendor/zig-pkg/*" = []
 "crates/hyprlayer-e2e/affected.toml" = []
 "docs/*" = []

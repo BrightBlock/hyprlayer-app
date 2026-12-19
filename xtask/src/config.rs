@@ -158,6 +158,21 @@ pub fn child_env() -> Vec<(String, OsString)> {
         .collect()
 }
 
+pub fn load_hosts() {
+    let hosts = env("HL_HOSTS_ENV").map(PathBuf::from).unwrap_or_else(|| {
+        env("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home().join(".config"))
+            .join("hyprlayer-dev/hosts.env")
+    });
+    if let Ok(text) = std::fs::read_to_string(hosts) {
+        parse_env(&text)
+            .into_iter()
+            .filter(|(k, _)| k.starts_with("HL_") && env(k).is_none())
+            .for_each(|(k, v)| set_env(&k, v));
+    }
+}
+
 impl Config {
     pub fn new(root: &Path) -> Self {
         let xdg = |var: &str, fallback: &str| {
@@ -182,19 +197,7 @@ impl Config {
     }
 
     pub fn load_env(&self) -> Result<()> {
-        // The test hosts, as scripts/hosts.sh loads them, so the checks can name them.
-        let hosts = env("HL_HOSTS_ENV").map(PathBuf::from).unwrap_or_else(|| {
-            env("XDG_CONFIG_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home().join(".config"))
-                .join("hyprlayer-dev/hosts.env")
-        });
-        if let Ok(text) = std::fs::read_to_string(hosts) {
-            parse_env(&text)
-                .into_iter()
-                .filter(|(k, _)| k.starts_with("HL_") && env(k).is_none())
-                .for_each(|(k, v)| set_env(&k, v));
-        }
+        load_hosts();
         let file = self.dir.join("release.env");
         if let Ok(text) = std::fs::read_to_string(&file) {
             check_private(&file)?;

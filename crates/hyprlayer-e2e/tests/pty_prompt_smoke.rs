@@ -55,32 +55,32 @@ const AGY: Engine = Engine {
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "real claude with a login; run by scripts/smoke.sh prompts"]
+#[ignore = "real claude with a login; run by cargo xtask e2e smoke prompts"]
 async fn claude_prompts() {
     smoke(&CLAUDE).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "real codex with a login; run by scripts/smoke.sh prompts"]
+#[ignore = "real codex with a login; run by cargo xtask e2e smoke prompts"]
 async fn codex_prompts() {
     smoke(&CODEX).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "real opencode on a free model; run by scripts/smoke.sh prompts"]
+#[ignore = "real opencode on a free model; run by cargo xtask e2e smoke prompts"]
 async fn opencode_prompts() {
     smoke(&OPENCODE).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "real agy with a login; run by scripts/smoke.sh prompts"]
+#[ignore = "real agy with a login; run by cargo xtask e2e smoke prompts"]
 async fn antigravity_prompts() {
     smoke(&AGY).await;
 }
 
 async fn smoke(engine: &Engine) {
     let home = std::env::var("HYPRLAYER_SMOKE_HOME")
-        .expect("HYPRLAYER_SMOKE_HOME: run it with scripts/smoke.sh prompts");
+        .expect("HYPRLAYER_SMOKE_HOME: run it with cargo xtask e2e smoke prompts");
     let sandbox = Sandbox::new();
     goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let wrapper = install(&sandbox, engine.binary, &wrapper(engine, &home));

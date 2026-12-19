@@ -338,6 +338,20 @@ impl Cmd {
         Ok(())
     }
 
+    pub fn code(&self) -> Result<i32> {
+        Ok(exit_code(
+            self.spawn_output(Stdio::inherit(), Stdio::inherit())?
+                .status,
+        ))
+    }
+
+    pub fn code_logged(&self, log: &std::fs::File) -> Result<i32> {
+        Ok(exit_code(
+            self.spawn_output(log.try_clone()?.into(), log.try_clone()?.into())?
+                .status,
+        ))
+    }
+
     /// As `run`, in a dry run too: a step that only builds or checks something local.
     pub fn run_always(&self) -> Result<()> {
         let out = self.spawn_output(Stdio::inherit(), Stdio::inherit())?;
@@ -346,6 +360,20 @@ impl Cmd {
         }
         Ok(())
     }
+}
+
+#[cfg(unix)]
+fn exit_code(status: std::process::ExitStatus) -> i32 {
+    use std::os::unix::process::ExitStatusExt;
+    status
+        .code()
+        .or_else(|| status.signal().map(|s| 128 + s))
+        .unwrap_or(1)
+}
+
+#[cfg(not(unix))]
+fn exit_code(status: std::process::ExitStatus) -> i32 {
+    status.code().unwrap_or(1)
 }
 
 /// Whether `program` is on PATH.
