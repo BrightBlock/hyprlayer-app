@@ -20,6 +20,7 @@ pub fn dry_run() -> bool {
 
 /// One external command. `read` and `status` always run (they only look); `run` changes something, so a dry
 /// run prints it instead.
+#[derive(Clone)]
 pub struct Cmd {
     program: String,
     args: Vec<OsString>,
@@ -97,6 +98,37 @@ impl Cmd {
     pub fn forward_signals(mut self) -> Self {
         self.forward = true;
         self
+    }
+
+    pub fn program(&self) -> &str {
+        &self.program
+    }
+
+    pub fn words(&self) -> Vec<String> {
+        self.args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    pub fn with_args<I, S>(&self, args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<OsString>,
+    {
+        Self {
+            args: args.into_iter().map(Into::into).collect(),
+            ..self.clone()
+        }
+    }
+
+    fn would_run(&self) {
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stdout(),
+            "  \x1b[2mwould run: {}\x1b[0m",
+            self.display()
+        );
     }
 
     /// The command line as a person would type it, with secrets masked.
@@ -268,7 +300,7 @@ impl Cmd {
     /// Runs it with its output shown, failing on a non-zero exit. A dry run prints it instead.
     pub fn run(&self) -> Result<()> {
         if dry_run() {
-            println!("  \x1b[2mwould run: {}\x1b[0m", self.display());
+            self.would_run();
             return Ok(());
         }
         self.run_always()
@@ -277,7 +309,7 @@ impl Cmd {
     /// As `run` with its output kept back, and shown only when it fails: `docker build --quiet`.
     pub fn run_quiet(&self) -> Result<()> {
         if dry_run() {
-            println!("  \x1b[2mwould run: {}\x1b[0m", self.display());
+            self.would_run();
             return Ok(());
         }
         self.read().map(drop)
@@ -288,7 +320,7 @@ impl Cmd {
     pub fn run_tee(&self, report: Option<&Path>) -> (Result<()>, String) {
         use std::io::{Read, Write};
         if dry_run() {
-            println!("  \x1b[2mwould run: {}\x1b[0m", self.display());
+            self.would_run();
             return (Ok(()), String::new());
         }
         let mut cmd = self.command();
@@ -352,7 +384,7 @@ impl Cmd {
     /// As `run`, with stdout and stderr appended to `log` instead of shown.
     pub fn run_logged(&self, log: &std::fs::File) -> Result<()> {
         if dry_run() {
-            println!("  \x1b[2mwould run: {}\x1b[0m", self.display());
+            self.would_run();
             return Ok(());
         }
         let out = self.spawn_output(log.try_clone()?.into(), log.try_clone()?.into())?;
@@ -364,7 +396,7 @@ impl Cmd {
 
     pub fn code(&self) -> Result<i32> {
         if dry_run() {
-            println!("  \x1b[2mwould run: {}\x1b[0m", self.display());
+            self.would_run();
             return Ok(0);
         }
         Ok(exit_code(
@@ -373,9 +405,41 @@ impl Cmd {
         ))
     }
 
+    pub fn code_lines(&self, mut on_line: impl FnMut(&str)) -> Result<i32> {
+        use std::io::BufRead;
+        if dry_run() {
+            self.would_run();
+            return Ok(0);
+        }
+        let mut cmd = self.command();
+        cmd.stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .stdin(Stdio::inherit());
+        let spawned = match self.forward {
+            true => crate::cleanup::spawn_forwarded(&mut cmd),
+            false => cmd.spawn(),
+        };
+        let mut child = spawned.with_context(|| format!("could not start `{}`", self.display()))?;
+        let pid = child.id();
+        if let Some(stdout) = child.stdout.take() {
+            std::io::BufReader::new(stdout)
+                .split(b'\n')
+                .map_while(std::io::Result::ok)
+                .for_each(|line| on_line(&String::from_utf8_lossy(&line)));
+        }
+        let code = child
+            .wait()
+            .map(exit_code)
+            .with_context(|| format!("`{}` did not finish", self.display()));
+        if self.forward {
+            crate::cleanup::reaped(pid, *code.as_ref().unwrap_or(&1));
+        }
+        code
+    }
+
     pub fn code_logged(&self, log: &std::fs::File) -> Result<i32> {
         if dry_run() {
-            println!("  \x1b[2mwould run: {}\x1b[0m", self.display());
+            self.would_run();
             return Ok(0);
         }
         Ok(exit_code(

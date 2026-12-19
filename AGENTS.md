@@ -48,6 +48,16 @@ its tests are named `<scenario>::<test>`: select one with `cargo nextest run -p 
 'test(/^<scenario>::/)'`, or a GPUI one with `cargo nextest run -p hyprlayer-e2e --features gpui --test e2e_gpui -E
 'test(/^<scenario>::/)'`. Test builds (`[profile.test]`) keep line tables for the workspace's crates only, so a
 debugger or backtrace in a test shows no file:line inside dependencies.
+Cargo never removes a unit (`<profile>/build/<pkg>/<hash>/`) it built, and does not touch one it reuses, so
+`cargo xtask gate` and `cargo xtask e2e` (on the test host too) run each cargo step through `cargo xtask prune-target`:
+it reads cargo's JSON messages and records the units the step used, pass or fail, in `<build-dir>/hl-prune.json`, and
+ends with a prune. A unit goes once each step that used it has since built in full without it, or has not run for 14
+days; units no recorded step used stay. Of each crate's incremental dirs per profile it keeps the newest four, or as
+many as its units in use, and any touched in the last hour; on macOS it also removes the `.rcgu.o` files no artifact
+of their unit names, which `split-debuginfo=unpacked` leaves behind on each rebuild. It changes nothing while a cargo
+build holds the dir or a recorded step (its build or its test run) holds `hl-prune.active`, and an unreadable
+`hl-prune.json` stops it until that file is removed. A cargo or nextest typed by hand, outside xtask, holds no
+`hl-prune.active`, so a prune can remove what it is running.
 
 **The test hosts.** Remote work goes to the Linux and Windows test hosts named in the untracked
 `~/.config/hyprlayer-dev/hosts.env` (copy `scripts/hosts.env.example`; `scripts/hosts.sh` loads it, and the environment wins).

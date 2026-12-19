@@ -180,11 +180,14 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
             }
             false => None,
         };
-        return Cmd::new(&command[0])
-            .args(&command[1..])
-            .dir(root)
-            .forward_signals()
-            .code();
+        let code = crate::prune::step(
+            &Cmd::new(&command[0])
+                .args(&command[1..])
+                .dir(root)
+                .forward_signals(),
+        );
+        crate::prune::after(root);
+        return code;
     }
     let remote = match prompts {
         true => format!(
@@ -206,7 +209,10 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
             .into_iter()
             .filter_map(|(k, v)| v.map(|v| format!(" {k}={}", quoted(&[v]))))
             .collect();
-            format!("{SHIMS}{exports} && {}", quoted(&command))
+            format!(
+                "{SHIMS}{exports} && {{ cargo xtask prune-target --run -- {}; s=$?; cargo xtask prune-target; exit $s; }}",
+                quoted(&command)
+            )
         }
     };
     super::remote::run(root, &remote)

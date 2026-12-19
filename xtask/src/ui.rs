@@ -1,21 +1,26 @@
 //! The release's output: one style for every step, and timed phases with a summary at the end.
 
+use std::io::Write;
 use std::time::Instant;
 
 pub fn say(msg: impl AsRef<str>) {
-    println!("\x1b[1;36m→ {}\x1b[0m", msg.as_ref());
+    let _ = writeln!(std::io::stdout(), "\x1b[1;36m→ {}\x1b[0m", msg.as_ref());
 }
 
 pub fn ok(msg: impl AsRef<str>) {
-    println!("\x1b[1;32m✓ {}\x1b[0m", msg.as_ref());
+    let _ = writeln!(std::io::stdout(), "\x1b[1;32m✓ {}\x1b[0m", msg.as_ref());
+}
+
+pub fn say_plain(line: impl AsRef<str>) {
+    let _ = writeln!(std::io::stdout(), "{}", line.as_ref());
 }
 
 pub fn warn(msg: impl AsRef<str>) {
-    eprintln!("\x1b[1;33m! {}\x1b[0m", msg.as_ref());
+    let _ = writeln!(std::io::stderr(), "\x1b[1;33m! {}\x1b[0m", msg.as_ref());
 }
 
 pub fn fail(msg: impl AsRef<str>) {
-    eprintln!("\x1b[1;31m✗ {}\x1b[0m", msg.as_ref());
+    let _ = writeln!(std::io::stderr(), "\x1b[1;31m✗ {}\x1b[0m", msg.as_ref());
 }
 
 /// Each phase's name and seconds, in order; `begin` ends the one before.
@@ -53,12 +58,21 @@ impl Timer {
             .max()
             .unwrap_or(0)
             .max(5);
-        println!("\nPhases:");
-        self.done
-            .iter()
-            .for_each(|(name, secs)| println!("  {name:<width$} {:>8}", format_secs(*secs)));
+        let _ = writeln!(std::io::stdout(), "\nPhases:");
+        self.done.iter().for_each(|(name, secs)| {
+            let _ = writeln!(
+                std::io::stdout(),
+                "  {name:<width$} {:>8}",
+                format_secs(*secs)
+            );
+        });
         let total: u64 = self.done.iter().map(|(_, s)| s).sum();
-        println!("  {:<width$} {:>8}", "total", format_secs(total));
+        let _ = writeln!(
+            std::io::stdout(),
+            "  {:<width$} {:>8}",
+            "total",
+            format_secs(total)
+        );
         if let (true, Some(name)) = (failed, stopped) {
             fail(format!("stopped in \"{name}\""));
         }

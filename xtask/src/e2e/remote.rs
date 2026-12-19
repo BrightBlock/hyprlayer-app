@@ -6,7 +6,7 @@ use anyhow::Result;
 use regex::Regex;
 use std::path::Path;
 
-const END: &str = "[ $m = 1 ] || { echo \"e2e: the -E filter matches no test on the test host\" >&2; s=4; }\nexit $s";
+const END: &str = "cargo xtask prune-target || true\n[ $m = 1 ] || { echo \"e2e: the -E filter matches no test on the test host\" >&2; s=4; }\nexit $s";
 const LOG: &str = "target/e2e-remote.log";
 
 fn step(leg: &Leg, user: &UserArgs) -> String {
@@ -15,7 +15,7 @@ fn step(leg: &Leg, user: &UserArgs) -> String {
         false => "[ $r = 4 ]",
     };
     format!(
-        "if {}; then m=1; else r=$?; {empty} || {{ s=1; m=1; }}; fi",
+        "if cargo xtask prune-target --run -- {}; then m=1; else r=$?; {empty} || {{ s=1; m=1; }}; fi",
         quoted(&leg.command(user))
     )
 }

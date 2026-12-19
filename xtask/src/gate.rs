@@ -129,8 +129,14 @@ const EXPECTED_IGNORED: &[&str] = &[
 fn step(cmd: Cmd) -> Result<()> {
     let what = cmd.display();
     let start = Instant::now();
-    cmd.run()?;
-    println!("  ⏱ {what}: {}s", start.elapsed().as_secs());
+    let code = match cmd.words().first().map(String::as_str) {
+        Some("fmt") => cmd.code()?,
+        _ => crate::prune::step(&cmd)?,
+    };
+    if code != 0 {
+        bail!("`{what}` failed (exit {code})");
+    }
+    ui::say_plain(format!("  ⏱ {what}: {}s", start.elapsed().as_secs()));
     Ok(())
 }
 
@@ -185,6 +191,12 @@ pub fn here(root: &Path) -> Result<()> {
         }
         false => Some(GateLock::take()?),
     };
+    let gated = steps(root);
+    crate::prune::after(root);
+    gated
+}
+
+fn steps(root: &Path) -> Result<()> {
     crate::zig::setup(root)?;
     let jobs = build_jobs();
     let cargo = |args: &[&str]| {

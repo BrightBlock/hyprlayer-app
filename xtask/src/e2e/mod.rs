@@ -121,15 +121,16 @@ fn run_legs(
         |(status, matched), leg| -> Result<(i32, bool)> {
             let command = leg.command(&user);
             say(quoted(&command));
-            let rc = Cmd::new(&command[0])
-                .args(&command[1..])
-                .dir(root)
-                .forward_signals()
-                .code()
-                .unwrap_or_else(|e| {
-                    say(format!("{e:#}"));
-                    127
-                });
+            let rc = crate::prune::step(
+                &Cmd::new(&command[0])
+                    .args(&command[1..])
+                    .dir(root)
+                    .forward_signals(),
+            )
+            .unwrap_or_else(|e| {
+                say(format!("{e:#}"));
+                127
+            });
             Ok(match rc == 4 && !user.filters.is_empty() {
                 true => {
                     say(format!("the -E filter matches no test in {}", leg.binary()));
@@ -139,6 +140,7 @@ fn run_legs(
             })
         },
     )?;
+    crate::prune::after(root);
     match matched {
         true => Ok((status, true)),
         false => {
