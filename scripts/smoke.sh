@@ -15,14 +15,13 @@ case ${1:-} in
 esac
 mode=$1
 shift
-# Each smoke is a module of the e2e binary: every filter is scoped to `<smoke>::`, and no filter runs the whole module.
-filters=()
-for a in "$@"; do [[ $a == -* ]] && filters+=("$a") || filters+=("$test::$a"); done
-((${#filters[@]})) || filters=("$test::")
-cmd="cargo test -p hyprlayer-e2e --test e2e --$(printf ' %q' "${filters[@]}") --ignored"
+# As scripts/e2e.sh selects a scenario: a filterset on its module. nextest reads cargo test's filters and flags
+# after --, and a test must match both, so a filter matches anywhere in a name within that smoke.
+cmd="cargo nextest run -p hyprlayer-e2e --test e2e -E 'test(/^$test::/)'"
 if [[ $mode == prompts ]]; then
-  cmd="$cmd --test-threads=1 --nocapture"
+  cmd="$cmd --test-threads 1 --no-capture"
 fi
+cmd="$cmd --$(printf ' %q' "$@") --ignored"
 
 # A HOME holding only the CLIs' logins, so their transcripts, trust lists and history stay out of the real one.
 smoke_home() {

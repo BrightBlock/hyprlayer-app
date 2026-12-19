@@ -24,11 +24,18 @@ Set-Location "$Root\src"; git checkout -q $Branch; git pull -q --ff-only "$Root\
 cargo build -p hyprlayer-server --bin hyprlayer-server -p hyprlayer-desktop --bin hyprlayer-native 2>&1 | Select-Object -Last 3 | % { "$_" }
 "build rc=$LASTEXITCODE"
 $env:HYPRLAYER_E2E_SERVER_BIN = "$Root\target\debug\hyprlayer-server.exe"
-cargo test -p hyprlayer-e2e --features gpui --no-fail-fast ($Tests | % { "--test", $_ }) 2>&1 | % { "$_" }
-"gpui rc=$LASTEXITCODE"
+# Each scenario is a module of e2e_gpui or e2e: one process per scenario, as its own test binary had.
+function Scenarios($features, $binary, $names) {
+  $rc = 0
+  foreach ($t in $names) {
+    cargo test -p hyprlayer-e2e @features --test $binary -- "${t}::" 2>&1 | % { "$_" }
+    if ($LASTEXITCODE -ne 0) { $rc = $LASTEXITCODE }
+  }
+  $rc
+}
+"gpui rc=$(Scenarios @("--features", "gpui") "e2e_gpui" $Tests)"
 if ($CoreTests) {
-  cargo test -p hyprlayer-e2e --no-fail-fast ($CoreTests | % { "--test", $_ }) 2>&1 | % { "$_" }
-  "core rc=$LASTEXITCODE"
+  "core rc=$(Scenarios @() "e2e" $CoreTests)"
 }
 # The checkout has CRLF goldens (core.autocrlf), the reports LF. .NET resolves relative paths against the process cwd, so stay absolute.
 foreach ($t in $Tests + $CoreTests) {

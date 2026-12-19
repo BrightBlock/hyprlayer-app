@@ -11,7 +11,7 @@
 #   scripts/e2e.sh check         # every line of affected.toml names a tracked file and real tests (cargo xtask lint)
 #   scripts/e2e.sh server        # resolve (or build) the shared server and print its path
 # Scenario names and SHA dirs never hold whitespace, so word splitting them is safe.
-# shellcheck disable=SC2045,SC2046,SC2207
+# shellcheck disable=SC2045,SC2046,SC2206,SC2207
 set -euo pipefail
 
 self=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
@@ -85,9 +85,17 @@ golden_owner() {
 # The scenarios a test binary's root (tests/e2e.rs, tests/e2e_gpui.rs) declares, one `mod` line each.
 root_mods() { sed -nE 's/^mod ([a-z0-9_]+);.*/\1/p'; }
 
-# A root's added `mod` lines run those scenarios.
+# A root's added `mod` lines run those scenarios; any other change to it (a cfg, a removed mod) runs the full tier.
 root_tests() {
-  comm -13 <(git show "$1:$2" 2>/dev/null | root_mods | sort) <(root_mods <"$2" | sort)
+  local was others='^mod [a-z0-9_]+;'
+  was=$(git show "$1:$2" 2>/dev/null) || { root_mods <"$2"; return; }
+  if [[ $(grep -vE "$others" <<<"$was") != "$(grep -vE "$others" "$2")" ||
+    -n $(comm -23 <(root_mods <<<"$was" | sort) <(root_mods <"$2" | sort)) ]]; then
+    say "$2 changed beyond added mod lines"
+    echo full
+    return
+  fi
+  comm -13 <(root_mods <<<"$was" | sort) <(root_mods <"$2" | sort)
 }
 
 gpui_tests() { root_mods <"$e2e/tests/e2e_gpui.rs"; }
@@ -181,40 +189,88 @@ shared_server() {
 }
 
 # A filterset admitting the named scenarios: each is a module of its binary, so its tests are `<scenario>::…`.
-scenarios() { printf "%s" "-E test(/^($(tr ' ' '|' <<<"$*"))::/)"; }
+scenarios() { printf 'test(/^(%s)::/)' "$(tr ' ' '|' <<<"$*")"; }
 
-# One nextest invocation per line: plain scenarios skip compiling the GPUI crates.
+# One nextest invocation per line, `<args>\t<filterset>`: plain scenarios skip compiling the GPUI crates.
 invocations() {
   local -a gpui=($(gpui_tests)) plain=() ui=()
   local t base="nextest run -p hyprlayer-e2e"
   if [[ $1 == full ]]; then
-    echo "$base --test e2e"
-    echo "$base --features gpui --test e2e_gpui"
+    printf '%s\t\n' "$base --test e2e" "$base --features gpui --test e2e_gpui"
     return 0
   fi
   for t in "$@"; do
     if [[ " ${gpui[*]} " == *" $t "* ]]; then ui+=("$t"); else plain+=("$t"); fi
   done
-  ((${#plain[@]})) && echo "$base --test e2e $(scenarios "${plain[@]}")"
-  ((${#ui[@]})) && echo "$base --features gpui --test e2e_gpui $(scenarios "${ui[@]}")"
+  ((${#plain[@]})) && printf '%s\t%s\n' "$base --test e2e" "$(scenarios "${plain[@]}")"
+  ((${#ui[@]})) && printf '%s\t%s\n' "$base --features gpui --test e2e_gpui" "$(scenarios "${ui[@]}")"
   return 0
 }
 
-# Cargo keeps every unit graph it ever built: drop the workspace's stale ones so target/ stays bounded.
+# The caller's nextest args, with its -E filtersets apart: nextest ORs several -E, so they would widen a selection.
+user_filters=() user_args=()
+split_args() {
+  user_filters=() user_args=()
+  while (($#)); do
+    case $1 in
+      -E | --filterset | --filter-expr) user_filters+=("$2"); shift 2 ;;
+      -E=* | --filterset=* | --filter-expr=*) user_filters+=("${1#*=}"); shift ;;
+      *) user_args+=("$1"); shift ;;
+    esac
+  done
+}
+
+# The one filterset for a selection: the caller's -E filtersets, ORed among themselves, narrow it.
+filterset() {
+  local user=
+  ((${#user_filters[@]})) && user=$(printf ' | (%s)' "${user_filters[@]}") && user=${user:3}
+  if [[ -n $1 && -n $user ]]; then echo "($1) & ($user)"; else echo "$1$user"; fi
+}
+
+# A command line as it would be typed, quoted where the shell needs it.
+quoted() {
+  local a out=()
+  for a; do
+    if [[ $a =~ ^[A-Za-z0-9_./=:@,+-]+$ ]]; then out+=("$a"); else out+=("'${a//\'/\'\\\'\'}'"); fi
+  done
+  echo "${out[*]}"
+}
+
+# Each step's cargo JSON messages go to prune-target, which then knows which units the step still uses. Not
+# under --no-capture, where the tests' stdout is nextest's.
+messages() { echo "${CARGO_TARGET_DIR:-$root/target}/hl-prune-$1.jsonl"; }
+records() { [[ " $* " != *" --no-capture "* && " $* " != *" --nocapture "* ]]; }
+record() { cargo xtask prune-target --record "$1" >&2 || say "prune-target could not record $1"; }
+
+# Cargo keeps every unit graph it ever built: drop the ones no step uses any more so target/ stays bounded.
 prune() { cargo xtask prune-target >&2 || say "prune-target failed; target/ keeps its stale units"; }
 
 # run <base> <scenario…|full> -- <nextest args…>; runs every invocation, fails if any failed.
 run() {
-  local base=$1 bin line status=0
+  local base=$1 bin line f step status=0
   shift
-  local -a sel=()
+  local -a sel=() cmd
   while [[ $# -gt 0 && $1 != -- ]]; do sel+=("$1"); shift; done
   [[ ${1:-} == -- ]] && shift
+  split_args "$@"
   bin=$(shared_server "$base")
   [[ -n $bin ]] && export HYPRLAYER_E2E_SERVER_BIN=$bin
-  while IFS= read -r line <&3; do
-    say "cargo $line $*"
-    cargo $line "$@" || status=$?
+  mkdir -p "${CARGO_TARGET_DIR:-$root/target}"
+  while IFS=$'\t' read -r line f <&3; do
+    f=$(filterset "$f")
+    cmd=(cargo $line)
+    [[ -n $f ]] && cmd+=(-E "$f")
+    cmd+=(${user_args[@]+"${user_args[@]}"})
+    ((${#user_filters[@]})) && cmd+=(--no-tests=warn)
+    say "$(quoted "${cmd[@]}")"
+    step=e2e.sh-${line##* }
+    if ! records "${cmd[@]}"; then
+      "${cmd[@]}" || status=$?
+    elif "${cmd[@]}" --cargo-message-format json-render-diagnostics >"$(messages "$step")"; then
+      record "$step"
+    else
+      status=$?
+    fi
   done 3< <(invocations "${sel[@]}")
   prune
   return $status
@@ -238,10 +294,11 @@ sys.exit(read(sys.argv[1]) != read(sys.argv[2]))' "$1" "$2"
 remote_full() {
   local base=$1 nd=$root/scripts/remote-host.sh lines line cmd status=0 remote=0 r g
   shift
-  lines=$(invocations full)
+  lines=$(invocations full | cut -f1)
   say "remote: $(tr '\n' ';' <<<"$lines")"
   cmd="s=0"
-  while IFS= read -r line; do cmd+="; cargo $line$(printf ' %q' "$@") || s=1"; done <<<"$lines"
+  # shellcheck disable=SC2086 # the invocation is words
+  while IFS= read -r line; do cmd+="; $(remote_step "e2e.sh-${line##* }" $line "$@")"; done <<<"$lines"
   "$nd" run "$cmd; cargo xtask prune-target; exit \$s" >"$root/target/e2e-remote.log" 2>&1 &
   r=$!
   say "remote log: target/e2e-remote.log"
@@ -258,6 +315,16 @@ remote_full() {
   tail -n 40 "$root/target/e2e-remote.log" | grep -E '^ *(Summary|FAIL|SIGSEGV|TIMEOUT)' >&2 || true
   ((remote == 0)) || { say "The remote run failed; see target/e2e-remote.log"; status=1; }
   return $status
+}
+
+# A step for a shell on the test host, setting s=1 when it fails and recording its units when it passes.
+remote_step() {
+  local step=$1 line
+  shift
+  line="cargo$(printf ' %q' "$@")"
+  records "$@" || { echo "$line || s=1"; return; }
+  echo "if $line --cargo-message-format json-render-diagnostics >\"\${CARGO_TARGET_DIR:-target}/hl-prune-$step.jsonl\";" \
+    "then cargo xtask prune-target --record $step; else s=1; fi"
 }
 
 selection() {
@@ -292,14 +359,21 @@ case $cmd in
     sel=$(selection "$b")
     [[ -z $sel ]] && { say "no scenario covers this branch's changes"; exit 0; }
     echo "$sel"
-    invocations $sel | sed 's/^/cargo /' >&2
+    split_args "$@"
+    invocations $sel | while IFS=$'\t' read -r line f; do
+      f=$(filterset "$f")
+      cmd=(cargo $line)
+      [[ -n $f ]] && cmd+=(-E "$f")
+      quoted "${cmd[@]}" ${user_args[@]+"${user_args[@]}"} >&2
+    done
     ;;
   containers)
     # .config/nextest.toml's docker group: the remote_* scenarios, ssh_sign_in and remote_login_shell.
-    q=$(printf ' %q' "$@")
+    split_args "$@"
+    f=$(filterset 'test(/^remote_/) | test(=server_memory::remote_server_memory) | test(/^ssh_sign_in::/)')
     "$root/scripts/remote-host.sh" run "s=0
-      cargo nextest run -p hyprlayer-e2e --run-ignored only \
-        --test e2e -E 'test(/^remote_/) | test(=server_memory::remote_server_memory) | test(/^ssh_sign_in::/)'$q || s=1
+      $(remote_step e2e.sh-containers nextest run -p hyprlayer-e2e --run-ignored only --test e2e -E "$f" \
+        ${user_args[@]+"${user_args[@]}"})
       cargo xtask prune-target
       exit \$s"
     ;;

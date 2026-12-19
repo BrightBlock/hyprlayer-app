@@ -27,6 +27,7 @@ pub struct Cmd {
     envs: Vec<(String, OsString)>,
     removed: Vec<String>,
     stdin: Option<Vec<u8>>,
+    stdout: Option<PathBuf>,
     secrets: Vec<String>,
     timeout: Option<Duration>,
 }
@@ -40,6 +41,7 @@ impl Cmd {
             envs: Vec::new(),
             removed: Vec::new(),
             stdin: None,
+            stdout: None,
             secrets: Vec::new(),
             timeout: None,
         }
@@ -78,6 +80,11 @@ impl Cmd {
     /// Bytes for its stdin: the way to hand it a secret without putting it in argv, which `ps` shows.
     pub fn stdin(mut self, input: impl Into<Vec<u8>>) -> Self {
         self.stdin = Some(input.into());
+        self
+    }
+
+    pub fn stdout_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.stdout = Some(path.into());
         self
     }
 
@@ -340,7 +347,13 @@ impl Cmd {
 
     /// As `run`, in a dry run too: a step that only builds or checks something local.
     pub fn run_always(&self) -> Result<()> {
-        let out = self.spawn_output(Stdio::inherit(), Stdio::inherit())?;
+        let stdout = match &self.stdout {
+            Some(path) => std::fs::File::create(path)
+                .with_context(|| format!("cannot create {}", path.display()))?
+                .into(),
+            None => Stdio::inherit(),
+        };
+        let out = self.spawn_output(stdout, Stdio::inherit())?;
         if !out.status.success() {
             bail!("`{}` failed ({})", self.display(), out.status);
         }
