@@ -105,7 +105,7 @@ When one of these is fixed in the code, change the model to match, run
 Run this from the repo root:
 
 ```sh
-git diff --stat f3de2861d23e1671af4b5c23021049bd8b4fe085 -- \
+git diff --stat 49f66af266b42c1e08985eb88a2994e3e8208c75 -- \
   crates/hyprlayer-proto/src/lib.rs \
   crates/hyprlayer-proto/src/frame.rs \
   crates/hyprlayer-server/src/client.rs \
@@ -146,10 +146,10 @@ client counts `lost` does move them.
 
 | Model action | Code (at the sync commit) |
 |---|---|
-| `SrvQueue`, `SrvDrop` | `Outbound::push_event`, outbound.rs:479 (no room while a gap is open, past `EVENT_QUEUE_FRAMES`, or past `EVENT_QUEUE_BYTES`; an unserializable event is dropped too) |
-| `SrvLag` | `Outbound::missed`, outbound.rs:525, from `clients.missed(n)` on a lagged broadcast, events.rs:472 |
-| `NoteMissed` | `Lanes::note_missed`, outbound.rs:359 (merges into a trailing `Missed`) |
-| `SrvWrite` | `Lanes::next_event`, outbound.rs:311 (a `Missed` item is dropped without `flow_control`, line 330) |
+| `SrvQueue`, `SrvDrop` | `Outbound::push_event`, outbound.rs:493 (no room while a gap is open, past `EVENT_QUEUE_FRAMES`, or past `EVENT_QUEUE_BYTES`; an unserializable event is dropped too) |
+| `SrvLag` | `Outbound::missed`, outbound.rs:539, from `clients.missed(n)` on a lagged broadcast, events.rs:495 |
+| `NoteMissed` | `Lanes::note_missed`, outbound.rs:373 (merges into a trailing `Missed`) |
+| `SrvWrite` | `Lanes::next_event`, outbound.rs:321 (a `Missed` item is dropped without `flow_control`, line 340) |
 | `CliEventKept`, `CliEventFull` | `Loop::event` → `skip_to`, client.rs:540/549 (`try_send` `Full` adds one) |
 | `CliEventSkipped` | `read_loop`'s undecodable-event arm, client.rs:677 |
 | `CliMissed` | `Loop::events_missed`, client.rs:555 |
@@ -177,8 +177,9 @@ while the forwarder is between them lets it push once more (`aborting`).
   lib.rs:988, which only holds a `StreamRequest` before `prepare_stream`, ahead of
   `SrvRespond`), a client without `FLOW_CONTROL` (no credit
   window and no cancel on drop), and several streams sharing a connection.
-- Left out of `EventGaps`: superseded revisions (`superseded` rewrites a
-  queued event in place under its own seq, which no count sees), `seq: None`
+- Left out of `EventGaps`: superseded revisions and glances (`superseded`,
+  outbound.rs:347, rewrites a queued event in place under its own seq, which
+  no count sees; since #540 a `SessionGlance` collapses too, `Collapse::Glance`), `seq: None`
   from servers that predate it, u64 overflow at `u64::MAX`, and timing
   (`GapPacer`).
 - A PASS covers these bounds only.
@@ -215,4 +216,4 @@ is wrong: fix the action, re-run, and say what you changed.
    forward only after you have read the covered code at the new commit and
    confirmed the models describe it.
 
-Last confirmed against: `f3de2861d23e1671af4b5c23021049bd8b4fe085`.
+Last confirmed against: `49f66af266b42c1e08985eb88a2994e3e8208c75`.

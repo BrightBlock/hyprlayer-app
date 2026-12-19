@@ -64,7 +64,8 @@ the same) and the same rule names, so each rule is checked per provider.
   `end_agent`, by `supersede`, and by archiving the workstream, which kills its
   agents and then `drop_stored_agents` deletes every row of it, a failed delete
   only warning), the startup pass (`resume::resume_after_restart`, which leaves
-  an `exited` row down as it reads the rows, then `restart_skip`: a row
+  an `exited` row down as it reads the rows and, since #541, again under the
+  resume lock (`Skip::Exited`), then `restart_skip`: a row
   cut off mid-turn or waiting on background work resumes with its nudge and
   counts a resume; since #429 an idle one, which `restart_skip` reports as
   `Skip::Idle`, comes back as `ResumeCause::Reopen`, as a person's Restart
@@ -150,6 +151,7 @@ first eight; "the harness" is claude, codex or OpenCode.
 | `PtyResume.ResumeBounded` | A restart resumes a PTY agent at most `MAX_PTY_RESUMES` (3) times before it finishes a turn, a person relaunches it, or a restart reopens it idle. | A crash loop: every restart brings the agent that kills the server back. |
 | `PtyResume.NoResumeWhenArchived` | No resume starts a PTY agent in an archived workstream. | An archived workstream's agent comes back and works in a worktree the user put away. |
 | `PtyResume.NoResumeOverHeld` | No resume launches while an ended process still holds the conversation: a desktop's relaunch, a person's Restart, a spawner's message and the startup pass all wait for it to exit. | A tab's Restart lands on codex's "This conversation is open in another app" and loads nothing until you press `r`. |
+| `PtyResume.ExitedStaysDown` | A restart's startup pass never relaunches a PTY agent whose row is marked exited, including one a spawner's message or a person's Restart brought back after the pass read the rows and that then exited again (`restart_skip`'s `Skip::Exited` under the resume lock, #541). | An agent you or its spawner let exit comes back on its own after a server restart. |
 | `PtyResume.NoResumeOfIdle` | A restart resumes a turn (a nudge, counted against `MAX_PTY_RESUMES`) only for a PTY agent that was mid-turn, waiting on background tasks, or still owed its nudge; an idle or finished one comes back with no first turn, as a person's Restart brings it (`ResumeCause::Reopen`, since #429). | Every idle agent tab starts working on its own after each server restart. |
 | `SessionSync.NoSkippedSeq` | The desktop never folds in a seq with an earlier one missing. | A turn silently missing from the transcript. |
 | `SessionSync.ReopenShowsTurn` | Once everything has landed, a desktop that has the session open, with nothing held, shows a turn working exactly when the actor has one open, including after a reopen whose replay carried no row. | A reloaded desktop shows a running turn as idle until it ends: no Stop, and a send goes out as a new prompt instead of queueing. |
@@ -211,7 +213,7 @@ With `AgentAnswer` (and PtyResume's background tasks) added at 9d36afc67ae2ea3f0
 a 32-core Linux host with `TLC_WORKERS=12`: `SessionTurns` 23 min, `OpenCodeTurns` 19 min.
 Distinct states in each model's passing run: `SessionTurns` 581.2 M,
 `CodexTurns` 4.62 M, `OpenCodeTurns` 523.4 M (`-stop` 4.95 M, `-death` 1,363),
-`SessionSync` 52.0 M (`-restart` 106.0 M), `RestartWake` 251, `PtyResume` 276.2 k (with `dying`; 367.4 k with #429's reopen, at b1e24dfde; 669.3 k with #511's `exited` and the archive's kill, at f3de2861d, where `-nowait` reaches 1.7 M).
+`SessionSync` 52.0 M (`-restart` 106.0 M), `RestartWake` 251, `PtyResume` 276.2 k (with `dying`; 367.4 k with #429's reopen, at b1e24dfde; 669.3 k with #511's `exited` and the archive's kill, at f3de2861d, where `-nowait` reaches 1.7 M; 647.8 k with #541's exited recheck, at 49f66af26, where `-nowait` reaches 1.66 M).
 At ad230052d `CodexTurns`'s `-compact` and `-agentcompact` configs were added
 (5.09 M and 5.17 M distinct states, about 23 s each with 4 workers; the main
 config is unchanged at 4.62 M).
@@ -719,7 +721,7 @@ against the models at that commit:
 Run this from the repo root (the sync commit):
 
 ```sh
-git diff --stat f3de2861d23e1671af4b5c23021049bd8b4fe085 -- \
+git diff --stat 49f66af266b42c1e08985eb88a2994e3e8208c75 -- \
   crates/hyprlayer-core/src/claude/driver.rs \
   crates/hyprlayer-core/src/claude/protocol.rs \
   crates/hyprlayer-core/src/codex/driver.rs \
@@ -777,7 +779,7 @@ ask, or what reports the server's death.
 
 `SessionTurns.tla`:
 
-| Model action | Code (line numbers at `f3de2861d`) |
+| Model action | Code (line numbers at `49f66af26`) |
 |---|---|
 | `EchoOrHold`, `SendServer` | `ClaudeDriver::send_user_turn`, driver.rs:389 (refuses with `session_not_found` once `Inbox.ended`, 408; `Inbox::idle`, 97; `lifecycle`; echo before `write_line`; `take` on Err); `SessionService::send` releases the reservation on that refusal |
 | `WriteOk` | `write_line` → `stdin_tx`, and `write_loop`, driver.rs:749 (breaks on the first failed write) |
@@ -796,7 +798,7 @@ ask, or what reports the server's death.
 
 `CodexTurns.tla` (the service, relay, actor and desktop rows are as in `SessionTurns`):
 
-| Model action | Code (line numbers at `f3de2861d`) |
+| Model action | Code (line numbers at `49f66af26`) |
 |---|---|
 | `SendServer`, `WriteOk` | `CodexDriver::send_user_turn`, codex/driver.rs:408 (`running_turn`, protocol.rs:242: `steer`, 502, with the echo in `steering`, protocol.rs:162; none: echo, then `start_turn`, 457 → `command_turn`, 475: the rpc id into `pending_turn_starts`, then `turn/start`), `write`, 808, `write_loop`, 1065. A built-in command (`slash::protocol`, 430; `Commands` in the model, `/compact`) is declined at once with `declined_message` while a turn is known, and otherwise echoed and sent through `command_turn` as `thread/compact/start` (`/review` as `review/start`, `/init` as `turn/start` with codex's init prompt) |
 | `ClientAnswer` | `respond_permission`, codex/driver.rs:559 (an id not in `pending_approvals` returns Ok and writes nothing) |
@@ -827,7 +829,7 @@ ask, or what reports the server's death.
 
 `RestartWake.tla`:
 
-| Model action | Code (line numbers at `f3de2861d`) |
+| Model action | Code (line numbers at `49f66af26`) |
 |---|---|
 | `Restart` | server stop (harnesses die, the actor with them) and start: `settle_stale_sessions`, store/sessions.rs:828 (`is_working`, 275), from runtime/mod.rs:258; `spawn_after_restart`, wake.rs:29 |
 | `WakerCheck` | `wake_stopped` → `check`, wake.rs:159 (ended, archived workstream at 170, `unanswered_restart_wakes`, store/sessions.rs:1415, against `MAX_RESTART_RESUMES`) |
@@ -841,7 +843,7 @@ ask, or what reports the server's death.
 
 `StartCrashes.tla`:
 
-| Model action | Code (line numbers at `f3de2861d`) |
+| Model action | Code (line numbers at `49f66af26`) |
 |---|---|
 | `ClientResume` | the desktop's queue flush on an idle, detached view (`flush_queued_message` → `deliver_message` → `resume`, store/delivery.rs) → `ResumeSession` → `SessionService::launch` → `launch_driver`, whose `wait_out_start_crashes` (service.rs) pauses 1 s, then 2 s, and refuses at the limit with `harness_crashed_at_start`; `attach_failed` puts a queued message back at the head of the queue |
 | `ClientSend` | the flush on an attached, idle view: `deliver_message`'s direct send |
@@ -853,7 +855,7 @@ ask, or what reports the server's death.
 
 `SessionSync.tla`:
 
-| Model action | Code (line numbers at `f3de2861d`) |
+| Model action | Code (line numbers at `49f66af26`) |
 |---|---|
 | `Store` | `handle_event`'s persist then fan-out, forwarder.rs:993 (`handle_event_inner`, 1028; the glance it publishes after, #366, carries no seq); `LiveAttachment::deliver`/`try_deliver`/`mark_lagged`, delivery.rs:132/110/121 |
 | `Forward` | `forward_session`, streams.rs:1434 (the `Lagged` arm at 1466 → `attach_after`, forwarder.rs:707, and `register_after`, 762, in one actor turn) |
@@ -1103,6 +1105,10 @@ wrong: fix the action, re-run, and say what you changed.
    - `PtyResume.NoResumeOfIdle`: `PassLaunch`'s reopen branch sets
      `nudgeOwed' = TRUE` (`relaunch` sending the restart nudge for
      `ResumeCause::Reopen`): the startup pass sets an idle agent to work.
+   - `PtyResume.ExitedStaysDown`: `PassRecheck` drops `~exited` (`resume_pty`
+     before #541, whose `restart_skip` read no `exited` flag): the pass reads
+     the row, a spawner's message resumes it, it exits on its own, and the
+     pass relaunches it.
    - `PtyResume.NoDoubleResume`: `PassRecheck` drops `procs = 0` for a reopen
      (`resume_pty` without its `Resumed::Live` check): a person's Restart
      relaunches the idle agent while the pass waits on the lock, and the
@@ -1133,5 +1139,5 @@ wrong: fix the action, re-run, and say what you changed.
    confirmed the models describe it. The Rust commit moves the same way, for
    the GPUI client's files.
 
-Last confirmed against: `f3de2861d23e1671af4b5c23021049bd8b4fe085`, the server side and the GPUI
+Last confirmed against: `49f66af266b42c1e08985eb88a2994e3e8208c75`, the server side and the GPUI
 client's desktop side alike.
