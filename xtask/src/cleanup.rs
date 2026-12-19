@@ -103,6 +103,87 @@ impl Drop for OnExit {
     }
 }
 
+// windows: no signal waits for the children, so only the unix build reads these
+#[cfg_attr(not(unix), allow(dead_code))]
+struct Forwarded {
+    pids: Vec<u32>,
+    spawning: usize,
+    used: bool,
+    signal: Option<i32>,
+    last: Option<i32>,
+}
+
+static FORWARDED: Mutex<Forwarded> = Mutex::new(Forwarded {
+    pids: Vec::new(),
+    spawning: 0,
+    used: false,
+    signal: None,
+    last: None,
+});
+static REAPED: Condvar = Condvar::new();
+
+fn forwarded() -> std::sync::MutexGuard<'static, Forwarded> {
+    FORWARDED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn spawn_forwarded(cmd: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    signals::install();
+    if forwarded().signal.is_some() {
+        yield_to_signal();
+    }
+    {
+        let mut state = forwarded();
+        state.spawning += 1;
+        state.used = true;
+    }
+    let child = cmd.spawn();
+    let mut state = forwarded();
+    state.spawning -= 1;
+    if let Ok(child) = &child {
+        state.pids.push(child.id());
+    }
+    REAPED.notify_all();
+    child
+}
+
+pub fn reaped(pid: u32, code: i32) {
+    let mut state = forwarded();
+    state.pids.retain(|p| *p != pid);
+    if state.signal.is_some() {
+        state.last = Some(code);
+    }
+    REAPED.notify_all();
+}
+
+#[cfg(unix)]
+fn pass_on(signal: i32) {
+    forwarded()
+        .pids
+        .iter()
+        .for_each(|pid| signals::kill(*pid, signal));
+}
+
+#[cfg(unix)]
+fn waits_for_children() -> bool {
+    forwarded().used
+}
+
+#[cfg(unix)]
+fn wait_for_children(signal: i32) -> Option<i32> {
+    let mut state = forwarded();
+    state.signal.get_or_insert(signal);
+    while state.spawning > 0 || !state.pids.is_empty() {
+        state = REAPED.wait(state).unwrap_or_else(|e| e.into_inner());
+    }
+    state.last
+}
+
+#[cfg(unix)]
+fn tell(msg: &str) {
+    use std::io::Write;
+    let _ = std::io::stderr().write_all(format!("\x1b[1;31m✗ {msg}\x1b[0m\n").as_bytes());
+}
+
 /// Runs every pending step, newest first, once the steps already running have finished, and returns what each
 /// says.
 #[cfg(unix)]
@@ -132,11 +213,54 @@ mod signals {
     /// The write end of the self-pipe: a signal handler may only write(2), so a thread does the rest.
     static PIPE: AtomicI32 = AtomicI32::new(-1);
 
-    extern "C" fn on_signal(signal: libc::c_int) {
+    #[cfg(target_os = "linux")]
+    fn sender(info: &libc::siginfo_t) -> libc::pid_t {
+        // SAFETY: si_pid is read from a siginfo the kernel filled for this signal.
+        unsafe { info.si_pid() }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn sender(info: &libc::siginfo_t) -> libc::pid_t {
+        info.si_pid
+    }
+
+    extern "C" fn on_signal(signal: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
         let fd = PIPE.load(Ordering::Relaxed);
-        let byte = signal as u8;
+        // SAFETY: the kernel passes a valid siginfo to an SA_SIGINFO handler, or none.
+        let from_process = unsafe { info.as_ref() }.is_some_and(|i| sender(i) != 0);
+        let bytes = [signal as u8, u8::from(from_process)];
         // SAFETY: write(2) is async-signal-safe, and fd is the pipe opened in install.
-        unsafe { libc::write(fd, (&byte as *const u8).cast(), 1) };
+        unsafe { libc::write(fd, bytes.as_ptr().cast(), 2) };
+    }
+
+    pub fn kill(pid: u32, signal: i32) {
+        if let Ok(pid) = i32::try_from(pid) {
+            // SAFETY: kill(2) takes no pointers; a child that already exited only makes it fail with ESRCH.
+            unsafe { libc::kill(pid, signal) };
+        }
+    }
+
+    fn stop(signal: i32) {
+        let _ = super::CLEANER.set(std::thread::current().id());
+        let code = super::wait_for_children(signal).unwrap_or(128 + signal);
+        let done = super::run_all();
+        super::tell(&match done.is_empty() {
+            true => format!("stopped by signal {signal}"),
+            false => format!("stopped by signal {signal}: {}", done.join(", ")),
+        });
+        if super::waits_for_children() && code == 128 + signal {
+            die_by(signal);
+        }
+        std::process::exit(code);
+    }
+
+    // WHY: a shell abandons the rest of its loop or list only when its job died by SIGINT, not when it exited 130.
+    fn die_by(signal: i32) {
+        // SAFETY: restoring the default action and signalling this process takes no pointers.
+        unsafe {
+            libc::signal(signal, libc::SIG_DFL);
+            libc::raise(signal);
+        }
     }
 
     pub fn install() {
@@ -151,39 +275,36 @@ mod signals {
             // SAFETY: fds[0] is a fresh descriptor this file now owns alone.
             let mut reader = unsafe { std::fs::File::from_raw_fd(fds[0]) };
             std::thread::spawn(move || {
-                let _ = super::CLEANER.set(std::thread::current().id());
-                let mut byte = [0u8; 1];
-                if reader.read_exact(&mut byte).is_ok() {
-                    super::STOPPING.store(true, Ordering::SeqCst);
-                    // A second signal ends the process at once, the cleanup unfinished.
-                    std::thread::spawn(move || {
-                        let mut again = [0u8; 1];
-                        if reader.read_exact(&mut again).is_ok() {
-                            crate::ui::fail(format!(
-                                "stopped by a second signal {}: the cleanup did not finish",
-                                again[0]
-                            ));
-                            std::process::exit(128 + i32::from(again[0]));
-                        }
-                    });
-                    let done = super::run_all();
-                    crate::ui::fail(match done.is_empty() {
-                        true => format!("stopped by signal {}", byte[0]),
-                        false => format!("stopped by signal {}: {}", byte[0], done.join(", ")),
-                    });
-                    std::process::exit(128 + i32::from(byte[0]));
+                let mut got = [0u8; 2];
+                while reader.read_exact(&mut got).is_ok() {
+                    let (signal, from_process) = (i32::from(got[0]), got[1] == 1);
+                    // WHY: the terminal signals the whole foreground group, children included; only a signal sent to this pid alone needs passing on.
+                    if from_process {
+                        super::pass_on(signal);
+                    }
+                    if !super::STOPPING.swap(true, Ordering::SeqCst) {
+                        std::thread::spawn(move || stop(signal));
+                    } else if !super::waits_for_children() {
+                        super::tell(&format!(
+                            "stopped by a second signal {signal}: the cleanup did not finish"
+                        ));
+                        std::process::exit(128 + signal);
+                    }
                 }
             });
             [libc::SIGHUP, libc::SIGINT, libc::SIGTERM]
                 .into_iter()
                 .for_each(|signal| {
-                    // SAFETY: on_signal only calls write(2), which is async-signal-safe.
+                    // SAFETY: an all-zero sigaction is valid, and on_signal only calls write(2), which is async-signal-safe.
                     unsafe {
-                        libc::signal(
-                            signal,
-                            on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t,
-                        )
-                    };
+                        let mut action: libc::sigaction = std::mem::zeroed();
+                        action.sa_sigaction = on_signal
+                            as extern "C" fn(libc::c_int, *mut libc::siginfo_t, *mut libc::c_void)
+                            as libc::sighandler_t;
+                        action.sa_flags = libc::SA_SIGINFO | libc::SA_RESTART;
+                        libc::sigemptyset(&mut action.sa_mask);
+                        libc::sigaction(signal, &action, std::ptr::null_mut());
+                    }
                 });
         });
     }

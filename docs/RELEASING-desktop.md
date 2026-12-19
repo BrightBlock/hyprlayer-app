@@ -134,7 +134,7 @@ rsync (git's tracked and unignored files, pruning the rest but the host's own bu
 gate --here` over an ssh connection of its own, with keepalives. A pass is recorded per commit in `~/.cache/hyprlayer-release/gate/<sha>`, so a re-run or a resume
 never runs the gate twice on the same code; the cut's own commit (changelog, version, lock) counts as its
 parent's. Only `cargo xtask gate`, run on the machine that releases (the Mac, even when the gate itself runs
-on the test host), records a pass: `gate --here` and `scripts/e2e.sh` record none,
+on the test host), records a pass: `gate --here` and `cargo xtask e2e` record none,
 however green. To have the release skip its gate, run `cargo xtask gate` at the commit it cuts from first;
 the preflight warns when there is no pass yet, and the release says so when it runs the gate itself. `--ungated` cuts a release candidate without the gate and records it as ungated, which the
 preflight refuses for a stable release; promoting an ungated candidate runs the gate first. Nothing else

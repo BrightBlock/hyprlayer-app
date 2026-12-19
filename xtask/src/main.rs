@@ -10,6 +10,7 @@ mod compat;
 mod config;
 mod contrast;
 mod dev_install;
+mod e2e;
 mod files;
 mod gate;
 mod git;
@@ -71,6 +72,12 @@ cargo xtask [--dry-run] <command>
   dev-install [--ref <ref>] [--force] [--no-fetch] [--no-version-suffix] [--remote <ssh-host>]...
               [--restart-when-idle] [--server-only] [--uninstall]
       Builds and installs Hyprlayer Dev from origin/main beside the release (`cargo xtask dev-install --help`).
+  e2e <affected|full|list|containers|check|server> [nextest args…]
+      The E2E scenarios this branch reaches (affected), all of them (full, from macOS split with the Linux
+      test host), the choice without running it (list), the container tier, the affected.toml check, and the
+      shared server (`cargo xtask e2e help`).
+  e2e smoke <claude|codex|opencode|prompts> [name…] [--exact] [--skip name] [--test-threads n] [--nocapture] [-q]
+      The real-CLI driver and PTY prompt smokes, from macOS on the Linux test host: real model calls.
   setup-mac-signing [--help] ...
       One-time setup of headless signing on the releasing Mac.
   lint [--root <repo>]
@@ -102,10 +109,24 @@ Variables (set in the environment, or in <config dir>/release.env):
 ";
 
 fn main() -> ExitCode {
-    let result = run(std::env::args().skip(1).collect());
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let dry = raw.first().is_some_and(|a| a == "--dry-run");
+    let rest = &raw[usize::from(dry)..];
+    let result = match rest.first().map(String::as_str) {
+        Some("e2e") => repo_root()
+            .and_then(|root| {
+                cmd::set_dry_run(dry);
+                e2e::run(&root, &rest[1..])
+            })
+            .or_else(|err| {
+                e2e::select::say(format!("{err:#}"));
+                Ok(1)
+            }),
+        _ => run(raw).map(|()| 0),
+    };
     cleanup::yield_to_signal();
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
         Err(err) => {
             ui::fail(format!("{err:#}"));
             ExitCode::FAILURE

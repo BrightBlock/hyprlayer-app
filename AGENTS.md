@@ -30,13 +30,13 @@ emails in tracked files. No Node runs in the build, release or gate path. Every 
 deployment step is an xtask command (`cargo xtask help`); the only scripts left run inside the builder
 containers or on the Windows hosts, listed in `docs/RELEASING-desktop.md`.
 
-**Lean testing** (the Mac and the test hosts are shared). Implementers run `scripts/e2e.sh affected`: it runs only
+**Lean testing** (the Mac and the test hosts are shared). Implementers run `cargo xtask e2e affected`: it runs only
 the E2E and gpui scenarios the branch's own changes reach, per `crates/hyprlayer-e2e/affected.toml`, and any
 change outside that map runs the full tier. Where a change needs a validator, it runs the same per PR or stack: `affected`, the compile gate and
-any triggered TLA+. `scripts/e2e.sh full` runs once on main after a batch of stacks merges, not per stack (the release
+any triggered TLA+. `cargo xtask e2e full` runs once on main after a batch of stacks merges, not per stack (the release
 gate still runs its own): on macOS it runs everything but the gpui half on
 the Linux test host (Linux's gpui leg included), with that half here at the same time, fetches the reports into
-`target/e2e/remote/` and compares them with the goldens (`E2E_HOST=local` runs it all here). `scripts/e2e.sh list` prints the choice without running it. Both reuse a server built once per main
+`target/e2e/remote/` and compares them with the goldens (`E2E_HOST=local` runs it all here). `cargo xtask e2e list` prints the choice without running it. Both reuse a server built once per main
 commit in `${XDG_CACHE_HOME:-~/.cache}/hyprlayer-e2e/server/` unless the branch changes the server's crates.
 After merging main into a branch, rerun only the compile gate and the scenarios the conflicts touched. Live checks
 (verify-hyprlayer) drive only what the builder didn't capture; validators reuse the builder's parity captures.
@@ -54,7 +54,7 @@ debugger or backtrace in a test shows no file:line inside dependencies.
 `cargo xtask lint` rejects private host, user and path names in tracked files.
 
 **Docker: the Linux test host for tests, the Mac's Docker Desktop for release builds.** The gate, the
-container tier (`scripts/e2e.sh containers`), the verify skill's `container.sh` and `win-clippy` use the test host's
+container tier (`cargo xtask e2e containers`), the verify skill's `container.sh` and `win-clippy` use the test host's
 Docker. `eval "$(scripts/remote-host.sh env)"` points `docker` at it (x86_64) for the shell; `container.sh`
 does it itself. `cargo xtask build <linux|windows>` and `cargo xtask smoke-linux`
 use the Mac's local Docker Desktop (arm64, cross-compiling). The Windows release leg is the exception:
@@ -63,7 +63,7 @@ fxc.exe) and only signs and packs in the container. With that host down the leg 
 A `-v` bind mount names a path on that host, so `scripts/remote-host.sh sync` copies the tree there first: git's
 tracked and unignored files, pruning the rest except the host's own `target/`.
 `scripts/remote-host.sh win-clippy [args]` runs Windows clippy (cargo-xwin) there.
-`scripts/smoke.sh claude|codex|opencode [name…] [--exact] [--skip name]` runs hyprlayer-e2e's real-CLI driver smokes there (`SMOKE_HOST=local` runs them
+`cargo xtask e2e smoke claude|codex|opencode|prompts [name…] [--exact] [--skip name]` runs hyprlayer-e2e's real-CLI driver and PTY prompt smokes there (`SMOKE_HOST=local` runs them
 here). The test host's codex login is a free plan, so `HYPRLAYER_CODEX_MODEL` defaults to one it allows.
 
 TLA+ runs only when its skill's trigger files are touched, and each `verify-*/check.sh` runs TLC on the Linux test host

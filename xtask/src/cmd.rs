@@ -29,6 +29,7 @@ pub struct Cmd {
     stdin: Option<Vec<u8>>,
     secrets: Vec<String>,
     timeout: Option<Duration>,
+    forward: bool,
 }
 
 impl Cmd {
@@ -42,6 +43,7 @@ impl Cmd {
             stdin: None,
             secrets: Vec::new(),
             timeout: None,
+            forward: false,
         }
     }
 
@@ -92,6 +94,11 @@ impl Cmd {
         self
     }
 
+    pub fn forward_signals(mut self) -> Self {
+        self.forward = true;
+        self
+    }
+
     /// The command line as a person would type it, with secrets masked.
     pub fn display(&self) -> String {
         let quote = |s: &str| {
@@ -121,6 +128,12 @@ impl Cmd {
     fn command(&self) -> Command {
         crate::cleanup::yield_to_signal();
         let mut cmd = Command::new(&self.program);
+        std::env::vars_os()
+            .filter_map(|(k, _)| k.into_string().ok())
+            .filter(|k| set_by_cargo_run(k))
+            .for_each(|k| {
+                cmd.env_remove(k);
+            });
         cmd.envs(crate::config::child_env()).args(&self.args);
         if let Some(dir) = &self.dir {
             cmd.current_dir(dir);
@@ -135,7 +148,6 @@ impl Cmd {
     }
 
     fn spawn_output(&self, stdout: Stdio, stderr: Stdio) -> Result<std::process::Output> {
-        use std::io::{Read, Write};
         let mut cmd = self.command();
         cmd.stdout(stdout).stderr(stderr);
         cmd.stdin(if self.stdin.is_some() {
@@ -143,9 +155,21 @@ impl Cmd {
         } else {
             Stdio::inherit()
         });
-        let mut child = cmd
-            .spawn()
-            .with_context(|| format!("could not start `{}`", self.display()))?;
+        let spawned = match self.forward {
+            true => crate::cleanup::spawn_forwarded(&mut cmd),
+            false => cmd.spawn(),
+        };
+        let mut child = spawned.with_context(|| format!("could not start `{}`", self.display()))?;
+        let pid = child.id();
+        let output = self.wait_output(&mut child);
+        if self.forward {
+            crate::cleanup::reaped(pid, output.as_ref().map_or(1, |o| exit_code(o.status)));
+        }
+        output
+    }
+
+    fn wait_output(&self, child: &mut std::process::Child) -> Result<std::process::Output> {
+        use std::io::{Read, Write};
         // The input, stdout and stderr each on a thread of their own while the wait below runs, so neither a full
         // pipe nor a child that stops reading stalls it, and the timeout holds. The writer's pipe closes when it
         // is done, so the child sees end of input.
@@ -338,6 +362,28 @@ impl Cmd {
         Ok(())
     }
 
+    pub fn code(&self) -> Result<i32> {
+        if dry_run() {
+            println!("  \x1b[2mwould run: {}\x1b[0m", self.display());
+            return Ok(0);
+        }
+        Ok(exit_code(
+            self.spawn_output(Stdio::inherit(), Stdio::inherit())?
+                .status,
+        ))
+    }
+
+    pub fn code_logged(&self, log: &std::fs::File) -> Result<i32> {
+        if dry_run() {
+            println!("  \x1b[2mwould run: {}\x1b[0m", self.display());
+            return Ok(0);
+        }
+        Ok(exit_code(
+            self.spawn_output(log.try_clone()?.into(), log.try_clone()?.into())?
+                .status,
+        ))
+    }
+
     /// As `run`, in a dry run too: a step that only builds or checks something local.
     pub fn run_always(&self) -> Result<()> {
         let out = self.spawn_output(Stdio::inherit(), Stdio::inherit())?;
@@ -346,6 +392,35 @@ impl Cmd {
         }
         Ok(())
     }
+}
+
+fn set_by_cargo_run(name: &str) -> bool {
+    name.starts_with("CARGO_PKG_")
+        || [
+            "CARGO",
+            "CARGO_MANIFEST_DIR",
+            "CARGO_MANIFEST_PATH",
+            "CARGO_MANIFEST_LINKS",
+            "CARGO_CRATE_NAME",
+            "CARGO_BIN_NAME",
+            "CARGO_PRIMARY_PACKAGE",
+            "CARGO_RUSTC_CURRENT_DIR",
+        ]
+        .contains(&name)
+}
+
+#[cfg(unix)]
+fn exit_code(status: std::process::ExitStatus) -> i32 {
+    use std::os::unix::process::ExitStatusExt;
+    status
+        .code()
+        .or_else(|| status.signal().map(|s| 128 + s))
+        .unwrap_or(1)
+}
+
+#[cfg(not(unix))]
+fn exit_code(status: std::process::ExitStatus) -> i32 {
+    status.code().unwrap_or(1)
 }
 
 /// Whether `program` is on PATH.
