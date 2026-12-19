@@ -85,7 +85,9 @@ if [[ $(uname -s) != Darwin || ${SMOKE_HOST:-} == local ]]; then
   exit
 fi
 if [[ $mode == prompts ]]; then
-  "$root/scripts/remote-host.sh" run "export PATH=\$HOME/.local/share/mise/shims:\$PATH && SMOKE_HOST=local scripts/smoke.sh prompts$(printf ' %q' ${given[@]+"${given[@]}"})"
+  args=
+  ((${#given[@]} == 0)) || args=$(printf ' %q' "${given[@]}")
+  "$root/scripts/remote-host.sh" run "export PATH=\$HOME/.local/share/mise/shims:\$PATH && SMOKE_HOST=local scripts/smoke.sh prompts$args"
   exit
 fi
 # The test host's codex login is a free ChatGPT plan, which refuses the account's first listed model;

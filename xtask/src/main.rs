@@ -21,7 +21,6 @@ mod macos;
 mod names;
 mod notes;
 mod preflight;
-mod prune;
 mod publish;
 mod release;
 mod retract;
@@ -80,13 +79,6 @@ cargo xtask [--dry-run] <command>
   check-comments [--base <rev>] [--root <repo>]
       Fails on each comment line the branch adds to a Rust file since its merge-base with origin/main (or
       since <rev>) that no `// WHY:`, `// SAFETY:` or tool-directive marker justifies (AGENTS.md \"Comments\").
-  prune-target [--target-dir <dir>] [--record <step>]
-      Removes the build units no step uses any more from the target dir (default CARGO_TARGET_DIR, then
-      target/). --record <step> files the cargo JSON messages a step that exited 0 wrote to
-      <target>/hl-prune-<step>.jsonl in <target>/hl-prune.json: a unit goes once every step that used it has
-      since passed without it, or none has used it for 14 days. A unit no recorded step used is left alone.
-      Of each crate's incremental dirs per profile it keeps the newest four, or as many as its units in use,
-      and any touched in the last hour.
   check-server-compat [--root <repo>]
       Fails when the app calls an RPC that MIN_SERVER_VERSION's server lacks or has with another signature.
   changelog-entry <version> --since <tag> [--promote] [--headless] [--root <repo>]
@@ -145,8 +137,6 @@ const VALUED: &[&str] = &[
     "--publisher",
     "--ref",
     "--remote",
-    "--target-dir",
-    "--record",
 ];
 
 impl Args {
@@ -251,15 +241,6 @@ fn run(raw: Vec<String>) -> Result<()> {
         args.at_most(1)?;
         let root = args.value("--root").map(PathBuf::from).unwrap_or(root);
         return comments::check(&root, args.value("--base").as_deref());
-    }
-    if command == "prune-target" {
-        args.only(&["--target-dir", "--record"])?;
-        args.at_most(1)?;
-        let target = args.value("--target-dir").map(PathBuf::from);
-        return match args.value("--record") {
-            Some(step) => prune::record(&prune::target_dir(&root, target), &step),
-            None => prune::run(&root, target),
-        };
     }
     if command == "check-server-compat" {
         args.only(&["--root"])?;

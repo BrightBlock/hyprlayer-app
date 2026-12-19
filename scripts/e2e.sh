@@ -237,31 +237,17 @@ quoted() {
   echo "${out[*]}"
 }
 
-# Each step's cargo JSON messages go to prune-target, which then knows which units the step still uses. Not under
-# --no-capture, where the tests' stdout is nextest's.
-messages() { echo "${CARGO_TARGET_DIR:-$root/target}/hl-prune-$1.jsonl"; }
-records() { [[ " $* " != *" --no-capture "* && " $* " != *" --nocapture "* ]]; }
-record() { cargo xtask prune-target --record "$1" >&2 || say "prune-target could not record $1"; }
-
-# leg <invocation> <filterset>: sets leg to the cargo command and leg_out to its messages' file (or empty). e2e.sh's
-# flags go right after `nextest run`, ahead of any `--` the caller passes.
-leg=() leg_out=
+# leg <invocation> <filterset>: sets leg to the cargo command. e2e.sh's flags come ahead of any `--` the caller
+# passes.
+leg=()
 leg() {
   local -a words
   read -ra words <<<"$1"
-  leg=(cargo "${words[@]:0:2}") leg_out=
-  if records ${user_args[@]+"${user_args[@]}"}; then
-    leg+=(--cargo-message-format json-render-diagnostics)
-    leg_out=$(messages "e2e.sh-${1##* }")
-  fi
-  leg+=("${words[@]:2}")
+  leg=(cargo "${words[@]}")
   [[ -z $2 ]] || leg+=(-E "$2")
   leg+=(${user_args[@]+"${user_args[@]}"})
 }
-shown() { echo "$(quoted "${leg[@]}")${leg_out:+ >$(quoted "$leg_out")}"; }
-
-# Cargo keeps every unit graph it ever built: drop the ones no step uses any more so target/ stays bounded.
-prune() { cargo xtask prune-target >&2 || say "prune-target failed; target/ keeps its stale units"; }
+shown() { quoted "${leg[@]}"; }
 
 # run <base> <scenario…|full> -- <nextest args…>; runs every invocation, fails if any failed.
 run() {
@@ -273,16 +259,10 @@ run() {
   split_args "$@"
   bin=$(shared_server "$base")
   [[ -n $bin ]] && export HYPRLAYER_E2E_SERVER_BIN=$bin
-  mkdir -p "${CARGO_TARGET_DIR:-$root/target}"
   while IFS=$'\t' read -r line f <&3; do
     leg "$line" "$(filterset "$f")"
     say "$(shown)"
-    if [[ -z $leg_out ]]; then
-      if "${leg[@]}"; then rc=0; else rc=$?; fi
-    else
-      if "${leg[@]}" >"$leg_out"; then rc=0; else rc=$?; fi
-      ((rc != 0)) || record "e2e.sh-${line##* }"
-    fi
+    if "${leg[@]}"; then rc=0; else rc=$?; fi
     # nextest exits 4 when no test matches: a leg the caller's -E empties, which only fails if every leg is empty.
     if ((rc == 4 && ${#user_filters[@]})); then
       say "the -E filter matches no test in ${line##* }"
@@ -293,7 +273,6 @@ run() {
   done 3< <(invocations "${sel[@]}")
   ((matched)) || { say "the -E filter matches no test${remote_too:+ here}"; status=4; }
   run_matched=$matched
-  prune
   return $status
 }
 
@@ -347,21 +326,15 @@ remote_full() {
   return $status
 }
 
-# remote_step <invocation> <filterset>: run()'s leg for a shell on the test host, in its tree. It records the leg's
-# units when it passes, sets s=1 when it fails and m=1 when it matched a test; remote_end exits.
+# remote_step <invocation> <filterset>: run()'s leg for a shell on the test host, in its tree. It sets s=1 when the
+# leg fails and m=1 when it matched a test; remote_end exits.
 remote_step() {
-  local cmd empty=false msgs="\"\${CARGO_TARGET_DIR:-target}/hl-prune-e2e.sh-${1##* }.jsonl\""
+  local empty=false
   leg "$1" "$2"
-  cmd=$(printf ' %q' "${leg[@]}")
   ((${#user_filters[@]})) && empty='[ $r = 4 ]'
-  if [[ -n $leg_out ]]; then
-    printf '%s\n' 'mkdir -p "${CARGO_TARGET_DIR:-target}" || s=1'
-    cmd="$cmd >$msgs"
-  fi
-  printf '%s\n' "if$cmd; then m=1${leg_out:+; cargo xtask prune-target --record e2e.sh-${1##* }}; else r=\$?; $empty || { s=1; m=1; }; fi"
+  printf '%s\n' "if$(printf ' %q' "${leg[@]}"); then m=1; else r=\$?; $empty || { s=1; m=1; }; fi"
 }
-remote_end='cargo xtask prune-target
-[ $m = 1 ] || { echo "e2e: the -E filter matches no test on the test host" >&2; s=4; }
+remote_end='[ $m = 1 ] || { echo "e2e: the -E filter matches no test on the test host" >&2; s=4; }
 exit $s'
 
 

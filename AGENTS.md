@@ -47,12 +47,7 @@ The scenarios build into two test binaries, `e2e` and `e2e_gpui` (GPUI feature):
 its tests are named `<scenario>::<test>`: select one with `cargo nextest run -p hyprlayer-e2e --test e2e -E
 'test(/^<scenario>::/)'`, or a GPUI one with `cargo nextest run -p hyprlayer-e2e --features gpui --test e2e_gpui -E
 'test(/^<scenario>::/)'`. Test builds (`[profile.test]`) keep line tables for the workspace's crates only, so a
-debugger or backtrace in a test shows no file:line inside dependencies. Cargo never removes a unit graph it built
-before: each gate and `scripts/e2e.sh` cargo step that passes files the units it used (cargo's JSON messages) with
-`cargo xtask prune-target --record`, and both end with `cargo xtask prune-target`, which removes a unit once every
-step that used it has passed since without it, or none has used it for 14 days. Units no recorded step used stay; an
-unreadable `target/hl-prune.json` stops pruning until it is removed. Of each crate's incremental dirs per profile it
-keeps the newest four, or as many as that crate has units in use if more, and any touched in the last hour.
+debugger or backtrace in a test shows no file:line inside dependencies.
 
 **The test hosts.** Remote work goes to the Linux and Windows test hosts named in the untracked
 `~/.config/hyprlayer-dev/hosts.env` (copy `scripts/hosts.env.example`; `scripts/hosts.sh` loads it, and the environment wins).

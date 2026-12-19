@@ -130,16 +130,11 @@ const EXPECTED_IGNORED: &[&str] = &[
 const GATE_FILTER: &str = "not (test(/^claude_driver_smoke::/) | test(/^codex_driver_smoke::/) | test(/^opencode_driver_smoke::/) | test(/^pty_prompt_smoke::/) | test(=shared_terminal_screen::baseline::shared_terminal_screen_baseline))";
 
 /// One timed step.
-fn step(target: &Path, (cmd, record): (Cmd, Option<&str>)) -> Result<()> {
+fn step(cmd: Cmd) -> Result<()> {
     let what = cmd.display();
     let start = Instant::now();
     cmd.run()?;
     println!("  ⏱ {what}: {}s", start.elapsed().as_secs());
-    if let Some(name) = record
-        && let Err(e) = crate::prune::record(target, name)
-    {
-        ui::warn(format!("recording {name}'s units: {e:#}"));
-    }
     Ok(())
 }
 
@@ -231,46 +226,36 @@ pub fn here(root: &Path) -> Result<()> {
         );
     }
 
-    let target = std::path::absolute(crate::prune::target_dir(root, None))?;
-    let recorded = |name: &'static str, args: &[&str]| {
-        let (sub, flag) = match args.first() {
-            Some(&"nextest") => (2, "--cargo-message-format"),
-            _ => (1, "--message-format"),
-        };
-        let cmd = cargo(&args[..sub])
-            .args([flag, "json-render-diagnostics"])
-            .args(&args[sub..])
-            .stdout_file(crate::prune::messages(&target, name));
-        (cmd, Some(name))
-    };
     let checks = [
-        (cargo(&["fmt", "--all", "--check"]), None),
-        recorded(
-            "gate-clippy",
-            &[
-                "clippy",
-                "-p",
-                "hyprlayer-client",
-                "-p",
-                "hyprlayer-ui",
-                "-p",
-                "hyprlayer-desktop",
-                "--all-targets",
-                "--",
-                "-D",
-                "warnings",
-            ],
-        ),
+        cargo(&["fmt", "--all", "--check"]),
+        cargo(&[
+            "clippy",
+            "-p",
+            "hyprlayer-client",
+            "-p",
+            "hyprlayer-ui",
+            "-p",
+            "hyprlayer-desktop",
+            "--all-targets",
+            "--",
+            "-D",
+            "warnings",
+        ]),
     ];
-    let failed_checks = failures(&target, checks);
+    let failed_checks = failures(checks);
     // Copied out of target/debug: the test build relinks that one with the workspace's features. The GPUI tier
     // runs against this copy too. Absolute: the E2E tests run the server from their sandboxes.
-    step(
-        &target,
-        recorded(
-            "gate-server",
-            &["build", "--profile", "test", "-p", "hyprlayer-server"],
-        ),
+    step(cargo(&[
+        "build",
+        "--profile",
+        "test",
+        "-p",
+        "hyprlayer-server",
+    ]))?;
+    let target = std::path::absolute(
+        env("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| root.join("target")),
     )?;
     let server = target.join("gate/hyprlayer-server");
     if !dry_run() {
@@ -279,17 +264,14 @@ pub fn here(root: &Path) -> Result<()> {
         std::fs::copy(target.join("debug/hyprlayer-server"), &tmp)?;
         std::fs::rename(&tmp, &server)?;
     }
-    let build = |name: &'static str, extra: &[&str]| {
-        let (cmd, name) = recorded(
-            name,
-            &[&["nextest", "run", "-p", "hyprlayer-e2e"], extra].concat(),
-        );
-        (cmd.env("HYPRLAYER_E2E_SERVER_BIN", &server), name)
+    let build = |extra: &[&str]| {
+        cargo(&["nextest", "run", "-p", "hyprlayer-e2e"])
+            .args(extra)
+            .env("HYPRLAYER_E2E_SERVER_BIN", &server)
     };
     // --no-fail-fast whatever the profile: a tier stopped at its first failure hides the rest until the next run.
     // nextest refuses it alongside --no-run, so the build step goes without.
-    let nextest =
-        |name: &'static str, extra: &[&str]| build(name, &[&["--no-fail-fast"], extra].concat());
+    let nextest = |extra: &[&str]| build(&[&["--no-fail-fast"], extra].concat());
     let gate = [
         "--test",
         "e2e",
@@ -300,10 +282,7 @@ pub fn here(root: &Path) -> Result<()> {
         "-E",
         GATE_FILTER,
     ];
-    step(
-        &target,
-        build("gate-e2e", &[&gate[..], &["--no-run"]].concat()),
-    )?;
+    step(build(&[&gate[..], &["--no-run"]].concat()))?;
     if !dry_run() {
         let ignored = matching(root, &jobs, &["--run-ignored", "only", "-E", GATE_FILTER])?;
         if ignored != EXPECTED_IGNORED {
@@ -322,36 +301,21 @@ pub fn here(root: &Path) -> Result<()> {
         }
     }
     let tiers = [
-        nextest("gate-e2e", &gate),
+        nextest(&gate),
         // Verify the library crates build on their own without desktop features.
-        recorded(
-            "gate-check-libs",
-            &[
-                "check",
-                "-p",
-                "hyprlayer-models",
-                "-p",
-                "hyprlayer-core",
-                "-p",
-                "hyprlayer-proto",
-            ],
-        ),
-        recorded(
-            "gate-check-packaged",
-            &["check", "-p", "hyprlayer-desktop", "--features", "packaged"],
-        ),
-        nextest(
-            "gate-e2e-gpui",
-            &["--features", "gpui", "--test", "e2e_gpui"],
-        ),
+        cargo(&[
+            "check",
+            "-p",
+            "hyprlayer-models",
+            "-p",
+            "hyprlayer-core",
+            "-p",
+            "hyprlayer-proto",
+        ]),
+        cargo(&["check", "-p", "hyprlayer-desktop", "--features", "packaged"]),
+        nextest(&["--features", "gpui", "--test", "e2e_gpui"]),
     ];
-    let failed: Vec<String> = failed_checks
-        .into_iter()
-        .chain(failures(&target, tiers))
-        .collect();
-    if let Err(e) = crate::prune::run(root, Some(target.clone())) {
-        ui::warn(format!("pruning {}: {e:#}", target.display()));
-    }
+    let failed: Vec<String> = failed_checks.into_iter().chain(failures(tiers)).collect();
     if !failed.is_empty() {
         bail!(
             "{} gate step(s) failed (each one's failing tests are listed in its summary above):\n  {}",
@@ -370,15 +334,12 @@ fn build_jobs() -> String {
     })
 }
 
-fn failures<'a>(
-    target: &Path,
-    steps: impl IntoIterator<Item = (Cmd, Option<&'a str>)>,
-) -> Vec<String> {
+fn failures(steps: impl IntoIterator<Item = Cmd>) -> Vec<String> {
     steps
         .into_iter()
-        .filter_map(|(cmd, record)| {
+        .filter_map(|cmd| {
             let what = cmd.display();
-            step(target, (cmd, record)).err().map(|e| {
+            step(cmd).err().map(|e| {
                 ui::fail(format!("{e:#}"));
                 what
             })
