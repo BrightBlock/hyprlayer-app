@@ -458,12 +458,59 @@ pub fn affected(root: &Path) -> Result<()> {
     Ok(())
 }
 
+const SCENARIO_ROOTS: &[&str] = &["e2e", "e2e_gpui"];
+
+pub fn scenario_roots(root: &Path) -> Result<()> {
+    let tests = root.join("crates/hyprlayer-e2e/tests");
+    let declared: Vec<String> = SCENARIO_ROOTS
+        .iter()
+        .map(|name| {
+            std::fs::read_to_string(tests.join(format!("{name}.rs")))
+                .with_context(|| format!("reading crates/hyprlayer-e2e/tests/{name}.rs"))
+        })
+        .collect::<Result<Vec<_>>>()?
+        .iter()
+        .flat_map(|src| {
+            src.lines()
+                .filter_map(|l| l.strip_prefix("mod ")?.strip_suffix(';'))
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut files: Vec<String> = std::fs::read_dir(&tests)
+        .context("reading crates/hyprlayer-e2e/tests")?
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            (path.extension()? == "rs").then(|| path.file_stem()?.to_str().map(str::to_string))?
+        })
+        .filter(|stem| !SCENARIO_ROOTS.contains(&stem.as_str()))
+        .collect();
+    files.sort();
+    let problems: Vec<String> = files
+        .iter()
+        .filter_map(|file| match declared.iter().filter(|m| *m == file).count() {
+            1 => None,
+            0 => Some(format!("tests/{file}.rs is in no root: add `mod {file};` to tests/e2e.rs, or tests/e2e_gpui.rs for a GPUI scenario")),
+            n => Some(format!("tests/{file}.rs is declared {n} times across the roots")),
+        })
+        .collect();
+    if !problems.is_empty() {
+        bail!("crates/hyprlayer-e2e/tests:\n  {}", problems.join("\n  "));
+    }
+    println!(
+        "scenario-roots: {} scenarios, each in one root",
+        files.len()
+    );
+    Ok(())
+}
+
 /// Every lint: no unit tests, the private names, the E2E affected map, then the server compat check.
 pub fn run(root: &Path) -> Result<()> {
     crate::unit_tests::check(root)?;
     crate::comments::check(root, None)?;
     private(root)?;
     affected(root)?;
+    scenario_roots(root)?;
     crate::contrast::check()?;
     crate::compat::require(root)
 }

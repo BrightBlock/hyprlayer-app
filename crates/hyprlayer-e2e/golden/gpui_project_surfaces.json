@@ -25,7 +25,7 @@
       "guards": [
         {
           "evidence": {
-            "tips": [
+            "shown": [
               [
                 "tooltip:Home"
               ],
@@ -36,7 +36,8 @@
                 "tooltip:Hide demo panel"
               ],
               [
-                "tooltip:Library"
+                "rail-library-card",
+                "rail-library-open"
               ],
               [
                 "tooltip:Home"
@@ -55,11 +56,11 @@
               ]
             ]
           },
-          "guard": "each tile's own tooltip is painted, a clicked tile's too, with no stop off the rail",
+          "guard": "each tile's own tooltip is painted, a clicked tile's too, and the Library tile beside an open project shows its sync card in place of one, with no stop off the rail",
           "ok": true
         }
       ],
-      "step": "the pointer moved straight from one rail tile to the next shows each tile's tooltip"
+      "step": "the pointer moved straight from one rail tile to the next shows each tile's tooltip, or the Library's sync card"
     },
     {
       "guards": [

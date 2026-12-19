@@ -236,19 +236,22 @@ fn gpui_project_surfaces() {
         json!({ "state": dump["connection"]["state"] }),
     );
 
-    j.step("the pointer moved straight from one rail tile to the next shows each tile's tooltip");
+    j.step(
+        "the pointer moved straight from one rail tile to the next shows each tile's tooltip, or the Library's sync card",
+    );
     let tile = format!("projects:{project}");
     shell.move_to(point(px(600.0), px(300.0)));
-    let moves = [
-        ("hover", "rail-home", "Home"),
-        ("hover", tile.as_str(), "demo"),
-        ("click", tile.as_str(), "Hide demo panel"),
-        ("hover", "rail-library", "Library"),
-        ("hover", "rail-home", "Home"),
-        ("hover", tile.as_str(), "Hide demo panel"),
-        ("click", "rail-library", "Library"),
-        ("hover", "rail-home", "Home"),
-        ("hover", "rail-library", "Library"),
+    let card = ["rail-library-card", "rail-library-open"];
+    let moves: [(&str, &str, &[&str]); 9] = [
+        ("hover", "rail-home", &["tooltip:Home"]),
+        ("hover", tile.as_str(), &["tooltip:demo"]),
+        ("click", tile.as_str(), &["tooltip:Hide demo panel"]),
+        ("hover", "rail-library", &card),
+        ("hover", "rail-home", &["tooltip:Home"]),
+        ("hover", tile.as_str(), &["tooltip:Hide demo panel"]),
+        ("click", "rail-library", &["tooltip:Library"]),
+        ("hover", "rail-home", &["tooltip:Home"]),
+        ("hover", "rail-library", &["tooltip:Library"]),
     ];
     let shown: Vec<Vec<String>> = moves
         .iter()
@@ -258,17 +261,25 @@ fn gpui_project_surfaces() {
                 _ => shell.hover(id),
             };
             shell.advance_clock(Duration::from_millis(700));
-            painted_like(&shell.dump(), "tooltip:")
+            let dump = shell.dump();
+            painted_like(&dump, "tooltip:")
+                .into_iter()
+                .chain(
+                    card.iter()
+                        .filter(|id| painted(&dump, id))
+                        .map(|id| id.to_string()),
+                )
+                .collect()
         })
         .collect();
     let expected: Vec<Vec<String>> = moves
         .iter()
-        .map(|(_, _, tip)| vec![format!("tooltip:{tip}")])
+        .map(|(_, _, marks)| marks.iter().map(|m| m.to_string()).collect())
         .collect();
     j.guard(
-        "each tile's own tooltip is painted, a clicked tile's too, with no stop off the rail",
+        "each tile's own tooltip is painted, a clicked tile's too, and the Library tile beside an open project shows its sync card in place of one, with no stop off the rail",
         shown == expected,
-        json!({ "tips": shown }),
+        json!({ "shown": shown }),
     );
 
     j.step("the board's triage and table views list the project's workstreams");

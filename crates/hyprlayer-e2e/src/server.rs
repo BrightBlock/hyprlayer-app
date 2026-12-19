@@ -278,7 +278,7 @@ fn binary() -> &'static Path {
             assert!(
                 path.is_file(),
                 "HYPRLAYER_E2E_SERVER_BIN={} is missing; run \
-                 `cargo build -p hyprlayer-server` and point it at target/debug/hyprlayer-server, or unset it",
+                 `cargo build --profile test -p hyprlayer-server` and point it at target/debug/hyprlayer-server, or unset it",
                 path.display()
             );
             return path;
@@ -305,9 +305,10 @@ fn build() -> PathBuf {
         "--bin",
         "hyprlayer-server",
     ]);
-    if profile.file_name() == Some(OsStr::new("release")) {
-        cargo.arg("--release");
-    }
+    match profile.file_name() == Some(OsStr::new("release")) {
+        true => cargo.arg("--release"),
+        false => cargo.args(["--profile", "test"]),
+    };
     let out = cargo
         .stderr(Stdio::inherit())
         .output()

@@ -18,7 +18,7 @@ const FISH: &str = "/usr/bin/fish";
 const TRIPLE: &str = "x86_64-unknown-linux-gnu";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs Docker: cargo test -p hyprlayer-e2e --test remote_login_shell -- --ignored, or the release gate"]
+#[ignore = "needs Docker: cargo test -p hyprlayer-e2e --test e2e -- remote_login_shell:: --ignored, or the release gate"]
 async fn a_fish_login_shell_runs_every_remote_script() {
     let sandbox = Sandbox::new();
     let remote = RemoteHost::start_opts(

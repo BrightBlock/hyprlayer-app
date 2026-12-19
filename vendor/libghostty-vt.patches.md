@@ -302,7 +302,7 @@ verification:
 
 ```sh
 # The frame client's history matches the server's screen as output scrolls past pruning:
-cargo nextest run -p hyprlayer-e2e -E 'binary_id(hyprlayer-e2e::shared_terminal_screen)'
+cargo nextest run -p hyprlayer-e2e --test e2e -E 'test(/^shared_terminal_screen::/)'
 # Ghostty's own tests for the new data kinds. A native x86_64-linux-gnu test
 # build fails to link against a glibc whose crt1.o carries .sframe sections, so
 # this runs against Zig's bundled musl:
