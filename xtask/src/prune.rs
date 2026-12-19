@@ -73,6 +73,7 @@ pub fn step(cmd: &Cmd) -> Result<i32> {
     let key = step_key(&command);
     let mut messages: Vec<Value> = Vec::new();
     let mut recorded = false;
+    let mut forwarding = true;
     let file = |messages: &[Value]| {
         if let Err(e) = record(cmd, &key, &command, messages) {
             ui::warn(format!("prune-target: {command} is not recorded: {e:#}"));
@@ -92,7 +93,8 @@ pub fn step(cmd: &Cmd) -> Result<i32> {
                         recorded = true;
                     }
                 }
-                None => println!("{line}"),
+                None if forwarding => forwarding = say(line),
+                None => {}
             }
         })?;
     if !recorded {
@@ -141,6 +143,10 @@ pub fn after_dir(build: &Path) {
     if let Err(e) = prune(build) {
         ui::warn(format!("prune-target: {e:#}"));
     }
+}
+
+fn say(line: impl AsRef<str>) -> bool {
+    writeln!(std::io::stdout(), "{}", line.as_ref()).is_ok()
 }
 
 fn step_text(words: &[String]) -> String {
@@ -261,7 +267,7 @@ fn record(cmd: &Cmd, key: &str, command: &str, messages: &[Value]) -> Result<()>
         used.full = used.full.max(full);
     });
     save(&dirs.build, &ledger)?;
-    println!(
+    say(format!(
         "  prune-target: recorded {} unit(s), {} compiled, {}{}",
         named.units.len(),
         named.compiled,
@@ -273,7 +279,7 @@ fn record(cmd: &Cmd, key: &str, command: &str, messages: &[Value]) -> Result<()>
             0 => String::new(),
             n => format!(" ({n} artifact(s) matched no unit)"),
         }
-    );
+    ));
     Ok(())
 }
 
@@ -523,10 +529,10 @@ pub fn prune(build: &Path) -> Result<()> {
             match hold_cargo_locks(&profiles) {
                 Some(cargo) => Some((own, cargo)),
                 None => {
-                    println!(
+                    say(format!(
                         "prune-target: a build holds {}, so it is left as it is",
                         build.display()
-                    );
+                    ));
                     return Ok(());
                 }
             }
@@ -563,7 +569,7 @@ pub fn prune(build: &Path) -> Result<()> {
             "freed"
         }
     };
-    println!(
+    say(format!(
         "prune-target: {verb} {:.2} GB in {}: {} unit(s) no step uses, {} unfinished unit(s), {} surplus incremental dir(s), {} stale object file(s); {} recorded unit(s) in use",
         freed as f64 / 1e9,
         build.display(),
@@ -572,7 +578,7 @@ pub fn prune(build: &Path) -> Result<()> {
         plan.incremental.len(),
         plan.objects.len(),
         plan.kept,
-    );
+    ));
     Ok(())
 }
 

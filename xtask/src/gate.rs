@@ -136,7 +136,7 @@ fn step(cmd: Cmd) -> Result<()> {
     if code != 0 {
         bail!("`{what}` failed (exit {code})");
     }
-    println!("  ⏱ {what}: {}s", start.elapsed().as_secs());
+    ui::say_plain(format!("  ⏱ {what}: {}s", start.elapsed().as_secs()));
     Ok(())
 }
 

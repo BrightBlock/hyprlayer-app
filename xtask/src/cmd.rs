@@ -122,6 +122,15 @@ impl Cmd {
         }
     }
 
+    fn would_run(&self) {
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stdout(),
+            "  \x1b[2mwould run: {}\x1b[0m",
+            self.display()
+        );
+    }
+
     /// The command line as a person would type it, with secrets masked.
     pub fn display(&self) -> String {
         let quote = |s: &str| {
@@ -291,7 +300,7 @@ impl Cmd {
     /// Runs it with its output shown, failing on a non-zero exit. A dry run prints it instead.
     pub fn run(&self) -> Result<()> {
         if dry_run() {
-            println!("  \x1b[2mwould run: {}\x1b[0m", self.display());
+            self.would_run();
             return Ok(());
         }
         self.run_always()
@@ -300,7 +309,7 @@ impl Cmd {
     /// As `run` with its output kept back, and shown only when it fails: `docker build --quiet`.
     pub fn run_quiet(&self) -> Result<()> {
         if dry_run() {
-            println!("  \x1b[2mwould run: {}\x1b[0m", self.display());
+            self.would_run();
             return Ok(());
         }
         self.read().map(drop)
@@ -311,7 +320,7 @@ impl Cmd {
     pub fn run_tee(&self, report: Option<&Path>) -> (Result<()>, String) {
         use std::io::{Read, Write};
         if dry_run() {
-            println!("  \x1b[2mwould run: {}\x1b[0m", self.display());
+            self.would_run();
             return (Ok(()), String::new());
         }
         let mut cmd = self.command();
@@ -375,7 +384,7 @@ impl Cmd {
     /// As `run`, with stdout and stderr appended to `log` instead of shown.
     pub fn run_logged(&self, log: &std::fs::File) -> Result<()> {
         if dry_run() {
-            println!("  \x1b[2mwould run: {}\x1b[0m", self.display());
+            self.would_run();
             return Ok(());
         }
         let out = self.spawn_output(log.try_clone()?.into(), log.try_clone()?.into())?;
@@ -387,7 +396,7 @@ impl Cmd {
 
     pub fn code(&self) -> Result<i32> {
         if dry_run() {
-            println!("  \x1b[2mwould run: {}\x1b[0m", self.display());
+            self.would_run();
             return Ok(0);
         }
         Ok(exit_code(
@@ -399,7 +408,7 @@ impl Cmd {
     pub fn code_lines(&self, mut on_line: impl FnMut(&str)) -> Result<i32> {
         use std::io::BufRead;
         if dry_run() {
-            println!("  \x1b[2mwould run: {}\x1b[0m", self.display());
+            self.would_run();
             return Ok(0);
         }
         let mut cmd = self.command();
@@ -430,7 +439,7 @@ impl Cmd {
 
     pub fn code_logged(&self, log: &std::fs::File) -> Result<i32> {
         if dry_run() {
-            println!("  \x1b[2mwould run: {}\x1b[0m", self.display());
+            self.would_run();
             return Ok(0);
         }
         Ok(exit_code(
