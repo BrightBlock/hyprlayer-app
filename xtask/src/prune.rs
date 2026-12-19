@@ -16,6 +16,10 @@ const RECENT: Duration = Duration::from_secs(3600);
 const KEEP_INCREMENTAL: usize = 4;
 const LEDGER: &str = "hl-prune.json";
 const LOCK: &str = "hl-prune.lock";
+const ACTIVE: &str = "hl-prune.active";
+const CHUNK: usize = 1 << 20;
+const OVERLAP: usize = 4096;
+const SLACK: Duration = Duration::from_secs(2);
 const CARGO_LOCKS: [&str; 3] = [".cargo-build-lock", ".cargo-artifact-lock", ".cargo-lock"];
 const FILTER_FLAGS: [&str; 3] = ["-E", "--filterset", "--filter-expr"];
 const OBJECT: &str = ".rcgu.o";
@@ -65,22 +69,40 @@ struct Named {
 }
 
 pub fn step(cmd: &Cmd) -> Result<i32> {
-    if dry_run() || cmd.program() != "cargo" {
+    let words = cmd.words();
+    let Some(nextest) = subcommand(&words).map(|s| s == "nextest") else {
+        return cmd.code();
+    };
+    if dry_run() || cmd.program() != "cargo" || sets_message_format(&words, nextest) {
         return cmd.code();
     }
-    let words = cmd.words();
     let command = step_text(&words);
+    let prepared = locate(cmd).and_then(|dirs| {
+        std::fs::create_dir_all(&dirs.build)
+            .with_context(|| format!("creating {}", dirs.build.display()))?;
+        let dirs = canonical(dirs)?;
+        let active = hold_active(&dirs.build)?;
+        Ok((dirs, active))
+    });
+    let (dirs, _active) = match prepared {
+        Ok(prepared) => prepared,
+        Err(e) => {
+            ui::warn(format!("prune-target: {command} runs unrecorded: {e:#}"));
+            return cmd.code();
+        }
+    };
     let key = step_key(&command);
     let mut messages: Vec<Value> = Vec::new();
     let mut recorded = false;
     let mut forwarding = true;
     let file = |messages: &[Value]| {
-        if let Err(e) = record(cmd, &key, &command, messages) {
+        if let Err(e) = record(&dirs, &key, &command, messages) {
             ui::warn(format!("prune-target: {command} is not recorded: {e:#}"));
         }
     };
-    let code =
-        cmd.with_args(with_messages(&words)).code_lines(|line| {
+    let code = cmd
+        .with_args(with_messages(&words, nextest))
+        .code_lines(|line| {
             match serde_json::from_str::<Value>(line)
                 .ok()
                 .filter(|v| v["reason"].is_string())
@@ -177,10 +199,35 @@ fn step_key(command: &str) -> String {
         .collect()
 }
 
-fn with_messages(words: &[String]) -> Vec<String> {
-    let flag: &[&str] = match words.first().map(String::as_str) {
-        Some("nextest") => &["--cargo-message-format", "json-render-diagnostics"],
-        _ => &["--message-format", "json-render-diagnostics"],
+fn subcommand(words: &[String]) -> Option<&str> {
+    let mut it = words.iter();
+    while let Some(word) = it.next() {
+        match word.as_str() {
+            "--config" | "-Z" | "--color" | "-C" => {
+                it.next();
+            }
+            w if w.starts_with('-') => {}
+            w => return Some(w),
+        }
+    }
+    None
+}
+
+fn sets_message_format(words: &[String], nextest: bool) -> bool {
+    let flag = match nextest {
+        true => "--cargo-message-format",
+        false => "--message-format",
+    };
+    words
+        .iter()
+        .take_while(|w| *w != "--")
+        .any(|w| w == flag || w.starts_with(&format!("{flag}=")))
+}
+
+fn with_messages(words: &[String], nextest: bool) -> Vec<String> {
+    let flag: &[&str] = match nextest {
+        true => &["--cargo-message-format", "json-render-diagnostics"],
+        false => &["--message-format", "json-render-diagnostics"],
     };
     let at = words.iter().position(|w| w == "--").unwrap_or(words.len());
     words[..at]
@@ -195,9 +242,15 @@ fn locate(cmd: &Cmd) -> Result<Dirs> {
     let words = cmd.words();
     let manifest: Vec<String> = words
         .iter()
-        .position(|w| w == "--manifest-path")
-        .and_then(|i| words.get(i..i + 2))
-        .map(<[String]>::to_vec)
+        .take_while(|w| *w != "--")
+        .enumerate()
+        .find_map(|(i, w)| match w.strip_prefix("--manifest-path=") {
+            Some(path) => Some(path.to_string()),
+            None => (w == "--manifest-path")
+                .then(|| words.get(i + 1).cloned())
+                .flatten(),
+        })
+        .map(|path| vec!["--manifest-path".to_string(), path])
         .unwrap_or_default();
     let meta: Value = serde_json::from_str(
         &cmd.with_args(
@@ -224,9 +277,8 @@ fn canonical(dirs: Dirs) -> Result<Dirs> {
     })
 }
 
-fn record(cmd: &Cmd, key: &str, command: &str, messages: &[Value]) -> Result<()> {
-    let dirs = canonical(locate(cmd)?)?;
-    let named = name_units(&dirs, messages);
+fn record(dirs: &Dirs, key: &str, command: &str, messages: &[Value]) -> Result<()> {
+    let named = name_units(dirs, messages);
     if named.units.is_empty() {
         if messages.iter().any(|m| m["reason"] == "compiler-artifact") {
             ui::warn(format!(
@@ -277,7 +329,7 @@ fn record(cmd: &Cmd, key: &str, command: &str, messages: &[Value]) -> Result<()>
         },
         match named.unmapped {
             0 => String::new(),
-            n => format!(" ({n} artifact(s) matched no unit)"),
+            n => format!(" ({n} artifact(s) matched no single unit)"),
         }
     ));
     Ok(())
@@ -324,19 +376,16 @@ fn name_units(dirs: &Dirs, messages: &[Value]) -> Named {
             .collect();
         let units = match direct.is_empty() {
             false => direct,
-            true => {
-                let package = msg["package_id"].as_str().and_then(package_name);
-                canon
-                    .iter()
-                    .flat_map(|p| uplifted_from(dirs, p, package))
-                    .collect()
-            }
+            true => canon
+                .iter()
+                .filter_map(|p| uplifted_from(dirs, p, msg))
+                .collect(),
         };
-        match units.is_empty() {
-            true => named.unmapped += 1,
-            false => units.into_iter().for_each(|u| {
+        match units.len() {
+            1 => units.into_iter().for_each(|u| {
                 named.units.insert(u, krate.clone());
             }),
+            _ => named.unmapped += 1,
         }
         named
     })
@@ -366,16 +415,20 @@ fn package_name(id: &str) -> Option<&str> {
     })
 }
 
-fn uplifted_from(dirs: &Dirs, path: &Path, package: Option<&str>) -> Vec<String> {
-    let (Some(package), Some(name), Ok(meta)) = (package, path.file_name(), path.metadata()) else {
-        return Vec::new();
-    };
-    let Some(rel) = path
-        .parent()
-        .and_then(|p| p.strip_prefix(&dirs.target).ok())
-    else {
-        return Vec::new();
-    };
+fn uplifted_from(dirs: &Dirs, path: &Path, msg: &Value) -> Option<String> {
+    let package = msg["package_id"].as_str().and_then(package_name)?;
+    let (name, meta) = (path.file_name()?, path.metadata().ok()?);
+    let rel = path.parent()?.strip_prefix(&dirs.target).ok()?;
+    let fingerprint = format!(
+        "{}{}-{}.json",
+        match msg["profile"]["test"] == true {
+            true => "test-",
+            false => "",
+        },
+        msg["target"]["kind"][0].as_str()?,
+        msg["target"]["name"].as_str()?,
+    );
+    let features = sorted_strings(&msg["features"]);
     let candidates: Vec<(PathBuf, std::fs::Metadata)> = rel
         .ancestors()
         .map(|r| dirs.build.join(r).join("build").join(package))
@@ -384,36 +437,47 @@ fn uplifted_from(dirs: &Dirs, path: &Path, package: Option<&str>) -> Vec<String>
         .into_iter()
         .flatten()
         .filter_map(|e| {
-            let out = e.ok()?.path().join("out");
+            let unit = e.ok()?.path();
+            let recorded: Value = serde_json::from_slice(
+                &std::fs::read(unit.join("fingerprint").join(&fingerprint)).ok()?,
+            )
+            .ok()?;
+            let built_with = serde_json::from_str::<Value>(recorded["features"].as_str()?).ok()?;
+            (sorted_strings(&built_with) == features).then_some(())?;
+            let out = unit.join("out");
             let built = [
                 name.to_os_string(),
                 name.to_string_lossy().replace('-', "_").into(),
             ]
             .iter()
             .find_map(|n| out.join(n).metadata().ok())?;
-            Some((out.parent()?.to_path_buf(), built))
+            Some((unit, built))
         })
         .collect();
-    let same = |test: &dyn Fn(&std::fs::Metadata) -> bool| -> Vec<&PathBuf> {
-        candidates
+    let only = |test: &dyn Fn(&std::fs::Metadata) -> bool| -> Option<&PathBuf> {
+        match candidates
             .iter()
             .filter(|(_, m)| test(m))
-            .map(|(u, _)| u)
-            .collect()
+            .collect::<Vec<_>>()[..]
+        {
+            [(unit, _)] => Some(unit),
+            _ => None,
+        }
     };
-    let by_inode = same(&|m| same_inode(m, &meta));
-    let by_stamp = same(&|m| m.len() == meta.len() && m.modified().ok() == meta.modified().ok());
-    [
-        by_inode,
-        by_stamp,
-        candidates.iter().map(|(u, _)| u).collect(),
-    ]
-    .into_iter()
-    .find(|found| !found.is_empty())
-    .unwrap_or_default()
-    .into_iter()
-    .filter_map(|unit| Some(parts(&dirs.build, unit)?.join("/")))
-    .collect()
+    only(&|m| same_inode(m, &meta))
+        .or_else(|| only(&|m| m.len() == meta.len() && m.modified().ok() == meta.modified().ok()))
+        .and_then(|unit| Some(parts(&dirs.build, unit)?.join("/")))
+}
+
+fn sorted_strings(list: &Value) -> Vec<String> {
+    let mut out: Vec<String> = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    out.sort();
+    out
 }
 
 #[cfg(unix)]
@@ -429,6 +493,21 @@ fn same_inode(_: &std::fs::Metadata, _: &std::fs::Metadata) -> bool {
 
 fn secs(t: SystemTime) -> u64 {
     t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn open_active(build: &Path) -> Result<File> {
+    let path = build.join(ACTIVE);
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .with_context(|| format!("opening {}", path.display()))
+}
+
+fn hold_active(build: &Path) -> Result<File> {
+    let file = open_active(build)?;
+    file.lock_shared()?;
+    Ok(file)
 }
 
 fn lock(build: &Path) -> Result<File> {
@@ -517,17 +596,22 @@ struct Plan {
 }
 
 pub fn prune(build: &Path) -> Result<()> {
+    let start = SystemTime::now() - SLACK;
     if !build.is_dir() {
         return Ok(());
     }
     let build = std::fs::canonicalize(build)?;
-    let profiles = profiles(&build);
     let _held = match dry_run() {
         true => None,
         false => {
             let own = lock(&build)?;
-            match hold_cargo_locks(&profiles) {
-                Some(cargo) => Some((own, cargo)),
+            let active = open_active(&build)?;
+            let cargo = match active.try_lock() {
+                Ok(()) => hold_cargo_locks(&profiles(&build)),
+                Err(_) => None,
+            };
+            match cargo {
+                Some(cargo) => Some((own, active, cargo)),
                 None => {
                     say(format!(
                         "prune-target: a build holds {}, so it is left as it is",
@@ -538,6 +622,10 @@ pub fn prune(build: &Path) -> Result<()> {
             }
         }
     };
+    let profiles: Vec<PathBuf> = profiles(&build)
+        .into_iter()
+        .filter(|p| created_before(p, start))
+        .collect();
     let mut ledger = match load(&build) {
         Ok(ledger) => ledger,
         Err(e) => {
@@ -546,7 +634,7 @@ pub fn prune(build: &Path) -> Result<()> {
         }
     };
     let now = SystemTime::now();
-    let plan = plan(&build, &profiles, &mut ledger, now);
+    let plan = plan(&build, &profiles, &mut ledger, now, start);
     let doomed: Vec<&PathBuf> = plan
         .units
         .iter()
@@ -582,8 +670,22 @@ pub fn prune(build: &Path) -> Result<()> {
     Ok(())
 }
 
-fn plan(build: &Path, profiles: &[PathBuf], ledger: &mut Ledger, now: SystemTime) -> Plan {
+fn created_before(path: &Path, start: SystemTime) -> bool {
+    std::fs::metadata(path)
+        .and_then(|m| m.created().or_else(|_| m.modified()))
+        .is_ok_and(|t| t < start)
+}
+
+fn plan(
+    build: &Path,
+    profiles: &[PathBuf],
+    ledger: &mut Ledger,
+    now: SystemTime,
+    start: SystemTime,
+) -> Plan {
     let cutoff = secs(now - IDLE);
+    let settled =
+        |unit: &Path| profiles.iter().any(|p| unit.starts_with(p)) && created_before(unit, start);
     ledger.units.retain(|unit, _| build.join(unit).is_dir());
     let steps = std::mem::take(&mut ledger.steps);
     ledger.units.values_mut().for_each(|unit| {
@@ -593,7 +695,7 @@ fn plan(build: &Path, profiles: &[PathBuf], ledger: &mut Ledger, now: SystemTime
     let stale: BTreeSet<String> = ledger
         .units
         .iter()
-        .filter(|(_, unit)| unit.by.is_empty())
+        .filter(|(key, unit)| unit.by.is_empty() && settled(&build.join(key)))
         .map(|(key, _)| key.clone())
         .collect();
     ledger.units.retain(|key, _| !stale.contains(key));
@@ -615,7 +717,7 @@ fn plan(build: &Path, profiles: &[PathBuf], ledger: &mut Ledger, now: SystemTime
     let (unfinished, live): (Vec<PathBuf>, Vec<PathBuf>) = profiles
         .iter()
         .flat_map(|p| unit_dirs(p))
-        .filter(|u| !doomed.contains(u))
+        .filter(|u| !doomed.contains(u) && settled(u))
         .partition(|u| !kept.contains(u) && unfinished(u));
     let objects = live.iter().flat_map(|u| stale_objects(u)).collect();
     Plan {
@@ -668,17 +770,14 @@ fn stale_objects(unit: &Path) -> Vec<PathBuf> {
     if objects.is_empty() {
         return Vec::new();
     }
-    let referenced: HashSet<Vec<u8>> = others
+    let referenced = others
         .iter()
         .filter(|(_, name)| !name.ends_with(".d") && !name.ends_with(".rmeta"))
-        .filter_map(|(path, _)| std::fs::read(path).ok())
-        .flat_map(|bytes| {
-            OBJECT_NAME
-                .find_iter(&bytes)
-                .map(|m| m.as_bytes().to_vec())
-                .collect::<Vec<_>>()
+        .try_fold(HashSet::new(), |mut names, (path, _)| {
+            object_names(path, &mut names).ok()?;
+            Some(names)
         })
-        .collect();
+        .unwrap_or_default();
     match referenced.is_empty() {
         true => Vec::new(),
         false => objects
@@ -686,6 +785,27 @@ fn stale_objects(unit: &Path) -> Vec<PathBuf> {
             .filter(|(_, name)| !referenced.contains(name.as_bytes()))
             .map(|(path, _)| path)
             .collect(),
+    }
+}
+
+fn object_names(path: &Path, names: &mut HashSet<Vec<u8>>) -> std::io::Result<()> {
+    use std::io::Read;
+    let mut file = File::open(path)?;
+    let mut chunk = vec![0u8; CHUNK];
+    let mut window: Vec<u8> = Vec::with_capacity(CHUNK + OVERLAP);
+    loop {
+        let n = file.read(&mut chunk)?;
+        if n == 0 {
+            return Ok(());
+        }
+        window.extend_from_slice(&chunk[..n]);
+        names.extend(
+            OBJECT_NAME
+                .find_iter(&window)
+                .map(|m| m.as_bytes().to_vec()),
+        );
+        let tail = window.len().saturating_sub(OVERLAP);
+        window.drain(..tail);
     }
 }
 
