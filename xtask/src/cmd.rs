@@ -150,10 +150,10 @@ impl Cmd {
     fn spawn_output(&self, stdout: Stdio, stderr: Stdio) -> Result<std::process::Output> {
         let mut cmd = self.command();
         cmd.stdout(stdout).stderr(stderr);
-        cmd.stdin(match (self.stdin.is_some(), self.forward) {
-            (true, _) => Stdio::piped(),
-            (false, true) => Stdio::null(),
-            (false, false) => Stdio::inherit(),
+        cmd.stdin(if self.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::inherit()
         });
         let spawned = match self.forward {
             true => crate::cleanup::spawn_forwarded(&mut cmd),

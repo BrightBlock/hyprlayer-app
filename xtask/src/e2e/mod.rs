@@ -5,7 +5,9 @@ mod smoke;
 
 use crate::cmd::Cmd;
 use anyhow::Result;
-use select::{MAP, Map, Selection, UserArgs, base, gpui_mods, legs, quoted, say, select};
+use select::{
+    MAP, Map, Selection, UserArgs, base, gpui_mods, legs, quoted, say, select, to_stderr, to_stdout,
+};
 use std::path::Path;
 
 const USAGE: &str = "\
@@ -57,11 +59,11 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
                 say("no scenario covers this branch's changes");
                 return Ok(0);
             }
-            println!("{}", selection.names().join("\n"));
+            to_stdout(selection.names().join("\n"));
             let user = UserArgs::split(rest)?;
             legs(&selection, &gpui_mods(root))
                 .iter()
-                .for_each(|leg| eprintln!("{}", quoted(&leg.command(&user))));
+                .for_each(|leg| to_stderr(quoted(&leg.command(&user))));
             Ok(0)
         }
         "containers" => remote::containers(root, rest),
@@ -75,7 +77,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
             let base = base(root)?;
             match server::shared(root, &base) {
                 Ok(bin) => {
-                    bin.iter().for_each(|b| println!("{}", b.display()));
+                    bin.iter().for_each(|b| to_stdout(b.display().to_string()));
                     Ok(0)
                 }
                 Err(e) => match e
@@ -89,11 +91,11 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
         }
         "smoke" => smoke::run(root, rest),
         "help" | "--help" | "-h" => {
-            println!("{USAGE}");
+            to_stdout(USAGE);
             Ok(0)
         }
         _ => {
-            eprintln!("{USAGE}");
+            to_stderr(USAGE);
             Ok(2)
         }
     }

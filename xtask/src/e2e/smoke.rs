@@ -1,4 +1,4 @@
-use super::select::{Leg, SMOKES, UserArgs, module, quoted};
+use super::select::{Leg, SMOKES, UserArgs, module, quoted, to_stderr};
 use crate::cleanup::on_exit;
 use crate::cmd::Cmd;
 use crate::config::{env, home, set_env};
@@ -124,14 +124,16 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
         .and_then(|m| SMOKES.iter().find(|(name, _)| name == m))
         .copied()
     else {
-        eprintln!("{USAGE}");
+        to_stderr(USAGE);
         return Ok(2);
     };
     let given = &args[1..];
     let mut p = match parse(given) {
         Ok(p) => p,
         Err(why) => {
-            eprintln!("cargo xtask e2e smoke: {why}; it takes {SUPPORTED}");
+            to_stderr(format!(
+                "cargo xtask e2e smoke: {why}; it takes {SUPPORTED}"
+            ));
             return Ok(2);
         }
     };

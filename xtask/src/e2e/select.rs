@@ -30,7 +30,17 @@ static SAFE_WORD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_./=:@,+-]+$").expect("a valid regex"));
 
 pub fn say(msg: impl AsRef<str>) {
-    eprintln!("e2e: {}", msg.as_ref());
+    to_stderr(format!("e2e: {}", msg.as_ref()));
+}
+
+pub fn to_stderr(line: impl AsRef<str>) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{}", line.as_ref());
+}
+
+pub fn to_stdout(line: impl AsRef<str>) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stdout(), "{}", line.as_ref());
 }
 
 pub fn module(name: &str) -> String {

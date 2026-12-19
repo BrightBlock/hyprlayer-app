@@ -1,4 +1,6 @@
-use super::select::{CONTAINERS, E2E, Leg, Selection, UserArgs, gpui_mods, legs, quoted, say};
+use super::select::{
+    CONTAINERS, E2E, Leg, Selection, UserArgs, gpui_mods, legs, quoted, say, to_stderr,
+};
 use crate::gate::TestHost;
 use anyhow::Result;
 use regex::Regex;
@@ -31,7 +33,7 @@ fn on_test_host(root: &Path, command: &str, log: Option<&std::fs::File>) -> Resu
     let (host, tree) = TestHost::from_env()?.sync(root)?;
     let cmd = host.script_in(&tree, command).forward_signals();
     match log {
-        Some(log) => cmd.code_logged(log),
+        Some(log) => cmd.stdin(Vec::new()).code_logged(log),
         None => cmd.code(),
     }
 }
@@ -160,7 +162,7 @@ pub fn full(root: &Path, base: &str, args: &[String]) -> Result<i32> {
     lines[lines.len().saturating_sub(40)..]
         .iter()
         .filter(|l| summary.is_match(l))
-        .for_each(|l| eprintln!("{l}"));
+        .for_each(to_stderr);
     match remote != 0 || differs > 0 {
         true => {
             say(format!("The remote run failed; see {LOG}"));

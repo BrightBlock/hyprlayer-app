@@ -119,7 +119,7 @@ fn main() -> ExitCode {
                 e2e::run(&root, &rest[1..])
             })
             .or_else(|err| {
-                eprintln!("e2e: {err:#}");
+                e2e::select::say(format!("{err:#}"));
                 Ok(1)
             }),
         _ => run(raw).map(|()| 0),
