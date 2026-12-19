@@ -73,12 +73,25 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
         "server" => {
             crate::zig::setup(root)?;
             let base = base(root)?;
-            if let Some(bin) = server::shared(root, &base)? {
-                println!("{}", bin.display());
+            match server::shared(root, &base) {
+                Ok(bin) => {
+                    bin.iter().for_each(|b| println!("{}", b.display()));
+                    Ok(0)
+                }
+                Err(e) => match e
+                    .downcast_ref::<server::NoServer>()
+                    .and_then(|n| n.build_code)
+                {
+                    Some(code) => Ok(code),
+                    None => Err(e),
+                },
             }
-            Ok(0)
         }
         "smoke" => smoke::run(root, rest),
+        "help" | "--help" | "-h" => {
+            println!("{USAGE}");
+            Ok(0)
+        }
         _ => {
             eprintln!("{USAGE}");
             Ok(2)
@@ -95,15 +108,26 @@ fn run_legs(
     remote_too: bool,
 ) -> Result<(i32, bool)> {
     let user = UserArgs::split(args)?;
-    if let Some(bin) = server::shared(root, base)? {
-        crate::config::set_env("HYPRLAYER_E2E_SERVER_BIN", bin);
+    match server::shared(root, base) {
+        Ok(Some(bin)) => crate::config::set_env("HYPRLAYER_E2E_SERVER_BIN", bin),
+        Ok(None) => {}
+        Err(e) if remote_too => say(format!("{e:#}")),
+        Err(e) => return Err(e),
     }
     let (status, matched) = legs(selection, gpui).iter().try_fold(
         (0, false),
         |(status, matched), leg| -> Result<(i32, bool)> {
             let command = leg.command(&user);
             say(quoted(&command));
-            let rc = Cmd::new(&command[0]).args(&command[1..]).dir(root).code()?;
+            let rc = Cmd::new(&command[0])
+                .args(&command[1..])
+                .dir(root)
+                .forward_signals()
+                .code()
+                .unwrap_or_else(|e| {
+                    say(format!("{e:#}"));
+                    127
+                });
             Ok(match rc == 4 && !user.filters.is_empty() {
                 true => {
                     say(format!("the -E filter matches no test in {}", leg.binary()));

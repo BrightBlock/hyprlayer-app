@@ -110,9 +110,14 @@ Variables (set in the environment, or in <config dir>/release.env):
 
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
-    let result = match raw.first().map(String::as_str) {
+    let dry = raw.first().is_some_and(|a| a == "--dry-run");
+    let rest = &raw[usize::from(dry)..];
+    let result = match rest.first().map(String::as_str) {
         Some("e2e") => repo_root()
-            .and_then(|root| e2e::run(&root, &raw[1..]))
+            .and_then(|root| {
+                cmd::set_dry_run(dry);
+                e2e::run(&root, &rest[1..])
+            })
             .or_else(|err| {
                 eprintln!("e2e: {err:#}");
                 Ok(1)

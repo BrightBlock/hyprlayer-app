@@ -611,6 +611,7 @@ impl TestHost {
             .args(extra)
             .arg(format!("{}:{}/{path}", self.dest, self.tree))
             .arg(dest)
+            .forward_signals()
             .code()
     }
 }

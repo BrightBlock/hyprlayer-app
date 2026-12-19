@@ -1,7 +1,7 @@
 use super::select::{changed, say};
 use crate::cmd::Cmd;
 use crate::config::{env, home};
-use anyhow::{Result, bail};
+use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
@@ -48,6 +48,20 @@ fn touches_server(root: &Path, base: &str) -> Result<bool> {
     }))
 }
 
+#[derive(Debug)]
+pub struct NoServer {
+    bin: PathBuf,
+    pub build_code: Option<i32>,
+}
+
+impl std::fmt::Display for NoServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "no server at {}", self.bin.display())
+    }
+}
+
+impl std::error::Error for NoServer {}
+
 pub fn shared(root: &Path, base: &str) -> Result<Option<PathBuf>> {
     if let Some(bin) = env("HYPRLAYER_E2E_SERVER_BIN") {
         return Ok(Some(PathBuf::from(bin)));
@@ -67,6 +81,10 @@ pub fn shared(root: &Path, base: &str) -> Result<Option<PathBuf>> {
         touch(&dir);
         return Ok(Some(bin));
     }
+    if crate::cmd::dry_run() {
+        say(format!("would build server {key}"));
+        return Ok(None);
+    }
     std::fs::create_dir_all(cache().join("server"))?;
     let lock = std::fs::OpenOptions::new()
         .append(true)
@@ -76,21 +94,28 @@ pub fn shared(root: &Path, base: &str) -> Result<Option<PathBuf>> {
         say("waiting for another run's server build");
         lock.lock()?;
     }
-    build(root, &key)?;
+    let built = build(root, &key);
     drop(lock);
+    let build_code = match built {
+        Ok(code) => code,
+        Err(e) => {
+            say(format!("{e:#}"));
+            None
+        }
+    };
     match executable(&bin) {
         true => Ok(Some(bin)),
-        false => bail!("no server at {}", bin.display()),
+        false => Err(NoServer { bin, build_code }.into()),
     }
 }
 
-fn build(root: &Path, key: &str) -> Result<()> {
+fn build(root: &Path, key: &str) -> Result<Option<i32>> {
     let (cache, start) = (cache(), Instant::now());
     let out = cache.join("server").join(key);
     if executable(&out.join(BIN)) {
         say(format!("server {key} reused (built while we waited)"));
         touch(&out);
-        return Ok(());
+        return Ok(None);
     }
     let src = cache.join("src");
     say(format!("building server {key} in {}", src.display()));
@@ -128,9 +153,10 @@ fn build(root: &Path, key: &str) -> Result<()> {
         .arg("--target-dir")
         .arg(cache.join("target"))
         .dir(root)
+        .forward_signals()
         .code()?;
     if code != 0 {
-        bail!("the server build failed ({code})");
+        return Ok(Some(code));
     }
     std::fs::create_dir_all(&out)?;
     let tmp = out.join(format!(".{BIN}.tmp"));
@@ -155,5 +181,5 @@ fn build(root: &Path, key: &str) -> Result<()> {
         say(format!("pruning server {d}"));
         std::fs::remove_dir_all(cache.join("server").join(d))
     })?;
-    Ok(())
+    Ok(None)
 }

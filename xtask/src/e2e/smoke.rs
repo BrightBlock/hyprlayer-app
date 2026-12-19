@@ -178,7 +178,11 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
             }
             false => None,
         };
-        return Cmd::new(&command[0]).args(&command[1..]).dir(root).code();
+        return Cmd::new(&command[0])
+            .args(&command[1..])
+            .dir(root)
+            .forward_signals()
+            .code();
     }
     let remote = match prompts {
         true => format!(

@@ -29,7 +29,7 @@ fn script(legs: &[Leg], user: &UserArgs) -> String {
 fn on_test_host(root: &Path, command: &str, log: Option<&std::fs::File>) -> Result<i32> {
     crate::config::load_hosts();
     let (host, tree) = TestHost::from_env()?.sync(root)?;
-    let cmd = host.script_in(&tree, command);
+    let cmd = host.script_in(&tree, command).forward_signals();
     match log {
         Some(log) => cmd.code_logged(log),
         None => cmd.code(),
@@ -83,15 +83,16 @@ pub fn full(root: &Path, base: &str, args: &[String]) -> Result<i32> {
     };
     say(format!("remote log: {LOG}"));
     let gpui = gpui_mods(root);
-    let (status, matched) = super::run_legs(
+    let local = super::run_legs(
         root,
         base,
         &Selection::Scenarios(gpui.clone()),
         &gpui,
         args,
         true,
-    )?;
+    );
     let remote = remote.join().unwrap_or(1);
+    let (status, matched) = local?;
     let (status, remote) = match (status, matched, remote) {
         (4, false, 4) => {
             say("the -E filter matches no test here or on the test host");

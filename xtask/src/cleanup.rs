@@ -103,6 +103,68 @@ impl Drop for OnExit {
     }
 }
 
+struct Forwarded {
+    pids: Vec<u32>,
+    spawning: usize,
+    signal: Option<i32>,
+    last: Option<i32>,
+}
+
+static FORWARDED: Mutex<Forwarded> = Mutex::new(Forwarded {
+    pids: Vec::new(),
+    spawning: 0,
+    signal: None,
+    last: None,
+});
+static REAPED: Condvar = Condvar::new();
+
+fn forwarded() -> std::sync::MutexGuard<'static, Forwarded> {
+    FORWARDED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn spawn_forwarded(cmd: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    signals::install();
+    signals::isolate(cmd);
+    if forwarded().signal.is_some() {
+        yield_to_signal();
+    }
+    forwarded().spawning += 1;
+    let child = cmd.spawn();
+    let mut state = forwarded();
+    state.spawning -= 1;
+    if let Ok(child) = &child {
+        state.pids.push(child.id());
+        if let Some(signal) = state.signal {
+            signals::kill_group(child.id(), signal);
+        }
+    }
+    REAPED.notify_all();
+    child
+}
+
+pub fn reaped(pid: u32, code: i32) {
+    let mut state = forwarded();
+    state.pids.retain(|p| *p != pid);
+    if state.signal.is_some() {
+        state.last = Some(code);
+    }
+    REAPED.notify_all();
+}
+
+#[cfg(unix)]
+fn stop_forwarded(signal: i32) -> Option<i32> {
+    let mut state = forwarded();
+    state.signal = Some(signal);
+    state
+        .pids
+        .iter()
+        .for_each(|pid| signals::kill_group(*pid, signal));
+    while state.spawning > 0 || !state.pids.is_empty() {
+        state = REAPED.wait(state).unwrap_or_else(|e| e.into_inner());
+    }
+    state.last
+}
+
 /// Runs every pending step, newest first, once the steps already running have finished, and returns what each
 /// says.
 #[cfg(unix)]
@@ -139,6 +201,18 @@ mod signals {
         unsafe { libc::write(fd, (&byte as *const u8).cast(), 1) };
     }
 
+    pub fn isolate(cmd: &mut std::process::Command) {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+
+    pub fn kill_group(pid: u32, signal: i32) {
+        if let Ok(pid) = i32::try_from(pid) {
+            // SAFETY: kill(2) takes no pointers; a group that already exited only makes it fail with ESRCH.
+            unsafe { libc::kill(-pid, signal) };
+        }
+    }
+
     pub fn install() {
         static ONCE: Once = Once::new();
         ONCE.call_once(|| {
@@ -166,12 +240,14 @@ mod signals {
                             std::process::exit(128 + i32::from(again[0]));
                         }
                     });
+                    let code = super::stop_forwarded(i32::from(byte[0]))
+                        .unwrap_or(128 + i32::from(byte[0]));
                     let done = super::run_all();
                     crate::ui::fail(match done.is_empty() {
                         true => format!("stopped by signal {}", byte[0]),
                         false => format!("stopped by signal {}: {}", byte[0], done.join(", ")),
                     });
-                    std::process::exit(128 + i32::from(byte[0]));
+                    std::process::exit(code);
                 }
             });
             [libc::SIGHUP, libc::SIGINT, libc::SIGTERM]
@@ -192,4 +268,8 @@ mod signals {
 #[cfg(not(unix))]
 mod signals {
     pub fn install() {}
+
+    pub fn isolate(_: &mut std::process::Command) {}
+
+    pub fn kill_group(_: u32, _: i32) {}
 }
