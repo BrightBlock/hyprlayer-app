@@ -82,10 +82,10 @@ cargo xtask [--dry-run] <command>
       since <rev>) that no `// WHY:`, `// SAFETY:` or tool-directive marker justifies (AGENTS.md \"Comments\").
   prune-target [--target-dir <dir>] [--record <step>]
       Removes the build units no step uses any more from the target dir (default CARGO_TARGET_DIR, then
-      target/), and all but each crate's four newest incremental dirs. --record <step> files the cargo JSON
-      messages a step that exited 0 wrote to <target>/hl-prune-<step>.jsonl in <target>/hl-prune.json: a unit
-      goes once every step that used it has since passed without it, or none has used it for 14 days. A unit
-      no recorded step used is left alone.
+      target/), with the incremental dirs they compiled. --record <step> files the cargo JSON messages a step
+      that exited 0 wrote to <target>/hl-prune-<step>.jsonl, after a line with its start time, in
+      <target>/hl-prune.json: a unit goes once every step that used it has since passed without it, or none
+      has used it for 14 days. A unit no recorded step used is left alone.
   check-server-compat [--root <repo>]
       Fails when the app calls an RPC that MIN_SERVER_VERSION's server lacks or has with another signature.
   changelog-entry <version> --since <tag> [--promote] [--headless] [--root <repo>]

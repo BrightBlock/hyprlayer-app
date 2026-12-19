@@ -28,7 +28,7 @@ $env:HYPRLAYER_E2E_SERVER_BIN = "$Root\target\debug\hyprlayer-server.exe"
 function Scenarios($features, $binary, $names) {
   $rc = 0
   foreach ($t in $names) {
-    cargo test -p hyprlayer-e2e @features --test $binary -- "${t}::" 2>&1 | % { "$_" }
+    cargo test -p hyprlayer-e2e @features --test $binary -- "${t}::" 2>&1 | % { "$_" } | Out-Host
     if ($LASTEXITCODE -ne 0) { $rc = $LASTEXITCODE }
   }
   $rc

@@ -49,8 +49,9 @@ its tests are named `<scenario>::<test>`: select one with `cargo nextest run -p 
 'test(/^<scenario>::/)'`. Test builds (`[profile.test]`) keep line tables for the workspace's crates only, so a
 debugger or backtrace in a test shows no file:line inside dependencies. Cargo never removes a unit graph it built
 before: each gate and `scripts/e2e.sh` cargo step that passes files the units it used (cargo's JSON messages) with
-`cargo xtask prune-target --record`, and both end with `cargo xtask prune-target`, which removes a unit once every
-step that used it has passed since without it, or none has used it for 14 days. Units no recorded step used stay.
+`cargo xtask prune-target --record`, and both end with `cargo xtask prune-target`, which removes a unit, with the
+incremental dirs it compiled, once every step that used it has passed since without it, or none has used it for 14
+days. Units no recorded step used stay; an unreadable `target/hl-prune.json` stops pruning until it is removed.
 
 **The test hosts.** Remote work goes to the Linux and Windows test hosts named in the untracked
 `~/.config/hyprlayer-dev/hosts.env` (copy `scripts/hosts.env.example`; `scripts/hosts.sh` loads it, and the environment wins).

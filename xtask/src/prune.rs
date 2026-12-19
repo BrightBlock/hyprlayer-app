@@ -1,27 +1,28 @@
 use crate::cmd::dry_run;
+use crate::ui;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::File;
-use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const KEEP_INCREMENTAL: usize = 4;
-const RECENT: Duration = Duration::from_secs(3600);
 const UNUSED: Duration = Duration::from_secs(14 * 24 * 3600);
 const LEDGER: &str = "hl-prune.json";
+const LOCK: &str = "hl-prune.lock";
+const START: &str = "hl-prune-start";
 
 #[derive(Default, Serialize, Deserialize)]
 struct Ledger {
     steps: BTreeMap<String, u64>,
     units: BTreeMap<String, BTreeMap<String, u64>>,
+    #[serde(default)]
+    incremental: BTreeMap<String, BTreeSet<String>>,
 }
 
-struct Incremental {
-    dir: PathBuf,
-    krate: String,
-    touched: SystemTime,
+struct Used {
+    unit: String,
+    compiled: Option<String>,
 }
 
 pub fn target_dir(root: &Path, target: Option<PathBuf>) -> PathBuf {
@@ -34,6 +35,19 @@ pub fn messages(target: &Path, step: &str) -> PathBuf {
     target.join(format!("hl-prune-{step}.jsonl"))
 }
 
+pub fn start(target: &Path, step: &str) -> Result<()> {
+    match dry_run() {
+        true => Ok(()),
+        false => crate::files::write(
+            &messages(target, step),
+            &format!(
+                "{{\"reason\":\"{START}\",\"at\":{}}}\n",
+                secs(SystemTime::now())
+            ),
+        ),
+    }
+}
+
 pub fn record(target: &Path, step: &str) -> Result<()> {
     let msgs = messages(target, step);
     if dry_run() {
@@ -42,20 +56,51 @@ pub fn record(target: &Path, step: &str) -> Result<()> {
     }
     let text =
         std::fs::read_to_string(&msgs).with_context(|| format!("reading {}", msgs.display()))?;
+    std::fs::remove_file(&msgs).with_context(|| format!("removing {}", msgs.display()))?;
     let target = std::fs::canonicalize(target)?;
-    let used = used_units(&target, &text);
-    let (mut file, mut ledger) = open_ledger(&target)?;
+    let lines: Vec<serde_json::Value> = text
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let used = used_units(&target, &lines);
+    if used.is_empty() {
+        ui::warn(format!(
+            "prune-target: {step}'s messages name no unit under {}, so it is not recorded",
+            target.display()
+        ));
+        return Ok(());
+    }
+    let _lock = lock(&target)?;
+    let mut ledger = load(&target)?;
     let now = secs(SystemTime::now());
     ledger.steps.insert(step.to_string(), now);
-    used.into_iter().for_each(|unit| {
+    used.iter().for_each(|u| {
         ledger
             .units
-            .entry(unit)
+            .entry(u.unit.clone())
             .or_default()
             .insert(step.to_string(), now);
     });
-    save(&mut file, &ledger)?;
-    std::fs::remove_file(&msgs).with_context(|| format!("removing {}", msgs.display()))
+    let started = lines
+        .iter()
+        .find(|m| m["reason"] == START)
+        .and_then(|m| m["at"].as_u64());
+    if let Some(started) = started {
+        let touched = touched_incremental(&target, started);
+        used.iter()
+            .filter_map(|u| Some((u, profile_of(&u.unit)?, u.compiled.as_deref()?)))
+            .flat_map(|(u, profile, krate)| {
+                touched
+                    .get(&(profile.to_string(), krate.to_string()))
+                    .into_iter()
+                    .flatten()
+                    .map(move |dir| (dir.clone(), u.unit.clone()))
+            })
+            .for_each(|(dir, unit)| {
+                ledger.incremental.entry(dir).or_default().insert(unit);
+            });
+    }
+    save(&target, &ledger)
 }
 
 pub fn run(root: &Path, target: Option<PathBuf>) -> Result<()> {
@@ -78,49 +123,65 @@ pub fn run(root: &Path, target: Option<PathBuf>) -> Result<()> {
         );
         return Ok(());
     };
-    let crates = crates(root)?;
-    let (mut ledger, mut file) = match dry_run() {
-        true => (read_ledger(&target), None),
-        false => open_ledger(&target).map(|(file, ledger)| (ledger, Some(file)))?,
+    let _lock = match dry_run() {
+        true => None,
+        false => Some(lock(&target)?),
     };
-    let now = SystemTime::now();
+    let mut ledger = match load(&target) {
+        Ok(ledger) => ledger,
+        Err(e) => {
+            ui::warn(format!("prune-target: {e:#}; nothing is pruned"));
+            return Ok(());
+        }
+    };
+    let exists = |rel: &String| target.join(rel).is_dir();
     ledger
         .units
         .retain(|unit, _| target.join(unit).join("fingerprint").is_dir());
-    let stale: Vec<String> = ledger
+    ledger.incremental.retain(|dir, _| exists(dir));
+    let cutoff = secs(SystemTime::now() - UNUSED);
+    let stale: BTreeSet<String> = ledger
         .units
         .iter()
-        .filter(|(_, used)| is_stale(&ledger.steps, used, secs(now - UNUSED)))
+        .filter(|(_, used)| is_stale(&ledger.steps, used, cutoff))
         .map(|(unit, _)| unit.clone())
         .collect();
-    let incremental = stale_incremental(&target, &crates, now - RECENT);
+    let orphaned: Vec<String> = ledger
+        .incremental
+        .iter()
+        .filter(|(_, units)| {
+            units
+                .iter()
+                .all(|u| stale.contains(u) || !ledger.units.contains_key(u))
+        })
+        .map(|(dir, _)| dir.clone())
+        .collect();
     let doomed: Vec<PathBuf> = stale
         .iter()
-        .map(|unit| target.join(unit))
-        .chain(incremental.iter().cloned())
+        .chain(&orphaned)
+        .map(|rel| target.join(rel))
         .collect();
     let mut seen = HashSet::new();
     let freed: u64 = doomed.iter().map(|dir| du(dir, &mut seen)).sum();
     let kept = ledger.units.len() - stale.len();
-    let verb = match file.as_mut() {
-        None => "would remove",
-        Some(file) => {
+    let verb = match dry_run() {
+        true => "would remove",
+        false => {
             doomed.iter().try_for_each(|dir| {
                 std::fs::remove_dir_all(dir).with_context(|| format!("removing {}", dir.display()))
             })?;
-            stale.iter().for_each(|unit| {
-                ledger.units.remove(unit);
-            });
-            save(file, &ledger)?;
+            ledger.units.retain(|unit, _| !stale.contains(unit));
+            ledger.incremental.retain(|dir, _| !orphaned.contains(dir));
+            save(&target, &ledger)?;
             "removed"
         }
     };
     println!(
-        "prune-target: {verb} {} MB from {}: {} unit(s) no step uses any more, {} incremental dir(s); {kept} unit(s) in use",
+        "prune-target: {verb} {} MB from {}: {} unit(s) no step uses any more and {} incremental dir(s) of theirs; {kept} unit(s) in use",
         freed / 1_000_000,
         target.display(),
         stale.len(),
-        incremental.len(),
+        orphaned.len(),
     );
     Ok(())
 }
@@ -135,39 +196,45 @@ fn secs(t: SystemTime) -> u64 {
     t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-fn open_ledger(target: &Path) -> Result<(File, Ledger)> {
-    let path = target.join(LEDGER);
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
+fn lock(target: &Path) -> Result<File> {
+    let path = target.join(LOCK);
+    let file = std::fs::OpenOptions::new()
         .create(true)
-        .truncate(false)
+        .append(true)
         .open(&path)
         .with_context(|| format!("opening {}", path.display()))?;
     file.lock()?;
-    let mut text = String::new();
-    file.read_to_string(&mut text)?;
-    Ok((file, serde_json::from_str(&text).unwrap_or_default()))
+    Ok(file)
 }
 
-fn read_ledger(target: &Path) -> Ledger {
-    std::fs::read_to_string(target.join(LEDGER))
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+fn load(target: &Path) -> Result<Ledger> {
+    let path = target.join(LEDGER);
+    match std::fs::read_to_string(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Ledger::default()),
+        Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
+        Ok(text) => serde_json::from_str(&text).with_context(|| {
+            format!(
+                "{} is unreadable: remove it to start a new ledger",
+                path.display()
+            )
+        }),
+    }
 }
 
-fn save(file: &mut File, ledger: &Ledger) -> Result<()> {
-    file.set_len(0)?;
-    file.rewind()?;
-    file.write_all(serde_json::to_string(ledger)?.as_bytes())?;
-    Ok(())
+fn save(target: &Path, ledger: &Ledger) -> Result<()> {
+    let path = target.join(LEDGER);
+    let tmp = target.join(format!("{LEDGER}.tmp"));
+    let written = std::fs::write(&tmp, serde_json::to_string(ledger)?)
+        .and_then(|_| std::fs::rename(&tmp, &path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written.with_context(|| format!("cannot write {}", path.display()))
 }
 
-fn used_units(target: &Path, messages: &str) -> HashSet<String> {
+fn used_units(target: &Path, messages: &[serde_json::Value]) -> Vec<Used> {
     messages
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .iter()
         .flat_map(|msg| {
             let paths: Vec<PathBuf> = match msg["reason"].as_str() {
                 Some("compiler-artifact") => msg["filenames"]
@@ -183,13 +250,21 @@ fn used_units(target: &Path, messages: &str) -> HashSet<String> {
                     .collect(),
                 _ => Vec::new(),
             };
+            let compiled = (msg["reason"] == "compiler-artifact" && msg["fresh"] == false)
+                .then(|| msg["target"]["name"].as_str().map(|n| n.replace('-', "_")))
+                .flatten();
             let package = msg["package_id"].as_str().and_then(package_name);
             paths
                 .iter()
+                .filter_map(|path| std::fs::canonicalize(path).ok())
                 .flat_map(|path| {
-                    unit_of(target, path)
+                    unit_of(target, &path)
                         .map(|unit| vec![unit])
-                        .unwrap_or_else(|| uplifted_from(target, path, package))
+                        .unwrap_or_else(|| uplifted_from(target, &path, package))
+                })
+                .map(|unit| Used {
+                    unit,
+                    compiled: compiled.clone(),
                 })
                 .collect::<Vec<_>>()
         })
@@ -210,6 +285,10 @@ fn unit_of(target: &Path, path: &Path) -> Option<String> {
     let parts = components(target, path)?;
     let build = parts.iter().take(3).position(|p| p == "build")?;
     (build >= 1 && parts.len() > build + 2).then(|| parts[..build + 3].join("/"))
+}
+
+fn profile_of(unit: &str) -> Option<&str> {
+    unit.split_once("/build/").map(|(profile, _)| profile)
 }
 
 fn package_name(id: &str) -> Option<&str> {
@@ -256,21 +335,6 @@ fn uplifted_from(target: &Path, path: &Path, package: Option<&str>) -> Vec<Strin
     .collect()
 }
 
-fn crates(root: &Path) -> Result<HashSet<String>> {
-    let out = crate::cmd::Cmd::new("cargo")
-        .args(["metadata", "--no-deps", "--format-version", "1"])
-        .dir(root)
-        .read()?;
-    let meta: serde_json::Value = serde_json::from_str(&out).context("parsing cargo metadata")?;
-    Ok(meta["packages"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .flat_map(|p| p["targets"].as_array().into_iter().flatten())
-        .filter_map(|t| t["name"].as_str().map(|n| n.replace('-', "_")))
-        .collect())
-}
-
 fn profiles(target: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(target)
         .into_iter()
@@ -289,40 +353,44 @@ fn build_lock(profile: &Path) -> Option<File> {
     file.try_lock().ok().map(|_| file)
 }
 
-fn stale_incremental(target: &Path, crates: &HashSet<String>, cutoff: SystemTime) -> Vec<PathBuf> {
+fn session_micros(name: &str) -> Option<u128> {
+    name.strip_prefix("s-")?
+        .split('-')
+        .next()?
+        .chars()
+        .try_fold(0u128, |n, c| Some(n * 36 + c.to_digit(36)? as u128))
+}
+
+fn touched_incremental(target: &Path, started: u64) -> BTreeMap<(String, String), Vec<String>> {
+    let since = u128::from(started.saturating_sub(1)) * 1_000_000;
     profiles(target)
         .iter()
-        .flat_map(|profile| {
+        .filter_map(|profile| Some((components(target, profile)?.join("/"), profile)))
+        .flat_map(|(rel, profile)| {
             std::fs::read_dir(profile.join("incremental"))
                 .into_iter()
                 .flatten()
+                .filter_map(|e| e.ok())
+                .filter_map(move |entry| {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let (krate, _) = name.rsplit_once('-')?;
+                    let newest = std::fs::read_dir(entry.path())
+                        .ok()?
+                        .filter_map(|s| session_micros(&s.ok()?.file_name().to_string_lossy()))
+                        .max()?;
+                    (newest >= since).then(|| {
+                        (
+                            (rel.clone(), krate.to_string()),
+                            format!("{rel}/incremental/{name}"),
+                        )
+                    })
+                })
+                .collect::<Vec<_>>()
         })
-        .filter_map(|e| e.ok())
-        .filter_map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let (krate, _) = name.rsplit_once('-')?;
-            crates.contains(krate).then_some(())?;
-            Some(Incremental {
-                krate: krate.to_string(),
-                touched: entry.metadata().ok()?.modified().ok()?,
-                dir: entry.path(),
-            })
+        .fold(BTreeMap::new(), |mut by, (key, dir)| {
+            by.entry(key).or_insert_with(Vec::new).push(dir);
+            by
         })
-        .fold(
-            BTreeMap::<String, Vec<Incremental>>::new(),
-            |mut by, dir| {
-                by.entry(dir.krate.clone()).or_default().push(dir);
-                by
-            },
-        )
-        .into_values()
-        .flat_map(|mut dirs| {
-            dirs.sort_by_key(|d| std::cmp::Reverse(d.touched));
-            dirs.into_iter().skip(KEEP_INCREMENTAL)
-        })
-        .filter(|d| d.touched < cutoff)
-        .map(|d| d.dir)
-        .collect()
 }
 
 fn du(path: &Path, seen: &mut HashSet<(u64, u64)>) -> u64 {

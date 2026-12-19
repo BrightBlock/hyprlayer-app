@@ -16,12 +16,26 @@ esac
 mode=$1
 shift
 # As scripts/e2e.sh selects a scenario: a filterset on its module. nextest reads cargo test's filters and flags
-# after --, and a test must match both, so a filter matches anywhere in a name within that smoke.
-cmd="cargo nextest run -p hyprlayer-e2e --test e2e -E 'test(/^$test::/)'"
-if [[ $mode == prompts ]]; then
-  cmd="$cmd --test-threads 1 --no-capture"
-fi
-cmd="$cmd --$(printf ' %q' "$@") --ignored"
+# after --, and a test must match both, so a filter matches anywhere in a name within that smoke. --exact names
+# a test as its own binary did, so its names gain the module. --test-threads is nextest's own flag, before --.
+given=("$@") exact=
+for a in "$@"; do [[ $a == --exact ]] && exact=1; done
+nextest=(--no-fail-fast) libtest=()
+while (($#)); do
+  case $1 in
+    -- | --ignored) ;;
+    --test-threads=*) nextest+=(--test-threads "${1#*=}") ;;
+    --test-threads) nextest+=(--test-threads "${2:?--test-threads needs a count}"); shift ;;
+    --skip) libtest+=(--skip "${exact:+$test::}${2:?--skip needs a name}"); shift ;;
+    -*) libtest+=("$1") ;;
+    *) libtest+=("${exact:+$test::}$1") ;;
+  esac
+  shift
+done
+[[ $mode != prompts ]] || nextest+=(--test-threads 1 --no-capture)
+cmd="cargo nextest run -p hyprlayer-e2e --test e2e -E 'test(/^$test::/)'$(printf ' %q' "${nextest[@]}") --"
+((${#libtest[@]} == 0)) || cmd="$cmd$(printf ' %q' "${libtest[@]}")"
+cmd="$cmd --ignored"
 
 # A HOME holding only the CLIs' logins, so their transcripts, trust lists and history stay out of the real one.
 smoke_home() {
@@ -49,7 +63,7 @@ if [[ $(uname -s) != Darwin || ${SMOKE_HOST:-} == local ]]; then
   exit
 fi
 if [[ $mode == prompts ]]; then
-  "$root/scripts/remote-host.sh" run "export PATH=\$HOME/.local/share/mise/shims:\$PATH && SMOKE_HOST=local scripts/smoke.sh prompts$(printf ' %q' "$@")"
+  "$root/scripts/remote-host.sh" run "export PATH=\$HOME/.local/share/mise/shims:\$PATH && SMOKE_HOST=local scripts/smoke.sh prompts$(printf ' %q' ${given[@]+"${given[@]}"})"
   exit
 fi
 # The test host's codex login is a free ChatGPT plan, which refuses the account's first listed model;

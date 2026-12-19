@@ -236,20 +236,38 @@ quoted() {
   echo "${out[*]}"
 }
 
-# Each step's cargo JSON messages go to prune-target, which then knows which units the step still uses. Not
-# under --no-capture, where the tests' stdout is nextest's.
+# Each step's cargo JSON messages go to prune-target, which then knows which units the step still uses, after a
+# line with the time it started. Not under --no-capture, where the tests' stdout is nextest's.
 messages() { echo "${CARGO_TARGET_DIR:-$root/target}/hl-prune-$1.jsonl"; }
 records() { [[ " $* " != *" --no-capture "* && " $* " != *" --nocapture "* ]]; }
 record() { cargo xtask prune-target --record "$1" >&2 || say "prune-target could not record $1"; }
+started='{"reason":"hl-prune-start","at":%s}\n'
+
+# leg <invocation> <filterset>: sets leg to the cargo command and leg_out to its messages' file (or empty). e2e.sh's
+# flags go right after `nextest run`, ahead of any `--` the caller passes.
+leg=() leg_out=
+leg() {
+  local -a words
+  read -ra words <<<"$1"
+  leg=(cargo "${words[@]:0:2}") leg_out=
+  if records ${user_args[@]+"${user_args[@]}"}; then
+    leg+=(--cargo-message-format json-render-diagnostics)
+    leg_out=$(messages "e2e.sh-${1##* }")
+  fi
+  leg+=("${words[@]:2}")
+  [[ -z $2 ]] || leg+=(-E "$2")
+  leg+=(${user_args[@]+"${user_args[@]}"})
+}
+shown() { echo "$(quoted "${leg[@]}")${leg_out:+ >>$(quoted "$leg_out")}"; }
 
 # Cargo keeps every unit graph it ever built: drop the ones no step uses any more so target/ stays bounded.
 prune() { cargo xtask prune-target >&2 || say "prune-target failed; target/ keeps its stale units"; }
 
 # run <base> <scenario…|full> -- <nextest args…>; runs every invocation, fails if any failed.
 run() {
-  local base=$1 bin line f step status=0
+  local base=$1 bin line f rc matched=0 status=0
   shift
-  local -a sel=() cmd
+  local -a sel=()
   while [[ $# -gt 0 && $1 != -- ]]; do sel+=("$1"); shift; done
   [[ ${1:-} == -- ]] && shift
   split_args "$@"
@@ -257,21 +275,25 @@ run() {
   [[ -n $bin ]] && export HYPRLAYER_E2E_SERVER_BIN=$bin
   mkdir -p "${CARGO_TARGET_DIR:-$root/target}"
   while IFS=$'\t' read -r line f <&3; do
-    f=$(filterset "$f")
-    cmd=(cargo $line)
-    [[ -n $f ]] && cmd+=(-E "$f")
-    cmd+=(${user_args[@]+"${user_args[@]}"})
-    ((${#user_filters[@]})) && cmd+=(--no-tests=warn)
-    say "$(quoted "${cmd[@]}")"
-    step=e2e.sh-${line##* }
-    if ! records "${cmd[@]}"; then
-      "${cmd[@]}" || status=$?
-    elif "${cmd[@]}" --cargo-message-format json-render-diagnostics >"$(messages "$step")"; then
-      record "$step"
+    leg "$line" "$(filterset "$f")"
+    say "$(shown)"
+    if [[ -z $leg_out ]]; then
+      if "${leg[@]}"; then rc=0; else rc=$?; fi
     else
-      status=$?
+      # shellcheck disable=SC2059 # the format is ours
+      printf "$started" "$(date +%s)" >"$leg_out"
+      if "${leg[@]}" >>"$leg_out"; then rc=0; else rc=$?; fi
+      ((rc != 0)) || record "e2e.sh-${line##* }"
+    fi
+    # nextest exits 4 when no test matches: a leg the caller's -E empties, which only fails if every leg is empty.
+    if ((rc == 4 && ${#user_filters[@]})); then
+      say "the -E filter matches no test in ${line##* }"
+    else
+      matched=1
+      ((rc == 0)) || status=$rc
     fi
   done 3< <(invocations "${sel[@]}")
+  ((matched)) || { say "the -E filter matches no test"; status=4; }
   prune
   return $status
 }
@@ -296,10 +318,10 @@ remote_full() {
   shift
   lines=$(invocations full | cut -f1)
   say "remote: $(tr '\n' ';' <<<"$lines")"
-  cmd="s=0"
-  # shellcheck disable=SC2086 # the invocation is words
-  while IFS= read -r line; do cmd+="; $(remote_step "e2e.sh-${line##* }" $line "$@")"; done <<<"$lines"
-  "$nd" run "$cmd; cargo xtask prune-target; exit \$s" >"$root/target/e2e-remote.log" 2>&1 &
+  split_args "$@"
+  cmd="s=0 m=0"
+  while IFS= read -r line; do cmd+=$'\n'$(remote_step "$line" "$(filterset "")"); done <<<"$lines"
+  "$nd" run "$cmd"$'\n'"$remote_end" >"$root/target/e2e-remote.log" 2>&1 &
   r=$!
   say "remote log: target/e2e-remote.log"
   # shellcheck disable=SC2086
@@ -317,15 +339,23 @@ remote_full() {
   return $status
 }
 
-# A step for a shell on the test host, setting s=1 when it fails and recording its units when it passes.
+# remote_step <invocation> <filterset>: run()'s leg for a shell on the test host, in its tree. It records the leg's
+# units when it passes, sets s=1 when it fails and m=1 when it matched a test; remote_end exits.
 remote_step() {
-  local step=$1 line
-  shift
-  line="cargo$(printf ' %q' "$@")"
-  records "$@" || { echo "$line || s=1"; return; }
-  echo "if $line --cargo-message-format json-render-diagnostics >\"\${CARGO_TARGET_DIR:-target}/hl-prune-$step.jsonl\";" \
-    "then cargo xtask prune-target --record $step; else s=1; fi"
+  local cmd empty=false msgs="\"\${CARGO_TARGET_DIR:-target}/hl-prune-e2e.sh-${1##* }.jsonl\""
+  leg "$1" "$2"
+  cmd=$(printf ' %q' "${leg[@]}")
+  ((${#user_filters[@]})) && empty='[ $r = 4 ]'
+  if [[ -n $leg_out ]]; then
+    printf '%s\n' 'mkdir -p "${CARGO_TARGET_DIR:-target}" && echo "{\"reason\":\"hl-prune-start\",\"at\":$(date +%s)}" >'"$msgs"
+    cmd="$cmd >>$msgs"
+  fi
+  printf '%s\n' "if$cmd; then m=1${leg_out:+; cargo xtask prune-target --record e2e.sh-${1##* }}; else r=\$?; $empty || { s=1; m=1; }; fi"
 }
+remote_end='cargo xtask prune-target
+[ $m = 1 ] || { echo "e2e: the -E filter matches no test" >&2; s=4; }
+exit $s'
+
 
 selection() {
   local sel
@@ -361,21 +391,17 @@ case $cmd in
     echo "$sel"
     split_args "$@"
     invocations $sel | while IFS=$'\t' read -r line f; do
-      f=$(filterset "$f")
-      cmd=(cargo $line)
-      [[ -n $f ]] && cmd+=(-E "$f")
-      quoted "${cmd[@]}" ${user_args[@]+"${user_args[@]}"} >&2
+      leg "$line" "$(filterset "$f")"
+      shown >&2
     done
     ;;
   containers)
     # .config/nextest.toml's docker group: the remote_* scenarios, ssh_sign_in and remote_login_shell.
     split_args "$@"
     f=$(filterset 'test(/^remote_/) | test(=server_memory::remote_server_memory) | test(/^ssh_sign_in::/)')
-    "$root/scripts/remote-host.sh" run "s=0
-      $(remote_step e2e.sh-containers nextest run -p hyprlayer-e2e --run-ignored only --test e2e -E "$f" \
-        ${user_args[@]+"${user_args[@]}"})
-      cargo xtask prune-target
-      exit \$s"
+    "$root/scripts/remote-host.sh" run "s=0 m=0
+$(remote_step "nextest run -p hyprlayer-e2e --run-ignored only --test e2e" "$f")
+$remote_end"
     ;;
   check) load_map && say "$map: ${#globs[@]} paths, all tracked" ;;
   server) hl_zig "$root" && shared_server "$(base)" ;;
