@@ -215,6 +215,7 @@ split_args() {
     case $1 in
       -E | --filterset | --filter-expr) user_filters+=("$2"); shift 2 ;;
       -E=* | --filterset=* | --filter-expr=*) user_filters+=("${1#*=}"); shift ;;
+      -E?*) user_filters+=("${1#-E}"); shift ;;
       *) user_args+=("$1"); shift ;;
     esac
   done
@@ -236,12 +237,11 @@ quoted() {
   echo "${out[*]}"
 }
 
-# Each step's cargo JSON messages go to prune-target, which then knows which units the step still uses, after a
-# line with the time it started. Not under --no-capture, where the tests' stdout is nextest's.
+# Each step's cargo JSON messages go to prune-target, which then knows which units the step still uses. Not under
+# --no-capture, where the tests' stdout is nextest's.
 messages() { echo "${CARGO_TARGET_DIR:-$root/target}/hl-prune-$1.jsonl"; }
 records() { [[ " $* " != *" --no-capture "* && " $* " != *" --nocapture "* ]]; }
 record() { cargo xtask prune-target --record "$1" >&2 || say "prune-target could not record $1"; }
-started='{"reason":"hl-prune-start","at":%s}\n'
 
 # leg <invocation> <filterset>: sets leg to the cargo command and leg_out to its messages' file (or empty). e2e.sh's
 # flags go right after `nextest run`, ahead of any `--` the caller passes.
@@ -258,7 +258,7 @@ leg() {
   [[ -z $2 ]] || leg+=(-E "$2")
   leg+=(${user_args[@]+"${user_args[@]}"})
 }
-shown() { echo "$(quoted "${leg[@]}")${leg_out:+ >>$(quoted "$leg_out")}"; }
+shown() { echo "$(quoted "${leg[@]}")${leg_out:+ >$(quoted "$leg_out")}"; }
 
 # Cargo keeps every unit graph it ever built: drop the ones no step uses any more so target/ stays bounded.
 prune() { cargo xtask prune-target >&2 || say "prune-target failed; target/ keeps its stale units"; }
@@ -280,9 +280,7 @@ run() {
     if [[ -z $leg_out ]]; then
       if "${leg[@]}"; then rc=0; else rc=$?; fi
     else
-      # shellcheck disable=SC2059 # the format is ours
-      printf "$started" "$(date +%s)" >"$leg_out"
-      if "${leg[@]}" >>"$leg_out"; then rc=0; else rc=$?; fi
+      if "${leg[@]}" >"$leg_out"; then rc=0; else rc=$?; fi
       ((rc != 0)) || record "e2e.sh-${line##* }"
     fi
     # nextest exits 4 when no test matches: a leg the caller's -E empties, which only fails if every leg is empty.
@@ -293,7 +291,8 @@ run() {
       ((rc == 0)) || status=$rc
     fi
   done 3< <(invocations "${sel[@]}")
-  ((matched)) || { say "the -E filter matches no test"; status=4; }
+  ((matched)) || { say "the -E filter matches no test${remote_too:+ here}"; status=4; }
+  run_matched=$matched
   prune
   return $status
 }
@@ -325,8 +324,17 @@ remote_full() {
   r=$!
   say "remote log: target/e2e-remote.log"
   # shellcheck disable=SC2086
-  run "$base" $(gpui_tests) -- "$@" || status=$?
+  remote_too=1 run "$base" $(gpui_tests) -- "$@" || status=$?
   wait "$r" || remote=$?
+  # Each side exits 4 when the caller's -E matches none of its tests: the run fails so only if both do.
+  if ((status == 4 && !run_matched && remote == 4)); then
+    say "the -E filter matches no test here or on the test host"
+    remote=0
+  elif ((status == 4 && !run_matched)); then
+    status=0
+  elif ((remote == 4 && ${#user_filters[@]})); then
+    remote=0
+  fi
   mkdir -p "$root/target/e2e/remote"
   "$nd" fetch target/e2e/ "$root/target/e2e/remote/" --exclude cli-assets/ --exclude 'linux*/' --exclude remote/ || true
   [[ -z ${HYPRLAYER_E2E_BLESS:-} ]] || "$nd" fetch crates/hyprlayer-e2e/golden/ "$root/$e2e/golden/"
@@ -347,13 +355,13 @@ remote_step() {
   cmd=$(printf ' %q' "${leg[@]}")
   ((${#user_filters[@]})) && empty='[ $r = 4 ]'
   if [[ -n $leg_out ]]; then
-    printf '%s\n' 'mkdir -p "${CARGO_TARGET_DIR:-target}" && echo "{\"reason\":\"hl-prune-start\",\"at\":$(date +%s)}" >'"$msgs"
-    cmd="$cmd >>$msgs"
+    printf '%s\n' 'mkdir -p "${CARGO_TARGET_DIR:-target}" || s=1'
+    cmd="$cmd >$msgs"
   fi
   printf '%s\n' "if$cmd; then m=1${leg_out:+; cargo xtask prune-target --record e2e.sh-${1##* }}; else r=\$?; $empty || { s=1; m=1; }; fi"
 }
 remote_end='cargo xtask prune-target
-[ $m = 1 ] || { echo "e2e: the -E filter matches no test" >&2; s=4; }
+[ $m = 1 ] || { echo "e2e: the -E filter matches no test on the test host" >&2; s=4; }
 exit $s'
 
 

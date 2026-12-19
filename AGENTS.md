@@ -49,9 +49,10 @@ its tests are named `<scenario>::<test>`: select one with `cargo nextest run -p 
 'test(/^<scenario>::/)'`. Test builds (`[profile.test]`) keep line tables for the workspace's crates only, so a
 debugger or backtrace in a test shows no file:line inside dependencies. Cargo never removes a unit graph it built
 before: each gate and `scripts/e2e.sh` cargo step that passes files the units it used (cargo's JSON messages) with
-`cargo xtask prune-target --record`, and both end with `cargo xtask prune-target`, which removes a unit, with the
-incremental dirs it compiled, once every step that used it has passed since without it, or none has used it for 14
-days. Units no recorded step used stay; an unreadable `target/hl-prune.json` stops pruning until it is removed.
+`cargo xtask prune-target --record`, and both end with `cargo xtask prune-target`, which removes a unit once every
+step that used it has passed since without it, or none has used it for 14 days. Units no recorded step used stay; an
+unreadable `target/hl-prune.json` stops pruning until it is removed. Of each crate's incremental dirs per profile it
+keeps the newest four, or as many as that crate has units in use if more, and any touched in the last hour.
 
 **The test hosts.** Remote work goes to the Linux and Windows test hosts named in the untracked
 `~/.config/hyprlayer-dev/hosts.env` (copy `scripts/hosts.env.example`; `scripts/hosts.sh` loads it, and the environment wins).
@@ -67,7 +68,7 @@ fxc.exe) and only signs and packs in the container. With that host down the leg 
 A `-v` bind mount names a path on that host, so `scripts/remote-host.sh sync` copies the tree there first: git's
 tracked and unignored files, pruning the rest except the host's own `target/`.
 `scripts/remote-host.sh win-clippy [args]` runs Windows clippy (cargo-xwin) there.
-`scripts/smoke.sh claude|codex|opencode [test filter]` runs hyprlayer-e2e's real-CLI driver smokes there (`SMOKE_HOST=local` runs them
+`scripts/smoke.sh claude|codex|opencode [name…] [--exact] [--skip name]` runs hyprlayer-e2e's real-CLI driver smokes there (`SMOKE_HOST=local` runs them
 here). The test host's codex login is a free plan, so `HYPRLAYER_CODEX_MODEL` defaults to one it allows.
 
 TLA+ runs only when its skill's trigger files are touched, and each `verify-*/check.sh` runs TLC on the Linux test host

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # The claude, codex and OpenCode driver smokes, and the PTY prompt drift smoke: real CLIs and real model calls.
-# usage: scripts/smoke.sh claude|codex|opencode|prompts [test filter…]   SMOKE_HOST=local runs them here.
-# On macOS they run on the Linux test host; on Linux, here. `prompts` drives a spawner's real claude, codex,
-# opencode and agy children through read_prompt and answer_prompt (filter by engine: claude, codex, opencode,
-# antigravity). It gives them a scratch HOME linking only their logins (claude's credentials, codex's auth.json,
-# ~/.gemini) and removes it after; agy's trust entries for the smoke's sandboxes land in the linked ~/.gemini.
+# usage: scripts/smoke.sh claude|codex|opencode|prompts [name…] [--exact] [--skip name] [--test-threads n] [--nocapture] [-q]
+# On macOS they run on the Linux test host (SMOKE_HOST=local runs them here); on Linux, here. `prompts` drives a
+# spawner's real claude, codex, opencode and agy children through read_prompt and answer_prompt (filter by engine:
+# claude, codex, opencode, antigravity). It gives them a scratch HOME linking only their logins (claude's
+# credentials, codex's auth.json, ~/.gemini) and removes it after; agy's trust entries for the smoke's sandboxes
+# land in the linked ~/.gemini.
 set -euo pipefail
 
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
@@ -15,27 +16,48 @@ case ${1:-} in
 esac
 mode=$1
 shift
-# As scripts/e2e.sh selects a scenario: a filterset on its module. nextest reads cargo test's filters and flags
-# after --, and a test must match both, so a filter matches anywhere in a name within that smoke. --exact names
-# a test as its own binary did, so its names gain the module. --test-threads is nextest's own flag, before --.
-given=("$@") exact=
-for a in "$@"; do [[ $a == --exact ]] && exact=1; done
-nextest=(--no-fail-fast) libtest=()
+# The arguments main's per-smoke libtest binaries took, as one nextest filterset on the smoke's module: a name matches
+# anywhere in a test's name after its module (with --exact, all of it), --skip drops the tests it matches.
+supported='test names, --exact, --skip <name> (or --skip=<name>), --test-threads <n> (or --test-threads=<n>), --nocapture, -q'
+refuse() { echo "smoke.sh: $1; it takes $supported" >&2; exit 2; }
+given=("$@") exact='' threads='' nocapture='' names=() skips=() flags=(--no-fail-fast)
 while (($#)); do
   case $1 in
-    -- | --ignored) ;;
-    --test-threads=*) nextest+=(--test-threads "${1#*=}") ;;
-    --test-threads) nextest+=(--test-threads "${2:?--test-threads needs a count}"); shift ;;
-    --skip) libtest+=(--skip "${exact:+$test::}${2:?--skip needs a name}"); shift ;;
-    -*) libtest+=("$1") ;;
-    *) libtest+=("${exact:+$test::}$1") ;;
+    --exact) exact=1 ;;
+    --skip) (($# > 1)) || refuse "--skip needs a name"; skips+=("$2"); shift ;;
+    --skip=*) skips+=("${1#*=}") ;;
+    --test-threads) (($# > 1)) || refuse "--test-threads needs a count"; threads=$2; shift ;;
+    --test-threads=*) threads=${1#*=} ;;
+    --nocapture) nocapture=1 ;;
+    -q) flags+=(--cargo-quiet --status-level fail) ;;
+    -*) refuse "$1 is not supported" ;;
+    *) names+=("$1") ;;
   esac
   shift
 done
-[[ $mode != prompts ]] || nextest+=(--test-threads 1 --no-capture)
-cmd="cargo nextest run -p hyprlayer-e2e --test e2e -E 'test(/^$test::/)'$(printf ' %q' "${nextest[@]}") --"
-((${#libtest[@]} == 0)) || cmd="$cmd$(printf ' %q' "${libtest[@]}")"
-cmd="$cmd --ignored"
+for n in ${names[@]+"${names[@]}"} ${skips[@]+"${skips[@]}"}; do
+  [[ $n =~ ^[A-Za-z0-9_]+$ ]] || refuse "'$n' is not a test name"
+done
+[[ -z $threads || $threads =~ ^[1-9][0-9]*$ ]] || refuse "--test-threads takes a count, not '$threads'"
+if [[ $mode == prompts ]]; then
+  : "${threads:=1}"
+  nocapture=1
+fi
+[[ -z $threads ]] || flags+=(--test-threads "$threads")
+[[ -z $nocapture ]] || flags+=(--no-capture)
+matches() {
+  local n out=()
+  for n; do
+    if [[ -n $exact ]]; then out+=("test(=$test::$n)"); else out+=("test(/^$test::.*$n/)"); fi
+  done
+  local joined
+  printf -v joined ' | %s' "${out[@]}"
+  echo "${joined:3}"
+}
+filter="test(/^$test::/)"
+((${#names[@]} == 0)) || filter="$filter & ($(matches "${names[@]}"))"
+((${#skips[@]} == 0)) || filter="$filter & not ($(matches "${skips[@]}"))"
+cmd="cargo nextest run -p hyprlayer-e2e --test e2e --run-ignored only -E '$filter'$(printf ' %q' "${flags[@]}")"
 
 # A HOME holding only the CLIs' logins, so their transcripts, trust lists and history stay out of the real one.
 smoke_home() {

@@ -348,11 +348,8 @@ impl Cmd {
     /// As `run`, in a dry run too: a step that only builds or checks something local.
     pub fn run_always(&self) -> Result<()> {
         let stdout = match &self.stdout {
-            Some(path) => std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-                .with_context(|| format!("cannot open {}", path.display()))?
+            Some(path) => std::fs::File::create(path)
+                .with_context(|| format!("cannot create {}", path.display()))?
                 .into(),
             None => Stdio::inherit(),
         };

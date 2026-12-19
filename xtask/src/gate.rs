@@ -132,9 +132,6 @@ const GATE_FILTER: &str = "not (test(/^claude_driver_smoke::/) | test(/^codex_dr
 /// One timed step.
 fn step(target: &Path, (cmd, record): (Cmd, Option<&str>)) -> Result<()> {
     let what = cmd.display();
-    if let Some(name) = record {
-        crate::prune::start(target, name)?;
-    }
     let start = Instant::now();
     cmd.run()?;
     println!("  ⏱ {what}: {}s", start.elapsed().as_secs());
