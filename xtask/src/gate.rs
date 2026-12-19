@@ -117,17 +117,17 @@ pub fn run(config: &Config, force: bool) -> Result<()> {
 
 /// The ignored tests the gate runs: the container tier and the desktop's ssh sign-in.
 const EXPECTED_IGNORED: &[&str] = &[
-    "hyprlayer-e2e::pr_lifecycle pr_lifecycle",
-    "hyprlayer-e2e::remote_host remote_host",
-    "hyprlayer-e2e::remote_login_shell a_fish_login_shell_runs_every_remote_script",
-    "hyprlayer-e2e::remote_slow_start remote_slow_start",
-    "hyprlayer-e2e::server_memory remote_server_memory",
-    "hyprlayer-e2e::ssh_sign_in ssh_sign_in",
+    "hyprlayer-e2e::e2e pr_lifecycle::pr_lifecycle",
+    "hyprlayer-e2e::e2e remote_host::remote_host",
+    "hyprlayer-e2e::e2e remote_login_shell::a_fish_login_shell_runs_every_remote_script",
+    "hyprlayer-e2e::e2e remote_slow_start::remote_slow_start",
+    "hyprlayer-e2e::e2e server_memory::remote_server_memory",
+    "hyprlayer-e2e::e2e ssh_sign_in::ssh_sign_in",
 ];
 
 /// The real-CLI driver and prompt smokes (scripts/smoke.sh) and Linux's screen baseline stay out; nextest can't
 /// filter on #[ignore]. The GPUI scenarios run on their own after the server's.
-const GATE_FILTER: &str = "not (binary_id(hyprlayer-e2e::claude_driver_smoke) | binary_id(hyprlayer-e2e::codex_driver_smoke) | binary_id(hyprlayer-e2e::opencode_driver_smoke) | binary_id(hyprlayer-e2e::pty_prompt_smoke) | (binary_id(hyprlayer-e2e::shared_terminal_screen) & test(=baseline::shared_terminal_screen_baseline)))";
+const GATE_FILTER: &str = "not (test(/^claude_driver_smoke::/) | test(/^codex_driver_smoke::/) | test(/^opencode_driver_smoke::/) | test(/^pty_prompt_smoke::/) | test(=shared_terminal_screen::baseline::shared_terminal_screen_baseline))";
 
 /// One timed step.
 fn step(cmd: Cmd) -> Result<()> {
@@ -139,10 +139,11 @@ fn step(cmd: Cmd) -> Result<()> {
 }
 
 /// `<binary-id> <test>` for each test `cargo nextest list` matches with `args`, sorted.
-fn matching(root: &Path, args: &[&str]) -> Result<Vec<String>> {
+fn matching(root: &Path, jobs: &str, args: &[&str]) -> Result<Vec<String>> {
     let mut tests: Vec<String> = Cmd::new("cargo")
-        .args(["nextest", "list", "-p", "hyprlayer-e2e"])
+        .args(["nextest", "list", "-p", "hyprlayer-e2e", "--test", "e2e"])
         .args(args)
+        .env("CARGO_BUILD_JOBS", jobs)
         .args(["--message-format", "oneline"])
         .dir(root)
         .read()?
@@ -189,7 +190,13 @@ pub fn here(root: &Path) -> Result<()> {
         false => Some(GateLock::take()?),
     };
     crate::zig::setup(root)?;
-    let cargo = |args: &[&str]| Cmd::new("cargo").args(args).dir(root);
+    let jobs = build_jobs();
+    let cargo = |args: &[&str]| {
+        Cmd::new("cargo")
+            .args(args)
+            .dir(root)
+            .env("CARGO_BUILD_JOBS", &jobs)
+    };
     // The container E2E tier reaches a Linux host over real ssh, the path remote users take: Docker is checked
     // before the long steps rather than after.
     if !Cmd::new("docker").arg("info").timeout(30).status() {
@@ -238,7 +245,13 @@ pub fn here(root: &Path) -> Result<()> {
     let failed_checks = failures(checks);
     // Copied out of target/debug: the test build relinks that one with the workspace's features. The GPUI tier
     // runs against this copy too. Absolute: the E2E tests run the server from their sandboxes.
-    step(cargo(&["build", "-p", "hyprlayer-server"]))?;
+    step(cargo(&[
+        "build",
+        "--profile",
+        "test",
+        "-p",
+        "hyprlayer-server",
+    ]))?;
     let target = std::path::absolute(
         env("CARGO_TARGET_DIR")
             .map(PathBuf::from)
@@ -260,6 +273,8 @@ pub fn here(root: &Path) -> Result<()> {
     // nextest refuses it alongside --no-run, so the build step goes without.
     let nextest = |extra: &[&str]| build(&[&["--no-fail-fast"], extra].concat());
     let gate = [
+        "--test",
+        "e2e",
         "--profile",
         "gate",
         "--run-ignored",
@@ -269,15 +284,15 @@ pub fn here(root: &Path) -> Result<()> {
     ];
     step(build(&[&gate[..], &["--no-run"]].concat()))?;
     if !dry_run() {
-        let ignored = matching(root, &["--run-ignored", "only", "-E", GATE_FILTER])?;
+        let ignored = matching(root, &jobs, &["--run-ignored", "only", "-E", GATE_FILTER])?;
         if ignored != EXPECTED_IGNORED {
             bail!(
                 "the gate filter admits a different set of ignored tests:\n{}\nupdate GATE_FILTER or EXPECTED_IGNORED in xtask/src/gate.rs",
                 ignored.join("\n")
             );
         }
-        // It excludes whole binaries, so a test added to one without #[ignore] would silently skip the gate.
-        let dropped = matching(root, &["-E", &format!("not ({GATE_FILTER})")])?;
+        // WHY: it excludes whole scenario modules, so a test added to one without #[ignore] would silently skip the gate.
+        let dropped = matching(root, &jobs, &["-E", &format!("not ({GATE_FILTER})")])?;
         if !dropped.is_empty() {
             bail!(
                 "the gate filter drops tests that aren't ignored:\n{}\nnarrow GATE_FILTER in xtask/src/gate.rs",
@@ -298,12 +313,7 @@ pub fn here(root: &Path) -> Result<()> {
             "hyprlayer-proto",
         ]),
         cargo(&["check", "-p", "hyprlayer-desktop", "--features", "packaged"]),
-        nextest(&[
-            "--features",
-            "gpui",
-            "-E",
-            "binary_id(hyprlayer-e2e::gpui_*)",
-        ]),
+        nextest(&["--features", "gpui", "--test", "e2e_gpui"]),
     ];
     let failed: Vec<String> = failed_checks.into_iter().chain(failures(tiers)).collect();
     if !failed.is_empty() {
@@ -314,6 +324,14 @@ pub fn here(root: &Path) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn build_jobs() -> String {
+    env("CARGO_BUILD_JOBS").unwrap_or_else(|| {
+        std::thread::available_parallelism()
+            .map_or(1, |n| (n.get() / 2).max(1))
+            .to_string()
+    })
 }
 
 fn failures(steps: impl IntoIterator<Item = Cmd>) -> Vec<String> {

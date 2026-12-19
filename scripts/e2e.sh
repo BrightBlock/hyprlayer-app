@@ -11,7 +11,7 @@
 #   scripts/e2e.sh check         # every line of affected.toml names a tracked file and real tests (cargo xtask lint)
 #   scripts/e2e.sh server        # resolve (or build) the shared server and print its path
 # Scenario names and SHA dirs never hold whitespace, so word splitting them is safe.
-# shellcheck disable=SC2045,SC2046,SC2207
+# shellcheck disable=SC2045,SC2046,SC2206,SC2207
 set -euo pipefail
 
 self=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
@@ -82,28 +82,23 @@ golden_owner() {
   grep -l -- "\"$(basename "$1" .json)\"" "$e2e"/tests/*.rs 2>/dev/null | xargs -n1 basename 2>/dev/null | sed 's/\.rs$//'
 }
 
-# Cargo.toml as `R <line>` outside [[test]] blocks and one `T <block>` line per block.
-manifest_parts() {
-  awk '
-    function flush() { if (blk != "") print "T " blk; blk = "" }
-    /^\[\[test\]\]/ { flush(); blk = $0; next }
-    /^\[/ { flush() }
-    blk != "" { if ($0 ~ /[^[:space:]]/) blk = blk " " $0; next }
-    { print "R " $0 }
-    END { flush() }'
-}
-block_names() { sed -nE 's/.*name = "([^"]+)".*/\1/p'; }
+# The scenarios a test binary's root (tests/e2e.rs, tests/e2e_gpui.rs) declares, one `mod` line each.
+root_mods() { sed -nE 's/^mod ([a-z0-9_]+);.*/\1/p'; }
 
-# A changed [[test]] block runs its scenario; any other manifest change runs the full tier.
-manifest_tests() {
-  local was now
-  was=$(git show "$1:$e2e/Cargo.toml" | manifest_parts)
-  now=$(manifest_parts <"$e2e/Cargo.toml")
-  [[ $(grep '^R ' <<<"$was") == "$(grep '^R ' <<<"$now")" ]] || { say "$e2e/Cargo.toml changed outside [[test]]"; echo full; return; }
-  comm -13 <(grep '^T ' <<<"$was" | sort) <(grep '^T ' <<<"$now" | sort) | block_names
+# A root's added `mod` lines run those scenarios; any other change to it (a cfg, a removed mod) runs the full tier.
+root_tests() {
+  local was others='^mod [a-z0-9_]+;'
+  was=$(git show "$1:$2" 2>/dev/null) || { root_mods <"$2"; return; }
+  if [[ $(grep -vE "$others" <<<"$was") != "$(grep -vE "$others" "$2")" ||
+    -n $(comm -23 <(root_mods <<<"$was" | sort) <(root_mods <"$2" | sort)) ]]; then
+    say "$2 changed beyond added mod lines"
+    echo full
+    return
+  fi
+  comm -13 <(root_mods <<<"$was" | sort) <(root_mods <"$2" | sort)
 }
 
-gpui_tests() { manifest_parts <"$e2e/Cargo.toml" | grep '^T .*required-features = \[[^]]*"gpui"' | block_names; }
+gpui_tests() { root_mods <"$e2e/tests/e2e_gpui.rs"; }
 
 # Prints the scenarios to run, one per line, or `full` when a change falls outside the map.
 select_tests() {
@@ -111,8 +106,8 @@ select_tests() {
   load_map
   while IFS= read -r f; do
     case $f in
+      "$e2e"/tests/e2e.rs | "$e2e"/tests/e2e_gpui.rs) [[ -f $f ]] && { root_tests "$1" "$f"; continue; } ;;
       "$e2e"/tests/*.rs) [[ -f $f ]] && basename "$f" .rs; continue ;;
-      "$e2e"/Cargo.toml) [[ -f $f ]] && { manifest_tests "$1"; continue; } ;;
       "$e2e"/golden/*.json)
         owners=$(golden_owner "$f")
         [[ -n $owners ]] && { echo "$owners"; continue; } ;;
@@ -193,36 +188,91 @@ shared_server() {
   echo "$bin"
 }
 
-# One nextest invocation per line: plain scenarios skip compiling the GPUI crates.
+# A filterset admitting the named scenarios: each is a module of its binary, so its tests are `<scenario>::…`.
+scenarios() { printf 'test(/^(%s)::/)' "$(tr ' ' '|' <<<"$*")"; }
+
+# One nextest invocation per line, `<args>\t<filterset>`: plain scenarios skip compiling the GPUI crates.
 invocations() {
   local -a gpui=($(gpui_tests)) plain=() ui=()
   local t base="nextest run -p hyprlayer-e2e"
   if [[ $1 == full ]]; then
-    echo "$base"
-    ui=("${gpui[@]}")
-  else
-    for t in "$@"; do
-      if [[ " ${gpui[*]} " == *" $t "* ]]; then ui+=("$t"); else plain+=("$t"); fi
-    done
-    ((${#plain[@]})) && echo "$base$(printf ' --test %s' "${plain[@]}")"
+    printf '%s\t\n' "$base --test e2e" "$base --features gpui --test e2e_gpui"
+    return 0
   fi
-  ((${#ui[@]})) && echo "$base --features gpui$(printf ' --test %s' "${ui[@]}")"
+  for t in "$@"; do
+    if [[ " ${gpui[*]} " == *" $t "* ]]; then ui+=("$t"); else plain+=("$t"); fi
+  done
+  ((${#plain[@]})) && printf '%s\t%s\n' "$base --test e2e" "$(scenarios "${plain[@]}")"
+  ((${#ui[@]})) && printf '%s\t%s\n' "$base --features gpui --test e2e_gpui" "$(scenarios "${ui[@]}")"
   return 0
 }
 
+# The caller's nextest args, with its -E filtersets apart: nextest ORs several -E, so they would widen a selection.
+user_filters=() user_args=()
+split_args() {
+  user_filters=() user_args=()
+  while (($#)); do
+    case $1 in
+      -E | --filterset | --filter-expr) user_filters+=("$2"); shift 2 ;;
+      -E=* | --filterset=* | --filter-expr=*) user_filters+=("${1#*=}"); shift ;;
+      -E?*) user_filters+=("${1#-E}"); shift ;;
+      *) user_args+=("$1"); shift ;;
+    esac
+  done
+}
+
+# The one filterset for a selection: the caller's -E filtersets, ORed among themselves, narrow it.
+filterset() {
+  local user=
+  ((${#user_filters[@]})) && user=$(printf ' | (%s)' "${user_filters[@]}") && user=${user:3}
+  if [[ -n $1 && -n $user ]]; then echo "($1) & ($user)"; else echo "$1$user"; fi
+}
+
+# A command line as it would be typed, quoted where the shell needs it.
+quoted() {
+  local a out=()
+  for a; do
+    if [[ $a =~ ^[A-Za-z0-9_./=:@,+-]+$ ]]; then out+=("$a"); else out+=("'${a//\'/\'\\\'\'}'"); fi
+  done
+  echo "${out[*]}"
+}
+
+# leg <invocation> <filterset>: sets leg to the cargo command. e2e.sh's flags come ahead of any `--` the caller
+# passes.
+leg=()
+leg() {
+  local -a words
+  read -ra words <<<"$1"
+  leg=(cargo "${words[@]}")
+  [[ -z $2 ]] || leg+=(-E "$2")
+  leg+=(${user_args[@]+"${user_args[@]}"})
+}
+shown() { quoted "${leg[@]}"; }
+
 # run <base> <scenario…|full> -- <nextest args…>; runs every invocation, fails if any failed.
 run() {
-  local base=$1 bin line status=0
+  local base=$1 bin line f rc matched=0 status=0
   shift
   local -a sel=()
   while [[ $# -gt 0 && $1 != -- ]]; do sel+=("$1"); shift; done
   [[ ${1:-} == -- ]] && shift
+  split_args "$@"
   bin=$(shared_server "$base")
   [[ -n $bin ]] && export HYPRLAYER_E2E_SERVER_BIN=$bin
-  while IFS= read -r line <&3; do
-    say "cargo $line $*"
-    cargo $line "$@" || status=$?
+  while IFS=$'\t' read -r line f <&3; do
+    leg "$line" "$(filterset "$f")"
+    say "$(shown)"
+    if "${leg[@]}"; then rc=0; else rc=$?; fi
+    # nextest exits 4 when no test matches: a leg the caller's -E empties, which only fails if every leg is empty.
+    if ((rc == 4 && ${#user_filters[@]})); then
+      say "the -E filter matches no test in ${line##* }"
+    else
+      matched=1
+      ((rc == 0)) || status=$rc
+    fi
   done 3< <(invocations "${sel[@]}")
+  ((matched)) || { say "the -E filter matches no test${remote_too:+ here}"; status=4; }
+  run_matched=$matched
   return $status
 }
 
@@ -244,16 +294,26 @@ sys.exit(read(sys.argv[1]) != read(sys.argv[2]))' "$1" "$2"
 remote_full() {
   local base=$1 nd=$root/scripts/remote-host.sh lines line cmd status=0 remote=0 r g
   shift
-  lines=$(invocations full)
+  lines=$(invocations full | cut -f1)
   say "remote: $(tr '\n' ';' <<<"$lines")"
-  cmd="s=0"
-  while IFS= read -r line; do cmd+="; cargo $line$(printf ' %q' "$@") || s=1"; done <<<"$lines"
-  "$nd" run "$cmd; exit \$s" >"$root/target/e2e-remote.log" 2>&1 &
+  split_args "$@"
+  cmd="s=0 m=0"
+  while IFS= read -r line; do cmd+=$'\n'$(remote_step "$line" "$(filterset "")"); done <<<"$lines"
+  "$nd" run "$cmd"$'\n'"$remote_end" >"$root/target/e2e-remote.log" 2>&1 &
   r=$!
   say "remote log: target/e2e-remote.log"
   # shellcheck disable=SC2086
-  run "$base" $(gpui_tests) -- "$@" || status=$?
+  remote_too=1 run "$base" $(gpui_tests) -- "$@" || status=$?
   wait "$r" || remote=$?
+  # Each side exits 4 when the caller's -E matches none of its tests: the run fails so only if both do.
+  if ((status == 4 && !run_matched && remote == 4)); then
+    say "the -E filter matches no test here or on the test host"
+    remote=0
+  elif ((status == 4 && !run_matched)); then
+    status=0
+  elif ((remote == 4 && ${#user_filters[@]})); then
+    remote=0
+  fi
   mkdir -p "$root/target/e2e/remote"
   "$nd" fetch target/e2e/ "$root/target/e2e/remote/" --exclude cli-assets/ --exclude 'linux*/' --exclude remote/ || true
   [[ -z ${HYPRLAYER_E2E_BLESS:-} ]] || "$nd" fetch crates/hyprlayer-e2e/golden/ "$root/$e2e/golden/"
@@ -265,6 +325,18 @@ remote_full() {
   ((remote == 0)) || { say "The remote run failed; see target/e2e-remote.log"; status=1; }
   return $status
 }
+
+# remote_step <invocation> <filterset>: run()'s leg for a shell on the test host, in its tree. It sets s=1 when the
+# leg fails and m=1 when it matched a test; remote_end exits.
+remote_step() {
+  local empty=false
+  leg "$1" "$2"
+  ((${#user_filters[@]})) && empty='[ $r = 4 ]'
+  printf '%s\n' "if$(printf ' %q' "${leg[@]}"); then m=1; else r=\$?; $empty || { s=1; m=1; }; fi"
+}
+remote_end='[ $m = 1 ] || { echo "e2e: the -E filter matches no test on the test host" >&2; s=4; }
+exit $s'
+
 
 selection() {
   local sel
@@ -298,15 +370,19 @@ case $cmd in
     sel=$(selection "$b")
     [[ -z $sel ]] && { say "no scenario covers this branch's changes"; exit 0; }
     echo "$sel"
-    invocations $sel | sed 's/^/cargo /' >&2
+    split_args "$@"
+    invocations $sel | while IFS=$'\t' read -r line f; do
+      leg "$line" "$(filterset "$f")"
+      shown >&2
+    done
     ;;
   containers)
     # .config/nextest.toml's docker group: the remote_* scenarios, ssh_sign_in and remote_login_shell.
-    q=$(printf ' %q' "$@")
-    "$root/scripts/remote-host.sh" run "s=0
-      cargo nextest run -p hyprlayer-e2e --run-ignored only \
-        -E 'binary_id(hyprlayer-e2e::remote_*) | test(=remote_server_memory) | binary_id(hyprlayer-e2e::ssh_sign_in) | binary_id(hyprlayer-e2e::remote_login_shell)'$q || s=1
-      exit \$s"
+    split_args "$@"
+    f=$(filterset 'test(/^remote_/) | test(=server_memory::remote_server_memory) | test(/^ssh_sign_in::/)')
+    "$root/scripts/remote-host.sh" run "s=0 m=0
+$(remote_step "nextest run -p hyprlayer-e2e --run-ignored only --test e2e" "$f")
+$remote_end"
     ;;
   check) load_map && say "$map: ${#globs[@]} paths, all tracked" ;;
   server) hl_zig "$root" && shared_server "$(base)" ;;

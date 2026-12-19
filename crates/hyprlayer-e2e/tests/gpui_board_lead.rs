@@ -673,7 +673,7 @@ fn gpui_board_lead() {
         ))
         .is_ok();
     // The Adopted step's `listed` shadows the helper.
-    let working = crate::listed(&mut shell, &blocked_session, true);
+    let working = self::listed(&mut shell, &blocked_session, true);
     let (asked, terminal) = io.handle().block_on(async {
         let (launched, _events) = launch_pty(&client, &blocked, "claude-code").await;
         let terminal = launched.terminal_id;

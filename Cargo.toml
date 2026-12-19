@@ -42,6 +42,12 @@ strip = true
 [patch.crates-io]
 portable-pty = { path = "vendor/portable-pty" }
 
+[profile.test]
+debug = "line-tables-only"
+
+[profile.test.package."*"]
+debug = false
+
 # `cargo xtask`: its own build, so its regex-heavy lint runs at full speed without changing anyone's dev build.
 [profile.xtask]
 inherits = "dev"

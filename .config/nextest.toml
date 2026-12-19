@@ -9,7 +9,7 @@ test-threads = 8
 docker = { max-threads = 4 }
 
 [[profile.default.overrides]]
-filter = 'binary_id(hyprlayer-e2e::remote_*) | test(=remote_server_memory) | binary_id(hyprlayer-e2e::ssh_sign_in) | binary_id(hyprlayer-e2e::remote_login_shell)'
+filter = 'test(/^remote_/) | test(=server_memory::remote_server_memory) | test(/^ssh_sign_in::/)'
 test-group = 'docker'
 # A cold emulated amd64 build takes many minutes.
 slow-timeout = { period = "120s", terminate-after = 30 }
