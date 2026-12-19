@@ -38,21 +38,23 @@ VARIABLES
   received,       \* restart resumes since the last finished turn or a person's relaunch
   resumedIdle,    \* the startup pass gave an agent that was not mid-turn a nudge (a turn it did not owe)
   resumedArchived, \* a resume launched in an archived workstream
-  resumedOverHeld  \* a resume launched while an ended process still held the conversation
+  resumedOverHeld, \* a resume launched while an ended process still held the conversation
+  resumedExited   \* the startup pass launched an agent whose row was marked exited
 
 vars == <<restarts, procs, dying, row, exited, working, tasks, resumes, nudgeOwed, archived, pass, passWhy, msg,
           desk, deskTakes, user, lock, acts, received, resumedIdle, resumedArchived,
-          resumedOverHeld>>
+          resumedOverHeld, resumedExited>>
 
 Init ==
   /\ restarts = 0 /\ procs = 1 /\ dying = FALSE /\ row = "stored" /\ exited = FALSE /\ working = FALSE /\ tasks = FALSE /\ resumes = 0
   /\ nudgeOwed = FALSE /\ archived = FALSE /\ pass = "idle" /\ passWhy = "restart" /\ msg = "idle"
   /\ desk = "idle" /\ deskTakes = "none" /\ user = "idle" /\ lock = "none" /\ acts = 0
   /\ received = 0 /\ resumedIdle = FALSE /\ resumedArchived = FALSE /\ resumedOverHeld = FALSE
+  /\ resumedExited = FALSE
 
 Agent == <<working, tasks, resumes, nudgeOwed>>
 Actors == <<pass, passWhy, msg, desk, deskTakes, user, lock>>
-Flags == <<received, resumedIdle, resumedArchived, resumedOverHeld>>
+Flags == <<received, resumedIdle, resumedArchived, resumedOverHeld, resumedExited>>
 
 \* PtyAgents::apply/save: a prompt (or the owed nudge landing) starts a turn. next_saved writes
 \* the live entry's pending tasks: while the nudge was owed the row kept the cut-off ones, and
@@ -71,7 +73,7 @@ FinishTurn ==
   /\ working' = FALSE
   /\ resumes' = (IF tasks THEN resumes ELSE 0) /\ received' = (IF tasks THEN received ELSE 0)
   /\ UNCHANGED <<restarts, procs, dying, row, exited, tasks, nudgeOwed, archived, acts>> /\ UNCHANGED Actors
-  /\ UNCHANGED <<resumedIdle, resumedArchived, resumedOverHeld>>
+  /\ UNCHANGED <<resumedIdle, resumedArchived, resumedOverHeld, resumedExited>>
 
 \* A background task the turn starts (task_started, fold): pending until it stops.
 TaskStart ==
@@ -86,7 +88,7 @@ TaskDone ==
   /\ tasks' = FALSE
   /\ resumes' = (IF working THEN resumes ELSE 0) /\ received' = (IF working THEN received ELSE 0)
   /\ UNCHANGED <<restarts, procs, dying, row, exited, working, nudgeOwed, archived, acts>> /\ UNCHANGED Actors
-  /\ UNCHANGED <<resumedIdle, resumedArchived, resumedOverHeld>>
+  /\ UNCHANGED <<resumedIdle, resumedArchived, resumedOverHeld, resumedExited>>
 
 \* PtyAgentRow::needs_restart_resume
 Owed == working \/ tasks
@@ -152,11 +154,12 @@ PassLock ==
   /\ UNCHANGED Agent /\ UNCHANGED Flags
 
 \* resume_pty under the lock: live, or a closed tab's row gone, or skip again: restart_skip for a
-\* restart, and for a reopen only the archive check (skip's working, zero-resume row). An
-\* archived row is forgotten. stored() does not read row.exited.
+\* restart, and for a reopen the archive and exited checks (skip's working, zero-resume row). An
+\* archived row is forgotten. Since #541 both leave a row marked exited down (Skip::Exited): one
+\* a spawner's message or a person's Restart brought back after PassCheck, that exited again.
 PassRecheck ==
   /\ pass = "locked"
-  /\ IF procs = 0 /\ row = "stored" /\ ~archived /\ (passWhy = "reopen" \/ RestartDue)
+  /\ IF procs = 0 /\ row = "stored" /\ ~archived /\ ~exited /\ (passWhy = "reopen" \/ RestartDue)
        THEN pass' = "go" /\ UNCHANGED <<lock, row, exited>>
        ELSE /\ pass' = "done" /\ lock' = "none"
             /\ row' = IF procs = 0 /\ row = "stored" /\ archived THEN "none" ELSE row
@@ -172,19 +175,21 @@ PassLaunch ==
   /\ pass' = "done" /\ lock' = "none"
   /\ IF archived
        THEN UNCHANGED <<procs, exited, working, tasks, resumes, nudgeOwed, received, resumedIdle,
-                        resumedArchived, resumedOverHeld>>
+                        resumedArchived, resumedOverHeld, resumedExited>>
      ELSE IF passWhy = "restart"
        THEN /\ procs' = procs + 1 /\ exited' = FALSE /\ resumes' = resumes + 1 /\ nudgeOwed' = TRUE
             /\ received' = received + 1
             /\ resumedIdle' = (resumedIdle \/ (nudgeOwed' /\ ~Owed))
             /\ resumedArchived' = (resumedArchived \/ archived)
             /\ resumedOverHeld' = (resumedOverHeld \/ dying)
+            /\ resumedExited' = (resumedExited \/ exited)
             /\ UNCHANGED <<working, tasks>>
        ELSE /\ procs' = procs + 1 /\ exited' = FALSE /\ working' = FALSE /\ tasks' = FALSE
             /\ resumes' = 0 /\ nudgeOwed' = FALSE /\ received' = 0
             /\ resumedIdle' = (resumedIdle \/ (nudgeOwed' /\ ~Owed))
             /\ resumedArchived' = (resumedArchived \/ archived)
             /\ resumedOverHeld' = (resumedOverHeld \/ dying)
+            /\ resumedExited' = (resumedExited \/ exited)
   /\ UNCHANGED <<user, restarts, dying, row, archived, passWhy, msg, desk, deskTakes, acts>>
 
 \* send_pty_message to an exited agent it spawned: stored() finds the row, marked exited or not.
@@ -218,7 +223,7 @@ MsgLaunch ==
             /\ resumedOverHeld' = (resumedOverHeld \/ dying)
        ELSE UNCHANGED <<procs, exited, resumes, nudgeOwed, resumedArchived, resumedOverHeld>>
   /\ UNCHANGED <<user, restarts, dying, row, working, tasks, archived, pass, passWhy, desk, deskTakes, acts,
-                 received, resumedIdle>>
+                 received, resumedIdle, resumedExited>>
 
 \* A desktop's launch with resume and this conversation's id (a reload whose attach failed).
 DeskWant ==
@@ -256,7 +261,7 @@ DeskLaunch ==
             /\ resumedOverHeld' = (resumedOverHeld \/ dying)
        ELSE UNCHANGED <<procs, row, exited, working, tasks, resumes, nudgeOwed, received, resumedOverHeld>>
   /\ UNCHANGED <<user, restarts, dying, archived, pass, passWhy, msg, deskTakes, lock, acts>>
-  /\ UNCHANGED <<resumedIdle, resumedArchived>>
+  /\ UNCHANGED <<resumedIdle, resumedArchived, resumedExited>>
 
 \* close (a closed tab, kill_agent): under the lock, end_agent kills it, releases it (which marks
 \* the row exited) and forgets it (deletes the row) on one store queue.
@@ -309,7 +314,7 @@ UserLaunch ==
             /\ resumedOverHeld' = (resumedOverHeld \/ dying)
        ELSE UNCHANGED <<procs, row, exited, working, tasks, resumes, nudgeOwed, received, resumedOverHeld>>
   /\ UNCHANGED <<restarts, dying, archived, pass, passWhy, msg, desk, deskTakes, acts>>
-  /\ UNCHANGED <<resumedIdle, resumedArchived>>
+  /\ UNCHANGED <<resumedIdle, resumedArchived, resumedExited>>
 
 \* archive_inner under the workstream lock that launch_agent's hold_unarchived takes:
 \* stop_for_archive kills its terminals, releases its agents, and drop_stored_agents deletes
@@ -356,8 +361,13 @@ NoResumeWhenArchived == ~resumedArchived
 \* background work (or still owed its nudge); an idle one comes back with no first turn.
 NoResumeOfIdle == ~resumedIdle
 
+\* A restart leaves down an agent that exited on its own while the server ran, even one a
+\* spawner's message or a person's Restart brought back, and that exited again, after the
+\* startup pass read the rows.
+ExitedStaysDown == ~resumedExited
+
 TypeOK ==
-  /\ procs \in 0..2 /\ dying \in BOOLEAN /\ resumedOverHeld \in BOOLEAN /\ row \in {"stored", "none"} /\ exited \in BOOLEAN
+  /\ procs \in 0..2 /\ dying \in BOOLEAN /\ resumedOverHeld \in BOOLEAN /\ resumedExited \in BOOLEAN /\ row \in {"stored", "none"} /\ exited \in BOOLEAN
   /\ working \in BOOLEAN /\ tasks \in BOOLEAN /\ nudgeOwed \in BOOLEAN /\ archived \in BOOLEAN
   /\ resumes \in Nat /\ received \in Nat
   /\ pass \in {"idle", "start", "due", "locked", "go", "done"} /\ passWhy \in {"restart", "reopen"}

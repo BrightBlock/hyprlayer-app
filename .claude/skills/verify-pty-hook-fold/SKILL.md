@@ -149,7 +149,7 @@ rules pass in every config that runs them in order:
 1. **Was a bug (claude): a spawner's `answer_prompt` on a startup prompt left
    the agent Working at rest, and its first prompt was never pasted.**
    `answered()` set `Working`, and `SessionStart` idles only from
-   `Starting`/`Exited`. Now `answered(terminal_id, ask)` (pty_agents.rs:810)
+   `Starting`/`Exited`. Now `answered(terminal_id, ask)` (pty_agents.rs:812)
    takes `entry.startup_prompt` and hands the agent back to `Starting`
    (`unprompt`), for `SessionStart` to idle. Was
    `PtyAskFold-claude.IdleAfterStop`, `.FirstPromptLands`.
@@ -182,7 +182,7 @@ rules pass in every config that runs them in order:
 5. **Was a bug (claude, race): a statusLine report from before `/clear` that
    landed after the new `SessionStart` put the old session id back.** Now
    `report_status` drops a claude report naming another session than the
-   hooks set (`stale_report`, pty_agents.rs:1668, :1231), unless that id was
+   hooks set (`stale_report`, pty_agents.rs:1666, :1229), unless that id was
    only fallback-captured. Was `PtySessionRow-claude.SessionDataFresh`,
    `.ResumesItsConversation`.
 6. **Was a bug (codex, race): a rollout read of the old session that finished
@@ -230,7 +230,7 @@ An allowed ask (`AnsweredNotAsking`):
     `AwaitingPermission` while claude showed "Running…". The person's Enter
     armed the settle, which waits for 2 s of quiet and gives up after 30 s of
     output, so it never saw the call run. Now output under claude's input box
-    while an ask is open closes the ask (`settle`, pty_agents.rs:1460,
+    while an ask is open closes the ask (`settle`, pty_agents.rs:1458,
     `close_ask`, the hand-back `answered` uses). codex 0.174 has no hook
     between `PermissionRequest` and `PostToolUse` either, and an embedded
     codex writes no rollout line until the call ends (live check,
@@ -256,7 +256,7 @@ No `SessionStart` at `/new` (`-codex-embedded`):
    model sent it at `/new`, so `-codex.SessionDataFresh` passed on a stale
    description. Now the app-server's `thread/started` for a thread in place
    of the one the remote follows (`replaced_by`, codex_remote.rs:129, :494)
-   starts the session (`thread_started`, pty_agents.rs:1166), as the hook
+   starts the session (`thread_started`, pty_agents.rs:1164), as the hook
    would. An embedded codex has no such signal. On a hooked codex 0.174 TUI
    (all eight hooks trusted, 2026-12-11) `/new` and `/clear` fire no hook
    at all, not even `SessionEnd`; the new thread's rollout file appears only
@@ -523,7 +523,7 @@ to match, run `check.sh`, and change that rule's lines in `expected.txt` to
 Run this from the repo root:
 
 ```sh
-git diff --stat f3de2861d23e1671af4b5c23021049bd8b4fe085 -- \
+git diff --stat 49f66af266b42c1e08985eb88a2994e3e8208c75 -- \
   crates/hyprlayer-core/src/runtime/agent_control/pty_agents.rs \
   crates/hyprlayer-core/src/runtime/agent_control/permission_holds.rs \
   crates/hyprlayer-core/src/runtime/agent_control/prompts.rs \
@@ -572,36 +572,36 @@ it ends the old PTY.
 
 | Model action | Code (at the sync commit) |
 |---|---|
-| `Deliver` | `report_signal` (mod.rs:646), or `hold_permission` (mod.rs:710) for a held `PermissionRequest`, which folds before it holds → `apply` (pty_agents.rs:1058): `signals` bumps, `startup_prompt` taken and `unprompt` (:1078, :1831), `fold` (:1871, arms :1934-2013, asks cleared off an ask :2015), holds settled (`permission_holds::settle`, :1106), `entry.turn` bumps on a turn's start (`fold_turn`, :1655, :1117), `publish` (:1392, `entry.ask` bumps on entering an ask) |
-| `SettleWake` | `settle` (:1460): stale on a newer signal or a state `settles` (:1863) rejects; idles on 2 s quiet with claude's input box (`ready`) or an embedded codex's composer (`codex_ready`) shown (`read_screen`, :1852), ends on a prompt on screen, gives up after 30 s of output; output under the input box while asking closes the ask (`close_ask`, :1821) and the settle goes on (`AnswerShown`). `note_input` (:1429) arms it only with a screen to read, so a codex over its app-server and opencode never settle on quiet (`Settles`) |
-| `RequestSeen` | codex_remote.rs `receive` (:460) → `requested` (:590): an approval request for the thread it follows, kept with `ask_of`, and held for a spawner (`hold`, :606 → `hold_permission`, pty_agents.rs:823) while the agent asks |
-| `ResolvedLands` | `notified`'s `serverRequest/resolved` (codex_remote.rs:514) → `release_hold`, `approval_resolved(terminal_id, ask)` (pty_agents.rs:903) |
+| `Deliver` | `report_signal` (mod.rs:646), or `hold_permission` (mod.rs:710) for a held `PermissionRequest`, which folds before it holds → `apply` (pty_agents.rs:1055): `signals` bumps, `startup_prompt` taken and `unprompt` (:1075, :1829), `fold` (:1869, arms :1932-2011, asks cleared off an ask :2013), holds settled (`permission_holds::settle`, :1103), `entry.turn` bumps on a turn's start (`fold_turn`, :1653, :1114), `publish` (:1390, `entry.ask` bumps on entering an ask) |
+| `SettleWake` | `settle` (:1458): stale on a newer signal or a state `settles` (:1861) rejects; idles on 2 s quiet with claude's input box (`ready`) or an embedded codex's composer (`codex_ready`) shown (`read_screen`, :1850), ends on a prompt on screen, gives up after 30 s of output; output under the input box while asking closes the ask (`close_ask`, :1819) and the settle goes on (`AnswerShown`). `note_input` (:1427) arms it only with a screen to read, so a codex over its app-server and opencode never settle on quiet (`Settles`) |
+| `RequestSeen` | codex_remote.rs `receive` (:460) → `requested` (:589): an approval request for the thread it follows, kept with `ask_of`, and held for a spawner (`hold`, :605 → `hold_permission`, pty_agents.rs:825) while the agent asks |
+| `ResolvedLands` | `notified`'s `serverRequest/resolved` (codex_remote.rs:514) → `release_hold`, `approval_resolved(terminal_id, ask)` (pty_agents.rs:900) |
 | `RemoteHears` | `notified`'s `turn/completed` (codex_remote.rs:540): keeps the turn id it names (`turn.id`) and sleeps `TURN_HOOK_WAIT` (5 s); a turn that started before it heard (`passed`) leaves the timer stale |
 | `RemoteTurnEnded` | `remote_turn_ended` (pty_agents.rs:876): when the entry's turn (`entry.turn_id`, set where `entry.turn` bumps, :1115) is the one it names and not `Idle`, `apply` of a bare `Interrupt` |
-| `PluginIdle` | `opencode_plugin.js` `settle` (:116): once `session.wait` resolves and `SETTLE_GRACE_MS` pass, `report`s `hyprlayer.idle` if no newer run or prompt (`still`), which `trim_opencode` (hook.rs:595) makes a `Stop` |
-| `StartupPoll` | `first_prompt`'s loop (spawn.rs `first_prompt`, :1613) → `startup_prompt` (pty_agents.rs:1040): claude's prompt read is `covered`, codex's `codex_dialog`; a prompt covers `Starting`, or a codex `Idle` before any hook, and its end goes back to what it covered (`unprompt`) |
-| `WatchPoll` | `watch_codex_tui` (pty_agents.rs:927), every `COMPOSER_POLL` while `before_first_turn` (:1011): `codex_dialog` → `startup_prompt(true)`, `codex_ready` → `startup_prompt(false)` then `tui_up` (:1023); it skips the dialog read while the input lock is held (an app action driving a picker) and the hook review a resume over the app-server dismisses itself; `watch_claude_startup` (:975) for claude |
+| `PluginIdle` | `opencode_plugin.js` `settle` (:127): once `session.wait` resolves and `SETTLE_GRACE_MS` pass, `report`s `hyprlayer.idle` if no newer run or prompt (`still`), which `trim_opencode` (hook.rs:595) makes a `Stop` |
+| `StartupPoll` | `first_prompt`'s loop (spawn.rs `first_prompt`, :1613) → `startup_prompt` (pty_agents.rs:1037): claude's prompt read is `covered`, codex's `codex_dialog`; a prompt covers `Starting`, or a codex `Idle` before any hook, and its end goes back to what it covered (`unprompt`) |
+| `WatchPoll` | `watch_codex_tui` (pty_agents.rs:924), every `COMPOSER_POLL` while `before_first_turn` (:1008): `codex_dialog` → `startup_prompt(true)`, `codex_ready` → `startup_prompt(false)` then `tui_up` (:1020); it skips the dialog read while the input lock is held (an app action driving a picker) and the hook review a resume over the app-server dismisses itself; `watch_claude_startup` (:972) for claude |
 | `CodexDraws` | codex 0.174's TUI: the folder-trust prompt or hook review drawn over the composer about 250 ms after it (tmux and the server's screen, 2026-12-12) |
 | `SendFirst` | `first_prompt`: paste at `Idle` (`idle`, spawn.rs:1649), for opencode and codex after a quiet spell too (opencode's plugin's ready can come before the TUI draws; codex idles on a composer it then draws a dialog over; `painted`), or for codex after a quiet spell while `Starting` (:1698). The model's codex never pastes in `"flash"`. |
 | `SpawnerTrust`, `SpawnerAllow`, `Decline` by the spawner | `answer_screen` (prompts.rs:362) → `choose_on_screen` (:433) → `choose_with` (pty_controls.rs:1169, returns once the prompt is gone :1193), for a prompt no hold keeps on an engine with a screen; `hook_backed` (prompts.rs:572) refuses it for a codex over its app-server and opencode |
-| `AnswerLands` | `answered(terminal_id, ask)` (pty_agents.rs:810), with the `ask` `choose_on_screen` captured (prompts.rs:442), then `note_input` (prompts.rs:492-494) |
-| `SpawnerHeld` | `answer_screen` → `answer_held` (prompts.rs:393): `decide` (pty_agents.rs:843) hands the hold its decision, then `answered` (prompts.rs:420), with no `note_input`. claude's hook prints it (hook.rs `claude_decision`), codex's remote sends `accept` or `decline` (codex_remote.rs `hold`), opencode's hook prints `once` or `reject` and its plugin replies (`opencode_plugin.js` `hold`, :42). `permission_holds::holds` keeps no question or plan approval |
+| `AnswerLands` | `answered(terminal_id, ask)` (pty_agents.rs:812), with the `ask` `choose_on_screen` captured (prompts.rs:442), then `note_input` (prompts.rs:492-494) |
+| `SpawnerHeld` | `answer_screen` → `answer_held` (prompts.rs:393): `decide` (pty_agents.rs:845) hands the hold its decision, then `answered` (prompts.rs:420), with no `note_input`. claude's hook prints it (hook.rs `claude_decision`), codex's remote sends `accept` or `decline` (codex_remote.rs `hold`), opencode's hook prints `once` or `reject` and its plugin replies (`opencode_plugin.js` `hold`, :44). `permission_holds::holds` keeps no question or plan approval |
 | `PersonTrust`, `PersonPrompt`, `PersonAllow`, `Decline`, `Interrupt` | a person's keys: terminals.rs `write` → `note_input` (:281); a spawner's Esc → `note_input` (spawn.rs:1530) |
-| `Boot`, `ToolStart`, `AskQuestion`, `AskPermission`, `ToolEnd`, `TurnEnds`, `IdleNotice` | the agent's hooks (`CLAUDE_HOOK_EVENTS` inject.rs:7, `CODEX_HOOK_EVENTS` :28), each a `<ctl> hook <engine> <Event>` run (hook.rs:60); opencode's plugin (`opencode_plugin.js` `report` :107, one hook at a time, sent again while unlanded; a `permission.asked` goes to `hold`, which holds no report behind it) maps `hyprlayer.ready`, `session.created`, `session.execution.*`, `session.tool.*`, `permission.*` and `form.*` through `trim_opencode` (hook.rs:551) |
+| `Boot`, `ToolStart`, `AskQuestion`, `AskPermission`, `ToolEnd`, `TurnEnds`, `IdleNotice` | the agent's hooks (`CLAUDE_HOOK_EVENTS` inject.rs:7, `CODEX_HOOK_EVENTS` :28), each a `<ctl> hook <engine> <Event>` run (hook.rs:60); opencode's plugin (`opencode_plugin.js` `report` :117, one hook at a time, sent again while unlanded; a `permission.asked` goes to `hold`, which holds no report behind it, and a `permission.replied` report waits for a running hold to exit, `after`) maps `hyprlayer.ready`, `session.created`, `session.execution.*`, `session.tool.*`, `permission.*` and `form.*` through `trim_opencode` (hook.rs:551) |
 | `PersonAllow`, `Decline` for opencode | `permission.replied` / `form.replied` / `form.cancelled`, sent with the ask they answer (`extra.ask`), → a `PostToolUse` naming the ask as its request did; a reply after the run ended (`busy: false`) is dropped |
 
 `PtySessionRow.tla`:
 
 | Model action | Code (at the sync commit) |
 |---|---|
-| `Deliver` | `apply` → `fold`'s session-id and new-session clear (:1896-1930), plan (:1931), state arms; `apply` starts `read_rollout` (embedded codex only) or `read_claude_tasks` (claude, on UserPromptSubmit, PostToolUse, Stop, StopFailure, Interrupt), each tagged with the session the entry is in once folded (:1124-1152) |
-| `Save` (inside the steps) | `emit` (:1516) → `save_entry` (:1551) → `next_saved` (:1680) → `StoreOp::Sync` (:1576) |
-| `Write` | the `pty-agent-store` thread (:1754) → `sync_pty_agent` (store/pty_agents.rs:175) |
-| `Land` | `read_claude_tasks` (:1346, session check :1372), `read_rollout` (:1314, session check :1335), `report_status` (:1223, `stale_report` :1231, :1668); codex's app-server (codex_remote.rs `notified` :493): `tokenUsage` for the thread it follows (:561, `ours` :581), `thread/started` for a thread in place of it (`replaced_by` :129) → `thread_started` (pty_agents.rs:1166) → `apply` of a bare `SessionStart`; `loaded`: a resume launch's thread once the TUI loaded it (`subscribe_loaded`, `loaded_resume`) → `thread_started` with the same id |
-| `Boot`, `Prompt`, `ListTool`, `TurnEnds`, `NewSession`, `StatusLine`, `Usage` | the agent's hooks, its statusLine face and codex's app-server notifications; codex sends `SessionStart` with a session's first prompt (the quiet-spell paste, spawn.rs:1698); `Prompt` after a restart is `send_first_prompt`'s nudge (spawn.rs:1589, resume.rs:401) |
+| `Deliver` | `apply` → `fold`'s session-id and new-session clear (:1894-1928), plan (:1929), state arms; `apply` starts `read_rollout` (embedded codex only) or `read_claude_tasks` (claude, on UserPromptSubmit, PostToolUse, Stop, StopFailure, Interrupt), each tagged with the session the entry is in once folded (:1122-1150) |
+| `Save` (inside the steps) | `emit` (:1514) → `save_entry` (:1549) → `next_saved` (:1678) → `StoreOp::Sync` (:1574) |
+| `Write` | the `pty-agent-store` thread (:1752) → `sync_pty_agent` (store/pty_agents.rs:175) |
+| `Land` | `read_claude_tasks` (:1344, session check :1370), `read_rollout` (:1312, session check :1333), `report_status` (:1221, `stale_report` :1229, :1666); codex's app-server (codex_remote.rs `notified` :493): `tokenUsage` for the thread it follows (:560, `ours` :580), `thread/started` for a thread in place of it (`replaced_by` :129) → `thread_started` (pty_agents.rs:1164) → `apply` of a bare `SessionStart`; `loaded`: a resume launch's thread once the TUI loaded it (`subscribe_loaded`, `loaded_resume`) → `thread_started` with the same id |
+| `Boot`, `Prompt`, `ListTool`, `TurnEnds`, `NewSession`, `StatusLine`, `Usage` | the agent's hooks, its statusLine face and codex's app-server notifications; codex sends `SessionStart` with a session's first prompt (the quiet-spell paste, spawn.rs:1698); `Prompt` after a restart is `send_first_prompt`'s nudge (spawn.rs:1589, resume.rs:407) |
 | `Down(TRUE)` | `shutdown` (runtime/mod.rs:774) → `server_stopping` (:361, save every entry, flush) → PTYs killed, `release` keeps the row (:555, returns while stopping :574) |
 | `Down(FALSE)` | a crash: the writer's channel is lost |
-| `Up` | `resume_after_restart` (resume.rs:764) → `restart_skip` (:74) → `relaunch` (:269, `record_pty_resume` :315) → `launch_agent` seeding the entry from the row (terminals.rs:705-792) with `nudge_owed`; a codex with its app-server gets `loaded` in flight (`CodexRemote::resume`), an embedded one `shown` (terminals.rs → `watch_codex_tui` → `tui_up`) |
+| `Up` | `resume_after_restart` (resume.rs:770) → `restart_skip` (:76) → `relaunch` (:275, `record_pty_resume` :321) → `launch_agent` seeding the entry from the row (terminals.rs:705-792) with `nudge_owed`; a codex with its app-server gets `loaded` in flight (`CodexRemote::resume`), an embedded one `shown` (terminals.rs → `watch_codex_tui` → `tui_up`) |
 
 `PtyReopen.tla`:
 
@@ -609,7 +609,7 @@ it ends the old PTY.
 |---|---|
 | `Turn`, `Clear` | a turn's reply and `/clear`'s new session, as `PtySessionRow` folds them; the tab hears `PtyAgentChanged` (`agent.rs` `follow_agent` → `follow_session`) |
 | `CloseTab` | `terminals.rs` `close` → `end_agent(Ended::Closed)`, under the resume lock: kills the PTY, drops the row |
-| `Exit` | the agent exits on its own: the exit watcher's `release` (pty_agents.rs:555) keeps the row, marked `exited` (`StoreOp::Exited`, :580); before finding 23 it dropped it |
+| `Exit` | the agent exits on its own: the exit watcher's `release` (pty_agents.rs:557) keeps the row, marked `exited` (`StoreOp::Exited`, :582); before finding 23 it dropped it |
 | `ClientRestart` | the desktop quits and reopens its tabs: `TerminalView::new` takes `TabSpec.session`; a running agent's tab hears its session again (`reconcile_agent`) |
 | `Down` | `shutdown` → `server_stopping`, or a crash: every PTY dies, rows stay |
 | `Up`, `ServerReads(t)` | `resume_after_restart` (resume.rs:770, which drops `exited` rows at its first read, :776) → `restart_skip` (:76; `None` → Restart, `Skip::Idle` → Reopen) → `resume_pty` (:162) takes the lock, reads the row again (`stored`, :420) and leaves an `exited` one down (`restart_skip` :80, `Skip::Exited`; finding 24) |
@@ -810,4 +810,4 @@ also takes the session claude's first statusLine names before its
    forward only after you have read the covered code at the new commit and
    confirmed the models describe it.
 
-Last confirmed against: `f3de2861d23e1671af4b5c23021049bd8b4fe085`.
+Last confirmed against: `49f66af266b42c1e08985eb88a2994e3e8208c75`.

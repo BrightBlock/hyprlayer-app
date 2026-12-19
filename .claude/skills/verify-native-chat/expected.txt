@@ -77,12 +77,14 @@ PASS PtyResume.ResumeBounded
 PASS PtyResume.NoResumeWhenArchived
 PASS PtyResume.NoResumeOfIdle
 PASS PtyResume.NoResumeOverHeld
+PASS PtyResume.ExitedStaysDown
 PASS PtyResume-nowait.TypeOK
 PASS PtyResume-nowait.NoDoubleResume
 PASS PtyResume-nowait.ResumeBounded
 PASS PtyResume-nowait.NoResumeWhenArchived
 PASS PtyResume-nowait.NoResumeOfIdle
 FAIL PtyResume-nowait.NoResumeOverHeld  # the launch before let_go: a Restart's resume meets "open in another app"
+PASS PtyResume-nowait.ExitedStaysDown
 PASS SessionSync.TypeOK
 PASS SessionSync.NoSkippedSeq
 PASS SessionSync.ClientsConverge
