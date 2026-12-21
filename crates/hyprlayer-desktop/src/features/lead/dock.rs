@@ -556,12 +556,15 @@ impl LeadDockView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pending = self.dock.expand_on_send.take().filter(|p| p == project);
-        match (pending, &lead.session_id) {
-            (Some(_), Some(_)) => cx.defer_in(window, |this, window, cx| {
-                this.lead_go(DockEvent::Expand, window, cx)
-            }),
-            (pending, _) => self.dock.expand_on_send = pending,
+        self.dock.expand_on_send.take_if(|p| p != project);
+        if self.dock.expand_on_send.is_some() && lead.session_id.is_some() {
+            // WHY: the tour cancels on `LeadMessaged`, which gpui delivers after this update, so take it only then.
+            cx.defer_in(window, |this, window, cx| {
+                let pending = this.dock.expand_on_send.take();
+                if pending.is_some() && pending == this.props.project {
+                    this.lead_go(DockEvent::Expand, window, cx);
+                }
+            });
         }
     }
 
