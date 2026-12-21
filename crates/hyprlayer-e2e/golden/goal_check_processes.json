@@ -12,6 +12,16 @@
           },
           "guard": "the check failed with its own exit code and output, and its background process still runs",
           "ok": true
+        },
+        {
+          "evidence": {
+            "exitCode": 3,
+            "leftRunning": true,
+            "outcome": "fail",
+            "printed": true
+          },
+          "guard": "so does a check that runs a shell script",
+          "ok": true
         }
       ],
       "step": "a check that finishes is reported as it ended, and what it left running is left alone"
@@ -25,6 +35,13 @@
           },
           "guard": "the goal ends on its one iteration, the check errored as timed out",
           "ok": true
+        },
+        {
+          "evidence": {
+            "reason": "timed out after 5 s"
+          },
+          "guard": "a check that runs a shell script times out too",
+          "ok": true
         }
       ],
       "step": "a check that outlives its timeout is cut off"
@@ -37,6 +54,14 @@
             "survived": false
           },
           "guard": "the process the check started recorded its pid and is gone",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "recordedPid": true,
+            "survived": false
+          },
+          "guard": "so is the one a shell script started",
           "ok": true
         },
         {

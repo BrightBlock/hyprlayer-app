@@ -328,10 +328,14 @@ impl Sandbox {
         run
     }
 
+    #[cfg(unix)]
+    pub fn sh(&self) -> PathBuf {
+        PathBuf::from("/bin/sh")
+    }
+
     #[cfg(windows)]
-    fn shim_script(&self, script: &Path) -> PathBuf {
-        let shell = self
-            .git
+    pub fn sh(&self) -> PathBuf {
+        self.git
             .ancestors()
             .map(|dir| dir.join("usr/bin/sh.exe"))
             .find(|sh| sh.is_file())
@@ -340,7 +344,12 @@ impl Sandbox {
                     "the E2E harness runs its `#!/bin/sh` stubs with Git for Windows' sh.exe, which was not found above {}",
                     self.git.display()
                 )
-            });
+            })
+    }
+
+    #[cfg(windows)]
+    fn shim_script(&self, script: &Path) -> PathBuf {
+        let shell = self.sh();
         let shim = crate::journey::target_and_profile().1.join("sh_stub.exe");
         let staged = script.with_extension("exe");
         std::fs::hard_link(&shim, &staged)

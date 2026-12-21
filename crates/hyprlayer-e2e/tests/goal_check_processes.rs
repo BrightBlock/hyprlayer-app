@@ -43,6 +43,41 @@ fn hanging_check(pid_file: &Path) -> String {
     format!("{} {hang}", start_child(pid_file))
 }
 
+// WHY: Git's `sh` takes its children out of a job that lets it, and its `$!` is not a Windows pid.
+fn sh_check(sandbox: &Sandbox, name: &str, pid_file: &Path, then: &str) -> String {
+    let pid_file = pid_file.display().to_string().replace('\\', "/");
+    let record = if cfg!(windows) {
+        "until case \"$(cat /proc/$!/exename)\" in *sleep*) ;; *) false ;; esac; do sleep 0.1; done\ncat /proc/$!/winpid"
+    } else {
+        "echo $!"
+    };
+    let script = sandbox.root.join(name);
+    std::fs::write(
+        &script,
+        format!("PATH=\"/usr/bin:$PATH\"\nsleep 300 &\n{{ {record}; }} > '{pid_file}'\n{then}\n"),
+    )
+    .expect("write the check's script");
+    let call = if cfg!(windows) { "& " } else { "" };
+    let exit = if cfg!(windows) {
+        "; exit $LASTEXITCODE"
+    } else {
+        ""
+    };
+    format!(
+        "{call}'{}' '{}'{exit}",
+        sandbox.sh().display(),
+        script.display()
+    )
+}
+
+fn kill_survivor(pid: Option<u32>) -> bool {
+    let running = pid.is_some_and(alive);
+    if let Some(pid) = pid.filter(|_| running) {
+        force_kill(pid);
+    }
+    running
+}
+
 fn recorded_pid(pid_file: &Path) -> Option<u32> {
     std::fs::read_to_string(pid_file)
         .ok()
@@ -124,6 +159,22 @@ async fn goal_check_processes() {
     j.step("a check that finishes is reported as it ended, and what it left running is left alone");
     let left_pid = sandbox.root.join("finished-child.pid");
     let hung_pid = sandbox.root.join("hung-child.pid");
+    let sh_left_pid = sandbox.root.join("finished-sh-child.pid");
+    let sh_hung_pid = sandbox.root.join("hung-sh-child.pid");
+    let checks = vec![
+        command(finishing_check(&left_pid), 30),
+        command(hanging_check(&hung_pid), 5),
+        command(
+            sh_check(
+                &sandbox,
+                "finishing.sh",
+                &sh_left_pid,
+                &format!("echo {OUTPUT}; exit {EXIT_CODE}"),
+            ),
+            30,
+        ),
+        command(sh_check(&sandbox, "hanging.sh", &sh_hung_pid, "wait"), 5),
+    ];
     let started = j
         .call(
             &c,
@@ -132,7 +183,7 @@ async fn goal_check_processes() {
                     target: GoalTarget::Session {
                         session_id: sid.clone(),
                     },
-                    spec: spec(&left_pid, &hung_pid),
+                    spec: spec(checks),
                 },
             },
         )
@@ -141,34 +192,43 @@ async fn goal_check_processes() {
     let goal_id = started["id"].as_str().expect("the goal's id").to_string();
     j.alias(&goal_id, "$GOAL");
     let detail = wait_goal(&c, &goal_id).await;
-    let left = recorded_pid(&left_pid);
-    let left_running = left.is_some_and(alive);
-    if let Some(pid) = left.filter(|_| left_running) {
-        force_kill(pid);
-    }
+    let left_running = kill_survivor(recorded_pid(&left_pid));
+    let sh_left_running = kill_survivor(recorded_pid(&sh_left_pid));
     let iteration = detail.iterations.first();
-    let finished = iteration.and_then(|i| i.results.first());
-    let printed = finished.is_some_and(|r| r.output_tail.contains(OUTPUT));
-    let exit_code = finished.and_then(|r| r.exit_code);
-    j.guard(
-        "the check failed with its own exit code and output, and its background process still runs",
-        finished.is_some_and(|r| r.outcome == GoalCheckOutcome::Fail)
-            && exit_code == Some(EXIT_CODE)
-            && printed
-            && left_running,
-        json!({
-            "outcome": finished.map(|r| r.outcome.as_str()),
-            "exitCode": exit_code,
-            "printed": printed,
-            "leftRunning": left_running,
-        }),
-    );
+    let result = |n: usize| iteration.and_then(|i| i.results.get(n));
+    for (guard, finished, left_running) in [
+        (
+            "the check failed with its own exit code and output, and its background process still runs",
+            result(0),
+            left_running,
+        ),
+        (
+            "so does a check that runs a shell script",
+            result(2),
+            sh_left_running,
+        ),
+    ] {
+        let printed = finished.is_some_and(|r| r.output_tail.contains(OUTPUT));
+        let exit_code = finished.and_then(|r| r.exit_code);
+        j.guard(
+            guard,
+            finished.is_some_and(|r| r.outcome == GoalCheckOutcome::Fail)
+                && exit_code == Some(EXIT_CODE)
+                && printed
+                && left_running,
+            json!({
+                "outcome": finished.map(|r| r.outcome.as_str()),
+                "exitCode": exit_code,
+                "printed": printed,
+                "leftRunning": left_running,
+            }),
+        );
+    }
 
     j.step("a check that outlives its timeout is cut off");
     let outcome = iteration.and_then(|i| i.outcome);
-    let reason = iteration
-        .and_then(|i| i.results.get(1))
-        .and_then(|r| r.reason.clone());
+    let reason = result(1).and_then(|r| r.reason.clone());
+    let sh_reason = result(3).and_then(|r| r.reason.clone());
     j.guard(
         "the goal ends on its one iteration, the check errored as timed out",
         detail.goal.status != GoalStatus::Running
@@ -179,22 +239,33 @@ async fn goal_check_processes() {
             "reason": reason,
         }),
     );
+    j.guard(
+        "a check that runs a shell script times out too",
+        sh_reason.as_deref() == Some("timed out after 5 s"),
+        json!({ "reason": sh_reason }),
+    );
 
     j.step("nothing the check started is left running");
-    let child = recorded_pid(&hung_pid);
+    let children = [recorded_pid(&hung_pid), recorded_pid(&sh_hung_pid)];
     let deadline = tokio::time::Instant::now() + REAP_WAIT;
-    while child.is_some_and(alive) && tokio::time::Instant::now() < deadline {
+    while children.iter().flatten().any(|pid| alive(*pid)) && tokio::time::Instant::now() < deadline
+    {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let survived = child.is_some_and(alive);
-    if let Some(pid) = child.filter(|_| survived) {
-        force_kill(pid);
-    }
-    j.guard(
+    for (guard, child) in [
         "the process the check started recorded its pid and is gone",
-        child.is_some() && !survived,
-        json!({ "recordedPid": child.is_some(), "survived": survived }),
-    );
+        "so is the one a shell script started",
+    ]
+    .into_iter()
+    .zip(children)
+    {
+        let survived = kill_survivor(child);
+        j.guard(
+            guard,
+            child.is_some() && !survived,
+            json!({ "recordedPid": child.is_some(), "survived": survived }),
+        );
+    }
 
     let stopped = server.shutdown(&c).await;
     j.guard(
@@ -215,17 +286,14 @@ fn command(command: String, timeout_secs: u32) -> GoalCheck {
     }
 }
 
-fn spec(left_pid: &Path, hung_pid: &Path) -> GoalSpec {
+fn spec(checks: Vec<GoalCheck>) -> GoalSpec {
     GoalSpec {
         condition: "E2E_GOAL_CHECK_PROCESSES".into(),
         work_prompt: "Nothing to do.".into(),
         source: GoalSource::Composer,
         source_ref: None,
         source_phase: None,
-        checks: vec![
-            command(finishing_check(left_pid), 30),
-            command(hanging_check(hung_pid), 5),
-        ],
+        checks,
         limits: GoalLimits {
             max_iterations: 1,
             max_cost_usd: Some(10.0),
