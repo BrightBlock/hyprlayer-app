@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -42,6 +43,19 @@ fn io_context(label: &str, err: std::io::Error) -> CoreError {
 
 static SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
 
+// WHY: named apart from the doc, whose own name may already be as long as the filesystem allows; and
+// `*.tmp`, which the `.gitignore` we scaffold in a thoughts repo skips.
+fn create_temp_beside(abs: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+    loop {
+        let seq = SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = abs.with_file_name(format!(".{:x}-{seq:x}.tmp", std::process::id()));
+        match std::fs::File::create_new(&tmp) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            created => return created.map(|file| (tmp, file)),
+        }
+    }
+}
+
 fn replace_doc_file(abs: &Path, content: &str) -> Result<()> {
     let label = format!("write doc {}", abs.display());
     let existing = std::fs::metadata(abs).ok();
@@ -59,10 +73,10 @@ fn replace_doc_file(abs: &Path, content: &str) -> Result<()> {
             ),
         ));
     }
-    let seq = SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
-    // WHY: the `.gitignore` we scaffold in a thoughts repo skips `*.tmp`, so a sync never commits one.
-    let tmp = abs.with_extension(format!("md.{}.{seq}.tmp", std::process::id()));
-    let staged = std::fs::write(&tmp, content)
+    let (tmp, mut file) = create_temp_beside(abs).map_err(|e| io_context(&label, e))?;
+    let written = file.write_all(content.as_bytes());
+    drop(file);
+    let staged = written
         .and_then(|()| {
             // WHY: the rename replaces the inode, so the file would otherwise take the umask's mode.
             existing.map_or(Ok(()), |m| std::fs::set_permissions(&tmp, m.permissions()))

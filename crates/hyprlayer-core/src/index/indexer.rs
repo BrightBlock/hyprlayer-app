@@ -16,6 +16,7 @@ use crate::docs::frontmatter::{self, Frontmatter};
 const BODY_SEARCH_CAP: usize = 256 * 1024;
 const FRONTMATTER_READ_CAP: usize = 64 * 1024;
 const MAX_SCAN_DEPTH: usize = 12;
+const UNLOCKED_REREADS: usize = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(
@@ -134,17 +135,79 @@ pub(super) struct DocRecord {
     pub(super) content_hash: u64,
 }
 
-#[derive(Debug, Default)]
-struct ScanJournal {
-    touched: HashSet<String>,
-    gone: Vec<PathBuf>,
-}
+type Records = HashMap<String, Arc<DocRecord>>;
 
 #[derive(Debug, Default)]
 pub struct ThoughtsIndex {
-    pub(super) records: RwLock<HashMap<String, Arc<DocRecord>>>,
-    journal: Mutex<Option<ScanJournal>>,
+    pub(super) records: RwLock<Records>,
+    changed_mid_scan: Mutex<Option<HashSet<PathBuf>>>,
     scan_lock: Mutex<()>,
+}
+
+struct Scan<'a> {
+    roots: &'a [ThoughtsRoot],
+    records: Records,
+    unreadable: HashSet<String>,
+    stats: ScanStats,
+}
+
+impl Scan<'_> {
+    fn walk(&mut self, root: &ThoughtsRoot, dir: &Path) {
+        for entry in doc_walk(dir) {
+            match entry {
+                Ok(entry) if entry.file_type().is_file() => self.read(root, entry.path()),
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::warn!(error = %err, "scan error");
+                    self.stats.errors += 1;
+                }
+            }
+        }
+    }
+
+    fn read(&mut self, root: &ThoughtsRoot, abs: &Path) {
+        let Some(parts) = ThoughtsIndex::classify(root, abs) else {
+            self.stats.skipped += 1;
+            return;
+        };
+        let id = abs.to_string_lossy().into_owned();
+        match read_doc(abs) {
+            Some((meta, prefix)) => {
+                let record = build_record(root, abs, parts, &meta, prefix);
+                self.records.insert(id, Arc::new(record));
+            }
+            None => {
+                tracing::warn!(path = %abs.display(), "doc not readable, skipping it");
+                self.stats.errors += 1;
+                self.unreadable.insert(id);
+            }
+        }
+    }
+
+    fn reread(&mut self, changed: &HashSet<PathBuf>) {
+        let respelled: Vec<&PathBuf> = changed.iter().filter(|path| is_respelled(path)).collect();
+        let present = |path: &Path| !respelled.iter().any(|old| path.starts_with(old));
+        let (files, others): (Vec<&PathBuf>, Vec<&PathBuf>) = changed
+            .iter()
+            .partition(|path| path.is_file() && present(path));
+        if !others.is_empty() {
+            let others: HashSet<&Path> = others.iter().map(|path| path.as_path()).collect();
+            self.records
+                .retain(|id, _| !Path::new(id).ancestors().any(|a| others.contains(a)));
+        }
+        let roots = self.roots;
+        for root in roots {
+            for file in files.iter().filter(|path| path.starts_with(&root.root)) {
+                self.read(root, file);
+            }
+            for dir in others
+                .iter()
+                .filter(|path| path.starts_with(&root.root) && path.is_dir() && present(path))
+            {
+                self.walk(root, dir);
+            }
+        }
+    }
 }
 
 impl ThoughtsIndex {
@@ -152,13 +215,15 @@ impl ThoughtsIndex {
         Self::default()
     }
 
-    fn journal(&self) -> MutexGuard<'_, Option<ScanJournal>> {
-        self.journal.lock().unwrap_or_else(PoisonError::into_inner)
+    fn changed_mid_scan(&self) -> MutexGuard<'_, Option<HashSet<PathBuf>>> {
+        self.changed_mid_scan
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn note(&self, f: impl FnOnce(&mut ScanJournal)) {
-        if let Some(journal) = self.journal().as_mut() {
-            f(journal);
+    fn note_changed<'a>(&self, paths: impl IntoIterator<Item = &'a Path>) {
+        if let Some(changed) = self.changed_mid_scan().as_mut() {
+            changed.extend(paths.into_iter().map(Path::to_path_buf));
         }
     }
 
@@ -167,83 +232,62 @@ impl ThoughtsIndex {
             .scan_lock
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        *self.journal() = Some(ScanJournal::default());
+        *self.changed_mid_scan() = Some(HashSet::new());
 
-        let mut stats = ScanStats::default();
-        let mut fresh: HashMap<String, Arc<DocRecord>> = HashMap::new();
-
+        let mut scan = Scan {
+            roots,
+            records: Records::new(),
+            unreadable: HashSet::new(),
+            stats: ScanStats::default(),
+        };
         for root in roots {
-            if !root.root.is_dir() {
+            if root.root.is_dir() {
+                scan.walk(root, &root.root);
+            } else {
                 tracing::warn!(root = %root.root.display(), "thoughts root missing, skipping scan");
-                continue;
-            }
-            let walker = WalkDir::new(&root.root)
-                .follow_links(true)
-                .max_depth(MAX_SCAN_DEPTH)
-                .into_iter()
-                .filter_entry(|e| {
-                    e.depth() == 0 || !is_ignored_component(&e.file_name().to_string_lossy())
-                });
-            for entry in walker {
-                let entry = match entry {
-                    Ok(entry) => entry,
-                    Err(err) => {
-                        tracing::warn!(error = %err, "scan error");
-                        stats.errors += 1;
-                        continue;
-                    }
-                };
-                if !entry.file_type().is_file() {
-                    continue;
-                }
-                let abs = entry.path();
-                let Some(parts) = Self::classify(root, abs) else {
-                    stats.skipped += 1;
-                    continue;
-                };
-                let meta = match entry.metadata() {
-                    Ok(meta) => meta,
-                    Err(err) => {
-                        tracing::warn!(error = %err, path = %abs.display(), "stat error");
-                        stats.errors += 1;
-                        continue;
-                    }
-                };
-                let Some(prefix) = read_capped_prefix(abs, FRONTMATTER_READ_CAP) else {
-                    stats.errors += 1;
-                    continue;
-                };
-                let record = build_record(root, abs, parts, &meta, prefix);
-                fresh.insert(record.meta.id.clone(), Arc::new(record));
-                stats.indexed += 1;
             }
         }
 
+        // WHY: a change can land on either side of the walk's read, so only the disk says which is newer.
+        for _ in 0..UNLOCKED_REREADS {
+            let changed = self.changed_mid_scan().replace(HashSet::new());
+            match changed.filter(|changed| !changed.is_empty()) {
+                Some(changed) => scan.reread(&changed),
+                None => break,
+            }
+        }
         let mut map = self.records.write().expect("index lock poisoned");
-        let journal = self.journal().take().unwrap_or_default();
-        let under_roots = |id: &str| roots.iter().any(|r| Path::new(id).starts_with(&r.root));
-        map.retain(|id, _| journal.touched.contains(id) && under_roots(id));
-        map.extend(fresh.into_iter().filter(|(id, _)| {
-            !journal.touched.contains(id)
-                && !journal.gone.iter().any(|g| Path::new(id).starts_with(g))
-        }));
-        stats
+        let changed = self.changed_mid_scan().take().unwrap_or_default();
+        scan.reread(&changed);
+
+        // WHY: a virus scanner can hold a doc for a moment, and no event follows when it lets go.
+        for id in scan.unreadable {
+            if let Some(known) = map.remove(&id).filter(|_| Path::new(&id).is_file()) {
+                scan.records.entry(id).or_insert(known);
+            }
+        }
+        *map = scan.records;
+        let indexed = map.len() as u32;
+        drop(map);
+        // WHY: the debouncer drops both events of a doc created and deleted within one window.
+        self.remove_missing();
+        ScanStats {
+            indexed,
+            ..scan.stats
+        }
     }
 
     pub fn upsert_path(&self, root: &ThoughtsRoot, abs: &Path) -> Option<String> {
         let parts = Self::classify(root, abs)?;
+        self.note_changed([abs]);
         let id = abs.to_string_lossy().into_owned();
-        let meta = std::fs::metadata(abs).ok()?;
-        let prefix = read_capped_prefix(abs, FRONTMATTER_READ_CAP)?;
+        let (meta, prefix) = read_doc(abs)?;
         let size_bytes = meta.len() as f64;
         let mtime_ms = mtime_ms_from(&meta);
         let hash = xxh3_64(&prefix);
 
         let stored = {
             let map = self.records.read().expect("index lock poisoned");
-            self.note(|j| {
-                j.touched.insert(id.clone());
-            });
             map.get(&id).map(|r| {
                 let unchanged = r.content_hash == hash && r.meta.size_bytes == size_bytes;
                 (unchanged, r.meta.mtime_ms)
@@ -273,13 +317,7 @@ impl ThoughtsIndex {
     /// Indexes the docs already inside a directory that just appeared, which a watch added after
     /// them never reports.
     pub fn upsert_subtree(&self, root: &ThoughtsRoot, dir: &Path) -> Vec<String> {
-        WalkDir::new(dir)
-            .follow_links(true)
-            .max_depth(MAX_SCAN_DEPTH)
-            .into_iter()
-            .filter_entry(|e| {
-                e.depth() == 0 || !is_ignored_component(&e.file_name().to_string_lossy())
-            })
+        doc_walk(dir)
             .filter_map(Result::ok)
             .filter(|e| e.file_type().is_file())
             .filter_map(|e| self.upsert_path(root, e.path()))
@@ -287,12 +325,13 @@ impl ThoughtsIndex {
     }
 
     pub fn remove_path(&self, abs: &Path) -> Option<String> {
+        self.note_changed([abs]);
         let id = abs.to_string_lossy().into_owned();
-        let mut map = self.records.write().expect("index lock poisoned");
-        self.note(|j| {
-            j.touched.insert(id.clone());
-        });
-        map.remove(&id).map(|_| id)
+        self.records
+            .write()
+            .expect("index lock poisoned")
+            .remove(&id)
+            .map(|_| id)
     }
 
     pub(crate) fn remove_missing(&self) -> Vec<String> {
@@ -307,8 +346,8 @@ impl ThoughtsIndex {
         if missing.is_empty() {
             return missing;
         }
+        self.note_changed(missing.iter().map(Path::new));
         let mut map = self.records.write().expect("index lock poisoned");
-        self.note(|j| j.touched.extend(missing.iter().cloned()));
         missing
             .into_iter()
             .filter(|id| map.remove(id).is_some())
@@ -316,8 +355,8 @@ impl ThoughtsIndex {
     }
 
     pub(crate) fn remove_subtree(&self, prefix: &Path) -> Vec<String> {
+        self.note_changed([prefix]);
         let mut map = self.records.write().expect("index lock poisoned");
-        self.note(|j| j.gone.push(prefix.to_path_buf()));
         let ids: Vec<String> = map
             .keys()
             .filter(|id| Path::new(id.as_str()).starts_with(prefix))
@@ -505,6 +544,34 @@ fn area_for(seg: &str) -> (Area, &'static str) {
             "user",
         )
     }
+}
+
+fn doc_walk(dir: &Path) -> impl Iterator<Item = walkdir::Result<walkdir::DirEntry>> {
+    WalkDir::new(dir)
+        .follow_links(true)
+        .max_depth(MAX_SCAN_DEPTH)
+        .into_iter()
+        .filter_entry(|e| e.depth() == 0 || !is_ignored_component(&e.file_name().to_string_lossy()))
+}
+
+// WHY: where names ignore case, a path still resolves by its old spelling after a rename to another case.
+pub(super) fn is_respelled(path: &Path) -> bool {
+    let is_link = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink());
+    let on_disk = std::fs::canonicalize(path).ok();
+    on_disk
+        .as_deref()
+        .and_then(Path::file_name)
+        .zip(path.file_name())
+        .map(|(now, was)| (now.to_string_lossy(), was.to_string_lossy()))
+        .is_some_and(|(now, was)| {
+            !is_link && now != was && now.to_lowercase() == was.to_lowercase()
+        })
+}
+
+fn read_doc(abs: &Path) -> Option<(std::fs::Metadata, Vec<u8>)> {
+    std::fs::metadata(abs)
+        .ok()
+        .zip(read_capped_prefix(abs, FRONTMATTER_READ_CAP))
 }
 
 fn read_capped_prefix(abs: &Path, cap: usize) -> Option<Vec<u8>> {

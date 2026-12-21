@@ -482,6 +482,29 @@
       "guards": [
         {
           "evidence": {
+            "landed": true,
+            "leftover": [],
+            "saved": true
+          },
+          "guard": "a doc with a 255-character name saves and leaves no temp file",
+          "ok": true
+        }
+      ],
+      "step": "a doc with the longest name saves"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "backMidWalk": true,
+            "indexed": true,
+            "leftMidWalk": true
+          },
+          "guard": "a folder moved away and back during the walk keeps its docs",
+          "ok": true
+        },
+        {
+          "evidence": {
             "overlapped": true
           },
           "guard": "creations and edits overlapped the walk",
@@ -548,6 +571,13 @@
         },
         {
           "evidence": {
+            "profile": "renamed"
+          },
+          "guard": "a doc touched but not edited during the rescan shows its profile's new name",
+          "ok": true
+        },
+        {
+          "evidence": {
             "gone": true,
             "othersKept": true
           },
@@ -556,6 +586,26 @@
         }
       ],
       "step": "a readable config is picked up, and a root it dropped stays gone"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "indexed": true
+          },
+          "guard": "a folder moved into the root brings its docs",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "newName": true,
+            "oldNameGone": true
+          },
+          "guard": "a folder renamed to another case has its docs under the new name only",
+          "ok": true
+        }
+      ],
+      "step": "a folder renamed into place is indexed with no rescan running"
     },
     {
       "guards": [

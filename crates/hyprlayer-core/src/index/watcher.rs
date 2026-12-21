@@ -9,7 +9,7 @@ use notify_debouncer_full::{
     DebounceEventResult, DebouncedEvent, Debouncer, RecommendedCache, new_debouncer,
 };
 
-use super::indexer::ThoughtsIndex;
+use super::indexer::{ThoughtsIndex, is_respelled};
 use super::roots::{RootCanon, ThoughtsRoot, canon_roots, rebase_onto_roots};
 use crate::error::{CoreError, Result};
 
@@ -419,18 +419,18 @@ fn handle_batch(
     let mut sweep_missing = false;
     let mut paths: Vec<PathBuf> = Vec::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
-    let mut created: HashSet<PathBuf> = HashSet::new();
+    let mut appeared: HashSet<PathBuf> = HashSet::new();
     for event in &events {
         need_rescan |= event.need_rescan();
         if !signals_change(&event.kind) {
             continue;
         }
-        sweep_missing |= matches!(
+        if matches!(
             event.kind,
             EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_))
-        );
-        if matches!(event.kind, EventKind::Create(_)) {
-            created.extend(event.paths.iter().cloned());
+        ) {
+            sweep_missing = true;
+            appeared.extend(event.paths.iter().cloned());
         }
         for path in &event.paths {
             if seen.insert(path.clone()) {
@@ -452,19 +452,22 @@ fn handle_batch(
         let Some((root, local)) = rebase_onto_roots(watched, &path) else {
             continue;
         };
-        match std::fs::metadata(&local) {
-            Ok(meta) if meta.is_file() => {
+        let on_disk = std::fs::metadata(&local)
+            .ok()
+            .filter(|_| !(appeared.contains(&path) && is_respelled(&local)));
+        match on_disk {
+            Some(meta) if meta.is_file() => {
                 if let Some(id) = index.upsert_path(root, &local) {
                     updated.push(id);
                 }
             }
-            // inotify watches a new directory only once its create is read, so files written
-            // in the meantime raise no event of their own.
-            Ok(meta) if meta.is_dir() && created.contains(&path) => {
+            // WHY: a directory renamed into place raises one event, for itself; and inotify watches a new one
+            // only once its create is read, so files written in the meantime raise none.
+            Some(meta) if meta.is_dir() && appeared.contains(&path) => {
                 updated.extend(index.upsert_subtree(root, &local));
             }
-            Ok(_) => {}
-            Err(_) => {
+            Some(_) => {}
+            None => {
                 if let Some(id) = index.remove_path(&local) {
                     removed.push(id);
                 } else {
