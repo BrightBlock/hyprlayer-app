@@ -5,6 +5,8 @@ use crate::version::{Version, version_line};
 use anyhow::{Result, bail};
 use std::path::Path;
 
+pub type Stamps = std::collections::BTreeMap<String, Option<(std::time::SystemTime, u64)>>;
+
 pub fn git(root: &Path) -> Cmd {
     Cmd::new("git").arg("-C").arg(root)
 }
@@ -49,6 +51,31 @@ pub fn dirty(root: &Path, except: &[&str]) -> Result<Vec<String>> {
         .filter(|line| !except.iter().any(|path| line.get(3..) == Some(*path)))
         .map(str::to_string)
         .collect())
+}
+
+pub fn stamps(root: &Path, except: &[&str]) -> Result<Stamps> {
+    Ok(git(root)
+        .args(["ls-files", "-co", "--exclude-standard", "-z"])
+        .read()?
+        .split('\0')
+        .filter(|f| !f.is_empty() && !except.contains(f))
+        .map(|f| {
+            let stamp =
+                std::fs::symlink_metadata(root.join(f)).and_then(|m| Ok((m.modified()?, m.len())));
+            (f.to_string(), stamp.ok())
+        })
+        .collect())
+}
+
+pub fn restamped(before: &Stamps, after: &Stamps) -> Vec<String> {
+    before
+        .keys()
+        .chain(after.keys())
+        .filter(|f| before.get(*f) != after.get(*f))
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 pub fn tags(root: &Path, pattern: &str) -> Result<Vec<String>> {

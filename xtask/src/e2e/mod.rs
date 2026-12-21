@@ -20,7 +20,8 @@ usage: cargo xtask e2e <command>
       HYPRLAYER_E2E_WINDOWS_THREADS overrides); the suite and the gpui tier here.
       Each leg logs to target/e2e-<platform>.log and its reports land in target/e2e/platforms/<platform>/; the
       summary compares them with the goldens. --skip-platform leaves a leg out and reports it skipped, never
-      passed. E2E_HOST=local runs only this host's suite and gpui tier.
+      passed; skipping all three is refused. Every leg takes --no-fail-fast unless the args set it or --max-fail.
+      E2E_HOST=local runs only this host's suite and gpui tier.
   containers [nextest args…]   the --run-ignored container tier, on the Linux test host (its Docker)
   list                         prints the choice, and each command it runs
   check                        every line of affected.toml names a tracked file and real tests (cargo xtask lint)
@@ -45,24 +46,27 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
             say(format!("running: {}", selection.names().join(" ")));
             Ok(run_legs(root, &base, &selection, &gpui_mods(root), rest)?.0)
         }
-        "full" => match cfg!(target_os = "macos")
-            && crate::config::env("E2E_HOST").as_deref() != Some("local")
-        {
-            true => remote::full(root, rest),
-            false => {
-                crate::zig::setup(root)?;
-                let base = base(root)?;
-                match crate::gate::GateLock::try_take()? {
-                    Ok(_lock) => {
-                        Ok(run_legs(root, &base, &Selection::Full, &gpui_mods(root), rest)?.0)
-                    }
-                    Err(held) => {
-                        say(held);
-                        Ok(crate::gate::HELD)
+        "full" => {
+            let rest = &select::keep_going(rest);
+            match cfg!(target_os = "macos")
+                && crate::config::env("E2E_HOST").as_deref() != Some("local")
+            {
+                true => remote::full(root, rest),
+                false => {
+                    crate::zig::setup(root)?;
+                    let base = base(root)?;
+                    match crate::gate::GateLock::try_take()? {
+                        Ok(_lock) => {
+                            Ok(run_legs(root, &base, &Selection::Full, &gpui_mods(root), rest)?.0)
+                        }
+                        Err(held) => {
+                            say(held);
+                            Ok(crate::gate::HELD)
+                        }
                     }
                 }
             }
-        },
+        }
         "list" => {
             let base = base(root)?;
             let selection = select(root, &base)?;

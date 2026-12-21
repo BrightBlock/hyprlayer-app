@@ -5,15 +5,16 @@ use crate::cmd::{Cmd, dry_run};
 use crate::config::{Config, env};
 use crate::files;
 use crate::git::{self, CUT_FILES};
-use crate::platforms::{Outcome, Platform};
+use crate::platforms::{Outcome, Platform, parse_skips};
 use crate::ui;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum GateState {
     Pass,
+    Partial { ran: Vec<Platform>, here: bool },
     Ungated,
     None,
 }
@@ -23,24 +24,65 @@ fn record_file(config: &Config, sha: &str) -> PathBuf {
 }
 
 pub fn state(config: &Config, sha: &str) -> GateState {
-    match files::read(&record_file(config, sha))
-        .as_deref()
-        .and_then(|t| t.split_whitespace().next())
-    {
-        Some("pass") => GateState::Pass,
-        Some("ungated") => GateState::Ungated,
+    let text = files::read(&record_file(config, sha)).unwrap_or_default();
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let ran = words.iter().find_map(|w| w.strip_prefix("ran="));
+    match (words.first(), ran) {
+        (Some(&"pass"), None) => GateState::Pass,
+        (Some(&"pass"), Some(ran)) => match parse_skips(&[ran.to_string()]) {
+            Ok(ran) if !ran.is_empty() => GateState::Partial {
+                ran,
+                here: words.contains(&HERE),
+            },
+            _ => GateState::None,
+        },
+        (Some(&"ungated"), _) => GateState::Ungated,
         _ => GateState::None,
     }
 }
 
-pub fn record(config: &Config, sha: &str, state: GateState) -> Result<()> {
-    record_noted(config, sha, state, "")
+const HERE: &str = "gate=here";
+
+impl GateState {
+    fn satisfies(&self, opts: &Options) -> bool {
+        match self {
+            GateState::Pass => true,
+            GateState::Partial { ran, here } => match remote() {
+                true => Platform::ALL
+                    .iter()
+                    .all(|p| opts.skips.contains(p) || ran.contains(p)),
+                false => *here,
+            },
+            GateState::Ungated | GateState::None => false,
+        }
+    }
 }
 
-fn record_noted(config: &Config, sha: &str, state: GateState, note: &str) -> Result<()> {
-    let word = match state {
-        GateState::Pass => "pass",
-        GateState::Ungated => "ungated",
+pub fn not_run(ran: &[Platform]) -> String {
+    let missing: Vec<Platform> = Platform::ALL
+        .into_iter()
+        .filter(|p| !ran.contains(p))
+        .collect();
+    names(&missing)
+}
+
+pub fn record(config: &Config, sha: &str, state: GateState) -> Result<()> {
+    let (word, note) = match state {
+        GateState::Pass => ("pass", String::new()),
+        GateState::Partial { ran, here } => (
+            "pass",
+            format!(
+                " ran={} skipped={}{}",
+                names(&ran).replace(", ", ","),
+                not_run(&ran).replace(", ", ","),
+                if here {
+                    format!(" {HERE}")
+                } else {
+                    String::new()
+                }
+            ),
+        ),
+        GateState::Ungated => ("ungated", String::new()),
         GateState::None => return Ok(()),
     };
     if dry_run() {
@@ -58,18 +100,23 @@ fn record_noted(config: &Config, sha: &str, state: GateState, note: &str) -> Res
 /// only the version and the changelog.
 pub fn state_for_release(config: &Config, sha: &str) -> GateState {
     let root = &config.root;
-    match state(config, sha) {
-        GateState::None => git::rev(root, &format!("{sha}^"))
-            .ok()
-            .filter(|parent| {
-                git::git(root)
-                    .args(["diff", "--name-only", parent, sha])
-                    .read()
-                    .is_ok_and(|names| names.lines().all(|n| CUT_FILES.contains(&n)))
-            })
-            .map(|parent| state(config, &parent))
-            .unwrap_or(GateState::None),
-        s => s,
+    let own = state(config, sha);
+    if matches!(own, GateState::Pass | GateState::Ungated) {
+        return own;
+    }
+    let parent = git::rev(root, &format!("{sha}^"))
+        .ok()
+        .filter(|parent| {
+            git::git(root)
+                .args(["diff", "--name-only", parent, sha])
+                .read()
+                .is_ok_and(|names| names.lines().all(|n| CUT_FILES.contains(&n)))
+        })
+        .map(|parent| state(config, &parent))
+        .unwrap_or(GateState::None);
+    match (&own, &parent) {
+        (GateState::Partial { .. }, GateState::Partial { .. } | GateState::None) => own,
+        _ => parent,
     }
 }
 
@@ -103,6 +150,15 @@ fn names(platforms: &[Platform]) -> String {
 
 pub fn run(config: &Config, opts: &Options) -> Result<()> {
     let root = &config.root;
+    match (remote(), opts.skips.is_empty()) {
+        (true, _) => crate::platforms::any_left(&opts.skips)?,
+        (false, false) => bail!(
+            "{} picks legs of the three-platform gate, which GATE_HOST=local does not run",
+            crate::platforms::SKIP
+        ),
+        (false, true) => {}
+    }
+    let before = git::stamps(root, &["changelog.json"])?;
     let dirty = !git::dirty(root, &["changelog.json"])?.is_empty();
     match (dirty, dry_run()) {
         (true, true) => ui::warn(
@@ -114,20 +170,29 @@ pub fn run(config: &Config, opts: &Options) -> Result<()> {
         (false, _) => {}
     }
     let sha = git::head(root)?;
-    if !opts.force && state(config, &sha) == GateState::Pass {
+    let recorded = state(config, &sha);
+    if !opts.force && recorded.satisfies(opts) {
         ui::ok(format!(
-            "the gate passed on {} already; --force runs it again",
-            git::short(root, &sha)
+            "the gate passed on {} already{}; --force runs it again",
+            git::short(root, &sha),
+            match &recorded {
+                GateState::Partial { ran, .. } => format!(" on {}", names(ran)),
+                _ => String::new(),
+            }
         ));
         return Ok(());
+    }
+    if let GateState::Partial { ran, .. } = &recorded {
+        ui::say(format!(
+            "the pass recorded for {} is for {} only, not {}: running the gate",
+            git::short(root, &sha),
+            names(ran),
+            not_run(ran)
+        ));
     }
     crate::lint::run(root)?;
     let ran = match remote() {
         true => every_platform(root, &opts.skips)?,
-        false if !opts.skips.is_empty() => bail!(
-            "{} picks legs of the three-platform gate, which GATE_HOST=local does not run",
-            crate::platforms::SKIP
-        ),
         false => {
             here(root)?;
             vec![this_platform()]
@@ -137,34 +202,43 @@ pub fn run(config: &Config, opts: &Options) -> Result<()> {
     if git::head(root)? != sha {
         bail!("HEAD moved while the gate ran: run it again");
     }
-    let missing: Vec<Platform> = Platform::ALL
-        .into_iter()
-        .filter(|p| !ran.contains(p))
-        .collect();
-    match (missing.is_empty(), opts.allow_skipped) {
-        (true, _) => record_noted(config, &sha, GateState::Pass, ""),
+    // WHY: stamps, not git status alone: the macOS leg builds this checkout, so an edit undone before the end counts too.
+    let edited = git::restamped(&before, &git::stamps(root, &["changelog.json"])?);
+    let now_dirty = git::dirty(root, &["changelog.json"])?;
+    if !dry_run() && !(edited.is_empty() && now_dirty.is_empty()) {
+        bail!(
+            "the working tree changed while the gate ran, so no pass is recorded: run it again. Changed: {}",
+            match edited.is_empty() {
+                true => now_dirty.join(", "),
+                false => edited.join(", "),
+            }
+        );
+    }
+    let (on, off) = (names(&ran), not_run(&ran));
+    match (off.is_empty(), opts.allow_skipped) {
+        _ if ran.is_empty() => bail!("the gate ran on no platform, so no pass is recorded"),
+        (true, _) => record(config, &sha, GateState::Pass),
+        (false, true) if recorded == GateState::Pass => {
+            ui::ok(format!(
+                "the gate passed on {on}; the pass recorded earlier for every platform stays"
+            ));
+            Ok(())
+        }
         (false, true) => {
             ui::warn(format!(
-                "the gate did not run on {}: recording a pass for {} only (--allow-skipped)",
-                names(&missing),
-                names(&ran)
+                "the gate did not run on {off}: recording a pass for {on} only (--allow-skipped), which no release accepts"
             ));
-            record_noted(
+            record(
                 config,
                 &sha,
-                GateState::Pass,
-                &format!(
-                    " ran={} skipped={}",
-                    names(&ran).replace(", ", ","),
-                    names(&missing).replace(", ", ",")
-                ),
+                GateState::Partial {
+                    ran,
+                    here: !remote(),
+                },
             )
         }
         (false, false) => bail!(
-            "the gate passed on {} but did not run on {}, so no pass is recorded. Run it on every platform, or run `cargo xtask gate --allow-skipped` to record a pass that names only {} (a release reuses it)",
-            names(&ran),
-            names(&missing),
-            names(&ran)
+            "the gate passed on {on} but did not run on {off}, so no pass is recorded. A release needs every platform: run `cargo xtask gate`. `--allow-skipped` records a pass for {on} only"
         ),
     }
 }
@@ -207,13 +281,15 @@ fn every_platform(root: &Path, skips: &[Platform]) -> Result<Vec<Platform>> {
                 let code = host
                     .script_in(
                         &tree,
-                        "find target/e2e -mindepth 2 -maxdepth 2 -name report.json -delete 2>/dev/null\ncargo xtask gate --here",
+                        "mkdir -p target/e2e\nfind target/e2e -mindepth 2 -maxdepth 2 -name report.json -delete 2>/dev/null\ncargo xtask gate --here",
                     )
                     .stdin(Vec::new())
                     .forward_signals()
                     .code_logged(log)?;
-                crate::platforms::fetch_linux_reports(root, log)?;
-                Ok(code)
+                crate::platforms::with_reports(
+                    code,
+                    crate::platforms::fetch_linux_reports(root, log),
+                )
             }),
         },
         crate::platforms::Leg {
@@ -232,7 +308,14 @@ fn every_platform(root: &Path, skips: &[Platform]) -> Result<Vec<Platform>> {
         crate::platforms::Leg {
             platform: Platform::Macos,
             check: Box::new(crate::platforms::check_here),
-            run: Box::new(|log| crate::platforms::local_e2e_full(root, &mac_args, log)),
+            run: Box::new(|log| {
+                crate::platforms::local_e2e_full(
+                    root,
+                    &mac_args,
+                    &["HYPRLAYER_E2E_SERVER_BIN"],
+                    log,
+                )
+            }),
         },
     ];
     let done = crate::platforms::run(root, "gate", skips, false, legs)?;

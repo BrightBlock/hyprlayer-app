@@ -622,7 +622,8 @@ fn check_gate(ctx: &Ctx) -> Check {
     let short = git::short(root, &head);
     match &ctx.opts.mode {
         Mode::Cut { ungated, .. } => {
-            if gate::state(config, &head) == GateState::Pass {
+            let state = gate::state(config, &head);
+            if state == GateState::Pass {
                 return pass(
                     "gate",
                     format!("passed on {short} already: the cut reuses it"),
@@ -638,10 +639,8 @@ fn check_gate(ctx: &Ctx) -> Check {
             if !gate::remote() {
                 return fail(
                     "gate",
-                    "GATE_HOST=local runs the gate only on this host, and a gate that skips a platform records no pass without --allow-skipped",
-                    format!(
-                        "drop GATE_HOST=local (the environment or release.env) for the three-platform gate, or run `cargo xtask gate --allow-skipped` at {short} first"
-                    ),
+                    "GATE_HOST=local runs the gate only on this host, and a release needs a pass on every platform",
+                    "drop GATE_HOST=local (the environment or release.env) for the three-platform gate",
                 );
             }
             let probe = gate::TestHost::from_env()
@@ -652,18 +651,19 @@ fn check_gate(ctx: &Ctx) -> Check {
                         "another release gate or full E2E run holds this Mac's gate lock"
                     )),
                 })
-                .and_then(|_| {
-                    crate::windows::idle_check(&crate::windows::test_host()?).map_err(|e| {
-                        anyhow::anyhow!(
-                            "{e:#}; or run `cargo xtask gate --skip-platform windows --allow-skipped` first"
-                        )
-                    })
-                });
+                .and_then(|_| crate::windows::idle_check(&crate::windows::test_host()?));
             match probe {
                 Ok(_) => warn(
                     "gate",
                     format!(
-                        "no pass recorded for {short} on this machine: the release runs the gate, and every platform's host is free to run it"
+                        "{}: the release runs the gate, and every platform's host is free to run it",
+                        match &state {
+                            GateState::Partial { ran, .. } => format!(
+                                "the pass recorded for {short} skipped {}, and a release needs every platform",
+                                gate::not_run(ran)
+                            ),
+                            _ => format!("no pass recorded for {short} on this machine"),
+                        }
                     ),
                     format!(
                         "to have the release skip it, run `cargo xtask gate` here at {short} first: only a pass it records counts (`gate --here` and `cargo xtask e2e` record none)"
@@ -689,6 +689,14 @@ fn check_gate(ctx: &Ctx) -> Check {
                     "gate",
                     "cut --ungated, and a stable release ships only gated",
                     "cargo xtask gate, then cargo xtask release resume",
+                ),
+                (GateState::Partial { ran, .. }, _, _) => fail(
+                    "gate",
+                    format!(
+                        "the recorded gate pass skipped {}, and a release needs every platform",
+                        gate::not_run(&ran)
+                    ),
+                    "cargo xtask gate (runs every platform), then cargo xtask release resume",
                 ),
                 (GateState::None, _, true) => fail(
                     "gate",
