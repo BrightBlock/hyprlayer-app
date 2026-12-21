@@ -304,7 +304,7 @@
         },
         {
           "evidence": {},
-          "guard": "with a live implement session (unix) it takes the message once, the round is marked delivered and its tab opens; with none that can start (windows) the header offers Resend",
+          "guard": "with a live implement session it takes the message once, the round is marked delivered and its tab opens",
           "ok": true
         }
       ],
@@ -314,7 +314,7 @@
       "guards": [
         {
           "evidence": {},
-          "guard": "with a stub agent (unix) killed, a change request (the default verdict) reaches that same session once, resumed, and starts no general session",
+          "guard": "with a stub agent killed, a change request (the default verdict) reaches that same session once, resumed, and starts no general session",
           "ok": true
         }
       ],
@@ -342,7 +342,7 @@
             ],
             "tab": true
           },
-          "guard": "with no harness to launch (unix), the round's own general session fails and Resend, once the harness is back, delivers into it: one general session, which took the text once",
+          "guard": "with no harness to launch, the round's own general session fails and Resend, once the harness is back, delivers into it: one general session, which took the text once",
           "ok": true
         }
       ],

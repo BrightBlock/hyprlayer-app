@@ -61,7 +61,14 @@ fn gpui_hosts() {
     let (_, handled) = shell.chord("nav.settings");
     shell.wait(SETTLE, |d| painted(d, "quick-settings:link:servers"));
     shell.click("quick-settings:link:servers");
-    let (shown, d) = shell.wait(SETTLE, |d| painted(d, "servers-page"));
+    let (shown, d) = shell.wait(SETTLE, |d| {
+        painted(d, "servers-page")
+            && row(d, "local").is_some_and(|r| {
+                r["detail"]
+                    .as_str()
+                    .is_some_and(|detail| detail.ends_with("worktrees"))
+            })
+    });
     j.guard(
         "nav.settings and its Servers section show this machine as the connected default",
         up && handled
@@ -189,7 +196,7 @@ fn gpui_hosts() {
 
     j.step("remove a host behind a confirm");
     shell.click("server-remove:e2e-three");
-    let opened = painted(&shell.dump(), "servers-remove-title");
+    let (opened, _) = shell.wait(SETTLE, |d| painted(d, "servers-remove-title"));
     shell.key("escape");
     let d = shell.dump();
     j.guard(
@@ -200,7 +207,7 @@ fn gpui_hosts() {
         json!({ "confirm": hosts_model(&d)["confirm"] }),
     );
     shell.click("server-remove:e2e-three");
-    let d = shell.dump();
+    let (_, d) = shell.wait(SETTLE, |d| painted(d, "servers-remove-title"));
     let asked = painted(&d, "servers-remove-title")
         && hosts_model(&d)["confirm"] == json!({ "kind": "remove", "destination": "e2e-three" });
     shell.click("servers-remove");
@@ -228,17 +235,17 @@ fn gpui_hosts() {
     };
     hosts::save(&config_dir, &file).expect("write hosts.json");
     shell.click("status");
-    let d = shell.dump();
+    let (_, d) = shell.wait(SETTLE, |d| painted(d, "server-menu:e2e-later"));
     let menu = painted(&d, "server-menu")
         && painted(&d, "server-menu:e2e-later")
         && painted(&d, "server-menu-manage");
     shell.click("server-menu:e2e-later");
-    let d = shell.dump();
+    let (_, d) = shell.wait(SETTLE, |d| painted(d, "hosts-switch-title"));
     let confirm = painted(&d, "hosts-switch-title")
         && !painted(&d, "server-menu")
         && hosts_model(&d)["relaunched"] == json!(false);
     shell.click("hosts-switch");
-    let d = shell.dump();
+    let (_, d) = shell.wait(SETTLE, |d| hosts_model(d)["relaunched"] == json!(true));
     let switched = saved(&config_dir);
     j.guard(
         "the menu lists the new host; confirming writes it active and relaunches",
@@ -322,10 +329,10 @@ fn gpui_hosts() {
 
     j.step("Use this machine switches back behind a confirm");
     blocked.click("hosts-use-local");
-    let d = blocked.dump();
+    let (_, d) = blocked.wait(SETTLE, |d| painted(d, "hosts-switch-title"));
     let asked = painted(&d, "hosts-switch-title");
     blocked.click("hosts-switch");
-    let d = blocked.dump();
+    let (_, d) = blocked.wait(SETTLE, |d| hosts_model(d)["relaunched"] == json!(true));
     let file = saved(&blocked_config);
     j.guard(
         "confirming clears the active host, keeps the list, and relaunches",

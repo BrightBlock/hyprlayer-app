@@ -313,10 +313,42 @@ impl Sandbox {
     /// resolver also searches well-known install dirs and would find the host's
     /// real provider there.
     pub fn stage_tool(&self, name: &str, script: &str) -> PathBuf {
-        let path = self.bin.join(name);
-        hyprlayer_core::process::write_executable(&path, script).expect("write a staged tool");
+        let path = self.write_script(&self.bin.join(name), script);
         self.pin_tool(name, &path);
         path
+    }
+
+    // WHY: on Windows a `#!/bin/sh` stub runs through `<path>.exe`, a shim onto Git for Windows' sh.
+    pub fn write_script(&self, path: &Path, script: &str) -> PathBuf {
+        hyprlayer_core::process::write_executable(path, script).expect("write a stub script");
+        #[cfg(unix)]
+        let run = path.to_path_buf();
+        #[cfg(windows)]
+        let run = self.shim_script(path);
+        run
+    }
+
+    #[cfg(windows)]
+    fn shim_script(&self, script: &Path) -> PathBuf {
+        let shell = self
+            .git
+            .ancestors()
+            .map(|dir| dir.join("usr/bin/sh.exe"))
+            .find(|sh| sh.is_file())
+            .unwrap_or_else(|| {
+                panic!(
+                    "the E2E harness runs its `#!/bin/sh` stubs with Git for Windows' sh.exe, which was not found above {}",
+                    self.git.display()
+                )
+            });
+        let shim = crate::journey::target_and_profile().1.join("sh_stub.exe");
+        let staged = script.with_extension("exe");
+        std::fs::hard_link(&shim, &staged)
+            .or_else(|_| hyprlayer_core::process::copy_executable(&shim, &staged))
+            .unwrap_or_else(|e| panic!("stage the sh shim {}: {e}", shim.display()));
+        std::fs::write(script.with_extension("shell"), shell.display().to_string())
+            .expect("write the shim's .shell file");
+        staged
     }
 
     /// Links a built stub into `bin` as `name`, so it can find files relative to its own path.
