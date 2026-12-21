@@ -1,6 +1,6 @@
 use crate::cmd::{Cmd, dry_run};
 use crate::e2e::select::{E2E, say, to_stderr};
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use regex::Regex;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -70,6 +70,13 @@ pub fn split_skips(args: &[String]) -> Result<(Vec<Platform>, Vec<String>)> {
     Ok((parse_skips(&skips)?, rest))
 }
 
+pub fn any_left(skips: &[Platform]) -> Result<()> {
+    match Platform::ALL.iter().all(|p| skips.contains(p)) {
+        true => bail!("{SKIP} leaves out every platform, so nothing would run"),
+        false => Ok(()),
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Outcome {
     Pass,
@@ -120,6 +127,7 @@ pub fn run(
     filtered: bool,
     legs: Vec<Leg<'_>>,
 ) -> Result<Vec<Done>> {
+    any_left(skips)?;
     std::fs::create_dir_all(root.join("target"))?;
     let (mut run, skipped): (Vec<Leg>, Vec<Leg>) =
         legs.into_iter().partition(|l| !skips.contains(&l.platform));
@@ -253,12 +261,25 @@ fn compare(root: &Path, dir: &Path) -> (usize, Vec<PathBuf>) {
     (reports.len(), differs)
 }
 
-pub fn collect_local(root: &Path, since: SystemTime) -> Result<()> {
+pub fn with_reports(code: i32, fetched: Result<()>) -> Result<i32> {
+    match (code, fetched) {
+        (0, Err(e)) => Err(e.context("the tests passed, but their reports did not all come back")),
+        (_, Err(e)) => {
+            say(format!("the reports did not all come back: {e:#}"));
+            Ok(code)
+        }
+        (_, Ok(())) => Ok(code),
+    }
+}
+
+fn collect_local(root: &Path, target: &Path, since: SystemTime) -> Result<()> {
     let out = Platform::Macos.reports(root);
-    std::fs::read_dir(root.join("target/e2e"))
+    let from = target.join("e2e");
+    std::fs::read_dir(&from)
+        .with_context(|| format!("reading {}", from.display()))?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<std::io::Result<Vec<_>>>()?
         .into_iter()
-        .flatten()
-        .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|dir| dir.join("report.json").is_file())
         .filter(|dir| {
             std::fs::metadata(dir.join("report.json"))
@@ -273,20 +294,32 @@ pub fn collect_local(root: &Path, since: SystemTime) -> Result<()> {
     Ok(())
 }
 
-pub fn local_e2e_full(root: &Path, args: &[String], log: &std::fs::File) -> Result<i32> {
+pub fn local_e2e_full(
+    root: &Path,
+    args: &[String],
+    without: &[&str],
+    log: &std::fs::File,
+) -> Result<i32> {
+    let target = match dry_run() {
+        true => root.join("target"),
+        false => crate::prune::target_dir(root)?,
+    };
     let since = SystemTime::now();
-    let code = Cmd::new(std::env::current_exe()?.to_string_lossy())
+    let cmd = Cmd::new(std::env::current_exe()?.to_string_lossy())
         .args(["e2e", "full"])
         .args(args)
-        .env("E2E_HOST", "local")
+        .env("E2E_HOST", "local");
+    let code = without
+        .iter()
+        .fold(cmd, |cmd, var| cmd.env_remove(*var))
         .dir(root)
         .stdin(Vec::new())
         .forward_signals()
         .code_logged(log)?;
-    if !dry_run() {
-        collect_local(root, since)?;
+    match dry_run() {
+        true => Ok(code),
+        false => with_reports(code, collect_local(root, &target, since)),
     }
-    Ok(code)
 }
 
 pub fn summary(root: &Path, done: &[Done]) {
@@ -343,7 +376,7 @@ pub fn code(done: &[Done]) -> i32 {
         .collect();
     match (
         ran.iter().any(|d| matches!(d.outcome, Outcome::Fail(_))),
-        !ran.is_empty() && ran.iter().all(|d| d.outcome == Outcome::NoMatch),
+        ran.iter().all(|d| d.outcome == Outcome::NoMatch),
     ) {
         (true, _) => 1,
         (false, true) => 4,
@@ -374,10 +407,10 @@ pub fn fetch_linux_reports(root: &Path, log: &std::fs::File) -> Result<()> {
         ],
         log,
     )?;
-    if code != 0 {
-        say(format!("fetching the Linux reports failed (exit {code})"));
+    match code {
+        0 => Ok(()),
+        _ => bail!("fetching the Linux reports failed (rsync exit {code})"),
     }
-    Ok(())
 }
 
 pub fn check_linux() -> Result<()> {

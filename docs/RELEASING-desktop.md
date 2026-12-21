@@ -145,13 +145,16 @@ On the Mac the gate runs on three hosts at once, each leg logging to `target/gat
   with the gate's profile and filter.
 
 The summary gives each platform's pass, fail or skip, its golden comparison (every platform matches the one golden
-set) and its reports in `target/e2e/platforms/<platform>/`. A pass is recorded only when all three ran and passed.
+set) and its reports in `target/e2e/platforms/<platform>/`; a leg whose reports did not all come back fails. A pass is
+recorded only when all three ran and passed, and neither HEAD nor any file but `changelog.json` changed meanwhile.
+Interrupting a run, or losing the connection to the Windows host, also stops the Windows leg there, or says it could not.
 With a host down, `cargo xtask gate --skip-platform windows --allow-skipped` (or `linux`, `macos`) runs the others
 and records a pass that names the platforms that ran (`pass <time> <host> ran=linux,macos skipped=windows`);
-without `--allow-skipped` a skipped leg records nothing and the gate fails, so `cargo xtask release` stops there
-with that hint: record the pass by hand first, then run the release again, which reuses it. An unreachable host
-without `--skip-platform` fails its leg. `GATE_HOST=local` runs only the gate here and, likewise, records only with
-`--allow-skipped`. A pass is recorded per commit in `~/.cache/hyprlayer-release/gate/<sha>`, so a re-run or a resume
+without `--allow-skipped` a skipped leg records nothing and the gate fails, and skipping all three is refused. That
+pass counts only for a later gate that asks for no more than what ran: a plain `cargo xtask gate` runs again, and a
+release, which needs every platform, neither reuses it nor publishes on it. An unreachable host without
+`--skip-platform` fails its leg. `GATE_HOST=local` runs only the gate here and, likewise, records only with
+`--allow-skipped`, for that same gate alone. A pass on every platform is recorded per commit in `~/.cache/hyprlayer-release/gate/<sha>`, so a re-run or a resume
 never runs the gate twice on the same code; the cut's own commit (changelog, version, lock) counts as its
 parent's. Only `cargo xtask gate`, run on the machine that releases (the Mac, even when the gate itself runs
 on the test hosts), records a pass: `gate --here` and `cargo xtask e2e` record none,

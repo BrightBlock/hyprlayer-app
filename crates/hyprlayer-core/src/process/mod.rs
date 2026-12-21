@@ -384,7 +384,7 @@ impl GroupGuard {
         }
         #[cfg(windows)]
         {
-            let job = job::JobObject::allowing_breakaway()
+            let job = job::JobObject::without_limits()
                 .and_then(|job| job.adopt(child).map(|()| job))
                 .inspect_err(|e| {
                     tracing::warn!("a timed-out check's descendants may outlive it: {e}")

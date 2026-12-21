@@ -30,7 +30,8 @@ pub fn resume_process(pid: u32) -> io::Result<()> {
             // SAFETY: a null handle is checked; a thread handle is closed once.
             let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
             if !thread.is_null() {
-                resumed |= unsafe { ResumeThread(thread) } != u32::MAX;
+                // WHY: 0 is a thread that already ran, such as one security software injected, not the held one.
+                resumed |= !matches!(unsafe { ResumeThread(thread) }, 0 | u32::MAX);
                 unsafe { CloseHandle(thread) };
             }
         }
@@ -54,8 +55,9 @@ impl JobObject {
         Self::with_limits(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
     }
 
-    pub fn allowing_breakaway() -> io::Result<Self> {
-        Self::with_limits(JOB_OBJECT_LIMIT_BREAKAWAY_OK)
+    // WHY: breakaway stays off, since Git's `sh` takes everything it starts out of a job that permits it.
+    pub fn without_limits() -> io::Result<Self> {
+        Self::with_limits(0)
     }
 
     /// For a terminal: a process started with `CREATE_BREAKAWAY_FROM_JOB` is meant to outlive it.
