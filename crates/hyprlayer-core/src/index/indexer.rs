@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
@@ -135,8 +135,16 @@ pub(super) struct DocRecord {
 }
 
 #[derive(Debug, Default)]
+struct ScanJournal {
+    touched: HashSet<String>,
+    gone: Vec<PathBuf>,
+}
+
+#[derive(Debug, Default)]
 pub struct ThoughtsIndex {
     pub(super) records: RwLock<HashMap<String, Arc<DocRecord>>>,
+    journal: Mutex<Option<ScanJournal>>,
+    scan_lock: Mutex<()>,
 }
 
 impl ThoughtsIndex {
@@ -144,7 +152,23 @@ impl ThoughtsIndex {
         Self::default()
     }
 
+    fn journal(&self) -> MutexGuard<'_, Option<ScanJournal>> {
+        self.journal.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn note(&self, f: impl FnOnce(&mut ScanJournal)) {
+        if let Some(journal) = self.journal().as_mut() {
+            f(journal);
+        }
+    }
+
     pub fn full_scan(&self, roots: &[ThoughtsRoot]) -> ScanStats {
+        let _serial = self
+            .scan_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *self.journal() = Some(ScanJournal::default());
+
         let mut stats = ScanStats::default();
         let mut fresh: HashMap<String, Arc<DocRecord>> = HashMap::new();
 
@@ -196,8 +220,13 @@ impl ThoughtsIndex {
         }
 
         let mut map = self.records.write().expect("index lock poisoned");
-        map.retain(|id, _| !roots.iter().any(|r| Path::new(id).starts_with(&r.root)));
-        map.extend(fresh);
+        let journal = self.journal().take().unwrap_or_default();
+        let under_roots = |id: &str| roots.iter().any(|r| Path::new(id).starts_with(&r.root));
+        map.retain(|id, _| journal.touched.contains(id) && under_roots(id));
+        map.extend(fresh.into_iter().filter(|(id, _)| {
+            !journal.touched.contains(id)
+                && !journal.gone.iter().any(|g| Path::new(id).starts_with(g))
+        }));
         stats
     }
 
@@ -212,6 +241,9 @@ impl ThoughtsIndex {
 
         let stored = {
             let map = self.records.read().expect("index lock poisoned");
+            self.note(|j| {
+                j.touched.insert(id.clone());
+            });
             map.get(&id).map(|r| {
                 let unchanged = r.content_hash == hash && r.meta.size_bytes == size_bytes;
                 (unchanged, r.meta.mtime_ms)
@@ -256,11 +288,11 @@ impl ThoughtsIndex {
 
     pub fn remove_path(&self, abs: &Path) -> Option<String> {
         let id = abs.to_string_lossy().into_owned();
-        self.records
-            .write()
-            .expect("index lock poisoned")
-            .remove(&id)
-            .map(|_| id)
+        let mut map = self.records.write().expect("index lock poisoned");
+        self.note(|j| {
+            j.touched.insert(id.clone());
+        });
+        map.remove(&id).map(|_| id)
     }
 
     pub(crate) fn remove_missing(&self) -> Vec<String> {
@@ -276,6 +308,7 @@ impl ThoughtsIndex {
             return missing;
         }
         let mut map = self.records.write().expect("index lock poisoned");
+        self.note(|j| j.touched.extend(missing.iter().cloned()));
         missing
             .into_iter()
             .filter(|id| map.remove(id).is_some())
@@ -284,6 +317,7 @@ impl ThoughtsIndex {
 
     pub(crate) fn remove_subtree(&self, prefix: &Path) -> Vec<String> {
         let mut map = self.records.write().expect("index lock poisoned");
+        self.note(|j| j.gone.push(prefix.to_path_buf()));
         let ids: Vec<String> = map
             .keys()
             .filter(|id| Path::new(id.as_str()).starts_with(prefix))

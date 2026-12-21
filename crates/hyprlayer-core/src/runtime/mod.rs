@@ -139,6 +139,7 @@ pub struct HyprlayerRuntime {
     /// The last full scan's document count, so a rescan that changes nothing
     /// logs at debug.
     indexed_docs: AtomicU32,
+    index_stale: AtomicBool,
     focus_changed: Arc<Notify>,
     events: broadcast::Sender<RuntimeEvent>,
     /// Set by the first client's environment overlay; the goal resumer waits on it.
@@ -360,6 +361,7 @@ impl HyprlayerRuntime {
             },
             focused: Arc::new(AtomicBool::new(true)),
             indexed_docs: AtomicU32::new(u32::MAX),
+            index_stale: AtomicBool::new(false),
             focus_changed: Arc::new(Notify::new()),
             events,
             overlay_arrived: watch::Sender::new(false),
@@ -449,11 +451,14 @@ impl HyprlayerRuntime {
                     _ = stop.notified() => return,
                 }
                 let current = key(&path);
-                if current != last {
+                let changed = current != last;
+                if changed {
                     last = current;
                     tracing::info!("{} changed; reloading it", path.display());
                     config_poll.config.invalidate().await;
                     let _ = config_poll.events.send(RuntimeEvent::ConfigChanged);
+                }
+                if changed || config_poll.index_stale.load(Ordering::Relaxed) {
                     config_poll.rebuild_thoughts_index().await;
                 }
             }
@@ -844,13 +849,56 @@ impl HyprlayerRuntime {
     }
 
     pub async fn rebuild_thoughts_index(&self) {
-        let roots = match self.config.load().await {
+        // WHY: held to the end, so an overlapping rebuild can't install older roots after newer ones.
+        let mut index_watch = self.watchers.index_watch.lock().await;
+        let loaded = self.config.load().await;
+        let was_stale = self.index_stale.swap(loaded.is_err(), Ordering::Relaxed);
+        let roots = match loaded {
             Ok(loaded) => crate::index::thoughts_roots(&loaded.config),
             Err(e) => {
-                tracing::warn!("no thoughts roots to index: {e}");
-                Vec::new()
+                if !was_stale {
+                    tracing::warn!("thoughts index left as it was: {e}");
+                }
+                return;
             }
         };
+
+        // WHY: armed before the walk, so a change the walk misses reaches the index as an event.
+        let watch = if roots.is_empty() {
+            None
+        } else {
+            let events = self.events.clone();
+            let callback = Box::new(move |event: crate::index::watcher::IndexEvent| {
+                use crate::index::watcher::IndexEvent;
+                let (update, ids) = match event {
+                    IndexEvent::Updated { ids } => (ThoughtsIndexUpdateKind::Updated, ids),
+                    IndexEvent::Removed { ids } => (ThoughtsIndexUpdateKind::Removed, ids),
+                    IndexEvent::Rescanned => (ThoughtsIndexUpdateKind::Rescanned, Vec::new()),
+                };
+                let _ = events.send(RuntimeEvent::ThoughtsIndexUpdated { update, ids });
+            });
+            let watch_index = self.index.clone();
+            let watch_roots = roots.clone();
+            let armed = tokio::task::spawn_blocking(move || {
+                crate::index::watcher::watch_roots(watch_index, watch_roots, callback)
+            })
+            .await;
+            match armed {
+                Ok(Ok(handle)) => Some(handle),
+                Ok(Err(e)) => {
+                    tracing::warn!("thoughts watcher failed to start: {e}");
+                    None
+                }
+                Err(e) => {
+                    tracing::warn!("thoughts watcher task failed: {e}");
+                    None
+                }
+            }
+        };
+        // WHY: before the walk too, so events for a root the config dropped can't outlive the commit.
+        if let Some(old) = std::mem::replace(&mut *index_watch, watch) {
+            let _ = tokio::task::spawn_blocking(move || old.stop()).await;
+        }
 
         let index = self.index.clone();
         let scan_roots = roots.clone();
@@ -889,38 +937,6 @@ impl HyprlayerRuntime {
         if let Err(e) = stamped {
             tracing::warn!("read baseline task failed: {e}");
         }
-
-        let watch = if roots.is_empty() {
-            None
-        } else {
-            let events = self.events.clone();
-            let callback = Box::new(move |event: crate::index::watcher::IndexEvent| {
-                use crate::index::watcher::IndexEvent;
-                let (update, ids) = match event {
-                    IndexEvent::Updated { ids } => (ThoughtsIndexUpdateKind::Updated, ids),
-                    IndexEvent::Removed { ids } => (ThoughtsIndexUpdateKind::Removed, ids),
-                    IndexEvent::Rescanned => (ThoughtsIndexUpdateKind::Rescanned, Vec::new()),
-                };
-                let _ = events.send(RuntimeEvent::ThoughtsIndexUpdated { update, ids });
-            });
-            let watch_index = self.index.clone();
-            let armed = tokio::task::spawn_blocking(move || {
-                crate::index::watcher::watch_roots(watch_index, roots, callback)
-            })
-            .await;
-            match armed {
-                Ok(Ok(handle)) => Some(handle),
-                Ok(Err(e)) => {
-                    tracing::warn!("thoughts watcher failed to start: {e}");
-                    None
-                }
-                Err(e) => {
-                    tracing::warn!("thoughts watcher task failed: {e}");
-                    None
-                }
-            }
-        };
-        *self.watchers.index_watch.lock().await = watch;
 
         let _ = self.events.send(RuntimeEvent::ThoughtsIndexUpdated {
             update: ThoughtsIndexUpdateKind::Rescanned,

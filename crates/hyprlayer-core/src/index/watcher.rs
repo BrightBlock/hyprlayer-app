@@ -42,6 +42,16 @@ impl WatchHandle {
         // The watcher thread answers this after the unwatches queued ahead of it.
         let _ = debouncer.configure(notify::Config::default());
     }
+
+    // WHY: a drop does not wait for the batch the debouncer's thread is handling.
+    pub fn stop(self) {
+        if let Some(debouncer) = Arc::into_inner(self.debouncer) {
+            debouncer
+                .into_inner()
+                .unwrap_or_else(PoisonError::into_inner)
+                .stop();
+        }
+    }
 }
 
 impl std::fmt::Debug for WatchHandle {
