@@ -268,6 +268,10 @@ fn locate(cmd: &Cmd) -> Result<Dirs> {
     Ok(Dirs { build, target })
 }
 
+pub fn target_dir(root: &Path) -> Result<PathBuf> {
+    locate(&Cmd::new("cargo").dir(root)).map(|dirs| dirs.target)
+}
+
 fn canonical(dirs: Dirs) -> Result<Dirs> {
     let canon =
         |p: &Path| std::fs::canonicalize(p).with_context(|| format!("resolving {}", p.display()));

@@ -10,6 +10,7 @@ const BEGIN: &str = r#"f="${XDG_CACHE_HOME:-$HOME/.cache}/hyprlayer-release-gate
 exec 9>>"$f"
 flock -n 9 || { echo "e2e: another release gate or full E2E run holds $f: $(cat "$f")" >&2; exit 75; }
 echo "pid $$, since $(date -u +%Y-%m-%dT%H:%M:%SZ), in $PWD (cargo xtask e2e)" > "$f"
+mkdir -p target/e2e
 find target/e2e -mindepth 2 -maxdepth 2 -name report.json -delete 2>/dev/null
 s=0 m=0"#;
 
@@ -62,7 +63,7 @@ pub fn full(root: &Path, args: &[String]) -> Result<i32> {
     let filtered = !user.filters.is_empty();
     let windows_legs: Vec<Vec<String>> = legs(&Selection::Full, &[])
         .iter()
-        .map(|l| windows_words(&l.command(&user)))
+        .map(|l| l.command(&user).into_iter().skip(1).collect())
         .collect();
     let legs = vec![
         platforms::Leg {
@@ -94,24 +95,13 @@ pub fn full(root: &Path, args: &[String]) -> Result<i32> {
                         .iter()
                         .for_each(|l| say(format!("macos runs: {}", quoted(&l.command(&user)))));
                 }
-                platforms::local_e2e_full(root, &rest, log)
+                platforms::local_e2e_full(root, &rest, &[], log)
             }),
         },
     ];
     let done = platforms::run(root, "e2e", &skips, filtered, legs)?;
     platforms::summary(root, &done);
     Ok(platforms::code(&done))
-}
-
-pub fn windows_words(command: &[String]) -> Vec<String> {
-    command
-        .iter()
-        .skip(1)
-        .take(2)
-        .cloned()
-        .chain(["--no-fail-fast".to_string()])
-        .chain(command.iter().skip(3).cloned())
-        .collect()
 }
 
 fn linux(root: &Path, user: &UserArgs, log: &std::fs::File) -> Result<i32> {
@@ -131,7 +121,7 @@ fn linux(root: &Path, user: &UserArgs, log: &std::fs::File) -> Result<i32> {
     crate::config::load_hosts();
     TestHost::from_env()?.probe()?;
     let code = on_test_host(root, &script(&all, user), Some(log))?;
-    platforms::fetch_linux_reports(root, log)?;
+    let code = platforms::with_reports(code, platforms::fetch_linux_reports(root, log))?;
     if crate::config::env("HYPRLAYER_E2E_BLESS").is_some() {
         let host = TestHost::from_env()?.with_tree(root);
         let fetched = host.fetch(

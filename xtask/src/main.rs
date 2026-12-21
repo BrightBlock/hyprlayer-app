@@ -59,7 +59,7 @@ cargo xtask [--dry-run] <command>
       Runs the release gate on HEAD and records the pass for its commit. From macOS it runs on three hosts at
       once: `gate --here` on the Linux test host, the E2E tiers on the Windows test host and here. It records
       a pass only when all three ran and passed; a skipped platform, or GATE_HOST=local, needs --allow-skipped,
-      and the record names the platforms that ran.
+      and the record names the platforms that ran. A release accepts only a pass on all three.
       --here: only runs the gate in this tree, recording nothing; what the Linux test host runs.
   gate --probe [--here | --test-host]
       Exits 0 when the host the gate would run on has its one-per-host gate lock free, 75 when a gate holds it.

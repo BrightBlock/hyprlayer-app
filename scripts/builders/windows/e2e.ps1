@@ -6,13 +6,24 @@ param([Parameter(Mandatory)][string]$Work, [Parameter(Mandatory)][string]$Run,
 $ProgressPreference = 'SilentlyContinue'
 
 function Step($msg) { Write-Host "==> $msg" }
-$pidFile = Join-Path $Run 'e2e.pid'
-function Die($msg, $code = 1) { Write-Host "error: $msg"; Remove-Item $pidFile -ErrorAction SilentlyContinue; exit $code }
+function Die($msg, $code = 1) { Write-Host "error: $msg"; exit $code }
 function Check($what) { if ($LASTEXITCODE) { Die "$what failed (exit $LASTEXITCODE)" } }
 trap { Die "$_" }
 
-# An ssh client that goes away leaves this process running: xtask kills the tree by this pid.
-Set-Content $pidFile $PID
+# An ssh client that goes away leaves this process running, so xtask kills it by the run dir in its command line. The
+# kill-on-close job takes everything it started along, processes whose own parent has already exited included.
+Add-Type -Namespace Hl -Name Job -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr CreateJobObjectW(IntPtr security, string name);
+[DllImport("kernel32.dll")] public static extern bool SetInformationJobObject(IntPtr job, int kind, byte[] info, int size);
+[DllImport("kernel32.dll")] public static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+[DllImport("kernel32.dll")] public static extern IntPtr GetCurrentProcess();
+'@
+# JOBOBJECT_EXTENDED_LIMIT_INFORMATION (class 9, 144 bytes on x64): LimitFlags at 16, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.
+$limits = New-Object byte[] 144
+[BitConverter]::GetBytes([uint32]0x2000).CopyTo($limits, 16)
+$job = [Hl.Job]::CreateJobObjectW([IntPtr]::Zero, $null)
+if (-not ([Hl.Job]::SetInformationJobObject($job, 9, $limits, $limits.Length) -and
+    [Hl.Job]::AssignProcessToJobObject($job, [Hl.Job]::GetCurrentProcess()))) { Die 'could not put the run in a job object' }
 
 # The lock file the gate takes on the Unix hosts (xtask/src/gate.rs lock_path): one heavy job per host.
 $cacheDir = Join-Path $env:USERPROFILE '.cache'
@@ -94,9 +105,12 @@ foreach ($leg in $spec.legs) {
 
 $reports = @(Get-ChildItem $e2e -Directory -ErrorAction SilentlyContinue |
   Where-Object { Test-Path (Join-Path $_.FullName 'report.json') } | ForEach-Object { "$($_.Name)/report.json" })
-if ($reports) { tar -czf (Join-Path $Run 'reports.tgz') -C $e2e @reports }
+# Written even when empty: xtask takes a missing archive for lost reports.
+$list = Join-Path $Run 'reports.txt'
+[IO.File]::WriteAllLines($list, [string[]]$reports)
+New-Item -ItemType Directory -Force $e2e | Out-Null
+tar -czf (Join-Path $Run 'reports.tgz') -C $e2e -T $list; Check 'packing the reports with tar'
 Step "$($reports.Count) reports"
 
-Remove-Item $pidFile -ErrorAction SilentlyContinue
 if (-not $matched) { Write-Host 'e2e: the -E filter matches no test on the Windows host'; exit 4 }
 exit $failed

@@ -16,9 +16,10 @@ it. The release gate, `cargo xtask gate`, runs `fmt`, `clippy`, the E2E scenario
 run -p hyprlayer-e2e --run-ignored all` (adding the container tier and the desktop's ssh sign-in), a `packaged`
 desktop check, and the GPUI E2E scenarios. On macOS it runs on three hosts at once: that gate on the Linux test host,
 the E2E scenarios that build on Windows plus the GPUI tier on the Windows test host, and the non-container scenarios
-plus the GPUI tier here. It records a pass only when all three passed; `--skip-platform <p>` leaves a leg out and
-`GATE_HOST=local` runs only the gate here, and either then needs `--allow-skipped` to record a pass, which names the
-platforms that ran. `GATE_HOST=local` needs Docker and cargo-nextest 0.9.145+ (`brew install cargo-nextest`).
+plus the GPUI tier here. It records a pass only when all three passed and the tree did not change meanwhile;
+`--skip-platform <p>` leaves a leg out (never all three) and `GATE_HOST=local` runs only the gate here, and either then
+needs `--allow-skipped` to record a pass, which names the platforms that ran and counts only for a gate that asks for
+no more than those. A release needs a pass on all three. `GATE_HOST=local` needs Docker and cargo-nextest 0.9.145+ (`brew install cargo-nextest`).
 One heavy job runs per host at a time: `cargo xtask gate` and `cargo xtask e2e full` hold the host's gate lock (each
 leg on its own host) and refuse to start while another holds it; `cargo xtask gate --probe` (and
 `scripts/remote-host.sh gate-probe`) asks whether it is free.
@@ -44,7 +45,8 @@ compiled natively there, and only while that host runs neither Hyprlayer nor its
 suite with the GPUI tier here. Each leg logs to `target/e2e-<platform>.log`, its reports land in
 `target/e2e/platforms/<platform>/`, and the summary gives each platform's pass, fail or skip and its golden comparison
 (one golden set: the harness scrubs Windows paths to match). `--skip-platform <p>` leaves a leg out and reports it
-skipped, never passed; an unreachable host fails its leg. `E2E_HOST=local` runs only this host's legs. `cargo xtask e2e list` prints the choice without running it. Both reuse a server built once per main
+skipped, never passed; an unreachable host, or reports that did not all come back, fails its leg. Every leg takes
+`--no-fail-fast` unless the args set it or `--max-fail`. `E2E_HOST=local` runs only this host's legs. `cargo xtask e2e list` prints the choice without running it. Both reuse a server built once per main
 commit in `${XDG_CACHE_HOME:-~/.cache}/hyprlayer-e2e/server/` unless the branch changes the server's crates.
 After merging main into a branch, rerun only the compile gate and the scenarios the conflicts touched. Live checks
 (verify-hyprlayer) drive only what the builder didn't capture; validators reuse the builder's parity captures.
