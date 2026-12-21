@@ -21,6 +21,7 @@ mod lint;
 mod macos;
 mod names;
 mod notes;
+mod platforms;
 mod preflight;
 mod prune;
 mod publish;
@@ -54,9 +55,12 @@ cargo xtask [--dry-run] <command>
       moved during the release.
   preflight [<bump>] [--ungated] [--publish] [--smoke]
       Every check a release runs first, in seconds, each failure with its fix. --publish: for the tag at HEAD.
-  gate [--force] [--here]
-      Runs the release gate on HEAD (from macOS on the Linux test host) and records the pass for its commit.
-      --here: only runs the gate in this tree, recording nothing; what the test host runs.
+  gate [--force] [--here] [--skip-platform <linux|windows|macos>]... [--allow-skipped]
+      Runs the release gate on HEAD and records the pass for its commit. From macOS it runs on three hosts at
+      once: `gate --here` on the Linux test host, the E2E tiers on the Windows test host and here. It records
+      a pass only when all three ran and passed; a skipped platform, or GATE_HOST=local, needs --allow-skipped,
+      and the record names the platforms that ran.
+      --here: only runs the gate in this tree, recording nothing; what the Linux test host runs.
   gate --probe [--here | --test-host]
       Exits 0 when the host the gate would run on has its one-per-host gate lock free, 75 when a gate holds it.
   retract <version> [--skip <version>]... [--yes] [--fixtures <dir>]
@@ -74,9 +78,9 @@ cargo xtask [--dry-run] <command>
               [--restart-when-idle] [--server-only] [--uninstall]
       Builds and installs Hyprlayer Dev from origin/main beside the release (`cargo xtask dev-install --help`).
   e2e <affected|full|list|containers|check|server> [nextest args…]
-      The E2E scenarios this branch reaches (affected), all of them (full, from macOS split with the Linux
-      test host), the choice without running it (list), the container tier, the affected.toml check, and the
-      shared server (`cargo xtask e2e help`).
+      The E2E scenarios this branch reaches (affected), all of them (full, from macOS on Linux, Windows and
+      here at once), the choice without running it (list), the container tier, the affected.toml check, and
+      the shared server (`cargo xtask e2e help`).
   e2e smoke <claude|codex|opencode|prompts> [name…] [--exact] [--skip name] [--test-threads n] [--nocapture] [-q]
       The real-CLI driver and PTY prompt smokes, from macOS on the Linux test host: real model calls.
   setup-mac-signing [--help] ...
@@ -157,6 +161,7 @@ const VALUED: &[&str] = &[
     "--features",
     "--out",
     "--skip",
+    "--skip-platform",
     "--fixtures",
     "--p12",
     "--notary-key",
@@ -452,11 +457,18 @@ fn run(raw: Vec<String>) -> Result<()> {
             }
         }
         "gate" => {
-            args.only(&["--force", "--here"])?;
+            args.only(&["--force", "--here", platforms::SKIP, "--allow-skipped"])?;
             args.at_most(1)?;
             match args.has("--here") {
                 true => gate::here(&root),
-                false => gate::run(&config, args.has("--force")),
+                false => gate::run(
+                    &config,
+                    &gate::Options {
+                        force: args.has("--force"),
+                        skips: platforms::parse_skips(&args.values(platforms::SKIP))?,
+                        allow_skipped: args.has("--allow-skipped"),
+                    },
+                ),
             }
         }
         "retract" => {

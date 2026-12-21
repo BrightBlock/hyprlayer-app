@@ -437,7 +437,7 @@ fn cut(config: &Config, opts: &Options, bump: &str, timer: &mut Timer) -> Result
                 git::short(root, &head)
             ));
         }
-        gate::run(config, false)?;
+        gate::run(config, &gate::Options::default())?;
     }
 
     timer.begin("cut");

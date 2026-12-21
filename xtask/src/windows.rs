@@ -182,11 +182,14 @@ pub fn compile(root: &Path, features: &str, tarball: &Path, stage: &Path) -> Res
 
 /// Whether the test host is reachable and has neither Hyprlayer nor its server running, touching nothing.
 pub fn smoke_check() -> Result<()> {
-    let host = test_host()?;
-    if !reachable(&host) {
+    idle_check(&test_host()?)
+}
+
+pub fn idle_check(host: &str) -> Result<()> {
+    if !reachable(host) {
         bail!("{host} unreachable over SSH: start it, or set HYPRLAYER_WIN_TEST_HOST");
     }
-    let listed = ssh_quick(&host)
+    let listed = ssh_quick(host)
         .arg(r#"tasklist /NH | findstr /I /B /L "Hyprlayer.exe hyprlayer-server.exe""#)
         .timeout(60)
         .output()
@@ -201,6 +204,150 @@ pub fn smoke_check() -> Result<()> {
             String::from_utf8_lossy(&listed.stderr).trim()
         ),
     }
+}
+
+// WHY: a short hash keeps the target dir's paths under Windows' 260-character limit.
+fn e2e_dir(root: &Path) -> String {
+    use sha2::Digest;
+    let name = root.file_name().unwrap_or_default().to_string_lossy();
+    let hash = sha2::Sha256::digest(name.as_bytes());
+    let key: String = hash.iter().take(4).map(|b| format!("{b:02x}")).collect();
+    format!(r".cache\hl-run\e2e\{key}")
+}
+
+pub fn e2e(
+    root: &Path,
+    legs: &[Vec<String>],
+    filtered: bool,
+    log: &std::fs::File,
+    reports: &Path,
+) -> Result<i32> {
+    let host = test_host()?;
+    if !dry_run() {
+        idle_check(&host)?;
+    }
+    let work = e2e_dir(root);
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let run = format!(r"{work}\run-{secs}-{}", std::process::id());
+    let run_scp = run.replace('\\', "/");
+
+    let listed = Cmd::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-files", "-co", "--exclude-standard", "-z"])
+        .read()?;
+    let list: String = listed
+        .split('\0')
+        .filter(|f| !f.is_empty() && std::fs::symlink_metadata(root.join(f)).is_ok())
+        .fold(String::new(), |acc, f| acc + f + "\0");
+    let scratch = std::env::temp_dir().join(format!("hyprlayer-win-e2e-{}", std::process::id()));
+    let (list_file, tree) = (scratch.join("files"), scratch.join("tree.tgz"));
+    std::fs::create_dir_all(&scratch)?;
+    let _removes = {
+        let scratch = scratch.clone();
+        on_exit(format!("{} is removed", scratch.display()), move || {
+            let _ = std::fs::remove_dir_all(&scratch);
+        })
+    };
+    files::write(&list_file, &list)?;
+    Cmd::new("tar")
+        .arg("-czf")
+        .arg(&tree)
+        .arg("-C")
+        .arg(root)
+        .args(["--null", "-T"])
+        .arg(&list_file)
+        .env("COPYFILE_DISABLE", "1")
+        .run()?;
+
+    // WHY: Windows' sshd leaves the run going when this side stops, so one that ends early kills it by its pid file.
+    let finished = Arc::new(AtomicBool::new(false));
+    let _cleanup = {
+        let (host, run, finished) = (host.clone(), run.clone(), finished.clone());
+        on_exit(
+            "the Windows test host's E2E run is stopped and removed",
+            move || {
+                let pid_file = format!(r"%USERPROFILE%\{run}\e2e.pid");
+                let kill = format!(
+                    "(if exist {pid_file} for /f %p in ({pid_file}) do taskkill /T /F /PID %p) & "
+                );
+                let line = format!(
+                    r"{}if exist %USERPROFILE%\{run} rmdir /s /q %USERPROFILE%\{run}",
+                    if finished.load(Ordering::Relaxed) {
+                        ""
+                    } else {
+                        kill.as_str()
+                    }
+                );
+                if dry_run() {
+                    return;
+                }
+                let _ = ssh_quick(&host).arg(line).timeout(120).run();
+            },
+        )
+    };
+    ssh(&host)
+        .arg(format!(r"mkdir %USERPROFILE%\{run}"))
+        .run_logged(log)?;
+    scp()
+        .arg(&tree)
+        .arg(format!("{host}:{run_scp}/tree.tgz"))
+        .run_logged(log)?;
+    scp()
+        .arg(root.join("scripts/builders/windows/e2e.ps1"))
+        .arg(format!("{host}:{run_scp}/e2e.ps1"))
+        .run_logged(log)?;
+    let threads = env("HYPRLAYER_E2E_WINDOWS_THREADS").unwrap_or_else(|| "4".into());
+    if !threads.chars().all(|c| c.is_ascii_digit()) {
+        bail!("HYPRLAYER_E2E_WINDOWS_THREADS is not a number: {threads}");
+    }
+    let capped: Vec<Vec<String>> = legs
+        .iter()
+        .map(|leg| {
+            match leg
+                .iter()
+                .any(|w| w.starts_with("--test-threads") || w == "-j")
+            {
+                true => leg.clone(),
+                false => leg
+                    .iter()
+                    .take(2)
+                    .cloned()
+                    .chain(["--test-threads".to_string(), threads.clone()])
+                    .chain(leg.iter().skip(2).cloned())
+                    .collect(),
+            }
+        })
+        .collect();
+    let spec = serde_json::json!({ "legs": capped }).to_string();
+    let code = ssh(&host)
+        .arg(format!(
+            r"powershell -NoProfile -ExecutionPolicy Bypass -File %USERPROFILE%\{run}\e2e.ps1 -Work %USERPROFILE%\{work} -Run %USERPROFILE%\{run} -LegsB64 {}{}",
+            base64::engine::general_purpose::STANDARD.encode(spec),
+            if filtered { " -Filtered" } else { "" }
+        ))
+        .stdin(Vec::new())
+        .forward_signals()
+        .code_logged(log)?;
+    finished.store(true, Ordering::Relaxed);
+    let packed = scratch.join("reports.tgz");
+    let fetched = scp()
+        .arg(format!("{host}:{run_scp}/reports.tgz"))
+        .arg(&packed)
+        .run_logged(log);
+    if fetched.is_ok() && !dry_run() {
+        std::fs::create_dir_all(reports)?;
+        Cmd::new("tar")
+            .arg("-xzf")
+            .arg(&packed)
+            .arg("-C")
+            .arg(reports)
+            .run_logged(log)?;
+    }
+    Ok(code)
 }
 
 /// Installs the desktop's `setup` on the test host, launches it in the logged-on session on a fresh profile,

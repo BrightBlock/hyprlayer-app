@@ -126,15 +126,35 @@ and `hyprlayer-desktop`, one `cargo nextest run` of hyprlayer-e2e's scenarios wi
 desktop's ssh sign-in (so it needs Docker), a `packaged` build check, and the GPUI E2E scenarios. Every check
 and test tier runs to the end whatever the others did (the nextest runs take `--no-fail-fast`), and the gate
 then fails naming each one that failed, so one attempt shows every failing test; only a build the tiers need
-stops it early. One gate runs per host at a time, by an flock on
-`~/.cache/hyprlayer-release-gate.lock` (`cargo xtask gate --probe` asks whether it is free): a second one exits at
-once with the running gate's pid; re-run it once that gate finishes. On the Mac the gate runs on the Linux test
-host (`GATE_HOST=local` runs it here): xtask checks that host's gate lock is free, copies the tree there with
-rsync (git's tracked and unignored files, pruning the rest but the host's own builds) and runs `cargo xtask
-gate --here` over an ssh connection of its own, with keepalives. A pass is recorded per commit in `~/.cache/hyprlayer-release/gate/<sha>`, so a re-run or a resume
+stops it early. One heavy job runs per host at a time, by an flock on
+`~/.cache/hyprlayer-release-gate.lock` (an exclusive handle on the same file under `%USERPROFILE%` on Windows;
+`cargo xtask gate --probe` asks whether it is free): the gate and `cargo xtask e2e full` hold it, and a second one
+exits at once (code 75) with the holder's pid; re-run it once that job finishes.
+
+On the Mac the gate runs on three hosts at once, each leg logging to `target/gate-<platform>.log`:
+
+- **Linux** (`HL_LINUX_HOST`): xtask checks that host's gate lock is free, copies the tree there with rsync (git's
+  tracked and unignored files, pruning the rest but the host's own builds) and runs `cargo xtask gate --here`
+  over an ssh connection of its own, with keepalives. That is the whole gate above.
+- **Windows** (`HYPRLAYER_WIN_TEST_HOST`, default `HL_WINDOWS_HOST`): xtask refuses unless the host runs neither
+  Hyprlayer nor its server (as `smoke-windows --check` does), sends the working tree there as a tarball, and
+  `scripts/builders/windows/e2e.ps1` compiles and runs the E2E scenarios that build on Windows (the rest are
+  `#![cfg(unix)] // windows: <reason>`) and the GPUI tier natively, under a per-checkout dir in
+  `%USERPROFILE%\.cache\hl-run\e2e\` with every home and temp variable inside it, at 4 test threads (`HYPRLAYER_E2E_WINDOWS_THREADS` overrides). It needs cargo-nextest there.
+- **macOS**: the non-container E2E scenarios and the GPUI tier here, as `E2E_HOST=local cargo xtask e2e full`
+  with the gate's profile and filter.
+
+The summary gives each platform's pass, fail or skip, its golden comparison (every platform matches the one golden
+set) and its reports in `target/e2e/platforms/<platform>/`. A pass is recorded only when all three ran and passed.
+With a host down, `cargo xtask gate --skip-platform windows --allow-skipped` (or `linux`, `macos`) runs the others
+and records a pass that names the platforms that ran (`pass <time> <host> ran=linux,macos skipped=windows`);
+without `--allow-skipped` a skipped leg records nothing and the gate fails, so `cargo xtask release` stops there
+with that hint: record the pass by hand first, then run the release again, which reuses it. An unreachable host
+without `--skip-platform` fails its leg. `GATE_HOST=local` runs only the gate here and, likewise, records only with
+`--allow-skipped`. A pass is recorded per commit in `~/.cache/hyprlayer-release/gate/<sha>`, so a re-run or a resume
 never runs the gate twice on the same code; the cut's own commit (changelog, version, lock) counts as its
 parent's. Only `cargo xtask gate`, run on the machine that releases (the Mac, even when the gate itself runs
-on the test host), records a pass: `gate --here` and `cargo xtask e2e` record none,
+on the test hosts), records a pass: `gate --here` and `cargo xtask e2e` record none,
 however green. To have the release skip its gate, run `cargo xtask gate` at the commit it cuts from first;
 the preflight warns when there is no pass yet, and the release says so when it runs the gate itself. `--ungated` cuts a release candidate without the gate and records it as ungated, which the
 preflight refuses for a stable release; promoting an ungated candidate runs the gate first. Nothing else
@@ -222,6 +242,7 @@ not:
 | `scripts/desktop/windows-signing.sh` | the Windows builder container | whether the build signs, from the six signing variables (`legs.rs` checks the same on the host) |
 | `scripts/desktop/smoke-linux-host.sh` | each distro container of `smoke-linux` | installs, checks and launches the packages inside the container |
 | `scripts/builders/windows/compile-native.ps1` | the Windows build host, over ssh | the native compile, so gpui's shaders come from `fxc.exe` |
+| `scripts/builders/windows/e2e.ps1` | the Windows test host, over ssh | the gate's and `cargo xtask e2e full`'s Windows leg: syncs the tree, holds the host's lock, runs nextest natively |
 | `scripts/builders/smoke/windows-host.ps1` | the Windows test host, over ssh | each phase of `smoke-windows`: install, launch, uninstall, restore |
 | `scripts/dev-install/windows.ps1` | the Windows machine `dev-install` runs on | the Start-menu shortcut's AUMID and the sweep of running processes, which need COM and CIM |
 
