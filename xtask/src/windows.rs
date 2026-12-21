@@ -185,6 +185,11 @@ pub fn smoke_check() -> Result<()> {
     idle_check(&test_host()?)
 }
 
+fn encoded(script: &str) -> String {
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    base64::engine::general_purpose::STANDARD.encode(utf16)
+}
+
 const IDLE_PROBE: &str = r#"
 $ProgressPreference = 'SilentlyContinue'
 $ErrorActionPreference = 'Stop'
@@ -209,14 +214,10 @@ pub fn idle_check(host: &str) -> Result<()> {
     if !reachable(host) {
         bail!("{host} unreachable over SSH: start it, or set HYPRLAYER_WIN_TEST_HOST");
     }
-    let utf16: Vec<u8> = IDLE_PROBE
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .collect();
     let probed = ssh_quick(host)
         .arg(format!(
             "powershell -NoProfile -EncodedCommand {}",
-            base64::engine::general_purpose::STANDARD.encode(utf16)
+            encoded(IDLE_PROBE)
         ))
         .timeout(60)
         .output()
@@ -301,29 +302,17 @@ pub fn e2e(
         .env("COPYFILE_DISABLE", "1")
         .run()?;
 
-    // WHY: Windows' sshd leaves the run going when this side stops, so one that ends early kills it by its pid file.
-    let finished = Arc::new(AtomicBool::new(false));
+    // WHY: Windows' sshd leaves the run going when its client goes away, and ssh's exit code does not say which ended first.
+    let launched = Arc::new(AtomicBool::new(false));
     let _cleanup = {
-        let (host, run, finished) = (host.clone(), run.clone(), finished.clone());
+        let (host, run, launched) = (host.clone(), run.clone(), launched.clone());
+        let log = log.try_clone()?;
         on_exit(
-            "the Windows test host's E2E run is stopped and removed",
+            "the Windows test host was asked to stop its E2E run",
             move || {
-                let pid_file = format!(r"%USERPROFILE%\{run}\e2e.pid");
-                let kill = format!(
-                    "(if exist {pid_file} for /f %p in ({pid_file}) do taskkill /T /F /PID %p) & "
-                );
-                let line = format!(
-                    r"{}if exist %USERPROFILE%\{run} rmdir /s /q %USERPROFILE%\{run}",
-                    if finished.load(Ordering::Relaxed) {
-                        ""
-                    } else {
-                        kill.as_str()
-                    }
-                );
-                if dry_run() {
-                    return;
+                if !dry_run() {
+                    stop_run(&host, &run, launched.load(Ordering::SeqCst), &log);
                 }
-                let _ = ssh_quick(&host).arg(line).timeout(120).run();
             },
         )
     };
@@ -344,11 +333,8 @@ pub fn e2e(
     }
     let capped: Vec<Vec<String>> = legs
         .iter()
-        .map(|leg| {
-            match leg
-                .iter()
-                .any(|w| w.starts_with("--test-threads") || w == "-j")
-            {
+        .map(
+            |leg| match crate::e2e::select::gives(leg, &["--test-threads", "--jobs", "-j"]) {
                 true => leg.clone(),
                 false => leg
                     .iter()
@@ -357,10 +343,11 @@ pub fn e2e(
                     .chain(["--test-threads".to_string(), threads.clone()])
                     .chain(leg.iter().skip(2).cloned())
                     .collect(),
-            }
-        })
+            },
+        )
         .collect();
     let spec = serde_json::json!({ "legs": capped }).to_string();
+    launched.store(true, Ordering::SeqCst);
     let code = ssh(&host)
         .arg(format!(
             r"powershell -NoProfile -ExecutionPolicy Bypass -File %USERPROFILE%\{run}\e2e.ps1 -Work %USERPROFILE%\{work} -Run %USERPROFILE%\{run} -LegsB64 {}{}",
@@ -370,22 +357,83 @@ pub fn e2e(
         .stdin(Vec::new())
         .forward_signals()
         .code_logged(log)?;
-    finished.store(true, Ordering::Relaxed);
+    if !matches!(code, 0 | 1 | 4) {
+        return Ok(code);
+    }
     let packed = scratch.join("reports.tgz");
     let fetched = scp()
         .arg(format!("{host}:{run_scp}/reports.tgz"))
         .arg(&packed)
-        .run_logged(log);
-    if fetched.is_ok() && !dry_run() {
-        std::fs::create_dir_all(reports)?;
-        Cmd::new("tar")
-            .arg("-xzf")
-            .arg(&packed)
-            .arg("-C")
-            .arg(reports)
-            .run_logged(log)?;
+        .run_logged(log)
+        .and_then(|()| {
+            if !dry_run() {
+                std::fs::create_dir_all(reports)?;
+            }
+            Cmd::new("tar")
+                .arg("-xzf")
+                .arg(&packed)
+                .arg("-C")
+                .arg(reports)
+                .run_logged(log)
+        });
+    crate::platforms::with_reports(code, fetched)
+}
+
+const STOP_RUN: &str = r#"
+$ProgressPreference = 'SilentlyContinue'
+$run = Join-Path $env:USERPROFILE '{run}'
+function Runner { @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('{run}\e2e.ps1') }) }
+$answer = 'ended already'
+$deadline = (Get-Date).AddSeconds(45)
+do {
+  Runner | ForEach-Object { $answer = 'stopped'; taskkill /T /F /PID $_.ProcessId 2>&1 | Out-Null }
+  if (Test-Path -LiteralPath $run) { Remove-Item -Recurse -Force -LiteralPath $run -ErrorAction SilentlyContinue }
+  Start-Sleep -Milliseconds 500
+  $left = (Test-Path -LiteralPath $run) -or (Runner)
+} while ($left -and (Get-Date) -lt $deadline)
+if ($left) { "still there: $run"; exit 1 }
+$answer
+"#;
+
+fn stop_run(host: &str, run: &str, launched: bool, mut log: &std::fs::File) {
+    use std::io::Write;
+    let ask = || -> Result<String> {
+        let out = ssh_quick(host)
+            .args(["powershell", "-NoProfile", "-EncodedCommand"])
+            .arg(encoded(&STOP_RUN.replace("{run}", run)))
+            .stdin(Vec::new())
+            .timeout(90)
+            .output()?;
+        let answer = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        match out.status.success() {
+            true => Ok(answer),
+            false => bail!(
+                "{}: {answer} {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        }
+    };
+    let answer = (1..if launched { 4 } else { 1 }).fold(ask(), |answer, _| {
+        answer.or_else(|_| {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            ask()
+        })
+    });
+    let _ = writeln!(log, "stopping the run on the host: {answer:?}");
+    match answer {
+        Ok(answer) if answer == "ended already" => {}
+        Ok(answer) if answer == "stopped" => {
+            ui::ok(format!("the E2E run on {host} is stopped"));
+        }
+        Ok(answer) => ui::fail(format!(
+            "could not confirm that the E2E run on {host} stopped (it answered {answer:?}): it may still hold that host's gate lock"
+        )),
+        Err(e) if launched => ui::fail(format!(
+            "could not stop the E2E run on {host} ({e:#}): it may still be running and hold that host's gate lock"
+        )),
+        Err(_) => {}
     }
-    Ok(code)
 }
 
 /// Installs the desktop's `setup` on the test host, launches it in the logged-on session on a fresh profile,
