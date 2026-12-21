@@ -185,23 +185,61 @@ pub fn smoke_check() -> Result<()> {
     idle_check(&test_host()?)
 }
 
+const IDLE_PROBE: &str = r#"
+$ProgressPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
+$lock = Join-Path $env:USERPROFILE '.cache\hyprlayer-release-gate.lock'
+if (Test-Path -LiteralPath $lock) {
+  try { [IO.File]::Open($lock, 'Open', 'Read', 'Read').Dispose() }
+  catch [IO.IOException] {
+    "held: $(Get-Content -LiteralPath $lock -ErrorAction SilentlyContinue)"
+    exit 0
+  }
+}
+$found = @(Get-CimInstance Win32_Process -Filter "Name='Hyprlayer.exe' OR Name='hyprlayer-server.exe'")
+if ($found) {
+  "running: $(@($found | ForEach-Object {
+    $path = if ($_.ExecutablePath) { $_.ExecutablePath } else { 'path unreadable' }
+    "$($_.Name) pid $($_.ProcessId) ($path)"
+  }) -join ', ')"
+} else { 'idle' }
+"#;
+
 pub fn idle_check(host: &str) -> Result<()> {
     if !reachable(host) {
         bail!("{host} unreachable over SSH: start it, or set HYPRLAYER_WIN_TEST_HOST");
     }
-    let listed = ssh_quick(host)
-        .arg(r#"tasklist /NH | findstr /I /B /L "Hyprlayer.exe hyprlayer-server.exe""#)
+    let utf16: Vec<u8> = IDLE_PROBE
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let probed = ssh_quick(host)
+        .arg(format!(
+            "powershell -NoProfile -EncodedCommand {}",
+            base64::engine::general_purpose::STANDARD.encode(utf16)
+        ))
         .timeout(60)
         .output()
-        .with_context(|| format!("could not list processes on {host}"))?;
-    match listed.status.code() {
-        Some(0) => bail!("Hyprlayer or its server is running on {host}: quit both there first"),
-        // findstr exits 1 when nothing matched; ssh's own failures are 255, a missing command's 127.
-        Some(1) => Ok(()),
+        .with_context(|| format!("could not check that {host} is idle"))?;
+    let answer = String::from_utf8_lossy(&probed.stdout);
+    let answer = answer.trim();
+    match (
+        answer.strip_prefix("held:"),
+        answer.strip_prefix("running:"),
+    ) {
+        (Some(holder), _) => bail!(
+            "another E2E run holds {host} ({}): wait for it to finish, then re-run",
+            holder.trim()
+        ),
+        (_, Some(found)) => bail!(
+            "Hyprlayer or its server is running on {host}, outside any E2E run: {}. Quit it there first",
+            found.trim()
+        ),
+        _ if probed.status.success() && answer == "idle" => Ok(()),
         _ => bail!(
-            "could not list processes on {host} ({}): {}",
-            listed.status,
-            String::from_utf8_lossy(&listed.stderr).trim()
+            "could not check that {host} is idle ({}): {answer} {}",
+            probed.status,
+            String::from_utf8_lossy(&probed.stderr).trim()
         ),
     }
 }
