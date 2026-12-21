@@ -1,8 +1,8 @@
 //! The save contract: `split`/`compose` round-trip body and frontmatter
 //! losslessly (BOM, CRLF, malformed YAML, unknown keys), and `resolve_related`
 //! matches `related:` values by stem, path, URL and title.
-#![cfg(unix)] // windows: asserts Unix file modes
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -416,35 +416,34 @@ async fn doc_round_trip() {
         Value::Object(revert_evidence),
     );
 
-    j.step("a save keeps the file's permissions");
-    let f = &fixtures[0];
-    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    let original_mode = mode(&f.path);
-    std::fs::set_permissions(&f.path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let fresh = j
-        .call(&client, Request::GetDoc { id: f.id.clone() })
+    // windows: Windows refuses to replace a readonly file, so a save has no permission it could lose
+    #[cfg(unix)]
+    {
+        let f = &fixtures[0];
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let original_mode = mode(&f.path);
+        std::fs::set_permissions(&f.path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let fresh = j
+            .call(&client, Request::GetDoc { id: f.id.clone() })
+            .await
+            .expect("get_doc");
+        let body = text(&fresh, "/body").replace("\r\n", "\n");
+        j.call(
+            &client,
+            Request::SaveDocParts {
+                id: f.id.clone(),
+                body: format!("{body}\nE2E_MODE\n"),
+                frontmatter: no_op_patch(),
+                base_mtime_ms: f64_at(&fresh, "/mtime_ms"),
+            },
+        )
         .await
-        .expect("get_doc");
-    let body = text(&fresh, "/body").replace("\r\n", "\n");
-    j.call(
-        &client,
-        Request::SaveDocParts {
-            id: f.id.clone(),
-            body: format!("{body}\nE2E_MODE\n"),
-            frontmatter: no_op_patch(),
-            base_mtime_ms: f64_at(&fresh, "/mtime_ms"),
-        },
-    )
-    .await
-    .expect("save_doc_parts");
-    let kept = mode(&f.path);
-    std::fs::write(&f.path, &f.content).unwrap();
-    std::fs::set_permissions(&f.path, std::fs::Permissions::from_mode(original_mode)).unwrap();
-    j.guard(
-        "saving a doc leaves its file mode alone",
-        kept == 0o755,
-        json!({ "mode_after_save": format!("{kept:o}") }),
-    );
+        .expect("save_doc_parts");
+        let kept = mode(&f.path);
+        std::fs::write(&f.path, &f.content).unwrap();
+        std::fs::set_permissions(&f.path, std::fs::Permissions::from_mode(original_mode)).unwrap();
+        assert_eq!(kept, 0o755, "saving a doc leaves its file mode alone");
+    }
 
     j.step("property edits write YAML and keep unknown keys");
     let unknown = find("unknown-keys");

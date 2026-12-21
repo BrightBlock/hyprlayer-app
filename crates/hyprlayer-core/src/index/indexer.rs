@@ -411,7 +411,7 @@ impl ThoughtsIndex {
                 return Some(id.to_string());
             }
         }
-        let canonical = std::fs::canonicalize(id).ok()?;
+        let canonical = dunce::canonicalize(id).ok()?;
         let canonical = canonical.to_string_lossy().into_owned();
         let map = self.records.read().expect("index lock poisoned");
         map.contains_key(&canonical).then_some(canonical)

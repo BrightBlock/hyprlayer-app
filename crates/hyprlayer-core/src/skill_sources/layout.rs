@@ -379,12 +379,14 @@ pub fn link_skill(target: &Path, link: &Path, scope: SkillScope) -> std::io::Res
     }
     #[cfg(windows)]
     {
+        // WHY: a `/` in a relative link target is written as-is, and Windows then can't follow it (os error 123).
+        let target: PathBuf = target.components().collect();
         let absolute = if target.is_absolute() {
-            target.to_path_buf()
+            target.clone()
         } else {
-            link.parent().unwrap_or(Path::new("")).join(target)
+            link.parent().unwrap_or(Path::new("")).join(&target)
         };
-        match std::os::windows::fs::symlink_dir(target, link) {
+        match std::os::windows::fs::symlink_dir(&target, link) {
             Ok(()) => return Ok(LinkMade::Symlink),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(e),
             Err(e) if e.raw_os_error() == Some(1314) && scope == SkillScope::Global => {

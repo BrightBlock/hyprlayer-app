@@ -169,6 +169,20 @@
       "guards": [
         {
           "evidence": {
+            "freshResolve": true,
+            "repairedResolve": true,
+            "state": "Ok"
+          },
+          "guard": "new project links resolve, and a link left in the old spelling is repaired by Restore",
+          "ok": true
+        }
+      ],
+      "step": "project links written the old way are still ours, and Restore makes them work"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "moved": true,
             "outdated": [
               "project:demo",

@@ -2,13 +2,13 @@
 //! dialog, update both when the branch tip moves, remove one, add a skills.sh pick, and the
 //! bundle footer. Hermetic like `skill_sources`: a `file://` git base and a canned skills.sh.
 //! Needs `--features gpui`.
-#![cfg(unix)] // windows: the global links are asserted as symlinks, and skill_sources' file:// base is only proven on Unix
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hyprlayer_core::skill_sources::SkillLockStatus;
+use hyprlayer_core::models::SkillScope;
+use hyprlayer_core::skill_sources::{SkillLockState, SkillLockStatus};
 use hyprlayer_core::skills::SkillFile;
 use hyprlayer_desktop::features::workshop::Section;
 use hyprlayer_desktop::features::workshop::bundle::Chip;
@@ -65,12 +65,21 @@ fn lock_entry(lock: &Path, folder: &str) -> Value {
 
 /// A link that resolves into `store`: the copy every target reads.
 fn links_to(link: &Path, store: &Path) -> bool {
-    let is_link = std::fs::symlink_metadata(link).is_ok_and(|m| m.file_type().is_symlink());
+    let is_link =
+        cfg!(windows) || std::fs::symlink_metadata(link).is_ok_and(|m| m.file_type().is_symlink());
     let same = match (std::fs::canonicalize(link), std::fs::canonicalize(store)) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
     };
     is_link && same
+}
+
+fn write_legacy_link(link: &Path, target: &str) {
+    let _ = std::fs::remove_dir(link).or_else(|_| std::fs::remove_file(link));
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("write the legacy link");
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(target, link).expect("write the legacy link");
 }
 
 fn gone(path: &Path) -> bool {
@@ -363,7 +372,7 @@ fn gpui_skills() {
     let project_demo = project_store.join("demo");
     let relative = |link: &str| {
         std::fs::read_link(repo.join(link))
-            .map(|p| p.display().to_string())
+            .map(|p| p.display().to_string().replace('\\', "/"))
             .unwrap_or_default()
     };
     let links = json!({
@@ -394,6 +403,42 @@ fn gpui_skills() {
         "Installed shows two demo rows, one per scope, each tracked by its own path",
         both && rows.len() == 2 && rows[0] != rows[1],
         json!({ "rows": rows.len(), "painted": both }),
+    );
+
+    j.step("project links written the old way are still ours, and Restore makes them work");
+    let project_links = [
+        (".claude/skills/demo", "../../.agents/hyprlayer/skills/demo"),
+        (".agents/skills/demo", "../hyprlayer/skills/demo"),
+    ];
+    let resolves = || {
+        project_links
+            .iter()
+            .all(|(link, _)| links_to(&repo.join(link), &project_demo))
+    };
+    let project_state = || {
+        locks(&io, &client, Some(project.clone()))
+            .into_iter()
+            .find(|l| l.name == "demo" && l.scope == SkillScope::Project)
+            .map(|l| l.state)
+    };
+    let fresh = resolves();
+    project_links
+        .iter()
+        .for_each(|(link, target)| write_legacy_link(&repo.join(link), target));
+    #[cfg(windows)]
+    assert_eq!(
+        project_state(),
+        Some(SkillLockState::Broken),
+        "a link written with `/` is dead on Windows, so the lock is Broken before Restore"
+    );
+    io.handle()
+        .block_on(client.restore_skills(Some(project.clone()), SkillScope::Project))
+        .expect("restore_skills");
+    let after = project_state();
+    j.guard(
+        "new project links resolve, and a link left in the old spelling is repaired by Restore",
+        fresh && resolves() && after == Some(SkillLockState::Ok),
+        json!({ "freshResolve": fresh, "repairedResolve": resolves(), "state": after.map(|s| format!("{s:?}")) }),
     );
 
     j.step("when the branch tip moves, Check for updates finds both and Update all applies them");
@@ -461,14 +506,36 @@ fn gpui_skills() {
     );
 
     j.step("Remove deletes the project copy, its links and its lock entry, and nothing global");
-    let project_row = skill_files(&io, &client, Some(project.clone()))
+    project_links
+        .iter()
+        .for_each(|(link, target)| write_legacy_link(&repo.join(link), target));
+    #[cfg(windows)]
+    assert_eq!(
+        project_state(),
+        Some(SkillLockState::Broken),
+        "Remove starts from the dead links an older version left"
+    );
+    shell.click("workshop-section:prompts");
+    shell.wait(SETTLE, |d| view(d)["kind"] == "prompts");
+    shell.click("workshop-section:skills");
+    shell.wait(SETTLE, |d| view(d)["kind"] == "skills");
+    let project_rows: Vec<String> = skill_files(&io, &client, Some(project.clone()))
         .into_iter()
-        .find(|s| s.name == "demo" && s.source == "project")
+        .filter(|s| s.name == "demo" && s.source == "project" && s.installed)
         .map(|s| s.path)
-        .unwrap_or_default();
+        .collect();
+    let project_row = project_rows.first().cloned().unwrap_or_default();
+    let listed = project_rows.len() == 1
+        && io
+            .handle()
+            .block_on(client.read_skill_file(Some(project.clone()), project_row.clone()))
+            .is_ok_and(|text| text == DEMO_V2);
     shell.click(&format!("skill-row:{project_row}"));
     let (shown, _) = shell.wait(SETTLE, |d| {
         view(d)["detail"]["path"] == project_row.as_str()
+            && view(d)["detail"]["instructions"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty())
     });
     shell.click("skill-more");
     let (menu, _) = shell.wait(SETTLE, |d| painted(d, "skill-menu:remove"));
@@ -487,7 +554,8 @@ fn gpui_skills() {
         && gone(&repo.join(".agents/skills/demo"));
     j.guard(
         "the project entry, store and links are gone; the global install stays",
-        shown
+        listed
+            && shown
             && menu
             && asked
             && removed
@@ -505,7 +573,9 @@ fn gpui_skills() {
 
     j.step("a missing link offers Restore, which relinks it from the lock");
     let claude_link = claude_config.join("skills/demo");
-    std::fs::remove_file(&claude_link).expect("drop the Claude Code link");
+    std::fs::remove_dir(&claude_link)
+        .or_else(|_| std::fs::remove_file(&claude_link))
+        .expect("drop the Claude Code link");
     shell.click("workshop-section:prompts");
     shell.wait(SETTLE, |d| view(d)["kind"] == "prompts");
     shell.click("workshop-section:skills");

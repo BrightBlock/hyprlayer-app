@@ -1008,16 +1008,25 @@ pub(crate) fn git_err(program: &str, e: git2::Error) -> CoreError {
     }
 }
 
+pub(crate) fn is_confined(rel: &Path) -> bool {
+    use std::path::Component;
+    rel.components().all(|c| match c {
+        Component::CurDir => true,
+        // WHY: on Windows a `:` in a plain name opens an alternate data stream, as in `file:stream`.
+        Component::Normal(name) => !(cfg!(windows) && name.to_string_lossy().contains(':')),
+        _ => false,
+    }) && (!cfg!(windows) || stays_on_disk(rel))
+}
+
+// WHY: Windows turns a reserved name such as `NUL` into a device in any folder; which names depends on its version.
+fn stays_on_disk(rel: &Path) -> bool {
+    let root = Path::new(r"C:\");
+    std::path::absolute(root.join(rel)).is_ok_and(|full| full.starts_with(root))
+}
+
 pub(crate) fn safe_join(worktree: &Path, rel: &str) -> Result<PathBuf> {
     let rel_path = Path::new(rel);
-    let unsafe_component = rel_path.is_absolute()
-        || rel_path.components().any(|c| {
-            matches!(
-                c,
-                std::path::Component::ParentDir | std::path::Component::Prefix(_)
-            )
-        });
-    if unsafe_component {
+    if !is_confined(rel_path) {
         return Err(CoreError::InvalidPath {
             path: rel.to_string(),
         });

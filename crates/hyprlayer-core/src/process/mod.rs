@@ -168,7 +168,7 @@ impl Exec {
         }
 
         let mut child = self.spawn_child(true)?;
-        let mut group = GroupGuard::new(child.id());
+        let mut group = GroupGuard::new(&child)?;
         let mut pipes = Pipes::new(&mut child, ring_bytes);
         let deadline = tokio::time::sleep(self.timeout);
         tokio::pin!(deadline);
@@ -270,7 +270,9 @@ impl Exec {
         #[cfg(windows)]
         {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
+            const CREATE_SUSPENDED: u32 = 0x0000_0004;
+            // WHY: a bounded child is held until `GroupGuard` has put it in its job, so nothing it starts escapes.
+            cmd.creation_flags(CREATE_NO_WINDOW | if bounded { CREATE_SUSPENDED } else { 0 });
         }
 
         #[cfg(unix)]
@@ -365,23 +367,47 @@ enum Ended {
     Cancelled,
 }
 
-/// Kills the child's whole process group when dropped while armed: `kill_on_drop` reaches only the child.
-/// Elsewhere than unix there is no group, and only the child is killed.
+// WHY: `kill_on_drop` reaches only the child. On Windows the tree is a job object that is terminated,
+// not kill-on-close, so a disarmed guard leaves a finished run's processes alone as on Unix.
 struct GroupGuard {
     #[cfg(unix)]
     pgid: Option<u32>,
+    #[cfg(windows)]
+    job: Option<job::JobObject>,
 }
 
 impl GroupGuard {
-    fn new(pid: Option<u32>) -> Self {
+    fn new(child: &tokio::process::Child) -> Result<Self> {
         #[cfg(unix)]
         {
-            Self { pgid: pid }
+            Ok(Self { pgid: child.id() })
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
         {
-            let _ = pid;
-            Self {}
+            let job = job::JobObject::allowing_breakaway()
+                .and_then(|job| job.adopt(child).map(|()| job))
+                .inspect_err(|e| {
+                    tracing::warn!("a timed-out check's descendants may outlive it: {e}")
+                })
+                .ok();
+            let resumed = child
+                .id()
+                .ok_or_else(|| std::io::Error::other("child already reaped"))
+                .and_then(job::resume_process);
+            match resumed {
+                Ok(()) => Ok(Self { job }),
+                Err(e) => {
+                    if let Some(job) = &job {
+                        job.terminate();
+                    }
+                    Err(CoreError::Io(e))
+                }
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = child;
+            Ok(Self {})
         }
     }
 
@@ -390,12 +416,20 @@ impl GroupGuard {
         if let Some(pgid) = self.pgid {
             unsafe { libc::killpg(pgid as libc::pid_t, libc::SIGKILL) };
         }
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            job.terminate();
+        }
     }
 
     fn disarm(&mut self) {
         #[cfg(unix)]
         {
             self.pgid = None;
+        }
+        #[cfg(windows)]
+        {
+            self.job = None;
         }
     }
 }

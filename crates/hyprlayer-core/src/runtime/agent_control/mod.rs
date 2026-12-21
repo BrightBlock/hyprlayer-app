@@ -875,7 +875,7 @@ fn denied(detail: &str) -> CoreError {
 
 fn index_path_eq(doc_path: &str, resolved: &str) -> bool {
     doc_path == resolved
-        || std::fs::canonicalize(doc_path).is_ok_and(|p| p.to_string_lossy() == resolved)
+        || dunce::canonicalize(doc_path).is_ok_and(|p| p.to_string_lossy() == resolved)
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {

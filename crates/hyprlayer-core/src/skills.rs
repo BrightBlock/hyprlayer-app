@@ -535,7 +535,7 @@ fn collapse_links(found: Vec<SkillFile>) -> Vec<SkillFile> {
     for row in found {
         let own = row.targets[0];
         let dir = PathBuf::from(&row.dir);
-        let key = std::fs::canonicalize(&dir).unwrap_or(dir);
+        let key = std::fs::canonicalize(readable_dir(&dir)).unwrap_or(dir);
         let Some(&at) = index.get(&key) else {
             index.insert(key, out.len());
             scanned_as.push(own);
@@ -566,6 +566,20 @@ fn collapse_links(found: Vec<SkillFile>) -> Vec<SkillFile> {
     out
 }
 
+/// WHY: Windows can't follow a link whose target was written with `/`, but its files are still there to
+/// list, read and remove.
+fn readable_dir(link: &Path) -> PathBuf {
+    std::fs::read_link(link)
+        .ok()
+        .filter(|_| !link.exists())
+        .map(|target| {
+            link.parent()
+                .unwrap_or(Path::new(""))
+                .join(target.components().collect::<PathBuf>())
+        })
+        .unwrap_or_else(|| link.to_path_buf())
+}
+
 struct Scan<'a> {
     root: PathBuf,
     source: &'a str,
@@ -587,10 +601,11 @@ fn scan_skill_files(scan: &Scan, store_root: Option<&Path>) -> Vec<SkillFile> {
             continue;
         }
         let dir = entry.path();
-        if !dir.is_dir() {
+        let files = readable_dir(&dir);
+        if !files.is_dir() {
             continue;
         }
-        let skill_file = dir.join("SKILL.md");
+        let skill_file = files.join("SKILL.md");
         let Ok(meta) = std::fs::metadata(&skill_file) else {
             continue;
         };
@@ -633,7 +648,7 @@ fn scan_skill_files(scan: &Scan, store_root: Option<&Path>) -> Vec<SkillFile> {
         };
         let body = &text[parsed.body_offset..];
         out.push(SkillFile {
-            path: skill_file.to_string_lossy().into_owned(),
+            path: dir.join("SKILL.md").to_string_lossy().into_owned(),
             dir: dir.to_string_lossy().into_owned(),
             source: scan.source.to_string(),
             plugin: scan.plugin.map(str::to_string),
@@ -649,7 +664,7 @@ fn scan_skill_files(scan: &Scan, store_root: Option<&Path>) -> Vec<SkillFile> {
             chars: body.chars().count() as u32,
             bytes: meta.len() as f64,
             frontmatter: skill_fields(&text, &parsed.fm.extra),
-            assets: skill_assets(&dir),
+            assets: skill_assets(&files),
             targets: vec![scan.target],
             installed,
             origin,
@@ -676,10 +691,11 @@ pub fn read_skill_file(
     {
         return Err(refuse());
     }
-    if std::fs::metadata(path)?.len() > MAX_SKILL_BYTES {
+    let file = readable_dir(path.parent().ok_or_else(refuse)?).join("SKILL.md");
+    if std::fs::metadata(&file)?.len() > MAX_SKILL_BYTES {
         return Err(refuse());
     }
-    Ok(std::fs::read_to_string(path)?)
+    Ok(std::fs::read_to_string(&file)?)
 }
 
 /// `rel_path` inside the folder of `skill_path` (a SKILL.md the read model lists).
@@ -707,9 +723,9 @@ pub fn read_skill_asset(
     {
         return Err(refuse());
     }
-    let dir = skill_path.parent().ok_or_else(refuse)?;
+    let dir = readable_dir(skill_path.parent().ok_or_else(refuse)?);
     // Canonical containment: a symlink inside the folder must not reach a file outside it.
-    let real_dir = std::fs::canonicalize(dir)?;
+    let real_dir = std::fs::canonicalize(&dir)?;
     let real = std::fs::canonicalize(dir.join(rel))?;
     if !real.starts_with(&real_dir) || !real.is_file() {
         return Err(refuse());

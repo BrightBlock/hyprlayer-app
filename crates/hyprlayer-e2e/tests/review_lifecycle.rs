@@ -6,7 +6,6 @@
 //!
 //! The harness is a stub speaking claude's stream-json; it logs the argv it was
 //! spawned with, so the instruction's route into the session is observable.
-#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

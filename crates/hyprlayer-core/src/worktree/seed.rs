@@ -25,14 +25,7 @@ fn is_glob(p: &str) -> bool {
 
 fn safe_rel(rel: &str) -> Option<&Path> {
     let p = Path::new(rel);
-    let bad = p.is_absolute()
-        || p.components().any(|c| {
-            matches!(
-                c,
-                std::path::Component::ParentDir | std::path::Component::Prefix(_)
-            )
-        });
-    (!bad).then_some(p)
+    crate::gitops::is_confined(p).then_some(p)
 }
 
 fn copy_file(src: &Path, dst: &Path) -> std::io::Result<()> {

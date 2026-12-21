@@ -1,0 +1,54 @@
+{
+  "scenario": "goal_check_processes",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "exitCode": 3,
+            "leftRunning": true,
+            "outcome": "fail",
+            "printed": true
+          },
+          "guard": "the check failed with its own exit code and output, and its background process still runs",
+          "ok": true
+        }
+      ],
+      "step": "a check that finishes is reported as it ended, and what it left running is left alone"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "outcome": "error",
+            "reason": "timed out after 5 s"
+          },
+          "guard": "the goal ends on its one iteration, the check errored as timed out",
+          "ok": true
+        }
+      ],
+      "step": "a check that outlives its timeout is cut off"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "recordedPid": true,
+            "survived": false
+          },
+          "guard": "the process the check started recorded its pid and is gone",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "exit": 0,
+            "listening": false
+          },
+          "guard": "shutdown stops the server cleanly",
+          "ok": true
+        }
+      ],
+      "step": "nothing the check started is left running"
+    }
+  ]
+}

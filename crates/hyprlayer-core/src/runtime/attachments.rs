@@ -62,15 +62,7 @@ fn sanitize_file_name(name: &str) -> String {
 }
 
 fn reject_escaping_name(name: &str) -> Result<()> {
-    let rel = Path::new(name);
-    let escapes = rel.is_absolute()
-        || rel.components().any(|c| {
-            matches!(
-                c,
-                std::path::Component::ParentDir | std::path::Component::Prefix(_)
-            )
-        });
-    if escapes {
+    if !crate::gitops::is_confined(Path::new(name)) {
         return Err(CoreError::InvalidPath {
             path: name.to_string(),
         });

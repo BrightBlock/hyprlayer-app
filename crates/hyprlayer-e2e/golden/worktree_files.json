@@ -150,6 +150,19 @@
       "guards": [
         {
           "evidence": {
+            "refused": true,
+            "untouched": true
+          },
+          "guard": "every path that names a root, a drive, a stream, a device or `..` is refused and the outside file is untouched",
+          "ok": true
+        }
+      ],
+      "step": "a path that leaves the worktree is refused, read or written"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "exit": 0,
             "listening": false
           },
