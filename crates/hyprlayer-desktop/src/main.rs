@@ -49,7 +49,7 @@ fn main() {
     config.omarchy = hyprlayer_desktop::omarchy::current_dir();
     config.editors = Editors::for_launch("HYPRLAYER_EDITORS");
     config.browsers = Editors::for_launch("HYPRLAYER_BROWSERS");
-    config.home = dirs::home_dir();
+    config.home = std::env::home_dir();
     config.disk_access = DiskAccess::for_launch();
     config.updates = update::config_for_launch();
     config.autostart = hyprlayer_client::autostart::Autostart::for_launch(

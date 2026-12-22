@@ -169,7 +169,7 @@ impl DiskAccess {
     /// Reads a protected file, so call it off the foreground.
     pub fn status(self) -> FullDiskAccess {
         match self {
-            Self::Detect => system::full_disk_access(dirs::home_dir().as_deref()),
+            Self::Detect => system::full_disk_access(std::env::home_dir().as_deref()),
             Self::Fixed(status) => status,
         }
     }

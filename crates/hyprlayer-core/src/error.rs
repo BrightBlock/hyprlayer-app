@@ -235,6 +235,12 @@ pub enum CoreError {
     #[error("The thoughts location has to be a full path, not {path:?}.")]
     ThoughtsLocationInvalid { path: String },
 
+    #[error("{path:?} leaves the home folder: each part after ~ has to be a folder name.")]
+    PathLeavesHome { path: String },
+
+    #[error("The storage location has to be a full path, not {path:?}.")]
+    StoragePathInvalid { path: String },
+
     #[error("{path} is a bare git repository")]
     BareRepo { path: String },
 
@@ -794,6 +800,9 @@ impl CoreError {
             CoreError::ThoughtsLocationInvalid { .. } => {
                 Some("Pick the folder, or type a full path such as ~/thoughts.".into())
             }
+            CoreError::PathLeavesHome { .. } | CoreError::StoragePathInvalid { .. } => {
+                Some("Type a folder under ~, such as ~/worktrees, or a full path.".into())
+            }
             CoreError::RepoAlreadyExists { offer_remove, .. } => Some(if *offer_remove {
                 "Remove it first, or choose a different name or location.".into()
             } else {
@@ -1044,6 +1053,8 @@ impl CoreError {
             CoreError::RepoAlreadyExists { .. } => "repo_exists",
             CoreError::PathNotADirectory { .. } => "invalid_path",
             CoreError::ThoughtsLocationInvalid { .. } => "invalid_path",
+            CoreError::PathLeavesHome { .. } => "invalid_path",
+            CoreError::StoragePathInvalid { .. } => "invalid_path",
             CoreError::BareRepo { .. } => "bare_repo",
             CoreError::ProjectKindConflict { .. } => "project_kind_conflict",
             CoreError::FolderIsGitRepo { .. } => "folder_is_git_repo",

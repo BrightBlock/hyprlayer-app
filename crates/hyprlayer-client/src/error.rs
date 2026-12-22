@@ -227,7 +227,7 @@ impl AppError {
     /// Never offered for trust in the app: ssh refuses a changed key outright.
     /// `key_host` is the name `known_hosts` files it under.
     pub fn remote_host_key_changed(host: &str, key_host: &str, known_hosts: Option<&str>) -> Self {
-        let default = dirs::home_dir().map(|home| home.join(".ssh").join("known_hosts"));
+        let default = std::env::home_dir().map(|home| home.join(".ssh").join("known_hosts"));
         let file = known_hosts
             .filter(|file| default.as_deref() != Some(std::path::Path::new(file)))
             .map(|file| format!(" -f {}", shell_quote(file)))

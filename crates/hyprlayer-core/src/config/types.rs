@@ -1,7 +1,9 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::repos::expand_user_path;
 
 pub const MAX_SUPPORTED_CONFIG_VERSION: u64 = 4;
 
@@ -69,11 +71,13 @@ pub struct ObsidianConfig {
 }
 
 impl ObsidianConfig {
-    pub fn content_root(&self) -> Option<PathBuf> {
+    pub fn content_root(&self, home: &Path) -> Option<PathBuf> {
         if self.vault_path.is_empty() {
             return None;
         }
-        let vault = expand_path(&self.vault_path);
+        let vault = expand_user_path(&self.vault_path, Some(home))
+            .inspect_err(|e| tracing::warn!("obsidian vault not indexed: {e}"))
+            .ok()?;
         Some(
             match self.vault_subpath.as_deref().filter(|s| !s.is_empty()) {
                 Some(sub) => vault.join(sub),
@@ -128,12 +132,14 @@ impl BackendConfig {
         }
     }
 
-    pub fn thoughts_root(&self) -> Option<PathBuf> {
+    pub fn thoughts_root(&self, home: &Path) -> Option<PathBuf> {
         match self {
             BackendConfig::Git(g) if !g.thoughts_repo.is_empty() => {
-                Some(expand_path(&g.thoughts_repo))
+                expand_user_path(&g.thoughts_repo, Some(home))
+                    .inspect_err(|e| tracing::warn!("thoughts repo not used: {e}"))
+                    .ok()
             }
-            BackendConfig::Obsidian(o) => o.content_root(),
+            BackendConfig::Obsidian(o) => o.content_root(home),
             _ => None,
         }
     }
@@ -256,9 +262,4 @@ pub struct HyprlayerConfig {
     pub version: Option<u64>,
     #[serde(default)]
     pub thoughts: Option<ThoughtsConfig>,
-}
-
-pub fn expand_path(path: &str) -> PathBuf {
-    let expanded = shellexpand::tilde(path);
-    PathBuf::from(expanded.as_ref())
 }

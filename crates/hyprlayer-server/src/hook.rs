@@ -797,7 +797,7 @@ fn antigravity_stop_state(
     {
         return Some(state);
     }
-    let home = dirs::home_dir()?;
+    let home = std::env::home_dir()?;
     let conv_id = conversation_id?;
     transcript_stop_state(&brain_transcript_path(&home, conv_id))
 }

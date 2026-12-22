@@ -477,6 +477,11 @@ impl ThoughtsIndex {
             .map(|r| PathBuf::from(&r.meta.id))
     }
 
+    pub fn respelled(&self, stored: Vec<String>) -> Vec<(String, String)> {
+        let map = self.records.read().expect("index lock poisoned");
+        super::respell::moves(stored, map.keys().map(String::as_str))
+    }
+
     pub fn resolve_id(&self, id: &str) -> Option<String> {
         {
             let map = self.records.read().expect("index lock poisoned");

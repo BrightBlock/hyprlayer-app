@@ -13,13 +13,13 @@ pub enum LinkStatus {
     Broken,
 }
 
-fn expected_targets(effective: &EffectiveConfig) -> Option<Vec<(String, PathBuf)>> {
+fn expected_targets(effective: &EffectiveConfig, home: &Path) -> Option<Vec<(String, PathBuf)>> {
     let (repos_dir, global_dir) = match &effective.backend {
         BackendConfig::Git(g) => (g.repos_dir.as_str(), g.global_dir.as_str()),
         BackendConfig::Obsidian(o) => (o.repos_dir.as_str(), o.global_dir.as_str()),
         _ => return None,
     };
-    let root = effective.backend.thoughts_root()?;
+    let root = effective.backend.thoughts_root(home)?;
     let mapped = effective.mapped_name.as_deref()?;
 
     let repo_tree = root
@@ -44,8 +44,14 @@ fn expected_targets(effective: &EffectiveConfig) -> Option<Vec<(String, PathBuf)
     Some(targets)
 }
 
-pub fn provision_thoughts(worktree: &Path, effective: &EffectiveConfig) -> Result<LinkStatus> {
-    if !effective.backend.kind().uses_filesystem() || effective.backend.thoughts_root().is_none() {
+pub fn provision_thoughts(
+    worktree: &Path,
+    effective: &EffectiveConfig,
+    home: &Path,
+) -> Result<LinkStatus> {
+    if !effective.backend.kind().uses_filesystem()
+        || effective.backend.thoughts_root(home).is_none()
+    {
         return Ok(LinkStatus::Unsupported);
     }
     if effective.mapped_name.is_none() {
@@ -60,7 +66,7 @@ pub fn provision_thoughts(worktree: &Path, effective: &EffectiveConfig) -> Resul
             detail: "hyprlayer config has no user".into(),
         });
     }
-    let Some(targets) = expected_targets(effective) else {
+    let Some(targets) = expected_targets(effective, home) else {
         return Ok(LinkStatus::Unsupported);
     };
 
@@ -71,12 +77,12 @@ pub fn provision_thoughts(worktree: &Path, effective: &EffectiveConfig) -> Resul
         link_dir(target, &thoughts_dir.join(name))?;
     }
 
-    Ok(check_thoughts(worktree, effective))
+    Ok(check_thoughts(worktree, effective, home))
 }
 
-pub fn broken_thoughts_links(repo: &Path, effective: &EffectiveConfig) -> Vec<String> {
+pub fn broken_thoughts_links(repo: &Path, effective: &EffectiveConfig, home: &Path) -> Vec<String> {
     let thoughts_dir = repo.join(super::THOUGHTS_DIR);
-    match expected_targets(effective) {
+    match expected_targets(effective, home) {
         Some(targets) => targets
             .into_iter()
             .filter(|(name, target)| !links_to(&thoughts_dir.join(name), target))
@@ -102,11 +108,11 @@ fn links_to(link: &Path, target: &Path) -> bool {
     }
 }
 
-pub fn check_thoughts(worktree: &Path, effective: &EffectiveConfig) -> LinkStatus {
+pub fn check_thoughts(worktree: &Path, effective: &EffectiveConfig, home: &Path) -> LinkStatus {
     if !effective.backend.kind().uses_filesystem() {
         return LinkStatus::Unsupported;
     }
-    if broken_thoughts_links(worktree, effective).is_empty() {
+    if broken_thoughts_links(worktree, effective, home).is_empty() {
         LinkStatus::Ok
     } else {
         LinkStatus::Broken

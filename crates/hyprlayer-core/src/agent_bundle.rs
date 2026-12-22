@@ -128,11 +128,16 @@ pub fn clear_link_collisions(
         let Some(target) = platform.location.as_deref() else {
             continue;
         };
-        let target = expand_user_path(target, home);
+        let Ok(target) = expand_user_path(target, home) else {
+            continue;
+        };
         // codex is linked its skills out of the claude bundle, and its own manifest never
         // mentions them, so every bundle has to be checked against every target
         for source in &status.platforms {
-            let bundle = expand_user_path(root, home).join(version).join(&source.id);
+            let Ok(bundle) = expand_user_path(root, home) else {
+                continue;
+            };
+            let bundle = bundle.join(version).join(&source.id);
             let one = resolve_collisions(&bundle, &target, stamp);
             report.replaced.extend(one.replaced);
             report.backed_up.extend(one.backed_up);
