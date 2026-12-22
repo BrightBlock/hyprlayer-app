@@ -41,7 +41,6 @@ fn ids_in(sandbox: &Sandbox, sql: &str) -> Vec<String> {
         .expect("decode ids")
 }
 
-/// Every stored row a doc id keys, as `(table, id, detail)`, sorted.
 fn keyed_rows(sandbox: &Sandbox) -> Vec<(String, String, String)> {
     let db = profile_db(sandbox);
     let mut stmt = db
@@ -84,7 +83,6 @@ fn now_ms() -> f64 {
         .unwrap_or(0.0)
 }
 
-/// Polls `QueryDocs` off the transcript until `ready` holds for the listed docs.
 async fn await_docs(
     client: &RpcClient,
     within: Duration,
