@@ -27,6 +27,7 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 const BOUNDED_READ_CHUNK: usize = 8 * 1024;
 const BOUNDED_DRAIN: Duration = Duration::from_millis(500);
 const BOUNDED_REAP: Duration = Duration::from_secs(2);
+#[cfg(unix)]
 const TERM_GRACE: Duration = Duration::from_secs(2);
 const LOCK_POLL: Duration = Duration::from_millis(250);
 const STDERR_TAIL_CHARS: usize = 2000;
