@@ -70,6 +70,27 @@
           },
           "guard": "a shell write, a patch and a commit there are denied; a patch in its own worktree and a read pass",
           "ok": true
+        },
+        {
+          "evidence": {
+            "api": "deny",
+            "appendErrors": "deny",
+            "cmd": "deny",
+            "inBlock": "deny",
+            "locatedThere": "deny",
+            "moveOut": "deny",
+            "outFile": "deny",
+            "ownRedirect": "allow",
+            "ownWrite": "allow",
+            "readPipeline": "allow",
+            "redirectAll": "deny",
+            "remove": "deny",
+            "setContent": "deny",
+            "unresolvable": "deny",
+            "wildcard": "deny"
+          },
+          "guard": "the Lead's own shell (PowerShell on Windows) is refused every write form into the main checkout, and still reads and writes its own worktree",
+          "ok": true
         }
       ],
       "step": "the codex Lead's guard refuses the main checkout"

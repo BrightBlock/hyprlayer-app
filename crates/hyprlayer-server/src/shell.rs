@@ -25,6 +25,7 @@ pub(crate) struct Item {
 pub(crate) enum Command {
     Simple(Simple),
     Subshell(Script),
+    Unreadable(String),
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -36,6 +37,7 @@ pub(crate) struct Simple {
     pub(crate) stdin: Vec<Word>,
     /// Input redirects and duplicated descriptors, read only for what their substitutions run.
     pub(crate) other: Vec<Word>,
+    pub(crate) targets: Vec<Word>,
 }
 
 impl Simple {
@@ -44,6 +46,7 @@ impl Simple {
             && self.writes.is_empty()
             && self.stdin.is_empty()
             && self.other.is_empty()
+            && self.targets.is_empty()
     }
 }
 

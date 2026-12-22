@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::Duration;
 
 use hyprlayer_core::lead::LEAD_SCRATCH_ENV;
@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use crate::client::RpcClient;
 use crate::shell::{self, Command, Item, KEYWORDS, Part, Script, Simple, Word, is_name};
+use crate::{cmd_exe, powershell};
 
 /// A slow or hung server must never stall the agent's turn.
 const REPORT_BUDGET: Duration = Duration::from_millis(500);
@@ -693,7 +694,10 @@ fn opencode_written_paths(name: &str, input: &Value, cwd: Option<&str>) -> Vec<S
         return Vec::new();
     };
     match cwd {
-        Some(cwd) => vec![Path::new(cwd).join(path).to_string_lossy().into_owned()],
+        Some(cwd) => under(Path::new(cwd), path)
+            .map(|p| p.to_string_lossy().into_owned())
+            .into_iter()
+            .collect(),
         // Without its `cwd` a relative path would resolve against the server's.
         None if Path::new(path).is_absolute() => vec![path.to_string()],
         None => Vec::new(),
@@ -828,7 +832,7 @@ fn antigravity_written_paths(
         .iter()
         .filter_map(|key| args.get(key)?.as_str())
         .filter_map(|p| match cwd {
-            Some(cwd) => Some(cwd.join(p).to_string_lossy().into_owned()),
+            Some(cwd) => under(cwd, p).map(|p| p.to_string_lossy().into_owned()),
             None if Path::new(p).is_absolute() => Some(p.to_string()),
             None => None,
         })
@@ -848,7 +852,7 @@ fn written_paths(payload: &serde_json::Map<String, Value>) -> Vec<String> {
         .filter_map(|p| p?.as_str())
         // Without its `cwd` a relative path would resolve against the server's.
         .filter_map(|p| match cwd {
-            Some(cwd) => Some(cwd.join(p).to_string_lossy().into_owned()),
+            Some(cwd) => under(cwd, p).map(|p| p.to_string_lossy().into_owned()),
             None => Path::new(p).is_absolute().then(|| p.to_string()),
         })
         .collect();
@@ -941,6 +945,8 @@ const SCOPE_BUDGET: Duration = Duration::from_secs(3);
 const UNREADABLE: &str = "The Lead's guard could not read this tool call, so it is refused.";
 /// Stands for what a word's expansion can't know; a bash string never holds a NUL.
 const UNKNOWN: char = '\0';
+// WHY: marks the glob or brace character after it, which the shell expands to names it finds.
+const WILD: char = '\u{1}';
 
 /// `hyprlayer-server lead-guard <checkout> [--codex]`: the Lead's PreToolUse hook on claude, or on
 /// codex with `--codex`. The Lead writes only in the workstream worktrees it owns and its scratch
@@ -1031,7 +1037,7 @@ impl<'a> Guard<'a> {
             .map(|scope| scope.scratch.clone())
             .into_iter()
             .chain(
-                [LEAD_SCRATCH_ENV, "TMPDIR"]
+                [LEAD_SCRATCH_ENV, "TMPDIR", "TEMP", "TMP"]
                     .into_iter()
                     .filter_map(env)
                     .map(PathBuf::from),
@@ -1058,12 +1064,17 @@ impl<'a> Guard<'a> {
             .writable
             .iter()
             .find_map(|root| path.strip_prefix(root).ok())
-            .map_or(Place::Outside, |inside| {
-                match inside.components().any(|part| part.as_os_str() == ".git") {
+            .map_or_else(
+                // WHY: a share or device path can reach the checkout under a name no root has.
+                || match remote(&path) {
+                    true => Place::Shared,
+                    false => Place::Outside,
+                },
+                |inside| match inside.components().any(|part| part.as_os_str() == ".git") {
                     true => Place::OwnedGit,
                     false => Place::Owned,
-                }
-            })
+                },
+            )
     }
 
     /// The file tools write in the Lead's own worktrees and, unless it's a patch, claude's memory.
@@ -1085,18 +1096,55 @@ impl<'a> Guard<'a> {
     /// A shell write to an expanded `target`. One the guard can't resolve is refused, unless all
     /// it lacks is a name inside a known directory under scratch or a temp dir.
     fn write_refused(&self, at: &Path, target: &str) -> bool {
-        match target.split_once(UNKNOWN) {
-            None => {
-                let path = at.join(target);
+        let msys = msys_path(target);
+        self.one_write_refused(at, target) || (msys != target && self.one_write_refused(at, &msys))
+    }
+
+    fn one_write_refused(&self, at: &Path, target: &str) -> bool {
+        let Some(split) = target.find([UNKNOWN, WILD]) else {
+            return under(at, target).is_none_or(|path| {
                 (!resolve(&path).starts_with("/dev") && self.place(&path) <= Place::OwnedGit)
                     || self.hard_linked_into_shared(&path)
-            }
-            Some((known, tail)) => known
-                .rfind('/')
-                .map(|end| resolve(&at.join(&known[..=end])))
-                .filter(|dir| !tail.contains("..") && self.temp.iter().any(|t| dir.starts_with(t)))
-                .is_none_or(|dir| self.place(&dir) <= Place::OwnedGit),
-        }
+            });
+        };
+        let (known, tail) = target.split_at(split);
+        let unknown = tail.contains(UNKNOWN);
+        let component = known.rfind(is_separator).map_or(0, |end| end + 1);
+        let dir = match known.rfind(is_separator) {
+            Some(end) => under(at, &known[..=end]),
+            None => (!unknown).then(|| at.to_path_buf()),
+        };
+        dir.map(|dir| resolve(&dir))
+            .is_none_or(|dir| match unknown {
+                true => {
+                    tail.contains("..")
+                        || !self.temp.iter().any(|t| dir.starts_with(t))
+                        || self.place(&dir) <= Place::OwnedGit
+                }
+                false => self.glob_refused(&dir, &target[component..]),
+            })
+    }
+
+    fn glob_refused(&self, dir: &Path, pattern: &str) -> bool {
+        let parts: Vec<&str> = pattern
+            .split(is_separator)
+            .filter(|part| !part.is_empty() && *part != ".")
+            .collect();
+        let Some(roots) = &self.roots else {
+            return true;
+        };
+        let guarded = (roots.shared.iter().cloned())
+            .chain(roots.writable.iter().map(|root| root.join(".git")));
+        parts.contains(&"..")
+            || self.place(dir) <= Place::OwnedGit
+            || guarded
+                .filter_map(|root| root.strip_prefix(dir).ok().map(Path::to_path_buf))
+                .any(|inside| {
+                    inside
+                        .components()
+                        .zip(&parts)
+                        .all(|(name, part)| glob_matches(part, &name.as_os_str().to_string_lossy()))
+                })
     }
 
     fn refusal(&self, raw: &[u8], codex: bool) -> Option<String> {
@@ -1116,22 +1164,26 @@ impl<'a> Guard<'a> {
             "apply_patch" => {
                 let paths = text("command").map(patch_paths).unwrap_or_default();
                 let allowed = !paths.is_empty()
-                    && paths
-                        .iter()
-                        .all(|path| self.may_edit(&cwd.join(path), false));
+                    && paths.iter().all(|path| {
+                        under(&cwd, path).is_some_and(|path| self.may_edit(&path, false))
+                    });
                 (!allowed).then(|| "a patch".to_string())
             }
             "Edit" | "Write" | "NotebookEdit" => {
                 let Some(path) = text("file_path").or_else(|| text("notebook_path")) else {
                     return Some(UNREADABLE.into());
                 };
-                (!self.may_edit(&cwd.join(path), true)).then(|| "a file edit".to_string())
+                (!under(&cwd, path).is_some_and(|path| self.may_edit(&path, true)))
+                    .then(|| "a file edit".to_string())
             }
             "Bash" => {
                 let Some(command) = text("command") else {
                     return Some(UNREADABLE.into());
                 };
-                let script = shell::parse(command);
+                let script = match codex && cfg!(windows) {
+                    true => powershell::parse(command),
+                    false => shell::parse(command),
+                };
                 // codex may report a cwd other than the command's workdir.
                 [Some(&cwd), codex.then_some(&self.checkout)]
                     .into_iter()
@@ -1241,6 +1293,10 @@ impl<'g> Walk<'g> {
                 Command::Subshell(inner) => self.clone().script(inner),
                 Command::Simple(simple) if item.forked => self.clone().simple(simple, fed),
                 Command::Simple(simple) => self.simple(simple, fed),
+                Command::Unreadable(what) => Some(format!(
+                    "{what}: the guard can't tell where that writes, so run plain commands with \
+literal paths"
+                )),
             }
         })
     }
@@ -1250,7 +1306,8 @@ impl<'g> Walk<'g> {
         let all = (simple.words.iter())
             .chain(&simple.writes)
             .chain(&simple.stdin)
-            .chain(&simple.other);
+            .chain(&simple.other)
+            .chain(&simple.targets);
         if let Some(refused) = all
             .flat_map(Word::subs)
             .find_map(|sub| self.clone().script(sub))
@@ -1270,6 +1327,20 @@ impl<'g> Walk<'g> {
                 false => "a shell redirect".into(),
             });
         }
+        if let Some(target) = simple
+            .targets
+            .iter()
+            .find(|target| self.guard.write_refused(&self.at, &self.expand(target)))
+        {
+            let name = simple.words.first().map_or("a write", |w| w.text.as_str());
+            return Some(match self.expand(target).contains(UNKNOWN) {
+                true => format!(
+                    "`{name}` on `{}`, which the guard cannot resolve,",
+                    target.text
+                ),
+                false => format!("`{name}`"),
+            });
+        }
         if let Some(refused) = simple
             .stdin
             .iter()
@@ -1286,9 +1357,13 @@ impl<'g> Walk<'g> {
             return None;
         }
         let words: Vec<String> = simple.words.iter().map(|w| self.expand(w)).collect();
-        let (prefix, words) = words.split_at(program_start(&words));
-        let (program, args) = words.split_first()?;
-        let program = base_name(program);
+        let plain: Vec<String> = words.iter().map(|w| w.replace(WILD, "")).collect();
+        let start = program_start(&plain);
+        let (prefix, words) = words.split_at(start);
+        let (_, args) = words.split_first()?;
+        let program = base_name(&plain[start]);
+        let program = program.as_str();
+        let text = |args: &[String]| args.join(" ").replace(WILD, "");
         match program {
             "cd" | "pushd" => {
                 self.cd(program, args);
@@ -1301,9 +1376,27 @@ impl<'g> Walk<'g> {
                 None
             }
             "git" => self.git(prefix, args),
-            "eval" => self.clone().script(&shell::parse(&args.join(" "))),
-            sh if SHELLS.contains(&sh) => {
-                shell_command(args).and_then(|command| self.clone().script(&shell::parse(command)))
+            "eval" => self.clone().script(&shell::parse(&text(args))),
+            sh if SHELLS.contains(&sh) => shell_command(args).and_then(|command| {
+                self.clone()
+                    .script(&shell::parse(&command.replace(WILD, "")))
+            }),
+            "cmd" => match cmd_line(args) {
+                Some(line) => self
+                    .clone()
+                    .script(&cmd_exe::parse(&line.replace(WILD, ""))),
+                None => Some("`cmd` without `/c`, which reads its commands elsewhere,".into()),
+            },
+            "powershell" | "pwsh" => match powershell_command(args) {
+                Ok(Some(command)) => self
+                    .clone()
+                    .script(&powershell::parse(&command.replace(WILD, ""))),
+                Ok(None) => None,
+                Err(what) => Some(what),
+            },
+            "wsl" | "fsutil" | "subst" | "mountvol" | "diskpart" => Some(format!("`{program}`")),
+            "net" if args.first().is_some_and(|a| a.eq_ignore_ascii_case("use")) => {
+                Some("`net use`".into())
             }
             "gh" if gh_checkout(args) && self.guard.place(&self.at) == Place::Shared => {
                 Some("`gh pr checkout`".into())
@@ -1355,10 +1448,11 @@ impl<'g> Walk<'g> {
         if sources.is_empty() {
             return false;
         }
+        let place = |word: &str| under_one(&self.at, word).map(|path| self.guard.place(&path));
         sources
             .iter()
-            .any(|source| self.guard.place(&self.at.join(source)) == Place::Shared)
-            && self.guard.place(&self.at.join(target)) == Place::Owned
+            .any(|source| place(source).is_none_or(|p| p == Place::Shared))
+            && place(target).is_none_or(|p| p == Place::Owned)
     }
 
     fn cd(&mut self, program: &str, args: &[String]) {
@@ -1370,7 +1464,7 @@ impl<'g> Walk<'g> {
                     .clone()
                     .unwrap_or_else(|| self.guard.checkout.clone()),
             ),
-            Some(dir) => match join(&self.at, dir) {
+            Some(dir) => match under_one(&self.at, dir) {
                 Some(path) => Some(path).filter(|d| d.is_dir()),
                 None => Some(self.guard.checkout.clone()),
             },
@@ -1406,7 +1500,7 @@ impl<'g> Walk<'g> {
             let value = || args.get(i + 1).cloned().unwrap_or_else(|| UNKNOWN.into());
             match arg.as_str() {
                 "-C" => {
-                    dir = dir.and_then(|d| join(&d, &value()));
+                    dir = dir.and_then(|d| under_one(&d, &value()));
                     i += 2;
                 }
                 "--git-dir" | "--work-tree" => {
@@ -1424,7 +1518,7 @@ impl<'g> Walk<'g> {
         };
         let place = repos
             .iter()
-            .map(|repo| dir.as_ref().and_then(|d| join(d, repo)))
+            .map(|repo| dir.as_ref().and_then(|d| under_one(d, repo)))
             .chain([dir.clone()])
             .map(|repo| repo.map_or(Place::Shared, |repo| self.guard.place(&repo)))
             .min()
@@ -1442,6 +1536,16 @@ impl<'g> Walk<'g> {
         word.parts
             .iter()
             .map(|part| match part {
+                Part::Lit {
+                    text,
+                    quoted: false,
+                } => text
+                    .chars()
+                    .flat_map(|c| match c {
+                        '*' | '?' | '[' | '{' => vec![WILD, c],
+                        c => vec![c],
+                    })
+                    .collect(),
                 Part::Lit { text, .. } => text.clone(),
                 Part::Tilde(user) if user.is_empty() => self.lookup("HOME"),
                 Part::Var(name) => self.lookup(name),
@@ -1497,20 +1601,182 @@ impl<'g> Walk<'g> {
             .or_else(|| template.and_then(|t| t.rfind('/').map(|end| t[..end].to_string())))
             .or(tmpdir)
             .unwrap_or_else(|| "/tmp".into());
-        Some(format!("{}/{UNKNOWN}", self.at.join(base).display()))
+        let dir = under(&self.at, &base)?;
+        Some(format!(
+            "{}{}{UNKNOWN}",
+            dir.display(),
+            std::path::MAIN_SEPARATOR
+        ))
     }
 }
 
-/// `dir` joined with an expanded word, `None` when part of the word is unknown.
-fn join(dir: &Path, word: &str) -> Option<PathBuf> {
-    (!word.contains(UNKNOWN)).then(|| dir.join(word))
+fn under(dir: &Path, word: &str) -> Option<PathBuf> {
+    if word.contains([UNKNOWN, WILD]) {
+        return None;
+    }
+    let path = Path::new(word);
+    match path.components().next() {
+        // WHY: Windows' join drops `dir` for `C:x`, which is relative to C:'s own current folder.
+        Some(Component::Prefix(prefix)) if !path.has_root() => (drive(prefix.kind()).is_some()
+            && drive(prefix.kind()) == dir_drive(dir))
+        .then(|| dir.join(path.components().skip(1).collect::<PathBuf>())),
+        _ => Some(dir.join(path)),
+    }
 }
 
-fn base_name(program: &str) -> &str {
-    Path::new(program)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(program)
+/// WHY: PowerShell reads `/c/x` from the current drive, MSYS as `C:\x`; a cd or git path needs one.
+fn under_one(dir: &Path, word: &str) -> Option<PathBuf> {
+    (msys_path(word) == word)
+        .then(|| under(dir, word))
+        .flatten()
+}
+
+fn drive(prefix: Prefix<'_>) -> Option<u8> {
+    match prefix {
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => Some(letter.to_ascii_uppercase()),
+        _ => None,
+    }
+}
+
+fn dir_drive(dir: &Path) -> Option<u8> {
+    match dir.components().next() {
+        Some(Component::Prefix(prefix)) => drive(prefix.kind()),
+        _ => None,
+    }
+}
+
+/// WHY: MSYS programs and Git Bash open `/c/x` and `/cygdrive/c/x` as `C:\x`.
+fn msys_path(word: &str) -> std::borrow::Cow<'_, str> {
+    let rest = (word.strip_prefix("/cygdrive/"))
+        .or_else(|| word.strip_prefix('/'))
+        .filter(|_| cfg!(windows));
+    let mut chars = rest.unwrap_or_default().chars();
+    match (rest, chars.next(), chars.next()) {
+        (Some(rest), Some(letter), None | Some('/')) if letter.is_ascii_alphabetic() => format!(
+            "{}:\\{}",
+            letter.to_ascii_uppercase(),
+            rest.get(2..).unwrap_or_default()
+        )
+        .into(),
+        _ => word.into(),
+    }
+}
+
+fn is_separator(c: char) -> bool {
+    c == '/' || (cfg!(windows) && c == '\\')
+}
+
+fn remote(path: &Path) -> bool {
+    matches!(path.components().next(), Some(Component::Prefix(prefix))
+        if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+}
+
+fn glob_matches(pattern: &str, name: &str) -> bool {
+    #[derive(Clone, Copy)]
+    enum Tok {
+        Any,
+        One,
+        Lit(char),
+    }
+    let mut toks = Vec::new();
+    let mut chars = pattern.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, chars.peek().copied()) {
+            (WILD, Some('*')) | (WILD, Some('{')) => {
+                let close = match chars.next() {
+                    Some('{') => Some('}'),
+                    _ => None,
+                };
+                if let Some(close) = close {
+                    chars.by_ref().find(|c| *c == close);
+                }
+                toks.push(Tok::Any);
+            }
+            (WILD, Some('?')) => {
+                chars.next();
+                toks.push(Tok::One);
+            }
+            (WILD, Some('[')) => {
+                chars.next();
+                chars.by_ref().find(|c| *c == ']');
+                toks.push(Tok::One);
+            }
+            (c, _) => toks.extend(c.to_lowercase().map(Tok::Lit)),
+        }
+    }
+    let name: Vec<char> = name.chars().flat_map(char::to_lowercase).collect();
+    fn matches(toks: &[Tok], name: &[char]) -> bool {
+        match toks.split_first() {
+            None => name.is_empty(),
+            Some((Tok::Any, rest)) => (0..=name.len()).any(|skip| matches(rest, &name[skip..])),
+            Some((Tok::One, rest)) => !name.is_empty() && matches(rest, &name[1..]),
+            Some((Tok::Lit(c), rest)) => name.first() == Some(c) && matches(rest, &name[1..]),
+        }
+    }
+    matches(&toks, &name)
+}
+
+fn cmd_line(args: &[String]) -> Option<String> {
+    let at = args.iter().position(|arg| {
+        let flag = arg.to_ascii_lowercase();
+        matches!(flag.trim_start_matches('/'), "c" | "k" | "r") && flag.starts_with('/')
+    })?;
+    Some(args[at + 1..].join(" "))
+}
+
+fn powershell_command(args: &[String]) -> Result<Option<String>, String> {
+    const VALUED: [&str; 14] = [
+        "executionpolicy",
+        "ep",
+        "ex",
+        "windowstyle",
+        "w",
+        "inputformat",
+        "if",
+        "outputformat",
+        "of",
+        "version",
+        "v",
+        "configurationname",
+        "settingsfile",
+        "custompipename",
+    ];
+    let mut i = 0;
+    while let Some(arg) = args.get(i) {
+        let lower = arg.to_ascii_lowercase();
+        let Some(flag) = lower.strip_prefix(['-', '/']) else {
+            return Ok(Some(args[i..].join(" ")));
+        };
+        match flag {
+            "c" | "com" | "comm" | "comma" | "comman" | "command" => {
+                let command = args[i + 1..].join(" ");
+                return match command.trim() {
+                    "-" | "" => Err(format!("`{arg} -`, which reads its commands from stdin,")),
+                    _ => Ok(Some(command)),
+                };
+            }
+            "e" | "ec" | "en" | "enc" | "encodedcommand" | "encodedarguments" | "ea" => {
+                return Err(format!("`{arg}`"));
+            }
+            "f" | "fi" | "fil" | "file" => return Ok(None),
+            "wd" | "workingdirectory" => return Err(format!("`{arg}`")),
+            flag if VALUED.contains(&flag) => i += 2,
+            _ => i += 1,
+        }
+    }
+    Err("`powershell` reading its commands from stdin".into())
+}
+
+fn base_name(program: &str) -> String {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let name = match cfg!(windows) {
+        true => name.to_ascii_lowercase(),
+        false => name.to_string(),
+    };
+    [".exe", ".com"]
+        .iter()
+        .find_map(|ext| name.strip_suffix(ext))
+        .map_or_else(|| name.clone(), str::to_string)
 }
 
 /// Where the program starts, past what runs a command rather than being it: `VAR=x`,
@@ -1558,7 +1824,7 @@ fn reads_script_from_stdin(command: &Command) -> bool {
         .collect();
     let words = &words[program_start(&words)..];
     words.split_first().is_some_and(|(program, args)| {
-        SHELLS.contains(&base_name(program))
+        SHELLS.contains(&base_name(program).as_str())
             && args
                 .iter()
                 .all(|arg| arg.starts_with('-') && !is_command_flag(arg))
@@ -1732,6 +1998,20 @@ fn shell_writes<'a>(program: &str, args: &'a [String]) -> Vec<&'a str> {
             files
         }
         "dd" => args.iter().filter_map(|a| a.strip_prefix("of=")).collect(),
+        "xcopy" | "robocopy" => {
+            let paths: Vec<&str> = (args.iter())
+                .filter(|a| !a.starts_with('/'))
+                .map(String::as_str)
+                .collect();
+            let moves = (program == "robocopy")
+                && args
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case("/mov") || a.eq_ignore_ascii_case("/move"));
+            let dest = paths.get(1).copied().unwrap_or(".");
+            std::iter::once(dest)
+                .chain(paths.first().copied().filter(|_| moves))
+                .collect()
+        }
         _ => Vec::new(),
     }
 }

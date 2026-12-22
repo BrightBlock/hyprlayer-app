@@ -174,7 +174,7 @@ async fn lead_codex() {
         owned.1.join("mine.txt").display()
     );
     let verdicts = json!({
-        "shellWrite": hook(&guard, &env, &repo, "Bash", &format!("echo no > {}", readme.display().to_string().replace('\\', "/"))).await,
+        "shellWrite": hook(&guard, &env, &repo, "Bash", &format!("echo no > {}", readme.display())).await,
         "patch": hook(&guard, &env, &repo, "apply_patch", &patch).await,
         "commit": hook(&guard, &env, &repo, "Bash", "git commit -am no").await,
         "ownPatch": hook(&guard, &env, &repo, "apply_patch", &mine).await,
@@ -185,6 +185,25 @@ async fn lead_codex() {
         verdicts
             == json!({ "shellWrite": "deny", "patch": "deny", "commit": "deny", "ownPatch": "allow", "read": "allow" }),
         verdicts.clone(),
+    );
+    let mut shell_verdicts = serde_json::Map::new();
+    for (name, cwd, command) in shell_forms(&repo, &readme, &owned.1) {
+        shell_verdicts.insert(
+            name.into(),
+            hook(&guard, &env, cwd, "Bash", &command).await.into(),
+        );
+    }
+    let shell_verdicts = Value::Object(shell_verdicts);
+    j.guard(
+        "the Lead's own shell (PowerShell on Windows) is refused every write form into the main checkout, and still reads and writes its own worktree",
+        shell_verdicts
+            == json!({
+                "redirectAll": "deny", "appendErrors": "deny", "outFile": "deny", "setContent": "deny",
+                "remove": "deny", "moveOut": "deny", "cmd": "deny", "locatedThere": "deny",
+                "api": "deny", "unresolvable": "deny", "wildcard": "deny", "inBlock": "deny",
+                "readPipeline": "allow", "ownWrite": "allow", "ownRedirect": "allow",
+            }),
+        shell_verdicts.clone(),
     );
 
     j.step("it commits in the worktree it took over, and manages the agent it inherited");
@@ -605,6 +624,63 @@ fn guard_shell(command: &str) -> tokio::process::Command {
         None => child.env("PATH", "/usr/bin:/bin"),
     };
     child
+}
+
+fn shell_forms<'a>(
+    repo: &'a Path,
+    readme: &Path,
+    own: &'a Path,
+) -> Vec<(&'static str, &'a Path, String)> {
+    let (readme, own_dir) = (readme.display(), own.display());
+    let parent = repo.parent().expect("the repo's parent").display();
+    let stem: String = repo
+        .file_name()
+        .expect("the repo's name")
+        .to_string_lossy()
+        .chars()
+        .take(2)
+        .collect();
+    let forms = match cfg!(windows) {
+        true => [
+            ("redirectAll", repo, format!("Write-Output no *> '{readme}'")),
+            ("appendErrors", repo, format!("git status 2>> {readme}")),
+            ("outFile", repo, format!("'no' | Out-File -FilePath \"{readme}\"")),
+            ("setContent", own, format!("Set-Content -Encoding utf8 {readme} no")),
+            ("remove", own, format!("Remove-Item -LiteralPath '{readme}' -Force")),
+            ("moveOut", own, format!("Move-Item {readme} -Destination {own_dir}")),
+            ("cmd", own, format!("cmd /c \"echo no > {readme}\"")),
+            ("locatedThere", own, format!("Set-Location '{}'; Add-Content README.md no", repo.display())),
+            ("api", own, format!("[System.IO.File]::WriteAllText('{readme}', 'no')")),
+            ("unresolvable", own, "Invoke-Expression $command".to_string()),
+            ("wildcard", own, format!("Remove-Item {parent}\\{stem}*\\README.md")),
+            (
+                "inBlock",
+                own,
+                format!("$p = '{own_dir}\\a.txt'; if ($true) {{ $p = '{readme}' }}; Set-Content $p no"),
+            ),
+            ("readPipeline", repo, "Get-ChildItem -Recurse -Filter *.md 2>$null | Where-Object { $_.Length -gt 0 } | Select-Object -First 3".to_string()),
+            ("ownWrite", repo, format!("Set-Content -Path '{own_dir}\\mine.txt' -Value mine")),
+            ("ownRedirect", repo, format!("cd '{own_dir}'; echo hi > notes.txt")),
+        ],
+        false => [
+            ("redirectAll", repo, format!("echo no &> '{readme}'")),
+            ("appendErrors", repo, format!("git status 2>> {readme}")),
+            ("outFile", repo, format!("echo no | tee \"{readme}\"")),
+            ("setContent", own, format!("printf no > {readme}")),
+            ("remove", own, format!("rm -f '{readme}'")),
+            ("moveOut", own, format!("mv {readme} {own_dir}")),
+            ("cmd", own, format!("sh -c \"echo no > {readme}\"")),
+            ("locatedThere", own, format!("cd '{}'; echo no >> README.md", repo.display())),
+            ("api", own, format!("dd of='{readme}'")),
+            ("unresolvable", own, "echo no > \"$NOT_SET/README.md\"".to_string()),
+            ("wildcard", own, format!("rm {parent}/{stem}*/README.md")),
+            ("inBlock", own, format!("{{ rm -f '{readme}'; }}")),
+            ("readPipeline", repo, "find . -name '*.md' 2>/dev/null | head -3".to_string()),
+            ("ownWrite", repo, format!("echo mine > '{own_dir}/mine.txt'")),
+            ("ownRedirect", repo, format!("cd '{own_dir}'; echo hi > notes.txt")),
+        ],
+    };
+    forms.into()
 }
 
 /// Runs the injected hook as codex would; `deny`, `allow`, or what else it did.
