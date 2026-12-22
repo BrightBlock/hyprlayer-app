@@ -628,12 +628,15 @@ fn gpui_goal_start() {
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    let live = io
-        .handle()
-        .block_on(client.list_active_sessions())
-        .unwrap_or_default()
-        .iter()
-        .any(|a| a.session.id == until_session);
+    let live = poll(Duration::from_secs(10), || {
+        (!io.handle()
+            .block_on(client.list_active_sessions())
+            .unwrap_or_default()
+            .iter()
+            .any(|a| a.session.id == until_session))
+        .then_some(())
+    })
+    .is_none();
     let reason = ended
         .as_ref()
         .and_then(|g| g.end_reason)

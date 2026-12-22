@@ -143,6 +143,7 @@ async fn goal_server_restart() {
         in_slow && gone,
         json!({ "midTurn": in_slow, "gone": gone }),
     );
+    let died_with_server = eventually(Duration::from_secs(2), || !alive(&pid)).await;
     (server, client) = boot(&mut j, &sandbox, None).await;
     let reaped = eventually(Duration::from_secs(5), || !alive(&pid)).await;
     j.guard(
@@ -153,10 +154,15 @@ async fn goal_server_restart() {
     let named = sandbox
         .server_log()
         .contains(&format!("reaping orphan pid {pid} (session {s2})"));
+    // WHY: a Windows server's children sit in a kill-on-close job, so none outlives it to be reaped.
+    let accounted = match cfg!(windows) {
+        true => died_with_server,
+        false => !died_with_server && named,
+    };
     j.guard(
-        "the server log names the reap of that pid",
-        named,
-        json!({ "logNamesTheReap": named }),
+        "the stub outlives the crash and the server log names its reap, or on Windows it ends with the server",
+        accounted,
+        json!({ "orphanAccountedFor": accounted }),
     );
     let done = wait_ended(&client, &g2.id).await;
     j.guard(
