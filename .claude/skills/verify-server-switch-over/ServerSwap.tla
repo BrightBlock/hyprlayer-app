@@ -39,10 +39,10 @@ CONSTANTS
     OffStopsIfIdle,     \* TRUE: that stop goes through the server's idle check (shutdown_when_idle)
                         \* and is refused while an agent is in progress
     \* A stopped server's runs (process/finish.rs). Shipped: FALSE for both.
-    FreesLockFirst,     \* TRUE: a stopped server frees the profile lock (release_profile) while a git it
-                        \* started in a worktree still runs; FALSE: that git ends before the lock frees
-    OutwaitsStoppedGit  \* TRUE: a git that finds index.lock held while a stopped server still finishes
-                        \* (.finishing.lock) waits for it, then runs again (Exec::outwaits_stopped_git)
+    FreesLockFirst,     \* TRUE: a stopped server frees the profile lock (release_profile) while a run it
+                        \* started in a repo still goes on; FALSE: that run ends before the lock frees
+    WaitsForOlderRuns   \* TRUE: a run in a repo waits, before it starts, while an older server still
+                        \* holds a run there (process/holds.rs, Exec::in_repo)
 
 AppVer(c) == IF c = A THEN VerA ELSE VerB
 Max(x, y) == IF x > y THEN x ELSE y
@@ -75,10 +75,9 @@ VARIABLES
     boots,       \* reboots of the host
     crashes,     \* crashes of its server
     svcOff,      \* the person switched the service off: it is removed and starts nothing again
-    git,         \* the running server's git that writes a worktree: "none", "running", or "waiting"
-                 \* (it found index.lock held and waits for a stopped server's git)
-    lingering,   \* stopped servers that freed the profile lock and still run a git in that worktree
-    clash        \* ghost: a git failed on an index.lock a stopped server's git still held
+    git,         \* the running server's run in one repo (a local git write, a fetch, a Setup or
+                 \* Archive script, a thoughts sync): "none", "running", or "waiting" for older ones
+    lingering    \* stopped servers that freed the profile lock and still run something in that repo
 
 srvVars   == <<srv, srvVer, stopping, newest, replaced, failed, kept>>
 envVars   == <<work, shell>>
@@ -86,7 +85,7 @@ cliVars   == <<conn, ver, phase, held, announce>>
 cntVars   == <<updates, restarts>>
 ghostVars == <<killedWork, killedShell, badToast, deadEnd, reverted>>
 svcVars   == <<unit, svcRan, svcStart, boots, crashes, svcOff>>
-gitVars   == <<git, lingering, clash>>
+gitVars   == <<git, lingering>>
 vars      == <<srvVars, envVars, cliVars, cntVars, ghostVars, svcVars, gitVars>>
 
 Versions == {0, InitVer, VerA, VerB}
@@ -107,7 +106,7 @@ Init ==
     /\ badToast = FALSE /\ deadEnd = FALSE /\ reverted = FALSE
     /\ unit = InitVer /\ svcRan = FALSE /\ svcStart = FALSE /\ boots = 0 /\ crashes = 0
     /\ svcOff = FALSE
-    /\ git = "none" /\ lingering = 0 /\ clash = FALSE
+    /\ git = "none" /\ lingering = 0
 
 (* is_idle, update.rs:75: no session working, starting or asking, no terminal *)
 (* agent at work, no running goal. Scripts and plain shells do not count.    *)
@@ -124,12 +123,12 @@ StartShell == srv = "up" /\ ~shell /\ shell' = TRUE
 EndShell   == shell /\ shell' = FALSE
               /\ UNCHANGED <<srvVars, work, cliVars, cntVars, ghostVars, svcVars, gitVars>>
 
-(* A stop's git in a worktree: with FreesLockFirst it runs on in the stopped        *)
-(* process after the lock frees; otherwise it ends before the lock does.             *)
+(* A stop's run in the repo: with FreesLockFirst a started one runs on in the        *)
+(* stopped process after the lock frees; otherwise it ends before the lock does. A   *)
+(* run still waiting belongs to a request the stop ends, so it never starts.         *)
 StopGit ==
-    /\ lingering' = IF FreesLockFirst /\ git # "none" THEN lingering + 1 ELSE lingering
+    /\ lingering' = IF FreesLockFirst /\ git = "running" THEN lingering + 1 ELSE lingering
     /\ git' = "none"
-    /\ UNCHANGED clash
 
 (* Control::Shutdown (server lib.rs:1026) or stop_script's `stop` (provision.rs:151): *)
 (* the accept loop ends and every connection is dropped (SocketServer::run); the    *)
@@ -154,26 +153,25 @@ ServerExits == stopping > 0 /\ stopping' = stopping - 1
                /\ UNCHANGED <<srv, srvVer, newest, replaced, failed, kept, envVars, cliVars, cntVars,
                               ghostVars, svcVars, gitVars>>
 
-(* A stopped server's git ends: it finished, or met its own timeout. *)
+(* A stopped server's run ends: it finished, or met its own timeout. A thoughts sync *)
+(* that is only waiting on its remote ends at the stop's window, one mid-write runs  *)
+(* to its timeout (Exec::writing_while).                                             *)
 LingerEnds == lingering > 0 /\ lingering' = lingering - 1
-              /\ UNCHANGED <<srvVars, envVars, cliVars, cntVars, ghostVars, svcVars, git, clash>>
+              /\ UNCHANGED <<srvVars, envVars, cliVars, cntVars, ghostVars, svcVars, git>>
 
-(* The running server starts a git that writes the worktree: an update from base, *)
-(* a commit, a checkout. While a stopped server's git holds index.lock it fails,   *)
-(* or with OutwaitsStoppedGit waits for that git.                                  *)
+(* The running server starts a run in the repo. With WaitsForOlderRuns it waits     *)
+(* first while an older server holds one there; the wait (30 min) outlasts any of     *)
+(* their timeouts, so it ends only once they have.                                   *)
 StartGit ==
     /\ srv = "up" /\ git = "none"
-    /\ IF lingering = 0 THEN git' = "running" /\ UNCHANGED clash
-       ELSE IF OutwaitsStoppedGit THEN git' = "waiting" /\ UNCHANGED clash
-       ELSE clash' = TRUE /\ UNCHANGED git
+    /\ git' = IF lingering > 0 /\ WaitsForOlderRuns THEN "waiting" ELSE "running"
     /\ UNCHANGED <<srvVars, envVars, cliVars, cntVars, ghostVars, svcVars, lingering>>
 
-(* The stopped server's git let go: the waiting one runs again. *)
 GitResumes == git = "waiting" /\ lingering = 0 /\ git' = "running"
-              /\ UNCHANGED <<srvVars, envVars, cliVars, cntVars, ghostVars, svcVars, lingering, clash>>
+              /\ UNCHANGED <<srvVars, envVars, cliVars, cntVars, ghostVars, svcVars, lingering>>
 
 EndGit == git = "running" /\ git' = "none"
-          /\ UNCHANGED <<srvVars, envVars, cliVars, cntVars, ghostVars, svcVars, lingering, clash>>
+          /\ UNCHANGED <<srvVars, envVars, cliVars, cntVars, ghostVars, svcVars, lingering>>
 
 (* The auto-update poll's tick and update_when_idle's probe (update.rs:188, 222, *)
 (* connected_idle 106): an outdated release server, read as idle. With Rollback *)
@@ -314,7 +312,7 @@ UnitVer == IF ~SvcFollowsSwap THEN unit
 Reboot ==
     /\ Service
     /\ srv' = "down" /\ stopping' = 0
-    /\ git' = "none" /\ lingering' = 0 /\ UNCHANGED clash
+    /\ git' = "none" /\ lingering' = 0
     /\ work' = FALSE /\ shell' = FALSE
     /\ conn' = [d \in Clients |-> IF conn[d] = "attached" THEN "closed" ELSE conn[d]]
     /\ svcRan' = FALSE /\ svcStart' = ~svcOff
@@ -401,7 +399,7 @@ TypeOK ==
     /\ held \in [Clients -> BOOLEAN] /\ announce \in [Clients -> BOOLEAN]
     /\ unit \in Versions /\ svcRan \in BOOLEAN /\ svcStart \in BOOLEAN
     /\ boots \in 0..2 /\ crashes \in 0..2 /\ svcOff \in BOOLEAN
-    /\ git \in {"none", "running", "waiting"} /\ lingering \in 0..3 /\ clash \in BOOLEAN
+    /\ git \in {"none", "running", "waiting"} /\ lingering \in 0..3
 
 (* A server is never stopped under an agent in progress unless the person confirmed. *)
 NoSwapUnderWork == ~killedWork
@@ -426,9 +424,9 @@ AttachedIsLive ==
 (* "Server updated" is said only over a server at least as new as this desktop's. *)
 HonestToast == ~badToast
 
-(* A git the running server starts in a worktree never fails on an index.lock a  *)
-(* stopped server's git still holds.                                             *)
-NoGitClash == ~clash
+(* The running server's run in a repo never overlaps a stopped server's there:      *)
+(* neither trips over the other's index.lock.                                        *)
+NoGitClash == ~(git = "running" /\ lingering > 0)
 
 (* No start, by a desktop or a service, brings back a version older than the    *)
 (* update's target unless that target failed: an update stays done.              *)

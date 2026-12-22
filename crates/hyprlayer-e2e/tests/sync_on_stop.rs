@@ -73,20 +73,13 @@ impl Syncing {
     }
 }
 
-async fn sync_to_hung_remote(
-    j: &mut Journey,
-    sandbox: &Sandbox,
-    server: &Server,
-    client: &RpcClient,
-    project: String,
-) -> Syncing {
-    j.step("a thoughts sync reaches a remote that never answers");
+async fn shared_dir(j: &mut Journey, client: &RpcClient, project: &str) -> PathBuf {
     let seed = j
         .call(
             client,
             Request::CreateDoc {
                 input: CreateDocumentRequest {
-                    project_repo_path: Some(project.clone()),
+                    project_repo_path: Some(project.to_string()),
                     scope: "shared".into(),
                     doc_type: "note".into(),
                     title: "Seed".into(),
@@ -104,11 +97,22 @@ async fn sync_to_hung_remote(
         .call(client, Request::ResolveDocPath { id })
         .await
         .expect("resolve_doc_path");
-    let shared = PathBuf::from(text(&resolved, ""))
+    PathBuf::from(text(&resolved, ""))
         .ancestors()
         .nth(2)
         .expect("<shared>/<type>/<file>")
-        .to_path_buf();
+        .to_path_buf()
+}
+
+async fn sync_to_hung_remote(
+    j: &mut Journey,
+    sandbox: &Sandbox,
+    server: &Server,
+    client: &RpcClient,
+    project: String,
+) -> Syncing {
+    j.step("a thoughts sync reaches a remote that never answers");
+    let shared = shared_dir(j, client, &project).await;
     let (url, accepted) = hung_remote();
     sandbox.git(&shared, &["remote", "add", "origin", &url]);
     std::fs::write(shared.join("notes/unsynced.md"), "# unsynced\n").expect("write a doc");
@@ -262,5 +266,162 @@ async fn restart_during_sync() {
         let stopped = respawned.shutdown(&client).await;
         assert!(stopped.status.success(), "the respawned server stops");
     }
+    j.finish();
+}
+
+const LOCAL_NOTES: usize = 60;
+// WHY: each pick of the rebase updates HEAD, so a hook that sleeps on that update keeps the rebase
+// running well past a stop's 8 s window on any machine.
+const SLOW_REBASE_HOOK: &str = "#!/bin/sh\n[ \"$1\" = committed ] && [ -d .git/rebase-merge ] && grep -q ' HEAD$' && sleep 0.25\nexit 0\n";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sync_cut_mid_rebase() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let mut j = Journey::new("sync_cut_mid_rebase", &sandbox);
+    let mut server = Server::start(&sandbox).await;
+    let client = server.client();
+    let project = onboard_and_import(&mut j, &client, &sandbox, &repo).await;
+
+    j.step("a sync must rebase local notes onto a teammate's");
+    let shared = shared_dir(&mut j, &client, &project).await;
+    let thoughts = PathBuf::from(sandbox.git(&shared, &["rev-parse", "--show-toplevel"]));
+    let git_dir = PathBuf::from(sandbox.git(&shared, &["rev-parse", "--absolute-git-dir"]));
+    let remote = sandbox.root.join("thoughts-remote.git");
+    sandbox.git(
+        &sandbox.root,
+        &[
+            "init",
+            "--quiet",
+            "--bare",
+            "-b",
+            "main",
+            &remote.to_string_lossy(),
+        ],
+    );
+    sandbox.git(
+        &shared,
+        &["remote", "add", "origin", &remote.to_string_lossy()],
+    );
+    j.call(
+        &client,
+        Request::SyncThoughts {
+            path: project.clone(),
+            message: None,
+        },
+    )
+    .await
+    .expect("the first sync");
+    let mate = sandbox.root.join("teammate");
+    sandbox.git(
+        &sandbox.root,
+        &[
+            "clone",
+            "--quiet",
+            &remote.to_string_lossy(),
+            &mate.to_string_lossy(),
+        ],
+    );
+    std::fs::write(mate.join("teammate.md"), "# a teammate's note\n").expect("write a note");
+    sandbox.git(&mate, &["add", "-A"]);
+    sandbox.git(
+        &mate,
+        &[
+            "-c",
+            "user.name=mate",
+            "-c",
+            "user.email=mate@example.com",
+            "commit",
+            "--quiet",
+            "-m",
+            "teammate",
+        ],
+    );
+    sandbox.git(&mate, &["push", "--quiet", "origin", "HEAD:main"]);
+    let notes = shared.join("local");
+    std::fs::create_dir_all(&notes).expect("create a dir");
+    (0..LOCAL_NOTES).for_each(|i| {
+        std::fs::write(notes.join(format!("n{i}.md")), format!("note {i}\n"))
+            .expect("write a note");
+        sandbox.git(&thoughts, &["add", "-A"]);
+        sandbox.git(
+            &thoughts,
+            &[
+                "-c",
+                "user.name=e2e",
+                "-c",
+                "user.email=e2e@example.com",
+                "commit",
+                "--quiet",
+                "-m",
+                &format!("note {i}"),
+            ],
+        );
+    });
+    let hooks = sandbox.root.join("thoughts-hooks");
+    std::fs::create_dir_all(&hooks).expect("create the hooks dir");
+    sandbox.write_script(&hooks.join("reference-transaction"), SLOW_REBASE_HOOK);
+    sandbox.git(
+        &thoughts,
+        &["config", "core.hooksPath", &hooks.to_string_lossy()],
+    );
+
+    j.step("the server stops while the sync rebases");
+    let syncing = server.client();
+    let call = project.clone();
+    tokio::spawn(async move {
+        let _ = syncing
+            .call(Request::SyncThoughts {
+                path: call,
+                message: None,
+            })
+            .await;
+    });
+    let rebase = git_dir.join("rebase-merge");
+    let waited = Instant::now();
+    while !rebase.exists() && waited.elapsed() < REACHED {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let rebasing = rebase.exists();
+    client.request_shutdown().await.expect("request a shutdown");
+    let exited = server
+        .exited(REACHED)
+        .await
+        .is_some_and(|status| status.success());
+    let left = rebase.exists() || git_dir.join("index.lock").exists();
+    let on_branch =
+        std::fs::read_to_string(git_dir.join("HEAD")).is_ok_and(|head| head.starts_with("ref: "));
+    j.guard(
+        "the stopped server lets the sync's rebase finish, and leaves its branch checked out",
+        rebasing && exited && !left && on_branch,
+        json!({ "rebasing": rebasing, "exited": exited, "rebaseLeft": left, "onBranch": on_branch }),
+    );
+
+    j.step("the next server syncs every note");
+    let server = Server::start(&sandbox).await;
+    let client = server.client();
+    let again = client
+        .call(Request::SyncThoughts {
+            path: project,
+            message: None,
+        })
+        .await
+        .map(|_| ())
+        .map_err(|e| e.message);
+    let pushed = sandbox
+        .git(&remote, &["ls-tree", "-r", "--name-only", "main"])
+        .lines()
+        .filter(|path| path.contains("/local/n"))
+        .count();
+    let on_disk = std::fs::read_dir(&notes)
+        .map(|dir| dir.count())
+        .unwrap_or(0);
+    j.guard(
+        "the sync succeeds with every local note on disk and on the remote",
+        again.is_ok() && pushed == LOCAL_NOTES && on_disk == LOCAL_NOTES,
+        json!({ "synced": again.is_ok(), "allPushed": pushed == LOCAL_NOTES, "allOnDisk": on_disk == LOCAL_NOTES }),
+    );
+    let stopped = server.shutdown(&client).await;
+    assert!(stopped.status.success(), "the second server stops");
     j.finish();
 }

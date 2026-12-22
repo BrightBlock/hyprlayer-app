@@ -1,0 +1,38 @@
+{
+  "scenario": "sync_cut_mid_rebase",
+  "steps": [
+    {
+      "guards": [],
+      "step": "a sync must rebase local notes onto a teammate's"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "exited": true,
+            "onBranch": true,
+            "rebaseLeft": false,
+            "rebasing": true
+          },
+          "guard": "the stopped server lets the sync's rebase finish, and leaves its branch checked out",
+          "ok": true
+        }
+      ],
+      "step": "the server stops while the sync rebases"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "allOnDisk": true,
+            "allPushed": true,
+            "synced": true
+          },
+          "guard": "the sync succeeds with every local note on disk and on the remote",
+          "ok": true
+        }
+      ],
+      "step": "the next server syncs every note"
+    }
+  ]
+}

@@ -821,11 +821,29 @@ fn git_in(git: &Path, repo: &Path, args: &[&str], overlay: &[(String, String)]) 
         .args(args.iter().copied())
         .envs(overlay.iter().cloned());
     // WHY: a local write a stop cut off leaves a half checkout behind, so it keeps its timeout; only a
-    // git that may wait on a remote is ended at the stop's window.
-    match args.first() {
-        Some(&("fetch" | "push" | "pull" | "ls-remote" | "clone")) => exec,
-        _ => exec.finishes_on_stop().outwaits_stopped_git(),
+    // git that may wait on a remote is ended at the stop's window. A read neither writes nor waits.
+    match subcommand(args) {
+        Some("fetch" | "push" | "ls-remote" | "clone") => exec.in_repo(repo),
+        Some("diff" | "rev-parse" | "symbolic-ref" | "status" | "log" | "show" | "ls-files") => {
+            exec
+        }
+        Some("config") if args.iter().any(|arg| arg.starts_with("--get")) => exec,
+        _ => exec.finishes_on_stop().in_repo(repo),
     }
+}
+
+fn subcommand<'a>(args: &[&'a str]) -> Option<&'a str> {
+    let mut args = args.iter().copied();
+    while let Some(arg) = args.next() {
+        match arg {
+            "-c" | "-C" => {
+                args.next();
+            }
+            option if option.starts_with('-') => {}
+            subcommand => return Some(subcommand),
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -855,10 +873,15 @@ pub async fn pull_base(
     let merge_ref = crate::gitops::open_repo(worktree)
         .map_or_else(|_| base.to_string(), |repo| update_ref(&repo, base));
 
-    let out = git_in(git, worktree, &["merge", "--no-edit", &merge_ref], overlay)
-        .timeout(Duration::from_secs(120))
-        .run_unchecked()
-        .await?;
+    let out = git_in(
+        git,
+        worktree,
+        &["merge", "--no-edit", "--no-stat", &merge_ref],
+        overlay,
+    )
+    .timeout(Duration::from_secs(120))
+    .run_unchecked()
+    .await?;
 
     if out.exit_code == Some(0) {
         return Ok(if out.stdout.contains("Already up to date") {
@@ -908,10 +931,15 @@ pub async fn pull_upstream(
         tracing::warn!("fetching {remote}/{branch} failed; merging the local {refname}: {e}");
     }
 
-    let out = git_in(git, worktree, &["merge", "--ff-only", &refname], overlay)
-        .timeout(Duration::from_secs(120))
-        .run_unchecked()
-        .await?;
+    let out = git_in(
+        git,
+        worktree,
+        &["merge", "--ff-only", "--no-stat", &refname],
+        overlay,
+    )
+    .timeout(Duration::from_secs(120))
+    .run_unchecked()
+    .await?;
     if out.exit_code != Some(0) {
         return Err(CoreError::Exec {
             program: "git merge --ff-only".into(),

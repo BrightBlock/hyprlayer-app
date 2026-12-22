@@ -3,6 +3,7 @@ pub mod binaries;
 mod executable;
 pub mod exit;
 mod finish;
+mod holds;
 #[cfg(windows)]
 pub mod job;
 pub mod login_shell;
@@ -21,7 +22,8 @@ use tokio::sync::Notify;
 use crate::error::{CoreError, Result};
 
 pub use executable::{copy_executable, write_executable};
-pub use finish::{begin_stop, end_runs, finish_runs, finishing_lock, hold_finishing};
+pub use finish::{begin_stop, end_runs, finish_runs};
+pub use holds::{RepoTurn, repo_holds, repo_turn};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 const BOUNDED_READ_CHUNK: usize = 8 * 1024;
@@ -44,8 +46,11 @@ pub struct Exec {
     timeout: Duration,
     stop_window: Option<Duration>,
     exclusive: Option<PathBuf>,
-    outwaits_stopped_git: bool,
+    repo: Option<PathBuf>,
+    writing: Option<Writing>,
 }
+
+type Writing = Arc<dyn Fn() -> bool + Send + Sync>;
 
 #[derive(Debug)]
 pub struct ExecOutput {
@@ -65,7 +70,8 @@ impl Exec {
             timeout: DEFAULT_TIMEOUT,
             stop_window: Some(finish::STOP_WINDOW),
             exclusive: None,
-            outwaits_stopped_git: false,
+            repo: None,
+            writing: None,
         }
     }
 
@@ -130,10 +136,17 @@ impl Exec {
         self
     }
 
-    // WHY: a stopped server's git can still hold this repo's `index.lock` once the next server serves,
-    // so a git that finds it held waits for that server's runs, then runs again.
-    pub fn outwaits_stopped_git(mut self) -> Self {
-        self.outwaits_stopped_git = true;
+    // WHY: the next server may serve while a stopped one still writes `repo`, so a run here waits for
+    // every older server's runs in it before it starts.
+    pub fn in_repo(mut self, repo: impl Into<PathBuf>) -> Self {
+        self.repo = Some(repo.into());
+        self
+    }
+
+    // WHY: a stop's window cuts a run that is only waiting on a network, but not one `writing` says is
+    // mid-write: that one keeps its own timeout.
+    pub fn writing_while(mut self, writing: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.writing = Some(Arc::new(writing));
         self
     }
 
@@ -152,22 +165,7 @@ impl Exec {
 
     pub async fn run_unchecked(&self) -> Result<ExecOutput> {
         let started = Instant::now();
-        let ran = match self.spawn_and_wait().await {
-            Ok(out) if self.outwaits_stopped_git && out.exit_code != Some(0) => {
-                match held_index_lock(&out.stderr) {
-                    Some(lock) if self.outwait(&lock, started).await => {
-                        tracing::info!(
-                            "`{}` ran again once a stopped server's git let go of {}",
-                            self.describe(),
-                            lock.display()
-                        );
-                        self.spawn_and_wait().await
-                    }
-                    _ => Ok(out),
-                }
-            }
-            ran => ran,
-        };
+        let ran = self.spawn_and_wait().await;
         let elapsed = started.elapsed();
         match &ran {
             Ok(out) if out.exit_code == Some(0) => {
@@ -338,11 +336,15 @@ impl Exec {
     }
 
     async fn spawn_and_wait(&self) -> Result<ExecOutput> {
-        let started = Instant::now();
         let held = match &self.exclusive {
             Some(lock) => Some(self.wait_for_lock(lock).await?),
             None => None,
         };
+        let repo = self.repo.as_deref().and_then(holds::hold);
+        if let Some(repo) = &repo {
+            holds::outwait_older(repo, &self.describe()).await;
+        }
+        let started = Instant::now();
         let mut child = self.spawn_child(false)?;
         let group = GroupGuard::new(&child)?;
         let cancel = Arc::new(Notify::new());
@@ -355,8 +357,10 @@ impl Exec {
             group,
             deadline: tokio::time::Instant::from_std(started + self.timeout),
             window: self.stop_window,
+            writing: self.writing.clone(),
             cancel: cancel.clone(),
             _held: held,
+            _repo: repo,
             _live: finish::Live::new(),
         };
         let mut caller = CancelOnDrop(Some(cancel));
@@ -369,14 +373,6 @@ impl Exec {
                 seconds: self.timeout.as_secs(),
             }),
         }
-    }
-
-    async fn outwait(&self, lock: &std::path::Path, started: Instant) -> bool {
-        let deadline = started + self.timeout;
-        while lock.exists() && finish::another_finishing() && Instant::now() < deadline {
-            tokio::time::sleep(LOCK_POLL).await;
-        }
-        !lock.exists()
     }
 
     async fn wait_for_lock(&self, lock: &std::path::Path) -> Result<std::fs::File> {
@@ -453,8 +449,10 @@ struct Run {
     stdin: Option<(tokio::process::ChildStdin, Vec<u8>)>,
     deadline: tokio::time::Instant,
     window: Option<Duration>,
+    writing: Option<Writing>,
     cancel: Arc<Notify>,
     _held: Option<std::fs::File>,
+    _repo: Option<holds::RepoHold>,
     _live: finish::Live,
 }
 
@@ -468,9 +466,11 @@ impl Run {
             mut stderr,
             stdin,
             deadline,
-            window,
+            mut window,
+            writing,
             cancel,
             _held,
+            _repo,
             _live,
         } = self;
         let mut stop = finish::stop_watch();
@@ -504,7 +504,14 @@ impl Run {
                 let until = finish::deadline(deadline, window, *stop.borrow_and_update());
                 tokio::select! {
                     output = &mut work => break Some(output),
-                    _ = tokio::time::sleep_until(until) => break None,
+                    _ = tokio::time::sleep_until(until) => {
+                        if until < deadline && writing.as_ref().is_some_and(|writing| writing()) {
+                            tracing::info!("`{program}` is mid-write at its stop's window; it keeps its timeout");
+                            window = None;
+                        } else {
+                            break None;
+                        }
+                    }
                     _ = cancel.notified() => break None,
                     () = finish::ended() => break None,
                     Ok(()) = stop.changed() => {}
@@ -717,13 +724,6 @@ async fn read_chunk<R: AsyncRead + Unpin>(
 
 #[cfg(windows)]
 const TREE_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
-
-// WHY: git quotes the lock it could not create; the quote, not the localized words around it, names it.
-fn held_index_lock(stderr: &str) -> Option<PathBuf> {
-    let end = stderr.find("index.lock'")? + "index.lock".len();
-    let start = stderr[..end].rfind('\'')? + 1;
-    Some(PathBuf::from(&stderr[start..end]))
-}
 
 /// Polls `done` until it holds or `limit` passes; true if it held.
 pub async fn wait_until(mut done: impl FnMut() -> bool, limit: std::time::Duration) -> bool {
