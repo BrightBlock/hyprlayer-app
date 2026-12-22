@@ -30,10 +30,30 @@ pub fn repo_holds(dir: PathBuf) {
     let _ = SERVER.set(Server { dir, name });
 }
 
+// WHY: a project's worktrees share one git dir, so a run in any of them can trip over another's
+// locks; keying by that common dir covers them all.
+fn common_dir(repo: &Path) -> PathBuf {
+    let path = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
+    path.ancestors()
+        .find_map(|dir| {
+            let dot = dir.join(".git");
+            match dot.is_dir() {
+                true => Some(dot),
+                false => std::fs::read_to_string(&dot).ok().and_then(|link| {
+                    let git_dir = dir.join(link.trim().strip_prefix("gitdir:")?.trim());
+                    let common = std::fs::read_to_string(git_dir.join("commondir"))
+                        .map(|common| git_dir.join(common.trim()))
+                        .unwrap_or(git_dir);
+                    Some(std::fs::canonicalize(&common).unwrap_or(common))
+                }),
+            }
+        })
+        .unwrap_or(path)
+}
+
 // WHY: a stable hash, so servers built by different toolchains name a repo alike.
 fn key(repo: &Path) -> String {
-    let path = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
-    let hash = path
+    let hash = common_dir(repo)
         .to_string_lossy()
         .bytes()
         .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
