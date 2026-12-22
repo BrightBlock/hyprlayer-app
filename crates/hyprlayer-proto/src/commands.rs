@@ -78,12 +78,14 @@ macro_rules! commands {
             where
                 Self: Sync,
             {
-                async move {
-                    match request {
-                        $( Request::$variant { $( $arg ),* } => {
-                            self.$method($( $arg ),*).await.map(Response::$variant)
-                        } )*
-                    }
+                // WHY: one async match would hold every command's future in its poll frame, over 1 MB unoptimized, and overflow a 2 MiB worker stack; built here, only the boxed arm is polled.
+                type Command<'a> = ::core::pin::Pin<::std::boxed::Box<
+                    dyn ::core::future::Future<Output = ::core::result::Result<Response, $crate::WireError>> + Send + 'a,
+                >>;
+                match request {
+                    $( Request::$variant { $( $arg ),* } => (move || -> Command<'_> {
+                        ::std::boxed::Box::pin(async move { self.$method($( $arg ),*).await.map(Response::$variant) })
+                    })(), )*
                 }
             }
         }
