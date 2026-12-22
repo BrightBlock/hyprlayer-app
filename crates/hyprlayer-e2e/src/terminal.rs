@@ -11,6 +11,24 @@ pub fn keystrokes(text: &str) -> String {
     STANDARD.encode(text)
 }
 
+// WHY: the echo of the typed line never holds the joined word, so a wait for it sees only the output.
+pub fn shell_print(head: &str, tail: &str) -> String {
+    match cfg!(windows) {
+        true => format!("Write-Output ('{head}' + '{tail}')\r"),
+        false => format!("printf '{head}%s\\n' {tail}\n"),
+    }
+}
+
+pub fn shell_print_size(head: &str, tail: &str) -> String {
+    let done = shell_print(head, tail);
+    match cfg!(windows) {
+        true => format!(
+            "'SIZE={{0}}x{{1}}' -f $Host.UI.RawUI.WindowSize.Height, $Host.UI.RawUI.WindowSize.Width; {done}"
+        ),
+        false => format!("printf 'SIZE=%s\\n' \"$(stty size | tr ' ' x)\"; {done}"),
+    }
+}
+
 /// Decoded output, without escape sequences, until `needle` appears, the
 /// terminal exits, or `within` passes. The caller asserts on what came back.
 pub async fn read_until(events: &mut TerminalStream, needle: &str, within: Duration) -> String {

@@ -3,7 +3,6 @@
 //! project memory, and hands everything back. A hook codex won't trust refuses the launch.
 //!
 //! claude is `goal_stub`'s stand-in, codex `codex_lead_stub`'s.
-#![cfg(unix)] // windows: its injected guard runs through `sh` from a `.husky` hook, and its PTY hooks are unproven under ConPTY
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -175,7 +174,7 @@ async fn lead_codex() {
         owned.1.join("mine.txt").display()
     );
     let verdicts = json!({
-        "shellWrite": hook(&guard, &env, &repo, "Bash", &format!("echo no > {}", readme.display())).await,
+        "shellWrite": hook(&guard, &env, &repo, "Bash", &format!("echo no > {}", readme.display().to_string().replace('\\', "/"))).await,
         "patch": hook(&guard, &env, &repo, "apply_patch", &patch).await,
         "commit": hook(&guard, &env, &repo, "Bash", "git commit -am no").await,
         "ownPatch": hook(&guard, &env, &repo, "apply_patch", &mine).await,
@@ -467,7 +466,10 @@ async fn create(mcp: &mut McpDriver, title: &str) -> (String, PathBuf) {
             .await,
     );
     let path = PathBuf::from(text(&made, "/worktreePath"));
-    (text(&made, "/id"), path.canonicalize().unwrap_or(path))
+    (
+        text(&made, "/id"),
+        dunce::canonicalize(&path).unwrap_or(path),
+    )
 }
 
 async fn turn_count(c: &RpcClient, session_id: &str) -> usize {
@@ -578,6 +580,33 @@ fn guard_command(argv: &[String]) -> String {
         .unwrap_or_default()
 }
 
+// WHY: codex runs a hook command through PowerShell on Windows, and `sh` elsewhere.
+fn guard_shell(command: &str) -> tokio::process::Command {
+    let mut child = match cfg!(windows) {
+        true => tokio::process::Command::new("powershell"),
+        false => tokio::process::Command::new("sh"),
+    };
+    match cfg!(windows) {
+        true => child.args(["-NoProfile", "-Command"]),
+        false => child.arg("-c"),
+    };
+    child.arg(command).env_clear();
+    match std::env::var_os("SystemRoot").filter(|_| cfg!(windows)) {
+        Some(root) => {
+            let system = std::path::PathBuf::from(&root).join("System32");
+            let path = std::env::join_paths([system.join("WindowsPowerShell/v1.0"), system])
+                .expect("join PATH");
+            // WHY: without PATHEXT, PowerShell's `&` runs no .exe and still exits 0.
+            child
+                .env("SystemRoot", root)
+                .env("PATH", path)
+                .env("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+        }
+        None => child.env("PATH", "/usr/bin:/bin"),
+    };
+    child
+}
+
 /// Runs the injected hook as codex would; `deny`, `allow`, or what else it did.
 async fn hook(
     command: &str,
@@ -587,11 +616,8 @@ async fn hook(
     input: &str,
 ) -> String {
     let payload = json!({ "tool_name": tool, "cwd": cwd, "tool_input": { "command": input } });
-    let mut child = tokio::process::Command::new("sh")
-        .args(["-c", command])
-        .env_clear()
+    let mut child = guard_shell(command)
         .envs(env.iter().map(|(k, v)| (k, v)))
-        .env("PATH", "/usr/bin:/bin")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true)

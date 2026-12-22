@@ -81,6 +81,20 @@
       "guards": [
         {
           "evidence": {
+            "cleared": true,
+            "sent": "\"sent\"",
+            "typed": true
+          },
+          "guard": "a screen cleared but not yet repainted shows no prompt, so the message waits for the input box and is typed",
+          "ok": true
+        }
+      ],
+      "step": "a message waits out a repaint"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "opened": true,
             "sent": "\"sent\"",
             "state": "working"

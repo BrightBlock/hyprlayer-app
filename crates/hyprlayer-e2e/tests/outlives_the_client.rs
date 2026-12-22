@@ -1,13 +1,13 @@
 //! ADR-0009's promise: terminals outlive the client that opened them, and the
 //! profile's state outlives the server process.
-#![cfg(unix)] // windows: types POSIX shell commands into a ConPTY terminal, which runs the Windows shell
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{
-    Journey, RAW_DESKTOP, Request, Sandbox, Server, eventually, json, keystrokes, read_until, text,
+    Journey, RAW_DESKTOP, Request, Sandbox, Server, eventually, json, keystrokes, read_until,
+    shell_print, shell_print_size, text,
 };
 use hyprlayer_server::client::RpcClient;
 
@@ -82,7 +82,7 @@ async fn work_outlives_the_client() {
         &client,
         Request::TerminalWrite {
             terminal_id: terminal.clone(),
-            data: keystrokes("printf 'AFTER_%s\\n' ATTACH\n"),
+            data: keystrokes(&shell_print("AFTER_", "ATTACH")),
         },
     )
     .await
@@ -109,12 +109,7 @@ async fn work_outlives_the_client() {
         &client,
         Request::TerminalWrite {
             terminal_id: terminal.clone(),
-            // `stty size` rather than `tput cols`: the sandbox exports no TERM.
-            // The trailing marker is what to wait for — the shell echoes the
-            // command line first, so waiting on "SIZE=" matches the echo.
-            data: keystrokes(
-                "printf 'SIZE=%s\\n' \"$(stty size | tr ' ' x)\"; printf 'DONE_%s\\n' RESIZE\n",
-            ),
+            data: keystrokes(&shell_print_size("DONE_", "RESIZE")),
         },
     )
     .await
@@ -124,7 +119,11 @@ async fn work_outlives_the_client() {
         .lines()
         .map(str::trim)
         .find_map(|l| l.strip_prefix("SIZE="))
-        .map(str::to_string);
+        .map(|size| {
+            size.chars()
+                .take_while(|c| c.is_ascii_digit() || *c == 'x')
+                .collect::<String>()
+        });
     j.guard(
         "a resize reaches the pty, not just the server's bookkeeping",
         reported.as_deref() == Some("40x120"),
@@ -255,7 +254,7 @@ async fn on_a_client_that_goes_away(socket: PathBuf, workstream: String) -> (Str
                 .build()
                 .expect("build the first client's runtime");
             let outcome = runtime.block_on(async {
-                let stream = tokio::net::UnixStream::connect(&socket)
+                let stream = hyprlayer_e2e::wire::connect(&socket)
                     .await
                     .expect("connect the first client");
                 let client = RpcClient::connect_announcing(stream, RAW_DESKTOP)
@@ -266,7 +265,10 @@ async fn on_a_client_that_goes_away(socket: PathBuf, workstream: String) -> (Str
                     .await
                     .expect("terminal_open");
                 client
-                    .terminal_write(terminal.clone(), keystrokes("printf 'BEFORE_%s\\n' DROP\n"))
+                    .terminal_write(
+                        terminal.clone(),
+                        keystrokes(&shell_print("BEFORE_", "DROP")),
+                    )
                     .await
                     .expect("terminal_write");
                 let output = read_until(&mut events, "BEFORE_DROP", IO).await;
