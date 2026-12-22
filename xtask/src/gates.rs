@@ -263,10 +263,14 @@ fn problems(file: &str, src: &str) -> Vec<String> {
     let gates = gates(src, &code);
     let at = |line: usize, what: String| format!("{file}:{line}: {what}");
     let reasons = gates.iter().filter_map(|g| {
-        let needed = g.inner || (ASSERTS.is_match(&code[g.attr..g.end]) && !paired(g, &gates, &code));
+        let item = code[g.attr..g.end].split_once(']').map_or("", |(_, rest)| rest.trim_start());
+        let module = item.starts_with("mod ") || item.starts_with("pub mod ");
+        let needed = g.inner
+            || module
+            || (ASSERTS.is_match(&code[g.attr..g.end]) && !paired(g, &gates, &code));
         match (&g.reason, needed) {
             (Some(r), _) => vague(r).map(|why| at(g.line, format!("the gate's reason `{r}` {why}: say what blocks {}", g.off().join(" and ")))),
-            (None, true) if g.inner => Some(at(g.line, "a scenario gate needs a `// windows: <blocker>` reason naming what fails there".into())),
+            (None, true) if g.inner || module => Some(at(g.line, "a scenario gate needs a `// windows: <blocker>` reason naming what fails there".into())),
             (None, true) => Some(at(g.line, format!("this gate drops assertions on {} with no counterpart there: pair it with a gated item that asserts, or give a `// windows: <blocker>` reason", g.off().join(" and ")))),
             (None, false) => None,
         }
