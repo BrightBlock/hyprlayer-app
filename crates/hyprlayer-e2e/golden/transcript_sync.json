@@ -310,6 +310,15 @@
         },
         {
           "evidence": {
+            "early": 0,
+            "legacy": 1,
+            "promptB": 1
+          },
+          "guard": "once later turns are logged, the harness still has neither refused send, and B's resend once",
+          "ok": true
+        },
+        {
+          "evidence": {
             "code": "stale_transcript",
             "committedRev": 16,
             "missingTurns": 2,

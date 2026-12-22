@@ -112,11 +112,14 @@ async fn transcript_sync() {
     let sandbox = Sandbox::new();
     sandbox.stage_tool("claude", FAKE_CLAUDE);
     let harness_log = sandbox.root.join("harness.log");
-    let harness_saw = |needle: &str| {
+    let harness_lines = |needle: &str| {
         std::fs::read_to_string(&harness_log)
             .unwrap_or_default()
-            .contains(needle)
+            .lines()
+            .filter(|l| l.contains(needle))
+            .count()
     };
+    let harness_saw = |needle: &str| harness_lines(needle) > 0;
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let mut j = Journey::new("transcript_sync", &sandbox);
     let server = Server::start(&sandbox).await;
@@ -610,6 +613,17 @@ async fn transcript_sync() {
         "no author is inferred for a nonce-less message",
         legacy_author == Some(Value::Null),
         json!({ "author": legacy_author }),
+    );
+    j.guard(
+        "once later turns are logged, the harness still has neither refused send, and B's resend once",
+        harness_saw("E2E_LEGACY")
+            && !harness_saw("E2E_B_EARLY")
+            && harness_lines("E2E_PROMPT_B") == 1,
+        json!({
+            "legacy": harness_lines("E2E_LEGACY"),
+            "early": harness_lines("E2E_B_EARLY"),
+            "promptB": harness_lines("E2E_PROMPT_B"),
+        }),
     );
     let behind = j.call(&a, send(&sid, "E2E_A_BEHIND", None, Some(14))).await;
     stale_guard(
