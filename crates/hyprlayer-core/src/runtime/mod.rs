@@ -51,6 +51,7 @@ use crate::account::endpoints::CloudEndpoints;
 use crate::config::ConfigService;
 use crate::error::Result;
 use crate::index::ThoughtsIndex;
+use crate::index::respell;
 use crate::index::watcher::WatchHandle;
 use crate::opencode::runtime::OpenCodeManager;
 use crate::process::binaries::{
@@ -191,7 +192,10 @@ impl HyprlayerRuntime {
 
         migrations::apply_pending(&paths)?;
 
-        let config = Arc::new(ConfigService::new(paths.hyprlayer_config_file.clone()));
+        let config = Arc::new(ConfigService::new(
+            paths.hyprlayer_config_file.clone(),
+            environment.home_dir.clone(),
+        ));
         let settings = Arc::new(SettingsStore::load(paths.app_config_dir.clone()));
         let binary_overrides: std::collections::HashMap<_, _> = settings
             .get()
@@ -777,6 +781,10 @@ impl HyprlayerRuntime {
         self.worktrees.root()
     }
 
+    pub fn home_dir(&self) -> &Path {
+        &self.environment.home_dir
+    }
+
     pub async fn shutdown(&self) -> ShutdownReport {
         self.coordinator
             .shutdown(async move {
@@ -868,7 +876,7 @@ impl HyprlayerRuntime {
         let loaded = self.config.load().await;
         let was_stale = self.index_stale.swap(loaded.is_err(), Ordering::Relaxed);
         let roots = match loaded {
-            Ok(loaded) => crate::index::thoughts_roots(&loaded.config),
+            Ok(loaded) => crate::index::thoughts_roots(&loaded.config, &self.environment.home_dir),
             Err(e) => {
                 if !was_stale {
                     tracing::warn!("thoughts index left as it was: {e}");
@@ -934,6 +942,34 @@ impl HyprlayerRuntime {
             } else {
                 tracing::debug!("{summary}");
             }
+        }
+
+        let db = self.db.clone();
+        let index = self.index.clone();
+        let root_keys: Vec<String> = roots
+            .iter()
+            .map(|r| r.root.to_string_lossy().into_owned())
+            .collect();
+        let rekeyed = tokio::task::spawn_blocking(move || -> Result<usize> {
+            let stamps = respell::moves(
+                db.read_baseline_roots()?,
+                root_keys.iter().map(String::as_str),
+            );
+            let docs = index.respelled(db.stored_doc_ids()?);
+            if !stamps.is_empty() {
+                db.rekey_read_baselines(&stamps)?;
+            }
+            if !docs.is_empty() {
+                db.rekey_docs(&docs)?;
+            }
+            Ok(stamps.len() + docs.len())
+        })
+        .await;
+        match rekeyed {
+            Ok(Ok(0)) => {}
+            Ok(Ok(n)) => tracing::info!("{n} stored doc key(s) now follow the index's spelling"),
+            Ok(Err(e)) => tracing::warn!("stored doc keys not respelled: {e}"),
+            Err(e) => tracing::warn!("doc key respell task failed: {e}"),
         }
 
         // Per root path, so a profile added or repointed later also starts read.

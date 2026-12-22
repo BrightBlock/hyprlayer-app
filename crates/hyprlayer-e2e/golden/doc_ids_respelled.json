@@ -1,0 +1,125 @@
+{
+  "scenario": "doc_ids_respelled",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "baselines": 1,
+            "listed": 2
+          },
+          "guard": "both docs are listed and the read baseline is stamped",
+          "ok": true
+        }
+      ],
+      "step": "index ~/thoughts"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "fresh": {
+              "agent": null,
+              "unread": true
+            },
+            "read": {
+              "agent": "sess-main",
+              "unread": false
+            }
+          },
+          "guard": "both edits read unread, then the one marked read is read and credited",
+          "ok": true
+        }
+      ],
+      "step": "edit both after the baseline, read one and credit it to a session"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "differs": true,
+            "mainRows": 3
+          },
+          "guard": "the server stopped, and main's spelling differs from the current one",
+          "ok": true
+        }
+      ],
+      "step": "spell the stored rows as main wrote them"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "read": {
+              "agent": "sess-main",
+              "unread": false
+            }
+          },
+          "guard": "the doc read under main's spelling is still read",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "read": {
+              "agent": "sess-main",
+              "unread": false
+            }
+          },
+          "guard": "its attribution under main's spelling still shows, over an older one",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "fresh": {
+              "agent": null,
+              "unread": true
+            }
+          },
+          "guard": "a doc edited after main's baseline and never opened is still unread",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "agentRows": 2,
+            "baselines": 1,
+            "firstBaseline": true,
+            "mainRows": 0,
+            "readRows": 1
+          },
+          "guard": "one row per key is left, under the current spelling, with the first baseline",
+          "ok": true
+        }
+      ],
+      "step": "start again: the rows follow the doc to its current id"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "read": {
+              "agent": "sess-main",
+              "unread": false
+            },
+            "unchanged": true
+          },
+          "guard": "the stored rows are unchanged and the doc is still read and credited",
+          "ok": true
+        }
+      ],
+      "step": "a third start changes nothing"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "exit": 0,
+            "listening": false
+          },
+          "guard": "shutdown stops the server cleanly",
+          "ok": true
+        }
+      ],
+      "step": "shutdown"
+    }
+  ]
+}

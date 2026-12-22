@@ -9,7 +9,6 @@
 //! The harnesses are `agent_stub`'s PTY claude (as a raw-mode TUI for the changes) and codex; the
 //! title model is a claude stand-in that logs each prompt it names. Nothing here covers the real
 //! binaries.
-#![cfg(unix)] // windows: failed on Windows in the Dec 20 audit, among the PTY hook and prompt scenarios, cause undiagnosed
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -55,8 +54,12 @@ esac
 "#;
 
 /// The user's own statusLine: it proves it read the same input by echoing its first 13 bytes.
-const USER_STATUS_LINE: &str =
-    r#"{"statusLine":{"type":"command","command":"printf 'user:'; head -c 13"}}"#;
+const USER_STATUS_LINE: &str = match cfg!(windows) {
+    true => {
+        r#"{"statusLine":{"type":"command","command":"powershell -NoProfile -Command \"[Console]::Write('user:' + [Console]::In.ReadToEnd().Substring(0, 13))\""}}"#
+    }
+    false => r#"{"statusLine":{"type":"command","command":"printf 'user:'; head -c 13"}}"#,
+};
 
 #[derive(Debug, Clone)]
 struct Seen {
@@ -74,9 +77,10 @@ async fn pty_status_bar() {
     let title_log = sandbox.root.join("title.log");
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let mut j = Journey::new("pty_status_bar", &sandbox);
-    let ctl = std::fs::canonicalize(hyprlayer_e2e::server_binary()).expect("the server binary");
+    let ctl = dunce::canonicalize(hyprlayer_e2e::server_binary()).expect("the server binary");
     j.alias(ctl.display().to_string(), "$CTL");
     j.alias(hyprlayer_e2e::server_binary().display().to_string(), "$CTL");
+    j.alias(ctl.display().to_string().replace('\\', "/"), "$CTL");
 
     let server = Server::start(&sandbox).await;
     let c = server.client();
@@ -115,7 +119,7 @@ async fn pty_status_bar() {
     let settings = sandbox.read_json(&log.join("settings.json"));
     let statusline_command = text(&settings, "/statusLine/command");
     let post_model_switch = text(&settings, "/hooks/PostModelSwitch/0/hooks/0/command");
-    let quoted = format!("'{}'", ctl.display());
+    let quoted = format!("'{}'", ctl.display().to_string().replace('\\', "/"));
     j.guard(
         "the launch's settings run the statusline face and a PostModelSwitch hook",
         statusline_command == format!("{quoted} statusline claude")

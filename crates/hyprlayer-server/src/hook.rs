@@ -310,7 +310,10 @@ fn fallback_worktree(cwd: &Path, name: &str, lead: bool) -> Result<String, Strin
 
 /// The worktree claude makes with no hook installed: `worktree-<name>` off the origin default.
 fn claude_layout_worktree(cwd: &Path, name: &str) -> Result<String, String> {
-    let top = PathBuf::from(git(cwd, &["rev-parse", "--show-toplevel"])?);
+    // WHY: git prints `C:/...` on Windows; collecting the components gives the native separators.
+    let top: PathBuf = Path::new(&git(cwd, &["rev-parse", "--show-toplevel"])?)
+        .components()
+        .collect();
     let path = top.join(".claude").join("worktrees").join(name);
     let path_str = path.to_string_lossy().into_owned();
     if path.is_dir() {
@@ -797,7 +800,7 @@ fn antigravity_stop_state(
     {
         return Some(state);
     }
-    let home = dirs::home_dir()?;
+    let home = std::env::home_dir()?;
     let conv_id = conversation_id?;
     transcript_stop_state(&brain_transcript_path(&home, conv_id))
 }

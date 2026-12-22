@@ -23,7 +23,6 @@ tokio.workspace = true
 dirs.workspace = true
 tracing.workspace = true
 which = "7"
-shellexpand = "3"
 regex = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde_yaml = "0.9"

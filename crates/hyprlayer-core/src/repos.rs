@@ -6,9 +6,24 @@ use serde::{Deserialize, Serialize};
 use crate::error::{CoreError, Result};
 use crate::process::Exec;
 
-pub fn expand_user_path(raw: &str, home: Option<&Path>) -> PathBuf {
-    let expanded = shellexpand::tilde_with_context(raw, || home.and_then(Path::to_str));
-    PathBuf::from(expanded.as_ref())
+/// WHY: `Path::join` replaces the path with a part that has a prefix (`~/D:x` on Windows), dropping the home.
+pub fn expand_user_path(raw: &str, home: Option<&Path>) -> Result<PathBuf> {
+    let rest = raw
+        .strip_prefix('~')
+        .filter(|rest| rest.is_empty() || rest.starts_with(std::path::is_separator));
+    match (rest, home) {
+        (Some(rest), Some(home)) => rest
+            .split(std::path::is_separator)
+            .filter(|part| !part.is_empty())
+            .try_fold(home.to_path_buf(), |path, part| {
+                let joined = path.join(part);
+                joined.starts_with(&path).then_some(joined)
+            })
+            .ok_or_else(|| CoreError::PathLeavesHome {
+                path: raw.to_string(),
+            }),
+        _ => Ok(PathBuf::from(raw)),
+    }
 }
 
 pub fn repo_name_from_url(source: &str) -> Option<String> {

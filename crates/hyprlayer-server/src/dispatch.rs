@@ -1008,10 +1008,11 @@ impl Dispatch for Server {
             },
             None => None,
         };
+        let home = self.runtime.home_dir().to_path_buf();
         let views = status_batch(items, move |item| {
-            effective
-                .as_ref()
-                .map(|eff| thoughts_links::check_thoughts(Path::new(&item.worktree_path), eff))
+            effective.as_ref().map(|eff| {
+                thoughts_links::check_thoughts(Path::new(&item.worktree_path), eff, &home)
+            })
         })
         .await?;
         Ok(self.adopt_head_branches(views).await)
@@ -1032,10 +1033,11 @@ impl Dispatch for Server {
                 Err(e) => tracing::warn!("no thoughts-link status for {path}: {e}"),
             }
         }
+        let home = self.runtime.home_dir().to_path_buf();
         let views = status_batch(items, move |item| {
-            effective
-                .get(&item.project_path)
-                .map(|eff| thoughts_links::check_thoughts(Path::new(&item.worktree_path), eff))
+            effective.get(&item.project_path).map(|eff| {
+                thoughts_links::check_thoughts(Path::new(&item.worktree_path), eff, &home)
+            })
         })
         .await?;
         Ok(self.adopt_head_branches(views).await)
@@ -2199,6 +2201,9 @@ impl Dispatch for Server {
     }
 
     async fn set_app_settings(&self, settings: AppSettings) -> Result<AppSettings, WireError> {
+        let before = self.runtime.settings().get().await;
+        hyprlayer_core::storage_path::check_changed(&before, &settings, self.runtime.home_dir())
+            .wire()?;
         self.runtime.settings().set(settings).await.wire()?;
         Ok(self.runtime.settings().get().await)
     }

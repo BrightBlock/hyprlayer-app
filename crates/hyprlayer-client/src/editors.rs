@@ -381,7 +381,7 @@ fn find_app_bundle(app_name: &str) -> Option<PathBuf> {
         PathBuf::from("/System/Applications"),
         PathBuf::from("/System/Applications/Utilities"),
     ];
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = std::env::home_dir() {
         roots.push(home.join("Applications"));
     }
     roots

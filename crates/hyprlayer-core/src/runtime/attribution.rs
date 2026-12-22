@@ -110,7 +110,7 @@ impl DocAttribution {
     }
 
     async fn attribute(&self, writer: DocWriter, cwd: PathBuf, paths: Vec<String>) -> Result<()> {
-        let roots = thoughts_roots(&self.config.load().await?.config);
+        let roots = thoughts_roots(&self.config.load().await?.config, self.config.home());
         if roots.is_empty() {
             return Ok(());
         }
@@ -147,7 +147,7 @@ impl DocAttribution {
     }
 
     async fn try_backfill(&self) -> Result<()> {
-        let roots = thoughts_roots(&self.config.load().await?.config);
+        let roots = thoughts_roots(&self.config.load().await?.config, self.config.home());
         // Leaves the mark alone, so history from before thoughts were set up is still attributed.
         if roots.is_empty() {
             return Ok(());

@@ -1,8 +1,10 @@
 # Runs on the Windows test host, driven over ssh by `cargo xtask e2e full` and `cargo xtask gate` (xtask/src/windows.rs):
 # the E2E legs from the working-tree tarball in $Run, in a source tree, target dir and home kept per checkout in $Work.
-# Exits 0 when every leg passed, 4 when a user -E filter matched no test anywhere, 75 when another heavy job holds the host.
+# Exits 0 when every leg passed, 4 when a user -E filter matched no test anywhere, 75 when another heavy job holds the host,
+# 76 when the disk has less than $MinFreeGB free after pruning.
 param([Parameter(Mandatory)][string]$Work, [Parameter(Mandatory)][string]$Run,
-  [Parameter(Mandatory)][string]$LegsB64, [switch]$Filtered)
+  [Parameter(Mandatory)][string]$LegsB64, [switch]$Filtered,
+  [Parameter(Mandatory)][int]$MaxAgeDays, [Parameter(Mandatory)][int]$MinFreeGB)
 $ProgressPreference = 'SilentlyContinue'
 
 function Step($msg) { Write-Host "==> $msg" }
@@ -34,6 +36,19 @@ catch { Die "another release gate or full E2E run holds $lockPath on this host (
 $lock.SetLength(0)
 $holder = [Text.Encoding]::UTF8.GetBytes("pid $PID, since $((Get-Date).ToUniversalTime().ToString('o')), in $Work`n")
 $lock.Write($holder, 0, $holder.Length); $lock.Flush()
+
+Step 'Pruning the E2E dirs of gone checkouts and idle ones'
+try {
+  & (Join-Path $Run 'prune-e2e.ps1') -Root (Split-Path $Work) -KeepFile (Join-Path $Run 'keep.txt') `
+    -MaxAgeDays $MaxAgeDays -Current (Split-Path -Leaf $Work)
+  if ($LASTEXITCODE) { Step "prune exited $($LASTEXITCODE), going on" }
+} catch { Step "prune failed: $_ (going on)" }
+$drive = (Split-Path -Qualifier $Work).TrimEnd(':')
+$free = (Get-PSDrive $drive).Free
+if ($free -lt [int64]$MinFreeGB * 1GB) {
+  Die ("{0}: has {1:N1} GB free, under the {2} GB a run needs: remove what else fills it, list the E2E dirs with ``cargo xtask e2e prune-windows --list``, or lower HYPRLAYER_E2E_WINDOWS_MIN_FREE_GB" -f $drive, ($free / 1GB), $MinFreeGB) 76
+}
+Step ("{0}: has {1:N1} GB free" -f $drive, ($free / 1GB))
 
 $src = Join-Path $Work 'src'
 $incoming = Join-Path $Run 'src'

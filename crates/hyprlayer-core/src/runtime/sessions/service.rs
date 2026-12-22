@@ -1396,7 +1396,11 @@ impl SessionService<'_> {
             .as_ref()
             .ok_or(CoreError::ThoughtsNotConfigured)?;
         let effective = thoughts.effective_config_for(project_path);
-        Ok(effective.backend.thoughts_root().into_iter().collect())
+        Ok(effective
+            .backend
+            .thoughts_root(&self.runtime.environment.home_dir)
+            .into_iter()
+            .collect())
     }
 
     async fn memory_instructions(&self, workstream_id: &str) -> Option<String> {

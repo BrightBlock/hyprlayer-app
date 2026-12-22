@@ -13,6 +13,7 @@ mod codex_driver_smoke;
 mod connection_backpressure;
 mod context_resets;
 mod discover_gh_sign_in;
+mod doc_ids_respelled;
 mod doc_round_trip;
 mod doc_status_lifecycle;
 mod failed_start;

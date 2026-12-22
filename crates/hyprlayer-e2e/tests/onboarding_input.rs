@@ -1,6 +1,7 @@
 //! Onboarding input that would resolve against the daemon's working directory
 //! is refused before anything is written.
-#![cfg(unix)] // windows: its `~` input reaches the hyprlayer CLI, which expands it to the real profile, not `USERPROFILE`
+
+use std::path::Path;
 
 use hyprlayer_core::runtime::projects::ThoughtsSource;
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, json};
@@ -9,6 +10,16 @@ use hyprlayer_e2e::{Journey, Request, Sandbox, Server, json};
 async fn onboarding_refuses_input_that_escapes_the_profile() {
     let sandbox = Sandbox::new();
     let seed = sandbox.fixture_repo("seed-thoughts", &[("README.md", "# thoughts\n")]);
+    let drive = drive_letter(&sandbox);
+    let settings_path = sandbox.app_config.join("settings.json");
+    let mut settings = sandbox.read_json(&settings_path);
+    settings["worktreeRoot"] = json!(format!("~/{drive}:wt"));
+    settings["reposRoot"] = json!(format!("~/{drive}:repos"));
+    std::fs::write(
+        &settings_path,
+        serde_json::to_vec_pretty(&settings).expect("encode settings"),
+    )
+    .expect("seed drive-shaped storage paths");
     let mut j = Journey::new("onboarding_input", &sandbox);
     let server = Server::start(&sandbox).await;
     let client = server.client();
@@ -85,6 +96,29 @@ async fn onboarding_refuses_input_that_escapes_the_profile() {
         );
     }
 
+    j.step("a ~ storage path never leaves the home");
+    let worktrees = client.worktree_root().await.expect("worktree_root");
+    let repos = client
+        .get_bootstrap()
+        .await
+        .expect("get_bootstrap")
+        .default_repos_root;
+    let full = |path: &str| Path::new(path).is_absolute();
+    j.guard(
+        "a drive-shaped part after ~ never makes a relative worktree or clone root",
+        full(&worktrees) && full(&repos),
+        json!({ "worktreeRootFull": full(&worktrees), "reposRootFull": full(&repos) }),
+    );
+    let mut moved = client.get_app_settings().await.expect("get_app_settings");
+    moved.worktree_root = Some(format!("~/{drive}:moved"));
+    let saved = client.set_app_settings(moved).await;
+    let refused = saved.as_ref().is_err_and(|e| e.code == "invalid_path");
+    j.guard(
+        "saving one is refused with invalid_path where it would leave the home (Windows)",
+        refused == cfg!(windows),
+        json!({ "refusedWhereItLeavesHome": refused == cfg!(windows) }),
+    );
+
     j.step("leave no trace");
     let cwd_after = sandbox.listing(&sandbox.cwd);
     j.guard(
@@ -138,4 +172,15 @@ async fn onboarding_refuses_input_that_escapes_the_profile() {
     );
 
     j.finish();
+}
+
+/// WHY: on Windows `~/X:wt` with the sandbox's own drive resolves, if the home is dropped, against the daemon's cwd.
+fn drive_letter(sandbox: &Sandbox) -> char {
+    sandbox
+        .root
+        .to_string_lossy()
+        .chars()
+        .next()
+        .filter(|c| cfg!(windows) && c.is_ascii_alphabetic())
+        .unwrap_or('C')
 }

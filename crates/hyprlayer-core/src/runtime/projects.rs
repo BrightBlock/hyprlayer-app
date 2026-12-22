@@ -41,8 +41,8 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
 }
 
 /// A relative path would resolve against the daemon's working directory.
-fn thoughts_location(raw: &str) -> Result<PathBuf> {
-    let path = config::expand_path(raw.trim());
+fn thoughts_location(raw: &str, home: &Path) -> Result<PathBuf> {
+    let path = repos::expand_user_path(raw.trim(), Some(home))?;
     if path.is_absolute() {
         Ok(path)
     } else {
@@ -420,21 +420,23 @@ impl ProjectService<'_> {
         if user.trim().is_empty() {
             return Err(CoreError::BootstrapUserRequired);
         }
-        config::write_bootstrap_config(self.runtime.config.path(), &user)
+        config::write_bootstrap_config(
+            self.runtime.config.path(),
+            &user,
+            &self.runtime.environment.home_dir,
+        )
     }
 
-    async fn repos_root(&self, location: Option<&str>) -> PathBuf {
-        let home = Some(self.runtime.environment.home_dir.as_path());
-        if let Some(l) = location.map(str::trim).filter(|l| !l.is_empty()) {
-            return repos::expand_user_path(l, home);
-        }
-        self.runtime
-            .settings
-            .get()
-            .await
-            .repos_root
-            .map(|r| repos::expand_user_path(&r, home))
-            .unwrap_or_else(|| self.runtime.paths.default_repos_root.clone())
+    async fn repos_root(&self, location: Option<&str>) -> Result<PathBuf> {
+        let home = self.runtime.environment.home_dir.as_path();
+        let chosen = match location.map(str::trim).filter(|l| !l.is_empty()) {
+            Some(l) => Some(l.to_string()),
+            None => (self.runtime.settings.get().await.repos_root).filter(|r| !r.trim().is_empty()),
+        };
+        chosen.map_or_else(
+            || Ok(self.runtime.paths.default_repos_root.clone()),
+            |raw| crate::storage_path::full_path(&raw, home),
+        )
     }
 
     async fn list_enriched(&self) -> Vec<ProjectView> {
@@ -516,7 +518,7 @@ impl ProjectService<'_> {
         let effective = thoughts.effective_config_for(repo_path);
         effective
             .backend
-            .thoughts_root()
+            .thoughts_root(&self.runtime.environment.home_dir)
             .map(|p| p.display().to_string())
     }
 
@@ -527,7 +529,12 @@ impl ProjectService<'_> {
             projects: self.list_enriched().await,
             binaries: self.runtime.binaries.status_all().await,
             settings: self.runtime.settings.get().await,
-            default_repos_root: self.repos_root(None).await.display().to_string(),
+            default_repos_root: self
+                .repos_root(None)
+                .await
+                .unwrap_or_else(|_| self.runtime.paths.default_repos_root.clone())
+                .display()
+                .to_string(),
         })
     }
 
@@ -806,7 +813,7 @@ impl ProjectService<'_> {
     ) -> Result<ProjectView> {
         let git = self.runtime.binaries.require(BinaryKind::Git).await?;
 
-        let dest = self.repos_root(location).await.join(name);
+        let dest = self.repos_root(location).await?.join(name);
         if dest.exists() {
             return Err(CoreError::RepoAlreadyExists {
                 path: dest,
@@ -983,7 +990,7 @@ impl ProjectService<'_> {
 
         let git = self.runtime.binaries.require(BinaryKind::Git).await?;
 
-        let dest = self.repos_root(location.as_deref()).await.join(&name);
+        let dest = self.repos_root(location.as_deref()).await?.join(&name);
         let branch = branch
             .as_deref()
             .map(str::trim)
@@ -1297,10 +1304,11 @@ impl ProjectService<'_> {
             Err(CoreError::ConfigMissing { .. }) => None,
             Err(e) => return Err(e),
         };
+        let home = self.runtime.environment.home_dir.clone();
         blocking(move || {
             Ok(match thoughts {
-                Some(t) => list_profiles(&t),
-                None => vec![bootstrap_default_profile()],
+                Some(t) => list_profiles(&t, &home),
+                None => vec![bootstrap_default_profile(&home)],
             })
         })
         .await
@@ -1332,7 +1340,7 @@ impl ProjectService<'_> {
             .map(String::from)
             .unwrap_or_else(|| format!("~/{name}-thoughts"));
 
-        let root = config::expand_path(&repo);
+        let root = repos::expand_user_path(&repo, Some(&self.runtime.environment.home_dir))?;
         if matches!(
             classify_root(&root, DEFAULT_REPOS_DIR, DEFAULT_GLOBAL_DIR),
             RootState::Scaffoldable | RootState::Adoptable
@@ -1363,7 +1371,13 @@ impl ProjectService<'_> {
             .map(Path::to_path_buf)
             .unwrap_or_else(std::env::temp_dir);
         HyprCli::new(&self.runtime.binaries)
-            .thoughts_profile_create(&cwd, &name, &repo, DEFAULT_REPOS_DIR, DEFAULT_GLOBAL_DIR)
+            .thoughts_profile_create(
+                &cwd,
+                &name,
+                &root.to_string_lossy(),
+                DEFAULT_REPOS_DIR,
+                DEFAULT_GLOBAL_DIR,
+            )
             .await?;
 
         self.runtime.config.invalidate().await;
@@ -1374,7 +1388,8 @@ impl ProjectService<'_> {
             .thoughts
             .clone()
             .ok_or(CoreError::ThoughtsNotConfigured)?;
-        blocking(move || Ok(get_profile(&thoughts, &name)))
+        let home = self.runtime.environment.home_dir.clone();
+        blocking(move || Ok(get_profile(&thoughts, &name, &home)))
             .await?
             .ok_or_else(|| {
                 CoreError::Io(std::io::Error::other(
@@ -1468,7 +1483,10 @@ impl ProjectService<'_> {
 
         let mut checks = Vec::new();
 
-        if let Some(root) = effective.backend.thoughts_root() {
+        if let Some(root) = effective
+            .backend
+            .thoughts_root(&self.runtime.environment.home_dir)
+        {
             let exists = root.is_dir();
             checks.push(BackendHealthCheck {
                 id: "thoughts.root".into(),
@@ -1481,7 +1499,11 @@ impl ProjectService<'_> {
 
         let repo = Path::new(path);
         let repo_thoughts = repo.join(crate::worktree::THOUGHTS_DIR);
-        let broken = thoughts_links::broken_thoughts_links(repo, &effective);
+        let broken = thoughts_links::broken_thoughts_links(
+            repo,
+            &effective,
+            &self.runtime.environment.home_dir,
+        );
         let links_ok = broken.is_empty();
         checks.push(BackendHealthCheck {
             id: "thoughts.symlinks".into(),
@@ -1562,7 +1584,7 @@ impl ProjectService<'_> {
         let resolved: PathBuf = match &source {
             ThoughtsSource::Clone { url, location } => {
                 let dest = match location.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
-                    Some(loc) => thoughts_location(loc)?,
+                    Some(loc) => thoughts_location(loc, &self.runtime.environment.home_dir)?,
                     None => self.runtime.environment.home_dir.join("thoughts"),
                 };
                 let git = self.runtime.binaries.require(BinaryKind::Git).await?;
@@ -1570,7 +1592,7 @@ impl ProjectService<'_> {
                 dest
             }
             ThoughtsSource::Disk { path } => {
-                let p = thoughts_location(path)?;
+                let p = thoughts_location(path, &self.runtime.environment.home_dir)?;
                 if !repos::is_git_repo(&p) {
                     return Err(CoreError::NotAGitRepo {
                         path: p.display().to_string(),
@@ -1579,7 +1601,7 @@ impl ProjectService<'_> {
                 p
             }
             ThoughtsSource::Create { path } => {
-                let p = thoughts_location(path)?;
+                let p = thoughts_location(path, &self.runtime.environment.home_dir)?;
                 let git = self.runtime.binaries.require(BinaryKind::Git).await?;
                 thoughts_repo::scaffold(
                     &git,
@@ -1607,7 +1629,7 @@ impl ProjectService<'_> {
                 .config
                 .thoughts
                 .as_ref()
-                .and_then(|t| t.backend.thoughts_root())
+                .and_then(|t| t.backend.thoughts_root(&self.runtime.environment.home_dir))
                 .is_some_and(|root| root == resolved)
         });
         if !stuck {
@@ -1645,7 +1667,13 @@ impl ProjectService<'_> {
             let Some(mapped) = effective.mapped_name.as_deref() else {
                 continue;
             };
-            if thoughts_links::broken_thoughts_links(path, &effective).is_empty() {
+            if thoughts_links::broken_thoughts_links(
+                path,
+                &effective,
+                &self.runtime.environment.home_dir,
+            )
+            .is_empty()
+            {
                 continue;
             }
             if let Err(init_err) = cli
@@ -1656,8 +1684,17 @@ impl ProjectService<'_> {
                     "thoughts re-init at {path_str} failed ({init_err}); relinking manually"
                 );
             }
-            if !thoughts_links::broken_thoughts_links(path, &effective).is_empty()
-                && let Err(e) = thoughts_links::provision_thoughts(path, &effective)
+            if !thoughts_links::broken_thoughts_links(
+                path,
+                &effective,
+                &self.runtime.environment.home_dir,
+            )
+            .is_empty()
+                && let Err(e) = thoughts_links::provision_thoughts(
+                    path,
+                    &effective,
+                    &self.runtime.environment.home_dir,
+                )
             {
                 tracing::warn!("manual relink at {path_str} failed: {e}");
             }

@@ -11,7 +11,7 @@ pub struct ThoughtsRoot {
     pub profile: Option<String>,
 }
 
-pub fn thoughts_roots(config: &HyprlayerConfig) -> Vec<ThoughtsRoot> {
+pub fn thoughts_roots(config: &HyprlayerConfig, home: &Path) -> Vec<ThoughtsRoot> {
     let Some(thoughts) = config.thoughts.as_ref() else {
         return Vec::new();
     };
@@ -25,23 +25,26 @@ pub fn thoughts_roots(config: &HyprlayerConfig) -> Vec<ThoughtsRoot> {
         }
     };
 
-    push(root_for(&thoughts.backend, None), &mut roots);
+    push(root_for(&thoughts.backend, None, home), &mut roots);
 
     let mut names: Vec<&String> = thoughts.profiles.keys().collect();
     names.sort();
     for name in names {
         let profile = &thoughts.profiles[name];
-        push(root_for(&profile.backend, Some(name.clone())), &mut roots);
+        push(
+            root_for(&profile.backend, Some(name.clone()), home),
+            &mut roots,
+        );
     }
 
     roots
 }
 
-fn root_for(backend: &BackendConfig, profile: Option<String>) -> Option<ThoughtsRoot> {
+fn root_for(backend: &BackendConfig, profile: Option<String>, home: &Path) -> Option<ThoughtsRoot> {
     if !backend.kind().uses_filesystem() {
         return None;
     }
-    let root = backend.thoughts_root()?;
+    let root = backend.thoughts_root(home)?;
     let (repos_dir, global_dir) = match backend {
         BackendConfig::Git(g) => (g.repos_dir.as_str(), g.global_dir.as_str()),
         BackendConfig::Obsidian(o) => (o.repos_dir.as_str(), o.global_dir.as_str()),
@@ -81,6 +84,12 @@ pub(crate) fn canon_roots(roots: &[ThoughtsRoot]) -> Vec<RootCanon> {
         .collect()
 }
 
+// WHY: the index spells an id as its root plus one platform separator per part; the input's own spelling differs.
+fn under(root: &Path, rel: &Path) -> PathBuf {
+    rel.components()
+        .fold(root.to_path_buf(), |path, part| path.join(part))
+}
+
 pub(crate) fn rebase_onto_roots<'a>(
     roots: &'a [RootCanon],
     path: &Path,
@@ -92,16 +101,20 @@ pub(crate) fn rebase_onto_roots<'a>(
         }
     };
     for w in roots {
-        if path.starts_with(&w.root.root) {
+        if let Ok(rel) = path.strip_prefix(&w.root.root) {
             consider(
                 &w.root,
-                path.to_path_buf(),
+                under(&w.root.root, rel),
                 w.root.root.components().count(),
             );
         } else if let Some(canon) = &w.canon
             && let Ok(rel) = path.strip_prefix(canon)
         {
-            consider(&w.root, w.root.root.join(rel), canon.components().count());
+            consider(
+                &w.root,
+                under(&w.root.root, rel),
+                canon.components().count(),
+            );
         }
     }
     best.map(|(root, local, _)| (root, local))

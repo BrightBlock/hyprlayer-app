@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, Result};
@@ -16,28 +18,29 @@ pub struct ThoughtsProfile {
     pub folders_error: Option<String>,
 }
 
-pub fn list_profiles(thoughts: &ThoughtsConfig) -> Vec<ThoughtsProfile> {
-    let mut out = vec![profile_entry(None, &thoughts.backend)];
+pub fn list_profiles(thoughts: &ThoughtsConfig, home: &Path) -> Vec<ThoughtsProfile> {
+    let mut out = vec![profile_entry(None, &thoughts.backend, home)];
     let mut names: Vec<&String> = thoughts.profiles.keys().collect();
     names.sort();
     out.extend(
         names
             .into_iter()
-            .map(|n| profile_entry(Some(n.clone()), &thoughts.profiles[n].backend)),
+            .map(|n| profile_entry(Some(n.clone()), &thoughts.profiles[n].backend, home)),
     );
     out
 }
 
-pub fn bootstrap_default_profile() -> ThoughtsProfile {
+pub fn bootstrap_default_profile(home: &Path) -> ThoughtsProfile {
     profile_entry(
         None,
         &BackendConfig::Git(GitConfig::standard(DEFAULT_THOUGHTS_REPO)),
+        home,
     )
 }
 
-fn profile_entry(name: Option<String>, backend: &BackendConfig) -> ThoughtsProfile {
+fn profile_entry(name: Option<String>, backend: &BackendConfig, home: &Path) -> ThoughtsProfile {
     let dirs = backend.tree_dirs();
-    let (folders, folders_error) = existing_folders(backend);
+    let (folders, folders_error) = existing_folders(backend, home);
     ThoughtsProfile {
         name,
         backend_kind: backend.kind().as_str().to_string(),
@@ -62,8 +65,9 @@ fn display_root(backend: &BackendConfig) -> Option<String> {
     }
 }
 
-fn existing_folders(backend: &BackendConfig) -> (Vec<String>, Option<String>) {
-    let (Some(root), Some((repos_dir, _))) = (backend.thoughts_root(), backend.tree_dirs()) else {
+fn existing_folders(backend: &BackendConfig, home: &Path) -> (Vec<String>, Option<String>) {
+    let (Some(root), Some((repos_dir, _))) = (backend.thoughts_root(home), backend.tree_dirs())
+    else {
         return (Vec::new(), None);
     };
     if repos_dir.is_empty() {
@@ -85,11 +89,11 @@ fn existing_folders(backend: &BackendConfig) -> (Vec<String>, Option<String>) {
     (folders, None)
 }
 
-pub fn get_profile(thoughts: &ThoughtsConfig, name: &str) -> Option<ThoughtsProfile> {
+pub fn get_profile(thoughts: &ThoughtsConfig, name: &str, home: &Path) -> Option<ThoughtsProfile> {
     thoughts
         .profiles
         .get(name)
-        .map(|p| profile_entry(Some(name.to_string()), &p.backend))
+        .map(|p| profile_entry(Some(name.to_string()), &p.backend, home))
 }
 
 pub fn validate_profile_name(name: &str) -> Result<()> {

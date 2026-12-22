@@ -28,7 +28,7 @@ async fn records_dir(config: &ConfigService, project_path: &str) -> Option<PathB
         .thoughts
         .as_ref()?
         .effective_config_for(project_path);
-    let root = effective.backend.thoughts_root()?;
+    let root = effective.backend.thoughts_root(config.home())?;
     let (repos_dir, _) = effective.backend.tree_dirs()?;
     Some(pr_record::records_dir(
         &root,
@@ -149,7 +149,7 @@ pub(crate) async fn activate_plans(
     let Ok(loaded) = config.load().await else {
         return;
     };
-    let roots = thoughts_roots(&loaded.config);
+    let roots = thoughts_roots(&loaded.config, config.home());
     if roots.is_empty() {
         return;
     }

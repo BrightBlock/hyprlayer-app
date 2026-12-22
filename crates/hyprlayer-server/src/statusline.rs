@@ -187,7 +187,7 @@ fn user_command_claude(payload: Option<&Value>) -> Option<String> {
     let user = std::env::var_os("CLAUDE_CONFIG_DIR")
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|home| home.join(".claude")));
+        .or_else(|| std::env::home_dir().map(|home| home.join(".claude")));
     let files = project
         .iter()
         .flat_map(|dir| [dir.join("settings.local.json"), dir.join("settings.json")])
@@ -212,7 +212,7 @@ fn user_command_claude(payload: Option<&Value>) -> Option<String> {
 
 /// Antigravity's own `~/.gemini/antigravity-cli/settings.json` `statusLine.command`, when enabled.
 fn user_command_antigravity() -> Option<String> {
-    let home = dirs::home_dir()?;
+    let home = std::env::home_dir()?;
     let file = home
         .join(".gemini")
         .join("antigravity-cli")

@@ -5,7 +5,6 @@
 //!
 //! The harnesses are `agent_stub`'s PTY claude and codex, which run exactly the hook commands
 //! their argv and settings name; nothing here covers the real binaries.
-#![cfg(unix)] // windows: binds its hung server with `std::os::unix::net::UnixListener`, and its PTY hooks fail under ConPTY in the Dec 20 audit
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -60,9 +59,10 @@ async fn pty_hook_signals() {
     std::fs::write(&user_settings, "{}\n").expect("write the user's settings");
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let mut j = Journey::new("pty_hook_signals", &sandbox);
-    let ctl = std::fs::canonicalize(hyprlayer_e2e::server_binary()).expect("the server binary");
+    let ctl = dunce::canonicalize(hyprlayer_e2e::server_binary()).expect("the server binary");
     j.alias(ctl.display().to_string(), "$CTL");
     j.alias(hyprlayer_e2e::server_binary().display().to_string(), "$CTL");
+    j.alias(ctl.display().to_string().replace('\\', "/"), "$CTL");
     let launch_root = sandbox.app_data.join("agent-control").join("launch");
 
     let server = Server::start(&sandbox).await;
@@ -123,7 +123,7 @@ async fn pty_hook_signals() {
         json!({ "hooked": launched.hooked, "argv": argv, "launchDirLive": launch_dir_live }),
     );
     let settings = sandbox.read_json(&log.join("settings.json"));
-    let quoted = format!("'{}'", ctl.display());
+    let quoted = format!("'{}'", ctl.display().to_string().replace('\\', "/"));
     let hooks: Vec<(String, bool)> = settings["hooks"]
         .as_object()
         .map(|hooks| {
@@ -187,7 +187,7 @@ async fn pty_hook_signals() {
         mcp_ok,
         json!({ "command": server_entry["command"], "args": server_entry["args"], "env": mcp_env }),
     );
-    let ctl_env = std::fs::canonicalize(env_var(&env, "HYPRLAYER_CTL")).ok();
+    let ctl_env = dunce::canonicalize(env_var(&env, "HYPRLAYER_CTL")).ok();
     let env_ok = env_var(&env, "HYPRLAYER_TERMINAL_ID") == term
         && env_var(&env, "HYPRLAYER_WORKSTREAM_ID") == ws
         && env_var(&env, "HYPRLAYER_SOCKET") == sandbox.socket().display().to_string()
@@ -836,8 +836,9 @@ async fn pty_hook_signals() {
         }),
     );
     // Accepts connections at the kernel and never answers: a hung server.
-    let hung_path = sandbox.root.join("tmp").join("hung.sock");
-    let _hung = std::os::unix::net::UnixListener::bind(&hung_path).expect("bind a hung socket");
+    let _hung = hyprlayer_e2e::wire::Listener::bind(&sandbox.root.join("tmp"), "hung")
+        .expect("bind a hung socket");
+    let hung_path = _hung.path().to_path_buf();
     let hung_env = vec![
         ("HYPRLAYER_AGENT_TOKEN".to_string(), token.clone()),
         (
@@ -938,11 +939,12 @@ async fn claude_worktree_create() {
     let (exit, foo) = created(&hooks, "foo");
     let rows = active().await;
     let row = rows.iter().find(|w| w.worktree_path == foo);
-    let moved_in = lines(&hooks).contains(&format!("cwd {foo}"));
+    // WHY: the move lands after the create's line, and Windows spawns the stub's shell steps slowly.
+    let moved_in = eventually(IO, || lines(&hooks).contains(&format!("cwd {foo}"))).await;
     j.guard(
         "the hook prints the workstream's worktree, on its claude branch, nested under the lead, and claude moves in",
         exit == "0"
-            && foo.ends_with("/worktrees/demo/foo")
+            && Path::new(&foo).ends_with("worktrees/demo/foo")
             && row.is_some_and(|w| {
                 w.title == "foo"
                     && w.branch == "hyprlayer/claude/foo"
@@ -998,7 +1000,10 @@ async fn claude_worktree_create() {
     let branch = sandbox.branch_exists(&other, "worktree-bar");
     j.guard(
         "the fallback is `<other>/.claude/worktrees/bar` on `worktree-bar`, with no workstream",
-        exit == "0" && bar.ends_with("/other/.claude/worktrees/bar") && branch && after == before,
+        exit == "0"
+            && Path::new(&bar).ends_with("other/.claude/worktrees/bar")
+            && branch
+            && after == before,
         json!({ "exit": exit, "path": bar, "branch": branch, "workstreamsAdded": after - before }),
     );
 
@@ -1021,7 +1026,7 @@ async fn claude_worktree_create() {
     j.guard(
         "the create lands at `foo-2` on `claude/foo-2`: the archived row keeps slug `foo` and its branch",
         exit == "0"
-            && recreated.ends_with("/worktrees/demo/foo-2")
+            && Path::new(&recreated).ends_with("worktrees/demo/foo-2")
             && row
                 .as_ref()
                 .is_some_and(|w| w.id != old.id && w.branch == "hyprlayer/claude/foo-2"),
@@ -1162,7 +1167,9 @@ async fn claude_worktree_create() {
     let after = active().await.len();
     j.guard(
         "the hook prints `<cwd>/.claude/worktrees/foo` and no workstream is added",
-        exit == "0" && native == format!("{lead_tree}/.claude/worktrees/foo") && after == before,
+        exit == "0"
+            && Path::new(&native) == Path::new(&lead_tree).join(".claude/worktrees/foo")
+            && after == before,
         json!({ "exit": exit, "path": native, "workstreamsAdded": after - before }),
     );
     fire("WorktreeRemove", "worktree-remove".into()).await;
@@ -1179,7 +1186,10 @@ async fn claude_worktree_create() {
     j.step("with the server gone, the hook still makes a worktree at once");
     let token = env_var(&agent_env(&sandbox, &term), "HYPRLAYER_AGENT_TOKEN").to_string();
     server.shutdown(&c).await;
+    // WHY: with no PATH, Windows finds no git, where Unix falls back to /usr/bin.
+    let path_var = std::env::var("PATH").unwrap_or_default();
     let dead_env = vec![
+        ("PATH".to_string(), path_var),
         ("HYPRLAYER_AGENT_TOKEN".to_string(), token),
         (
             "HYPRLAYER_SOCKET".to_string(),
@@ -1197,7 +1207,7 @@ async fn claude_worktree_create() {
     j.guard(
         "it prints `<repo>/.claude/worktrees/dead` and exits 0 in under a second",
         dead.code == Some(0)
-            && path.ends_with("/demo/.claude/worktrees/dead")
+            && Path::new(path).ends_with("demo/.claude/worktrees/dead")
             && Path::new(path).is_dir()
             && dead.elapsed < Duration::from_secs(1),
         json!({

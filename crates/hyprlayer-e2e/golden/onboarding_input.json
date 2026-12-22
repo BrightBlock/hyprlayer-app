@@ -66,6 +66,26 @@
       "guards": [
         {
           "evidence": {
+            "reposRootFull": true,
+            "worktreeRootFull": true
+          },
+          "guard": "a drive-shaped part after ~ never makes a relative worktree or clone root",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "refusedWhereItLeavesHome": true
+          },
+          "guard": "saving one is refused with invalid_path where it would leave the home (Windows)",
+          "ok": true
+        }
+      ],
+      "step": "a ~ storage path never leaves the home"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "after": {
               ".git": null
             },

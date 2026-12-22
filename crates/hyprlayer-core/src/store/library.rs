@@ -113,6 +113,94 @@ impl Db {
         })
     }
 
+    pub fn stored_doc_ids(&self) -> Result<Vec<String>> {
+        self.with(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT doc_id FROM doc_reads UNION SELECT doc_id FROM doc_agents
+                 UNION SELECT doc_path FROM workstream_docs",
+            )?;
+            let ids = stmt.query_map([], |row| row.get(0))?;
+            ids.collect()
+        })
+    }
+
+    /// WHY: where both ids hold a row, keep the newer read, the wider attribution span, the attached row.
+    pub fn rekey_docs(&self, moves: &[(String, String)]) -> Result<()> {
+        self.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            for (old, new) in moves {
+                tx.execute(
+                    "INSERT INTO doc_reads (doc_id, read_mtime_ms, read_hash, read_size, unread, updated_at)
+                     SELECT ?2, read_mtime_ms, read_hash, read_size, unread, updated_at
+                       FROM doc_reads WHERE doc_id = ?1
+                     ON CONFLICT(doc_id) DO UPDATE SET
+                         read_mtime_ms = excluded.read_mtime_ms, read_hash = excluded.read_hash,
+                         read_size = excluded.read_size, unread = excluded.unread,
+                         updated_at = excluded.updated_at
+                     WHERE excluded.updated_at > doc_reads.updated_at",
+                    params![old, new],
+                )?;
+                tx.execute(
+                    "INSERT INTO doc_agents (doc_id, session_id, harness, workstream_id, first_at, last_at)
+                     SELECT ?2, session_id, harness, workstream_id, first_at, last_at
+                       FROM doc_agents WHERE doc_id = ?1
+                     ON CONFLICT(doc_id, session_id) DO UPDATE SET
+                         first_at = min(first_at, excluded.first_at),
+                         last_at = max(last_at, excluded.last_at)",
+                    params![old, new],
+                )?;
+                tx.execute(
+                    "INSERT OR IGNORE INTO workstream_docs (workstream_id, doc_path, role)
+                     SELECT workstream_id, ?2, role FROM workstream_docs WHERE doc_path = ?1",
+                    params![old, new],
+                )?;
+                for table in [
+                    "DELETE FROM doc_reads WHERE doc_id = ?1",
+                    "DELETE FROM doc_agents WHERE doc_id = ?1",
+                    "DELETE FROM workstream_docs WHERE doc_path = ?1",
+                ] {
+                    tx.execute(table, params![old])?;
+                }
+            }
+            tx.commit()
+        })
+    }
+
+    pub fn read_baseline_roots(&self) -> Result<Vec<String>> {
+        self.with(|conn| {
+            let mut stmt = conn.prepare("SELECT key FROM library_state")?;
+            let keys = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            keys.filter_map(|key| match key {
+                Ok(key) => key
+                    .strip_prefix(BASELINE_KEY)
+                    .map(|root| Ok(root.to_string())),
+                Err(e) => Some(Err(e)),
+            })
+            .collect()
+        })
+    }
+
+    /// WHY: with both spellings stamped, keep the earlier stamp, as `ensure_read_baseline` would have.
+    pub fn rekey_read_baselines(&self, moves: &[(String, String)]) -> Result<()> {
+        self.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            for (old, new) in moves {
+                let (old, new) = (
+                    format!("{BASELINE_KEY}{old}"),
+                    format!("{BASELINE_KEY}{new}"),
+                );
+                tx.execute(
+                    "INSERT INTO library_state (key, value)
+                     SELECT ?2, value FROM library_state WHERE key = ?1
+                     ON CONFLICT(key) DO UPDATE SET value = min(value, excluded.value)",
+                    params![old, new],
+                )?;
+                tx.execute("DELETE FROM library_state WHERE key = ?1", params![old])?;
+            }
+            tx.commit()
+        })
+    }
+
     /// The first stamp wins, so a root's corpus reads as seen from its first scan on.
     pub fn ensure_read_baseline(&self, root_path: &str, at_ms: f64) -> Result<()> {
         self.with(|conn| {

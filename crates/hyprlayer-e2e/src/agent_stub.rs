@@ -74,6 +74,11 @@ const MCP_REPLY: Duration = Duration::from_secs(30);
 /// logged as `<screen> <hex>` to `keys.log`; a digit, an Enter in a picker or a Tab in the slider
 /// goes to `traps.log` too, as it would save a claude default. `tui.log` records the switch path.
 pub const PTY_CLAUDE: &str = r#"#!/bin/sh
+# Git's sh on Windows keeps $PWD as /c/...; claude, codex and Antigravity there name C:\...
+here() { w=$(pwd -W 2>/dev/null) && printf '%s\n' "$w" | tr / '\\' || pwd; }
+here_json() { here | sed 's/\\/\\\\/g'; }
+# bash's cd reads C:\... as a relative path.
+posix_path() { if command -v cygpath >/dev/null 2>&1; then cygpath -u "$1"; else printf '%s\n' "$1"; fi; }
 base="$(dirname "$0")/../agent-control"
 sid=""; settings=""; mcp=""; prev=""
 tui=""; dialog=""; ignore_allow=""; silent=""; narrow=""; v330=""; trust=""; again=""
@@ -147,7 +152,7 @@ worktree_create() {
   [ -n "$cmd" ] || return 0
   secs=$(sed -n 's/.*"command":"[^"]*hook claude WorktreeCreate","timeout":\([0-9]*\).*/\1/p' "$settings")
   out="$dir/worktree-$1.out"
-  ev WorktreeCreate ",\"cwd\":\"$PWD\",\"name\":\"$1\"" | sh -c "$cmd" > "$out" 2>/dev/null &
+  ev WorktreeCreate ",\"cwd\":\"$(here_json)\",\"name\":\"$1\"" | sh -c "$cmd" > "$out" 2>/dev/null &
   pid=$!
   # Off the PTY, so a sleeping watchdog never holds the terminal open.
   ( sleep "${secs:-600}"; kill "$pid" ) </dev/null >/dev/null 2>&1 &
@@ -176,7 +181,7 @@ statusline() {
     ctx='{"total_input_tokens":0,"total_output_tokens":0,"context_window_size":1000000,"current_usage":null,"used_percentage":null,"remaining_percentage":null}'
   fi
   printf '{"session_id":"%s","cwd":"%s","model":{"id":"%s","display_name":"Stub"},"workspace":{"current_dir":"%s","project_dir":"%s","added_dirs":[]},"version":"2.1.322","effort":{"level":"%s"},"context_window":%s,"exceeds_200k_tokens":false}' \
-    "$sid" "$PWD" "$model" "$PWD" "$PWD" "$effort" "$ctx" | sh -c "$cmd" > "$dir/statusline.out" 2>/dev/null
+    "$sid" "$(here_json)" "$model" "$(here_json)" "$(here_json)" "$effort" "$ctx" | sh -c "$cmd" > "$dir/statusline.out" 2>/dev/null
   printf 'StatusLine exit=%s\n' "$?" >> "$dir/statusline.log"
 }
 run_line() {
@@ -194,29 +199,30 @@ run_line() {
       path=${1#write }
       mkdir -p "$(dirname "$path")"
       printf '# Written by a PTY agent\n' > "$path"
-      hook PostToolUse "$(ev PostToolUse ",\"cwd\":\"$PWD\",\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$path\"},\"tool_response\":{}")" ;;
+      hook PostToolUse "$(ev PostToolUse ",\"cwd\":\"$(here_json)\",\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$path\"},\"tool_response\":{}")" ;;
     shell\ *)
       set -- ${1#shell }
       mkdir -p "$(dirname "$1")"
       dated=""; [ -n "$3" ] && dated="date: $3\n"
       printf -- "---\ntype: plan\nstatus: draft\n${dated}branch: %s\n---\n\n# Written through a shell redirect\n" "$2" > "$1" ;;
-    cd\ *) cd "${1#cd }" ;;
+    cd\ *) cd "$(posix_path "${1#cd }")" ;;
     stream) i=0; while [ "$i" -lt 30 ]; do printf 'line %s\n' "$i"; sleep 0.1; i=$((i+1)); done ;;
     worktree-remove)
-      wt="$PWD"
+      wt=$(here_json)
       cd "$home"
-      hook WorktreeRemove "$(ev WorktreeRemove ",\"cwd\":\"$PWD\",\"worktree_path\":\"$wt\"")" ;;
+      hook WorktreeRemove "$(ev WorktreeRemove ",\"cwd\":\"$(here_json)\",\"worktree_path\":\"$wt\"")" ;;
     subagent-stop\ *)
       set -- ${1#subagent-stop }
       wt=$(tail -n 1 "$dir/worktree-agent-$1.out" 2>/dev/null)
       [ "$2" = dirty ] && [ -n "$wt" ] && printf 'changed\n' > "$wt/changed.txt"
-      hook SubagentStop "$(ev SubagentStop ",\"agent_id\":\"$1\",\"agent_type\":\"general-purpose\",\"cwd\":\"$wt\"")" ;;
+      wt_json=$(printf '%s' "$wt" | sed 's/\\/\\\\/g')
+      hook SubagentStop "$(ev SubagentStop ",\"agent_id\":\"$1\",\"agent_type\":\"general-purpose\",\"cwd\":\"$wt_json\"")" ;;
     worktree\ *)
       set -- ${1#worktree }
       for name in "$@"; do worktree_create "$name" & done
       wait
-      if [ $# -eq 1 ] && cd "$(tail -n 1 "$dir/worktree-$1.out")" 2>/dev/null; then
-        printf 'cwd %s\n' "$PWD" >> "$dir/hooks.log"
+      if [ $# -eq 1 ] && cd "$(posix_path "$(tail -n 1 "$dir/worktree-$1.out")")" 2>/dev/null; then
+        printf 'cwd %s\n' "$(here)" >> "$dir/hooks.log"
       fi ;;
     "$esc[Z") mode=$(( (mode + 1) % 4 )); moded=1; statusline ;;
     switch)
@@ -260,7 +266,7 @@ if [ -n "$trust" ]; then
   trust_screen() {
     no="  "; ok="  "
     if [ -n "$yes" ]; then ok="\342\235\257 "; else no="\342\235\257 "; fi
-    printf "\033[2J\033[H Accessing workspace:\n\n %s\n\n Quick safety check: Is this a project you created or one you trust?\n\n $no""No, exit\n $ok""Yes, I trust this folder\n\n Enter to confirm \302\267 Esc to cancel\n" "$PWD"
+    printf "\033[2J\033[H Accessing workspace:\n\n %s\n\n Quick safety check: Is this a project you created or one you trust?\n\n $no""No, exit\n $ok""Yes, I trust this folder\n\n Enter to confirm \302\267 Esc to cancel\n" "$(here)"
   }
   trust_screen
   cr=$(printf '\r'); lf=$(printf '\nx'); lf=${lf%x}
@@ -290,6 +296,14 @@ if [ -z "$tui" ]; then
   }
   # Non-canonical, as claude reads: macOS drops a cooked line past MAX_CANON (1024 bytes) unread.
   stty -icanon min 1 time 0
+  # bash's read (macOS's and Git's sh) takes typed-ahead bytes past the newline from a tty into its
+  # own buffer, where the open prompt's dd never sees them; a read with -n takes a byte at a time.
+  # A signal (Git's sh takes a ConPTY resize as one) ends a read with 128 or more: not EOF.
+  if [ -n "$BASH_VERSION" ]; then
+    line_in() { while :; do IFS= read -r -n 65536 line; s=$?; [ "$s" -ge 128 ] || return "$s"; done; }
+  else
+    line_in() { IFS= read -r line; }
+  fi
   box
   hook SessionStart "$(ev SessionStart ',"source":"startup"')"
   open=""; sel=1; nl=$(printf '\nx'); nl=${nl%x}
@@ -313,11 +327,12 @@ if [ -z "$tui" ]; then
         verdict=$(decided) || continue
         [ "$open" = ask ] || continue
         printf '%s\n' "$verdict" >> "$dir/decisions.log"
+        open=""; box
         case "$verdict" in
           allow) run_line approve ;;
           *) hook Stop "$(ev Stop ',"last_assistant_message":"done: denied"')" ;;
         esac
-        open=""; box; continue
+        continue
       fi
       if [ "$c" = "$esc" ]; then
         # An arrow's bytes follow at once; a lone Esc has none within 0.1 s.
@@ -331,21 +346,26 @@ if [ -z "$tui" ]; then
       fi
       if [ "$c" = "$nl" ]; then
         # Enter answers the highlighted option: yes runs the tool, no leaves it unrun with no hook.
-        case "$open:$sel" in
+        # claude closes the prompt before the answered tool's hooks, as here.
+        answered="$open:$sel"; open=""; box
+        case "$answered" in
           ask:1) printf 'yes\n' >> "$dir/stdin.log"; run_line approve ;;
           ask:2) printf 'no\n' >> "$dir/stdin.log" ;;
           question:*) printf 'pick %s\n' "$sel" >> "$dir/stdin.log"; run_line answer ;;
         esac
-        open=""; box; continue
+        continue
       fi
       was="$open"; open=""
-      IFS= read -r line || exit 0
+      line_in || exit 0
       line="$c$line"
     else
       was=""
-      IFS= read -r line || exit 0
+      line_in || exit 0
     fi
     printf '%s\n' "$line" >> "$dir/stdin.log"
+    # An answer closes the prompt before the answered tool's hooks, as claude's does.
+    closed=""
+    case "$was:$line" in ?*:answer|?*:approve) box; closed=1 ;; esac
     run_line "$line"
     case "$line" in
       ask) open=ask; sel=1; prompt ;;
@@ -353,7 +373,14 @@ if [ -z "$tui" ]; then
       picker) printf '\033[2J\033[H   Select model\n   \342\235\257 1.  Default (recommended)   Sonnet 5.5\n\n   Enter to set as default \302\267 s to use this session only \302\267 Esc to cancel\n' ;;
       tools) ;;
       ran) open="${was:-ask}" ;;
-      *) box ;;
+      repaint)
+        # A frame that reaches the PTY slowly: the clear and top rule, `cleared` in paint.log, then
+        # the rest of the box 2 s later.
+        printf '\033[2J\033[H\n%s\n' "$rule"
+        printf 'cleared\n' >> "$dir/paint.log"
+        sleep 2
+        box ;;
+      *) [ -n "$closed" ] || box ;;
     esac
   done
   exit 0
@@ -617,6 +644,9 @@ done
 /// continue" is highlighted, ↓/↑ move, and Enter confirms, logging `trust` and going on, or `no` and exiting.
 /// In a linked worktree it notes, as codex does, that trust applies to the repository root.
 pub const PTY_CODEX: &str = r#"#!/bin/sh
+# Git's sh on Windows keeps $PWD as /c/...; claude, codex and Antigravity there name C:\...
+here() { w=$(pwd -W 2>/dev/null) && printf '%s\n' "$w" | tr / '\\' || pwd; }
+here_json() { here | sed 's/\\/\\\\/g'; }
 base="$(dirname "$0")/../agent-control"
 mkdir -p "$base"
 case "$1" in
@@ -651,7 +681,11 @@ env | grep '^HYPRLAYER_' > "$dir/env"
 hook() {
   cmd=$(sed -n "s/^hooks\.$1=.*command='\([^']*\)'.*/\1/p" "$dir/argv")
   [ -n "$cmd" ] || return 0
-  out=$(printf '%s' "$2" | sh -c "$cmd" 2>/dev/null)
+  # codex runs a hook through PowerShell on Windows.
+  case $(uname -s) in
+    MINGW*|MSYS*) out=$(printf '%s' "$2" | powershell -NoProfile -Command "$cmd" 2>/dev/null) ;;
+    *) out=$(printf '%s' "$2" | sh -c "$cmd" 2>/dev/null) ;;
+  esac
   printf '%s exit=%s\n' "$1" "$?" >> "$dir/hooks.log"
   if [ "$out" = "{}" ]; then echo ok >> "$dir/acks.log"; else printf 'bad:%s\n' "$out" >> "$dir/acks.log"; fi
 }
@@ -664,7 +698,7 @@ case " $* " in *" --stub-trust "*)
   trust_screen() {
     a="  "; b="  "
     if [ -n "$yes" ]; then a="\342\200\272 "; else b="\342\200\272 "; fi
-    printf "\033[2J\033[H\n  Folder access\n  %s\n\n" "$PWD"
+    printf "\033[2J\033[H\n  Folder access\n  %s\n\n" "$(here)"
     [ -z "$root" ] || printf "  Note: You\342\200\231re in a subdirectory of a Git project. Trusting will apply to the repository root:\n  %s\n\n" "$root"
     printf "  Trust this folder? Codex can read, edit, and run files here.\n\n$a""1. Trust and continue\n$b""2. Quit\n\n  enter continue \302\267 esc quit\n"
   }
@@ -720,6 +754,9 @@ done
 /// and goes on, or `no` and exits), then its empty input box, with each line read to `stdin.log`
 /// in its launch dir.
 pub const PTY_AGY: &str = r#"#!/bin/sh
+# Git's sh on Windows keeps $PWD as /c/...; claude, codex and Antigravity there name C:\...
+here() { w=$(pwd -W 2>/dev/null) && printf '%s\n' "$w" | tr / '\\' || pwd; }
+here_json() { here | sed 's/\\/\\\\/g'; }
 dir="$(dirname "$0")/../agent-control/${HYPRLAYER_TERMINAL_ID:-agy}"
 mkdir -p "$dir"
 for a in "$@"; do printf '%s\n' "$a"; done > "$dir/argv"
@@ -728,7 +765,7 @@ esc=$(printf '\033'); cr=$(printf '\r'); lf=$(printf '\nx'); lf=${lf%x}; yes=1
 trust_screen() {
   a="  "; b="  "
   if [ -n "$yes" ]; then a="> "; else b="> "; fi
-  printf '\033[2J\033[HAccessing workspace:\n\n%s\n\nDo you trust the contents of this project?\n\n%sYes, I trust this folder\n%sNo, exit\n\n  enter Confirm\n' "$(printf '%s' "$PWD" | fold -w 40)" "$a" "$b"
+  printf '\033[2J\033[HAccessing workspace:\n\n%s\n\nDo you trust the contents of this project?\n\n%sYes, I trust this folder\n%sNo, exit\n\n  enter Confirm\n' "$(here | fold -w 40)" "$a" "$b"
 }
 trust_screen
 while :; do
