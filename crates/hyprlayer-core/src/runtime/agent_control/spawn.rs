@@ -17,7 +17,7 @@ use super::notices::{Awaiting, ChildTurn, Cut};
 use super::pty_agents::{
     ANTIGRAVITY_ENGINE, OPENCODE_ENGINE, PtyAgents, PtySnapshot, asking, hookable,
 };
-use super::pty_controls::{self, composing};
+use super::pty_controls::{self, POLL as REPAINT_POLL, Paste, SCREEN_WAIT, composing, covered};
 use super::resume::{ResumeCause, Resumed};
 use super::{AgentControlService, AgentIdentity, blocking, denied, in_project};
 use crate::capability::launch_policy;
@@ -973,7 +973,7 @@ impl AgentControlService<'_> {
         let agents = &self.runtime.pty_agents;
         let _input = target.input.lock().await;
         // Read under the lock: a bar change or message that held it may have moved the agent on.
-        if let Some(reason) = paste_refusal(agents, terminal_id) {
+        if let Some(reason) = painted_refusal(agents, terminal_id).await {
             return Err(denied(reason));
         }
         if !identity.lead {
@@ -1431,24 +1431,53 @@ pub(super) fn observe_pty(state: PtyAgentState) -> Observed {
     }
 }
 
-/// Why a paste now would answer the agent's prompt or send a person's draft; `None` when it may go.
-pub(super) fn paste_refusal(agents: &PtyAgents, terminal_id: &str) -> Option<&'static str> {
+/// Whether a paste now would land as a message, rather than answer the agent's prompt or send a
+/// person's draft.
+fn paste_check(agents: &PtyAgents, terminal_id: &str) -> Paste {
     let Some(now) = agents.snapshot(terminal_id) else {
-        return Some("that agent is no longer running");
+        return Paste::Refused("that agent is no longer running");
     };
     if asking(now.agent.state) {
-        return Some(
+        return Paste::Refused(
             "that agent is asking its user something, and a message now would answer it; \
              read_prompt shows the prompt and answer_prompt answers it",
         );
     }
     if is_antigravity(&now.agent) {
         return match now.session.screen().rows() {
-            Some(rows) => antigravity::paste_refusal(&rows),
-            None => Some("the agent's screen can't be read"),
+            Some(rows) => antigravity::paste_check(&rows),
+            None => Paste::Refused("the agent's screen can't be read"),
         };
     }
-    now.screen.as_deref().and_then(pty_controls::paste_refusal)
+    now.screen
+        .as_deref()
+        .map_or(Paste::Lands, pty_controls::paste_check)
+}
+
+fn refusal(check: Paste) -> Option<&'static str> {
+    match check {
+        Paste::Lands => None,
+        Paste::Refused(reason) => Some(reason),
+        Paste::Unpainted => Some(
+            "the agent's screen shows neither its input box nor a prompt; look with read_terminal",
+        ),
+    }
+}
+
+/// Why a paste now would not land as a message; `None` when it may go.
+pub(super) fn paste_refusal(agents: &PtyAgents, terminal_id: &str) -> Option<&'static str> {
+    refusal(paste_check(agents, terminal_id))
+}
+
+/// `paste_refusal` once the screen shows the input box or a prompt, within `SCREEN_WAIT`.
+async fn painted_refusal(agents: &PtyAgents, terminal_id: &str) -> Option<&'static str> {
+    let deadline = Instant::now() + SCREEN_WAIT;
+    loop {
+        match paste_check(agents, terminal_id) {
+            Paste::Unpainted if Instant::now() < deadline => tokio::time::sleep(REPAINT_POLL).await,
+            check => return refusal(check),
+        }
+    }
 }
 
 fn is_antigravity(agent: &PtyAgent) -> bool {
@@ -1551,30 +1580,24 @@ pub(super) async fn paste(
         pty.write_input(command.as_bytes())?;
         tokio::time::sleep(PASTE_SETTLE).await;
         if rest.trim().is_empty() {
-            return submit(agents, terminal_id, pty);
+            return submit(agents, terminal_id, pty).await;
         }
         pty.write_input(b" ")?;
         text = rest;
     }
     pty.write_input(format!("\x1b[200~{text}\x1b[201~").as_bytes())?;
     tokio::time::sleep(PASTE_SETTLE).await;
-    submit(agents, terminal_id, pty)
+    submit(agents, terminal_id, pty).await
 }
 
-fn submit(agents: &PtyAgents, terminal_id: &str, pty: &PtySession) -> Result<()> {
-    // A prompt that opened since would take the Enter as its answer.
-    let clear = agents.snapshot(terminal_id).is_some_and(|now| {
-        !asking(now.agent.state)
-            && match is_antigravity(&now.agent) {
-                true => pty
-                    .screen()
-                    .rows()
-                    .is_some_and(|rows| antigravity::composing(&rows)),
-                false => now
-                    .screen
-                    .is_none_or(|screen| screen.rows().is_some_and(|rows| composing(&rows))),
-            }
-    });
+async fn submit(agents: &PtyAgents, terminal_id: &str, pty: &PtySession) -> Result<()> {
+    let deadline = Instant::now() + SCREEN_WAIT;
+    let clear = loop {
+        match submittable(agents, terminal_id, pty) {
+            None if Instant::now() < deadline => tokio::time::sleep(REPAINT_POLL).await,
+            shown => break shown == Some(true),
+        }
+    };
     if !clear {
         agents.clear_prompt_owed(terminal_id);
         return Err(denied(
@@ -1583,6 +1606,30 @@ fn submit(agents: &PtyAgents, terminal_id: &str, pty: &PtySession) -> Result<()>
     }
     pty.write_input(b"\r")?;
     Ok(())
+}
+
+/// Whether an Enter now would send the paste rather than answer a prompt that opened since; `None`
+/// while the screen shows neither.
+fn submittable(agents: &PtyAgents, terminal_id: &str, pty: &PtySession) -> Option<bool> {
+    let Some(now) = agents.snapshot(terminal_id) else {
+        return Some(false);
+    };
+    if asking(now.agent.state) {
+        return Some(false);
+    }
+    if is_antigravity(&now.agent) {
+        let rows = pty.screen().rows()?;
+        return antigravity::classify(&rows).map(|_| antigravity::composing(&rows));
+    }
+    let Some(screen) = now.screen else {
+        return Some(true);
+    };
+    let rows = screen.rows()?;
+    match (composing(&rows), covered(&rows)) {
+        (true, _) => Some(true),
+        (false, true) => Some(false),
+        (false, false) => None,
+    }
 }
 
 /// Types an app action's prompt into a just-launched PTY agent once its TUI is ready.

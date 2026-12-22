@@ -11,7 +11,7 @@ use hyprlayer_models::{AgentSignal, AgentTask, PtyAgentState, ScreenAsk};
 use regex::Regex;
 
 use super::pty_agents::ANTIGRAVITY_ENGINE;
-use super::pty_controls::NumberedPrompt;
+use super::pty_controls::{NumberedPrompt, Paste};
 use crate::runtime::HyprlayerRuntime;
 use crate::runtime::terminals::capture_antigravity;
 use crate::store::now_ms;
@@ -136,19 +136,17 @@ fn menu_kind(text: &str) -> Seen {
         .unwrap_or(Seen::Choice)
 }
 
-/// Why a paste now would not land as a message of its own; `None` when it may go.
-pub(super) fn paste_refusal(rows: &[String]) -> Option<&'static str> {
+/// Whether a paste now would land as a message of its own.
+pub(super) fn paste_check(rows: &[String]) -> Paste {
     match classify(rows) {
-        Some(Seen::Ready | Seen::Interrupted | Seen::Working) => None,
+        Some(Seen::Ready | Seen::Interrupted | Seen::Working) => Paste::Lands,
         Some(Seen::Drafting) => {
-            Some("the agent's input holds a person's draft, which a message would send")
+            Paste::Refused("the agent's input holds a person's draft, which a message would send")
         }
-        Some(Seen::Permission | Seen::Question | Seen::Choice) => {
-            Some("the agent is showing a prompt; read_prompt shows it and answer_prompt answers it")
-        }
-        None => Some(
-            "the agent's screen shows neither its input box nor a prompt yet; look with read_terminal",
+        Some(Seen::Permission | Seen::Question | Seen::Choice) => Paste::Refused(
+            "the agent is showing a prompt; read_prompt shows it and answer_prompt answers it",
         ),
+        None => Paste::Unpainted,
     }
 }
 

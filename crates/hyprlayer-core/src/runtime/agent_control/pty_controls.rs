@@ -26,11 +26,11 @@ const PICKER_OPEN: Duration = Duration::from_secs(3);
 const ECHO_WAIT: Duration = Duration::from_secs(2);
 /// How long a read waits for a screen it knows, or a key for what it moved: a loaded machine
 /// paints late, and a read mid-repaint sees no picker at all.
-const SCREEN_WAIT: Duration = Duration::from_secs(5);
+pub(super) const SCREEN_WAIT: Duration = Duration::from_secs(5);
 const CONFIRM: Duration = Duration::from_secs(5);
 const DIALOG_CONFIRM: Duration = Duration::from_secs(3);
 const PLAN_CONFIRM: Duration = Duration::from_secs(2);
-const POLL: Duration = Duration::from_millis(50);
+pub(super) const POLL: Duration = Duration::from_millis(50);
 const MAX_PRESSES: usize = 6;
 /// Keys one `/model` route may press: every row of an expanded list and its scroll, both ways.
 const MAX_ROUTE: usize = 48;
@@ -973,17 +973,28 @@ pub(super) fn composing(rows: &[String]) -> bool {
             .any(|w| is_rule(&w[0]) && w[1].starts_with('❯'))
 }
 
-/// Why a paste into claude's input box would land wrong; `None` when it would land as a message.
-pub(super) fn paste_refusal(screen: &Screen) -> Option<&'static str> {
+/// What a paste would do now.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Paste {
+    Lands,
+    Refused(&'static str),
+    /// Neither the input box nor a prompt: a read mid-repaint, which a moment later shows one.
+    Unpainted,
+}
+
+/// Whether a paste into claude's input box would land as a message.
+pub(super) fn paste_check(screen: &Screen) -> Paste {
     let Some((rows, bright)) = screen.rows_and_bright() else {
-        return Some("the agent's screen can't be read");
+        return Paste::Refused("the agent's screen can't be read");
     };
-    if !ready(&rows) {
-        Some("the agent is showing a prompt")
+    if covered(&rows) {
+        Paste::Refused("the agent is showing a prompt")
+    } else if input_line(&rows).is_none() {
+        Paste::Unpainted
     } else if has_draft(&rows, &bright) {
-        Some("the agent's input holds a person's draft, which a message would send")
+        Paste::Refused("the agent's input holds a person's draft, which a message would send")
     } else {
-        None
+        Paste::Lands
     }
 }
 

@@ -290,6 +290,13 @@ if [ -z "$tui" ]; then
   }
   # Non-canonical, as claude reads: macOS drops a cooked line past MAX_CANON (1024 bytes) unread.
   stty -icanon min 1 time 0
+  # bash's read (macOS's and Git's sh) takes typed-ahead bytes past the newline from a tty into its
+  # own buffer, where the open prompt's dd never sees them; a read with -n takes a byte at a time.
+  if [ -n "$BASH_VERSION" ]; then
+    line_in() { IFS= read -r -n 65536 line; }
+  else
+    line_in() { IFS= read -r line; }
+  fi
   box
   hook SessionStart "$(ev SessionStart ',"source":"startup"')"
   open=""; sel=1; nl=$(printf '\nx'); nl=${nl%x}
@@ -313,11 +320,12 @@ if [ -z "$tui" ]; then
         verdict=$(decided) || continue
         [ "$open" = ask ] || continue
         printf '%s\n' "$verdict" >> "$dir/decisions.log"
+        open=""; box
         case "$verdict" in
           allow) run_line approve ;;
           *) hook Stop "$(ev Stop ',"last_assistant_message":"done: denied"')" ;;
         esac
-        open=""; box; continue
+        continue
       fi
       if [ "$c" = "$esc" ]; then
         # An arrow's bytes follow at once; a lone Esc has none within 0.1 s.
@@ -331,21 +339,26 @@ if [ -z "$tui" ]; then
       fi
       if [ "$c" = "$nl" ]; then
         # Enter answers the highlighted option: yes runs the tool, no leaves it unrun with no hook.
-        case "$open:$sel" in
+        # claude closes the prompt before the answered tool's hooks, as here.
+        answered="$open:$sel"; open=""; box
+        case "$answered" in
           ask:1) printf 'yes\n' >> "$dir/stdin.log"; run_line approve ;;
           ask:2) printf 'no\n' >> "$dir/stdin.log" ;;
           question:*) printf 'pick %s\n' "$sel" >> "$dir/stdin.log"; run_line answer ;;
         esac
-        open=""; box; continue
+        continue
       fi
       was="$open"; open=""
-      IFS= read -r line || exit 0
+      line_in || exit 0
       line="$c$line"
     else
       was=""
-      IFS= read -r line || exit 0
+      line_in || exit 0
     fi
     printf '%s\n' "$line" >> "$dir/stdin.log"
+    # An answer closes the prompt before the answered tool's hooks, as claude's does.
+    closed=""
+    case "$was:$line" in ?*:answer|?*:approve) box; closed=1 ;; esac
     run_line "$line"
     case "$line" in
       ask) open=ask; sel=1; prompt ;;
@@ -353,7 +366,14 @@ if [ -z "$tui" ]; then
       picker) printf '\033[2J\033[H   Select model\n   \342\235\257 1.  Default (recommended)   Sonnet 5.5\n\n   Enter to set as default \302\267 s to use this session only \302\267 Esc to cancel\n' ;;
       tools) ;;
       ran) open="${was:-ask}" ;;
-      *) box ;;
+      repaint)
+        # A frame that reaches the PTY slowly: the clear and top rule, `cleared` in paint.log, then
+        # the rest of the box 2 s later.
+        printf '\033[2J\033[H\n%s\n' "$rule"
+        printf 'cleared\n' >> "$dir/paint.log"
+        sleep 2
+        box ;;
+      *) [ -n "$closed" ] || box ;;
     esac
   done
   exit 0
