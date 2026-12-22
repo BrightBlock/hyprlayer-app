@@ -2,11 +2,11 @@
 //! goes quiet, its output is readable without reattaching, stopping it is
 //! observable, and the server stops tracking it. `workstream_lifecycle` covers
 //! the one-shot Setup and Archive scripts; this covers the one that stays up.
-#![cfg(unix)] // windows: its Run script is POSIX shell, and scripts run under the Windows shell
 
 use std::time::Duration;
 
 use hyprlayer_core::ScriptKind;
+use hyprlayer_core::models::script::{RunPhase, ScriptStatus};
 use hyprlayer_core::repo_settings::ScriptSettings;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{
@@ -17,7 +17,18 @@ const IO: Duration = Duration::from_secs(20);
 
 /// Prints a ready marker, then a heartbeat, so the scenario can tell "still
 /// running" from "exited cleanly at the right moment".
-const RUN_SCRIPT: &str = "printf 'RUN_READY\\n'; while :; do printf 'TICK\\n'; sleep 1; done";
+// WHY: each marker is built at run time, so a shell that echoes the source on a parse error can't print it.
+const RUN_SCRIPT: &str = if cfg!(windows) {
+    "'RUN_' + 'READY'; while ($true) { 'TICK'; Start-Sleep -Seconds 1 }"
+} else {
+    "printf 'RUN_%s\\n' READY; while :; do printf 'TICK\\n'; sleep 1; done"
+};
+
+const FAILS_MIDWAY: &str = if cfg!(windows) {
+    "'STEP_' + 'ONE'\ncmd /c exit 3\n'STEP_' + 'TWO'"
+} else {
+    "printf 'STEP_%s\\n' ONE\nsh -c 'exit 3'\nprintf 'STEP_%s\\n' TWO"
+};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn script_lifecycle() {
@@ -179,7 +190,7 @@ async fn script_lifecycle() {
             _ => None,
         }).collect::<Vec<_>>() }),
     );
-    let after_exit = wait_output(&client, &ws).await;
+    let after_exit = wait_output(&client, &ws, ScriptKind::Run).await;
     j.guard(
         "the exit buffers what the script printed",
         after_exit.contains("RUN_READY"),
@@ -201,7 +212,7 @@ async fn script_lifecycle() {
         .call(
             &client,
             Request::GetScriptOutput {
-                workstream_id: ws,
+                workstream_id: ws.clone(),
                 kind: ScriptKind::Run,
             },
         )
@@ -211,6 +222,47 @@ async fn script_lifecycle() {
         "clearing drops the buffered record",
         cleared.is_null(),
         json!({ "buffered": !cleared.is_null() }),
+    );
+
+    j.step("a failing command in the middle of the script");
+    j.call(
+        &client,
+        Request::SetScripts {
+            project_path: project.clone(),
+            scripts: ScriptSettings {
+                setup: FAILS_MIDWAY.into(),
+                run: RUN_SCRIPT.into(),
+                archive: String::new(),
+            },
+        },
+    )
+    .await
+    .expect("set_scripts");
+    j.call(
+        &client,
+        Request::ScriptStart {
+            workstream_id: ws.clone(),
+            kind: ScriptKind::Setup,
+        },
+    )
+    .await
+    .expect("script_start");
+    let setup = wait_finished(&client, &ws, ScriptKind::Setup).await;
+    let output = wait_output(&client, &ws, ScriptKind::Setup).await;
+    let phase = setup.as_ref().map(|s| format!("{:?}", s.phase));
+    let exit = setup.as_ref().and_then(|s| s.exit_code);
+    let (first, second) = (output.contains("STEP_ONE"), output.contains("STEP_TWO"));
+    let (want_phase, want_exit, want_second) = if cfg!(windows) {
+        ("Passed", 0, true)
+    } else {
+        ("Failed", 3, false)
+    };
+    let as_its_shell =
+        phase.as_deref() == Some(want_phase) && exit == Some(want_exit) && second == want_second;
+    j.guard(
+        "sh stops at the failing command with its code; PowerShell runs on and exits with its last command's status",
+        first && as_its_shell,
+        json!({ "first": first, "asItsShellDoes": as_its_shell }),
     );
 
     j.step("shutdown");
@@ -239,11 +291,33 @@ async fn wait_gone(client: &hyprlayer_server::client::RpcClient, ws: &str) -> bo
     false
 }
 
-async fn wait_output(client: &hyprlayer_server::client::RpcClient, ws: &str) -> String {
-    for _ in 0..40 {
-        if let Ok(Some(out)) = client
-            .get_script_output(ws.to_string(), ScriptKind::Run)
+async fn wait_finished(
+    client: &hyprlayer_server::client::RpcClient,
+    ws: &str,
+    kind: ScriptKind,
+) -> Option<ScriptStatus> {
+    for _ in 0..80 {
+        let done = client
+            .get_script_runtime(ws.to_string())
             .await
+            .ok()
+            .and_then(|runtime| runtime.statuses.into_iter().find(|s| s.kind == kind))
+            .filter(|s| s.phase != RunPhase::Running);
+        if done.is_some() {
+            return done;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    None
+}
+
+async fn wait_output(
+    client: &hyprlayer_server::client::RpcClient,
+    ws: &str,
+    kind: ScriptKind,
+) -> String {
+    for _ in 0..40 {
+        if let Ok(Some(out)) = client.get_script_output(ws.to_string(), kind).await
             && !out.is_empty()
         {
             return out;

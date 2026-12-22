@@ -4,7 +4,6 @@
 //! where it was cut off. A server that keeps dying on the goal pauses it.
 //!
 //! The harness is `goal_stub`'s claude stand-in; nothing here covers the real binary.
-#![cfg(unix)] // windows: its goal checks are POSIX shell, and checks run under the Windows shell, and it probes pids with `kill -0`
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,6 +18,7 @@ use hyprlayer_core::runtime::goals::{GoalTarget, StartGoalRequest};
 use hyprlayer_core::{Harness, SessionEvent, SessionLogEntry, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub::{self, clear, control_for};
+use hyprlayer_e2e::shell::{counter_at_least, quote};
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, eventually, json, text};
 use hyprlayer_server::client::{EventStream, RpcClient};
 use hyprlayer_server::streams::StreamStartOpts;
@@ -59,7 +59,7 @@ async fn goal_server_restart() {
         &mut j,
         &client,
         &s1,
-        spec("E2E_RESTART_CLEAN", r#"test "$(cat counter.txt)" -ge 2"#),
+        spec("E2E_RESTART_CLEAN", &counter_at_least("counter.txt", 2)),
         "$G1",
     )
     .await;
@@ -131,18 +131,20 @@ async fn goal_server_restart() {
         &mut j,
         &client,
         &s2,
-        spec("E2E_RESTART_CRASH", "true"),
+        spec("E2E_RESTART_CRASH", "exit 0"),
         "$G2",
     )
     .await;
     let in_slow = wait_working(&client, &s2, 1).await;
     let pid = read_pid(&controls, &s2);
+    let in_slow = in_slow && alive(&pid);
     let gone = crash_server(server).await;
     j.guard(
         "the crashed server stops listening while the stub is mid-turn",
         in_slow && gone,
         json!({ "midTurn": in_slow, "gone": gone }),
     );
+    let died_with_server = eventually(Duration::from_secs(2), || !alive(&pid)).await;
     (server, client) = boot(&mut j, &sandbox, None).await;
     let reaped = eventually(Duration::from_secs(5), || !alive(&pid)).await;
     j.guard(
@@ -153,10 +155,15 @@ async fn goal_server_restart() {
     let named = sandbox
         .server_log()
         .contains(&format!("reaping orphan pid {pid} (session {s2})"));
+    // WHY: a Windows server's children sit in a kill-on-close job, so none outlives it to be reaped.
+    let accounted = match cfg!(windows) {
+        true => died_with_server,
+        false => !died_with_server && named,
+    };
     j.guard(
-        "the server log names the reap of that pid",
-        named,
-        json!({ "logNamesTheReap": named }),
+        "the stub outlives the crash and the server log names its reap, or on Windows it ends with the server",
+        accounted,
+        json!({ "orphanAccountedFor": accounted }),
     );
     let done = wait_ended(&client, &g2.id).await;
     j.guard(
@@ -174,10 +181,16 @@ async fn goal_server_restart() {
     j.step("a crash mid-check re-runs the checks");
     let s3 = new_session(&mut j, &client, &sandbox, &ws, "$S3", &[]).await;
     let runs = controls.join("mid-check-runs.log");
-    let check = format!(
-        r#"echo run >> '{0}'; [ "$(wc -l < '{0}')" -gt 1 ] || sleep 20; true"#,
-        runs.display()
-    );
+    let check = match cfg!(windows) {
+        true => format!(
+            "Add-Content -LiteralPath {0} run; if (@(Get-Content -LiteralPath {0}).Count -le 1) {{ Start-Sleep -Seconds 20 }}",
+            quote(&runs)
+        ),
+        false => format!(
+            r#"echo run >> {0}; [ "$(wc -l < {0})" -gt 1 ] || sleep 20; true"#,
+            quote(&runs)
+        ),
+    };
     let g3 = start(
         &mut j,
         &client,
@@ -213,11 +226,18 @@ async fn goal_server_restart() {
     let s4 = new_session(&mut j, &client, &sandbox, &ws, "$S4", &[]).await;
     let runs = controls.join("clean-stop-runs.log");
     let check_pid = controls.join("check.pid");
-    let check = format!(
-        r#"echo run >> '{0}'; if [ ! -e '{1}' ]; then echo $$ > '{1}'; sleep 30; fi; true"#,
-        runs.display(),
-        check_pid.display()
-    );
+    let check = match cfg!(windows) {
+        true => format!(
+            "Add-Content -LiteralPath {0} run; if (-not (Test-Path -LiteralPath {1})) {{ Set-Content -LiteralPath {1} $PID; Start-Sleep -Seconds 30 }}",
+            quote(&runs),
+            quote(&check_pid)
+        ),
+        false => format!(
+            "echo run >> {0}; if [ ! -e {1} ]; then echo $$ > {1}; sleep 30; fi; true",
+            quote(&runs),
+            quote(&check_pid)
+        ),
+    };
     let g4 = start(
         &mut j,
         &client,
@@ -226,7 +246,7 @@ async fn goal_server_restart() {
         "$G4",
     )
     .await;
-    let checking = eventually(IO, || !read_file(&check_pid).is_empty()).await;
+    let checking = eventually(IO, || alive(&read_file(&check_pid))).await;
     let shell = read_file(&check_pid);
     let stopped = server.shutdown(&client).await;
     let killed = eventually(Duration::from_secs(2), || !alive(&shell)).await;
@@ -245,7 +265,14 @@ async fn goal_server_restart() {
 
     j.step("the resume waits for the overlay");
     let s5 = new_session(&mut j, &client, &sandbox, &ws, "$S5", &[("hold", "2")]).await;
-    let g5 = start(&mut j, &client, &s5, spec("E2E_RESTART_ENV", "true"), "$G5").await;
+    let g5 = start(
+        &mut j,
+        &client,
+        &s5,
+        spec("E2E_RESTART_ENV", "exit 0"),
+        "$G5",
+    )
+    .await;
     let held = eventually(IO, || turns(&controls, &s5) == 2).await;
     let stopped = server.shutdown(&client).await;
     (server, client) = boot(&mut j, &sandbox, Some(Duration::from_secs(2))).await;
@@ -283,7 +310,7 @@ async fn goal_server_restart() {
         &mut j,
         &client,
         &s6,
-        spec("E2E_RESTART_LOOP", "true"),
+        spec("E2E_RESTART_LOOP", "exit 0"),
         "$G6",
     )
     .await;
@@ -291,6 +318,7 @@ async fn goal_server_restart() {
     for k in 1..=4 {
         let in_slow = wait_working(&client, &s6, k).await;
         let pid = read_pid(&controls, &s6);
+        let in_slow = in_slow && alive(&pid);
         let gone = crash_server(server).await;
         (server, client) = boot(&mut j, &sandbox, None).await;
         let reaped = eventually(Duration::from_secs(5), || !alive(&pid)).await;
@@ -337,6 +365,7 @@ async fn goal_server_restart() {
     .expect("resume_goal");
     let in_slow = wait_working(&client, &s6, 5).await;
     let pid = read_pid(&controls, &s6);
+    let in_slow = in_slow && alive(&pid);
     let gone = crash_server(server).await;
     (server, client) = boot(&mut j, &sandbox, None).await;
     let reaped = eventually(Duration::from_secs(5), || !alive(&pid)).await;
@@ -590,12 +619,7 @@ fn lines(path: &Path) -> usize {
 }
 
 fn alive(pid: &str) -> bool {
-    !pid.is_empty()
-        && std::process::Command::new("kill")
-            .args(["-0", pid])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
+    pid.parse().is_ok_and(hyprlayer_e2e::shell::alive)
 }
 
 async fn recv_until(

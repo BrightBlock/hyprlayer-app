@@ -41,6 +41,14 @@ impl Journey {
         };
         journey.alias(sandbox.root.display().to_string(), "$SANDBOX");
         journey.alias(sandbox.given.display().to_string(), "$SANDBOX");
+        // WHY: git spells a Windows path with `/`.
+        if cfg!(windows) {
+            [&sandbox.root, &sandbox.given]
+                .into_iter()
+                .for_each(|root| {
+                    journey.alias(root.display().to_string().replace('\\', "/"), "$SANDBOX")
+                });
+        }
         // Both diverge by platform: Linux binds the socket under $XDG_RUNTIME_DIR
         // with a hash of the absolute profile path, macOS in the data dir; the CLI
         // config sits under ~/.config or ~/Library/Application Support. Recording

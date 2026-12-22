@@ -2,7 +2,6 @@
 //! workstream archives once its PR merges, an open PR or a workstream not shown stays, a failed
 //! archive is tried again on the next read of the PR, and a second archive from another client is
 //! harmless. Needs `--features gpui`.
-#![cfg(unix)] // windows: the stub's checks are POSIX shell
 
 use std::path::Path;
 use std::time::Duration;
@@ -17,9 +16,15 @@ use hyprlayer_server::client::RpcClient;
 const SETTLE: Duration = Duration::from_secs(30);
 
 /// Logs each run to `$HOME/archive-runs`, and fails while `$HOME/archive-fail` exists.
-const SETTINGS: &str = r#"[scripts]
+const SETTINGS: &str = if cfg!(windows) {
+    r#"[scripts]
+archive = 'Add-Content -LiteralPath "$env:HOME/archive-runs" run; if (Test-Path -LiteralPath "$env:HOME/archive-fail") { exit 1 }'
+"#
+} else {
+    r#"[scripts]
 archive = 'echo run >> "$HOME/archive-runs"; [ ! -f "$HOME/archive-fail" ]'
-"#;
+"#
+};
 
 fn runs(home: &Path) -> usize {
     std::fs::read_to_string(home.join("archive-runs"))

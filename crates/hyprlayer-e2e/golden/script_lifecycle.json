@@ -112,6 +112,19 @@
       "guards": [
         {
           "evidence": {
+            "asItsShellDoes": true,
+            "first": true
+          },
+          "guard": "sh stops at the failing command with its code; PowerShell runs on and exits with its last command's status",
+          "ok": true
+        }
+      ],
+      "step": "a failing command in the middle of the script"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "exit": 0,
             "listening": false
           },
