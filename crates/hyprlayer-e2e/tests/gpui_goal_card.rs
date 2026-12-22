@@ -14,7 +14,7 @@ use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{Shell, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub::{self, clear, control};
-use hyprlayer_e2e::shell::{file_exists, sleep};
+use hyprlayer_e2e::shell::file_exists;
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
 use hyprlayer_server::client::RpcClient;
 
@@ -539,7 +539,7 @@ fn gpui_goal_card() {
         &io,
         &client,
         &ws,
-        spec("E2E_GOAL_FAIL", command(&sleep(5), 1), 10),
+        spec("E2E_GOAL_FAIL", command("sleep 5", 1), 10),
         "FAIL",
     );
     let failed = wait_goal(&io, &client, &broken.id, |g| {

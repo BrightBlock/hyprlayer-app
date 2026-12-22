@@ -43,13 +43,6 @@ pub fn counter_at_least(path: impl AsRef<Path>, min: u32) -> String {
     }
 }
 
-pub fn sleep(secs: u32) -> String {
-    match cfg!(windows) {
-        true => format!("Start-Sleep -Seconds {secs}"),
-        false => format!("sleep {secs}"),
-    }
-}
-
 pub fn alive(pid: u32) -> bool {
     match cfg!(windows) {
         true => std::process::Command::new("tasklist")

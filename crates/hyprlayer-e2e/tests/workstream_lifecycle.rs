@@ -174,6 +174,7 @@ async fn workstream_lifecycle() {
     );
     let tip = sandbox.git(&repo, &["rev-parse", &branch]);
     let main = sandbox.git(&repo, &["rev-parse", "main"]);
+    j.alias(&main, "$MAIN");
     j.guard(
         "the branch starts from main",
         tip == main && text(&view, "/item/baseBranch") == "main",

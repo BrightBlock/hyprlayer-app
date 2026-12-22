@@ -131,7 +131,7 @@ async fn goal_server_restart() {
         &mut j,
         &client,
         &s2,
-        spec("E2E_RESTART_CRASH", "true"),
+        spec("E2E_RESTART_CRASH", "exit 0"),
         "$G2",
     )
     .await;
@@ -258,7 +258,14 @@ async fn goal_server_restart() {
 
     j.step("the resume waits for the overlay");
     let s5 = new_session(&mut j, &client, &sandbox, &ws, "$S5", &[("hold", "2")]).await;
-    let g5 = start(&mut j, &client, &s5, spec("E2E_RESTART_ENV", "true"), "$G5").await;
+    let g5 = start(
+        &mut j,
+        &client,
+        &s5,
+        spec("E2E_RESTART_ENV", "exit 0"),
+        "$G5",
+    )
+    .await;
     let held = eventually(IO, || turns(&controls, &s5) == 2).await;
     let stopped = server.shutdown(&client).await;
     (server, client) = boot(&mut j, &sandbox, Some(Duration::from_secs(2))).await;
@@ -296,7 +303,7 @@ async fn goal_server_restart() {
         &mut j,
         &client,
         &s6,
-        spec("E2E_RESTART_LOOP", "true"),
+        spec("E2E_RESTART_LOOP", "exit 0"),
         "$G6",
     )
     .await;
