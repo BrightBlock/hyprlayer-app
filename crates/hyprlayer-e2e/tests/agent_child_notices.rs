@@ -5,6 +5,7 @@
 //!
 //! The lead and its composer child are `goal_stub`'s claude stand-in; the PTY child is
 //! `agent_stub`'s PTY claude.
+#![cfg(unix)] // windows: under the 4-thread leg the PTY child's permission prompt never reaches the lead as a notice (2 of 4 Dec 22 runs, both full batches); passes alone
 
 use std::time::Duration;
 
