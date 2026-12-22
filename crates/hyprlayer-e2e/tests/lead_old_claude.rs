@@ -1,6 +1,5 @@
 //! A claude older than `CLAUDE_HOOK_FAILURE_MIN` can't fail its Lead's guard hook closed, so the
 //! Lead is refused on it, with the version to update to.
-#![cfg(unix)] // windows: goal_claude's sandbox launch is Unix-only here
 
 use hyprlayer_core::models::AgentControlLevel;
 use hyprlayer_core::runtime::agent_control::inject::CLAUDE_HOOK_FAILURE_MIN;

@@ -10,7 +10,7 @@ pub struct AppPaths {
 impl AppPaths {
     pub fn resolve(identifier: &str) -> Option<Self> {
         #[cfg(target_os = "macos")]
-        let log = dirs::home_dir()?.join("Library/Logs").join(identifier);
+        let log = std::env::home_dir()?.join("Library/Logs").join(identifier);
         #[cfg(not(target_os = "macos"))]
         let log = dirs::data_local_dir()?.join(identifier).join("logs");
         Some(Self {

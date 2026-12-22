@@ -4,7 +4,6 @@
 //!
 //! Every guard is independent of where the CLI puts bundle links under
 //! `CLAUDE_CONFIG_DIR`.
-#![cfg(unix)] // windows: needs ssh and a Docker Linux host
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -14,6 +13,7 @@ use hyprlayer_core::models::{SkillScope, SkillTarget};
 use hyprlayer_core::skill_sources::SkillSourceInput;
 use hyprlayer_core::skill_sources::skills_sh::SkillsShView;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::symlinks::{remove_symlink, symlink};
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, eventually, json, text};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::client::RpcClient;
@@ -62,7 +62,7 @@ async fn skill_sources() {
     ] {
         let parent = repo.join(parent);
         std::fs::create_dir_all(&parent).expect("create a link parent");
-        std::os::unix::fs::symlink(target, parent.join("sibling")).expect("link the sibling");
+        symlink(target, parent.join("sibling")).expect("link the sibling");
     }
     write_skill(
         &sandbox.home.join(".agents/skills/agents-only"),
@@ -73,7 +73,7 @@ async fn skill_sources() {
     std::fs::write(agents_only_dir.join("refs/notes.md"), "notes\n").expect("write notes");
     std::fs::write(agents_only_dir.join("data.bin"), [0u8, 1, 2]).expect("write a binary");
     std::fs::write(sandbox.home.join("outside.txt"), "outside\n").expect("write outside");
-    std::os::unix::fs::symlink(
+    symlink(
         sandbox.home.join("outside.txt"),
         agents_only_dir.join("escape.txt"),
     )
@@ -112,7 +112,8 @@ async fn skill_sources() {
                 strings(r, "/targets") == ["claude", "agents"]
                     && r.pointer("/installed") == Some(&Value::Bool(true))
                     && text(r, "/source") == "project"
-                    && text(r, "/path").ends_with("/.claude/skills/sibling/SKILL.md")
+                    && std::path::Path::new(&text(r, "/path"))
+                        .ends_with(hyprlayer_e2e::native(".claude/skills/sibling/SKILL.md"))
             }),
         json!({
             "rows": sibling.len(),
@@ -476,9 +477,14 @@ async fn skill_sources() {
     let want_link = json!(store_demo);
     let claude_links = sandbox.listing(&claude_config.join("skills"));
     let agents_links = sandbox.listing(&sandbox.home.join(".agents/skills"));
-    let executable = std::fs::metadata(store_demo.join("scripts/run.sh"))
-        .map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0)
-        .unwrap_or(false);
+    // windows: a file has no executable bit to keep
+    #[cfg(unix)]
+    {
+        let mode = std::fs::metadata(store_demo.join("scripts/run.sh"))
+            .map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()))
+            .unwrap_or(0);
+        assert_ne!(mode & 0o111, 0, "the store keeps run.sh executable");
+    }
     let store_files =
         ["SKILL.md", "refs/notes.md", "scripts/run.sh"].map(|f| store_demo.join(f).is_file());
     let token_dir = staging.join(text(&demo, "/token"));
@@ -502,7 +508,6 @@ async fn skill_sources() {
             && agents_links.pointer("/demo") == Some(&want_link)
             && store_demo.join("SKILL.md").is_file()
             && store_demo.join("refs/notes.md").is_file()
-            && executable
             && !store_demo.join("link").exists()
             && !token_dir.exists()
             && !claimed_dir.exists(),
@@ -510,7 +515,6 @@ async fn skill_sources() {
             "claude_link": claude_links.pointer("/demo"),
             "agents_link": agents_links.pointer("/demo"),
             "store_files": store_files,
-            "run_sh_executable": executable,
             "symlink_copied": store_demo.join("link").exists(),
             "staging_left": [token_dir.exists(), claimed_dir.exists()],
         }),
@@ -730,8 +734,7 @@ async fn skill_sources() {
         .with_file_name("agents")
         .join("0.0.0/claude/skills/bundlelike");
     write_skill(&bundle_skill, "bundlelike");
-    std::os::unix::fs::symlink(&bundle_skill, claude_config.join("skills/bundlelike"))
-        .expect("link a bundle skill");
+    symlink(&bundle_skill, claude_config.join("skills/bundlelike")).expect("link a bundle skill");
     write_skill(&repo.join(".claude/skills/handmade"), "handmade");
     commit_on_branch(&sandbox, &src, "clash", &["bundlelike", "handmade"]);
     let listed = j
@@ -882,9 +885,10 @@ async fn skill_sources() {
 
     j.step("a copied install still counts");
     let link = repo.join(".claude/skills/demo");
-    std::fs::remove_file(&link).expect("remove the project link");
+    remove_symlink(&link).expect("remove the project link");
     copy_tree(&project_store, &link);
     // The mode bit is outside the hash, so losing it (a Windows checkout) keeps the copy ours.
+    #[cfg(unix)] // windows: the copy has no executable bit to lose
     std::fs::set_permissions(
         link.join("scripts/run.sh"),
         std::os::unix::fs::PermissionsExt::from_mode(0o644),
@@ -925,8 +929,7 @@ async fn skill_sources() {
         .expect("list with an edited copy");
     let edited = project_demo(&listed);
     std::fs::remove_dir_all(&link).expect("remove the copy");
-    std::os::unix::fs::symlink("../../.agents/hyprlayer/skills/demo", &link)
-        .expect("restore the link");
+    symlink("../../.agents/hyprlayer/skills/demo", &link).expect("restore the link");
     j.guard(
         "a pristine copy is installed; an edited copy is not",
         copied.as_ref().is_some_and(|r| r.pointer("/installed") == Some(&Value::Bool(true)) && r.pointer("/origin").is_some_and(|o| !o.is_null()))
@@ -1261,7 +1264,7 @@ async fn skill_sources() {
     );
 
     let project_link = repo.join(".claude/skills/demo");
-    std::fs::remove_file(&project_link).expect("unlink the project demo");
+    remove_symlink(&project_link).expect("unlink the project demo");
     copy_tree(&project_store, &project_link);
     let project_update = j
         .call(
@@ -1315,7 +1318,7 @@ async fn skill_sources() {
         }),
     );
     std::fs::remove_dir_all(&project_link).expect("remove the refreshed copy");
-    std::os::unix::fs::symlink("../../.agents/hyprlayer/skills/demo", &project_link)
+    symlink("../../.agents/hyprlayer/skills/demo", &project_link)
         .expect("restore the project link");
     j.call(
         &client,
@@ -1331,7 +1334,7 @@ async fn skill_sources() {
     j.step("restore repairs from the lock");
     let good_hash = lock_field(&sandbox, &global_lock, "demo", "hash");
     let agents_demo = sandbox.home.join(".agents/skills/demo");
-    std::fs::remove_file(&agents_demo).expect("drop the agents link");
+    remove_symlink(&agents_demo).expect("drop the agents link");
     std::fs::remove_dir_all(skill_store.join("demo")).expect("drop the global store");
     let states = j
         .call(
@@ -1379,7 +1382,7 @@ async fn skill_sources() {
     );
 
     // A committed symlink checked out on Windows is a text file.
-    std::fs::remove_file(&project_link).expect("drop the project link");
+    remove_symlink(&project_link).expect("drop the project link");
     std::fs::write(&project_link, "../../.agents/hyprlayer/skills/demo\n")
         .expect("write a text link");
     let states = j
@@ -1571,7 +1574,7 @@ async fn skill_sources() {
             "store_root_kept": repo.join(".agents/hyprlayer").is_dir(),
         }),
     );
-    std::fs::remove_file(&link).expect("unlink the project demo");
+    remove_symlink(&link).expect("unlink the project demo");
     copy_tree(&project_store, &link);
     j.call(
         &client,
@@ -1656,15 +1659,27 @@ fn skill_source(sandbox: &Sandbox) -> std::path::PathBuf {
             ("skills/tools-v2/SKILL.md", &skill("tools")),
         ],
     );
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(
-        src.join("skills/demo/scripts/run.sh"),
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .expect("make run.sh executable");
-    std::os::unix::fs::symlink("../../README.md", src.join("skills/demo/link"))
-        .expect("link README");
     sandbox.git(&src, &["add", "--all"]);
+    sandbox.git(
+        &src,
+        &["update-index", "--chmod=+x", "skills/demo/scripts/run.sh"],
+    );
+    // WHY: the link goes into the index as git stores one, so the commit is the same where a checkout can't hold a link.
+    let link_target = sandbox.root.join("readme-link-target");
+    std::fs::write(&link_target, "../../README.md").expect("write the link's target");
+    let blob = sandbox.git(
+        &src,
+        &["hash-object", "-w", &link_target.display().to_string()],
+    );
+    sandbox.git(
+        &src,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("120000,{blob},skills/demo/link"),
+        ],
+    );
     sandbox.git(
         &src,
         &[
@@ -1674,6 +1689,7 @@ fn skill_source(sandbox: &Sandbox) -> std::path::PathBuf {
             "Mark the script executable",
         ],
     );
+    sandbox.git(&src, &["reset", "--quiet", "--hard"]);
     sandbox.git(&src, &["config", "uploadpack.allowFilter", "true"]);
     sandbox.git(&src, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
     sandbox.git(&src, &["tag", "v1"]);

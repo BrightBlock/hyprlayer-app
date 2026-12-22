@@ -47,8 +47,9 @@ pub struct LoadedConfig {
     pub len: u64,
 }
 
-pub fn write_bootstrap_config(path: &Path, user: &str) -> Result<()> {
-    ensure_thoughts_config(path, user, DEFAULT_THOUGHTS_REPO)
+pub fn write_bootstrap_config(path: &Path, user: &str, home: &Path) -> Result<()> {
+    let repo = crate::repos::expand_user_path(DEFAULT_THOUGHTS_REPO, Some(home))?;
+    ensure_thoughts_config(path, user, &repo.to_string_lossy())
 }
 
 static CONFIG_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -203,19 +204,25 @@ pub(crate) fn edit_config(
 
 pub struct ConfigService {
     path: PathBuf,
+    home: PathBuf,
     cache: RwLock<Option<LoadedConfig>>,
 }
 
 impl ConfigService {
-    pub fn new(path: PathBuf) -> Self {
+    pub fn new(path: PathBuf, home: PathBuf) -> Self {
         Self {
             path,
+            home,
             cache: RwLock::new(None),
         }
     }
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub fn home(&self) -> &Path {
+        &self.home
     }
 
     pub fn exists(&self) -> bool {

@@ -4,7 +4,6 @@
 //!
 //! The caller is `goal_stub`'s claude stand-in driven through `hyprlayer-server mcp`; its PTY
 //! child is `agent_stub`'s PTY claude.
-#![cfg(unix)] // windows: not yet ported: its PTY stub agents are `#!/bin/sh` scripts
 
 use std::time::Duration;
 
@@ -111,6 +110,26 @@ async fn pty_ask_cancelled() {
             json!({ "sent": tool_text(&sent), "typed": typed }),
         );
     }
+
+    j.step("a message waits out a repaint");
+    let paints = log.join("paint.log");
+    type_line(&c, &term, "repaint").await;
+    let cleared = eventually(IO, || paints.exists()).await;
+    let sent = mcp
+        .call(
+            "message_agent",
+            json!({ "terminal_id": term, "text": "E2E_AFTER_REPAINT" }),
+        )
+        .await;
+    let typed = eventually(IO, || {
+        lines(&stdin).last().map(String::as_str) == Some("E2E_AFTER_REPAINT\x1b[201~")
+    })
+    .await;
+    j.guard(
+        "a screen cleared but not yet repainted shows no prompt, so the message waits for the input box and is typed",
+        cleared && !tool_failed(&sent) && typed,
+        json!({ "cleared": cleared, "sent": tool_text(&sent), "typed": typed }),
+    );
 
     j.step("an answered question reads working, not asking");
     type_line(&c, &term, "question-ask").await;

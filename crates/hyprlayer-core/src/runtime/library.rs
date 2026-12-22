@@ -172,7 +172,7 @@ impl LibraryService<'_> {
 
     async fn root_for_doc(&self, abs: &Path) -> Result<ThoughtsRoot> {
         let loaded = self.runtime.config.load().await?;
-        thoughts_roots(&loaded.config)
+        thoughts_roots(&loaded.config, &self.runtime.environment.home_dir)
             .into_iter()
             .find(|r| abs.starts_with(&r.root))
             .ok_or_else(|| CoreError::DocOutsideRoots {
@@ -457,13 +457,12 @@ impl LibraryService<'_> {
             }
         };
 
-        let root =
-            effective
-                .backend
-                .thoughts_root()
-                .ok_or_else(|| CoreError::BackendNotFilesystem {
-                    backend: effective.backend.kind().as_str().to_string(),
-                })?;
+        let root = effective
+            .backend
+            .thoughts_root(&self.runtime.environment.home_dir)
+            .ok_or_else(|| CoreError::BackendNotFilesystem {
+                backend: effective.backend.kind().as_str().to_string(),
+            })?;
 
         let (repos_dir, global_dir) = match &effective.backend {
             BackendConfig::Git(g) => (g.repos_dir.clone(), g.global_dir.clone()),
@@ -536,7 +535,7 @@ impl LibraryService<'_> {
         }
         let root = effective
             .backend
-            .thoughts_root()
+            .thoughts_root(&self.runtime.environment.home_dir)
             .ok_or(CoreError::ThoughtsRepoMissing)?;
 
         blocking(move || gitops::thoughts_repo_status(&root)).await

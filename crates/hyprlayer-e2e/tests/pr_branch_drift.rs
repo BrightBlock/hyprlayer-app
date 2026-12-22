@@ -1,6 +1,5 @@
 //! An isolated worktree whose branch was renamed or switched still finds its PR. The board's stage
 //! and observed PR follow the workstream from its first session through merge and onto a new branch.
-#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1808,8 +1807,8 @@ async fn pr_branch_drift() {
         "pushed": pushed,
         "merged": merged,
         "afterMerge": { "number": after_merge.pointer("/pr/number"), "state": after_merge.pointer("/pr/state") },
-        "mine": gh_node(&gh_state, &format!("me:{forked_branch}"), "state"),
-        "theirs": gh_node(&gh_state, &format!("another:{forked_branch}"), "state"),
+        "mine": gh_node(&gh_state, &format!("me~{forked_branch}"), "state"),
+        "theirs": gh_node(&gh_state, &format!("another~{forked_branch}"), "state"),
     });
     j.guard(
         "the fork PR from the owner the branch is pushed to is found and merged, not a same-named \

@@ -2,8 +2,6 @@
 //! version, chords and seams, Finish setup only while thoughts are unset, Open importing a picked
 //! folder, then Discover's owners, filter, cloned marks, cache, Refresh, and a pick reaching the
 //! Add project seam with the repo's URL. Needs `--features gpui`.
-// windows: gh is a `#!/bin/sh` stub.
-#![cfg(unix)]
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -157,7 +155,12 @@ fn with_origin(sandbox: &Sandbox, name: &str, host_path: &str) -> PathBuf {
     let repo = sandbox.fixture_repo(name, &[("README.md", "# fixture\n")]);
     sandbox.git(
         &repo,
-        &["remote", "add", "origin", &origin.display().to_string()],
+        &[
+            "remote",
+            "add",
+            "origin",
+            &origin.display().to_string().replace('\\', "/"),
+        ],
     );
     repo
 }
@@ -341,7 +344,7 @@ fn gpui_discover() {
     j.alias(&project, "$API");
     j.guard(
         "Add project opens on disk, and the folder it's given opens as the project",
-        prompted && opened && project.ends_with("/api"),
+        prompted && opened && Path::new(&project).ends_with("api"),
         json!({ "prompted": prompted, "page": page(&d), "project": project }),
     );
     io.handle().block_on(async {

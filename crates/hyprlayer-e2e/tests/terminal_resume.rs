@@ -1,7 +1,6 @@
 //! A terminal costs a raw desktop what it prints: raw bytes on the wire, a reattach
 //! from the client's offset replays nothing it already has, and a released
 //! desktop still reads base64 in JSON. A frame desktop's resume is `shared_terminal_screen`'s.
-#![cfg(unix)] // windows: not yet ported: drives /bin/sh in a PTY over a raw Unix socket
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -20,7 +19,16 @@ const IO: Duration = Duration::from_secs(30);
 /// How long a stream must stay silent to count as done replaying.
 const QUIET: Duration = Duration::from_millis(800);
 /// More than the ring holds, so offset 0 is trimmed by the time it finishes.
-const PRINT: &str = "seq 1 60000; echo DONE; sleep 120";
+const PRINT: &str = match cfg!(windows) {
+    true => {
+        "$n = [char]10; [Console]::Out.Write(((1..60000) -join $n) + $n + 'DONE' + $n); Start-Sleep 120"
+    }
+    false => "seq 1 60000; echo DONE; sleep 120",
+};
+const LEGACY: &str = match cfg!(windows) {
+    true => "'LEGACY_FORM'; Start-Sleep 120",
+    false => "echo LEGACY_FORM; sleep 120",
+};
 const RATIO_LIMIT: f64 = 1.05;
 /// A resume with nothing new costs its response and nothing more.
 const QUIET_RESUME_LIMIT: u64 = 512;
@@ -49,10 +57,9 @@ impl Link {
 }
 
 async fn counted(socket: &Path) -> (Arc<RpcClient>, Arc<Link>) {
-    let unix = tokio::net::UnixStream::connect(socket)
+    let (mut srv_rd, mut srv_wr) = hyprlayer_e2e::wire::connect_split(socket)
         .await
         .expect("connect to the sandbox socket");
-    let (mut srv_rd, mut srv_wr) = unix.into_split();
     let (client_end, proxy_end) = tokio::io::duplex(64 * 1024);
     let (mut cli_rd, mut cli_wr) = tokio::io::split(proxy_end);
     let link = Arc::new(Link::default());
@@ -136,15 +143,23 @@ async fn until_quiet(events: &mut TerminalStream) -> Read {
     read
 }
 
+// WHY: ConPTY's first output is its own screen setup, ahead of the shell's.
+fn printed_legacy(event: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(event)
+        .ok()
+        .and_then(|e| STANDARD.decode(e["data"].as_str()?).ok())
+        .is_some_and(|data| String::from_utf8_lossy(&data).contains("LEGACY_FORM"))
+}
+
 /// A released desktop's side of the wire: a hello with no features, then one stream request.
 async fn released_desktop_output(socket: &Path) -> Vec<u8> {
-    let mut sock = tokio::net::UnixStream::connect(socket)
+    let mut sock = hyprlayer_e2e::wire::connect(socket)
         .await
         .expect("connect to the sandbox socket");
     let hello = r#"{"hello":{"protocol_version":1}}"#;
-    let open = r#"{"stream_request":{"id":1,"body":{"spawn_shell_terminal":{"command":"echo LEGACY_FORM; sleep 120","cols":80,"rows":24}}}}"#;
+    let open = json!({ "stream_request": { "id": 1, "body": { "spawn_shell_terminal": { "command": LEGACY, "cols": 80, "rows": 24 } } } }).to_string();
     sock.write_all(&encode_control(hello)).await.unwrap();
-    sock.write_all(&encode_control(open)).await.unwrap();
+    sock.write_all(&encode_control(&open)).await.unwrap();
     let mut decoder = Decoder::new();
     let mut buf = vec![0u8; 16 * 1024];
     let mut seen = Vec::new();
@@ -157,7 +172,7 @@ async fn released_desktop_output(socket: &Path) -> Vec<u8> {
                 if let Frame::Data(payload) = frame {
                     let (_, event) = decode_stream_frame(&payload).expect("a stream frame");
                     seen.push(event.to_vec());
-                    if String::from_utf8_lossy(event).contains("output") {
+                    if printed_legacy(event) {
                         return;
                     }
                 }
@@ -181,8 +196,10 @@ async fn terminal_resume() {
         .spawn_shell_terminal_stream(PRINT.into(), 120, 40)
         .await
         .expect("spawn the printing terminal");
-    let printed = until(&mut live, b"DONE").await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut printed = until(&mut live, b"DONE").await;
+    while let Ok(Some(event)) = tokio::time::timeout(QUIET, live.recv()).await {
+        printed.take(event);
+    }
     let wire = link.down() - down0;
     let ratio = wire as f64 / printed.raw.max(1) as f64;
     j.note(

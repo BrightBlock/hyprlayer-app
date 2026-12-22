@@ -7,7 +7,6 @@
 //! context the composer offers a handoff, whose Clear & resume starts the next session with it
 //! attached. A send refused as not found goes out again on the next watch reply, not after the
 //! watch's backoff. Against `goal_stub`'s claude. Needs `--features gpui`.
-#![cfg(unix)] // windows: not yet ported, as gpui_agent_tab
 
 use std::time::{Duration, Instant};
 
@@ -589,9 +588,10 @@ fn gpui_session_followups() {
         .flatten()
         .any(|d| {
             d["role"] == "handoff"
-                && d["path"]
-                    .as_str()
-                    .is_some_and(|p| p.ends_with("thoughts/shared/handoffs/x.md"))
+                && d["path"].as_str().is_some_and(|p| {
+                    p.replace('\\', "/")
+                        .ends_with("thoughts/shared/handoffs/x.md")
+                })
         });
     j.guard(
         "the tab is unstarted with no dialog, its draft /resume_handoff and its chip the handoff",
@@ -611,7 +611,9 @@ fn gpui_session_followups() {
     });
     let next = d["session"]["id"].as_str().unwrap_or_default().to_string();
     j.alias(&next, "$NEXT_SESSION");
-    let first = poll(START, || user_lines(&sandbox, &next).first().cloned()).unwrap_or_default();
+    let first = poll(START, || user_lines(&sandbox, &next).first().cloned())
+        .unwrap_or_default()
+        .replace('\\', "/");
     j.guard(
         "the first message is /resume_handoff with the handoff's path among its docs",
         started

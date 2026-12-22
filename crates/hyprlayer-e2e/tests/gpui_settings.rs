@@ -245,6 +245,14 @@ fn gpui_settings() {
     sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
     let mut j = Journey::new("gpui_settings", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let settings_path = sandbox.app_config.join("settings.json");
+    let mut seeded = sandbox.read_json(&settings_path);
+    seeded["worktreeRoot"] = json!("~//wt");
+    std::fs::write(
+        &settings_path,
+        serde_json::to_vec_pretty(&seeded).expect("encode settings"),
+    )
+    .expect("seed a doubled-separator worktree location");
     let server = io.handle().block_on(Server::start(&sandbox));
     let client = server.client();
     io.handle()
@@ -744,8 +752,16 @@ fn server_settings_through_the_ui(
         .handle()
         .block_on(client.worktree_root())
         .expect("worktree_root");
-    let moved = format!("{running}-moved");
     let shown = open(shell, "storage", "settings:storage:worktree-root");
+    let (current, d) = shell.wait(SETTLE, |d| {
+        idle(d) && settings_page(d)["restartNeeded"] == json!(false)
+    });
+    j.guard(
+        "a stored ~//wt names the root the server opened, so no restart is offered",
+        shown && current && !painted(&d, "settings:storage:restart"),
+        json!({ "restartNeeded": settings_page(&d)["restartNeeded"] }),
+    );
+    let moved = format!("{running}-moved");
     replace_text(shell, "settings:storage:worktree-root", &moved);
     shell.key("enter");
     let (settled, d) = shell.wait(SETTLE, |d| {

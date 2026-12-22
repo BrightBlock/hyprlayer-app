@@ -134,7 +134,7 @@ async fn server_logs(
 /// A report gets pasted into issues and chats: no home path, no URL tokens.
 fn mask(text: &str) -> String {
     let text = hyprlayer_core::redact::url_credentials(text);
-    match dirs::home_dir().map(|home| home.display().to_string()) {
+    match std::env::home_dir().map(|home| home.display().to_string()) {
         Some(home) if !home.is_empty() => text.replace(&home, "~"),
         _ => text,
     }

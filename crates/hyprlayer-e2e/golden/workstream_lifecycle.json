@@ -105,8 +105,8 @@
         {
           "evidence": {
             "baseBranch": "main",
-            "main": "44e213a448e9d41aec4093308b21d7cfaf3e4233",
-            "tip": "44e213a448e9d41aec4093308b21d7cfaf3e4233"
+            "main": "$MAIN",
+            "tip": "$MAIN"
           },
           "guard": "the branch starts from main",
           "ok": true

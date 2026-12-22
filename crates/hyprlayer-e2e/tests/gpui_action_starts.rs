@@ -5,7 +5,6 @@
 //! launch, the delivered round's Back to chat, codex as the default engine, which takes prompts but
 //! no stage action, and the aside's Plan footer at 1400 and 1180.
 //! Needs `--features gpui`.
-#![cfg(unix)] // windows: the goal's checks are POSIX shell
 
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
@@ -36,10 +35,15 @@ use hyprlayer_server::streams::StreamStartOpts;
 const SETTLE: Duration = Duration::from_secs(30);
 const GOAL_WAIT: Duration = Duration::from_secs(120);
 
-const PLAN: &str = "---\ntitle: Counter plan\ntype: plan\nstatus: active\nauthor: e2e\n---\n\n\
+fn plan_doc() -> String {
+    format!(
+        "---\ntitle: Counter plan\ntype: plan\nstatus: active\nauthor: e2e\n---\n\n\
 # Counter plan\n\n## Phase 1: Count\n\n### Changes Required\n\n- [ ] Raise the counter\n\n\
 ### Success Criteria\n\n#### Automated Verification:\n\
-- [ ] Counter file exists: `test -f counter.txt`\n";
+- [ ] Counter file exists: `{}`\n",
+        hyprlayer_e2e::shell::file_exists("counter.txt")
+    )
+}
 
 const PING: &str = "Ping the CLI.";
 const ASK: &str = "Rename the counter.";
@@ -231,7 +235,7 @@ fn gpui_action_starts() {
         .block_on(shared_thoughts(&mut j, &client, &project));
     let plan = shared.join("plans").join("counter.md");
     std::fs::create_dir_all(plan.parent().expect("a plans dir")).expect("create the plans dir");
-    std::fs::write(&plan, PLAN).expect("write the plan");
+    std::fs::write(&plan, plan_doc()).expect("write the plan");
     let plan = plan.display().to_string();
     // Turn 1 ticks the plan's boxes, so its box checks pass.
     control(&sandbox, "tick-plan", &format!("{plan}\n1\n"));
@@ -360,7 +364,7 @@ fn gpui_action_starts() {
 
     j.step("with the CLI default, Approve & build makes the plan active, then opens a claude-code tab typing the implement prompt with it");
     let draft = shared.join("plans").join("draft.md");
-    let body = PLAN.replace("status: active", "status: draft");
+    let body = plan_doc().replace("status: active", "status: draft");
     std::fs::write(&draft, body.replace("Counter plan", "Draft plan")).expect("write the draft");
     let on_disk = |path: &std::path::Path| std::fs::read_to_string(path).unwrap_or_default();
     let draft_path = draft.display().to_string();

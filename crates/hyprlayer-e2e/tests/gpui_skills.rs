@@ -75,11 +75,15 @@ fn links_to(link: &Path, store: &Path) -> bool {
 }
 
 fn write_legacy_link(link: &Path, target: &str) {
-    let _ = std::fs::remove_dir(link).or_else(|_| std::fs::remove_file(link));
+    unlink(link);
     #[cfg(unix)]
     std::os::unix::fs::symlink(target, link).expect("write the legacy link");
     #[cfg(windows)]
     std::os::windows::fs::symlink_dir(target, link).expect("write the legacy link");
+}
+
+fn unlink(path: &Path) {
+    let _ = std::fs::remove_dir(path).or_else(|_| std::fs::remove_file(path));
 }
 
 fn gone(path: &Path) -> bool {
@@ -425,6 +429,7 @@ fn gpui_skills() {
     project_links
         .iter()
         .for_each(|(link, target)| write_legacy_link(&repo.join(link), target));
+    // windows: only a Windows link written with `/` is dead; a Unix one resolves, so there is no Broken lock to see
     #[cfg(windows)]
     assert_eq!(
         project_state(),
@@ -439,6 +444,90 @@ fn gpui_skills() {
         "new project links resolve, and a link left in the old spelling is repaired by Restore",
         fresh && resolves() && after == Some(SkillLockState::Ok),
         json!({ "freshResolve": fresh, "repairedResolve": resolves(), "state": after.map(|s| format!("{s:?}")) }),
+    );
+
+    j.step("a committed project link checked out without symlinks is listed and readable");
+    let link_text = sandbox.home.join("link-target");
+    let committed: Vec<(String, &str)> = project_links
+        .iter()
+        .chain([&(".claude/skills/escape", "../../outside/escape")])
+        .map(|(link, target)| {
+            std::fs::write(&link_text, target).expect("write the link text");
+            let blob = sandbox.git(&repo, &["hash-object", "-w", &link_text.to_string_lossy()]);
+            sandbox.git(
+                &repo,
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    &format!("120000,{},{link}", blob.trim()),
+                ],
+            );
+            (link.to_string(), *target)
+        })
+        .collect();
+    std::fs::create_dir_all(repo.join("outside/escape")).expect("create the outside skill");
+    std::fs::write(repo.join("outside/escape/SKILL.md"), skill("escape")).expect("write it");
+    sandbox.git(
+        &repo,
+        &["commit", "--quiet", "--message", "Commit the skill links"],
+    );
+    committed
+        .iter()
+        .for_each(|(link, _)| unlink(&repo.join(link)));
+    let mut checkout = vec!["-c", "core.symlinks=false", "checkout", "--"];
+    checkout.extend(committed.iter().map(|(link, _)| link.as_str()));
+    sandbox.git(&repo, &checkout);
+    let stubs = committed
+        .iter()
+        .all(|(link, _)| std::fs::symlink_metadata(repo.join(link)).is_ok_and(|m| m.is_file()));
+    let stub_rows: Vec<SkillFile> = skill_files(&io, &client, Some(project.clone()))
+        .into_iter()
+        .filter(|s| s.source == "project")
+        .collect();
+    let demo_rows: Vec<&SkillFile> = stub_rows
+        .iter()
+        .filter(|s| s.name == "demo" && s.installed)
+        .collect();
+    let stub_row = demo_rows
+        .first()
+        .map(|s| s.path.clone())
+        .unwrap_or_default();
+    let both_targets = demo_rows.len() == 1 && demo_rows[0].targets.len() == 2;
+    let read = io
+        .handle()
+        .block_on(client.read_skill_file(Some(project.clone()), stub_row.clone()))
+        .is_ok_and(|text| text == DEMO);
+    let asset = io
+        .handle()
+        .block_on(client.read_skill_asset(
+            Some(project.clone()),
+            stub_row.clone(),
+            "refs/notes.md".to_string(),
+        ))
+        .is_ok_and(|a| a.text.as_deref() == Some("notes\n"));
+    let escaped = stub_rows.iter().any(|s| s.name == "escape");
+    shell.click("workshop-section:prompts");
+    shell.wait(SETTLE, |d| view(d)["kind"] == "prompts");
+    shell.click("workshop-section:skills");
+    let stub_id = format!("skill-row:{stub_row}");
+    let (shown, _) = shell.wait(SETTLE, |d| painted(d, &stub_id));
+    io.handle()
+        .block_on(client.restore_skills(Some(project.clone()), SkillScope::Project))
+        .expect("restore_skills");
+    unlink(&repo.join(".claude/skills/escape"));
+    j.guard(
+        "the text-file links list one installed row with both targets, its files read through the store, a stub naming a dir outside the store is not followed, and Restore makes real links again",
+        stubs && both_targets && read && asset && !escaped && shown && resolves(),
+        json!({
+            "stubs": stubs,
+            "bothTargets": both_targets,
+            "read": read,
+            "asset": asset,
+            "escaped": escaped,
+            "painted": shown,
+            "restored": resolves(),
+        }),
     );
 
     j.step("when the branch tip moves, Check for updates finds both and Update all applies them");
@@ -509,6 +598,7 @@ fn gpui_skills() {
     project_links
         .iter()
         .for_each(|(link, target)| write_legacy_link(&repo.join(link), target));
+    // windows: only a Windows link written with `/` is dead; a Unix one resolves, so there is no Broken lock to see
     #[cfg(windows)]
     assert_eq!(
         project_state(),

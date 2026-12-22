@@ -1,6 +1,5 @@
 //! Opening a long session from another device: its newest rows arrive in one read, the
 //! older ones page back from there, and a rewind refuses a cursor that reads back across it.
-#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::path::Path;
 use std::sync::Arc;
@@ -110,10 +109,9 @@ fn asking_turn() -> String {
 
 /// A client whose server-to-client bytes are counted, as a phone's link would carry them.
 async fn tapped(socket: &Path) -> (Arc<RpcClient>, Arc<AtomicU64>) {
-    let unix = tokio::net::UnixStream::connect(socket)
+    let (mut server_rd, mut server_wr) = hyprlayer_e2e::wire::connect_split(socket)
         .await
         .expect("connect to the sandbox socket");
-    let (mut server_rd, mut server_wr) = unix.into_split();
     let (client_end, proxy_end) = tokio::io::duplex(64 * 1024);
     let (mut proxy_rd, mut proxy_wr) = tokio::io::split(proxy_end);
     tokio::spawn(async move {

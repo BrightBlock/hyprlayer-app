@@ -1197,7 +1197,7 @@ fn own_server() -> OwnServer {
         path: server_binary(),
         version: SERVER_VERSION.to_string(),
     };
-    match dirs::home_dir() {
+    match std::env::home_dir() {
         Some(home) => newest_own_server(bundled, &home.join(".hyprlayer/server")),
         None => bundled,
     }

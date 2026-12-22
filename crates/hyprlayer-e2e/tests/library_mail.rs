@@ -2,7 +2,6 @@
 //! paging, project spread, ticket search, the facet counts that label each
 //! mailbox, server-side read state, agent attribution from tool calls and PTY hooks, and the docs
 //! a workstream lists.
-#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -15,7 +14,7 @@ use hyprlayer_e2e::agent_stub::{
     PTY_CLAUDE, appears, install, launch_log, launch_pty, set_engine, type_line,
 };
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, native, text};
 use hyprlayer_server::client::{EventStream, RpcClient};
 use hyprlayer_server::streams::StreamStartOpts;
 
@@ -544,7 +543,11 @@ async fn library_mail() {
         ),
     ];
     for (_, shared, rel, _, _) in &raw {
-        let dir = shared.join(rel).parent().expect("type dir").to_path_buf();
+        let dir = shared
+            .join(native(rel))
+            .parent()
+            .expect("type dir")
+            .to_path_buf();
         std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir {}: {e}", dir.display()));
     }
     // Distinct mtimes (ties would break by id), all after the read baseline.
@@ -553,7 +556,7 @@ async fn library_mail() {
         .into_iter()
         .enumerate()
         .map(|(i, (name, shared, rel, content, excerpt))| {
-            let path = shared.join(rel);
+            let path = shared.join(native(rel));
             let mtime = now + Duration::from_secs(60 * (i as u64 + 1));
             write_with_mtime(&path, &content, mtime);
             Fixture {
@@ -775,7 +778,7 @@ async fn library_mail() {
     }
 
     j.step("read state starts from the baseline");
-    let old_path = demo_shared.join("notes/old.md");
+    let old_path = demo_shared.join(native("notes/old.md"));
     write_with_mtime(
         &old_path,
         OLD,
@@ -1046,8 +1049,14 @@ async fn library_mail() {
     let view = create_workstream(&mut j, &client, &project, "Agent writes").await;
     let ws = text(&view, "/item/id");
     let worktree = PathBuf::from(text(&view, "/item/worktreePath"));
-    let live_id = demo_shared.join("plans/live-plan.md").display().to_string();
-    let failed_id = demo_shared.join("plans/failed.md").display().to_string();
+    let live_id = demo_shared
+        .join(native("plans/live-plan.md"))
+        .display()
+        .to_string();
+    let failed_id = demo_shared
+        .join(native("plans/failed.md"))
+        .display()
+        .to_string();
     j.alias(&live_id, "$LIVE_PLAN");
     j.alias(&failed_id, "$FAILED");
     let (session, _prompt, _stream_id, mut events) = client
@@ -1129,7 +1138,7 @@ async fn library_mail() {
     );
 
     j.step("stored history is backfilled on start");
-    let worktree_shared = worktree.join("thoughts/shared");
+    let worktree_shared = worktree.join(native("thoughts/shared"));
     j.guard(
         "the isolated worktree links thoughts/shared",
         worktree_shared.is_dir(),
@@ -1148,9 +1157,9 @@ async fn library_mail() {
         .expect("<root>/repos/<mapped>/shared")
         .to_path_buf();
     let alias_root = sandbox.root.join("alias-thoughts");
-    std::os::unix::fs::symlink(&thoughts_root, &alias_root).expect("link the alias root");
-    let seeded = demo_shared.join("research/seeded.md");
-    let seeded_note = demo_shared.join("notes/seeded-note.md");
+    hyprlayer_e2e::symlinks::symlink(&thoughts_root, &alias_root).expect("link the alias root");
+    let seeded = demo_shared.join(native("research/seeded.md"));
+    let seeded_note = demo_shared.join(native("notes/seeded-note.md"));
     std::fs::write(&seeded, "Seeded.\n").expect("write seeded.md");
     std::fs::write(&seeded_note, "Seeded note.\n").expect("write seeded-note.md");
     let (seeded_id, seeded_note_id) = (
@@ -1162,7 +1171,7 @@ async fn library_mail() {
     let aliased = alias_root
         .join("repos")
         .join(&demo_mapped)
-        .join("shared/notes/seeded-note.md");
+        .join(native("shared/notes/seeded-note.md"));
     seed_codex_history(
         &sandbox,
         &ws,
@@ -1267,13 +1276,16 @@ async fn library_mail() {
     let pty_session = launched.provider_session_id.clone().unwrap_or_default();
     j.alias(&pty_session, "$PTY_SESSION");
     appears(&launch_log(&sandbox, &term).join("hooks.log")).await;
-    let written_id = demo_shared.join("plans/pty-plan.md").display().to_string();
+    let written_id = demo_shared
+        .join(native("plans/pty-plan.md"))
+        .display()
+        .to_string();
     let shell_id = demo_shared
-        .join("plans/shell-plan.md")
+        .join(native("plans/shell-plan.md"))
         .display()
         .to_string();
     let stale_id = demo_shared
-        .join("plans/stale-plan.md")
+        .join(native("plans/stale-plan.md"))
         .display()
         .to_string();
     j.alias(&written_id, "$PTY_PLAN");

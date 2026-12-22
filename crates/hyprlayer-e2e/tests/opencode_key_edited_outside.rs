@@ -1,6 +1,5 @@
 //! An API key added, replaced or removed in OpenCode's `auth.json` outside the app reaches
 //! hyprlayer's own OpenCode server without restarting hyprlayer-server.
-#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::time::Duration;
 

@@ -5,7 +5,6 @@
 //!
 //! The lead and its composer child are `goal_stub`'s claude stand-in; the PTY child is
 //! `agent_stub`'s PTY claude.
-#![cfg(unix)] // windows: not yet ported: the agent faces run through Unix sockets, and its PTY stub is `#!/bin/sh`
 
 use std::time::Duration;
 

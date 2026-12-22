@@ -3,7 +3,6 @@
 //! data and large responses, missed runtime events are reported, not lost, an
 //! event flood leaves bulk and stream data their share, and a device that
 //! streams a session hears only the revisions its stream can't carry.
-#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -14,7 +13,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{Journey, RuntimeEvent, Sandbox, Server, Value, json, next_output, text};
+use hyprlayer_e2e::{
+    FLOOD, Journey, RuntimeEvent, Sandbox, Server, Value, json, next_output, text,
+};
 use hyprlayer_proto::frame::{Decoder, Frame};
 use hyprlayer_server::client::{GapPacer, RpcClient};
 use hyprlayer_server::events::{REVISIONS_IN_STREAM, TARGETED_EVENTS};
@@ -28,7 +29,6 @@ const IO: Duration = Duration::from_secs(60);
 const KIB: u64 = 1024;
 const MIB: u64 = 1024 * 1024;
 const PHONE_BPS: u64 = 256 * KIB;
-const FLOOD: &str = "yes 0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz";
 /// Steps per turn, each a few `SessionRevised` events.
 const STEPS: usize = 120;
 /// More events than the server queues for a stalled reader.
@@ -51,7 +51,10 @@ const SHARED_READ_BYTES: usize = 96 * 1024;
 /// With half the link, a read takes about twice as long as alone.
 const SHARE_RATIO_LIMIT: f64 = 3.0;
 const TICK_GAP_LIMIT: Duration = Duration::from_secs(2);
-const TICKER: &str = "while :; do echo tick; sleep 0.1; done";
+const TICKER: &str = match cfg!(windows) {
+    true => "while ($true) { 'tick'; Start-Sleep -Milliseconds 100 }",
+    false => "while :; do echo tick; sleep 0.1; done",
+};
 /// Ends a flood whose read never finishes, so a starved read still reports how long it took.
 const SHARE_FLOOD_CAP: Duration = Duration::from_secs(30);
 /// A device that streams the session may still hear its turn end and released sends.
@@ -165,10 +168,9 @@ async fn reread(client: &RpcClient, session: &str) {
 }
 
 async fn connect_phone(socket: &Path) -> (Arc<RpcClient>, Arc<Link>) {
-    let unix = tokio::net::UnixStream::connect(socket)
+    let (mut srv_rd, mut srv_wr) = hyprlayer_e2e::wire::connect_split(socket)
         .await
         .expect("connect to the sandbox socket");
-    let (mut srv_rd, mut srv_wr) = unix.into_split();
     let (client_end, proxy_end) = tokio::io::duplex(64 * 1024);
     let (mut cli_rd, mut cli_wr) = tokio::io::split(proxy_end);
     let link = Arc::new(Link::default());
@@ -215,6 +217,7 @@ async fn connect_phone(socket: &Path) -> (Arc<RpcClient>, Arc<Link>) {
     (client, link)
 }
 
+#[cfg(unix)]
 fn rss_bytes(pid: u32) -> u64 {
     let out = std::process::Command::new("ps")
         .args(["-o", "rss=", "-p", &pid.to_string()])
@@ -224,6 +227,30 @@ fn rss_bytes(pid: u32) -> u64 {
         .trim()
         .parse::<u64>()
         .unwrap_or(0)
+        * KIB
+}
+
+// WHY: tasklist's "Mem Usage" is the working set, Windows' RSS, as `"12,345 K"` in its last CSV field.
+#[cfg(windows)]
+fn rss_bytes(pid: u32) -> u64 {
+    let out = std::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+        .output()
+        .expect("run tasklist");
+    let listed = String::from_utf8_lossy(&out.stdout).into_owned();
+    listed
+        .trim()
+        .rsplit("\",\"")
+        .next()
+        .map(|field| {
+            field
+                .chars()
+                .filter(char::is_ascii_digit)
+                .collect::<String>()
+        })
+        .and_then(|digits| digits.parse::<u64>().ok())
+        .filter(|kib| *kib > 0)
+        .unwrap_or_else(|| panic!("no working set for pid {pid} in tasklist's {listed:?}"))
         * KIB
 }
 

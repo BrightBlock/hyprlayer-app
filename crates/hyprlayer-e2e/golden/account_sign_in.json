@@ -214,10 +214,9 @@
               "name",
               "refreshToken"
             ],
-            "loginUrl": "$CLOUD",
-            "mode": "600"
+            "loginUrl": "$CLOUD"
           },
-          "guard": "the file is owner-only and records the pool that issued it",
+          "guard": "the file records the pool that issued it",
           "ok": true
         }
       ],

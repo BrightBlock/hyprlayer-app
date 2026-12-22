@@ -6,7 +6,7 @@
 |---|---|
 | `cargo fmt --all` | Format the Rust workspace — **run before every push** |
 | `cargo clippy --workspace --all-targets --features hyprlayer-e2e/gpui -- -D warnings` | Must be warning-free |
-| `cargo xtask lint` | No unit tests, no private names/signing values/key files in tracked files, no unmarked comments added since origin/main, `affected.toml` validation, and the server compat check |
+| `cargo xtask lint` | No unit tests, no private names/signing values/key files in tracked files, no unmarked comments added since origin/main, `affected.toml` validation, a specific `// windows:` blocker on every E2E platform gate, and the server compat check |
 | `cargo nextest run -p hyprlayer-e2e` | The E2E scenarios, one process each, in parallel; the only Rust tests the repo keeps |
 | `cargo build -p hyprlayer-desktop -p hyprlayer-server` | Build the GPUI desktop (`hyprlayer-native`) and server binaries |
 
@@ -46,7 +46,7 @@ suite with the GPUI tier here. Each leg logs to `target/e2e-<platform>.log`, its
 `target/e2e/platforms/<platform>/`, and the summary gives each platform's pass, fail or skip and its golden comparison
 (one golden set: the harness scrubs Windows paths to match). `--skip-platform <p>` leaves a leg out and reports it
 skipped, never passed; an unreachable host, or reports that did not all come back, fails its leg. Every leg takes
-`--no-fail-fast` unless the args set it or `--max-fail`. `E2E_HOST=local` runs only this host's legs. `cargo xtask e2e list` prints the choice without running it. Both reuse a server built once per main
+`--no-fail-fast` unless the args set it or `--max-fail`. `E2E_HOST=local` runs only this host's legs. The Windows leg first prunes its per-checkout dirs there whose worktree is gone or that sat idle for 3 days, lists any unknown entry beside them, and refuses to start under 40 GB free; `cargo xtask e2e prune-windows [--list]` runs or lists that prune by hand. `cargo xtask e2e list` prints the choice without running it. Both reuse a server built once per main
 commit in `${XDG_CACHE_HOME:-~/.cache}/hyprlayer-e2e/server/` unless the branch changes the server's crates.
 After merging main into a branch, rerun only the compile gate and the scenarios the conflicts touched. Live checks
 (verify-hyprlayer) drive only what the builder didn't capture; validators reuse the builder's parity captures.
@@ -265,6 +265,7 @@ write one only when a name or a type cannot carry the reason.
 | No private names, signing values or key files | `cargo xtask lint` (check-private) |
 | No comment without a `WHY:` / `SAFETY:` marker | `cargo xtask lint` (check-comments) |
 | `affected.toml` names real files and scenarios | `cargo xtask lint` (affected-map) |
+| Every E2E platform gate names its blocker, and no item gate leaves a platform without assertions | `cargo xtask lint` (platform-gates) |
 | The app's RPCs exist at `MIN_SERVER_VERSION` | `cargo xtask lint` (check-server-compat) |
 | A server bump after a server change | `cargo xtask preflight` |
 

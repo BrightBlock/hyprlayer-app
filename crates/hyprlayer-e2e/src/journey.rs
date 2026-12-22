@@ -41,6 +41,14 @@ impl Journey {
         };
         journey.alias(sandbox.root.display().to_string(), "$SANDBOX");
         journey.alias(sandbox.given.display().to_string(), "$SANDBOX");
+        // WHY: git spells a Windows path with `/`.
+        if cfg!(windows) {
+            [&sandbox.root, &sandbox.given]
+                .into_iter()
+                .for_each(|root| {
+                    journey.alias(root.display().to_string().replace('\\', "/"), "$SANDBOX")
+                });
+        }
         // Both diverge by platform: Linux binds the socket under $XDG_RUNTIME_DIR
         // with a hash of the absolute profile path, macOS in the data dir; the CLI
         // config sits under ~/.config or ~/Library/Application Support. Recording
@@ -279,7 +287,18 @@ impl Journey {
                 acc.replace(literal, placeholder)
             });
         #[cfg(windows)]
-        let scrubbed = forward_slashes_under(&scrubbed, PATH_ALIASES);
+        let scrubbed = {
+            let paths: Vec<&str> = PATH_ALIASES
+                .into_iter()
+                .chain(
+                    self.aliases
+                        .iter()
+                        .filter(|(literal, _)| std::path::Path::new(literal).is_absolute())
+                        .map(|(_, placeholder)| placeholder.as_str()),
+                )
+                .collect();
+            forward_slashes_under(&scrubbed, &paths)
+        };
         scrubbed
     }
 }
@@ -299,7 +318,7 @@ const PATH_ALIASES: [&str; 2] = ["$SANDBOX", "$CLI_CONFIG"];
 
 /// Goldens spell a path under the sandbox with `/`; Windows writes the rest of it with `\`.
 #[cfg(windows)]
-fn forward_slashes_under(text: &str, placeholders: [&str; 2]) -> String {
+fn forward_slashes_under(text: &str, placeholders: &[&str]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some((at, placeholder)) = placeholders
@@ -340,27 +359,28 @@ pub fn artifact_dir(scenario: &str) -> PathBuf {
     target_dir().join("e2e").join(scenario)
 }
 
-/// Cargo's target dir: the running test's nearest ancestor holding the `CACHEDIR.TAG` cargo writes
-/// there. The test's depth under it is cargo's layout to change: `<profile>/deps/<test>` until 1.100,
-/// `<profile>/build/<package>/<hash>/out/<test>` since.
 pub(crate) fn target_dir() -> PathBuf {
     target_and_profile().0
 }
 
-/// The target dir and the profile directory under it that the running test was built into.
+/// WHY: cargo writes `CACHEDIR.TAG` only into a target dir it creates itself, but locks `<profile>/.cargo-lock` on
+/// every build. The test's depth under the profile is cargo's to change: `deps/<test>` until 1.100,
+/// `build/<package>/<hash>/out/<test>` since.
 pub(crate) fn target_and_profile() -> (PathBuf, PathBuf) {
     let exe = std::env::current_exe().expect("locate the test executable");
-    let root = exe
-        .ancestors()
-        .find(|dir| dir.join("CACHEDIR.TAG").is_file())
-        .unwrap_or_else(|| panic!("no cargo target dir above {}", exe.display()));
     let profile = exe
-        .strip_prefix(root)
-        .ok()
-        .and_then(|rel| rel.components().next())
-        .map(|c| root.join(c))
-        .unwrap_or_else(|| panic!("no profile dir in {}", exe.display()));
-    (root.to_path_buf(), profile)
+        .ancestors()
+        .find(|dir| dir.join(".cargo-lock").is_file())
+        .unwrap_or_else(|| {
+            panic!(
+                "no cargo profile dir (one holding .cargo-lock) above {}",
+                exe.display()
+            )
+        });
+    let root = profile
+        .parent()
+        .unwrap_or_else(|| panic!("no target dir above {}", profile.display()));
+    (root.to_path_buf(), profile.to_path_buf())
 }
 
 fn golden_path(scenario: &str) -> PathBuf {

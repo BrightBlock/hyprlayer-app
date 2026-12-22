@@ -24,9 +24,11 @@ fn main() -> ExitCode {
             .chain(std::env::split_paths(&path)),
     )
     .expect("join PATH");
-    Command::new(&shell)
-        .arg(script)
-        .args(std::env::args_os().skip(1))
+    let mut command = Command::new(&shell);
+    for arg in std::iter::once(script.into()).chain(std::env::args_os().skip(1)) {
+        msys_arg(&mut command, &arg);
+    }
+    command
         .env("PATH", path)
         // WHY: MSYS rewrites arguments that look like POSIX paths; the stub's own are not.
         .env("MSYS_NO_PATHCONV", "1")
@@ -35,4 +37,34 @@ fn main() -> ExitCode {
         .map_or(ExitCode::FAILURE, |status| {
             ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8)
         })
+}
+
+// WHY: MSYS's sh strips single quotes and expands braces in any argument the command line leaves unquoted.
+#[cfg(windows)]
+fn msys_arg(command: &mut Command, arg: &std::ffi::OsStr) {
+    use std::os::windows::process::CommandExt;
+    let (mut quoted, mut slashes) = (String::from('"'), 0);
+    for c in arg.to_string_lossy().chars() {
+        match c {
+            '\\' => slashes += 1,
+            '"' => {
+                quoted.extend(std::iter::repeat_n('\\', slashes * 2 + 1));
+                quoted.push('"');
+                slashes = 0;
+            }
+            _ => {
+                quoted.extend(std::iter::repeat_n('\\', slashes));
+                quoted.push(c);
+                slashes = 0;
+            }
+        }
+    }
+    quoted.extend(std::iter::repeat_n('\\', slashes * 2));
+    quoted.push('"');
+    command.raw_arg(quoted);
+}
+
+#[cfg(not(windows))]
+fn msys_arg(command: &mut Command, arg: &std::ffi::OsStr) {
+    command.arg(arg);
 }

@@ -3,7 +3,6 @@
 //! and in a folder hyprlayer didn't make any prompt is the person's: the brief waits for their answer.
 //!
 //! The lead is `goal_stub`'s claude stand-in; the engines are `agent_stub`'s `PTY_AGY` and `PTY_CODEX`.
-#![cfg(unix)] // windows: not yet ported: its PTY stub agents are `#!/bin/sh` scripts
 
 use std::time::Duration;
 

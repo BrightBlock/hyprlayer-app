@@ -2,7 +2,6 @@
 //! continues the same OpenCode session, so the model keeps the earlier turns. When OpenCode
 //! no longer has it, the resume starts a new one and says so. Mid-turn messages are steered in,
 //! stops withdraw what OpenCode has not read, and an OpenCode 1 binary is refused.
-#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -1085,10 +1084,16 @@ fn kill_serve(sandbox: &Sandbox) -> Instant {
     let record = std::fs::read_to_string(sandbox.app_data.join("opencode-server.pid"))
         .expect("read the opencode serve pid");
     let pid = record.lines().next().unwrap_or_default();
-    let killed = std::process::Command::new("kill")
-        .args(["-9", pid])
-        .status()
-        .is_ok_and(|s| s.success());
+    // WHY: on Windows the pid is the `.exe` shim's, so the tree goes too, the stub under sh included.
+    let killed = match cfg!(windows) {
+        true => std::process::Command::new("taskkill")
+            .args(["/T", "/F", "/PID", pid])
+            .status(),
+        false => std::process::Command::new("kill")
+            .args(["-9", pid])
+            .status(),
+    }
+    .is_ok_and(|s| s.success());
     assert!(killed, "kill opencode serve {pid}");
     Instant::now()
 }

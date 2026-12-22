@@ -93,8 +93,9 @@ pub fn set_pr(dir: &Path, reference: &str, pr: &FakePr) {
         } } } }] },
     });
     let key = reference.replace('/', "_");
+    // WHY: `~` is legal in a Windows file name and never in a git ref, so no branch's key can end like a fork's.
     let key = match pr.head_owner {
-        Some(owner) => format!("{owner}:{key}"),
+        Some(owner) => format!("{owner}~{key}"),
         None => key,
     };
     let path = dir.join(format!("{key}.json"));

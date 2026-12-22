@@ -3,7 +3,6 @@
 //!
 //! The Lead and its children are `goal_stub`'s claude stand-in, the Lead driven through
 //! `hyprlayer-server mcp`.
-#![cfg(unix)] // windows: not yet ported: its PTY stub agents are `#!/bin/sh` scripts
 
 use std::time::Duration;
 

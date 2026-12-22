@@ -4,7 +4,6 @@
 //! each tab's session model in a `TestAppContext`, attached through a proxy that can cut its
 //! link. At each rest the model's items, and the rows its transcript painted, are checked against
 //! an independent fold of the whole log read by a second client. Needs `--features gpui`.
-#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -927,19 +926,6 @@ fn last_reply(items: &[TranscriptItem]) -> Option<(String, bool)> {
     })
 }
 
-/// A new inode, so a stub still running from the last scenario keeps reading its own script.
-fn restage(path: &Path, script: &str) {
-    let next = path.with_extension("next");
-    hyprlayer_core::process::write_executable(&next, script).expect("write the next stub");
-    std::fs::rename(&next, path).expect("swap the stub in");
-}
-
-fn restage_bin(path: &Path, exe: &Path) {
-    let next = path.with_extension("next");
-    hyprlayer_core::process::copy_executable(exe, &next).expect("copy the next stub");
-    std::fs::rename(&next, path).expect("swap the stub in");
-}
-
 fn compare(j: &mut Journey, what: &str, settled: &Settled) {
     j.note(what, settled.hashes());
     j.guard(
@@ -1273,7 +1259,7 @@ fn gpui_session() {
     );
 
     j.step("an agent-spawned session's closed tab only detaches, and its reopen folds to the same items, hash for hash");
-    restage_bin(&claude, Path::new(env!("CARGO_BIN_EXE_goal_claude")));
+    sandbox.restage_binary(&claude, Path::new(env!("CARGO_BIN_EXE_goal_claude")));
     let client = run.client.clone();
     io.handle()
         .block_on(set_level(&mut j, &client, AgentControlLevel::Full));
@@ -1336,7 +1322,7 @@ fn gpui_session() {
     );
 
     // parallel_permission_asks
-    restage(&claude, claude_stubs::PARALLEL_ASKS);
+    sandbox.restage_script(&claude, claude_stubs::PARALLEL_ASKS);
     let (ws, worktree) = run.workstream(&mut j, &project, "Parallel asks");
     let s2 = run.start(&mut j, &ws, Stage::General, "PARALLEL_ASKS", None);
     run.worktrees.insert(s2.clone(), worktree);
@@ -1388,7 +1374,7 @@ fn gpui_session() {
     compare(&mut j, "parallel.elicit", &elicited);
 
     // plan_mode
-    restage(&claude, claude_stubs::PLAN_MODE);
+    sandbox.restage_script(&claude, claude_stubs::PLAN_MODE);
     let (ws, worktree) = run.workstream(&mut j, &project, "Plan work");
     let s3 = run.start(
         &mut j,
@@ -1675,7 +1661,7 @@ fn gpui_session() {
     j.guard("removing them empties the tray", cleared, json!({}));
 
     // ready card
-    restage(&claude, READY_STUB);
+    sandbox.restage_script(&claude, READY_STUB);
     let (ws, worktree) = run.workstream(&mut j, &project, "Ready work");
     let s4 = run.start(&mut j, &ws, Stage::Implement, "E2E_BUILD", None);
     run.worktrees.insert(s4.clone(), worktree);
@@ -1888,7 +1874,7 @@ fn gpui_session() {
     run.wait(SETTLE, |d| d["shell"]["aside"]["view"] == "changes");
 
     // mid_turn_messages
-    restage(&claude, claude_stubs::MID_TURN);
+    sandbox.restage_script(&claude, claude_stubs::MID_TURN);
     let (ws, worktree) = run.workstream(&mut j, &project, "Steer work");
     let s5 = run.start(&mut j, &ws, Stage::General, "E2E_HELLO", None);
     run.worktrees.insert(s5.clone(), worktree);
@@ -2132,7 +2118,7 @@ fn gpui_session() {
     compare(&mut j, "tab.archived", &rested);
 
     // auth_required
-    restage(&claude, claude_stubs::AUTH_REQUIRED);
+    sandbox.restage_script(&claude, claude_stubs::AUTH_REQUIRED);
     // Signed in with a revoked key: the sign-in check can't see the fix, so a turn or Retry must.
     let (signed_in, revoked) = (sandbox.root.join("signed-in"), sandbox.root.join("revoked"));
     std::fs::write(&signed_in, "").expect("sign in");
@@ -2283,7 +2269,7 @@ fn gpui_session() {
     compare(&mut j, "auth.no_loop", &looped);
 
     // session extras
-    restage(&claude, EXTRAS_STUB);
+    sandbox.restage_script(&claude, EXTRAS_STUB);
     io.handle().block_on(update_settings(&mut j, &client, |s| {
         s.prompts.custom.push(CustomPrompt {
             id: "e2e-review".into(),
@@ -2466,7 +2452,7 @@ fn gpui_session() {
     );
 
     j.step("another device's running turn reads as that device working");
-    restage(&claude, claude_stubs::MID_TURN);
+    sandbox.restage_script(&claude, claude_stubs::MID_TURN);
     let s10 = run.start(&mut j, &ws, Stage::General, "E2E_HERE_FIRST", None);
     j.alias(&s10, "$SESSION_10");
     let (opened, _) = run.open(&s10);
@@ -2493,7 +2479,7 @@ fn gpui_session() {
     );
 
     j.step("an implement session's inline plan carries its lifecycle steps");
-    restage(&claude, claude_stubs::PLAN_MODE);
+    sandbox.restage_script(&claude, claude_stubs::PLAN_MODE);
     let (ws, _) = run.workstream(&mut j, &project, "Inline build");
     let s11 = run.start(&mut j, &ws, Stage::Implement, "PRESENT_PLAN now", None);
     j.alias(&s11, "$SESSION_11");

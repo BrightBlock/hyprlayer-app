@@ -3,7 +3,7 @@
 //! (`hyprlayer-client`). Every case compares their screens cell by cell. A raw tap, which renders
 //! and answers nothing, feeds a libghostty model the bytes the program wrote; frame desktops C and
 //! D must show what that model holds, cells, wraps, history and key modes, exactly.
-#![cfg(unix)] // windows: times frames with libc's thread CPU clock and drives /bin/sh in a PTY
+#![cfg(unix)] // windows: in a Dec 22 port attempt the program heard none of the desktop's theme replies or Ctrl+F3, the grids diverged after a resize, and the flood test's stub exited at once, cause undiagnosed; it also times frames with libc's thread CPU clock
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
@@ -1319,6 +1319,7 @@ async fn shared_terminal_flood() {
     j.finish();
 }
 
+// windows: reads the server's memory and CPU from `/proc`, which only Linux has
 #[cfg(target_os = "linux")]
 mod baseline {
     use super::*;
