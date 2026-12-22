@@ -1,4 +1,4 @@
-#![cfg(unix)] // windows: not yet ported
+#![cfg(unix)] // windows: hits nextest's 300 s limit on Windows in the Dec 20 audit, stuck or slow undiagnosed
 
 use std::time::Duration;
 

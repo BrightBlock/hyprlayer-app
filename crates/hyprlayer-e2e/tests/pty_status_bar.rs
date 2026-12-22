@@ -9,7 +9,7 @@
 //! The harnesses are `agent_stub`'s PTY claude (as a raw-mode TUI for the changes) and codex; the
 //! title model is a claude stand-in that logs each prompt it names. Nothing here covers the real
 //! binaries.
-#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
+#![cfg(unix)] // windows: failed on Windows in the Dec 20 audit, among the PTY hook and prompt scenarios, cause undiagnosed
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

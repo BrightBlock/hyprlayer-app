@@ -1,8 +1,6 @@
 //! A sign-in made outside the app reaches the GPUI client's open pages when its window comes back:
 //! Discover, Add project's owners and recent repos, the GitHub login, the Claude, Codex and
 //! OpenCode harness tabs. Needs `--features gpui`.
-// windows: the stub CLIs are `#!/bin/sh` scripts.
-#![cfg(unix)]
 
 use std::time::Duration;
 

@@ -21,6 +21,7 @@ mod server;
 pub mod shell;
 mod terminal;
 pub mod windows_cli;
+pub mod wire;
 
 use std::collections::BTreeSet;
 

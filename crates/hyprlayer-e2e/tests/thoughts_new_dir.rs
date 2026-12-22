@@ -1,7 +1,7 @@
 //! A doc written into a directory created in the same instant, as a shell's
 //! `mkdir handoffs && cat > handoffs/x.md` does, reaches the index. On Linux the
 //! watch on the new directory lands after the file.
-#![cfg(unix)] // windows: writes through `/bin/sh`
+#![cfg(unix)] // windows: writes its doc with a POSIX `mkdir && cat` line through `/bin/sh`, which the Windows shell can't run
 
 use std::path::Path;
 use std::time::Duration;

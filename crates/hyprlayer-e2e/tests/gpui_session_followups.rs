@@ -7,7 +7,7 @@
 //! context the composer offers a handoff, whose Clear & resume starts the next session with it
 //! attached. A send refused as not found goes out again on the next watch reply, not after the
 //! watch's backoff. Against `goal_stub`'s claude. Needs `--features gpui`.
-#![cfg(unix)] // windows: not yet ported, as gpui_agent_tab
+#![cfg(unix)] // windows: failed on test-side path handling in the Dec 20 audit, which step undiagnosed
 
 use std::time::{Duration, Instant};
 

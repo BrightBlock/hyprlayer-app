@@ -451,6 +451,7 @@ pub fn run(root: &Path) -> Result<()> {
     private(root)?;
     affected(root)?;
     scenario_roots(root)?;
+    crate::gates::check(root)?;
     crate::contrast::check()?;
     crate::compat::require(root)
 }

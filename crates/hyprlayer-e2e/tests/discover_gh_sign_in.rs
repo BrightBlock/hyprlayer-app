@@ -1,6 +1,5 @@
 //! Discover lists the user's repositories as soon as `gh` can answer: installed and signed in
 //! while the server runs, with nobody restarting it or pressing Re-detect.
-#![cfg(unix)] // windows: not yet ported: its stub gh is a `#!/bin/sh` script
 
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
 use hyprlayer_server::client::RpcClient;

@@ -4,8 +4,6 @@
 //! agent waiting on a permission going live and ending in review, and an idle Home drawing no
 //! frames but its slow clock's and the hub's pulse, which rests after ten seconds without input or
 //! in an inactive window. Needs `--features gpui`.
-// windows: the agent is a `#!/bin/sh` stub.
-#![cfg(unix)]
 
 use std::time::{Duration, UNIX_EPOCH};
 
