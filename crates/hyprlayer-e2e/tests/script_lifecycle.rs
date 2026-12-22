@@ -24,8 +24,7 @@ const RUN_SCRIPT: &str = if cfg!(windows) {
     "printf 'RUN_%s\\n' READY; while :; do printf 'TICK\\n'; sleep 1; done"
 };
 
-/// A failing command between two markers, which must end the script with its exit code.
-const SETUP_SCRIPT: &str = if cfg!(windows) {
+const FAILS_MIDWAY: &str = if cfg!(windows) {
     "'STEP_' + 'ONE'\ncmd /c exit 3\n'STEP_' + 'TWO'"
 } else {
     "printf 'STEP_%s\\n' ONE\nsh -c 'exit 3'\nprintf 'STEP_%s\\n' TWO"
@@ -231,7 +230,7 @@ async fn script_lifecycle() {
         Request::SetScripts {
             project_path: project.clone(),
             scripts: ScriptSettings {
-                setup: SETUP_SCRIPT.into(),
+                setup: FAILS_MIDWAY.into(),
                 run: RUN_SCRIPT.into(),
                 archive: String::new(),
             },

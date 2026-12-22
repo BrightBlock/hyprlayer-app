@@ -1,8 +1,7 @@
-//! Lines for the shell the server runs scripts and goal checks under: sh, or PowerShell on Windows.
+// WHY: the server runs scripts and goal checks under sh, but under PowerShell on Windows.
 
 use std::path::Path;
 
-/// `path` as one quoted word.
 pub fn quote(path: impl AsRef<Path>) -> String {
     let path = path.as_ref().display().to_string();
     match cfg!(windows) {
@@ -11,7 +10,6 @@ pub fn quote(path: impl AsRef<Path>) -> String {
     }
 }
 
-/// Fails unless `path` is a file.
 pub fn file_exists(path: impl AsRef<Path>) -> String {
     match cfg!(windows) {
         true => format!(
@@ -22,7 +20,6 @@ pub fn file_exists(path: impl AsRef<Path>) -> String {
     }
 }
 
-/// Creates `path`, empty.
 pub fn touch(path: impl AsRef<Path>) -> String {
     match cfg!(windows) {
         true => format!(
@@ -33,7 +30,6 @@ pub fn touch(path: impl AsRef<Path>) -> String {
     }
 }
 
-/// Fails unless the number in `path` is at least `min`, printing it first.
 pub fn counter_at_least(path: impl AsRef<Path>, min: u32) -> String {
     match cfg!(windows) {
         true => format!(
@@ -47,7 +43,6 @@ pub fn counter_at_least(path: impl AsRef<Path>, min: u32) -> String {
     }
 }
 
-/// Waits `secs` seconds.
 pub fn sleep(secs: u32) -> String {
     match cfg!(windows) {
         true => format!("Start-Sleep -Seconds {secs}"),
