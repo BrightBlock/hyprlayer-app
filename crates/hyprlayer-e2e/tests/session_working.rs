@@ -3,7 +3,6 @@
 //! list read without a click.
 //!
 //! The agents are `goal_stub`'s claude stand-in, driven through `hyprlayer-server mcp`.
-#![cfg(unix)] // windows: its stub agents are POSIX
 
 use std::time::Duration;
 

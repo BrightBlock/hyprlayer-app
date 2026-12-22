@@ -2,7 +2,6 @@
 //! `goal_stub`'s claude: Fix CI, Address comments, Merge and its methods, Auto-merge, the reason
 //! under a disabled Merge, a failed merge, Archive once merged, and Fix CI in a claude-code agent
 //! tab with the CLI default. Needs `--features gpui`.
-#![cfg(unix)] // windows: the stub's checks are POSIX shell
 
 use std::path::Path;
 use std::time::Duration;

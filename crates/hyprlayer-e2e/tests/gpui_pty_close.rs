@@ -3,7 +3,6 @@
 //! into the tab a person closed. A restart reopens an idle agent's open tab, so the engine has no
 //! command across this one and the reopen fails. Against `agent_stub`'s PTY claude. Needs
 //! `--features gpui`.
-#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts in a PTY
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

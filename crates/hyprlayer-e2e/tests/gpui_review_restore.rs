@@ -2,7 +2,6 @@
 //! restore): the inline plan's Plan tab, Files' Group by, a new tab's suggested doc from that
 //! session's writes, and the session let go once another workstream's review takes the place.
 //! Needs `--features gpui`.
-#![cfg(unix)] // windows: the stub's checks are POSIX shell
 
 use std::time::{Duration, Instant};
 

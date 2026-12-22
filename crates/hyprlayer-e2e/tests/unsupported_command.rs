@@ -1,7 +1,6 @@
 //! A client and server built apart: a command the server lacks, a frame it can't
 //! read, or an answer the client can't read fails at most that one call; the
 //! connection, and every session it carries, keeps serving.
-#![cfg(unix)] // windows: not yet ported: speaks raw frames over a Unix socket
 
 use std::time::Duration;
 
@@ -11,7 +10,6 @@ use hyprlayer_proto::{Outcome, PROTOCOL_VERSION};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::rpc::{Request, Response};
 use hyprlayer_server::transport::{Control, FrameReader, FrameWriter};
-use tokio::net::{UnixListener, UnixStream};
 
 const IO: Duration = Duration::from_secs(15);
 
@@ -22,7 +20,7 @@ async fn unsupported_command() {
     let _server = Server::start(&sandbox).await;
 
     j.step("connect over the raw socket");
-    let stream = UnixStream::connect(sandbox.socket())
+    let stream = hyprlayer_e2e::wire::connect(&sandbox.socket())
         .await
         .expect("connect");
     let (rd, wr) = tokio::io::split(stream);
@@ -153,10 +151,11 @@ async fn unsupported_command() {
     );
 
     j.step("an answer the client cannot read fails only that call");
-    let socket = sandbox.root.join("stale-server.sock");
-    let listener = UnixListener::bind(&socket).expect("bind the stale server");
+    let mut listener = hyprlayer_e2e::wire::Listener::bind(&sandbox.root, "stale-server")
+        .expect("bind the stale server");
+    let socket = listener.path().to_path_buf();
     let stale = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.expect("accept the client");
+        let stream = listener.accept().await.expect("accept the client");
         let (rd, wr) = tokio::io::split(stream);
         let (mut reader, mut writer) = (FrameReader::new(rd), FrameWriter::new(wr));
         writer
