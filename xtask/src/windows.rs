@@ -267,10 +267,24 @@ fn live_keys(root: &Path) -> Result<String> {
         .arg(root)
         .args(["worktree", "list", "--porcelain"])
         .read()?;
-    let keys: Vec<String> = listed
-        .lines()
-        .filter_map(|line| line.strip_prefix("worktree "))
-        .map(|path| run_key(Path::new(path)))
+    let entries: Vec<(&Path, bool)> = listed
+        .split("\n\n")
+        .filter_map(|block| {
+            let path = block.lines().find_map(|l| l.strip_prefix("worktree "))?;
+            let prunable = block.lines().any(|l| l.starts_with("prunable"));
+            Some((Path::new(path), prunable))
+        })
+        .collect();
+    // WHY: hyprlayer archives a worktree by moving it to `<repo>/archived-contexts/<same name>`, so it keeps its run key.
+    let archived = entries
+        .first()
+        .map(|(main, _)| main.join("archived-contexts"));
+    let keys: Vec<String> = entries
+        .iter()
+        .filter(|(path, prunable)| {
+            !prunable && !archived.as_ref().is_some_and(|dir| path.starts_with(dir))
+        })
+        .map(|(path, _)| run_key(path))
         .collect();
     match keys.is_empty() {
         true => bail!("git worktree list named no worktree in {}", root.display()),
