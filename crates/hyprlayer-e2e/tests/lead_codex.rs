@@ -3,7 +3,7 @@
 //! project memory, and hands everything back. A hook codex won't trust refuses the launch.
 //!
 //! claude is `goal_stub`'s stand-in, codex `codex_lead_stub`'s.
-#![cfg(unix)] // windows: not yet ported: it runs the injected guard through `sh`
+#![cfg(unix)] // windows: its injected guard runs through `sh` from a `.husky` hook, and its PTY hooks are unproven under ConPTY
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

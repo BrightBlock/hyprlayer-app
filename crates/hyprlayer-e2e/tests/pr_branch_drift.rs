@@ -1,6 +1,6 @@
 //! An isolated worktree whose branch was renamed or switched still finds its PR. The board's stage
 //! and observed PR follow the workstream from its first session through merge and onto a new branch.
-#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
+#![cfg(unix)] // windows: the fake gh keys a fork's PR file `owner:branch.json`, and `:` is not allowed in a Windows file name
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

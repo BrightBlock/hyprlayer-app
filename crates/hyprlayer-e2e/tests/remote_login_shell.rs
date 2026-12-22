@@ -1,6 +1,6 @@
 //! A host whose user logs in to fish: the desktop installs, connects to, swaps and stops its
 //! server over the real `ssh`, though fish reads none of the sh those scripts are written in.
-#![cfg(unix)]
+#![cfg(unix)] // windows: needs ssh and a Docker Linux host running fish
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

@@ -4,7 +4,7 @@
 //!
 //! The caller is `goal_stub`'s claude stand-in driven through `hyprlayer-server mcp`; its PTY
 //! children are `agent_stub`'s PTY claude. Nothing here covers the real binaries.
-#![cfg(unix)] // windows: not yet ported: its PTY stub agents are `#!/bin/sh` scripts
+#![cfg(unix)] // windows: its goal checks are POSIX shell, and the server runs checks under PowerShell on Windows
 
 use std::path::Path;
 use std::time::Duration;

@@ -2,7 +2,7 @@
 //! when implementing starts; a merge settles the PR record, built plans,
 //! research and handoffs; a close archives the record; archiving settles what
 //! the PR watcher never saw; and a sweep settles records no workstream tracks.
-#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
+#![cfg(unix)] // windows: undiagnosed failure in the Dec 20 audit; its stub claude prints Windows paths into JSON with unescaped backslashes
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
