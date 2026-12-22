@@ -6,7 +6,7 @@
 |---|---|
 | `cargo fmt --all` | Format the Rust workspace — **run before every push** |
 | `cargo clippy --workspace --all-targets --features hyprlayer-e2e/gpui -- -D warnings` | Must be warning-free |
-| `cargo xtask lint` | No unit tests, no private names/signing values/key files in tracked files, no unmarked comments added since origin/main, `affected.toml` validation, and the server compat check |
+| `cargo xtask lint` | No unit tests, no private names/signing values/key files in tracked files, no unmarked comments added since origin/main, `affected.toml` validation, a specific `// windows:` blocker on every E2E platform gate, and the server compat check |
 | `cargo nextest run -p hyprlayer-e2e` | The E2E scenarios, one process each, in parallel; the only Rust tests the repo keeps |
 | `cargo build -p hyprlayer-desktop -p hyprlayer-server` | Build the GPUI desktop (`hyprlayer-native`) and server binaries |
 
@@ -265,6 +265,7 @@ write one only when a name or a type cannot carry the reason.
 | No private names, signing values or key files | `cargo xtask lint` (check-private) |
 | No comment without a `WHY:` / `SAFETY:` marker | `cargo xtask lint` (check-comments) |
 | `affected.toml` names real files and scenarios | `cargo xtask lint` (affected-map) |
+| Every E2E platform gate names its blocker, and no item gate leaves a platform without assertions | `cargo xtask lint` (platform-gates) |
 | The app's RPCs exist at `MIN_SERVER_VERSION` | `cargo xtask lint` (check-server-compat) |
 | A server bump after a server change | `cargo xtask preflight` |
 

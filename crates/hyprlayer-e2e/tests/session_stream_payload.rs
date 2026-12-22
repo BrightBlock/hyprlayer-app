@@ -1,6 +1,5 @@
 //! What a session costs a client on the wire: catch-up pages are capped in bytes, a
 //! watcher is not sent typing it would discard, and typing deltas share frames.
-#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -66,10 +65,9 @@ impl Wire {
 }
 
 async fn tapped(socket: &Path) -> (Arc<RpcClient>, Arc<Wire>) {
-    let unix = tokio::net::UnixStream::connect(socket)
+    let (mut server_rd, mut server_wr) = hyprlayer_e2e::wire::connect_split(socket)
         .await
         .expect("connect to the sandbox socket");
-    let (mut server_rd, mut server_wr) = unix.into_split();
     let (client_end, proxy_end) = tokio::io::duplex(64 * 1024);
     let (mut proxy_rd, mut proxy_wr) = tokio::io::split(proxy_end);
     let wire = Arc::new(Wire::default());

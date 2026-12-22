@@ -1,7 +1,6 @@
 //! A server started with launchd's minimal `PATH`, as a Dock-launched app is,
 //! still hands git the augmented one: a required filter that, like git-lfs,
 //! lives only in a user install dir runs at checkout.
-#![cfg(unix)] // windows: its smudge filter is a `#!/bin/sh` script
 
 use std::path::Path;
 

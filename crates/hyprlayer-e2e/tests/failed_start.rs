@@ -1,7 +1,6 @@
 //! A start that never reaches a harness ends as a visible failure that survives a
 //! reload: the log keeps the prompt and the reason, whichever step broke. Retrying
 //! it starts the harness fresh and sends that prompt, rather than resuming nothing.
-#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::time::Duration;
 
@@ -19,7 +18,6 @@ use hyprlayer_server::events::TARGETED_EVENTS;
 use hyprlayer_server::rpc::WatchedSession;
 use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
 use hyprlayer_server::transport::{Control, FrameReader, FrameWriter};
-use tokio::net::UnixStream;
 
 const IO: Duration = Duration::from_secs(20);
 
@@ -923,7 +921,7 @@ async fn start_session(
 
 /// The desktop's start on a raw socket that closes before the launch call; a dropped `RpcClient` stays connected.
 async fn start_and_disconnect(socket: &std::path::Path, ws: &str, input: &str) -> (String, String) {
-    let stream = UnixStream::connect(socket).await.expect("connect");
+    let stream = hyprlayer_e2e::wire::connect(socket).await.expect("connect");
     let (rd, wr) = tokio::io::split(stream);
     let mut reader = FrameReader::new(rd);
     let mut writer = FrameWriter::new(wr);
@@ -978,10 +976,10 @@ async fn start_and_disconnect(socket: &std::path::Path, ws: &str, input: &str) -
 async fn raw_client(
     socket: &std::path::Path,
 ) -> (
-    FrameReader<tokio::io::ReadHalf<UnixStream>>,
-    FrameWriter<tokio::io::WriteHalf<UnixStream>>,
+    FrameReader<tokio::io::ReadHalf<hyprlayer_e2e::wire::ClientStream>>,
+    FrameWriter<tokio::io::WriteHalf<hyprlayer_e2e::wire::ClientStream>>,
 ) {
-    let stream = UnixStream::connect(socket).await.expect("connect");
+    let stream = hyprlayer_e2e::wire::connect(socket).await.expect("connect");
     let (rd, wr) = tokio::io::split(stream);
     let mut reader = FrameReader::new(rd);
     let mut writer = FrameWriter::new(wr);
