@@ -2192,6 +2192,9 @@ impl Dispatch for Server {
     }
 
     async fn set_app_settings(&self, settings: AppSettings) -> Result<AppSettings, WireError> {
+        let before = self.runtime.settings().get().await;
+        hyprlayer_core::storage_path::check_changed(&before, &settings, self.runtime.home_dir())
+            .wire()?;
         self.runtime.settings().set(settings).await.wire()?;
         Ok(self.runtime.settings().get().await)
     }

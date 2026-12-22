@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{CoreError, Result};
 use crate::repos::expand_user_path;
+use crate::settings::AppSettings;
 
 /// The worktree root a server opens with: the setting with `~` expanded against the server's
 /// home, else the default.
@@ -25,6 +26,18 @@ pub fn full_path(raw: &str, home: &Path) -> Result<PathBuf> {
         .ok_or_else(|| CoreError::StoragePathInvalid {
             path: raw.to_string(),
         })
+}
+
+/// WHY: refuses only a location that changed, so a stored one an older server accepted never blocks other saves.
+pub fn check_changed(before: &AppSettings, next: &AppSettings, home: &Path) -> Result<()> {
+    [
+        (&before.worktree_root, &next.worktree_root),
+        (&before.repos_root, &next.repos_root),
+    ]
+    .into_iter()
+    .filter(|(was, now)| was != now)
+    .filter_map(|(_, now)| now.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    .try_for_each(|raw| full_path(raw, home).map(|_| ()))
 }
 
 /// A storage path the server can use as typed: absolute, `~`, `~/…`, or a Windows drive or UNC
