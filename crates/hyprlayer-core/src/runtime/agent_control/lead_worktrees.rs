@@ -1,7 +1,7 @@
 //! The worktrees a Lead may write: the ones it created and still owns, plus its scratch folder.
 
 use std::ffi::OsStr;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hyprlayer_models::{AgentCaller, LeadWriteScope, PermissionMode, Workstream, WorktreeMode};
@@ -471,10 +471,7 @@ fn is_thoughts_hook(name: &str, hook: &Path) -> bool {
 }
 
 fn is_relative_inside(path: &str) -> bool {
-    !path.is_empty()
-        && Path::new(path)
-            .components()
-            .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
+    !path.is_empty() && crate::gitops::is_confined(Path::new(path))
 }
 
 fn is_attribution(line: &str) -> bool {

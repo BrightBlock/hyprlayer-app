@@ -1,4 +1,4 @@
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -627,9 +627,7 @@ pub(crate) fn run_dir(cwd: Option<&str>) -> Option<&str> {
 
 /// Relative and free of `..`, so a check never runs outside its worktree.
 pub(crate) fn stays_inside(dir: &str) -> bool {
-    Path::new(dir)
-        .components()
-        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+    crate::gitops::is_confined(Path::new(dir))
 }
 
 /// A directory a later phase creates fails rather than errors, so it never reads as broken checks.

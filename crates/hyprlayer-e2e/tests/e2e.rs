@@ -17,6 +17,7 @@ mod doc_round_trip;
 mod doc_status_lifecycle;
 mod failed_start;
 mod git_child_path;
+mod goal_check_processes;
 mod goal_met;
 mod goal_server_restart;
 mod lead_codex;

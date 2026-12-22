@@ -324,7 +324,7 @@ async fn worktree_files() {
         .call(
             &client,
             Request::WorktreeCommitFileSides {
-                id,
+                id: id.clone(),
                 sha,
                 path: "src/keep.rs".into(),
             },
@@ -336,6 +336,38 @@ async fn worktree_files() {
         text(&commit_sides, "/original") == "fn keep() {}\n"
             && text(&commit_sides, "/modified") == "fn keep() { kept() }\n",
         json!({ "both_sides": text(&commit_sides, "/original") != text(&commit_sides, "/modified") }),
+    );
+
+    j.step("a path that leaves the worktree is refused, read or written");
+    let outside = sandbox.root.join("outside.txt");
+    std::fs::write(&outside, "outside\n").expect("write the file outside the worktree");
+    let escapes = escaping_paths(&outside);
+    let mut leaked = Vec::new();
+    for path in &escapes {
+        let read = client
+            .call(Request::WorktreeReadFile {
+                id: id.clone(),
+                path: path.clone(),
+            })
+            .await;
+        let write = client
+            .call(Request::WorktreeWriteFile {
+                id: id.clone(),
+                path: path.clone(),
+                content: "overwritten\n".into(),
+                base_mtime_ms: 0.0,
+            })
+            .await;
+        let refused = read.is_err() && write.is_err_and(|e| e.code == "invalid_path");
+        if !refused {
+            leaked.push(path.clone());
+        }
+    }
+    let untouched = std::fs::read_to_string(&outside).ok().as_deref() == Some("outside\n");
+    j.guard(
+        "every path that names a root, a drive, a stream, a device or `..` is refused and the outside file is untouched",
+        !escapes.is_empty() && leaked.is_empty() && untouched,
+        json!({ "refused": leaked.is_empty(), "untouched": untouched }),
     );
 
     j.step("shutdown");
@@ -405,4 +437,30 @@ fn changed_paths(status: &Value) -> Vec<String> {
         "/path",
     ));
     all
+}
+
+fn escaping_paths(outside: &Path) -> Vec<String> {
+    let mut escapes = vec!["../outside.txt".to_string()];
+    #[cfg(unix)]
+    escapes.push(outside.display().to_string());
+    #[cfg(windows)]
+    {
+        let mut parts = outside.components();
+        let drive = match parts.next() {
+            Some(std::path::Component::Prefix(prefix)) => {
+                prefix.as_os_str().to_string_lossy().into_owned()
+            }
+            _ => String::new(),
+        };
+        let rooted = parts.collect::<std::path::PathBuf>().display().to_string();
+        escapes.extend([
+            rooted.replace('\\', "/"),
+            rooted,
+            format!("{drive}outside.txt"),
+            "README.md:stream".to_string(),
+            "NUL".to_string(),
+            "src/nul ".to_string(),
+        ]);
+    }
+    escapes
 }
