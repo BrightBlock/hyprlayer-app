@@ -1,5 +1,6 @@
-use std::sync::LazyLock;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 use tokio::sync::{Notify, watch};
@@ -66,6 +67,40 @@ pub fn begin_stop() {
 
 pub fn end_runs() {
     RUNS.end.send_replace(true);
+}
+
+static FINISHING: OnceLock<PathBuf> = OnceLock::new();
+static HELD: Mutex<Option<std::fs::File>> = Mutex::new(None);
+
+fn open(lock: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock)
+}
+
+pub fn finishing_lock(lock: PathBuf) {
+    let _ = FINISHING.set(lock);
+}
+
+// WHY: held from the profile's release until this process exits, so the next server can tell a git
+// lock this process's runs still hold from a stale one.
+pub fn hold_finishing() {
+    let held = FINISHING
+        .get()
+        .and_then(|lock| open(lock).ok())
+        .filter(|file| file.try_lock().is_ok());
+    *HELD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = held;
+}
+
+pub(super) fn another_finishing() -> bool {
+    FINISHING
+        .get()
+        .and_then(|lock| open(lock).ok())
+        .is_some_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
 }
 
 pub async fn finish_runs() -> usize {

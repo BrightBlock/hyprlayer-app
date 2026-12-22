@@ -187,6 +187,7 @@ impl HyprlayerRuntime {
         } = options;
 
         let profile_lock = ProfileLock::acquire(&paths.app_data_dir)?;
+        crate::process::finishing_lock(paths.app_data_dir.join(".finishing.lock"));
 
         migrations::apply_pending(&paths)?;
 
@@ -813,6 +814,7 @@ impl HyprlayerRuntime {
     // WHY: after `shutdown` nothing here writes the profile, so the next server may take it while this
     // process finishes the runs its stop let go on (`process::finish_runs`).
     pub fn release_profile(&self) {
+        crate::process::hold_finishing();
         self.db.close();
         drop(
             self.profile_lock

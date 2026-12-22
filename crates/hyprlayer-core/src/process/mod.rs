@@ -21,7 +21,7 @@ use tokio::sync::Notify;
 use crate::error::{CoreError, Result};
 
 pub use executable::{copy_executable, write_executable};
-pub use finish::{begin_stop, end_runs, finish_runs};
+pub use finish::{begin_stop, end_runs, finish_runs, finishing_lock, hold_finishing};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 const BOUNDED_READ_CHUNK: usize = 8 * 1024;
@@ -44,6 +44,7 @@ pub struct Exec {
     timeout: Duration,
     stop_window: Option<Duration>,
     exclusive: Option<PathBuf>,
+    outwaits_stopped_git: bool,
 }
 
 #[derive(Debug)]
@@ -64,6 +65,7 @@ impl Exec {
             timeout: DEFAULT_TIMEOUT,
             stop_window: Some(finish::STOP_WINDOW),
             exclusive: None,
+            outwaits_stopped_git: false,
         }
     }
 
@@ -128,6 +130,13 @@ impl Exec {
         self
     }
 
+    // WHY: a stopped server's git can still hold this repo's `index.lock` once the next server serves,
+    // so a git that finds it held waits for that server's runs, then runs again.
+    pub fn outwaits_stopped_git(mut self) -> Self {
+        self.outwaits_stopped_git = true;
+        self
+    }
+
     pub async fn run(self) -> Result<ExecOutput> {
         let output = self.run_unchecked().await?;
         if output.exit_code == Some(0) {
@@ -143,7 +152,22 @@ impl Exec {
 
     pub async fn run_unchecked(&self) -> Result<ExecOutput> {
         let started = Instant::now();
-        let ran = self.spawn_and_wait().await;
+        let ran = match self.spawn_and_wait().await {
+            Ok(out) if self.outwaits_stopped_git && out.exit_code != Some(0) => {
+                match held_index_lock(&out.stderr) {
+                    Some(lock) if self.outwait(&lock, started).await => {
+                        tracing::info!(
+                            "`{}` ran again once a stopped server's git let go of {}",
+                            self.describe(),
+                            lock.display()
+                        );
+                        self.spawn_and_wait().await
+                    }
+                    _ => Ok(out),
+                }
+            }
+            ran => ran,
+        };
         let elapsed = started.elapsed();
         match &ran {
             Ok(out) if out.exit_code == Some(0) => {
@@ -345,6 +369,14 @@ impl Exec {
                 seconds: self.timeout.as_secs(),
             }),
         }
+    }
+
+    async fn outwait(&self, lock: &std::path::Path, started: Instant) -> bool {
+        let deadline = started + self.timeout;
+        while lock.exists() && finish::another_finishing() && Instant::now() < deadline {
+            tokio::time::sleep(LOCK_POLL).await;
+        }
+        !lock.exists()
     }
 
     async fn wait_for_lock(&self, lock: &std::path::Path) -> Result<std::fs::File> {
@@ -685,6 +717,13 @@ async fn read_chunk<R: AsyncRead + Unpin>(
 
 #[cfg(windows)]
 const TREE_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+// WHY: git quotes the lock it could not create; the quote, not the localized words around it, names it.
+fn held_index_lock(stderr: &str) -> Option<PathBuf> {
+    let end = stderr.find("index.lock'")? + "index.lock".len();
+    let start = stderr[..end].rfind('\'')? + 1;
+    Some(PathBuf::from(&stderr[start..end]))
+}
 
 /// Polls `done` until it holds or `limit` passes; true if it held.
 pub async fn wait_until(mut done: impl FnMut() -> bool, limit: std::time::Duration) -> bool {

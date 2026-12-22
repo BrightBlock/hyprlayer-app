@@ -25,6 +25,7 @@ PASS fixed-local NoDeadSwap
 PASS fixed-local AttachedIsLive
 PASS fixed-local NoRevert
 PASS fixed-local HonestToast
+PASS fixed-local NoGitClash
 PASS fixed-remote TypeOK
 PASS fixed-remote NoSwapUnderWork
 FAIL fixed-remote NoSwapUnderPtys
@@ -34,6 +35,7 @@ PASS fixed-remote NoDeadSwap
 PASS fixed-remote AttachedIsLive
 PASS fixed-remote NoRevert
 PASS fixed-remote HonestToast
+PASS fixed-remote NoGitClash
 PASS fixed-svcbadremote TypeOK
 PASS fixed-svcbadremote NoEvictLoop
 PASS fixed-svcbadremote OneServer
@@ -55,6 +57,7 @@ PASS fixed-svclocal NoDeadSwap
 PASS fixed-svclocal AttachedIsLive
 PASS fixed-svclocal NoRevert
 PASS fixed-svclocal HonestToast
+PASS fixed-svclocal NoGitClash
 PASS fixed-svcremote TypeOK
 PASS fixed-svcremote NoSwapUnderWork
 FAIL fixed-svcremote NoSwapUnderPtys
@@ -71,6 +74,9 @@ FAIL mut-nokeep NoDeadSwap
 PASS mut-nokeep AttachedIsLive
 PASS mut-nolock TypeOK
 FAIL mut-nolock OneServer
+PASS mut-nowait TypeOK
+PASS mut-nowait OneServer
+FAIL mut-nowait NoGitClash
 PASS mut-relay TypeOK
 FAIL mut-relay AttachedIsLive
 PASS mut-svcoffnow TypeOK
@@ -113,6 +119,7 @@ PASS shipped-local OneServer
 PASS shipped-local NoDeadSwap
 PASS shipped-local AttachedIsLive
 FAIL shipped-local HonestToast
+PASS shipped-local NoGitClash
 PASS shipped-remote TypeOK
 FAIL shipped-remote NoSwapUnderWork
 FAIL shipped-remote NoSwapUnderPtys

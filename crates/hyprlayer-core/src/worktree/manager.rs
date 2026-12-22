@@ -824,7 +824,7 @@ fn git_in(git: &Path, repo: &Path, args: &[&str], overlay: &[(String, String)]) 
     // git that may wait on a remote is ended at the stop's window.
     match args.first() {
         Some(&("fetch" | "push" | "pull" | "ls-remote" | "clone")) => exec,
-        _ => exec.finishes_on_stop(),
+        _ => exec.finishes_on_stop().outwaits_stopped_git(),
     }
 }
 
