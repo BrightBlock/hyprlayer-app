@@ -367,9 +367,9 @@ async fn transcript_sync() {
         (8, 8, 4),
     );
     j.guard(
-        "B's text never reached the harness",
-        !harness_saw("E2E_B_EARLY"),
-        json!({ "harnessSawIt": harness_saw("E2E_B_EARLY") }),
+        "B's text never reached the harness, which logged A's turn before it",
+        harness_saw("E2E_SELF_TWO") && !harness_saw("E2E_B_EARLY"),
+        json!({ "harnessSawA": harness_saw("E2E_SELF_TWO"), "harnessSawIt": harness_saw("E2E_B_EARLY") }),
     );
     let (rev, cursor) = pull(&mut j, &b.client, &sid, b_cursor).await;
     b_cursor = cursor;
@@ -472,9 +472,9 @@ async fn transcript_sync() {
         (9, 9, 1),
     );
     j.guard(
-        "B's text never reached the harness",
-        !harness_saw("E2E_PROMPT_B"),
-        json!({ "harnessSawIt": harness_saw("E2E_PROMPT_B") }),
+        "B's text never reached the harness, which logged A's asking turn",
+        harness_saw("E2E_PROMPT_THREE") && !harness_saw("E2E_PROMPT_B"),
+        json!({ "harnessSawA": harness_saw("E2E_PROMPT_THREE"), "harnessSawIt": harness_saw("E2E_PROMPT_B") }),
     );
     j.call(
         &a,
@@ -512,10 +512,13 @@ async fn transcript_sync() {
         |e| matches!(e, SessionEvent::UserMessage { text, .. } if text.contains("E2E_PROMPT_B")),
     );
     j.guard(
-        "the resend after pulling is accepted and attributed to B",
-        resent.is_ok() && b_turn.is_some_and(|i| author_id(i) == Some("client-b")),
+        "the resend after pulling is accepted, reaches the harness and is attributed to B",
+        resent.is_ok()
+            && harness_saw("E2E_PROMPT_B")
+            && b_turn.is_some_and(|i| author_id(i) == Some("client-b")),
         json!({
             "error": err_code(&resent),
+            "harnessSawIt": harness_saw("E2E_PROMPT_B"),
             "rev": b_turn.map(|i| i.rev),
             "device": b_turn.and_then(author_device),
         }),
