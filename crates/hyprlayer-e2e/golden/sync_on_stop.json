@@ -1,0 +1,30 @@
+{
+  "scenario": "sync_on_stop",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "connected": true
+          },
+          "guard": "the sync's git connects to the remote",
+          "ok": true
+        }
+      ],
+      "step": "a thoughts sync reaches a remote that never answers"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "connectionsClosed": true,
+            "exited": true
+          },
+          "guard": "the server exits and every connection the sync opened is closed",
+          "ok": true
+        }
+      ],
+      "step": "stopping the server ends the sync's git"
+    }
+  ]
+}

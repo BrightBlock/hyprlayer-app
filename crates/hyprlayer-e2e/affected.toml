@@ -202,6 +202,7 @@
 "crates/hyprlayer-server/src/agent_access.rs" = ["agent_control_read", "agent_breadth", "lead_codex", "gpui_session_images"]
 "crates/hyprlayer-server/src/client.rs" = ["lead_codex", "gpui_board_lead", "transcript_sync"]
 "crates/hyprlayer-server/src/rpc.rs" = ["lead_codex", "gpui_board_lead", "gpui_session_images", "gpui_project_surfaces"]
+"crates/hyprlayer-server/src/running.rs" = ["sync_on_stop"]
 "crates/hyprlayer-proto/src/lib.rs" = ["lead_codex", "gpui_board_lead", "transcript_sync", "gpui_session_images", "gpui_project_surfaces"]
 "crates/hyprlayer-core/src/runtime/session_images.rs" = ["gpui_session_images", "gpui_project_surfaces"]
 "crates/hyprlayer-core/src/runtime/projects/icons.rs" = ["gpui_project_surfaces", "project_management"]

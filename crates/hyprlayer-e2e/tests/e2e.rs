@@ -61,6 +61,7 @@ mod skill_sources;
 mod ssh_sign_in;
 mod stale_session_rows;
 mod streaming_attach;
+mod sync_on_stop;
 mod terminal_resume;
 mod thoughts_new_dir;
 mod tool_installed_while_away;
