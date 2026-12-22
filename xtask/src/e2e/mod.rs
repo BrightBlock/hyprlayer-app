@@ -21,7 +21,11 @@ usage: cargo xtask e2e <command>
       Each leg logs to target/e2e-<platform>.log and its reports land in target/e2e/platforms/<platform>/; the
       summary compares them with the goldens. --skip-platform leaves a leg out and reports it skipped, never
       passed; skipping all three is refused. Every leg takes --no-fail-fast unless the args set it or --max-fail.
-      E2E_HOST=local runs only this host's suite and gpui tier.
+      E2E_HOST=local runs only this host's suite and gpui tier. Before its run the Windows leg removes the dirs
+      it keeps per checkout there whose worktree is gone, or that no run wrote to for 14 days
+      (HYPRLAYER_E2E_WINDOWS_MAX_AGE_DAYS, 0 never), and refuses to start (exit 76) with under 40 GB free
+      (HYPRLAYER_E2E_WINDOWS_MIN_FREE_GB).
+  prune-windows [--list]       that prune by hand, under the Windows test host's gate lock; --list only lists
   containers [nextest args…]   the --run-ignored container tier, on the Linux test host (its Docker)
   list                         prints the choice, and each command it runs
   check                        every line of affected.toml names a tracked file and real tests (cargo xtask lint)
@@ -105,6 +109,14 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
             }
         }
         "smoke" => smoke::run(root, rest),
+        "prune-windows" => match rest {
+            [] => crate::windows::prune(root, false),
+            [flag] if flag == "--list" => crate::windows::prune(root, true),
+            _ => {
+                to_stderr(USAGE);
+                Ok(2)
+            }
+        },
         "help" | "--help" | "-h" => {
             to_stdout(USAGE);
             Ok(0)

@@ -111,6 +111,9 @@ fn outcome(code: Result<i32>, filtered: bool, log: &std::fs::File) -> Outcome {
         Ok(crate::gate::HELD) => {
             Outcome::Fail("another gate or full E2E run holds the host's lock".into())
         }
+        Ok(crate::windows::LOW_DISK) => Outcome::Fail(
+            "the Windows test host has under HYPRLAYER_E2E_WINDOWS_MIN_FREE_GB free after the prune (the log gives how much): see `cargo xtask e2e prune-windows --list`".into(),
+        ),
         Ok(code) => Outcome::Fail(format!("exit {code}")),
         Err(e) => {
             use std::io::Write;

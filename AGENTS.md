@@ -46,7 +46,7 @@ suite with the GPUI tier here. Each leg logs to `target/e2e-<platform>.log`, its
 `target/e2e/platforms/<platform>/`, and the summary gives each platform's pass, fail or skip and its golden comparison
 (one golden set: the harness scrubs Windows paths to match). `--skip-platform <p>` leaves a leg out and reports it
 skipped, never passed; an unreachable host, or reports that did not all come back, fails its leg. Every leg takes
-`--no-fail-fast` unless the args set it or `--max-fail`. `E2E_HOST=local` runs only this host's legs. `cargo xtask e2e list` prints the choice without running it. Both reuse a server built once per main
+`--no-fail-fast` unless the args set it or `--max-fail`. `E2E_HOST=local` runs only this host's legs. The Windows leg first prunes its per-checkout dirs there whose worktree is gone or that sat idle for 14 days, and refuses to start under 40 GB free; `cargo xtask e2e prune-windows [--list]` runs or lists that prune by hand. `cargo xtask e2e list` prints the choice without running it. Both reuse a server built once per main
 commit in `${XDG_CACHE_HOME:-~/.cache}/hyprlayer-e2e/server/` unless the branch changes the server's crates.
 After merging main into a branch, rerun only the compile gate and the scenarios the conflicts touched. Live checks
 (verify-hyprlayer) drive only what the builder didn't capture; validators reuse the builder's parity captures.

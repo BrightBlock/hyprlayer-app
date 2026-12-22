@@ -245,13 +245,52 @@ pub fn idle_check(host: &str) -> Result<()> {
     }
 }
 
+pub const LOW_DISK: i32 = 76;
+
+const E2E_ROOT: &str = r".cache\hl-run\e2e";
+
 // WHY: a short hash keeps the target dir's paths under Windows' 260-character limit.
-fn e2e_dir(root: &Path) -> String {
+fn run_key(checkout: &Path) -> String {
     use sha2::Digest;
-    let name = root.file_name().unwrap_or_default().to_string_lossy();
+    let name = checkout.file_name().unwrap_or_default().to_string_lossy();
     let hash = sha2::Sha256::digest(name.as_bytes());
-    let key: String = hash.iter().take(4).map(|b| format!("{b:02x}")).collect();
-    format!(r".cache\hl-run\e2e\{key}")
+    hash.iter().take(4).map(|b| format!("{b:02x}")).collect()
+}
+
+fn e2e_dir(root: &Path) -> String {
+    format!(r"{E2E_ROOT}\{}", run_key(root))
+}
+
+fn live_keys(root: &Path) -> Result<String> {
+    let listed = Cmd::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["worktree", "list", "--porcelain"])
+        .read()?;
+    let keys: Vec<String> = listed
+        .lines()
+        .filter_map(|line| line.strip_prefix("worktree "))
+        .map(|path| run_key(Path::new(path)))
+        .collect();
+    match keys.is_empty() {
+        true => bail!("git worktree list named no worktree in {}", root.display()),
+        false => Ok(keys.join("\n") + "\n"),
+    }
+}
+
+fn number_env(var: &str, default: u32) -> Result<u32> {
+    env(var).map_or(Ok(default), |v| {
+        v.parse()
+            .with_context(|| format!("{var} is not a whole number: {v}"))
+    })
+}
+
+fn max_age_days() -> Result<u32> {
+    number_env("HYPRLAYER_E2E_WINDOWS_MAX_AGE_DAYS", 14)
+}
+
+fn min_free_gb() -> Result<u32> {
+    number_env("HYPRLAYER_E2E_WINDOWS_MIN_FREE_GB", 40)
 }
 
 pub fn e2e(
@@ -262,6 +301,7 @@ pub fn e2e(
     reports: &Path,
 ) -> Result<i32> {
     let host = test_host()?;
+    let (max_age, min_free) = (max_age_days()?, min_free_gb()?);
     if !dry_run() {
         idle_check(&host)?;
     }
@@ -283,7 +323,11 @@ pub fn e2e(
         .filter(|f| !f.is_empty() && std::fs::symlink_metadata(root.join(f)).is_ok())
         .fold(String::new(), |acc, f| acc + f + "\0");
     let scratch = std::env::temp_dir().join(format!("hyprlayer-win-e2e-{}", std::process::id()));
-    let (list_file, tree) = (scratch.join("files"), scratch.join("tree.tgz"));
+    let (list_file, tree, keep) = (
+        scratch.join("files"),
+        scratch.join("tree.tgz"),
+        scratch.join("keep.txt"),
+    );
     std::fs::create_dir_all(&scratch)?;
     let _removes = {
         let scratch = scratch.clone();
@@ -292,6 +336,7 @@ pub fn e2e(
         })
     };
     files::write(&list_file, &list)?;
+    files::write(&keep, &live_keys(root)?)?;
     Cmd::new("tar")
         .arg("-czf")
         .arg(&tree)
@@ -325,7 +370,9 @@ pub fn e2e(
         .run_logged(log)?;
     scp()
         .arg(root.join("scripts/builders/windows/e2e.ps1"))
-        .arg(format!("{host}:{run_scp}/e2e.ps1"))
+        .arg(root.join(PRUNE_SCRIPT))
+        .arg(&keep)
+        .arg(format!("{host}:{run_scp}/"))
         .run_logged(log)?;
     let threads = env("HYPRLAYER_E2E_WINDOWS_THREADS").unwrap_or_else(|| "4".into());
     if !threads.chars().all(|c| c.is_ascii_digit()) {
@@ -350,7 +397,7 @@ pub fn e2e(
     launched.store(true, Ordering::SeqCst);
     let code = ssh(&host)
         .arg(format!(
-            r"powershell -NoProfile -ExecutionPolicy Bypass -File %USERPROFILE%\{run}\e2e.ps1 -Work %USERPROFILE%\{work} -Run %USERPROFILE%\{run} -LegsB64 {}{}",
+            r"powershell -NoProfile -ExecutionPolicy Bypass -File %USERPROFILE%\{run}\e2e.ps1 -Work %USERPROFILE%\{work} -Run %USERPROFILE%\{run} -MaxAgeDays {max_age} -MinFreeGB {min_free} -LegsB64 {}{}",
             base64::engine::general_purpose::STANDARD.encode(spec),
             if filtered { " -Filtered" } else { "" }
         ))
@@ -377,6 +424,58 @@ pub fn e2e(
                 .run_logged(log)
         });
     crate::platforms::with_reports(code, fetched)
+}
+
+const PRUNE_SCRIPT: &str = "scripts/builders/windows/prune-e2e.ps1";
+
+pub fn prune(root: &Path, list: bool) -> Result<i32> {
+    crate::config::load_hosts();
+    let host = test_host()?;
+    let max_age = max_age_days()?;
+    if !dry_run() && !reachable(&host) {
+        bail!("{host} unreachable over SSH: start it, or set HYPRLAYER_WIN_TEST_HOST");
+    }
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let work = format!(r".cache\hl-run\prune-{secs}-{}", std::process::id());
+    let scratch = std::env::temp_dir().join(format!("hyprlayer-win-prune-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch)?;
+    let _removes = {
+        let scratch = scratch.clone();
+        on_exit(format!("{} is removed", scratch.display()), move || {
+            let _ = std::fs::remove_dir_all(&scratch);
+        })
+    };
+    let keep = scratch.join("keep.txt");
+    files::write(&keep, &live_keys(root)?)?;
+    let _cleanup = {
+        let (host, work) = (host.clone(), work.clone());
+        on_exit(format!("{work} is removed on {host}"), move || {
+            if !dry_run() {
+                let _ = ssh_quick(&host)
+                    .arg(format!(r"rmdir /s /q %USERPROFILE%\{work}"))
+                    .timeout(60)
+                    .status();
+            }
+        })
+    };
+    ssh_quick(&host)
+        .arg(format!(r"mkdir %USERPROFILE%\{work}"))
+        .run()?;
+    scp()
+        .arg(root.join(PRUNE_SCRIPT))
+        .arg(&keep)
+        .arg(format!("{host}:{}/", work.replace('\\', "/")))
+        .run()?;
+    ssh(&host)
+        .arg(format!(
+            r"powershell -NoProfile -ExecutionPolicy Bypass -File %USERPROFILE%\{work}\prune-e2e.ps1 -Root %USERPROFILE%\{E2E_ROOT} -KeepFile %USERPROFILE%\{work}\keep.txt -MaxAgeDays {max_age} {}",
+            if list { "-List" } else { "-TakeLock" }
+        ))
+        .stdin(Vec::new())
+        .code()
 }
 
 const STOP_RUN: &str = r#"

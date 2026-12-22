@@ -140,7 +140,12 @@ On the Mac the gate runs on three hosts at once, each leg logging to `target/gat
   Hyprlayer nor its server (as `smoke-windows --check` does), sends the working tree there as a tarball, and
   `scripts/builders/windows/e2e.ps1` compiles and runs the E2E scenarios that build on Windows (the rest are
   `#![cfg(unix)] // windows: <reason>`) and the GPUI tier natively, under a per-checkout dir in
-  `%USERPROFILE%\.cache\hl-run\e2e\` with every home and temp variable inside it, at 4 test threads (`HYPRLAYER_E2E_WINDOWS_THREADS` overrides). It needs cargo-nextest there.
+  `%USERPROFILE%\.cache\hl-run\e2e\` with every home and temp variable inside it, at 4 test threads (`HYPRLAYER_E2E_WINDOWS_THREADS` overrides). It needs cargo-nextest there. Once it holds the
+  gate lock, `scripts/builders/windows/prune-e2e.ps1` removes the dirs there whose worktree `git worktree list` no
+  longer names, or that no run wrote to for 14 days (`HYPRLAYER_E2E_WINDOWS_MAX_AGE_DAYS`, `0` never), keeping this
+  run's and any a running process names, and prints what each freed; then the leg refuses (exit 76) with under
+  40 GB free on that drive (`HYPRLAYER_E2E_WINDOWS_MIN_FREE_GB`). `cargo xtask e2e prune-windows` runs the prune by
+  hand under the lock, and `--list` only lists.
 - **macOS**: the non-container E2E scenarios and the GPUI tier here, as `E2E_HOST=local cargo xtask e2e full`
   with the gate's profile and filter.
 
