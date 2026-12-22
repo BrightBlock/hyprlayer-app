@@ -1,4 +1,6 @@
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use hyprlayer_models::RuntimeEvent;
 use hyprlayer_models::runtime::{DocStateChange, ThoughtsIndexUpdateKind};
@@ -37,6 +39,53 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
 
 fn io_context(label: &str, err: std::io::Error) -> CoreError {
     CoreError::Io(std::io::Error::other(format!("{label}: {err}")))
+}
+
+static SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+// WHY: named apart from the doc, whose own name may already be as long as the filesystem allows; and
+// `*.tmp`, which the `.gitignore` we scaffold in a thoughts repo skips.
+fn create_temp_beside(abs: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+    loop {
+        let seq = SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = abs.with_file_name(format!(".{:x}-{seq:x}.tmp", std::process::id()));
+        match std::fs::File::create_new(&tmp) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            created => return created.map(|file| (tmp, file)),
+        }
+    }
+}
+
+fn replace_doc_file(abs: &Path, content: &str) -> Result<()> {
+    let label = format!("write doc {}", abs.display());
+    let existing = std::fs::metadata(abs).ok();
+    // WHY: Windows refuses to rename over a read-only file, and a read-only temp file can't be rewritten later.
+    if cfg!(windows)
+        && existing
+            .as_ref()
+            .is_some_and(|m| m.permissions().readonly())
+    {
+        return Err(io_context(
+            &label,
+            std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "the file is read-only; clear its read-only attribute to save",
+            ),
+        ));
+    }
+    let (tmp, mut file) = create_temp_beside(abs).map_err(|e| io_context(&label, e))?;
+    let written = file.write_all(content.as_bytes());
+    drop(file);
+    let staged = written
+        .and_then(|()| {
+            // WHY: the rename replaces the inode, so the file would otherwise take the umask's mode.
+            existing.map_or(Ok(()), |m| std::fs::set_permissions(&tmp, m.permissions()))
+        })
+        .and_then(|()| std::fs::rename(&tmp, abs));
+    staged.map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        io_context(&label, e)
+    })
 }
 
 fn file_mtime_ms(path: &Path) -> f64 {
@@ -139,14 +188,7 @@ impl LibraryService<'_> {
     ) -> Result<DocMeta> {
         let index = self.runtime.index.clone();
         let id = blocking(move || {
-            let tmp = abs.with_extension("md.tmp");
-            std::fs::write(&tmp, &content).map_err(|e| io_context("write doc", e))?;
-            // The rename replaces the inode, so the file would otherwise take the umask's mode.
-            if let Ok(meta) = std::fs::metadata(&abs) {
-                std::fs::set_permissions(&tmp, meta.permissions())
-                    .map_err(|e| io_context("write doc", e))?;
-            }
-            std::fs::rename(&tmp, &abs).map_err(|e| io_context("write doc", e))?;
+            replace_doc_file(&abs, &content)?;
             let written = index.upsert_path(&root, &abs);
             Ok(written.or_else(|| index.resolve_id(&abs.to_string_lossy())))
         })

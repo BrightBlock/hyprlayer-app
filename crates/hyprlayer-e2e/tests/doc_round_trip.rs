@@ -2,6 +2,7 @@
 //! losslessly (BOM, CRLF, malformed YAML, unknown keys), and `resolve_related`
 //! matches `related:` values by stem, path, URL and title.
 
+use std::collections::HashMap;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -139,6 +140,109 @@ async fn create_doc(
     )
     .await
     .expect("create_doc")
+}
+
+fn note(title: &str, body: &str) -> String {
+    format!("---\ntitle: {title}\ntype: note\n---\n\n{body}")
+}
+
+fn profile_root(sandbox: &Sandbox, name: &str) -> PathBuf {
+    let root = sandbox.root.join(format!("{name}-thoughts"));
+    for dir in ["repos", "global/shared"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    root
+}
+
+async fn eventually<F: Future<Output = bool>>(within: Duration, check: impl Fn() -> F) -> bool {
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        if check().await {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn indexed_sizes(client: &RpcClient) -> HashMap<PathBuf, u64> {
+    client
+        .query_docs(ThoughtQuery::default())
+        .await
+        .expect("query_docs")
+        .items
+        .into_iter()
+        .map(|item| (item.id.into(), item.size_bytes as u64))
+        .collect()
+}
+
+async fn rename_dir(from: &Path, to: &Path) {
+    let renamed = eventually(Duration::from_secs(5), || async {
+        std::fs::rename(from, to).is_ok()
+    })
+    .await;
+    assert!(renamed, "could not rename {}", from.display());
+}
+
+fn is_current(sizes: &HashMap<PathBuf, u64>, path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| sizes.get(path) == Some(&m.len()))
+}
+
+struct Rescan<'a> {
+    sandbox: &'a Sandbox,
+    finished_line: String,
+    ops: usize,
+    overlapped: usize,
+    tail: usize,
+    walking: bool,
+}
+
+impl<'a> Rescan<'a> {
+    fn of(sandbox: &'a Sandbox, roots: usize) -> Self {
+        Self {
+            sandbox,
+            finished_line: format!("across {roots} roots"),
+            ops: 0,
+            overlapped: 0,
+            tail: 0,
+            walking: false,
+        }
+    }
+
+    fn is_walking(&self) -> bool {
+        let log = self.sandbox.server_log();
+        log.rfind("changed; reloading it") > log.rfind("thoughts index: ")
+    }
+
+    fn is_finished(&self) -> bool {
+        self.sandbox.server_log().contains(&self.finished_line)
+    }
+
+    async fn next_op(&mut self, max: usize, tail: usize) -> Option<usize> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        while !self.is_finished() && (!self.is_walking() || self.ops >= max - tail) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the rescan did not finish"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        if self.is_finished() {
+            self.tail += 1;
+        }
+        self.walking = self.is_walking();
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        (self.tail <= tail).then_some(self.ops)
+    }
+
+    fn op_done(&mut self) {
+        self.ops += 1;
+        if self.walking && self.is_walking() {
+            self.overlapped += 1;
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -887,6 +991,61 @@ async fn doc_round_trip() {
         json!({ "ok": mixed_ok, "count": mixed.as_array().map(|a| a.len()) }),
     );
 
+    j.step("a read-only doc leaves no temp file behind and saves again once writable");
+    let ro = find("dots-closer");
+    let leftover = |dir: &Path| -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".tmp"))
+            .collect()
+    };
+    let set_readonly = |path: &Path, on: bool| {
+        let mut perms = std::fs::metadata(path).unwrap().permissions();
+        perms.set_readonly(on);
+        std::fs::set_permissions(path, perms).unwrap();
+    };
+    let save_ro = |body: String| {
+        let client = &client;
+        async move {
+            let fresh = client
+                .get_doc(ro.id.clone())
+                .await
+                .expect("get_doc read-only fixture");
+            client
+                .save_doc_parts(ro.id.clone(), body, no_op_patch(), fresh.mtime_ms)
+                .await
+        }
+    };
+    set_readonly(&ro.path, true);
+    let refused = save_ro("Body while read-only.\n".into()).await;
+    let reason_ok = match &refused {
+        Ok(_) => true,
+        Err(e) => format!("{e:?}").contains("read-only"),
+    };
+    j.guard(
+        "a save of a read-only doc is applied or refused with the reason, and leaves no temp file",
+        reason_ok && leftover(&notes_dir).is_empty(),
+        json!({ "reasonGiven": reason_ok, "leftover": leftover(&notes_dir) }),
+    );
+    set_readonly(&ro.path, false);
+    let legacy = ro.path.with_extension("md.tmp");
+    if !legacy.exists() {
+        std::fs::write(&legacy, "stale").unwrap();
+        set_readonly(&legacy, true);
+    }
+    let later = save_ro("Body once writable.\n".into()).await;
+    let landed = std::fs::read_to_string(&ro.path).is_ok_and(|c| c.contains("Body once writable."));
+    j.guard(
+        "a later save works with an old read-only temp file beside the doc",
+        later.is_ok() && landed,
+        json!({ "saved": later.is_ok(), "landed": landed }),
+    );
+    set_readonly(&legacy, false);
+    std::fs::remove_file(&legacy).unwrap();
+    std::fs::write(&ro.path, &ro.content).unwrap();
+
     j.step("a stale save is refused");
     let plain_doc = j
         .call(
@@ -929,6 +1088,342 @@ async fn doc_round_trip() {
         "a save from a stale mtime is refused with doc_conflict",
         matches!(&stale, Err(e) if e.code == "doc_conflict"),
         stale_evidence,
+    );
+
+    j.step("a doc with the longest name saves");
+    let race_dir = notes_dir.join("race");
+    let docs_in = |dir: &Path| -> Vec<PathBuf> {
+        (0..5).map(|n| dir.join(format!("moved-{n}.md"))).collect()
+    };
+    let write_docs_in = |dir: &Path| {
+        std::fs::create_dir_all(dir).unwrap();
+        for path in docs_in(dir) {
+            std::fs::write(&path, note("Moved", "body\n")).unwrap();
+        }
+    };
+    let folder = race_dir.join("folder");
+    write_docs_in(&folder);
+    let longest = race_dir.join(format!("{}.md", "l".repeat(252)));
+    std::fs::write(&longest, note("Longest", "before\n")).unwrap();
+    let is_indexed = |paths: Vec<PathBuf>| {
+        let client = &client;
+        async move {
+            eventually(Duration::from_secs(5), || async {
+                let sizes = indexed_sizes(client).await;
+                paths.iter().all(|path| is_current(&sizes, path))
+            })
+            .await
+        }
+    };
+    assert!(
+        is_indexed(docs_in(&folder)).await && is_indexed(vec![longest.clone()]).await,
+        "the folder and the long-named doc did not get indexed"
+    );
+    let id = longest.display().to_string();
+    let fresh = client.get_doc(id.clone()).await.expect("get_doc longest");
+    let saved = client
+        .save_doc_parts(id, "saved\n".into(), no_op_patch(), fresh.mtime_ms)
+        .await
+        .is_ok();
+    let landed = std::fs::read_to_string(&longest).is_ok_and(|c| c.contains("saved"));
+    j.guard(
+        "a doc with a 255-character name saves and leaves no temp file",
+        saved && landed && leftover(&race_dir).is_empty(),
+        json!({ "saved": saved, "landed": landed, "leftover": leftover(&race_dir) }),
+    );
+    std::fs::remove_file(&longest).unwrap();
+
+    j.step("a rescan keeps what changed while it walked");
+    // WHY: Windows walks half as fast, and a walk need only outlast the watcher's 300 ms debounce.
+    const BULK_DIRS: usize = if cfg!(windows) { 30 } else { 60 };
+    const LINKS_PER_DIR: usize = 100;
+    const OPS: usize = 120;
+    const TAIL: usize = 20;
+    let bulk_root = profile_root(&sandbox, "bulk");
+    let bulk_body = "a line for the parser to read\n".repeat(1900);
+    for d in 0..BULK_DIRS {
+        let dir = bulk_root.join(format!("d{d}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let master = dir.join("master.md");
+        std::fs::write(&master, note("Bulk", &bulk_body)).unwrap();
+        for n in 0..LINKS_PER_DIR {
+            std::fs::hard_link(&master, dir.join(format!("b{n}.md"))).unwrap();
+        }
+    }
+    let touched = bulk_root.join("repos/touched.md");
+    std::fs::write(&touched, note("Touched", "body\n")).unwrap();
+    let extra_root = profile_root(&sandbox, "extra");
+    std::fs::write(extra_root.join("extra.md"), note("Extra", "body\n")).unwrap();
+
+    let seed = |kind: &str| -> Vec<PathBuf> {
+        (0..OPS)
+            .map(|n| {
+                let path = race_dir.join(format!("{kind}-{n}.md"));
+                std::fs::write(&path, note(kind, "before\n")).unwrap();
+                path
+            })
+            .collect()
+    };
+    let (edits, outside_edits, deletes) = (seed("edit"), seed("outside-edit"), seed("delete"));
+    let seeded = eventually(Duration::from_secs(20), || async {
+        let sizes = indexed_sizes(&client).await;
+        [&edits, &outside_edits, &deletes]
+            .into_iter()
+            .flatten()
+            .all(|path| is_current(&sizes, path))
+    })
+    .await;
+    assert!(seeded, "the race fixtures did not get indexed");
+
+    // WHY: the config poll rescans once for onboarding's change; the race must not start in that short walk.
+    let settled = eventually(Duration::from_secs(10), || async {
+        let log = sandbox.server_log();
+        log.split_once("changed; reloading it")
+            .is_some_and(|(_, after)| after.contains("thoughts index: "))
+    })
+    .await;
+    assert!(settled, "the rescan onboarding left behind did not finish");
+    client
+        .create_thoughts_profile("bulk".into(), Some(bulk_root.display().to_string()))
+        .await
+        .expect("create_thoughts_profile bulk");
+    let mut rescan = Rescan::of(&sandbox, 2);
+    let mut created: Vec<PathBuf> = Vec::new();
+    let aside = race_dir.join("aside");
+    let (mut left_mid_walk, mut back_mid_walk) = (false, false);
+    while let Some(n) = rescan.next_op(OPS, TAIL).await {
+        if n == 0 {
+            rename_dir(&folder, &aside).await;
+            left_mid_walk = rescan.is_walking();
+        } else if aside.exists() {
+            let sizes = indexed_sizes(&client).await;
+            if !docs_in(&folder).iter().any(|path| sizes.contains_key(path)) {
+                rename_dir(&aside, &folder).await;
+                back_mid_walk = rescan.is_walking();
+            }
+        }
+        let doc = client
+            .create_doc(CreateDocumentRequest {
+                project_repo_path: Some(project.clone()),
+                scope: "shared".into(),
+                doc_type: "note".into(),
+                title: format!("Race created {n}"),
+                date: "2026-01-01".into(),
+                ticket: None,
+                tags: vec![],
+            })
+            .await
+            .expect("create_doc during the rescan");
+        created.push(doc.id.into());
+        let id = edits[n].display().to_string();
+        let fresh = client.get_doc(id.clone()).await.expect("get_doc");
+        client
+            .save_doc_parts(id, format!("saved {n}\n"), no_op_patch(), fresh.mtime_ms)
+            .await
+            .expect("save_doc_parts during the rescan");
+        let outside = race_dir.join(format!("outside-created-{n}.md"));
+        std::fs::write(&outside, note("Outside", "body\n")).unwrap();
+        created.push(outside);
+        std::fs::write(&outside_edits[n], note("outside-edit", "edited outside\n")).unwrap();
+        rescan.op_done();
+    }
+    let ops = rescan.ops;
+    let created_ok = eventually(Duration::from_secs(5), || async {
+        let sizes = indexed_sizes(&client).await;
+        created.iter().all(|path| is_current(&sizes, path))
+    })
+    .await;
+    let edited_ok = eventually(Duration::from_secs(5), || async {
+        let sizes = indexed_sizes(&client).await;
+        edits[..ops]
+            .iter()
+            .chain(&outside_edits[..ops])
+            .all(|path| is_current(&sizes, path))
+    })
+    .await;
+    if aside.exists() {
+        rename_dir(&aside, &folder).await;
+    }
+    let folder_ok = is_indexed(docs_in(&folder)).await;
+    j.guard(
+        "a folder moved away and back during the walk keeps its docs",
+        left_mid_walk && back_mid_walk && folder_ok,
+        json!({ "leftMidWalk": left_mid_walk, "backMidWalk": back_mid_walk, "indexed": folder_ok }),
+    );
+    j.guard(
+        "creations and edits overlapped the walk",
+        rescan.overlapped >= 5,
+        json!({ "overlapped": rescan.overlapped >= 5 }),
+    );
+    j.guard(
+        "a doc created during the rescan is indexed",
+        created_ok,
+        json!({ "indexed": created_ok }),
+    );
+    j.guard(
+        "a doc edited during the rescan keeps its newer record",
+        edited_ok,
+        json!({ "current": edited_ok }),
+    );
+
+    // WHY: a creation or a save makes the watcher sweep missing docs, which would hide a lost deletion.
+    client
+        .create_thoughts_profile("extra".into(), Some(extra_root.display().to_string()))
+        .await
+        .expect("create_thoughts_profile extra");
+    let mut rescan = Rescan::of(&sandbox, 3);
+    while let Some(n) = rescan.next_op(OPS, TAIL).await {
+        std::fs::remove_file(&deletes[n]).unwrap();
+        rescan.op_done();
+    }
+    let deleted_ok = eventually(Duration::from_secs(5), || async {
+        let sizes = indexed_sizes(&client).await;
+        !deletes[..rescan.ops]
+            .iter()
+            .any(|path| sizes.contains_key(path))
+    })
+    .await;
+    j.guard(
+        "deletions overlapped the walk",
+        rescan.overlapped >= 5,
+        json!({ "overlapped": rescan.overlapped >= 5 }),
+    );
+    j.guard(
+        "a doc deleted during the rescan stays gone",
+        deleted_ok,
+        json!({ "gone": deleted_ok }),
+    );
+
+    j.step("an unreadable config leaves the index and its watcher alone");
+    let config = sandbox.cli_config();
+    let mut without_extra = sandbox.read_json(&config);
+    let profiles = without_extra
+        .pointer_mut("/thoughts/profiles")
+        .and_then(Value::as_object_mut)
+        .expect("the config has profiles");
+    profiles
+        .remove("extra")
+        .expect("the extra profile is in the config");
+    let bulk = profiles
+        .remove("bulk")
+        .expect("the bulk profile is in the config");
+    profiles.insert("renamed".into(), bulk);
+    let without_extra = serde_json::to_string_pretty(&without_extra).unwrap();
+    let half_written = format!(
+        "{:<width$}",
+        &without_extra[..without_extra.len() / 2],
+        width = without_extra.len()
+    );
+    let before = indexed_sizes(&client).await;
+    let logged = sandbox.server_log().len();
+    std::fs::write(&config, &half_written).unwrap();
+    let polled = eventually(Duration::from_secs(10), || async {
+        let log = sandbox.server_log();
+        log[logged..].contains("thoughts index left as it was")
+            || log[logged..].contains("thoughts index: ")
+    })
+    .await;
+    assert!(
+        polled,
+        "the config poll did not see the half-written config"
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let after = indexed_sizes(&client).await;
+    j.guard(
+        "every doc is still indexed",
+        after == before,
+        json!({ "kept": after == before }),
+    );
+    let while_unreadable = race_dir.join("while-unreadable.md");
+    std::fs::write(&while_unreadable, note("While unreadable", "body\n")).unwrap();
+    let still_watched = eventually(Duration::from_secs(5), || async {
+        is_current(&indexed_sizes(&client).await, &while_unreadable)
+    })
+    .await;
+    j.guard(
+        "a doc created meanwhile is indexed",
+        still_watched,
+        json!({ "indexed": still_watched }),
+    );
+
+    j.step("a readable config is picked up, and a root it dropped stays gone");
+    let half_written_at = std::fs::metadata(&config).unwrap().modified().unwrap();
+    let staged = config.with_extension("json.e2e");
+    std::fs::write(&staged, &without_extra).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&staged)
+        .unwrap()
+        .set_modified(half_written_at)
+        .unwrap();
+    let logged = sandbox.server_log().len();
+    std::fs::rename(&staged, &config).unwrap();
+    let writes = std::sync::atomic::AtomicUsize::new(0);
+    let retried = eventually(Duration::from_secs(10), || async {
+        let n = writes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        std::fs::write(
+            extra_root.join(format!("late-{n}.md")),
+            note("Late", "body\n"),
+        )
+        .unwrap();
+        set_readonly(&touched, n.is_multiple_of(2));
+        sandbox.server_log()[logged..].contains("across 2 roots")
+    })
+    .await;
+    j.guard(
+        "the config is retried though its size and time did not change",
+        retried,
+        json!({ "retried": retried }),
+    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let shown = client
+        .query_docs(ThoughtQuery::default())
+        .await
+        .expect("query_docs")
+        .items
+        .into_iter()
+        .find(|item| Path::new(&item.id) == touched)
+        .and_then(|item| item.profile);
+    set_readonly(&touched, false);
+    j.guard(
+        "a doc touched but not edited during the rescan shows its profile's new name",
+        shown.as_deref() == Some("renamed"),
+        json!({ "profile": shown }),
+    );
+    let sizes = indexed_sizes(&client).await;
+    let extra_gone = !sizes.keys().any(|path| path.starts_with(&extra_root));
+    let others_kept = before
+        .keys()
+        .filter(|path| !path.starts_with(&extra_root))
+        .all(|path| sizes.contains_key(path));
+    j.guard(
+        "the dropped root's docs are gone and every other doc is kept",
+        extra_gone && others_kept,
+        json!({ "gone": extra_gone, "othersKept": others_kept }),
+    );
+
+    j.step("a folder renamed into place is indexed with no rescan running");
+    let outside = sandbox.root.join("outside");
+    let (moved_in, respelled) = (race_dir.join("moved-in"), race_dir.join("Moved-In"));
+    write_docs_in(&outside);
+    rename_dir(&outside, &moved_in).await;
+    let in_place = is_indexed(docs_in(&moved_in)).await;
+    j.guard(
+        "a folder moved into the root brings its docs",
+        in_place,
+        json!({ "indexed": in_place }),
+    );
+    rename_dir(&moved_in, &respelled).await;
+    let under_new_name = is_indexed(docs_in(&respelled)).await;
+    let old_name_gone = eventually(Duration::from_secs(5), || async {
+        let sizes = indexed_sizes(&client).await;
+        !sizes.keys().any(|path| path.starts_with(&moved_in))
+    })
+    .await;
+    j.guard(
+        "a folder renamed to another case has its docs under the new name only",
+        under_new_name && old_name_gone,
+        json!({ "newName": under_new_name, "oldNameGone": old_name_gone }),
     );
 
     j.step("shutdown");

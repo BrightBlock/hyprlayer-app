@@ -449,6 +449,27 @@
       "guards": [
         {
           "evidence": {
+            "leftover": [],
+            "reasonGiven": true
+          },
+          "guard": "a save of a read-only doc is applied or refused with the reason, and leaves no temp file",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "landed": true,
+            "saved": true
+          },
+          "guard": "a later save works with an old read-only temp file beside the doc",
+          "ok": true
+        }
+      ],
+      "step": "a read-only doc leaves no temp file behind and saves again once writable"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "code": "doc_conflict"
           },
           "guard": "a save from a stale mtime is refused with doc_conflict",
@@ -456,6 +477,135 @@
         }
       ],
       "step": "a stale save is refused"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "landed": true,
+            "leftover": [],
+            "saved": true
+          },
+          "guard": "a doc with a 255-character name saves and leaves no temp file",
+          "ok": true
+        }
+      ],
+      "step": "a doc with the longest name saves"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "backMidWalk": true,
+            "indexed": true,
+            "leftMidWalk": true
+          },
+          "guard": "a folder moved away and back during the walk keeps its docs",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "overlapped": true
+          },
+          "guard": "creations and edits overlapped the walk",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "indexed": true
+          },
+          "guard": "a doc created during the rescan is indexed",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "current": true
+          },
+          "guard": "a doc edited during the rescan keeps its newer record",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "overlapped": true
+          },
+          "guard": "deletions overlapped the walk",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "gone": true
+          },
+          "guard": "a doc deleted during the rescan stays gone",
+          "ok": true
+        }
+      ],
+      "step": "a rescan keeps what changed while it walked"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "kept": true
+          },
+          "guard": "every doc is still indexed",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "indexed": true
+          },
+          "guard": "a doc created meanwhile is indexed",
+          "ok": true
+        }
+      ],
+      "step": "an unreadable config leaves the index and its watcher alone"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "retried": true
+          },
+          "guard": "the config is retried though its size and time did not change",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "profile": "renamed"
+          },
+          "guard": "a doc touched but not edited during the rescan shows its profile's new name",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "gone": true,
+            "othersKept": true
+          },
+          "guard": "the dropped root's docs are gone and every other doc is kept",
+          "ok": true
+        }
+      ],
+      "step": "a readable config is picked up, and a root it dropped stays gone"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "indexed": true
+          },
+          "guard": "a folder moved into the root brings its docs",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "newName": true,
+            "oldNameGone": true
+          },
+          "guard": "a folder renamed to another case has its docs under the new name only",
+          "ok": true
+        }
+      ],
+      "step": "a folder renamed into place is indexed with no rescan running"
     },
     {
       "guards": [
