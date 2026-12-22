@@ -4,7 +4,6 @@
 //! `GoalChanged` hear about it.
 //!
 //! The harness is `goal_stub`'s claude stand-in; nothing here covers the real binary.
-#![cfg(unix)] // windows: its goal checks are POSIX shell, and checks run under the Windows shell
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -311,7 +310,7 @@ fn spec() -> GoalSpec {
         source_ref: None,
         source_phase: None,
         checks: vec![GoalCheck::Command {
-            command: r#"c=$(cat counter.txt); echo "counter is $c"; test "$c" = 3"#.into(),
+            command: hyprlayer_e2e::shell::counter_is("counter.txt", 3),
             timeout_secs: 60,
             label: None,
             cwd: None,

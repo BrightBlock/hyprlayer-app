@@ -155,6 +155,7 @@
 "crates/hyprlayer-e2e/src/link.rs" = ["shared_terminal_screen"]
 "crates/hyprlayer-e2e/src/wire.rs" = ["failed_start", "liveness", "long_session_open", "session_stream_payload", "unsupported_command", "worktree_watch_per_connection"]
 "crates/hyprlayer-e2e/src/plans.rs" = ["gpui_goal_card", "gpui_goal_start", "gpui_plan", "gpui_action_starts", "gpui_ready_validate", "gpui_dashboard"]
+"crates/hyprlayer-e2e/src/shell.rs" = ["goal_met", "goal_server_restart", "goal_check_processes", "agent_breadth", "agent_spawn_and_message", "gpui_goal_card", "gpui_action_starts"]
 "crates/hyprlayer-e2e/src/proxy.rs" = ["@window"]
 "crates/hyprlayer-e2e/src/terminal.rs" = ["agent_breadth", "agent_spawn_in_cli", "connection_backpressure", "gpui_terminal", "liveness", "outlives_the_client", "pty_ask_cancelled", "pty_hook_signals", "pty_status_bar", "remote_host", "script_lifecycle", "shared_terminal_screen", "shared_terminal_size", "workstream_lifecycle", "gpui_board_lead"]
 "crates/hyprlayer-e2e/src/bin/opencode_stub.rs" = ["opencode_key_edited_outside", "opencode_resume", "reload_mid_turn"]
@@ -197,6 +198,7 @@
 
 "crates/hyprlayer-core/src/runtime/agent_control/leads.rs" = ["lead_codex", "lead_old_claude", "lead_stage_spawn", "agent_spawn_and_message", "gpui_board_lead", "gpui_lead_ask"]
 "crates/hyprlayer-core/src/settings.rs" = ["gpui_settings", "lead_codex", "gpui_board_lead"]
+"crates/hyprlayer-core/src/scripts.rs" = ["script_lifecycle", "workstream_lifecycle", "goal_met", "goal_server_restart", "goal_check_processes", "agent_breadth", "agent_spawn_and_message", "gpui_goal_card", "gpui_goal_start", "gpui_action_starts", "gpui_archive_on_merge", "gpui_archive", "gpui_plan", "gpui_ready_validate", "gpui_workspace_extras"]
 "crates/hyprlayer-core/src/store/sessions.rs" = ["lead_codex", "gpui_board_lead", "gpui_session", "gpui_transcript", "gpui_session_images"]
 "crates/hyprlayer-models/src/agent_control.rs" = ["lead_codex", "agent_control_read", "gpui_board_lead", "gpui_settings"]
 "crates/hyprlayer-server/src/dispatch.rs" = ["lead_codex", "gpui_board_lead", "gpui_session", "gpui_transcript", "agent_spawn_and_message", "gpui_session_images", "gpui_project_surfaces"]

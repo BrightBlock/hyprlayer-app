@@ -489,7 +489,7 @@ const TOOLS: [Tool; 42] = [
             json!({ "type": "object", "required": ["condition", "work_prompt", "checks"], "properties": {
                 "condition": { "type": "string", "description": "What done means." },
                 "work_prompt": { "type": "string", "description": "The prompt each iteration sends." },
-                "checks": { "type": "array", "items": { "type": "object" }, "description": "At least one of {kind:'command',command,timeoutSecs} (bypass mode only), {kind:'evaluator'} or {kind:'validation',planPath}." },
+                "checks": { "type": "array", "items": { "type": "object" }, "description": "At least one of {kind:'command',command,timeoutSecs} (bypass mode only), {kind:'evaluator'} or {kind:'validation',planPath}. On Windows a command check, like a setup, run or archive script, runs under PowerShell, where a failing command in the middle doesn't stop it: check $LASTEXITCODE or end with the command whose exit matters." },
                 "limits": { "type": "object", "description": "{maxIterations,maxCostUsd,maxTokens,maxActiveSecs}; any left out come from the user's Goals settings." },
                 "session_id": { "type": "string", "description": "Defaults to this agent's own session." },
                 "new_session": { "type": "object", "description": "Start a new session instead: {workstreamId?, stage: general|research|implement, harness?, model?, effort?, permissionMode?, attachedDocs?}." },

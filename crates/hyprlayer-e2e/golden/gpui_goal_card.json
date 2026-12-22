@@ -115,7 +115,7 @@
           "evidence": {
             "card": {
               "before": null,
-              "body": "1 of 1 iterations · $0.40 · last: false exited 1",
+              "body": "1 of 1 iterations · $0.40 · last: exit 1 exited 1",
               "buttons": [
                 "goal-card-extend",
                 "goal-card-start-again",

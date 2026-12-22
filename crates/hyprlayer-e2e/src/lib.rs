@@ -18,6 +18,7 @@ pub mod plans;
 pub mod proxy;
 mod sandbox;
 mod server;
+pub mod shell;
 mod terminal;
 pub mod windows_cli;
 pub mod wire;
