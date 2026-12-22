@@ -363,6 +363,38 @@ impl Sandbox {
         staged
     }
 
+    // WHY: a stub still running from the last step keeps its own file: a new inode on unix, and on Windows,
+    // which refuses to replace a running exe, the old exe renamed aside. `run` is what `stage_tool` returned.
+    pub fn restage_script(&self, run: &Path, script: &str) -> PathBuf {
+        let path = run.with_extension("");
+        let next = path.with_extension("next");
+        hyprlayer_core::process::write_executable(&next, script).expect("write the next stub");
+        std::fs::rename(&next, &path).expect("swap the stub in");
+        #[cfg(unix)]
+        let run = path;
+        #[cfg(windows)]
+        let run = {
+            set_aside(run);
+            self.shim_script(&path)
+        };
+        run
+    }
+
+    pub fn restage_binary(&self, run: &Path, exe: &Path) -> PathBuf {
+        #[cfg(unix)]
+        {
+            let next = run.with_extension("next");
+            hyprlayer_core::process::copy_executable(exe, &next).expect("copy the next stub");
+            std::fs::rename(&next, run).expect("swap the stub in");
+        }
+        #[cfg(windows)]
+        {
+            set_aside(run);
+            hyprlayer_core::process::copy_executable(exe, run).expect("copy the next stub");
+        }
+        run.to_path_buf()
+    }
+
     /// Links a built stub into `bin` as `name`, so it can find files relative to its own path.
     pub fn stage_binary(&self, name: &str, exe: &Path) -> PathBuf {
         let path = self
@@ -467,8 +499,12 @@ impl Sandbox {
         let mut listed: Vec<(String, Value)> = entries
             .flatten()
             .map(|entry| {
+                // WHY: Windows can only follow a relative link written with `\`; goldens spell it with `/`.
                 let target = std::fs::read_link(entry.path())
-                    .map(|t| json!(t))
+                    .map(|t| match cfg!(windows) && t.is_relative() {
+                        true => json!(t.display().to_string().replace('\\', "/")),
+                        false => json!(t),
+                    })
                     .unwrap_or(Value::Null);
                 (entry.file_name().to_string_lossy().into_owned(), target)
             })
@@ -577,4 +613,16 @@ fn exact_name(candidate: PathBuf, file: &str) -> Option<PathBuf> {
 #[cfg(unix)]
 fn exact_name(candidate: PathBuf, _: &str) -> Option<PathBuf> {
     Some(candidate)
+}
+
+#[cfg(windows)]
+fn set_aside(exe: &Path) {
+    if exe.exists() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        std::fs::rename(exe, exe.with_extension(format!("old-{nanos}.exe")))
+            .unwrap_or_else(|e| panic!("set {} aside: {e}", exe.display()));
+    }
 }

@@ -18,6 +18,7 @@ pub mod plans;
 pub mod proxy;
 mod sandbox;
 mod server;
+pub mod symlinks;
 mod terminal;
 pub mod windows_cli;
 pub mod wire;
@@ -31,7 +32,7 @@ pub use sandbox::Sandbox;
 pub use serde_json::{Value, json};
 pub use server::{Server, Stopped, server_binary};
 pub use terminal::{
-    keystrokes, next_output, read_until, shell_print, shell_print_size, wait_for_exit,
+    FLOOD, keystrokes, next_output, read_until, shell_print, shell_print_size, wait_for_exit,
 };
 
 /// What a desktop from before screen frames announces. A test that reads the lines a shell
@@ -99,4 +100,9 @@ pub fn sorted_keys(value: &Value) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+// WHY: the server names a doc with the platform's separator, so a `/` joined into its path would not match on Windows.
+pub fn native(rel: &str) -> std::path::PathBuf {
+    rel.split('/').collect()
 }

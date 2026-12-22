@@ -2,7 +2,6 @@
 //! subagent that runs until its task ends, the user message toolbar, and an Edit's diff on hover.
 //! A turn replays `fixtures/transcript-showcase.jsonl` through `goal_stub`'s `script`. Needs
 //! `--features gpui`.
-#![cfg(unix)] // windows: undiagnosed failure on Windows in the Dec 20 audit
 
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
@@ -367,11 +366,15 @@ fn gpui_transcript() {
     // h1 26 + 4 + 1px rule + 12, then p 23 + 12, h2 12 + 23 + 12, h3 4 + 19 + 12, h4 4 + 18 + 12:
     // index.css's margins collapsed (a heading's gap is max(prev mb, mt); p is my-3) on whole-pixel
     // line boxes, BodyLg's 23px lines, the first heading flush and the last line's margin dropped.
-    let expected = 43. + 35. + 47. + 35. + 35. + 35. + 34. + 23.;
+    // WHY: Windows rounds the line boxes WebKit floors (`type_scale::line_height`): h2 24, h3 20, p 24.
+    let expected = match cfg!(windows) {
+        true => 43. + 36. + 48. + 36. + 36. + 36. + 34. + 24.,
+        false => 43. + 35. + 47. + 35. + 35. + 35. + 34. + 23.,
+    };
     j.guard(
         "a row of h1-h4, each over a one-line paragraph, matches expected markdown layout height",
         (heading_row[3] - expected).abs() <= 1.,
-        json!({ "height": heading_row[3], "expected": expected }),
+        json!({ "offBy": (heading_row[3] - expected).abs().round() }),
     );
     j.guard(
         "hovering a table's body row lights nothing: markdown tables have no row hover",
@@ -571,6 +574,9 @@ fn gpui_transcript() {
         .and_then(|r| r["id"].as_str().map(str::to_string))
         .unwrap_or_default();
     let meta = row_of(&d, &plan)["meta"].clone();
+    // WHY: the rewind's toast may outlive the steps since, and it occludes the card beneath it.
+    shell.click("toast:dismiss");
+    shell.wait(SETTLE, |d| d["shell"]["toast"].is_null());
     shell.click(card);
     let (opened, o) = shell.wait(SETTLE, |d| {
         d["session"]["preview"]["toolUseId"] == "t-plan" && row_of(d, &plan)["active"] == true

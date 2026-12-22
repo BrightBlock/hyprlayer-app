@@ -279,7 +279,18 @@ impl Journey {
                 acc.replace(literal, placeholder)
             });
         #[cfg(windows)]
-        let scrubbed = forward_slashes_under(&scrubbed, PATH_ALIASES);
+        let scrubbed = {
+            let paths: Vec<&str> = PATH_ALIASES
+                .into_iter()
+                .chain(
+                    self.aliases
+                        .iter()
+                        .filter(|(literal, _)| std::path::Path::new(literal).is_absolute())
+                        .map(|(_, placeholder)| placeholder.as_str()),
+                )
+                .collect();
+            forward_slashes_under(&scrubbed, &paths)
+        };
         scrubbed
     }
 }
@@ -299,7 +310,7 @@ const PATH_ALIASES: [&str; 2] = ["$SANDBOX", "$CLI_CONFIG"];
 
 /// Goldens spell a path under the sandbox with `/`; Windows writes the rest of it with `\`.
 #[cfg(windows)]
-fn forward_slashes_under(text: &str, placeholders: [&str; 2]) -> String {
+fn forward_slashes_under(text: &str, placeholders: &[&str]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some((at, placeholder)) = placeholders
