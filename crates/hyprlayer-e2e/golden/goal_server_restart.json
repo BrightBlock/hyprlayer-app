@@ -72,9 +72,9 @@
         },
         {
           "evidence": {
-            "logNamesTheReap": true
+            "orphanAccountedFor": true
           },
-          "guard": "the server log names the reap of that pid",
+          "guard": "the stub outlives the crash and the server log names its reap, or on Windows it ends with the server",
           "ok": true
         },
         {
