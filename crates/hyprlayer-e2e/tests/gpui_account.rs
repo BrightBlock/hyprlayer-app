@@ -234,11 +234,11 @@ fn gpui_account() {
     let (toggled, _) = shell.wait(PAINT, closed);
     open_popover(&mut shell);
     // The status bar's server item sits under the backdrop, which takes the press.
-    shell.click("status");
+    let reached = shell.click("status");
     let (outside, d) = shell.wait(PAINT, closed);
     j.guard(
         "Escape, the button and a press outside each close it",
-        escaped && gone && toggled && outside && !painted(&d, "status-popover"),
+        escaped && gone && toggled && outside && !reached && !painted(&d, "status-popover"),
         json!({ "escape": gone, "button": toggled, "outside": outside }),
     );
 
