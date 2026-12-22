@@ -629,12 +629,10 @@ fn gpui_goal_start() {
         std::thread::sleep(Duration::from_millis(100));
     };
     let live = poll(Duration::from_secs(10), || {
-        (!io.handle()
+        io.handle()
             .block_on(client.list_active_sessions())
-            .unwrap_or_default()
-            .iter()
-            .any(|a| a.session.id == until_session))
-        .then_some(())
+            .ok()
+            .filter(|active| !active.iter().any(|a| a.session.id == until_session))
     })
     .is_none();
     let reason = ended

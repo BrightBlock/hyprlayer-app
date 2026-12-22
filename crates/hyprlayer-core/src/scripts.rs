@@ -14,41 +14,44 @@ pub fn build_block(commands: &str) -> String {
     }
 }
 
-// WHY: Windows PowerShell 5.1's ErrorActionPreference ignores a native command's exit, so this parses
-// the script and fails it after any statement whose native command exits non-zero, as `set -e` does.
-// A statement the next one follows by reading `$LASTEXITCODE` or `$?` is left to handle its own exit.
+// WHY: Windows PowerShell 5.1's ErrorActionPreference ignores a native command's exit, so a top-level
+// statement that leaves `$?` false with a non-zero `$LASTEXITCODE` ends the script, as `set -e` does.
+// Blocks and callees run as written; a statement whose successor reads `$LASTEXITCODE` or `$?` handles
+// its own exit; the last one keeps PowerShell's own exit code; 5.1 sets -1 when a pipeline stops early.
 const POWERSHELL_BLOCK: &str = r#"$ErrorActionPreference = 'Stop'
 . (& {
-  $source = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{source}'))
-  $errors = $null
-  $ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$errors)
-  if ($errors) {
-    foreach ($e in $errors) { [Console]::Error.WriteLine('line ' + $e.Extent.StartLineNumber + ': ' + $e.Message) }
-    exit 1
+  $s = '{source}'
+  $e = $null
+  $a = [Management.Automation.Language.Parser]::ParseInput($s, [ref]$null, [ref]$e)
+  if ($e) { foreach ($x in $e) { [Console]::Error.WriteLine('line ' + $x.Extent.StartLineNumber + ': ' + $x.Message) }; exit 1 }
+  $l = @($a.EndBlock.Statements)
+  if (-not $l.Count -or $a.ParamBlock -or $a.BeginBlock -or $a.ProcessBlock -or $a.DynamicParamBlock) { return [scriptblock]::Create($s) }
+  $reads = { param($t, $deep) $null -ne $t.Find({ param($n)
+    if ($n -isnot [Management.Automation.Language.VariableExpressionAst] -or $n.VariablePath.UserPath -notmatch '^(\w+:)?(\?|lastexitcode)$') { return $false }
+    for ($p = $n.Parent; $p -ne $t -and -not $deep; $p = $p.Parent) { if ($p -is [Management.Automation.Language.StatementBlockAst] -or $p -is [Management.Automation.Language.ScriptBlockAst]) { return $false } }
+    $true }, $true) }
+  $failed = if ($PSVersionTable.PSVersion.Major -lt 6) { ' -and $global:LASTEXITCODE -ne -1' } else { '' }
+  $s = $s.Insert($l[-1].Extent.EndOffset, [char]10 + 'if (-not $?) { exit 1 }')
+  for ($i = $l.Count - 2; $i -ge 0; $i--) {
+    $n = $l[$i + 1]
+    $at = ''
+    if (-not (& $reads $l[$i] $true) -and -not (& $reads $n $false)) { $at = 'if (-not $? -and $global:LASTEXITCODE' + $failed + ') { exit $global:LASTEXITCODE }; ' }
+    if (-not (& $reads $n $true)) { $at += '$global:LASTEXITCODE = 0; ' }
+    $s = $s.Insert($n.Extent.StartOffset, $at)
   }
-  $reads = { param($s) $null -ne $s.Find({ param($a) $a -is [Management.Automation.Language.VariableExpressionAst] -and $a.VariablePath.UserPath -match '^(\w+:)?(\?|lastexitcode)$' }, $true) }
-  $blocks = $ast.FindAll({ param($a) $a -is [Management.Automation.Language.StatementBlockAst] -or $a -is [Management.Automation.Language.NamedBlockAst] }, $true)
-  $edits = foreach ($block in $blocks) {
-    $list = @($block.Statements)
-    for ($i = 0; $i -lt $list.Count; $i++) {
-      $s = $list[$i]
-      if ($s -isnot [Management.Automation.Language.PipelineBaseAst] -or (& $reads $s)) { continue }
-      [pscustomobject]@{ At = $s.Extent.StartOffset; Text = '$global:LASTEXITCODE = 0; ' }
-      if ($i + 1 -lt $list.Count -and (& $reads $list[$i + 1])) { continue }
-      $failed = if ($s.GetType().Name -eq 'PipelineChainAst') { '-not $? -and $global:LASTEXITCODE' } else { '$global:LASTEXITCODE' }
-      [pscustomobject]@{ At = $s.Extent.EndOffset; Text = '; if (' + $failed + ') { exit $global:LASTEXITCODE }' }
-    }
-  }
-  foreach ($edit in @($edits | Sort-Object At -Descending)) { $source = $source.Insert($edit.At, $edit.Text) }
-  [scriptblock]::Create($source)
+  if (-not (& $reads $l[0] $true)) { $s = $s.Insert($l[0].Extent.StartOffset, '$global:LASTEXITCODE = 0; ') }
+  [scriptblock]::Create($s)
 })"#;
 
 fn powershell_block(commands: &str) -> String {
-    use base64::Engine as _;
-    POWERSHELL_BLOCK.replace(
-        "{source}",
-        &base64::engine::general_purpose::STANDARD.encode(commands),
-    )
+    let quoted: String = commands
+        .chars()
+        .flat_map(|c| {
+            let quote = matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}');
+            std::iter::repeat_n(c, if quote { 2 } else { 1 })
+        })
+        .collect();
+    POWERSHELL_BLOCK.replace("{source}", &quoted)
 }
 
 pub fn free_port() -> std::io::Result<u16> {

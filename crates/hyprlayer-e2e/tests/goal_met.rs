@@ -310,7 +310,7 @@ fn spec() -> GoalSpec {
         source_ref: None,
         source_phase: None,
         checks: vec![GoalCheck::Command {
-            command: hyprlayer_e2e::shell::counter_at_least("counter.txt", 3),
+            command: hyprlayer_e2e::shell::counter_is("counter.txt", 3),
             timeout_secs: 60,
             label: None,
             cwd: None,

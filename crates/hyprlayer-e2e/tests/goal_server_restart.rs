@@ -137,6 +137,7 @@ async fn goal_server_restart() {
     .await;
     let in_slow = wait_working(&client, &s2, 1).await;
     let pid = read_pid(&controls, &s2);
+    let in_slow = in_slow && alive(&pid);
     let gone = crash_server(server).await;
     j.guard(
         "the crashed server stops listening while the stub is mid-turn",
@@ -245,7 +246,7 @@ async fn goal_server_restart() {
         "$G4",
     )
     .await;
-    let checking = eventually(IO, || !read_file(&check_pid).is_empty()).await;
+    let checking = eventually(IO, || alive(&read_file(&check_pid))).await;
     let shell = read_file(&check_pid);
     let stopped = server.shutdown(&client).await;
     let killed = eventually(Duration::from_secs(2), || !alive(&shell)).await;
@@ -317,6 +318,7 @@ async fn goal_server_restart() {
     for k in 1..=4 {
         let in_slow = wait_working(&client, &s6, k).await;
         let pid = read_pid(&controls, &s6);
+        let in_slow = in_slow && alive(&pid);
         let gone = crash_server(server).await;
         (server, client) = boot(&mut j, &sandbox, None).await;
         let reaped = eventually(Duration::from_secs(5), || !alive(&pid)).await;
@@ -363,6 +365,7 @@ async fn goal_server_restart() {
     .expect("resume_goal");
     let in_slow = wait_working(&client, &s6, 5).await;
     let pid = read_pid(&controls, &s6);
+    let in_slow = in_slow && alive(&pid);
     let gone = crash_server(server).await;
     (server, client) = boot(&mut j, &sandbox, None).await;
     let reaped = eventually(Duration::from_secs(5), || !alive(&pid)).await;

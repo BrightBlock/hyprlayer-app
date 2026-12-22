@@ -30,6 +30,19 @@ pub fn touch(path: impl AsRef<Path>) -> String {
     }
 }
 
+pub fn counter_is(path: impl AsRef<Path>, value: u32) -> String {
+    match cfg!(windows) {
+        true => format!(
+            "$c = (Get-Content -Raw -LiteralPath {}).TrimEnd([char]10, [char]13); \"counter is $c\"; if ($c -cne '{value}') {{ exit 1 }}",
+            quote(path)
+        ),
+        false => format!(
+            "c=$(cat {}); echo \"counter is $c\"; test \"$c\" = {value}",
+            quote(path)
+        ),
+    }
+}
+
 pub fn counter_at_least(path: impl AsRef<Path>, min: u32) -> String {
     match cfg!(windows) {
         true => format!(
