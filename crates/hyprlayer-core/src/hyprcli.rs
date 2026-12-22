@@ -295,10 +295,11 @@ impl<'a> HyprCli<'a> {
         Ok(parse_self_update_check(&output.stdout))
     }
 
-    pub async fn self_update(&self, cwd: &Path, output_dir: &Path) -> Result<ExecOutput> {
+    pub async fn self_update(&self, cwd: &Path, install_lock: &Path) -> Result<ExecOutput> {
         self.command(cwd, &["self-update"], Duration::from_secs(300))
             .await?
-            .survives_cancel(output_dir)
+            .finishes_on_stop()
+            .exclusive(install_lock)
             .run_unchecked()
             .await
     }

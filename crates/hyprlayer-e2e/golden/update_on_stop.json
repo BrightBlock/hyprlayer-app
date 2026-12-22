@@ -1,0 +1,32 @@
+{
+  "scenario": "update_on_stop",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "exited": true,
+            "lockLeft": false,
+            "merging": true
+          },
+          "guard": "the server stops mid-merge and leaves no index.lock",
+          "ok": true
+        }
+      ],
+      "step": "a stop arrives while updating from the base writes the worktree's index"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "allFiles": true,
+            "updated": true
+          },
+          "guard": "the update succeeds with every base file in the worktree",
+          "ok": true
+        }
+      ],
+      "step": "the next server updates the workstream from its base"
+    }
+  ]
+}

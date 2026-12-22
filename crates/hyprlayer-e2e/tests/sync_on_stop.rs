@@ -10,7 +10,7 @@ use hyprlayer_e2e::{Journey, Request, Sandbox, Server, json, text};
 use hyprlayer_server::client::RpcClient;
 
 const REACHED: Duration = Duration::from_secs(60);
-const ENDED: Duration = Duration::from_secs(10);
+const ENDED: Duration = Duration::from_secs(20);
 // WHY: a released desktop's `wait_for_socket_gone` and `spawn_server` budgets (supervisor.rs at
 // v0.10.0), which a server must fit whatever desktop restarts it.
 const RELEASED_GONE_POLLS: u32 = 10;
@@ -147,6 +147,23 @@ async fn socket_gone(socket: &Path) -> bool {
     false
 }
 
+// WHY: the stopped server outlives its lock while it finishes the sync, so the lock, not its exit, is
+// what a desktop's spawn waits on.
+async fn lock_freed(lock: &Path) -> Option<Duration> {
+    let started = Instant::now();
+    while started.elapsed() < RELEASED_LOCK_BUDGET {
+        let free = std::fs::OpenOptions::new()
+            .write(true)
+            .open(lock)
+            .is_ok_and(|file| file.try_lock().is_ok());
+        if free {
+            return Some(started.elapsed());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    None
+}
+
 async fn respawn(sandbox: &Sandbox) -> (Option<Server>, Vec<String>) {
     let mut outcomes = Vec::new();
     for attempt in 0..RELEASED_SPAWNS {
@@ -207,19 +224,16 @@ async fn restart_during_sync() {
     client.request_shutdown().await.expect("request a shutdown");
     let gone = socket_gone(&socket).await;
     let gone_at = asked.elapsed();
-    let stopping = async {
-        let at = Instant::now();
-        server.exited(ENDED).await.map(|_| at.elapsed())
-    };
-    let ((freed_after, (respawned, outcomes)), ended) =
-        tokio::join!(async { tokio::join!(stopping, respawn(&sandbox)) }, async {
-            tokio::task::spawn_blocking(move || syncing.all_closed())
-                .await
-                .expect("watch the remote")
-        },);
+    let freed_after = lock_freed(&sandbox.app_data.join(".runtime.lock")).await;
+    let ((respawned, outcomes), ended) = tokio::join!(respawn(&sandbox), async {
+        tokio::task::spawn_blocking(move || syncing.all_closed())
+            .await
+            .expect("watch the remote")
+    });
+    let exited = server.exited(ENDED).await.is_some();
     // WHY: a debug server hashes itself before it takes the lock, which spreads these spawns past a
     // released desktop's; the lock's own release says what that desktop would see.
-    let freed_in_budget = freed_after.is_some_and(|after| after < RELEASED_LOCK_BUDGET);
+    let freed_in_budget = freed_after.is_some();
     println!(
         "restart_during_sync: socket gone after {gone_at:?}, lock freed {freed_after:?} later, \
          spawns {outcomes:?}; a released desktop sees {}",
@@ -234,9 +248,9 @@ async fn restart_during_sync() {
         json!({ "socketGone": gone, "lockFreedInBudget": freed_in_budget }),
     );
     j.guard(
-        "a spawn serves the profile, and the sync's git has ended",
-        respawned.is_some() && ended,
-        json!({ "served": respawned.is_some(), "connectionsClosed": ended }),
+        "a spawn serves the profile, and the stopped server exits once the sync's git has ended",
+        respawned.is_some() && ended && exited,
+        json!({ "served": respawned.is_some(), "connectionsClosed": ended, "exited": exited }),
     );
     if let Some(respawned) = respawned {
         let client = respawned.client();

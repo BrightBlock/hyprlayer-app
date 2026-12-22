@@ -400,7 +400,8 @@ impl ScriptService<'_> {
             .args(&launch.args)
             .cwd(&launch.cwd)
             .envs(launch.env.iter().map(|(key, value)| (key, value)))
-            .timeout(Duration::from_secs(timeout));
+            .timeout(Duration::from_secs(timeout))
+            .finishes_on_stop();
 
         let started = std::time::Instant::now();
         let (phase, code, output) = match exec.run_unchecked().await {

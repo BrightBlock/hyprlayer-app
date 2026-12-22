@@ -479,7 +479,9 @@ impl Server {
     /// claude waits on its hook, and a setup script can take minutes.
     fn setup_detached(&self, workstream: Workstream, by: StartedBy) {
         let runtime = self.runtime.clone();
-        tokio::spawn(async move {
+        // WHY: tracked as a request, so a stop ends it as it does a request's Setup; the script
+        // itself still finishes (`Exec::finishes_on_stop`).
+        self.running.spawn(async move {
             let id = workstream.id.clone();
             let request = RunLifecycleRequest {
                 workstream,
@@ -508,7 +510,7 @@ impl Server {
         };
         let path = workstream.worktree_path.clone();
         let runtime = self.runtime.clone();
-        tokio::spawn(async move {
+        self.running.spawn(async move {
             let request = ArchiveWorkstreamRequest {
                 id: workstream.id.clone(),
                 skip_scripts: false,

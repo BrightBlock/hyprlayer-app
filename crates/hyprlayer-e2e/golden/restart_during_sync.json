@@ -26,9 +26,10 @@
         {
           "evidence": {
             "connectionsClosed": true,
+            "exited": true,
             "served": true
           },
-          "guard": "a spawn serves the profile, and the sync's git has ended",
+          "guard": "a spawn serves the profile, and the stopped server exits once the sync's git has ended",
           "ok": true
         }
       ],

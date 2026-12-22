@@ -365,6 +365,15 @@ async fn serve() -> i32 {
     }
     restart_watch.abort();
     let report = runtime.shutdown().await;
+    runtime.release_profile();
+    let finishing = Instant::now();
+    match hyprlayer_core::process::finish_runs().await {
+        0 => {}
+        runs => tracing::info!(
+            "released the profile; {runs} run(s) its stop let go on ended within {:?}",
+            finishing.elapsed()
+        ),
+    }
     let failures = if report.task_failures.is_empty() {
         String::new()
     } else {
@@ -668,6 +677,7 @@ impl SocketServer {
         // leave what it started (a sync's `git push`) running past the server. Ended while still
         // bound: a released desktop gives the socket 1 s to go, then the profile lock 5 spawns 1 s
         // apart, and a relay never respawns, so the lock must free as soon as the socket goes.
+        hyprlayer_core::process::begin_stop();
         if let Some(closed) = self.server.admission().close(STOP_DRAIN).await {
             closed.keep();
         }

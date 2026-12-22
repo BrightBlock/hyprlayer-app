@@ -238,7 +238,8 @@ impl SettingsService<'_> {
             .args(args)
             .env("PATH", path)
             .timeout(Duration::from_secs(300))
-            .survives_cancel(self.runtime.paths.app_data_dir.join("installs"))
+            .finishes_on_stop()
+            .exclusive(self.runtime.paths.app_data_dir.join("install.lock"))
             .run()
             .await?;
 
@@ -257,7 +258,7 @@ impl SettingsService<'_> {
         let output = HyprCli::new(&self.runtime.binaries)
             .self_update(
                 &self.runtime.environment.home_dir,
-                &self.runtime.paths.app_data_dir.join("installs"),
+                &self.runtime.paths.app_data_dir.join("install.lock"),
             )
             .await?;
 
@@ -303,7 +304,8 @@ impl SettingsService<'_> {
             .args(args)
             .env("PATH", path)
             .timeout(Duration::from_secs(300))
-            .survives_cancel(self.runtime.paths.app_data_dir.join("installs"))
+            .finishes_on_stop()
+            .exclusive(self.runtime.paths.app_data_dir.join("install.lock"))
             .run()
             .await;
 

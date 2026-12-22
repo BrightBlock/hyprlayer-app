@@ -540,7 +540,16 @@ fn thoughts_sync_remedy(stderr: &str) -> Option<String> {
     let behind = ["[rejected]", "non-fast-forward", "fetch first"]
         .iter()
         .any(|m| stderr.contains(m));
+    let locked = ["index is locked", "index.lock"]
+        .iter()
+        .any(|m| stderr.contains(m));
     match () {
+        _ if locked => Some(
+            "A git that ended early left `.git/index.lock` in the thoughts repo. If no git is running \
+             there, delete that file, finish or abort any rebase it left (`git status` says), then \
+             sync again."
+                .into(),
+        ),
         _ if stderr.contains("git pull --rebase") => Some(
             "Pull in the thoughts repo and resolve the conflict there, then sync again.".into(),
         ),
