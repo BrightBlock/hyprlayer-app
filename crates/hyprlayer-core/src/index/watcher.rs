@@ -11,7 +11,7 @@ use notify_debouncer_full::{
 
 use super::indexer::{ThoughtsIndex, is_ignored_component};
 use super::roots::{RootCanon, ThoughtsRoot, canon_roots, rebase_onto_roots};
-use super::spelling::Spellings;
+use super::spelling::{NAMES_IGNORE_CASE, Spellings};
 use crate::error::{CoreError, Result};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -451,7 +451,7 @@ fn handle_batch(
     let mut removed: Vec<String> = Vec::new();
     let mut spellings = Spellings::default();
     let mut walked: HashSet<PathBuf> = HashSet::new();
-    let mut unmatched: Vec<PathBuf> = Vec::new();
+    let mut unmatched: HashSet<PathBuf> = HashSet::new();
     for path in paths {
         let Some((root, local)) = rebase_onto_roots(watched, &path) else {
             continue;
@@ -468,13 +468,8 @@ fn handle_batch(
                 None => index.remove_subtree(&local),
             };
             // WHY: an event can name another case of a doc's spelling, as a delete through it does.
-            if gone.is_empty() && may_hold_docs(&root.root, &local) {
-                unmatched.extend(
-                    local
-                        .ancestors()
-                        .skip(1)
-                        .find_map(|dir| spellings.on_disk(&root.root, dir)),
-                );
+            if gone.is_empty() && NAMES_IGNORE_CASE && may_hold_docs(&root.root, &local) {
+                unmatched.insert(local.clone());
             }
             removed.extend(gone);
         }
@@ -497,8 +492,11 @@ fn handle_batch(
 
     if sweep_missing || !unmatched.is_empty() {
         let roots: Vec<&Path> = watched.iter().map(|w| w.root.root.as_path()).collect();
-        let within = (!sweep_missing).then_some(unmatched.as_slice());
-        for id in index.remove_missing(&roots, within) {
+        let stale = match sweep_missing {
+            true => index.remove_missing(&roots),
+            false => index.remove_respelled(&roots, &unmatched),
+        };
+        for id in stale {
             if !removed.contains(&id) {
                 removed.push(id);
             }

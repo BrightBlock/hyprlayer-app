@@ -9,7 +9,7 @@ use xxhash_rust::xxh3::xxh3_64;
 
 use super::roots::ThoughtsRoot;
 use super::search;
-use super::spelling::Spellings;
+use super::spelling::{self, Spellings};
 use crate::agent::Harness;
 use crate::docs::excerpt::excerpt;
 use crate::docs::frontmatter::{self, Frontmatter};
@@ -292,7 +292,6 @@ impl ThoughtsIndex {
                 .iter()
                 .map(|root| root.root.as_path())
                 .collect::<Vec<_>>(),
-            None,
         );
         ScanStats {
             indexed,
@@ -364,24 +363,38 @@ impl ThoughtsIndex {
             .map(|_| id)
     }
 
-    pub(crate) fn remove_missing(
-        &self,
-        roots: &[&Path],
-        within: Option<&[PathBuf]>,
-    ) -> Vec<String> {
-        let ids: Vec<String> = {
-            let map = self.records.read().expect("index lock poisoned");
-            map.keys()
-                .filter(|id| {
-                    within.is_none_or(|dirs| dirs.iter().any(|d| Path::new(id).starts_with(d)))
-                })
-                .cloned()
-                .collect()
-        };
-        let mut spellings = Spellings::default();
+    pub(crate) fn remove_missing(&self, roots: &[&Path]) -> Vec<String> {
+        let ids = self
+            .records
+            .read()
+            .expect("index lock poisoned")
+            .keys()
+            .cloned()
+            .collect();
+        self.remove_stale(roots, ids)
+    }
+
+    pub(crate) fn remove_respelled(&self, roots: &[&Path], gone: &HashSet<PathBuf>) -> Vec<String> {
+        let folded: HashSet<PathBuf> = gone.iter().map(|path| fold(path)).collect();
+        let ids: Vec<String> = self
+            .records
+            .read()
+            .expect("index lock poisoned")
+            .keys()
+            .cloned()
+            .collect();
+        let named = ids
+            .into_iter()
+            .filter(|id| fold(Path::new(id)).ancestors().any(|a| folded.contains(a)))
+            .collect();
+        self.remove_stale(roots, named)
+    }
+
+    fn remove_stale(&self, roots: &[&Path], ids: Vec<String>) -> Vec<String> {
+        let mut sweep = Spellings::default();
         let missing: Vec<String> = ids
             .into_iter()
-            .filter(|id| !spellings.is_current(roots, Path::new(id)))
+            .filter(|id| !sweep.is_current(roots, Path::new(id)))
             .collect();
         if missing.is_empty() {
             return missing;
@@ -535,12 +548,15 @@ impl ThoughtsIndex {
     }
 
     fn spelled(&self, path: &Path) -> Option<PathBuf> {
-        let roots = self.roots.read().expect("index lock poisoned");
-        let root = roots
+        let root = self
+            .roots
+            .read()
+            .expect("index lock poisoned")
             .iter()
             .filter(|root| path.starts_with(root))
-            .max_by_key(|root| root.components().count())?;
-        Spellings::default().on_disk(root, path)
+            .max_by_key(|root| root.components().count())?
+            .clone();
+        Spellings::default().on_disk(&root, path)
     }
 
     pub fn classify(
@@ -736,4 +752,8 @@ fn truncate_bytes_at_char_boundary(bytes: &[u8], max: usize) -> usize {
         end -= 1;
     }
     end
+}
+
+fn fold(path: &Path) -> PathBuf {
+    PathBuf::from(spelling::fold(path.as_os_str()))
 }
