@@ -391,6 +391,36 @@ impl UserArgs {
     }
 }
 
+pub fn gives(args: &[String], flags: &[&str]) -> bool {
+    args.iter().take_while(|a| *a != "--").any(|a| {
+        flags.iter().any(|f| match f.starts_with("--") {
+            true => a
+                .strip_prefix(f)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('=')),
+            false => a.starts_with(f),
+        })
+    })
+}
+
+pub fn keep_going(args: &[String]) -> Vec<String> {
+    let set = gives(
+        args,
+        &[
+            "--no-fail-fast",
+            "--nff",
+            "--fail-fast",
+            "--ff",
+            "--max-fail",
+            "--no-run",
+        ],
+    );
+    (!set)
+        .then(|| "--no-fail-fast".to_string())
+        .into_iter()
+        .chain(args.iter().cloned())
+        .collect()
+}
+
 pub struct Leg {
     pub gpui: bool,
     pub ignored: Option<&'static str>,

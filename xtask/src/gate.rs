@@ -1,23 +1,20 @@
 //! The release gate and its record: one file per commit that passed, or that a release candidate was cut
 //! without, under the release cache. A cut reuses a pass; publish requires one.
-//!
-//! The gate (`here`) is format and clippy for the GPUI client's crates, one cargo nextest run of hyprlayer-e2e's
-//! local and container tiers (the only tests the repo keeps), the packaged build, and the GPUI E2E tier: a desktop
-//! release also publishes the server. On macOS it runs on the Linux test host: xtask syncs the
-//! tree there and runs `cargo xtask gate --here` over ssh.
 
 use crate::cmd::{Cmd, dry_run};
 use crate::config::{Config, env};
 use crate::files;
 use crate::git::{self, CUT_FILES};
+use crate::platforms::{Outcome, Platform, parse_skips};
 use crate::ui;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum GateState {
     Pass,
+    Partial { ran: Vec<Platform>, here: bool },
     Ungated,
     None,
 }
@@ -27,30 +24,75 @@ fn record_file(config: &Config, sha: &str) -> PathBuf {
 }
 
 pub fn state(config: &Config, sha: &str) -> GateState {
-    match files::read(&record_file(config, sha))
-        .as_deref()
-        .and_then(|t| t.split_whitespace().next())
-    {
-        Some("pass") => GateState::Pass,
-        Some("ungated") => GateState::Ungated,
+    let text = files::read(&record_file(config, sha)).unwrap_or_default();
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let ran = words.iter().find_map(|w| w.strip_prefix("ran="));
+    match (words.first(), ran) {
+        (Some(&"pass"), None) => GateState::Pass,
+        (Some(&"pass"), Some(ran)) => match parse_skips(&[ran.to_string()]) {
+            Ok(ran) if !ran.is_empty() => GateState::Partial {
+                ran,
+                here: words.contains(&HERE),
+            },
+            _ => GateState::None,
+        },
+        (Some(&"ungated"), _) => GateState::Ungated,
         _ => GateState::None,
     }
 }
 
+const HERE: &str = "gate=here";
+
+impl GateState {
+    fn satisfies(&self, opts: &Options) -> bool {
+        match self {
+            GateState::Pass => true,
+            GateState::Partial { ran, here } => match remote() {
+                true => Platform::ALL
+                    .iter()
+                    .all(|p| opts.skips.contains(p) || ran.contains(p)),
+                false => *here,
+            },
+            GateState::Ungated | GateState::None => false,
+        }
+    }
+}
+
+pub fn not_run(ran: &[Platform]) -> String {
+    let missing: Vec<Platform> = Platform::ALL
+        .into_iter()
+        .filter(|p| !ran.contains(p))
+        .collect();
+    names(&missing)
+}
+
 pub fn record(config: &Config, sha: &str, state: GateState) -> Result<()> {
-    let word = match state {
-        GateState::Pass => "pass",
-        GateState::Ungated => "ungated",
+    let (word, note) = match state {
+        GateState::Pass => ("pass", String::new()),
+        GateState::Partial { ran, here } => (
+            "pass",
+            format!(
+                " ran={} skipped={}{}",
+                names(&ran).replace(", ", ","),
+                not_run(&ran).replace(", ", ","),
+                if here {
+                    format!(" {HERE}")
+                } else {
+                    String::new()
+                }
+            ),
+        ),
+        GateState::Ungated => ("ungated", String::new()),
         GateState::None => return Ok(()),
     };
     if dry_run() {
-        println!("  \x1b[2mwould record the gate as {word} for {sha}\x1b[0m");
+        println!("  \x1b[2mwould record the gate as {word}{note} for {sha}\x1b[0m");
         return Ok(());
     }
     let host = Cmd::new("hostname").read().unwrap_or_default();
     files::write(
         &record_file(config, sha),
-        &format!("{word} {} {host}\n", files::utc_now()),
+        &format!("{word} {} {host}{note}\n", files::utc_now()),
     )
 }
 
@@ -58,18 +100,23 @@ pub fn record(config: &Config, sha: &str, state: GateState) -> Result<()> {
 /// only the version and the changelog.
 pub fn state_for_release(config: &Config, sha: &str) -> GateState {
     let root = &config.root;
-    match state(config, sha) {
-        GateState::None => git::rev(root, &format!("{sha}^"))
-            .ok()
-            .filter(|parent| {
-                git::git(root)
-                    .args(["diff", "--name-only", parent, sha])
-                    .read()
-                    .is_ok_and(|names| names.lines().all(|n| CUT_FILES.contains(&n)))
-            })
-            .map(|parent| state(config, &parent))
-            .unwrap_or(GateState::None),
-        s => s,
+    let own = state(config, sha);
+    if matches!(own, GateState::Pass | GateState::Ungated) {
+        return own;
+    }
+    let parent = git::rev(root, &format!("{sha}^"))
+        .ok()
+        .filter(|parent| {
+            git::git(root)
+                .args(["diff", "--name-only", parent, sha])
+                .read()
+                .is_ok_and(|names| names.lines().all(|n| CUT_FILES.contains(&n)))
+        })
+        .map(|parent| state(config, &parent))
+        .unwrap_or(GateState::None);
+    match (&own, &parent) {
+        (GateState::Partial { .. }, GateState::Partial { .. } | GateState::None) => own,
+        _ => parent,
     }
 }
 
@@ -78,41 +125,214 @@ pub fn remote() -> bool {
     cfg!(target_os = "macos") && env("GATE_HOST").as_deref() != Some("local")
 }
 
-/// Runs the gate on HEAD and records a pass, unless HEAD passed already (and not `force`).
-pub fn run(config: &Config, force: bool) -> Result<()> {
+#[derive(Default)]
+pub struct Options {
+    pub force: bool,
+    pub skips: Vec<Platform>,
+    pub allow_skipped: bool,
+}
+
+fn this_platform() -> Platform {
+    match (cfg!(target_os = "macos"), cfg!(windows)) {
+        (true, _) => Platform::Macos,
+        (_, true) => Platform::Windows,
+        _ => Platform::Linux,
+    }
+}
+
+fn names(platforms: &[Platform]) -> String {
+    platforms
+        .iter()
+        .map(|p| p.name())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub fn run(config: &Config, opts: &Options) -> Result<()> {
     let root = &config.root;
-    if !git::dirty(root, &["changelog.json"])?.is_empty() {
-        bail!(
+    match (remote(), opts.skips.is_empty()) {
+        (true, _) => crate::platforms::any_left(&opts.skips)?,
+        (false, false) => bail!(
+            "{} picks legs of the three-platform gate, which GATE_HOST=local does not run",
+            crate::platforms::SKIP
+        ),
+        (false, true) => {}
+    }
+    let before = git::stamps(root, &["changelog.json"])?;
+    let dirty = !git::dirty(root, &["changelog.json"])?.is_empty();
+    match (dirty, dry_run()) {
+        (true, true) => ui::warn(
+            "the working tree has changes besides changelog.json: a real gate would stop here",
+        ),
+        (true, false) => bail!(
             "the working tree has changes besides changelog.json: the gate's record names a commit, so commit them first"
-        );
+        ),
+        (false, _) => {}
     }
     let sha = git::head(root)?;
-    if !force && state(config, &sha) == GateState::Pass {
+    let recorded = state(config, &sha);
+    if !opts.force && recorded.satisfies(opts) {
         ui::ok(format!(
-            "the gate passed on {} already; --force runs it again",
-            git::short(root, &sha)
+            "the gate passed on {} already{}; --force runs it again",
+            git::short(root, &sha),
+            match &recorded {
+                GateState::Partial { ran, .. } => format!(" on {}", names(ran)),
+                _ => String::new(),
+            }
         ));
         return Ok(());
     }
-    crate::lint::run(root)?;
-    if remote() {
-        let host = TestHost::from_env()?;
+    if let GateState::Partial { ran, .. } = &recorded {
         ui::say(format!(
-            "gate on the Linux test host {} (GATE_HOST=local runs it here)",
-            host.host
+            "the pass recorded for {} is for {} only, not {}: running the gate",
+            git::short(root, &sha),
+            names(ran),
+            not_run(ran)
         ));
-        // Before the sync, which would rewrite the tree under a gate already running from this checkout.
-        host.probe()?;
-        let (host, tree) = host.sync(root)?;
-        host.run_in(&tree, "cargo xtask gate --here")?;
-    } else {
-        here(root)?;
     }
-    // HEAD again: a gate that ran while someone committed would otherwise vouch for the wrong commit.
+    crate::lint::run(root)?;
+    let ran = match remote() {
+        true => every_platform(root, &opts.skips)?,
+        false => {
+            here(root)?;
+            vec![this_platform()]
+        }
+    };
+    // WHY: a gate that ran while someone committed would otherwise vouch for the wrong commit.
     if git::head(root)? != sha {
         bail!("HEAD moved while the gate ran: run it again");
     }
-    record(config, &sha, GateState::Pass)
+    // WHY: stamps, not git status alone: the macOS leg builds this checkout, so an edit undone before the end counts too.
+    let edited = git::restamped(&before, &git::stamps(root, &["changelog.json"])?);
+    let now_dirty = git::dirty(root, &["changelog.json"])?;
+    if !dry_run() && !(edited.is_empty() && now_dirty.is_empty()) {
+        bail!(
+            "the working tree changed while the gate ran, so no pass is recorded: run it again. Changed: {}",
+            match edited.is_empty() {
+                true => now_dirty.join(", "),
+                false => edited.join(", "),
+            }
+        );
+    }
+    let (on, off) = (names(&ran), not_run(&ran));
+    match (off.is_empty(), opts.allow_skipped) {
+        _ if ran.is_empty() => bail!("the gate ran on no platform, so no pass is recorded"),
+        (true, _) => record(config, &sha, GateState::Pass),
+        (false, true) if recorded == GateState::Pass => {
+            ui::ok(format!(
+                "the gate passed on {on}; the pass recorded earlier for every platform stays"
+            ));
+            Ok(())
+        }
+        (false, true) => {
+            ui::warn(format!(
+                "the gate did not run on {off}: recording a pass for {on} only (--allow-skipped), which no release accepts"
+            ));
+            record(
+                config,
+                &sha,
+                GateState::Partial {
+                    ran,
+                    here: !remote(),
+                },
+            )
+        }
+        (false, false) => bail!(
+            "the gate passed on {on} but did not run on {off}, so no pass is recorded. A release needs every platform: run `cargo xtask gate`. `--allow-skipped` records a pass for {on} only"
+        ),
+    }
+}
+
+fn every_platform(root: &Path, skips: &[Platform]) -> Result<Vec<Platform>> {
+    crate::config::load_hosts();
+    let filter = crate::e2e::select::gate_filter();
+    let nextest = |extra: &[&str]| -> Vec<String> {
+        ["nextest", "run", "-p", "hyprlayer-e2e", "--no-fail-fast"]
+            .iter()
+            .chain(extra)
+            .map(|w| w.to_string())
+            .collect()
+    };
+    let windows_legs = vec![
+        nextest(&["--test", "e2e", "--profile", "gate", "-E", &filter]),
+        nextest(&[
+            "--features",
+            "gpui",
+            "--test",
+            "e2e_gpui",
+            "--profile",
+            "gate",
+        ]),
+    ];
+    let mac_args: Vec<String> = ["--profile", "gate", "-E", &filter]
+        .iter()
+        .map(|w| w.to_string())
+        .collect();
+    let legs = vec![
+        crate::platforms::Leg {
+            platform: Platform::Linux,
+            check: Box::new(crate::platforms::check_linux),
+            run: Box::new(|log| {
+                let host = TestHost::from_env()?;
+                ui::say(format!("linux: the gate on {}", host.host));
+                // WHY: before the sync, which would rewrite the tree under a gate already running from this checkout.
+                host.probe()?;
+                let (host, tree) = host.sync(root)?;
+                let code = host
+                    .script_in(
+                        &tree,
+                        "mkdir -p target/e2e\nfind target/e2e -mindepth 2 -maxdepth 2 -name report.json -delete 2>/dev/null\ncargo xtask gate --here",
+                    )
+                    .stdin(Vec::new())
+                    .forward_signals()
+                    .code_logged(log)?;
+                crate::platforms::with_reports(
+                    code,
+                    crate::platforms::fetch_linux_reports(root, log),
+                )
+            }),
+        },
+        crate::platforms::Leg {
+            platform: Platform::Windows,
+            check: Box::new(crate::platforms::check_windows),
+            run: Box::new(|log| {
+                crate::windows::e2e(
+                    root,
+                    &windows_legs,
+                    false,
+                    log,
+                    &Platform::Windows.reports(root),
+                )
+            }),
+        },
+        crate::platforms::Leg {
+            platform: Platform::Macos,
+            check: Box::new(crate::platforms::check_here),
+            run: Box::new(|log| {
+                crate::platforms::local_e2e_full(
+                    root,
+                    &mac_args,
+                    &["HYPRLAYER_E2E_SERVER_BIN"],
+                    log,
+                )
+            }),
+        },
+    ];
+    let done = crate::platforms::run(root, "gate", skips, false, legs)?;
+    crate::platforms::summary(root, &done);
+    let failed: Vec<Platform> = done
+        .iter()
+        .filter(|d| matches!(d.outcome, Outcome::Fail(_) | Outcome::NoMatch))
+        .map(|d| d.platform)
+        .collect();
+    if !failed.is_empty() {
+        bail!("the gate failed on {}", names(&failed));
+    }
+    Ok(done
+        .iter()
+        .filter(|d| matches!(d.outcome, Outcome::Pass | Outcome::DryRun))
+        .map(|d| d.platform)
+        .collect())
 }
 
 /// The ignored tests the gate runs: the container tier and the desktop's ssh sign-in.
@@ -359,10 +579,10 @@ fn failures(steps: impl IntoIterator<Item = Cmd>) -> Vec<String> {
 /// One release gate per host: two at once share the host's Docker, caches and binaries, and one's build can
 /// rewrite a binary the other is running (ETXTBSY on 2026-12-10). An exclusive flock(2) on one file per host,
 /// held by the open file: released when this drops or the process ends, and never inherited by a child.
-struct GateLock(#[expect(dead_code)] std::fs::File);
+pub struct GateLock(#[expect(dead_code)] std::fs::File);
 
 /// The exit code for a held lock, as `gate --probe` and a refused gate end.
-const HELD: i32 = 75;
+pub const HELD: i32 = 75;
 
 /// The lock file in the host's XDG cache dir. TestHost::probe's PROBE names the same one in shell.
 fn lock_path() -> PathBuf {
@@ -374,6 +594,16 @@ fn lock_path() -> PathBuf {
 
 impl GateLock {
     fn take() -> Result<Self> {
+        match Self::try_take()? {
+            Ok(lock) => Ok(lock),
+            Err(held) => {
+                ui::fail(held);
+                std::process::exit(HELD);
+            }
+        }
+    }
+
+    pub fn try_take() -> Result<std::result::Result<Self, String>> {
         use std::io::{Read, Seek, Write};
         let path = lock_path();
         if let Some(dir) = path.parent() {
@@ -389,16 +619,15 @@ impl GateLock {
             let mut holder = String::new();
             let _ = file.rewind().and_then(|_| file.read_to_string(&mut holder));
             let holder = holder.trim();
-            ui::fail(format!(
-                "another release gate is running on this host{}. Wait for it to finish, then re-run. Lock: {}",
+            return Ok(Err(format!(
+                "another release gate or full E2E run is running on this host{}. Wait for it to finish, then re-run. Lock: {}",
                 if holder.is_empty() {
                     String::new()
                 } else {
                     format!(" ({holder})")
                 },
                 path.display()
-            ));
-            std::process::exit(HELD);
+            )));
         }
         file.set_len(0)?;
         let cwd = std::env::current_dir().unwrap_or_default();
@@ -409,7 +638,7 @@ impl GateLock {
             files::utc_now(),
             cwd.display()
         )?;
-        Ok(Self(file))
+        Ok(Ok(Self(file)))
     }
 
     /// Whether another process holds it, without keeping it: a lock taken here goes when the file closes.
@@ -599,10 +828,6 @@ impl TestHost {
     /// Runs `command` in the synced tree on a connection of its own, with cargo and mise.toml's Zig on PATH by
     /// the synced scripts/zig.sh's hl_toolchain, which finds them when the session's PATH has no mise, and
     /// fails naming what it could not find. Under bash whatever the login shell: base64 passes any shell intact.
-    pub fn run_in(&self, tree: &str, command: &str) -> Result<()> {
-        self.script_in(tree, command).run()
-    }
-
     pub fn script_in(&self, tree: &str, command: &str) -> Cmd {
         let script = format!(
             "cd '{tree}' || exit 1\n. scripts/zig.sh && hl_toolchain \"$PWD\" || exit 1\n{command}\n"
@@ -613,7 +838,7 @@ impl TestHost {
         ))
     }
 
-    pub fn fetch(&self, path: &str, dest: &str, extra: &[&str]) -> Result<i32> {
+    fn fetch_cmd(&self, path: &str, dest: &str, extra: &[&str]) -> Cmd {
         let shell_ssh = std::iter::once("ssh".to_string())
             .chain(Self::ssh_options(true))
             .collect::<Vec<_>>()
@@ -624,7 +849,22 @@ impl TestHost {
             .arg(format!("{}:{}/{path}", self.dest, self.tree))
             .arg(dest)
             .forward_signals()
-            .code()
+    }
+
+    pub fn fetch(&self, path: &str, dest: &str, extra: &[&str]) -> Result<i32> {
+        self.fetch_cmd(path, dest, extra).code()
+    }
+
+    pub fn fetch_logged(
+        &self,
+        path: &str,
+        dest: &str,
+        extra: &[&str],
+        log: &std::fs::File,
+    ) -> Result<i32> {
+        self.fetch_cmd(path, dest, extra)
+            .stdin(Vec::new())
+            .code_logged(log)
     }
 }
 

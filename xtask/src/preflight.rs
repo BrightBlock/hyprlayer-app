@@ -622,7 +622,8 @@ fn check_gate(ctx: &Ctx) -> Check {
     let short = git::short(root, &head);
     match &ctx.opts.mode {
         Mode::Cut { ungated, .. } => {
-            if gate::state(config, &head) == GateState::Pass {
+            let state = gate::state(config, &head);
+            if state == GateState::Pass {
                 return pass(
                     "gate",
                     format!("passed on {short} already: the cut reuses it"),
@@ -635,26 +636,33 @@ fn check_gate(ctx: &Ctx) -> Check {
                     "drop --ungated to run it",
                 );
             }
-            let probe = if gate::remote() {
-                gate::TestHost::from_env().and_then(|host| host.probe())
-            } else {
-                match gate::local_free() {
-                    Ok(true) => Ok(()),
-                    Ok(false) => Err(anyhow::anyhow!(
-                        "another release gate is running on this host"
+            if !gate::remote() {
+                return fail(
+                    "gate",
+                    "GATE_HOST=local runs the gate only on this host, and a release needs a pass on every platform",
+                    "drop GATE_HOST=local (the environment or release.env) for the three-platform gate",
+                );
+            }
+            let probe = gate::TestHost::from_env()
+                .and_then(|host| host.probe())
+                .and_then(|_| match gate::local_free()? {
+                    true => Ok(()),
+                    false => Err(anyhow::anyhow!(
+                        "another release gate or full E2E run holds this Mac's gate lock"
                     )),
-                    Err(e) => Err(e),
-                }
-            };
+                })
+                .and_then(|_| crate::windows::idle_check(&crate::windows::test_host()?));
             match probe {
                 Ok(_) => warn(
                     "gate",
                     format!(
-                        "no pass recorded for {short} on this machine: the release runs the gate, and {} is free to run it",
-                        if gate::remote() {
-                            "the Linux test host"
-                        } else {
-                            "this host"
+                        "{}: the release runs the gate, and every platform's host is free to run it",
+                        match &state {
+                            GateState::Partial { ran, .. } => format!(
+                                "the pass recorded for {short} skipped {}, and a release needs every platform",
+                                gate::not_run(ran)
+                            ),
+                            _ => format!("no pass recorded for {short} on this machine"),
                         }
                     ),
                     format!(
@@ -664,7 +672,7 @@ fn check_gate(ctx: &Ctx) -> Check {
                 Err(e) => fail(
                     "gate",
                     format!("the gate cannot start: {e:#}"),
-                    "wait for the running gate, or check the test host is up",
+                    "wait for the running gate, or check the test hosts are up",
                 ),
             }
         }
@@ -682,6 +690,14 @@ fn check_gate(ctx: &Ctx) -> Check {
                     "cut --ungated, and a stable release ships only gated",
                     "cargo xtask gate, then cargo xtask release resume",
                 ),
+                (GateState::Partial { ran, .. }, _, _) => fail(
+                    "gate",
+                    format!(
+                        "the recorded gate pass skipped {}, and a release needs every platform",
+                        gate::not_run(&ran)
+                    ),
+                    "cargo xtask gate (runs every platform), then cargo xtask release resume",
+                ),
                 (GateState::None, _, true) => fail(
                     "gate",
                     format!("no passing gate recorded for {short} on this machine"),
@@ -694,7 +710,7 @@ fn check_gate(ctx: &Ctx) -> Check {
 }
 
 fn check_disk(ctx: &Ctx) -> Check {
-    let need = if ctx.cut() && gate::remote() { 10 } else { 40 };
+    let need = 40;
     match files::free_gb(&ctx.config.root) {
         Some(free) if free < need => fail(
             "disk",

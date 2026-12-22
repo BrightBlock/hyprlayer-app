@@ -431,13 +431,13 @@ fn cut(config: &Config, opts: &Options, bump: &str, timer: &mut Timer) -> Result
         ));
         gate::record(config, &head, GateState::Ungated)?;
     } else {
-        if gate::state(config, &head) != GateState::Pass {
+        if gate::state(config, &head) == GateState::None {
             ui::say(format!(
                 "no gate pass is recorded for {} on this machine, so the release runs the gate now; a pass that `cargo xtask gate` recorded at this commit would have skipped it",
                 git::short(root, &head)
             ));
         }
-        gate::run(config, false)?;
+        gate::run(config, &gate::Options::default())?;
     }
 
     timer.begin("cut");

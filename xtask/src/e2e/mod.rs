@@ -12,10 +12,16 @@ use std::path::Path;
 
 const USAGE: &str = "\
 usage: cargo xtask e2e <command>
-  affected|full [nextest args…]
+  affected|full [--skip-platform <linux|windows|macos>]... [nextest args…]
       affected runs the scenarios this branch's own changes reach (crates/hyprlayer-e2e/affected.toml), full runs
-      them all. On macOS, full runs everything but the gpui half on the Linux test host, at once with the gpui
-      half here; E2E_HOST=local runs it all here.
+      them all. On macOS, full runs three legs at once, each holding its host's gate lock: the suite, the gpui
+      tier and the container tier on the Linux test host; the scenarios that build on Windows and the gpui tier
+      on the Windows test host (once it runs neither Hyprlayer nor its server; 4 test threads,
+      HYPRLAYER_E2E_WINDOWS_THREADS overrides); the suite and the gpui tier here.
+      Each leg logs to target/e2e-<platform>.log and its reports land in target/e2e/platforms/<platform>/; the
+      summary compares them with the goldens. --skip-platform leaves a leg out and reports it skipped, never
+      passed; skipping all three is refused. Every leg takes --no-fail-fast unless the args set it or --max-fail.
+      E2E_HOST=local runs only this host's suite and gpui tier.
   containers [nextest args…]   the --run-ignored container tier, on the Linux test host (its Docker)
   list                         prints the choice, and each command it runs
   check                        every line of affected.toml names a tracked file and real tests (cargo xtask lint)
@@ -38,17 +44,26 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
                 return Ok(0);
             }
             say(format!("running: {}", selection.names().join(" ")));
-            Ok(run_legs(root, &base, &selection, &gpui_mods(root), rest, false)?.0)
+            Ok(run_legs(root, &base, &selection, &gpui_mods(root), rest)?.0)
         }
         "full" => {
-            crate::zig::setup(root)?;
-            let base = base(root)?;
+            let rest = &select::keep_going(rest);
             match cfg!(target_os = "macos")
                 && crate::config::env("E2E_HOST").as_deref() != Some("local")
             {
-                true => remote::full(root, &base, rest),
+                true => remote::full(root, rest),
                 false => {
-                    Ok(run_legs(root, &base, &Selection::Full, &gpui_mods(root), rest, false)?.0)
+                    crate::zig::setup(root)?;
+                    let base = base(root)?;
+                    match crate::gate::GateLock::try_take()? {
+                        Ok(_lock) => {
+                            Ok(run_legs(root, &base, &Selection::Full, &gpui_mods(root), rest)?.0)
+                        }
+                        Err(held) => {
+                            say(held);
+                            Ok(crate::gate::HELD)
+                        }
+                    }
                 }
             }
         }
@@ -107,13 +122,11 @@ fn run_legs(
     selection: &Selection,
     gpui: &[String],
     args: &[String],
-    remote_too: bool,
 ) -> Result<(i32, bool)> {
     let user = UserArgs::split(args)?;
     match server::shared(root, base) {
         Ok(Some(bin)) => crate::config::set_env("HYPRLAYER_E2E_SERVER_BIN", bin),
         Ok(None) => {}
-        Err(e) if remote_too => say(format!("{e:#}")),
         Err(e) => return Err(e),
     }
     let (status, matched) = legs(selection, gpui).iter().try_fold(
@@ -144,10 +157,7 @@ fn run_legs(
     match matched {
         true => Ok((status, true)),
         false => {
-            say(format!(
-                "the -E filter matches no test{}",
-                if remote_too { " here" } else { "" }
-            ));
+            say("the -E filter matches no test");
             Ok((4, false))
         }
     }

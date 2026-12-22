@@ -1,13 +1,18 @@
-use super::select::{
-    CONTAINERS, E2E, Leg, Selection, UserArgs, gpui_mods, legs, quoted, say, to_stderr,
-};
+use super::select::{self, CONTAINERS, E2E, Leg, Selection, UserArgs, legs, quoted, say};
+use crate::cmd::dry_run;
 use crate::gate::TestHost;
+use crate::platforms::{self, Platform, split_skips};
 use anyhow::Result;
-use regex::Regex;
 use std::path::Path;
 
-const END: &str = "cargo xtask prune-target || true\n[ $m = 1 ] || { echo \"e2e: the -E filter matches no test on the test host\" >&2; s=4; }\nexit $s";
-const LOG: &str = "target/e2e-remote.log";
+const END: &str = "cargo xtask prune-target 9>&- || true\n[ $m = 1 ] || { echo \"e2e: the -E filter matches no test on the test host\" >&2; s=4; }\nexit $s";
+const BEGIN: &str = r#"f="${XDG_CACHE_HOME:-$HOME/.cache}/hyprlayer-release-gate.lock"; mkdir -p "${f%/*}"
+exec 9>>"$f"
+flock -n 9 || { echo "e2e: another release gate or full E2E run holds $f: $(cat "$f")" >&2; exit 75; }
+echo "pid $$, since $(date -u +%Y-%m-%dT%H:%M:%SZ), in $PWD (cargo xtask e2e)" > "$f"
+mkdir -p target/e2e
+find target/e2e -mindepth 2 -maxdepth 2 -name report.json -delete 2>/dev/null
+s=0 m=0"#;
 
 fn step(leg: &Leg, user: &UserArgs) -> String {
     let empty = match user.filters.is_empty() {
@@ -15,13 +20,13 @@ fn step(leg: &Leg, user: &UserArgs) -> String {
         false => "[ $r = 4 ]",
     };
     format!(
-        "if cargo xtask prune-target --run -- {}; then m=1; else r=$?; {empty} || {{ s=1; m=1; }}; fi",
+        "if cargo xtask prune-target --run -- {} 9>&-; then m=1; else r=$?; {empty} || {{ s=1; m=1; }}; fi",
         quoted(&leg.command(user))
     )
 }
 
 fn script(legs: &[Leg], user: &UserArgs) -> String {
-    std::iter::once("s=0 m=0".to_string())
+    std::iter::once(BEGIN.to_string())
         .chain(legs.iter().map(|l| step(l, user)))
         .chain([END.to_string()])
         .collect::<Vec<_>>()
@@ -52,122 +57,81 @@ pub fn containers(root: &Path, args: &[String]) -> Result<i32> {
     run(root, &script(&[leg], &user))
 }
 
-fn same_json(a: &Path, b: &Path) -> bool {
-    let read = |p: &Path| {
-        std::fs::read_to_string(p)
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-    };
-    matches!((read(a), read(b)), (Some(x), Some(y)) if x == y)
+pub fn full(root: &Path, args: &[String]) -> Result<i32> {
+    let (skips, rest) = split_skips(args)?;
+    let user = UserArgs::split(&rest)?;
+    let filtered = !user.filters.is_empty();
+    let windows_legs: Vec<Vec<String>> = legs(&Selection::Full, &[])
+        .iter()
+        .map(|l| l.command(&user).into_iter().skip(1).collect())
+        .collect();
+    let legs = vec![
+        platforms::Leg {
+            platform: Platform::Linux,
+            check: Box::new(platforms::check_linux),
+            run: Box::new(|log| linux(root, &user, log)),
+        },
+        platforms::Leg {
+            platform: Platform::Windows,
+            check: Box::new(platforms::check_windows),
+            run: Box::new(|log| {
+                crate::config::load_hosts();
+                crate::windows::e2e(
+                    root,
+                    &windows_legs,
+                    filtered,
+                    log,
+                    &Platform::Windows.reports(root),
+                )
+            }),
+        },
+        platforms::Leg {
+            platform: Platform::Macos,
+            check: Box::new(platforms::check_here),
+            run: Box::new(|log| {
+                if dry_run() {
+                    let user = UserArgs::split(&rest)?;
+                    select::legs(&Selection::Full, &select::gpui_mods(root))
+                        .iter()
+                        .for_each(|l| say(format!("macos runs: {}", quoted(&l.command(&user)))));
+                }
+                platforms::local_e2e_full(root, &rest, &[], log)
+            }),
+        },
+    ];
+    let done = platforms::run(root, "e2e", &skips, filtered, legs)?;
+    platforms::summary(root, &done);
+    Ok(platforms::code(&done))
 }
 
-pub fn full(root: &Path, base: &str, args: &[String]) -> Result<i32> {
-    let all = legs(&Selection::Full, &[]);
+fn linux(root: &Path, user: &UserArgs, log: &std::fs::File) -> Result<i32> {
+    let mut all = legs(&Selection::Full, &[]);
+    all.push(Leg {
+        gpui: false,
+        ignored: Some("only"),
+        filter: CONTAINERS.to_string(),
+    });
     say(format!(
-        "remote: {}",
+        "linux runs: {}",
         all.iter()
-            .map(|l| l.nextest().join(" ") + ";")
-            .collect::<String>()
+            .map(|l| quoted(&l.command(user)) + ";")
+            .collect::<Vec<_>>()
+            .join(" ")
     ));
-    let user = UserArgs::split(args)?;
-    let command = script(&all, &user);
-    std::fs::create_dir_all(root.join("target"))?;
-    let log = std::fs::File::create(root.join(LOG))?;
-    let remote = {
-        let root = root.to_path_buf();
-        std::thread::spawn(move || {
-            on_test_host(&root, &command, Some(&log)).unwrap_or_else(|e| {
-                use std::io::Write;
-                let _ = writeln!(&log, "{e:#}");
-                1
-            })
-        })
-    };
-    say(format!("remote log: {LOG}"));
-    let gpui = gpui_mods(root);
-    let local = super::run_legs(
-        root,
-        base,
-        &Selection::Scenarios(gpui.clone()),
-        &gpui,
-        args,
-        true,
-    );
-    let remote = remote.join().unwrap_or(1);
-    let (status, matched) = local?;
-    let (status, remote) = match (status, matched, remote) {
-        (4, false, 4) => {
-            say("the -E filter matches no test here or on the test host");
-            (4, 0)
-        }
-        (4, false, r) => (0, r),
-        (s, _, 4) if !user.filters.is_empty() => (s, 0),
-        other => (other.0, other.2),
-    };
-    let fetched = root.join("target/e2e/remote");
-    std::fs::create_dir_all(&fetched)?;
-    let host = TestHost::from_env().map(|h| h.with_tree(root));
-    if let Ok(host) = &host {
-        let _ = host.fetch(
-            "target/e2e/",
-            &format!("{}/", fetched.display()),
-            &[
-                "--exclude",
-                "cli-assets/",
-                "--exclude",
-                "linux*/",
-                "--exclude",
-                "remote/",
-            ],
-        );
-    }
+    crate::config::load_hosts();
+    TestHost::from_env()?.probe()?;
+    let code = on_test_host(root, &script(&all, user), Some(log))?;
+    let code = platforms::with_reports(code, platforms::fetch_linux_reports(root, log))?;
     if crate::config::env("HYPRLAYER_E2E_BLESS").is_some() {
-        let code = host?.fetch(
+        let host = TestHost::from_env()?.with_tree(root);
+        let fetched = host.fetch(
             &format!("{E2E}/golden/"),
             &format!("{}/", root.join(E2E).join("golden").display()),
             &[],
         )?;
-        if code != 0 {
-            return Ok(code);
+        if fetched != 0 {
+            return Ok(fetched);
         }
     }
-    let mut reports: Vec<_> = std::fs::read_dir(&fetched)?
-        .filter_map(|e| e.ok().map(|e| e.path().join("report.json")))
-        .filter(|r| r.is_file())
-        .collect();
-    reports.sort();
-    let differs = reports
-        .iter()
-        .filter(|r| {
-            let name = r
-                .parent()
-                .and_then(Path::file_name)
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let golden = root.join(E2E).join("golden").join(format!("{name}.json"));
-            let differs = golden.is_file() && !same_json(r, &golden);
-            if differs {
-                say(format!(
-                    "remote: {} differs from {}",
-                    r.display(),
-                    golden.display()
-                ));
-            }
-            differs
-        })
-        .count();
-    let summary = Regex::new(r"^ *(Summary|FAIL|SIGSEGV|TIMEOUT)")?;
-    let text = std::fs::read_to_string(root.join(LOG)).unwrap_or_default();
-    let lines: Vec<&str> = text.lines().collect();
-    lines[lines.len().saturating_sub(40)..]
-        .iter()
-        .filter(|l| summary.is_match(l))
-        .for_each(to_stderr);
-    match remote != 0 || differs > 0 {
-        true => {
-            say(format!("The remote run failed; see {LOG}"));
-            Ok(1)
-        }
-        false => Ok(status),
-    }
+    Ok(code)
 }

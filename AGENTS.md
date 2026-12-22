@@ -14,10 +14,15 @@ Run the compile gate (`fmt`, `clippy`, `cargo xtask lint`) before pushing. There
 unformatted code or broken RPC compatibility stays in the tree until someone trips on
 it. The release gate, `cargo xtask gate`, runs `fmt`, `clippy`, the E2E scenarios as one `cargo nextest
 run -p hyprlayer-e2e --run-ignored all` (adding the container tier and the desktop's ssh sign-in), a `packaged`
-desktop check, and the GPUI E2E scenarios. On macOS it runs on the Linux test host; `GATE_HOST=local` runs it here, which
-needs Docker and cargo-nextest 0.9.145+ (`brew install cargo-nextest`).
-One gate runs per host at a time: `cargo xtask gate` takes a lock and refuses a second while one holds it;
-`cargo xtask gate --probe` (and `scripts/remote-host.sh gate-probe`) asks whether it is free.
+desktop check, and the GPUI E2E scenarios. On macOS it runs on three hosts at once: that gate on the Linux test host,
+the E2E scenarios that build on Windows plus the GPUI tier on the Windows test host, and the non-container scenarios
+plus the GPUI tier here. It records a pass only when all three passed and the tree did not change meanwhile;
+`--skip-platform <p>` leaves a leg out (never all three) and `GATE_HOST=local` runs only the gate here, and either then
+needs `--allow-skipped` to record a pass, which names the platforms that ran and counts only for a gate that asks for
+no more than those. A release needs a pass on all three. `GATE_HOST=local` needs Docker and cargo-nextest 0.9.145+ (`brew install cargo-nextest`).
+One heavy job runs per host at a time: `cargo xtask gate` and `cargo xtask e2e full` hold the host's gate lock (each
+leg on its own host) and refuse to start while another holds it; `cargo xtask gate --probe` (and
+`scripts/remote-host.sh gate-probe`) asks whether it is free.
 
 **The desktop release is `cargo xtask`** (`xtask/`, out of the gate and never published): `cargo xtask preflight
 rc` checks everything a release needs in seconds, `cargo xtask release <rc|promote|patch|x.y.z>` cuts, gates,
@@ -34,9 +39,14 @@ containers or on the Windows hosts, listed in `docs/RELEASING-desktop.md`.
 the E2E and gpui scenarios the branch's own changes reach, per `crates/hyprlayer-e2e/affected.toml`, and any
 change outside that map runs the full tier. Where a change needs a validator, it runs the same per PR or stack: `affected`, the compile gate and
 any triggered TLA+. `cargo xtask e2e full` runs once on main after a batch of stacks merges, not per stack (the release
-gate still runs its own): on macOS it runs everything but the gpui half on
-the Linux test host (Linux's gpui leg included), with that half here at the same time, fetches the reports into
-`target/e2e/remote/` and compares them with the goldens (`E2E_HOST=local` runs it all here). `cargo xtask e2e list` prints the choice without running it. Both reuse a server built once per main
+gate still runs its own): on macOS it runs three legs at once, the full suite with the GPUI and container tiers on the
+Linux test host, the scenarios that build on Windows with the GPUI tier on the Windows test host (`HL_WINDOWS_HOST`,
+compiled natively there, and only while that host runs neither Hyprlayer nor its server), and the full non-container
+suite with the GPUI tier here. Each leg logs to `target/e2e-<platform>.log`, its reports land in
+`target/e2e/platforms/<platform>/`, and the summary gives each platform's pass, fail or skip and its golden comparison
+(one golden set: the harness scrubs Windows paths to match). `--skip-platform <p>` leaves a leg out and reports it
+skipped, never passed; an unreachable host, or reports that did not all come back, fails its leg. Every leg takes
+`--no-fail-fast` unless the args set it or `--max-fail`. `E2E_HOST=local` runs only this host's legs. `cargo xtask e2e list` prints the choice without running it. Both reuse a server built once per main
 commit in `${XDG_CACHE_HOME:-~/.cache}/hyprlayer-e2e/server/` unless the branch changes the server's crates.
 After merging main into a branch, rerun only the compile gate and the scenarios the conflicts touched. Live checks
 (verify-hyprlayer) drive only what the builder didn't capture; validators reuse the builder's parity captures.
@@ -77,7 +87,7 @@ tracked and unignored files, pruning the rest except the host's own `target/`.
 here). The test host's codex login is a free plan, so `HYPRLAYER_CODEX_MODEL` defaults to one it allows.
 
 TLA+ runs only when its skill's trigger files are touched, and each `verify-*/check.sh` runs TLC on the Linux test host
-(`.claude/skills/tlc.sh`; `TLC_HOST=local` runs it on the Mac). nextest defaults to 8 threads (`-j` overrides): nextest's
+(`.claude/skills/tlc.sh`; `TLC_HOST=local` runs it on the Mac). nextest defaults to 8 threads (`-j` overrides), and the Windows leg of `e2e full` and the gate to 4, since its gpui scenarios miss timing guards on the VM at 8 (`HYPRLAYER_E2E_WINDOWS_THREADS` or `--test-threads` overrides): nextest's
 `-j` is test threads, not build jobs, which are `--build-jobs` or `CARGO_BUILD_JOBS`; the gate sets
 `CARGO_BUILD_JOBS` to half the cores unless it is set.
 

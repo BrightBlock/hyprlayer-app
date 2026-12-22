@@ -182,24 +182,257 @@ pub fn compile(root: &Path, features: &str, tarball: &Path, stage: &Path) -> Res
 
 /// Whether the test host is reachable and has neither Hyprlayer nor its server running, touching nothing.
 pub fn smoke_check() -> Result<()> {
-    let host = test_host()?;
-    if !reachable(&host) {
+    idle_check(&test_host()?)
+}
+
+fn encoded(script: &str) -> String {
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    base64::engine::general_purpose::STANDARD.encode(utf16)
+}
+
+const IDLE_PROBE: &str = r#"
+$ProgressPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
+$lock = Join-Path $env:USERPROFILE '.cache\hyprlayer-release-gate.lock'
+if (Test-Path -LiteralPath $lock) {
+  try { [IO.File]::Open($lock, 'Open', 'Read', 'Read').Dispose() }
+  catch [IO.IOException] {
+    "held: $(Get-Content -LiteralPath $lock -ErrorAction SilentlyContinue)"
+    exit 0
+  }
+}
+$found = @(Get-CimInstance Win32_Process -Filter "Name='Hyprlayer.exe' OR Name='hyprlayer-server.exe'")
+if ($found) {
+  "running: $(@($found | ForEach-Object {
+    $path = if ($_.ExecutablePath) { $_.ExecutablePath } else { 'path unreadable' }
+    "$($_.Name) pid $($_.ProcessId) ($path)"
+  }) -join ', ')"
+} else { 'idle' }
+"#;
+
+pub fn idle_check(host: &str) -> Result<()> {
+    if !reachable(host) {
         bail!("{host} unreachable over SSH: start it, or set HYPRLAYER_WIN_TEST_HOST");
     }
-    let listed = ssh_quick(&host)
-        .arg(r#"tasklist /NH | findstr /I /B /L "Hyprlayer.exe hyprlayer-server.exe""#)
+    let probed = ssh_quick(host)
+        .arg(format!(
+            "powershell -NoProfile -EncodedCommand {}",
+            encoded(IDLE_PROBE)
+        ))
         .timeout(60)
         .output()
-        .with_context(|| format!("could not list processes on {host}"))?;
-    match listed.status.code() {
-        Some(0) => bail!("Hyprlayer or its server is running on {host}: quit both there first"),
-        // findstr exits 1 when nothing matched; ssh's own failures are 255, a missing command's 127.
-        Some(1) => Ok(()),
-        _ => bail!(
-            "could not list processes on {host} ({}): {}",
-            listed.status,
-            String::from_utf8_lossy(&listed.stderr).trim()
+        .with_context(|| format!("could not check that {host} is idle"))?;
+    let answer = String::from_utf8_lossy(&probed.stdout);
+    let answer = answer.trim();
+    match (
+        answer.strip_prefix("held:"),
+        answer.strip_prefix("running:"),
+    ) {
+        (Some(holder), _) => bail!(
+            "another E2E run holds {host} ({}): wait for it to finish, then re-run",
+            holder.trim()
         ),
+        (_, Some(found)) => bail!(
+            "Hyprlayer or its server is running on {host}, outside any E2E run: {}. Quit it there first",
+            found.trim()
+        ),
+        _ if probed.status.success() && answer == "idle" => Ok(()),
+        _ => bail!(
+            "could not check that {host} is idle ({}): {answer} {}",
+            probed.status,
+            String::from_utf8_lossy(&probed.stderr).trim()
+        ),
+    }
+}
+
+// WHY: a short hash keeps the target dir's paths under Windows' 260-character limit.
+fn e2e_dir(root: &Path) -> String {
+    use sha2::Digest;
+    let name = root.file_name().unwrap_or_default().to_string_lossy();
+    let hash = sha2::Sha256::digest(name.as_bytes());
+    let key: String = hash.iter().take(4).map(|b| format!("{b:02x}")).collect();
+    format!(r".cache\hl-run\e2e\{key}")
+}
+
+pub fn e2e(
+    root: &Path,
+    legs: &[Vec<String>],
+    filtered: bool,
+    log: &std::fs::File,
+    reports: &Path,
+) -> Result<i32> {
+    let host = test_host()?;
+    if !dry_run() {
+        idle_check(&host)?;
+    }
+    let work = e2e_dir(root);
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let run = format!(r"{work}\run-{secs}-{}", std::process::id());
+    let run_scp = run.replace('\\', "/");
+
+    let listed = Cmd::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-files", "-co", "--exclude-standard", "-z"])
+        .read()?;
+    let list: String = listed
+        .split('\0')
+        .filter(|f| !f.is_empty() && std::fs::symlink_metadata(root.join(f)).is_ok())
+        .fold(String::new(), |acc, f| acc + f + "\0");
+    let scratch = std::env::temp_dir().join(format!("hyprlayer-win-e2e-{}", std::process::id()));
+    let (list_file, tree) = (scratch.join("files"), scratch.join("tree.tgz"));
+    std::fs::create_dir_all(&scratch)?;
+    let _removes = {
+        let scratch = scratch.clone();
+        on_exit(format!("{} is removed", scratch.display()), move || {
+            let _ = std::fs::remove_dir_all(&scratch);
+        })
+    };
+    files::write(&list_file, &list)?;
+    Cmd::new("tar")
+        .arg("-czf")
+        .arg(&tree)
+        .arg("-C")
+        .arg(root)
+        .args(["--null", "-T"])
+        .arg(&list_file)
+        .env("COPYFILE_DISABLE", "1")
+        .run()?;
+
+    // WHY: Windows' sshd leaves the run going when its client goes away, and ssh's exit code does not say which ended first.
+    let launched = Arc::new(AtomicBool::new(false));
+    let _cleanup = {
+        let (host, run, launched) = (host.clone(), run.clone(), launched.clone());
+        let log = log.try_clone()?;
+        on_exit(
+            "the Windows test host was asked to stop its E2E run",
+            move || {
+                if !dry_run() {
+                    stop_run(&host, &run, launched.load(Ordering::SeqCst), &log);
+                }
+            },
+        )
+    };
+    ssh(&host)
+        .arg(format!(r"mkdir %USERPROFILE%\{run}"))
+        .run_logged(log)?;
+    scp()
+        .arg(&tree)
+        .arg(format!("{host}:{run_scp}/tree.tgz"))
+        .run_logged(log)?;
+    scp()
+        .arg(root.join("scripts/builders/windows/e2e.ps1"))
+        .arg(format!("{host}:{run_scp}/e2e.ps1"))
+        .run_logged(log)?;
+    let threads = env("HYPRLAYER_E2E_WINDOWS_THREADS").unwrap_or_else(|| "4".into());
+    if !threads.chars().all(|c| c.is_ascii_digit()) {
+        bail!("HYPRLAYER_E2E_WINDOWS_THREADS is not a number: {threads}");
+    }
+    let capped: Vec<Vec<String>> = legs
+        .iter()
+        .map(
+            |leg| match crate::e2e::select::gives(leg, &["--test-threads", "--jobs", "-j"]) {
+                true => leg.clone(),
+                false => leg
+                    .iter()
+                    .take(2)
+                    .cloned()
+                    .chain(["--test-threads".to_string(), threads.clone()])
+                    .chain(leg.iter().skip(2).cloned())
+                    .collect(),
+            },
+        )
+        .collect();
+    let spec = serde_json::json!({ "legs": capped }).to_string();
+    launched.store(true, Ordering::SeqCst);
+    let code = ssh(&host)
+        .arg(format!(
+            r"powershell -NoProfile -ExecutionPolicy Bypass -File %USERPROFILE%\{run}\e2e.ps1 -Work %USERPROFILE%\{work} -Run %USERPROFILE%\{run} -LegsB64 {}{}",
+            base64::engine::general_purpose::STANDARD.encode(spec),
+            if filtered { " -Filtered" } else { "" }
+        ))
+        .stdin(Vec::new())
+        .forward_signals()
+        .code_logged(log)?;
+    if !matches!(code, 0 | 1 | 4) {
+        return Ok(code);
+    }
+    let packed = scratch.join("reports.tgz");
+    let fetched = scp()
+        .arg(format!("{host}:{run_scp}/reports.tgz"))
+        .arg(&packed)
+        .run_logged(log)
+        .and_then(|()| {
+            if !dry_run() {
+                std::fs::create_dir_all(reports)?;
+            }
+            Cmd::new("tar")
+                .arg("-xzf")
+                .arg(&packed)
+                .arg("-C")
+                .arg(reports)
+                .run_logged(log)
+        });
+    crate::platforms::with_reports(code, fetched)
+}
+
+const STOP_RUN: &str = r#"
+$ProgressPreference = 'SilentlyContinue'
+$run = Join-Path $env:USERPROFILE '{run}'
+function Runner { @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('{run}\e2e.ps1') }) }
+$answer = 'ended already'
+$deadline = (Get-Date).AddSeconds(45)
+do {
+  Runner | ForEach-Object { $answer = 'stopped'; taskkill /T /F /PID $_.ProcessId 2>&1 | Out-Null }
+  if (Test-Path -LiteralPath $run) { Remove-Item -Recurse -Force -LiteralPath $run -ErrorAction SilentlyContinue }
+  Start-Sleep -Milliseconds 500
+  $left = (Test-Path -LiteralPath $run) -or (Runner)
+} while ($left -and (Get-Date) -lt $deadline)
+if ($left) { "still there: $run"; exit 1 }
+$answer
+"#;
+
+fn stop_run(host: &str, run: &str, launched: bool, mut log: &std::fs::File) {
+    use std::io::Write;
+    let ask = || -> Result<String> {
+        let out = ssh_quick(host)
+            .args(["powershell", "-NoProfile", "-EncodedCommand"])
+            .arg(encoded(&STOP_RUN.replace("{run}", run)))
+            .stdin(Vec::new())
+            .timeout(90)
+            .output()?;
+        let answer = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        match out.status.success() {
+            true => Ok(answer),
+            false => bail!(
+                "{}: {answer} {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        }
+    };
+    let answer = (1..if launched { 4 } else { 1 }).fold(ask(), |answer, _| {
+        answer.or_else(|_| {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            ask()
+        })
+    });
+    let _ = writeln!(log, "stopping the run on the host: {answer:?}");
+    match answer {
+        Ok(answer) if answer == "ended already" => {}
+        Ok(answer) if answer == "stopped" => {
+            ui::ok(format!("the E2E run on {host} is stopped"));
+        }
+        Ok(answer) => ui::fail(format!(
+            "could not confirm that the E2E run on {host} stopped (it answered {answer:?}): it may still hold that host's gate lock"
+        )),
+        Err(e) if launched => ui::fail(format!(
+            "could not stop the E2E run on {host} ({e:#}): it may still be running and hold that host's gate lock"
+        )),
+        Err(_) => {}
     }
 }
 
