@@ -1,5 +1,6 @@
 # Runs on the Windows test host: removes the per-checkout E2E dirs under $Root (xtask/src/windows.rs e2e_dir) whose
-# checkout is gone (its key is not in $KeepFile) or that no run has written to for $MaxAgeDays days (0: never).
+# checkout is gone (its key is not in $KeepFile) or that no run has written to for $MaxAgeDays days (0: never), and lists
+# (never removes) what else sits beside $Root that xtask does not use.
 # e2e.ps1 runs it while it holds the gate lock; `cargo xtask e2e prune-windows` runs it with -TakeLock, or -List.
 # Exits 0, 75 when another heavy job holds the host, 1 when a dir could not be removed in full.
 param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string]$KeepFile,
@@ -65,6 +66,13 @@ $plan = $dirs | ForEach-Object {
 $plan | Where-Object { -not $_.Why } | ForEach-Object {
   Write-Host ("prune: keeps {0} ({1}, written {2:N1} days ago)" -f $_.Name, $_.Kept, $_.Days)
 }
+$known = @((Split-Path -Leaf $Root), 'release', 'release-target')
+Get-ChildItem -LiteralPath (Split-Path $Root) -Force | Where-Object { $known -notcontains $_.Name -and $_.Name -notlike 'prune-*' } |
+  ForEach-Object {
+    $size = if ($_.PSIsContainer) { Size $_.FullName } else { $_.Length }
+    Write-Host ("prune: unknown, left alone: {0}{1}, {2}, written {3:N1} days ago" -f $_.FullName, $(if ($_.PSIsContainer) { '\' } else { '' }),
+      $(if ($null -ne $size) { Gb $size } else { 'size unknown' }), ($now - $_.LastWriteTime).TotalDays)
+  }
 $stale = @($plan | Where-Object { $_.Why })
 if (-not $stale) { Write-Host "prune: nothing to remove, $(Gb (FreeBytes)) free on ${drive}:"; exit 0 }
 

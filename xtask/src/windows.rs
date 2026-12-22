@@ -286,7 +286,7 @@ fn number_env(var: &str, default: u32) -> Result<u32> {
 }
 
 fn max_age_days() -> Result<u32> {
-    number_env("HYPRLAYER_E2E_WINDOWS_MAX_AGE_DAYS", 14)
+    number_env("HYPRLAYER_E2E_WINDOWS_MAX_AGE_DAYS", 3)
 }
 
 fn min_free_gb() -> Result<u32> {

@@ -22,8 +22,8 @@ usage: cargo xtask e2e <command>
       summary compares them with the goldens. --skip-platform leaves a leg out and reports it skipped, never
       passed; skipping all three is refused. Every leg takes --no-fail-fast unless the args set it or --max-fail.
       E2E_HOST=local runs only this host's suite and gpui tier. Before its run the Windows leg removes the dirs
-      it keeps per checkout there whose worktree is gone, or that no run wrote to for 14 days
-      (HYPRLAYER_E2E_WINDOWS_MAX_AGE_DAYS, 0 never), and refuses to start (exit 76) with under 40 GB free
+      it keeps per checkout there whose worktree is gone, or that no run wrote to for 3 days
+      (HYPRLAYER_E2E_WINDOWS_MAX_AGE_DAYS, 0 never), lists what else sits beside them unused, and refuses to start (exit 76) with under 40 GB free
       (HYPRLAYER_E2E_WINDOWS_MIN_FREE_GB).
   prune-windows [--list]       that prune by hand, under the Windows test host's gate lock; --list only lists
   containers [nextest args…]   the --run-ignored container tier, on the Linux test host (its Docker)
