@@ -3,7 +3,7 @@
 //! (`hyprlayer-client`). Every case compares their screens cell by cell. A raw tap, which renders
 //! and answers nothing, feeds a libghostty model the bytes the program wrote; frame desktops C and
 //! D must show what that model holds, cells, wraps, history and key modes, exactly.
-#![cfg(unix)] // windows: in a Dec 22 port attempt the program heard none of the desktop's theme replies or Ctrl+F3, the grids diverged after a resize, and the flood test's stub exited at once, cause undiagnosed; it also times frames with libc's thread CPU clock
+#![cfg(unix)] // windows: PowerShell rejects its stub's POSIX-quoted command line and its POSIX flood loop (parse errors, so the flood exits at once); ConPTY drops an OSC 11 reply written to its input, so the stub never hears the desktop's theme answers (a Dec 22 Windows probe: Ctrl+F3, CSI u and bracketed paste reached a shim-run stub byte-exact, the OSC 11 reply nothing); a Dec 22 port attempt also saw the grids diverge after a resize; and it times frames with libc's thread CPU clock
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
