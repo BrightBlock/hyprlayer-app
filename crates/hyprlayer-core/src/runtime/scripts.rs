@@ -163,17 +163,20 @@ impl ScriptService<'_> {
         let augmented = self.runtime.binaries.augmented_path().await;
         Ok(match sandbox {
             None => {
-                let LoginCommand { program, args } = login_command(&scripts::build_block(commands));
+                let cwd = PathBuf::from(&item.worktree_path);
+                let env = script_env(
+                    item,
+                    port,
+                    &augmented,
+                    self.runtime.environment.overlay_env(),
+                );
+                let LoginCommand { program, args } =
+                    login_command(&scripts::script_block(commands, &cwd, &env).await);
                 Launch {
                     program,
                     args,
-                    cwd: PathBuf::from(&item.worktree_path),
-                    env: script_env(
-                        item,
-                        port,
-                        &augmented,
-                        self.runtime.environment.overlay_env(),
-                    ),
+                    cwd,
+                    env,
                     sandbox: None,
                 }
             }
