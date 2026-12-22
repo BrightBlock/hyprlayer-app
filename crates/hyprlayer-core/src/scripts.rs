@@ -36,11 +36,9 @@ pub async fn script_block(commands: &str, cwd: &Path, env: &[(String, String)]) 
         .unwrap_or(block)
 }
 
-// WHY: PowerShell's ErrorActionPreference ignores a native command's exit, so after a top-level native
-// pipeline that left `$?` false and a non-zero code the script exits with that code, as `set -e` does,
-// unless the next statement reads `$?` or `$LASTEXITCODE`. The checks are placed by a separate parse so
-// the script itself runs unwrapped and its last statement exits as before; 5.1 sets -1 when a pipeline
-// stops a native early.
+// WHY: ErrorActionPreference ignores a native's exit, so a failed top-level native pipeline exits with its
+// code unless the next statement reads `$?` or `$LASTEXITCODE`. A separate parse places the checks so the
+// script runs unwrapped and its last statement exits as before; 5.1 sets -1 when a pipeline stops a native.
 const POWERSHELL_CHECKS: &str = r#"$ErrorActionPreference = 'Stop'
 $ProgressPreference = $WarningPreference = 'SilentlyContinue'
 $s = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd()))
@@ -67,7 +65,7 @@ const CHECKS_TIMEOUT: Duration = Duration::from_secs(30);
 
 async fn checked_block(block: &str, cwd: &Path, env: &[(String, String)]) -> Result<String> {
     let LoginCommand { program, args } = login_command(POWERSHELL_CHECKS);
-    let out = Exec::new(program)
+    let out = Exec::new(&program)
         .args(args)
         .cwd(cwd)
         .envs(env.iter().cloned())
@@ -84,7 +82,18 @@ async fn checked_block(block: &str, cwd: &Path, env: &[(String, String)]) -> Res
     B64.decode(line.trim())
         .ok()
         .and_then(|bytes| String::from_utf8(bytes).ok())
-        .ok_or_else(|| CoreError::Io(std::io::Error::other("unreadable checked script")))
+        .filter(|checked| fits(&program, checked))
+        .ok_or_else(|| {
+            CoreError::Io(std::io::Error::other(
+                "no checked script fits a command line",
+            ))
+        })
+}
+
+// WHY: CreateProcess caps a command line at 32,767 UTF-16 units, and a `"` or `\` may gain an escape.
+fn fits(program: &Path, block: &str) -> bool {
+    let escapes = block.chars().filter(|c| matches!(c, '"' | '\\')).count();
+    program.as_os_str().len() + block.encode_utf16().count() + escapes + 64 < 32_767
 }
 
 pub fn free_port() -> std::io::Result<u16> {
