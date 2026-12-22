@@ -4,7 +4,6 @@
 //!
 //! The caller is `goal_stub`'s claude stand-in driven through `hyprlayer-server mcp`; its PTY
 //! children are `agent_stub`'s PTY claude. Nothing here covers the real binaries.
-#![cfg(unix)] // windows: not yet ported: its PTY stub agents are `#!/bin/sh` scripts
 
 use std::path::Path;
 use std::time::Duration;
@@ -20,6 +19,7 @@ use hyprlayer_e2e::agent_stub::{
 };
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
+use hyprlayer_e2e::shell::{file_exists, touch};
 use hyprlayer_e2e::{
     Journey, Request, RuntimeEvent, Sandbox, Server, Value, events_until, eventually, json, text,
 };
@@ -34,11 +34,20 @@ const GOAL_WAIT: Duration = Duration::from_secs(90);
 /// Under `McpDriver`'s 30 s reply wait.
 const WAIT_SECS: u64 = 20;
 
-const SETTINGS: &str = r#"[scripts]
+// WHY: the Run marker is built at run time, so a shell that echoes the source on a parse error can't print it.
+const SETTINGS: &str = if cfg!(windows) {
+    r#"[scripts]
+setup = 'Add-Content -LiteralPath "$env:HOME/e2e-setup-ran" (Get-Location).Path'
+run = '"E2E_RUN_" + "OK"'
+archive = 'New-Item -ItemType File -Force -Path "$env:HOME/e2e-archive-ran" | Out-Null'
+"#
+} else {
+    r#"[scripts]
 setup = 'pwd >> "$HOME/e2e-setup-ran"'
-run = 'printf "E2E_RUN_OK\n"'
+run = 'printf "E2E_RUN_%s\n" OK'
 archive = 'touch "$HOME/e2e-archive-ran"'
-"#;
+"#
+};
 
 /// Colors, a title, words placed by column moves (as claude places them) and a move far past the
 /// edge before the stub runs, so `read_terminal` has escapes to strip. They scroll into the
@@ -802,7 +811,7 @@ async fn agent_breadth() {
             json!({
                 "condition": "E2E_SHELL_GOAL",
                 "work_prompt": "Raise the counter.",
-                "checks": [{ "kind": "command", "command": "touch e2e-shell-ran", "timeoutSecs": 30 }],
+                "checks": [{ "kind": "command", "command": touch("e2e-shell-ran"), "timeoutSecs": 30 }],
             }),
         )
         .await,
@@ -903,7 +912,7 @@ async fn agent_breadth() {
             json!({
                 "condition": "E2E_SELF_GOAL",
                 "work_prompt": "Raise the counter.",
-                "checks": [{ "kind": "command", "command": "test -f counter.txt", "timeoutSecs": 30 }],
+                "checks": [{ "kind": "command", "command": file_exists("counter.txt"), "timeoutSecs": 30 }],
             }),
         )
         .await,
@@ -935,7 +944,7 @@ async fn agent_breadth() {
             json!({
                 "condition": "E2E_LIMITS_GOAL",
                 "work_prompt": "Raise the counter.",
-                "checks": [{ "kind": "command", "command": "test -f counter.txt", "timeoutSecs": 30 }],
+                "checks": [{ "kind": "command", "command": file_exists("counter.txt"), "timeoutSecs": 30 }],
                 "limits": { "maxIterations": 2 },
             }),
         )
@@ -960,7 +969,7 @@ async fn agent_breadth() {
                     condition: None,
                     work_prompt: None,
                     checks: Some(vec![GoalCheck::Command {
-                        command: "touch e2e-shell-ran".into(),
+                        command: touch("e2e-shell-ran"),
                         timeout_secs: 30,
                         label: None,
                         cwd: None,

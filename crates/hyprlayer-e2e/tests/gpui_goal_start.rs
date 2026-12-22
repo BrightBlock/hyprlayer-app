@@ -1,6 +1,5 @@
 //! Plan builds that start real work: Approve & build, Approve & build until met and the goal
 //! sheet's submit, against `goal_stub`'s claude. Needs `--features gpui`.
-#![cfg(unix)] // windows: its goal checks are POSIX shell, and checks run under the Windows shell
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -109,7 +108,20 @@ fn user_lines(sandbox: &Sandbox, session_id: &str) -> Vec<String> {
 fn write_plan(dir: &Path, name: &str) -> String {
     let path = dir.join("plans").join(name);
     std::fs::create_dir_all(path.parent().expect("a plans dir")).expect("create the plans dir");
-    std::fs::write(&path, PLAN.replace("status: active", "status: draft")).expect("write a plan");
+    let plan = PLAN.replace("status: active", "status: draft");
+    let plan = match cfg!(windows) {
+        true => plan
+            .replace(
+                "`test \"$(cat counter.txt)\" -ge 3`",
+                "`if ([int](Get-Content -Raw counter.txt) -lt 3) { exit 1 }`",
+            )
+            .replace(
+                "`test -d .`",
+                "`if (-not (Test-Path -PathType Container .)) { exit 1 }`",
+            ),
+        false => plan,
+    };
+    std::fs::write(&path, plan).expect("write a plan");
     path.display().to_string()
 }
 

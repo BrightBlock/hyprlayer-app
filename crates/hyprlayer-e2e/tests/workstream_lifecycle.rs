@@ -1,6 +1,5 @@
 //! Import a repository, then take one workstream through create, a terminal,
 //! a staged edit, archive, restore and purge against the real server.
-#![cfg(unix)] // windows: its Setup script and terminal run `/bin/sh`
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -14,10 +13,24 @@ use hyprlayer_e2e::{
 };
 use hyprlayer_server::client::RpcClient;
 
-const SETTINGS: &str = r#"[scripts]
+const SETTINGS: &str = if cfg!(windows) {
+    r#"[scripts]
+setup = 'Set-Content -LiteralPath "$env:HOME/e2e-setup-ran" (Get-Location).Path'
+archive = 'Set-Content -LiteralPath "$env:HOME/e2e-archive-ran" (Get-Location).Path'
+"#
+} else {
+    r#"[scripts]
 setup = 'pwd > "$HOME/e2e-setup-ran"'
 archive = 'pwd > "$HOME/e2e-archive-ran"'
-"#;
+"#
+};
+
+// WHY: the marker is built at run time, so the echoed keystrokes can't match it.
+const PRINT_CWD: &str = if cfg!(windows) {
+    "'CWD=' + (Get-Location).Path; 'E2E_' + 'OK'\r"
+} else {
+    "printf 'CWD=%s\\n' \"$PWD\"; printf 'E2E_%s\\n' OK\n"
+};
 
 const IO: Duration = Duration::from_secs(15);
 const REFOCUS_GAP: Duration = Duration::from_secs(31);
@@ -175,7 +188,8 @@ async fn workstream_lifecycle() {
     let setup = sandbox.read(&sandbox.home.join("e2e-setup-ran"));
     j.guard(
         "the Setup script ran inside the worktree",
-        setup.as_deref().map(str::trim) == Some(&*worktree.to_string_lossy()),
+        setup.as_deref().map(|s| canonical(s.trim()))
+            == Some(canonical(&worktree.to_string_lossy())),
         json!({ "pwd": setup.map(|s| s.trim().to_string()) }),
     );
     let cli_config = sandbox.read_json(&sandbox.cli_config());
@@ -202,7 +216,7 @@ async fn workstream_lifecycle() {
         &client,
         Request::TerminalWrite {
             terminal_id: terminal.clone(),
-            data: keystrokes("printf 'CWD=%s\\n' \"$PWD\"; printf 'E2E_%s\\n' OK\n"),
+            data: keystrokes(PRINT_CWD),
         },
     )
     .await
@@ -210,7 +224,7 @@ async fn workstream_lifecycle() {
     let output = read_until(&mut events, "E2E_OK", IO).await;
     let cwd = output
         .lines()
-        .find_map(|line| line.trim().strip_prefix("CWD=/").map(|p| format!("/{p}")));
+        .find_map(|line| line.trim().strip_prefix("CWD=").map(str::to_string));
     j.event("terminal", json!({ "cwd": cwd }));
     j.guard(
         "the terminal opens in the worktree",
@@ -299,7 +313,8 @@ async fn workstream_lifecycle() {
     let archive_ran = sandbox.read(&sandbox.home.join("e2e-archive-ran"));
     j.guard(
         "the Archive script ran inside the worktree",
-        archive_ran.as_deref().map(str::trim) == Some(&*worktree.to_string_lossy()),
+        archive_ran.as_deref().map(|s| canonical(s.trim()))
+            == Some(canonical(&worktree.to_string_lossy())),
         json!({ "pwd": archive_ran.map(|s| s.trim().to_string()) }),
     );
     j.guard(

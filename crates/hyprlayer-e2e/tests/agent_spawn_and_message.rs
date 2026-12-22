@@ -4,7 +4,6 @@
 //!
 //! Every agent is `goal_stub`'s claude stand-in, driven through `hyprlayer-server mcp` under its
 //! own launch env; nothing here covers the real binary.
-#![cfg(unix)] // windows: its goal checks are POSIX shell, and checks run under the Windows shell
 
 use std::time::{Duration, Instant};
 
@@ -31,7 +30,6 @@ const IO: Duration = Duration::from_secs(30);
 const GOAL_WAIT: Duration = Duration::from_secs(90);
 /// Under `McpDriver`'s 30 s reply wait, so a slow wait never wedges the driver.
 const WAIT_SECS: u64 = 20;
-const CHECK: &str = "test -f counter.txt";
 const WATCH_ARMS: Duration = Duration::from_secs(1);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1950,7 +1948,7 @@ fn goal_spec() -> GoalSpec {
         source_ref: None,
         source_phase: None,
         checks: vec![GoalCheck::Command {
-            command: CHECK.into(),
+            command: hyprlayer_e2e::shell::file_exists("counter.txt"),
             timeout_secs: 30,
             label: None,
             cwd: None,

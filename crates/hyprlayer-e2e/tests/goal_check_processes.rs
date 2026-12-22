@@ -8,6 +8,7 @@ use hyprlayer_core::runtime::goals::{GoalTarget, StartGoalRequest};
 use hyprlayer_core::{Harness, SessionEvent};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub::{self, control_for};
+use hyprlayer_e2e::shell::{alive, force_kill};
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, json, text};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
@@ -82,32 +83,6 @@ fn recorded_pid(pid_file: &Path) -> Option<u32> {
     std::fs::read_to_string(pid_file)
         .ok()
         .and_then(|text| text.trim().parse().ok())
-}
-
-fn alive(pid: u32) -> bool {
-    if cfg!(windows) {
-        std::process::Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-            .output()
-            .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\"")))
-    } else {
-        std::process::Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .output()
-            .is_ok_and(|out| out.status.success())
-    }
-}
-
-fn force_kill(pid: u32) {
-    let _ = if cfg!(windows) {
-        std::process::Command::new("taskkill")
-            .args(["/F", "/PID", &pid.to_string()])
-            .output()
-    } else {
-        std::process::Command::new("kill")
-            .args(["-9", &pid.to_string()])
-            .output()
-    };
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

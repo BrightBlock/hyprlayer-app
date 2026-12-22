@@ -311,9 +311,7 @@ async fn wait_output(
     kind: ScriptKind,
 ) -> String {
     for _ in 0..40 {
-        if let Ok(Some(out)) = client
-            .get_script_output(ws.to_string(), kind)
-            .await
+        if let Ok(Some(out)) = client.get_script_output(ws.to_string(), kind).await
             && !out.is_empty()
         {
             return out;

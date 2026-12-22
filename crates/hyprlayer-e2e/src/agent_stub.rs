@@ -917,9 +917,7 @@ pub fn stage_pty_hook_claude(sandbox: &Sandbox, exe: &str) -> PathBuf {
 pub fn install(sandbox: &Sandbox, name: &str, script: &str) -> PathBuf {
     let dir = sandbox.root.join("engines");
     std::fs::create_dir_all(&dir).expect("create the engines dir");
-    let path = dir.join(name);
-    hyprlayer_core::process::write_executable(&path, script).expect("write an engine stub");
-    path
+    sandbox.write_script(&dir.join(name), script)
 }
 
 /// Reads, edits and stores the app settings; returns what the server saved.

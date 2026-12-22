@@ -154,6 +154,7 @@
 "crates/hyprlayer-e2e/src/bin/codex_lead.rs" = ["lead_codex", "gpui_board_lead"]
 "crates/hyprlayer-e2e/src/link.rs" = ["shared_terminal_screen"]
 "crates/hyprlayer-e2e/src/plans.rs" = ["gpui_goal_card", "gpui_goal_start", "gpui_plan", "gpui_action_starts", "gpui_ready_validate", "gpui_dashboard"]
+"crates/hyprlayer-e2e/src/shell.rs" = ["goal_met", "goal_server_restart", "goal_check_processes", "agent_breadth", "agent_spawn_and_message", "gpui_goal_card", "gpui_action_starts"]
 "crates/hyprlayer-e2e/src/proxy.rs" = ["@window"]
 "crates/hyprlayer-e2e/src/terminal.rs" = ["agent_breadth", "agent_spawn_in_cli", "connection_backpressure", "gpui_terminal", "liveness", "outlives_the_client", "pty_ask_cancelled", "pty_hook_signals", "pty_status_bar", "remote_host", "script_lifecycle", "shared_terminal_screen", "shared_terminal_size", "workstream_lifecycle", "gpui_board_lead"]
 "crates/hyprlayer-e2e/src/bin/opencode_stub.rs" = ["opencode_key_edited_outside", "opencode_resume", "reload_mid_turn"]
