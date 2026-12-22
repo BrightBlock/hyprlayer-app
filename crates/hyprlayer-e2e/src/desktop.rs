@@ -441,14 +441,7 @@ impl Shell {
             .ok()
             .flatten();
         self.cx.run_until_parked();
-        match aim {
-            Some(Aim::Open(_)) => true,
-            Some(Aim::Covered { by, .. }) => {
-                eprintln!("[e2e] press missed: {}", drive::covered(id, &by));
-                false
-            }
-            None => false,
-        }
+        landed(id, aim)
     }
 
     /// A left click at `at`, in window coordinates.
@@ -806,6 +799,17 @@ impl Shell {
             VisualTestContext::from_window(self.window.into(), &self.cx).deactivate_window();
         }
         self.cx.run_until_parked();
+    }
+}
+
+pub fn landed(id: &str, aim: Option<Aim>) -> bool {
+    match aim {
+        Some(Aim::Open(_)) => true,
+        Some(Aim::Covered { by, .. }) => {
+            eprintln!("[e2e] press missed: {}", drive::covered(id, &by));
+            false
+        }
+        None => false,
     }
 }
 
