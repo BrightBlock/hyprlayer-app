@@ -11,12 +11,14 @@ struct Runs {
     live: AtomicUsize,
     idle: Notify,
     stop: watch::Sender<Option<Instant>>,
+    end: watch::Sender<bool>,
 }
 
 static RUNS: LazyLock<Runs> = LazyLock::new(|| Runs {
     live: AtomicUsize::new(0),
     idle: Notify::new(),
     stop: watch::channel(None).0,
+    end: watch::channel(false).0,
 });
 
 pub(super) struct Live;
@@ -44,6 +46,11 @@ pub(super) fn stop_watch() -> watch::Receiver<Option<Instant>> {
     RUNS.stop.subscribe()
 }
 
+pub(super) async fn ended() {
+    let mut end = RUNS.end.subscribe();
+    let _ = end.wait_for(|ended| *ended).await;
+}
+
 pub(super) fn deadline(own: Instant, window: Option<Duration>, stop: Option<Instant>) -> Instant {
     match (window, stop) {
         (Some(window), Some(at)) => own.min(at + window),
@@ -55,6 +62,10 @@ pub(super) fn deadline(own: Instant, window: Option<Duration>, stop: Option<Inst
 // a `git` killed mid-write leaves `index.lock` or a half-done rebase in the user's repo.
 pub fn begin_stop() {
     RUNS.stop.send_replace(Some(Instant::now()));
+}
+
+pub fn end_runs() {
+    RUNS.end.send_replace(true);
 }
 
 pub async fn finish_runs() -> usize {
