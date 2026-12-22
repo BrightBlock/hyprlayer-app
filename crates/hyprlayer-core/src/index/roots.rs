@@ -11,7 +11,7 @@ pub struct ThoughtsRoot {
     pub profile: Option<String>,
 }
 
-pub fn thoughts_roots(config: &HyprlayerConfig) -> Vec<ThoughtsRoot> {
+pub fn thoughts_roots(config: &HyprlayerConfig, home: &Path) -> Vec<ThoughtsRoot> {
     let Some(thoughts) = config.thoughts.as_ref() else {
         return Vec::new();
     };
@@ -25,23 +25,26 @@ pub fn thoughts_roots(config: &HyprlayerConfig) -> Vec<ThoughtsRoot> {
         }
     };
 
-    push(root_for(&thoughts.backend, None), &mut roots);
+    push(root_for(&thoughts.backend, None, home), &mut roots);
 
     let mut names: Vec<&String> = thoughts.profiles.keys().collect();
     names.sort();
     for name in names {
         let profile = &thoughts.profiles[name];
-        push(root_for(&profile.backend, Some(name.clone())), &mut roots);
+        push(
+            root_for(&profile.backend, Some(name.clone()), home),
+            &mut roots,
+        );
     }
 
     roots
 }
 
-fn root_for(backend: &BackendConfig, profile: Option<String>) -> Option<ThoughtsRoot> {
+fn root_for(backend: &BackendConfig, profile: Option<String>, home: &Path) -> Option<ThoughtsRoot> {
     if !backend.kind().uses_filesystem() {
         return None;
     }
-    let root = backend.thoughts_root()?;
+    let root = backend.thoughts_root(home)?;
     let (repos_dir, global_dir) = match backend {
         BackendConfig::Git(g) => (g.repos_dir.as_str(), g.global_dir.as_str()),
         BackendConfig::Obsidian(o) => (o.repos_dir.as_str(), o.global_dir.as_str()),

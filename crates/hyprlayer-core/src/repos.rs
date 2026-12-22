@@ -7,8 +7,16 @@ use crate::error::{CoreError, Result};
 use crate::process::Exec;
 
 pub fn expand_user_path(raw: &str, home: Option<&Path>) -> PathBuf {
-    let expanded = shellexpand::tilde_with_context(raw, || home.and_then(Path::to_str));
-    PathBuf::from(expanded.as_ref())
+    let rest = raw
+        .strip_prefix('~')
+        .filter(|rest| rest.is_empty() || rest.starts_with(std::path::is_separator));
+    match (rest, home) {
+        (Some(rest), Some(home)) => rest
+            .split(std::path::is_separator)
+            .filter(|part| !part.is_empty())
+            .fold(home.to_path_buf(), |path, part| path.join(part)),
+        _ => PathBuf::from(raw),
+    }
 }
 
 pub fn repo_name_from_url(source: &str) -> Option<String> {

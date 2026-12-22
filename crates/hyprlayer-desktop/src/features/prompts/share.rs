@@ -56,7 +56,7 @@ pub fn injected_pick(cx: &mut App) -> Option<PathBuf> {
 
 fn start_dir() -> PathBuf {
     dirs::download_dir()
-        .or_else(dirs::home_dir)
+        .or_else(std::env::home_dir)
         .unwrap_or_else(|| PathBuf::from("."))
 }
 

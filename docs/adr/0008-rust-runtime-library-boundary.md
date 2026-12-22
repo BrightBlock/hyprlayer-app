@@ -248,15 +248,20 @@ remote server. Those four commands now call `ProviderService` over RPC.)*
 provider state outside explicitly supplied paths and configured
 project/thoughts/worktree roots. Core operations do not call `dirs::home_dir`,
 read `HOME`/`XDG`/`PATH` directly, or call `std::env::current_dir`; apart from the
-three exceptions named below, every such read is routed through an explicit
+two exceptions named below, every such read is routed through an explicit
 `RuntimeEnvironment`/`RuntimePaths` value supplied at `open`. Hermeticity
 constrains core's *own* reads; it says nothing
 about what child processes (PTY terminals, provider CLIs) inherit — they receive
 the captured desktop environment verbatim, so user shells keep `SSH_AUTH_SOCK`,
 locale, and custom variables.
 
-One tracked exception: `config/types.rs` does the CLI config's own `~`-expansion,
-threaded through every `thoughts_root()` caller. It is tracked, not fixed.
+*(Amended 2026-12-22 — the tracked exception is fixed.)* `config/types.rs` expanded
+the CLI config's `~` with `shellexpand::tilde`, which asks `dirs::home_dir`. On Windows
+that reads Known Folders and ignores `USERPROFILE`, so a sandboxed onboarding wrote into
+the real profile's thoughts repo. Every `~` in core now goes through
+`repos::expand_user_path` with the runtime's `home_dir`, and `thoughts_root` takes that
+home. `clippy.toml` disallows `dirs::home_dir` workspace-wide; outside core,
+`std::env::home_dir` is the lookup.
 
 Two ambient reads are outside the rule's shape and need naming, because a scan for
 `dirs::`/`current_dir` never sees them: `process/binaries.rs`'s `join_deduped`

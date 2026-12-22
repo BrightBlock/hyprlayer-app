@@ -203,19 +203,25 @@ pub(crate) fn edit_config(
 
 pub struct ConfigService {
     path: PathBuf,
+    home: PathBuf,
     cache: RwLock<Option<LoadedConfig>>,
 }
 
 impl ConfigService {
-    pub fn new(path: PathBuf) -> Self {
+    pub fn new(path: PathBuf, home: PathBuf) -> Self {
         Self {
             path,
+            home,
             cache: RwLock::new(None),
         }
     }
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub fn home(&self) -> &Path {
+        &self.home
     }
 
     pub fn exists(&self) -> bool {

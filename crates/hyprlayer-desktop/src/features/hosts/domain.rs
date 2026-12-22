@@ -221,7 +221,7 @@ pub fn local_profile_label(dir: &Path) -> String {
         }
     });
     known.unwrap_or_else(|| {
-        match dirs::home_dir().and_then(|h| dir.strip_prefix(h).ok().map(Path::to_path_buf)) {
+        match std::env::home_dir().and_then(|h| dir.strip_prefix(h).ok().map(Path::to_path_buf)) {
             Some(rel) if !rel.as_os_str().is_empty() => format!("~/{}", rel.display()),
             Some(_) => "~".to_string(),
             None => dir.display().to_string(),

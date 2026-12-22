@@ -815,8 +815,13 @@ impl WorkstreamService<'_> {
             None
         } else {
             let effective = self.effective_for(&item.project_path).await.ok();
-            effective
-                .map(|eff| thoughts_links::check_thoughts(Path::new(&item.worktree_path), &eff))
+            effective.map(|eff| {
+                thoughts_links::check_thoughts(
+                    Path::new(&item.worktree_path),
+                    &eff,
+                    &self.runtime.environment.home_dir,
+                )
+            })
         };
         let dir = PathBuf::from(&item.worktree_path);
         blocking(move || {
@@ -1750,7 +1755,11 @@ impl WorkstreamService<'_> {
 
         let (link, seed) = if !owns_folder {
             (
-                thoughts_links::check_thoughts(&worktree_path, &effective),
+                thoughts_links::check_thoughts(
+                    &worktree_path,
+                    &effective,
+                    &self.runtime.environment.home_dir,
+                ),
                 None,
             )
         } else {
@@ -1758,13 +1767,21 @@ impl WorkstreamService<'_> {
                 .thoughts_init(&worktree_path, &mapped, effective.profile_name.as_deref())
                 .await;
             let provision = match cli_init {
-                Ok(_) => Ok(thoughts_links::check_thoughts(&worktree_path, &effective)),
+                Ok(_) => Ok(thoughts_links::check_thoughts(
+                    &worktree_path,
+                    &effective,
+                    &self.runtime.environment.home_dir,
+                )),
                 Err(init_err) => {
                     tracing::warn!(
                         "thoughts init in worktree failed ({init_err}); provisioning manually"
                     );
                     (|| -> Result<LinkStatus> {
-                        let link = thoughts_links::provision_thoughts(&worktree_path, &effective)?;
+                        let link = thoughts_links::provision_thoughts(
+                            &worktree_path,
+                            &effective,
+                            &self.runtime.environment.home_dir,
+                        )?;
                         thoughts_links::add_worktree_mapping(
                             self.runtime.config.path(),
                             &worktree_path,
@@ -2323,6 +2340,7 @@ impl WorkstreamService<'_> {
                 Some(thoughts_links::check_thoughts(
                     Path::new(&item.worktree_path),
                     &effective,
+                    &self.runtime.environment.home_dir,
                 ))
             };
             let db = self.runtime.db.clone();
@@ -2390,7 +2408,11 @@ impl WorkstreamService<'_> {
     async fn relink_thoughts(&self, project_path: &str, worktree: &Path) -> Option<LinkStatus> {
         let link = match self.effective_for(project_path).await {
             Ok(effective) => {
-                let link = match thoughts_links::provision_thoughts(worktree, &effective) {
+                let link = match thoughts_links::provision_thoughts(
+                    worktree,
+                    &effective,
+                    &self.runtime.environment.home_dir,
+                ) {
                     Ok(link) => Some(link),
                     Err(e) => {
                         tracing::warn!(
@@ -2666,7 +2688,11 @@ impl WorkstreamService<'_> {
             });
         }
         let effective = self.effective_for(&item.project_path).await?;
-        let link = thoughts_links::provision_thoughts(&worktree, &effective)?;
+        let link = thoughts_links::provision_thoughts(
+            &worktree,
+            &effective,
+            &self.runtime.environment.home_dir,
+        )?;
         Ok(ReprovisionWorkstreamResult { item, link })
     }
 }

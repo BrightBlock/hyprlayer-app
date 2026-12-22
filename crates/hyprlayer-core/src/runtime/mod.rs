@@ -190,7 +190,10 @@ impl HyprlayerRuntime {
 
         migrations::apply_pending(&paths)?;
 
-        let config = Arc::new(ConfigService::new(paths.hyprlayer_config_file.clone()));
+        let config = Arc::new(ConfigService::new(
+            paths.hyprlayer_config_file.clone(),
+            environment.home_dir.clone(),
+        ));
         let settings = Arc::new(SettingsStore::load(paths.app_config_dir.clone()));
         let binary_overrides: std::collections::HashMap<_, _> = settings
             .get()
@@ -776,6 +779,10 @@ impl HyprlayerRuntime {
         self.worktrees.root()
     }
 
+    pub fn home_dir(&self) -> &Path {
+        &self.environment.home_dir
+    }
+
     pub async fn shutdown(&self) -> ShutdownReport {
         self.coordinator
             .shutdown(async move {
@@ -854,7 +861,7 @@ impl HyprlayerRuntime {
         let loaded = self.config.load().await;
         let was_stale = self.index_stale.swap(loaded.is_err(), Ordering::Relaxed);
         let roots = match loaded {
-            Ok(loaded) => crate::index::thoughts_roots(&loaded.config),
+            Ok(loaded) => crate::index::thoughts_roots(&loaded.config, &self.environment.home_dir),
             Err(e) => {
                 if !was_stale {
                     tracing::warn!("thoughts index left as it was: {e}");

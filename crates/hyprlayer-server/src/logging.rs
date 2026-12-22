@@ -47,7 +47,7 @@ pub fn log_dir(app_data_dir: &Path) -> PathBuf {
     }
     let profile = app_data_dir.file_name().map(PathBuf::from);
     #[cfg(target_os = "macos")]
-    let platform = dirs::home_dir().map(|home| home.join("Library/Logs"));
+    let platform = std::env::home_dir().map(|home| home.join("Library/Logs"));
     #[cfg(not(target_os = "macos"))]
     let platform = dirs::data_local_dir();
     match (platform, profile) {

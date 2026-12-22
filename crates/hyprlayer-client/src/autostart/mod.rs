@@ -548,7 +548,7 @@ impl Autostart {
         }
         let manager = Manager::this_platform();
         let definitions = match manager {
-            Manager::Launchd => dirs::home_dir()?.join("Library/LaunchAgents"),
+            Manager::Launchd => std::env::home_dir()?.join("Library/LaunchAgents"),
             Manager::TaskScheduler => PathBuf::new(),
             Manager::Systemd => dirs::config_dir()?.join("systemd/user"),
         };
