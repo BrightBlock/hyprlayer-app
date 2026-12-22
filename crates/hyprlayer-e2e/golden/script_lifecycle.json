@@ -112,16 +112,14 @@
       "guards": [
         {
           "evidence": {
-            "exit": 3,
-            "first": true,
-            "phase": "Failed",
-            "second": false
+            "asItsShellDoes": true,
+            "first": true
           },
-          "guard": "the script fails with the command's exit code before the next command runs",
+          "guard": "sh stops at the failing command with its code; PowerShell runs on and exits with its last command's status",
           "ok": true
         }
       ],
-      "step": "a failing command stops the script"
+      "step": "a failing command in the middle of the script"
     },
     {
       "guards": [

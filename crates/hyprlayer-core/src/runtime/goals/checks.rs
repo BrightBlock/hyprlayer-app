@@ -23,7 +23,7 @@ use crate::runtime::scripts::script_env;
 use crate::runtime::sessions::goal_loop::{IterationWatch, Progress, QUIET, Watch, idle_probe};
 use crate::runtime::sessions::{SessionLineage, StartStageSessionRequest};
 use crate::runtime::terminals::login_command;
-use crate::scripts::script_block;
+use crate::scripts::build_block;
 use crate::store::Workstream;
 
 const RING_BYTES: usize = 64 * 1024;
@@ -685,7 +685,7 @@ async fn run_command(
     timeout_secs: u32,
     cancel: &Notify,
 ) -> (GoalCheckResult, bool) {
-    let LoginCommand { program, args } = login_command(&script_block(command, cwd, env).await);
+    let LoginCommand { program, args } = login_command(&build_block(command));
     let exec = Exec::new(program)
         .args(args)
         .cwd(cwd)

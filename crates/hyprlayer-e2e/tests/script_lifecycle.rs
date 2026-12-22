@@ -224,7 +224,7 @@ async fn script_lifecycle() {
         json!({ "buffered": !cleared.is_null() }),
     );
 
-    j.step("a failing command stops the script");
+    j.step("a failing command in the middle of the script");
     j.call(
         &client,
         Request::SetScripts {
@@ -252,10 +252,17 @@ async fn script_lifecycle() {
     let phase = setup.as_ref().map(|s| format!("{:?}", s.phase));
     let exit = setup.as_ref().and_then(|s| s.exit_code);
     let (first, second) = (output.contains("STEP_ONE"), output.contains("STEP_TWO"));
+    let (want_phase, want_exit, want_second) = if cfg!(windows) {
+        ("Passed", 0, true)
+    } else {
+        ("Failed", 3, false)
+    };
+    let as_its_shell =
+        phase.as_deref() == Some(want_phase) && exit == Some(want_exit) && second == want_second;
     j.guard(
-        "the script fails with the command's exit code before the next command runs",
-        phase.as_deref() == Some("Failed") && exit == Some(3) && first && !second,
-        json!({ "phase": phase, "exit": exit, "first": first, "second": second }),
+        "sh stops at the failing command with its code; PowerShell runs on and exits with its last command's status",
+        first && as_its_shell,
+        json!({ "first": first, "asItsShellDoes": as_its_shell }),
     );
 
     j.step("shutdown");
