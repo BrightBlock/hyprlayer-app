@@ -27,7 +27,8 @@ key and the remove/update key, and an update never changes it.
 lock's, or that holds a `.hyprlayer-copy` marker equal to the content hash of the rest of
 it; or it is a small regular file whose trimmed content resolves to that skill's store
 dir (a Windows checkout of a committed symlink). `installed` on a row, the collision test and `remove_skill` share this one
-predicate. Nothing else is ever deleted.
+predicate. Listing and reading follow an owned text file to that store dir, and only when the dir
+canonicalizes inside the store; they never repair it, which is Restore's job. Nothing else is ever deleted.
 
 **The CLI boundary.** `<config>/skills/` and `.agents/hyprlayer/skills/` are app-owned. They
 are never under `hyprlayer/agents/`: the CLI treats any link into `agents/` as its own

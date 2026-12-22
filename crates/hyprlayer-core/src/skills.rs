@@ -517,7 +517,8 @@ pub fn list_skill_files(
         found.extend(rows.into_iter().filter(|s| seen.insert(s.path.clone())));
     }
 
-    let mut out = collapse_links(found);
+    let stores = skill_stores(project_store.as_deref(), global_store);
+    let mut out = collapse_links(found, &stores);
     out.sort_by_cached_key(|s| (s.name.to_lowercase(), s.rank, s.path.clone()));
     out
 }
@@ -528,14 +529,14 @@ fn read_lock(path: &Path) -> SkillLock {
 }
 
 /// One row per real folder: the lowest rank wins, a `.claude` link beating `.agents` on a tie.
-fn collapse_links(found: Vec<SkillFile>) -> Vec<SkillFile> {
+fn collapse_links(found: Vec<SkillFile>, stores: &[&Path]) -> Vec<SkillFile> {
     let mut index: std::collections::HashMap<PathBuf, usize> = std::collections::HashMap::new();
     let mut out: Vec<SkillFile> = Vec::new();
     let mut scanned_as: Vec<SkillTarget> = Vec::new();
     for row in found {
         let own = row.targets[0];
         let dir = PathBuf::from(&row.dir);
-        let key = std::fs::canonicalize(readable_dir(&dir)).unwrap_or(dir);
+        let key = std::fs::canonicalize(readable_dir(&dir, stores)).unwrap_or(dir);
         let Some(&at) = index.get(&key) else {
             index.insert(key, out.len());
             scanned_as.push(own);
@@ -566,9 +567,14 @@ fn collapse_links(found: Vec<SkillFile>) -> Vec<SkillFile> {
     out
 }
 
-/// WHY: Windows can't follow a link whose target was written with `/`, but its files are still there to
-/// list, read and remove.
-fn readable_dir(link: &Path) -> PathBuf {
+/// WHY: Windows can't follow a link whose target was written with `/`, and a checkout without symlinks
+/// writes a committed link as a text file holding its target; either is read through the store dir it
+/// names, and only when that dir really is inside a skill store.
+fn readable_dir(link: &Path, stores: &[&Path]) -> PathBuf {
+    let folder = link
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
     std::fs::read_link(link)
         .ok()
         .filter(|_| !link.exists())
@@ -577,7 +583,26 @@ fn readable_dir(link: &Path) -> PathBuf {
                 .unwrap_or(Path::new(""))
                 .join(target.components().collect::<PathBuf>())
         })
+        .or_else(|| {
+            stores
+                .iter()
+                .find_map(|store| layout::text_link_dir(link, store, folder))
+        })
+        .filter(|dir| inside_store(dir, stores))
         .unwrap_or_else(|| link.to_path_buf())
+}
+
+fn skill_stores<'a>(project: Option<&'a Path>, global: Option<&'a Path>) -> Vec<&'a Path> {
+    project.into_iter().chain(global).collect()
+}
+
+fn inside_store(dir: &Path, stores: &[&Path]) -> bool {
+    std::fs::canonicalize(dir).is_ok_and(|real| {
+        stores
+            .iter()
+            .filter_map(|store| std::fs::canonicalize(store).ok())
+            .any(|store| real.starts_with(store))
+    })
 }
 
 struct Scan<'a> {
@@ -595,13 +620,18 @@ fn scan_skill_files(scan: &Scan, store_root: Option<&Path>) -> Vec<SkillFile> {
     let Ok(entries) = std::fs::read_dir(&scan.root) else {
         return out;
     };
+    let stores: Vec<&Path> = scan
+        .installed_in
+        .map(|(store, _)| store)
+        .into_iter()
+        .collect();
     for entry in entries.flatten() {
         // Dot entries are install scratch (`.<folder>.tmp-*`), never skills.
         if entry.file_name().to_string_lossy().starts_with('.') {
             continue;
         }
         let dir = entry.path();
-        let files = readable_dir(&dir);
+        let files = readable_dir(&dir, &stores);
         if !files.is_dir() {
             continue;
         }
@@ -676,6 +706,7 @@ fn scan_skill_files(scan: &Scan, store_root: Option<&Path>) -> Vec<SkillFile> {
 pub fn read_skill_file(
     worktree: Option<&Path>,
     home: &SkillHome,
+    global_store: Option<&Path>,
     path: &Path,
 ) -> crate::error::Result<String> {
     let refuse = || crate::error::CoreError::InvalidPath {
@@ -691,7 +722,9 @@ pub fn read_skill_file(
     {
         return Err(refuse());
     }
-    let file = readable_dir(path.parent().ok_or_else(refuse)?).join("SKILL.md");
+    let project_store = worktree.map(layout::project_store);
+    let stores = skill_stores(project_store.as_deref(), global_store);
+    let file = readable_dir(path.parent().ok_or_else(refuse)?, &stores).join("SKILL.md");
     if std::fs::metadata(&file)?.len() > MAX_SKILL_BYTES {
         return Err(refuse());
     }
@@ -702,6 +735,7 @@ pub fn read_skill_file(
 pub fn read_skill_asset(
     worktree: Option<&Path>,
     home: &SkillHome,
+    global_store: Option<&Path>,
     skill_path: &Path,
     rel_path: &str,
 ) -> crate::error::Result<SkillAssetText> {
@@ -723,7 +757,9 @@ pub fn read_skill_asset(
     {
         return Err(refuse());
     }
-    let dir = readable_dir(skill_path.parent().ok_or_else(refuse)?);
+    let project_store = worktree.map(layout::project_store);
+    let stores = skill_stores(project_store.as_deref(), global_store);
+    let dir = readable_dir(skill_path.parent().ok_or_else(refuse)?, &stores);
     // Canonical containment: a symlink inside the folder must not reach a file outside it.
     let real_dir = std::fs::canonicalize(&dir)?;
     let real = std::fs::canonicalize(dir.join(rel))?;

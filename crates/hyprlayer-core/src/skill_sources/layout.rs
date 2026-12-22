@@ -112,13 +112,17 @@ pub fn link_state(link: &Path, store: &Path, folder: &str, lock: &SkillLock) -> 
             LinkState::Foreign
         };
     }
-    if meta.is_file()
-        && meta.len() <= MAX_LINK_TEXT
-        && text_link_points_at(link, &store.join(folder))
-    {
+    if text_link_dir(link, store, folder).is_some() {
         return LinkState::TextFile;
     }
     LinkState::Foreign
+}
+
+pub fn text_link_dir(link: &Path, store: &Path, folder: &str) -> Option<PathBuf> {
+    let meta = std::fs::symlink_metadata(link).ok()?;
+    let dir = store.join(folder);
+    (meta.is_file() && meta.len() <= MAX_LINK_TEXT && text_link_points_at(link, &dir))
+        .then_some(dir)
 }
 
 fn text_link_points_at(link: &Path, store_dir: &Path) -> bool {
