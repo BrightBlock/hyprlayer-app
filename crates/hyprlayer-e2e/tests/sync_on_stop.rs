@@ -253,6 +253,11 @@ async fn restart_during_sync() {
         json!({ "served": respawned.is_some(), "connectionsClosed": ended, "exited": exited }),
     );
     if let Some(respawned) = respawned {
+        let fresh = respawned.connect().await;
+        assert!(
+            fresh.call(Request::ListAllWorkstreams {}).await.is_ok(),
+            "the respawned server answers once the stopped one has exited"
+        );
         let client = respawned.client();
         let stopped = respawned.shutdown(&client).await;
         assert!(stopped.status.success(), "the respawned server stops");

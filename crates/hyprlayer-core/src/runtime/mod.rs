@@ -813,6 +813,7 @@ impl HyprlayerRuntime {
     // WHY: after `shutdown` nothing here writes the profile, so the next server may take it while this
     // process finishes the runs its stop let go on (`process::finish_runs`).
     pub fn release_profile(&self) {
+        self.db.close();
         drop(
             self.profile_lock
                 .lock()

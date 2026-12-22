@@ -815,11 +815,17 @@ fn untrusted_filters(listing: &str) -> Vec<String> {
 
 fn git_in(git: &Path, repo: &Path, args: &[&str], overlay: &[(String, String)]) -> Exec {
     let repo_arg: OsString = repo.as_os_str().to_os_string();
-    Exec::new(git)
+    let exec = Exec::new(git)
         .arg("-C")
         .arg(repo_arg)
         .args(args.iter().copied())
-        .envs(overlay.iter().cloned())
+        .envs(overlay.iter().cloned());
+    // WHY: a local write a stop cut off leaves a half checkout behind, so it keeps its timeout; only a
+    // git that may wait on a remote is ended at the stop's window.
+    match args.first() {
+        Some(&("fetch" | "push" | "pull" | "ls-remote" | "clone")) => exec,
+        _ => exec.finishes_on_stop(),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -367,7 +367,17 @@ async fn serve() -> i32 {
     let report = runtime.shutdown().await;
     runtime.release_profile();
     let finishing = Instant::now();
-    match hyprlayer_core::process::finish_runs().await {
+    let runs = hyprlayer_core::process::finish_runs();
+    tokio::pin!(runs);
+    let left = tokio::select! {
+        left = &mut runs => left,
+        signal = wait_for_signal() => {
+            tracing::info!("received {signal} while finishing runs; ending them");
+            hyprlayer_core::process::end_runs();
+            runs.await
+        }
+    };
+    match left {
         0 => {}
         runs => tracing::info!(
             "released the profile; {runs} run(s) its stop let go on ended within {:?}",

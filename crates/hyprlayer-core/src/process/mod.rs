@@ -21,7 +21,7 @@ use tokio::sync::Notify;
 use crate::error::{CoreError, Result};
 
 pub use executable::{copy_executable, write_executable};
-pub use finish::{begin_stop, finish_runs};
+pub use finish::{begin_stop, end_runs, finish_runs};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 const BOUNDED_READ_CHUNK: usize = 8 * 1024;
@@ -323,6 +323,7 @@ impl Exec {
         let group = GroupGuard::new(&child)?;
         let cancel = Arc::new(Notify::new());
         let run = Run {
+            program: program_name(&self.program_display()),
             stdout: child.stdout.take().expect("stdout piped"),
             stderr: child.stderr.take().expect("stderr piped"),
             stdin: child.stdin.take().zip(self.stdin.clone()),
@@ -412,6 +413,7 @@ impl Drop for CancelOnDrop {
 // WHY: owned by its own task, so a caller a stop drops leaves the run reading its pipes and keeping
 // its deadline, where an orphan would die on its next write or never end.
 struct Run {
+    program: String,
     child: tokio::process::Child,
     group: GroupGuard,
     stdout: tokio::process::ChildStdout,
@@ -427,6 +429,7 @@ struct Run {
 impl Run {
     async fn drive(self) -> RunEnded {
         let Run {
+            program,
             mut child,
             mut group,
             mut stdout,
@@ -471,6 +474,7 @@ impl Run {
                     output = &mut work => break Some(output),
                     _ = tokio::time::sleep_until(until) => break None,
                     _ = cancel.notified() => break None,
+                    () = finish::ended() => break None,
                     Ok(()) = stop.changed() => {}
                 }
             }
@@ -482,6 +486,7 @@ impl Run {
                 RunEnded::Exited(output)
             }
             None => {
+                tracing::warn!("`{program}` ran past its timeout or a stop's window; ending it");
                 group.terminate(&mut child).await;
                 RunEnded::Ended
             }
@@ -548,7 +553,10 @@ impl GroupGuard {
         #[cfg(unix)]
         if let Some(pgid) = self.pgid {
             unsafe { libc::killpg(pgid as libc::pid_t, libc::SIGTERM) };
-            let _ = tokio::time::timeout(TERM_GRACE, child.wait()).await;
+            let started = Instant::now();
+            while !exited_unreaped(pgid) && started.elapsed() < TERM_GRACE {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
         }
         self.kill();
         let _ = tokio::time::timeout(BOUNDED_REAP, child.wait()).await;
@@ -565,6 +573,22 @@ impl GroupGuard {
             self.job = None;
         }
     }
+}
+
+// WHY: left unreaped, the leader keeps its group id from reuse while the group's stragglers are killed.
+#[cfg(unix)]
+fn exited_unreaped(pid: u32) -> bool {
+    // SAFETY: an all-zero siginfo_t is a valid out-parameter, and WNOWAIT leaves the child to `wait`.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let found = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
+        )
+    };
+    found == 0 && unsafe { info.si_pid() } != 0
 }
 
 impl Drop for GroupGuard {
