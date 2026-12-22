@@ -34,6 +34,10 @@ async fn skill_sources() {
     );
     let (api_addr, api_requests) = skills_sh_stub().await;
     sandbox.set_env("HYPRLAYER_SKILLS_API_URL", format!("http://{api_addr}"));
+    // WHY: the Windows test host has symlink rights; most Windows checkouts with text-file links don't.
+    if cfg!(windows) {
+        sandbox.set_env("HYPRLAYER_SKILLS_LINK", "junction");
+    }
     let repo = sandbox.fixture_repo("app", &[("README.md", "# app\n")]);
     let src = skill_source(&sandbox);
     let mut j = Journey::new("skill_sources", &sandbox);
@@ -1611,7 +1615,7 @@ async fn skill_sources() {
         .call(
             &client,
             Request::RemoveSkill {
-                project_path: Some(project),
+                project_path: Some(project.clone()),
                 scope: SkillScope::Project,
                 name: "handmade".into(),
             },
@@ -1627,6 +1631,191 @@ async fn skill_sources() {
             "handmade": foreign.err().map(|e| e.code),
             "handmade_kept": repo.join(".claude/skills/handmade/SKILL.md").is_file(),
         }),
+    );
+
+    j.step("a committed skill link checked out without symlinks is loadable in the worktree");
+    let committed_md = "---\nname: committed\ndescription: Committed skill.\n---\n\nBody.\n";
+    let committed_store = repo.join(".agents/hyprlayer/skills/committed");
+    std::fs::create_dir_all(&committed_store).expect("create the committed store");
+    std::fs::write(committed_store.join("SKILL.md"), committed_md).expect("write it");
+    sandbox.git(&repo, &["add", ".agents/hyprlayer/skills/committed"]);
+    let committed_links = [
+        (
+            ".claude/skills/committed",
+            "../../.agents/hyprlayer/skills/committed",
+        ),
+        (".agents/skills/committed", "../hyprlayer/skills/committed"),
+    ];
+    let link_text = sandbox.root.join("committed-link-target");
+    for (link, target) in committed_links {
+        std::fs::write(&link_text, target).expect("write the link text");
+        let blob = sandbox.git(
+            &repo,
+            &["hash-object", "-w", &link_text.display().to_string()],
+        );
+        sandbox.git(
+            &repo,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("120000,{},{link}", blob.trim()),
+            ],
+        );
+    }
+    sandbox.git(
+        &repo,
+        &["commit", "--quiet", "--message", "Commit a project skill"],
+    );
+    sandbox.git(&repo, &["config", "core.symlinks", "false"]);
+    let ws = create_workstream(&mut j, &client, &project, "Committed links").await;
+    let ws_id = text(&ws, "/item/id");
+    let rels: Vec<&str> = committed_links.iter().map(|(link, _)| *link).collect();
+    let loadable = |wt: &Path| {
+        rels.iter().all(|rel| {
+            let link = wt.join(rel);
+            std::fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink())
+                && std::fs::read_to_string(link.join("SKILL.md")).is_ok_and(|t| t == committed_md)
+        })
+    };
+    let stubs = |wt: &Path| {
+        rels.iter()
+            .all(|rel| std::fs::symlink_metadata(wt.join(rel)).is_ok_and(|m| m.is_file()))
+    };
+    let git_dirty = |wt: &Path| -> Vec<String> {
+        sandbox
+            .git(wt, &["status", "--porcelain", "--untracked-files=all"])
+            .lines()
+            .filter(|l| l.contains("skills"))
+            .map(str::to_string)
+            .collect()
+    };
+    // WHY: Windows takes the junction path, which git reads as a dir, so its links carry skip-worktree.
+    let tag = if cfg!(windows) { "S " } else { "H " };
+    let index_as_expected = |wt: &Path| {
+        let listed = sandbox.git(wt, &["ls-files", "-v", "--", rels[0], rels[1]]);
+        listed.lines().count() == 2 && listed.lines().all(|l| l.starts_with(tag))
+    };
+    let app_dirty = async |id: &str| -> Vec<String> {
+        client
+            .worktree_git_status(id.to_string())
+            .await
+            .map(|status| {
+                status
+                    .staged
+                    .iter()
+                    .chain(&status.unstaged)
+                    .map(|f| f.path.clone())
+                    .filter(|p| p.contains("skills"))
+                    .collect()
+            })
+            .unwrap_or_else(|e| vec![format!("error: {}", e.code)])
+    };
+    let worktree = std::path::PathBuf::from(text(&ws, "/item/worktreePath"));
+    let commands = j
+        .call(&client, Request::ListSlashCommands { id: ws_id.clone() })
+        .await
+        .expect("list_slash_commands");
+    let (made, cli_dirty, flags, app) = (
+        loadable(&worktree),
+        git_dirty(&worktree),
+        index_as_expected(&worktree),
+        app_dirty(&ws_id).await,
+    );
+    let symlinks_off = sandbox.git(&worktree, &["config", "core.symlinks"]).trim() == "false";
+    let listed = !rows_named(&commands, "committed").is_empty();
+    j.guard(
+        "a new worktree's committed links are links its agents load, and git status stays clean",
+        symlinks_off && made && listed && flags && cli_dirty.is_empty() && app.is_empty(),
+        json!({
+            "symlinksOff": symlinks_off,
+            "loadable": made,
+            "slashCommand": listed,
+            "indexAsExpected": flags,
+            "gitStatus": cli_dirty,
+            "appStatus": app,
+        }),
+    );
+
+    sandbox.git(
+        &worktree,
+        &["update-index", "--no-skip-worktree", "--", rels[0], rels[1]],
+    );
+    rels.iter()
+        .for_each(|rel| remove_symlink(worktree.join(rel)).expect("unlink"));
+    sandbox.git(&worktree, &["checkout", "--", rels[0], rels[1]]);
+    let stubbed = stubs(&worktree);
+    j.call(
+        &client,
+        Request::RestoreSkills {
+            project_path: Some(worktree.display().to_string()),
+            scope: SkillScope::Project,
+        },
+    )
+    .await
+    .expect("restore the worktree's skills");
+    let (made, cli_dirty, app) = (
+        loadable(&worktree),
+        git_dirty(&worktree),
+        app_dirty(&ws_id).await,
+    );
+    j.guard(
+        "a stub checked out again in a live worktree is linked by Restore, and git status stays clean",
+        stubbed && made && cli_dirty.is_empty() && app.is_empty(),
+        json!({ "stubs": stubbed, "loadable": made, "gitStatus": cli_dirty, "appStatus": app }),
+    );
+
+    j.call(
+        &client,
+        Request::ArchiveWorkstream {
+            id: ws_id.clone(),
+            skip_scripts: true,
+        },
+    )
+    .await
+    .expect("archive the workstream");
+    let moved_to = sandbox.root.join("moved-worktree");
+    j.alias(moved_to.display().to_string(), "$MOVED");
+    let restored = j
+        .call(
+            &client,
+            Request::RestoreWorkstream {
+                id: ws_id.clone(),
+                target: Some(moved_to.display().to_string()),
+            },
+        )
+        .await
+        .expect("restore the workstream elsewhere");
+    let moved = std::path::PathBuf::from(text(&restored, "/item/worktreePath"));
+    let (made, cli_dirty, app) = (loadable(&moved), git_dirty(&moved), app_dirty(&ws_id).await);
+    j.guard(
+        "a worktree restored to another path still loads its committed links, and git status stays clean",
+        moved != worktree && made && cli_dirty.is_empty() && app.is_empty(),
+        json!({ "moved": moved != worktree, "loadable": made, "gitStatus": cli_dirty, "appStatus": app }),
+    );
+
+    j.call(
+        &client,
+        Request::RemoveSkill {
+            project_path: Some(moved.display().to_string()),
+            scope: SkillScope::Project,
+            name: "committed".into(),
+        },
+    )
+    .await
+    .expect("remove the committed skill");
+    let mut removal = git_dirty(&moved);
+    removal.sort();
+    let unlinked = rels
+        .iter()
+        .all(|rel| std::fs::symlink_metadata(moved.join(rel)).is_err());
+    j.guard(
+        "removing a relinked committed skill shows its links as deleted in git status",
+        unlinked
+            && rels
+                .iter()
+                .all(|rel| removal.contains(&format!(" D {rel}"))),
+        json!({ "unlinked": unlinked, "gitStatus": removal }),
     );
 
     j.step("shutdown");

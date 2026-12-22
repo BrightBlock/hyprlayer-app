@@ -1,6 +1,6 @@
 # ADR 0010: Installed skills live in app-owned stores reached by per-skill links
 
-**Status:** proposed · 2026-10-05 · amended 2026-11-11 (the server's embedded orchestration plugin is per-launch, not an installed skill) · amended 2026-11-22 (copy-fallback links carry an ownership marker)
+**Status:** proposed · 2026-10-05 · amended 2026-11-11 (the server's embedded orchestration plugin is per-launch, not an installed skill) · amended 2026-11-22 (copy-fallback links carry an ownership marker) · amended 2026-12-22 (committed links checked out as text files are repaired in place)
 
 ## Decision
 
@@ -15,7 +15,7 @@ manages these stores.
 
 `<config>` is the directory of the CLI's `config.json`, derived as `AgentService::store_root`
 does, so there is no new path field. Project scope is the project checkout the Workshop
-scope picker names, never a workstream worktree; workstreams see the skill once it is
+scope picker names, never a workstream worktree (only the text-file repair below runs there); workstreams see the skill once it is
 committed and merged. An install only changes the working tree and stages nothing.
 
 **Folder name is the key.** `<f>` is the preview's `name` at first install. It is the lock
@@ -28,7 +28,7 @@ lock's, or that holds a `.hyprlayer-copy` marker equal to the content hash of th
 it; or it is a small regular file whose trimmed content resolves to that skill's store
 dir (a Windows checkout of a committed symlink). `installed` on a row, the collision test and `remove_skill` share this one
 predicate. Listing and reading follow an owned text file to that store dir, and only when the dir
-canonicalizes inside the store; they never repair it, which is Restore's job. Nothing else is ever deleted.
+canonicalizes inside the store; they never repair it. Nothing else is ever deleted.
 
 **The CLI boundary.** `<config>/skills/` and `.agents/hyprlayer/skills/` are app-owned. They
 are never under `hyprlayer/agents/`: the CLI treats any link into `agents/` as its own
@@ -74,10 +74,39 @@ or whose content hash differs from the lock's (an update cut off before its lock
 fetch that matches the lock's hash is moved in, with the stale store set aside until the move
 lands; any other fetch returns for approval through the same replace branch. Missing,
 dangling and text-file links are re-created (symlink, then copy); a foreign
-entry at a link path is never touched. On Windows a repaired project link shows as modified
-in `git status` until the checkout supports symlinks. Entries with an unknown `source` are
+entry at a link path is never touched. A committed text-file link is repaired first, as above,
+so it stays out of `git status`. Entries with an unknown `source` are
 skipped everywhere. `skillfish.json` is read-only: candidates come from the checkout's and
 the home's file, and nothing ever writes it.
+
+## Text-file links in a checkout
+
+With `core.symlinks=false` (Git for Windows' default) git checks out a committed link as a
+text file holding its target, and claude and codex skip it. The server repairs such a link,
+under the project scope's mutex, when it creates a workstream worktree, restores one from the
+archive, launches an agent (native or PTY) in one, and at the start of a project-scope Restore.
+It repairs only an index entry under `.claude/skills/` or `.agents/skills/` of mode `120000`
+whose blob names exactly `.agents/hyprlayer/skills/<f>` of that checkout, where that dir
+canonicalizes inside the store; a sparse checkout's absent entries are left alone.
+
+The repair makes a symlink holding the blob's own target, at a tmp name beside the stub and
+moved over it (on Windows, after removing the stub). Git compares a symlink's target with the blob, so `git status` stays clean
+and later merges and checkouts work as on any checkout. Where Windows refuses the symlink (OS
+error 1314: no Developer Mode, no elevation) it makes an absolute junction, which needs no
+privilege but which git reads as a directory: first it sets the entry's skip-worktree bit
+(`git update-index --skip-worktree`), so git never sees the swap and never commits it, and a
+dir-only `/<path>/` line in the common `info/exclude`, so the skill's files don't list as
+untracked; then it swaps the text file. It never copies. A crash between the bit and the swap
+leaves a clean checkout the next repair finishes, and a junction a moved worktree left
+pointing at the old path is replaced. The app's own status read hides every worktree change
+on a skip-worktree entry, as git does.
+
+Removing the skill clears those bits and lines first, so the deletion shows in `git status`.
+A junction's cost: git refuses a merge or checkout that changes or deletes its entry
+("local changes would be overwritten") until it is undone. By hand: `git update-index
+--no-skip-worktree -- .claude/skills/<f> .agents/skills/<f>`, `rmdir` the two junctions,
+`git checkout --` the two paths, and drop the `/<path>/` lines from `info/exclude`. A symlink
+needs no undo: deleting it and running `git checkout --` brings the text file back.
 
 ## Lockfile
 
@@ -104,7 +133,8 @@ blob moves, and 20 MiB, checked after the batched checkout.
 ## Test knobs
 
 `HYPRLAYER_SKILLS_GIT_BASE` and `HYPRLAYER_SKILLS_API_URL` (the skills.sh base) are
-injected-env overrides beside `CLAUDE_CONFIG_DIR`. They are read only through
+injected-env overrides beside `CLAUDE_CONFIG_DIR`, and `HYPRLAYER_SKILLS_LINK=junction` makes the
+text-file repair take its junction path, as a Windows checkout without symlink rights does. They are read only through
 `RuntimeEnvironment::var`, never the env overlay, and each warns once when set. The git base
 accepts only `https://` and `file://`; the API base accepts `https://` or loopback `http://`.
 Anything else is ignored. An overridden git base is returned as the preview's `fetchedFrom`.

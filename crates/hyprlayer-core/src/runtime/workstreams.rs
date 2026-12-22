@@ -1752,6 +1752,7 @@ impl WorkstreamService<'_> {
             .await?;
 
         let worktree_path = PathBuf::from(&created.path);
+        self.runtime.skills().repair_links(&worktree_path).await;
 
         let (link, seed) = if !owns_folder {
             (
@@ -2374,6 +2375,7 @@ impl WorkstreamService<'_> {
             .worktrees
             .restore(&git, project_path, &archive_path, &destination)
             .await?;
+        self.runtime.skills().repair_links(&destination).await;
 
         // Committed before the best-effort steps below: a failure there must not
         // leave a live worktree on a row the sweep still treats as archived.

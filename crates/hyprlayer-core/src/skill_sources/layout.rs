@@ -126,16 +126,17 @@ pub fn text_link_dir(link: &Path, store: &Path, folder: &str) -> Option<PathBuf>
 }
 
 fn text_link_points_at(link: &Path, store_dir: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(link) else {
-        return false;
-    };
-    let target = Path::new(text.trim());
+    std::fs::read_to_string(link).is_ok_and(|text| names_dir(link, text.trim(), store_dir))
+}
+
+pub fn names_dir(link: &Path, target: &str, dir: &Path) -> bool {
+    let target = Path::new(target);
     let resolved = if target.is_absolute() {
         target.to_path_buf()
     } else {
         link.parent().unwrap_or(Path::new("")).join(target)
     };
-    lexical(&resolved) == lexical(store_dir)
+    lexical(&resolved) == lexical(dir)
 }
 
 fn lexical(path: &Path) -> PathBuf {

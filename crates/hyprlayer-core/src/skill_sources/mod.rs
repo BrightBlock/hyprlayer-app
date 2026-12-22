@@ -12,6 +12,7 @@ pub mod github;
 pub mod install;
 pub mod layout;
 pub mod lock;
+pub mod repair;
 pub mod skillfish;
 pub mod skills_sh;
 

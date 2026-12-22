@@ -1,6 +1,6 @@
 ---------------------------- MODULE SkillInstalls ----------------------------
 (* One skill folder in one scope: its store dir, its two link paths, and its
-   lock entry, under install, update (replace), remove and restore. Every
+   lock entry, under install, update (replace), remove, restore and repair. Every
    filesystem step can fail (the operation's undo runs) or be cut off by a
    crash (nothing runs). The person or another tool may delete the store or a
    link, or put their own entry at a free link path. Operations hold the
@@ -47,9 +47,13 @@ Owned(t) == State(t) \notin {"absent", "foreign"}
    of the store made (tmp beside, mark, rename: one step here) *)
 Linked == IF Windows THEN {"sym", Copy(store)} ELSE {"sym"}
 
+(* A committed skill checks out as its store and lock, with each link a text file
+   where the checkout has no symlinks. *)
 Init ==
-  /\ store = "none" /\ lock = "none"
-  /\ link \in [Targets -> {"none", "foreign"}]
+  /\ link \in [Targets -> {"none", "foreign", "text"}]
+  /\ IF \E t \in Targets : link[t] = "text"
+     THEN store \in {"none", "A"} /\ lock \in {"none", "A"}
+     ELSE store = "none" /\ lock = "none"
   /\ foreign = {t \in Targets : link[t] = "foreign"}
   /\ storeJunk = 0 /\ linkJunk = 0
   /\ pc = "idle" /\ ver = "A" /\ idx = 1 /\ made = {} /\ states = [t \in Targets |-> "absent"]
@@ -367,6 +371,47 @@ RestoreFails ==
                  tmpLink, owned0, foreign, crashes, damage, justDone>>
 
 ----------------------------------------------------------------------------
+(* repair::swap after SkillService::repair_locked set the skip-worktree bits: each text
+   file whose store dir exists is removed, then a link (a junction on Windows) made. *)
+
+RepairStart ==
+  /\ pc = "idle"
+  /\ justDone' = "none"
+  /\ pc' = "p_remove" /\ idx' = 1
+  /\ UNCHANGED <<fsVars, ver, made, states, oldStore, swapped, tmpLink, owned0, foreign,
+                 crashes, faults, damage>>
+
+RepairNext == IF idx = 2 THEN pc' = "idle" /\ UNCHANGED idx
+              ELSE pc' = "p_remove" /\ idx' = idx + 1
+
+(* remove_link(stub) *)
+RepairRemove ==
+  /\ pc = "p_remove"
+  /\ LET t == Order[idx] IN
+       IF link[t] = "text" /\ store # "none"
+       THEN link' = [link EXCEPT ![t] = "none"] /\ pc' = "p_make" /\ UNCHANGED idx
+       ELSE RepairNext /\ UNCHANGED link
+  /\ UNCHANGED <<store, lock, storeJunk, linkJunk, ver, made, states, oldStore, swapped,
+                 tmpLink, owned0, foreign, crashes, faults, damage, justDone>>
+
+(* make_link: a symlink, or a junction on Windows; never a copy *)
+RepairMake ==
+  /\ pc = "p_make"
+  /\ link' = [link EXCEPT ![Order[idx]] = "sym"]
+  /\ RepairNext
+  /\ UNCHANGED <<store, lock, storeJunk, linkJunk, ver, made, states, oldStore, swapped,
+                 tmpLink, owned0, foreign, crashes, faults, damage, justDone>>
+
+(* try_fold stops at the first error and undoes nothing *)
+RepairFails ==
+  /\ pc \in {"p_remove", "p_make"}
+  /\ faults < MaxFaults
+  /\ faults' = faults + 1
+  /\ pc' = "idle"
+  /\ UNCHANGED <<fsVars, ver, idx, made, states, oldStore, swapped, tmpLink, owned0, foreign,
+                 crashes, damage, justDone>>
+
+----------------------------------------------------------------------------
 (* The server is killed mid-operation: no undo runs *)
 Crash ==
   /\ pc # "idle"
@@ -405,6 +450,7 @@ Next ==
   \/ RemoveStart \/ RemoveLinks \/ RemoveStore \/ RemoveLock \/ RemoveFails
   \/ RestoreStart \/ RestoreAside \/ RestoreAdopt \/ RestoreClean \/ RestoreRelink
   \/ RestoreFails
+  \/ RepairStart \/ RepairRemove \/ RepairMake \/ RepairFails
   \/ Crash \/ Damage \/ Done
 
 Spec == Init /\ [][Next]_vars

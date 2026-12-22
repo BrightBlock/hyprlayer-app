@@ -478,6 +478,10 @@ impl TerminalService<'_> {
             .workstreams()
             .hold_unarchived(&req.workstream_id)
             .await?;
+        self.runtime
+            .skills()
+            .repair_links(Path::new(&ws.worktree_path))
+            .await;
         let configured = self.runtime.settings.get().await.multiplexer.engines;
         let engine = engines::resolve(&configured, &req.engine_id);
         if engine.command.trim().is_empty() {

@@ -193,6 +193,13 @@
           },
           "guard": "the text-file links list one installed row with both targets, its files read through the store, a stub naming a dir outside the store is not followed, and Restore makes real links again",
           "ok": true
+        },
+        {
+          "evidence": {
+            "gitStatus": []
+          },
+          "guard": "the committed links Restore made real show no change in git status",
+          "ok": true
         }
       ],
       "step": "a committed project link checked out without symlinks is listed and readable"

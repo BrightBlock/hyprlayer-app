@@ -5,11 +5,13 @@ use std::time::Duration;
 use hyprlayer_models::{SkillScope, SkillSourceKind, SkillTarget};
 
 use crate::error::{CoreError, Result};
+use crate::process::Exec;
 use crate::process::binaries::{BinaryKind, parse_semver};
 use crate::skill_sources::fetch::{self, Git, Resolved};
 use crate::skill_sources::install::{self, StagedSource};
 use crate::skill_sources::layout::{self, Layout};
 use crate::skill_sources::lock::{self, LockEntry, SkillLock};
+use crate::skill_sources::repair;
 use crate::skill_sources::skills_sh::{
     self, SkillLeaderboardPage, SkillSearchResult, SkillsShView,
 };
@@ -27,6 +29,7 @@ const SEARCH_TIMEOUT: Duration = Duration::from_secs(10);
 const SEARCH_MAX_BYTES: usize = 512 * 1024;
 const SEARCH_LIMIT: u32 = 20;
 const SEARCH_MIN_CHARS: usize = 2;
+const UPDATE_INDEX_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn ensure_running(runtime: &HyprlayerRuntime) -> Result<()> {
     if runtime.coordinator.is_stopped() {
@@ -520,6 +523,11 @@ impl SkillService<'_> {
         let key = self.scope_lock_key(scope, checkout.as_deref())?;
         let staging_root = self.prepare_staging().await?;
         let _guard = self.runtime.skill_locks.lock(&key).await;
+        if let (SkillScope::Project, Some(checkout)) = (scope, &checkout)
+            && let Err(e) = self.repair_locked(checkout).await
+        {
+            tracing::warn!("repairing skill links in {}: {e}", checkout.display());
+        }
         let swept = layout.clone();
         let lock = blocking(move || {
             swept.sweep_store();
@@ -721,12 +729,84 @@ impl SkillService<'_> {
         let layout = self.layout(scope, checkout.as_deref())?;
         let key = self.scope_lock_key(scope, checkout.as_deref())?;
         let _guard = self.runtime.skill_locks.lock(&key).await;
+        let repaired = match (scope, checkout.clone()) {
+            (SkillScope::Project, Some(dir)) => {
+                let (at, folder) = (dir.clone(), name.clone());
+                let rels = blocking(move || Ok(repair::flagged(&at, &folder))).await?;
+                self.skip_worktree(&dir, &rels, false).await?;
+                Some((dir, rels))
+            }
+            _ => None,
+        };
         blocking(move || {
             layout.sweep_store();
             layout.sweep_leftovers(&name);
-            install::remove(&layout, &name)
+            install::remove(&layout, &name)?;
+            if let Some((dir, rels)) = repaired {
+                repair::forget(&dir, &rels)?;
+            }
+            Ok(())
         })
         .await
+    }
+
+    pub async fn repair_links(&self, checkout: &Path) {
+        let repaired = match self.scope_lock_key(SkillScope::Project, Some(checkout)) {
+            Ok(key) => {
+                let _guard = self.runtime.skill_locks.lock(&key).await;
+                self.repair_locked(checkout).await
+            }
+            Err(e) => Err(e),
+        };
+        match repaired {
+            Ok(0) => {}
+            Ok(made) => tracing::info!("linked {made} skill stub(s) in {}", checkout.display()),
+            Err(e) => tracing::warn!("repairing skill links in {}: {e}", checkout.display()),
+        }
+    }
+
+    async fn repair_locked(&self, checkout: &Path) -> Result<usize> {
+        let dir = checkout.to_path_buf();
+        let stubs = blocking(move || Ok(repair::find(&dir))).await?;
+        if stubs.is_empty() {
+            return Ok(0);
+        }
+        let symlinks = repair::symlinks_allowed(&self.runtime.environment);
+        let (made, left) = blocking(move || Ok(repair::symlink_stubs(stubs, symlinks)?)).await?;
+        if left.is_empty() {
+            return Ok(made);
+        }
+        let unflagged: Vec<String> = left
+            .iter()
+            .filter(|s| !s.flagged)
+            .map(|s| s.rel.clone())
+            .collect();
+        self.skip_worktree(checkout, &unflagged, true).await?;
+        let dir = checkout.to_path_buf();
+        let joined = blocking(move || Ok(repair::junction_stubs(&dir, &left)?)).await?;
+        Ok(made + joined)
+    }
+
+    async fn skip_worktree(&self, checkout: &Path, rels: &[String], on: bool) -> Result<()> {
+        if rels.is_empty() {
+            return Ok(());
+        }
+        let git = self.runtime.binaries.require(BinaryKind::Git).await?;
+        let flag = if on {
+            "--skip-worktree"
+        } else {
+            "--no-skip-worktree"
+        };
+        Exec::new(git)
+            .arg("-C")
+            .arg(checkout)
+            .args(["update-index", flag, "--"])
+            .args(rels)
+            .envs(self.runtime.child_env().await)
+            .timeout(UPDATE_INDEX_TIMEOUT)
+            .run()
+            .await?;
+        Ok(())
     }
 }
 

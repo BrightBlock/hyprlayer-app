@@ -157,8 +157,8 @@ pub(crate) fn read_changes(repo: &git2::Repository, show: git2::StatusShow) -> R
         if is_app_internal(path) {
             status.remove(git2::Status::WT_NEW);
         }
-        if status.contains(git2::Status::WT_DELETED) && is_skip_worktree(index.as_ref(), path) {
-            status.remove(git2::Status::WT_DELETED);
+        if is_skip_worktree(index.as_ref(), path) {
+            status.remove(WT_ANY - git2::Status::WT_NEW);
         }
         if gitlink
             && status.contains(git2::Status::WT_MODIFIED)
@@ -253,7 +253,7 @@ fn hides_delta(index: Option<&git2::Index>, delta: &git2::DiffDelta<'_>) -> bool
     let path = delta_path(delta);
     crate::worktree::is_thoughts_path(&path)
         || (is_app_internal(&path) && delta.status() == git2::Delta::Untracked)
-        || (delta.status() == git2::Delta::Deleted && is_skip_worktree(index, &path))
+        || (delta.status() != git2::Delta::Untracked && is_skip_worktree(index, &path))
         || only_dirty_content(delta)
 }
 

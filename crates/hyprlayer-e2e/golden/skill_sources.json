@@ -888,6 +888,55 @@
       "guards": [
         {
           "evidence": {
+            "appStatus": [],
+            "gitStatus": [],
+            "indexAsExpected": true,
+            "loadable": true,
+            "slashCommand": true,
+            "symlinksOff": true
+          },
+          "guard": "a new worktree's committed links are links its agents load, and git status stays clean",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "appStatus": [],
+            "gitStatus": [],
+            "loadable": true,
+            "stubs": true
+          },
+          "guard": "a stub checked out again in a live worktree is linked by Restore, and git status stays clean",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "appStatus": [],
+            "gitStatus": [],
+            "loadable": true,
+            "moved": true
+          },
+          "guard": "a worktree restored to another path still loads its committed links, and git status stays clean",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "gitStatus": [
+              " D .agents/skills/committed",
+              " D .claude/skills/committed",
+              "D .agents/hyprlayer/skills/committed/SKILL.md"
+            ],
+            "unlinked": true
+          },
+          "guard": "removing a relinked committed skill shows its links as deleted in git status",
+          "ok": true
+        }
+      ],
+      "step": "a committed skill link checked out without symlinks is loadable in the worktree"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "exit": 0,
             "listening": false
           },
