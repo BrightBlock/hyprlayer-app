@@ -238,6 +238,7 @@ impl SettingsService<'_> {
             .args(args)
             .env("PATH", path)
             .timeout(Duration::from_secs(300))
+            .survives_cancel(self.runtime.paths.app_data_dir.join("installs"))
             .run()
             .await?;
 
@@ -254,7 +255,10 @@ impl SettingsService<'_> {
 
     pub async fn update_hyprlayer_cli(&self) -> Result<CliUpdateResult> {
         let output = HyprCli::new(&self.runtime.binaries)
-            .self_update(&self.runtime.environment.home_dir)
+            .self_update(
+                &self.runtime.environment.home_dir,
+                &self.runtime.paths.app_data_dir.join("installs"),
+            )
             .await?;
 
         self.runtime.binaries.redetect().await;
@@ -299,6 +303,7 @@ impl SettingsService<'_> {
             .args(args)
             .env("PATH", path)
             .timeout(Duration::from_secs(300))
+            .survives_cancel(self.runtime.paths.app_data_dir.join("installs"))
             .run()
             .await;
 

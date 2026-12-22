@@ -9,8 +9,9 @@ pub mod orphan;
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -36,6 +37,7 @@ pub struct Exec {
     env: Vec<(OsString, OsString)>,
     stdin: Option<Vec<u8>>,
     timeout: Duration,
+    survives_cancel: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -54,6 +56,7 @@ impl Exec {
             env: Vec::new(),
             stdin: None,
             timeout: DEFAULT_TIMEOUT,
+            survives_cancel: None,
         }
     }
 
@@ -101,6 +104,13 @@ impl Exec {
 
     pub fn stdin(mut self, data: impl Into<Vec<u8>>) -> Self {
         self.stdin = Some(data.into());
+        self
+    }
+
+    // WHY: an install a server stop cut short would leave the tool half installed. Its output goes to
+    // files in `dir`, as a write to a pipe whose reader is gone kills it; only a timeout ends it.
+    pub fn survives_cancel(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.survives_cancel = Some(dir.into());
         self
     }
 
@@ -242,6 +252,15 @@ impl Exec {
     // dropped future: `kill_on_drop` reaches the child alone, so a `git` under `hyprlayer` outlived it.
     // A session, not a group: an interactive login shell in a background group stops on SIGTTIN.
     fn spawn_child(&self, bounded: bool) -> Result<tokio::process::Child> {
+        self.spawn_child_into(bounded, Stdio::piped(), Stdio::piped())
+    }
+
+    fn spawn_child_into(
+        &self,
+        bounded: bool,
+        stdout: Stdio,
+        stderr: Stdio,
+    ) -> Result<tokio::process::Child> {
         let mut cmd = tokio::process::Command::new(&self.program);
         cmd.args(&self.args)
             .stdin(if self.stdin.is_some() && !bounded {
@@ -249,9 +268,9 @@ impl Exec {
             } else {
                 Stdio::null()
             })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+            .stdout(stdout)
+            .stderr(stderr)
+            .kill_on_drop(self.survives_cancel.is_none());
 
         if let Some(cwd) = &self.cwd {
             cmd.current_dir(cwd);
@@ -290,6 +309,9 @@ impl Exec {
     }
 
     async fn spawn_and_wait(&self) -> Result<ExecOutput> {
+        if let Some(dir) = &self.survives_cancel {
+            return self.run_into_files(dir).await;
+        }
         let mut child = self.spawn_child(false)?;
         let mut group = GroupGuard::new(&child)?;
 
@@ -328,14 +350,64 @@ impl Exec {
 
         match tokio::time::timeout(self.timeout, work).await {
             Ok(result) => {
-                let output = result?;
+                // WHY: the child has been reaped here, so the guard must not fire on its pid.
                 group.disarm();
-                Ok(output)
+                Ok(result?)
             }
-            Err(_) => Err(CoreError::ExecTimeout {
-                program: program_name(&self.program_display()),
-                seconds: self.timeout.as_secs(),
-            }),
+            Err(_) => {
+                group.kill();
+                Err(CoreError::ExecTimeout {
+                    program: program_name(&self.program_display()),
+                    seconds: self.timeout.as_secs(),
+                })
+            }
+        }
+    }
+
+    async fn run_into_files(&self, dir: &Path) -> Result<ExecOutput> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        std::fs::create_dir_all(dir)?;
+        let stem = format!(
+            "exec-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let (out_path, err_path) = (
+            dir.join(format!("{stem}.out")),
+            dir.join(format!("{stem}.err")),
+        );
+        let mut child = self.spawn_child_into(
+            true,
+            std::fs::File::create(&out_path)?.into(),
+            std::fs::File::create(&err_path)?.into(),
+        )?;
+        let mut group = GroupGuard::new(&child)?;
+        group.on_drop = false;
+        let waited = tokio::time::timeout(self.timeout, child.wait()).await;
+        let read = |path: &Path| {
+            let text = std::fs::read(path)
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .unwrap_or_default();
+            let _ = std::fs::remove_file(path);
+            text
+        };
+        let (stdout, stderr) = (read(&out_path), read(&err_path));
+        match waited {
+            Ok(status) => {
+                group.disarm();
+                Ok(ExecOutput {
+                    stdout,
+                    stderr,
+                    exit_code: status?.code(),
+                })
+            }
+            Err(_) => {
+                group.kill();
+                Err(CoreError::ExecTimeout {
+                    program: program_name(&self.program_display()),
+                    seconds: self.timeout.as_secs(),
+                })
+            }
         }
     }
 
@@ -365,13 +437,17 @@ struct GroupGuard {
     pgid: Option<u32>,
     #[cfg(windows)]
     job: Option<job::JobObject>,
+    on_drop: bool,
 }
 
 impl GroupGuard {
     fn new(child: &tokio::process::Child) -> Result<Self> {
         #[cfg(unix)]
         {
-            Ok(Self { pgid: child.id() })
+            Ok(Self {
+                pgid: child.id(),
+                on_drop: true,
+            })
         }
         #[cfg(windows)]
         {
@@ -384,7 +460,7 @@ impl GroupGuard {
                 .ok_or_else(|| std::io::Error::other("child already reaped"))
                 .and_then(job::resume_process);
             match resumed {
-                Ok(()) => Ok(Self { job }),
+                Ok(()) => Ok(Self { job, on_drop: true }),
                 Err(e) => {
                     if let Some(job) = &job {
                         job.terminate();
@@ -396,7 +472,7 @@ impl GroupGuard {
         #[cfg(not(any(unix, windows)))]
         {
             let _ = child;
-            Ok(Self {})
+            Ok(Self { on_drop: true })
         }
     }
 
@@ -425,7 +501,9 @@ impl GroupGuard {
 
 impl Drop for GroupGuard {
     fn drop(&mut self) {
-        self.kill();
+        if self.on_drop {
+            self.kill();
+        }
     }
 }
 

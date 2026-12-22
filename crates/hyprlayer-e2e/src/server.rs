@@ -33,7 +33,13 @@ pub struct Stopped {
 
 impl Server {
     pub async fn start(sandbox: &Sandbox) -> Self {
-        let stderr = sandbox.logs.join("server-stderr.log");
+        Self::try_start(sandbox, "server-stderr")
+            .await
+            .unwrap_or_else(|said| panic!("hyprlayer-server exited before listening: {said}"))
+    }
+
+    pub async fn try_start(sandbox: &Sandbox, log: &str) -> Result<Self, String> {
+        let stderr = sandbox.logs.join(format!("{log}.log"));
         let mut command = Command::new(binary());
         command
             .arg("serve")
@@ -57,22 +63,21 @@ impl Server {
                 .join(hyprlayer_core::opencode::runtime::OPENCODE_PID_FILE),
             client: None,
         };
-        server.wait_until_listening().await;
-        server
+        server.wait_until_listening().await.map(|()| server)
     }
 
-    async fn wait_until_listening(&mut self) {
+    async fn wait_until_listening(&mut self) -> Result<(), String> {
         let started = Instant::now();
         loop {
             if let Some(status) = self.child.try_wait().expect("poll the server") {
-                panic!(
-                    "hyprlayer-server exited before listening ({status}): {}",
+                return Err(format!(
+                    "({status}) {}",
                     std::fs::read_to_string(&self.stderr).unwrap_or_default()
-                );
+                ));
             }
             if let Ok(client) = RpcClient::connect_socket(&self.socket).await {
                 self.client = Some(client);
-                return;
+                return Ok(());
             }
             assert!(
                 started.elapsed() < STARTUP,

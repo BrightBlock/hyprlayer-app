@@ -1,0 +1,38 @@
+{
+  "scenario": "restart_during_sync",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "connected": true
+          },
+          "guard": "the sync's git connects to the remote",
+          "ok": true
+        }
+      ],
+      "step": "a thoughts sync reaches a remote that never answers"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "lockFreedInBudget": true,
+            "socketGone": true
+          },
+          "guard": "the socket goes within a released desktop's wait, and the profile lock frees before its last spawn",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "connectionsClosed": true,
+            "served": true
+          },
+          "guard": "a spawn serves the profile, and the sync's git has ended",
+          "ok": true
+        }
+      ],
+      "step": "a released desktop restarts the server while the sync runs"
+    }
+  ]
+}

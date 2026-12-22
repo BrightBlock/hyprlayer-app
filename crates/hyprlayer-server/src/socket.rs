@@ -223,11 +223,14 @@ impl Listener {
     pub async fn accept(&mut self) -> io::Result<Stream> {
         use tokio::net::windows::named_pipe::ServerOptions;
 
-        let server = match self.next.take() {
-            Some(server) => server,
-            None => ServerOptions::new().create(&self.name)?,
-        };
-        server.connect().await?;
+        if self.next.is_none() {
+            self.next = Some(ServerOptions::new().create(&self.name)?);
+        }
+        // WHY: left in `next` while it waits, so an accept the stop drops keeps the pipe listening
+        // until the listener goes, as a bound Unix socket does.
+        let connected = self.next.as_ref().expect("created above").connect().await;
+        let server = self.next.take().expect("created above");
+        connected?;
         match ServerOptions::new().create(&self.name) {
             Ok(next) => self.next = Some(next),
             // This client is already connected; the next accept retries.

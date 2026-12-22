@@ -63,8 +63,8 @@ const STOP_POLLS: u32 = 100;
 /// How much of each log file `logs` prints.
 const LOGS_TAIL_BYTES: u64 = 64 * 1024;
 const SLOW_REQUEST: Duration = Duration::from_secs(5);
-const STOP_DRAIN: Duration = Duration::from_secs(5);
-const STOP_END: Duration = Duration::from_secs(2);
+const STOP_DRAIN: Duration = Duration::from_millis(250);
+const STOP_END: Duration = Duration::from_millis(250);
 
 static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
 static REQUEST_FAILURES: RepeatGate = RepeatGate::new(Duration::from_secs(60));
@@ -664,14 +664,15 @@ impl SocketServer {
                 _ = self.stop.notified() => break,
             }
         }
-        // WHY: unbound first, so a client waiting for the socket to go sees it as before the drain.
-        drop(self.listener);
         // WHY: `main` ends in `process::exit`, which drops no task, so a request still running would
-        // leave what it started (a sync's `git push`) running past the server.
+        // leave what it started (a sync's `git push`) running past the server. Ended while still
+        // bound: a released desktop gives the socket 1 s to go, then the profile lock 5 spawns 1 s
+        // apart, and a relay never respawns, so the lock must free as soon as the socket goes.
         if let Some(closed) = self.server.admission().close(STOP_DRAIN).await {
             closed.keep();
         }
         self.server.running().end(STOP_END).await;
+        drop(self.listener);
         tracing::info!("closing {} connection(s)", connections.len());
         connections.shutdown().await;
         self.forwarder.abort();

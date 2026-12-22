@@ -1,15 +1,23 @@
 use std::io::{ErrorKind, Read};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use hyprlayer_core::runtime::library::CreateDocumentRequest;
 use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, json, text};
+use hyprlayer_server::client::RpcClient;
 
 const REACHED: Duration = Duration::from_secs(60);
 const ENDED: Duration = Duration::from_secs(10);
+// WHY: a released desktop's `wait_for_socket_gone` and `spawn_server` budgets (supervisor.rs at
+// v0.10.0), which a server must fit whatever desktop restarts it.
+const RELEASED_GONE_POLLS: u32 = 10;
+const RELEASED_GONE_DELAY: Duration = Duration::from_millis(100);
+const RELEASED_SPAWNS: u32 = 5;
+const RELEASED_SPAWN_DELAY: Duration = Duration::from_secs(1);
+const RELEASED_LOCK_BUDGET: Duration = Duration::from_secs(4);
 
 // WHY: a remote that accepts and never answers keeps the sync's `git` waiting, and its connection
 // closes only when that process ends, so the remote sees whether a stop ended it.
@@ -51,19 +59,31 @@ fn closed_within(stream: &mut TcpStream, deadline: Instant) -> bool {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn sync_on_stop() {
-    let sandbox = Sandbox::new();
-    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
-    let mut j = Journey::new("sync_on_stop", &sandbox);
-    let server = Server::start(&sandbox).await;
-    let client = server.client();
-    let project = onboard_and_import(&mut j, &client, &sandbox, &repo).await;
+struct Syncing {
+    first: TcpStream,
+    accepted: mpsc::Receiver<TcpStream>,
+}
 
+impl Syncing {
+    fn all_closed(self) -> bool {
+        let deadline = Instant::now() + ENDED;
+        std::iter::once(self.first)
+            .chain(self.accepted.try_iter())
+            .all(|mut stream| closed_within(&mut stream, deadline))
+    }
+}
+
+async fn sync_to_hung_remote(
+    j: &mut Journey,
+    sandbox: &Sandbox,
+    server: &Server,
+    client: &RpcClient,
+    project: String,
+) -> Syncing {
     j.step("a thoughts sync reaches a remote that never answers");
     let seed = j
         .call(
-            &client,
+            client,
             Request::CreateDoc {
                 input: CreateDocumentRequest {
                     project_repo_path: Some(project.clone()),
@@ -81,7 +101,7 @@ async fn sync_on_stop() {
     let id = text(&seed, "/id");
     j.alias(&id, "$DOC");
     let resolved = j
-        .call(&client, Request::ResolveDocPath { id })
+        .call(client, Request::ResolveDocPath { id })
         .await
         .expect("resolve_doc_path");
     let shared = PathBuf::from(text(&resolved, ""))
@@ -105,7 +125,7 @@ async fn sync_on_stop() {
         accepted
             .recv_timeout(REACHED)
             .ok()
-            .map(|first| (first, accepted))
+            .map(|first| Syncing { first, accepted })
     })
     .await
     .expect("wait for the remote");
@@ -114,22 +134,114 @@ async fn sync_on_stop() {
         first.is_some(),
         json!({ "connected": first.is_some() }),
     );
-    let (first, accepted) = first.expect("the sync reached the remote");
+    first.expect("the sync reached the remote")
+}
+
+async fn socket_gone(socket: &Path) -> bool {
+    for _ in 0..RELEASED_GONE_POLLS {
+        if hyprlayer_server::socket::connect(socket).await.is_err() {
+            return true;
+        }
+        tokio::time::sleep(RELEASED_GONE_DELAY).await;
+    }
+    false
+}
+
+async fn respawn(sandbox: &Sandbox) -> (Option<Server>, Vec<String>) {
+    let mut outcomes = Vec::new();
+    for attempt in 0..RELEASED_SPAWNS {
+        if attempt > 0 {
+            tokio::time::sleep(RELEASED_SPAWN_DELAY).await;
+        }
+        match Server::try_start(sandbox, &format!("respawn-{attempt}")).await {
+            Ok(server) => {
+                outcomes.push("served".to_string());
+                return (Some(server), outcomes);
+            }
+            Err(said) if said.contains("runtime_in_use") => outcomes.push("runtime_in_use".into()),
+            Err(said) => {
+                outcomes.push(format!("exited {}", said.trim()));
+                return (None, outcomes);
+            }
+        }
+    }
+    (None, outcomes)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sync_on_stop() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let mut j = Journey::new("sync_on_stop", &sandbox);
+    let server = Server::start(&sandbox).await;
+    let client = server.client();
+    let project = onboard_and_import(&mut j, &client, &sandbox, &repo).await;
+    let syncing = sync_to_hung_remote(&mut j, &sandbox, &server, &client, project).await;
 
     j.step("stopping the server ends the sync's git");
     let stopped = server.shutdown(&client).await;
-    let ended = tokio::task::spawn_blocking(move || {
-        let deadline = Instant::now() + ENDED;
-        std::iter::once(first)
-            .chain(accepted.try_iter())
-            .all(|mut stream| closed_within(&mut stream, deadline))
-    })
-    .await
-    .expect("watch the remote");
+    let ended = tokio::task::spawn_blocking(move || syncing.all_closed())
+        .await
+        .expect("watch the remote");
     j.guard(
         "the server exits and every connection the sync opened is closed",
         stopped.status.success() && ended,
         json!({ "exited": stopped.status.success(), "connectionsClosed": ended }),
     );
+    j.finish();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restart_during_sync() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let mut j = Journey::new("restart_during_sync", &sandbox);
+    let mut server = Server::start(&sandbox).await;
+    let client = server.client();
+    let project = onboard_and_import(&mut j, &client, &sandbox, &repo).await;
+    let syncing = sync_to_hung_remote(&mut j, &sandbox, &server, &client, project).await;
+
+    j.step("a released desktop restarts the server while the sync runs");
+    let socket = server.socket().to_path_buf();
+    let asked = Instant::now();
+    client.request_shutdown().await.expect("request a shutdown");
+    let gone = socket_gone(&socket).await;
+    let gone_at = asked.elapsed();
+    let stopping = async {
+        let at = Instant::now();
+        server.exited(ENDED).await.map(|_| at.elapsed())
+    };
+    let ((freed_after, (respawned, outcomes)), ended) =
+        tokio::join!(async { tokio::join!(stopping, respawn(&sandbox)) }, async {
+            tokio::task::spawn_blocking(move || syncing.all_closed())
+                .await
+                .expect("watch the remote")
+        },);
+    // WHY: a debug server hashes itself before it takes the lock, which spreads these spawns past a
+    // released desktop's; the lock's own release says what that desktop would see.
+    let freed_in_budget = freed_after.is_some_and(|after| after < RELEASED_LOCK_BUDGET);
+    println!(
+        "restart_during_sync: socket gone after {gone_at:?}, lock freed {freed_after:?} later, \
+         spawns {outcomes:?}; a released desktop sees {}",
+        match freed_in_budget && respawned.is_some() {
+            true => "it connects",
+            false => "\"Hyprlayer is already running\"",
+        }
+    );
+    j.guard(
+        "the socket goes within a released desktop's wait, and the profile lock frees before its last spawn",
+        gone && freed_in_budget,
+        json!({ "socketGone": gone, "lockFreedInBudget": freed_in_budget }),
+    );
+    j.guard(
+        "a spawn serves the profile, and the sync's git has ended",
+        respawned.is_some() && ended,
+        json!({ "served": respawned.is_some(), "connectionsClosed": ended }),
+    );
+    if let Some(respawned) = respawned {
+        let client = respawned.client();
+        let stopped = respawned.shutdown(&client).await;
+        assert!(stopped.status.success(), "the respawned server stops");
+    }
     j.finish();
 }
