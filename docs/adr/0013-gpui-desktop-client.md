@@ -107,7 +107,7 @@ placeholder shaders, so the portable exe is a release one, built on the Windows 
 |---|---|
 | `ids` | every tracked element painted in the last frame, with window bounds; this and `find`, `click`, `right_click`, `hover`, `drop` and `state` first draw one frame in place, since the window may draw none on its own |
 | `find {id}` | one element's bounds |
-| `click {id}` | mouse move, down and up at its centre, dispatched in-app |
+| `click {id}` | mouse move, down and up at its centre, dispatched in-app; `ok` is false, with `coveredBy` (the tracked ids hit there, topmost first), when something drawn over the centre takes the press, which is still sent |
 | `right_click {id}` | the same with the right button, which opens a `context_menu`; its items built with `track::menu_item` are then found and clicked by id |
 | `hover {id}` | a mouse move to its centre, for hover-only surfaces |
 | `key {keystroke}` | an in-app keystroke (`cmd-q`, `ctrl-c`) |
