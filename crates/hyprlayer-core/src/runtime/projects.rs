@@ -42,7 +42,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
 
 /// A relative path would resolve against the daemon's working directory.
 fn thoughts_location(raw: &str, home: &Path) -> Result<PathBuf> {
-    let path = repos::expand_user_path(raw.trim(), Some(home));
+    let path = repos::expand_user_path(raw.trim(), Some(home))?;
     if path.is_absolute() {
         Ok(path)
     } else {
@@ -427,18 +427,16 @@ impl ProjectService<'_> {
         )
     }
 
-    async fn repos_root(&self, location: Option<&str>) -> PathBuf {
-        let home = Some(self.runtime.environment.home_dir.as_path());
-        if let Some(l) = location.map(str::trim).filter(|l| !l.is_empty()) {
-            return repos::expand_user_path(l, home);
-        }
-        self.runtime
-            .settings
-            .get()
-            .await
-            .repos_root
-            .map(|r| repos::expand_user_path(&r, home))
-            .unwrap_or_else(|| self.runtime.paths.default_repos_root.clone())
+    async fn repos_root(&self, location: Option<&str>) -> Result<PathBuf> {
+        let home = self.runtime.environment.home_dir.as_path();
+        let chosen = match location.map(str::trim).filter(|l| !l.is_empty()) {
+            Some(l) => Some(l.to_string()),
+            None => (self.runtime.settings.get().await.repos_root).filter(|r| !r.trim().is_empty()),
+        };
+        chosen.map_or_else(
+            || Ok(self.runtime.paths.default_repos_root.clone()),
+            |raw| crate::storage_path::full_path(&raw, home),
+        )
     }
 
     async fn list_enriched(&self) -> Vec<ProjectView> {
@@ -531,7 +529,12 @@ impl ProjectService<'_> {
             projects: self.list_enriched().await,
             binaries: self.runtime.binaries.status_all().await,
             settings: self.runtime.settings.get().await,
-            default_repos_root: self.repos_root(None).await.display().to_string(),
+            default_repos_root: self
+                .repos_root(None)
+                .await
+                .unwrap_or_else(|_| self.runtime.paths.default_repos_root.clone())
+                .display()
+                .to_string(),
         })
     }
 
@@ -810,7 +813,7 @@ impl ProjectService<'_> {
     ) -> Result<ProjectView> {
         let git = self.runtime.binaries.require(BinaryKind::Git).await?;
 
-        let dest = self.repos_root(location).await.join(name);
+        let dest = self.repos_root(location).await?.join(name);
         if dest.exists() {
             return Err(CoreError::RepoAlreadyExists {
                 path: dest,
@@ -987,7 +990,7 @@ impl ProjectService<'_> {
 
         let git = self.runtime.binaries.require(BinaryKind::Git).await?;
 
-        let dest = self.repos_root(location.as_deref()).await.join(&name);
+        let dest = self.repos_root(location.as_deref()).await?.join(&name);
         let branch = branch
             .as_deref()
             .map(str::trim)
@@ -1337,7 +1340,7 @@ impl ProjectService<'_> {
             .map(String::from)
             .unwrap_or_else(|| format!("~/{name}-thoughts"));
 
-        let root = repos::expand_user_path(&repo, Some(&self.runtime.environment.home_dir));
+        let root = repos::expand_user_path(&repo, Some(&self.runtime.environment.home_dir))?;
         if matches!(
             classify_root(&root, DEFAULT_REPOS_DIR, DEFAULT_GLOBAL_DIR),
             RootState::Scaffoldable | RootState::Adoptable

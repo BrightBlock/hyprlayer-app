@@ -2454,7 +2454,7 @@ impl WorkstreamService<'_> {
         let expanded = crate::repos::expand_user_path(
             &raw.to_string_lossy(),
             Some(&self.runtime.environment.home_dir),
-        );
+        )?;
         // Relative would resolve against the server's working directory.
         if !expanded.is_absolute() {
             return Err(invalid("the path is not absolute"));

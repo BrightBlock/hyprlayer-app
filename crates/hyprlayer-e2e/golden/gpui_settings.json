@@ -516,6 +516,13 @@
       "guards": [
         {
           "evidence": {
+            "restartNeeded": false
+          },
+          "guard": "a stored ~//wt names the root the server opened, so no restart is offered",
+          "ok": true
+        },
+        {
+          "evidence": {
             "restartNeeded": true,
             "stored": true
           },

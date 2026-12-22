@@ -84,6 +84,12 @@ pub(crate) fn canon_roots(roots: &[ThoughtsRoot]) -> Vec<RootCanon> {
         .collect()
 }
 
+// WHY: the index spells an id as its root plus one platform separator per part; the input's own spelling differs.
+fn under(root: &Path, rel: &Path) -> PathBuf {
+    rel.components()
+        .fold(root.to_path_buf(), |path, part| path.join(part))
+}
+
 pub(crate) fn rebase_onto_roots<'a>(
     roots: &'a [RootCanon],
     path: &Path,
@@ -95,16 +101,20 @@ pub(crate) fn rebase_onto_roots<'a>(
         }
     };
     for w in roots {
-        if path.starts_with(&w.root.root) {
+        if let Ok(rel) = path.strip_prefix(&w.root.root) {
             consider(
                 &w.root,
-                path.to_path_buf(),
+                under(&w.root.root, rel),
                 w.root.root.components().count(),
             );
         } else if let Some(canon) = &w.canon
             && let Ok(rel) = path.strip_prefix(canon)
         {
-            consider(&w.root, w.root.root.join(rel), canon.components().count());
+            consider(
+                &w.root,
+                under(&w.root.root, rel),
+                canon.components().count(),
+            );
         }
     }
     best.map(|(root, local, _)| (root, local))

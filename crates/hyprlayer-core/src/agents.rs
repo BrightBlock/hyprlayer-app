@@ -53,7 +53,7 @@ pub fn harness_counts(platforms: &[AiPlatformStatus], home: &Path) -> Vec<Harnes
     platforms
         .iter()
         .filter_map(|p| {
-            let root = crate::repos::expand_user_path(p.location.as_deref()?, Some(home));
+            let root = crate::repos::expand_user_path(p.location.as_deref()?, Some(home)).ok()?;
             let ext = if p.id == "codex" { "toml" } else { "md" };
             Some(HarnessCounts {
                 platform_id: p.id.clone(),

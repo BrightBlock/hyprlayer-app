@@ -75,7 +75,9 @@ impl ObsidianConfig {
         if self.vault_path.is_empty() {
             return None;
         }
-        let vault = expand_user_path(&self.vault_path, Some(home));
+        let vault = expand_user_path(&self.vault_path, Some(home))
+            .inspect_err(|e| tracing::warn!("obsidian vault not indexed: {e}"))
+            .ok()?;
         Some(
             match self.vault_subpath.as_deref().filter(|s| !s.is_empty()) {
                 Some(sub) => vault.join(sub),
@@ -133,7 +135,9 @@ impl BackendConfig {
     pub fn thoughts_root(&self, home: &Path) -> Option<PathBuf> {
         match self {
             BackendConfig::Git(g) if !g.thoughts_repo.is_empty() => {
-                Some(expand_user_path(&g.thoughts_repo, Some(home)))
+                expand_user_path(&g.thoughts_repo, Some(home))
+                    .inspect_err(|e| tracing::warn!("thoughts repo not used: {e}"))
+                    .ok()
             }
             BackendConfig::Obsidian(o) => o.content_root(home),
             _ => None,

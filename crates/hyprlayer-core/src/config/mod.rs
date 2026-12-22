@@ -48,7 +48,7 @@ pub struct LoadedConfig {
 }
 
 pub fn write_bootstrap_config(path: &Path, user: &str, home: &Path) -> Result<()> {
-    let repo = crate::repos::expand_user_path(DEFAULT_THOUGHTS_REPO, Some(home));
+    let repo = crate::repos::expand_user_path(DEFAULT_THOUGHTS_REPO, Some(home))?;
     ensure_thoughts_config(path, user, &repo.to_string_lossy())
 }
 

@@ -66,6 +66,19 @@
       "guards": [
         {
           "evidence": {
+            "reposRootFull": true,
+            "worktreeRootFull": true
+          },
+          "guard": "a drive-shaped part after ~ never makes a relative worktree or clone root",
+          "ok": true
+        }
+      ],
+      "step": "a ~ storage path never leaves the home"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "after": {
               ".git": null
             },
