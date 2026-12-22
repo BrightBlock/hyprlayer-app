@@ -429,6 +429,7 @@ fn gpui_skills() {
     project_links
         .iter()
         .for_each(|(link, target)| write_legacy_link(&repo.join(link), target));
+    // windows: only a Windows link written with `/` is dead; a Unix one resolves, so there is no Broken lock to see
     #[cfg(windows)]
     assert_eq!(
         project_state(),
@@ -597,6 +598,7 @@ fn gpui_skills() {
     project_links
         .iter()
         .for_each(|(link, target)| write_legacy_link(&repo.join(link), target));
+    // windows: only a Windows link written with `/` is dead; a Unix one resolves, so there is no Broken lock to see
     #[cfg(windows)]
     assert_eq!(
         project_state(),

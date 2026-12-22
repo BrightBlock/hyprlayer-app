@@ -1,4 +1,4 @@
-#![cfg(unix)]
+#![cfg(unix)] // windows: its wrapper finds the real CLIs through `mise` and Unix `PATH` entries such as `/agent-accounts/bin/`
 
 use std::path::PathBuf;
 use std::time::Duration;

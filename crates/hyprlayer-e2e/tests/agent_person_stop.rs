@@ -2,7 +2,6 @@
 //! message_agent revives it. A person's resume lifts the stop.
 //!
 //! The lead and its child are `goal_stub`'s claude stand-in.
-#![cfg(unix)] // windows: not yet ported: the agent faces run through Unix sockets
 
 use std::time::Duration;
 

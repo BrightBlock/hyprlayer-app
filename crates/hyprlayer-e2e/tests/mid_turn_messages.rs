@@ -5,7 +5,6 @@
 //! The harness is a stub speaking claude's queue protocol (`uuid` in, then
 //! `command_lifecycle` queued/started/completed out), not the real binary;
 //! `claude_driver_smoke` covers that against the real one.
-#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::time::Duration;
 

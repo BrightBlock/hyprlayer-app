@@ -3,7 +3,7 @@
 //! data and large responses, missed runtime events are reported, not lost, an
 //! event flood leaves bulk and stream data their share, and a device that
 //! streams a session hears only the revisions its stream can't carry.
-#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
+#![cfg(unix)] // windows: its phone connects through `tokio::net::UnixStream::into_split`; untried on Windows since `wire::connect_split` gives it a named pipe
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};

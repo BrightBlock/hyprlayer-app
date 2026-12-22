@@ -13,6 +13,7 @@ mod dev_install;
 mod e2e;
 mod files;
 mod gate;
+mod gates;
 mod git;
 mod github;
 mod keychain;

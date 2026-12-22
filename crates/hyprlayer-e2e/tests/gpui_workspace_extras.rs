@@ -3,8 +3,6 @@
 //! focused dock shell, the dock strip's start after a move, and an
 //! archived workstream's dock view going.
 //! Needs `--features gpui`.
-// windows: the agent is a `#!/bin/sh` stub.
-#![cfg(unix)]
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;

@@ -2,7 +2,6 @@
 //! chat tab's session controls never overlap each other or the server side, whatever the window,
 //! the zoom or the docked aside. The branch truncates first; then the counts, the context meter
 //! and the effort go, in that order. Against `goal_stub`'s claude. Needs `--features gpui`.
-#![cfg(unix)] // windows: goal_claude's hold is a Unix stub's
 
 use std::time::Duration;
 

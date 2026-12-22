@@ -5,7 +5,7 @@
 //!
 //! The harnesses are `goal_stub`'s claude and `agent_stub`'s PTY claude; the `mcp` and `ctl` faces
 //! are the real server binary, run under each agent's env.
-#![cfg(unix)] // windows: not yet ported: its PTY stub agents are `#!/bin/sh` scripts
+#![cfg(unix)] // windows: compares `std::fs::canonicalize`'s `\\?\` verbatim paths with the plain ones the server hands agents
 
 use std::time::Duration;
 
