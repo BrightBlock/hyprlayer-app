@@ -258,9 +258,10 @@ locale, and custom variables.
 *(Amended 2026-12-22 — the tracked exception is fixed.)* `config/types.rs` expanded
 the CLI config's `~` with `shellexpand::tilde`, which asks `dirs::home_dir`. On Windows
 that reads Known Folders and ignores `USERPROFILE`, so a sandboxed onboarding wrote into
-the real profile's thoughts repo. Every `~` in core now goes through
-`repos::expand_user_path` with the runtime's `home_dir`, and `thoughts_root` takes that
-home. `clippy.toml` disallows `dirs::home_dir` workspace-wide; outside core,
+the real profile's thoughts repo. Core now expands the config's `~` with
+`repos::expand_user_path` and the runtime's `home_dir`, `thoughts_root` takes that home,
+and what core writes to the config or hands the CLI is already absolute, since the CLI
+expands `~` through Known Folders. `clippy.toml` disallows `dirs::home_dir` workspace-wide; outside core,
 `std::env::home_dir` is the lookup.
 
 Two ambient reads are outside the rule's shape and need naming, because a scan for

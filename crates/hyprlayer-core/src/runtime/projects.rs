@@ -420,7 +420,11 @@ impl ProjectService<'_> {
         if user.trim().is_empty() {
             return Err(CoreError::BootstrapUserRequired);
         }
-        config::write_bootstrap_config(self.runtime.config.path(), &user)
+        config::write_bootstrap_config(
+            self.runtime.config.path(),
+            &user,
+            &self.runtime.environment.home_dir,
+        )
     }
 
     async fn repos_root(&self, location: Option<&str>) -> PathBuf {
@@ -1364,7 +1368,13 @@ impl ProjectService<'_> {
             .map(Path::to_path_buf)
             .unwrap_or_else(std::env::temp_dir);
         HyprCli::new(&self.runtime.binaries)
-            .thoughts_profile_create(&cwd, &name, &repo, DEFAULT_REPOS_DIR, DEFAULT_GLOBAL_DIR)
+            .thoughts_profile_create(
+                &cwd,
+                &name,
+                &root.to_string_lossy(),
+                DEFAULT_REPOS_DIR,
+                DEFAULT_GLOBAL_DIR,
+            )
             .await?;
 
         self.runtime.config.invalidate().await;

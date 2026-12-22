@@ -47,8 +47,9 @@ pub struct LoadedConfig {
     pub len: u64,
 }
 
-pub fn write_bootstrap_config(path: &Path, user: &str) -> Result<()> {
-    ensure_thoughts_config(path, user, DEFAULT_THOUGHTS_REPO)
+pub fn write_bootstrap_config(path: &Path, user: &str, home: &Path) -> Result<()> {
+    let repo = crate::repos::expand_user_path(DEFAULT_THOUGHTS_REPO, Some(home));
+    ensure_thoughts_config(path, user, &repo.to_string_lossy())
 }
 
 static CONFIG_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
