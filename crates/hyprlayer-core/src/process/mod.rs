@@ -3,7 +3,7 @@ pub mod binaries;
 mod executable;
 pub mod exit;
 #[cfg(windows)]
-pub(crate) mod job;
+pub mod job;
 pub mod login_shell;
 pub mod orphan;
 
@@ -35,7 +35,6 @@ pub struct Exec {
     cwd: Option<PathBuf>,
     env: Vec<(OsString, OsString)>,
     stdin: Option<Vec<u8>>,
-    own_process_group: bool,
     timeout: Duration,
 }
 
@@ -54,7 +53,6 @@ impl Exec {
             cwd: None,
             env: Vec::new(),
             stdin: None,
-            own_process_group: false,
             timeout: DEFAULT_TIMEOUT,
         }
     }
@@ -98,11 +96,6 @@ impl Exec {
 
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
-        self
-    }
-
-    pub fn own_process_group(mut self) -> Self {
-        self.own_process_group = true;
         self
     }
 
@@ -153,7 +146,6 @@ impl Exec {
     }
 
     /// stdout and stderr share one ring of `ring_bytes`; a timeout or cancel keeps what was read.
-    /// The child leads its own process group, which dies with the run if its future is dropped.
     pub async fn run_bounded(&self, ring_bytes: usize, cancel: &Notify) -> Result<BoundedOutput> {
         // Enabled before the spawn, so a cancel signalled earlier starts nothing and a later one is never missed.
         let cancelled = cancel.notified();
@@ -246,7 +238,9 @@ impl Exec {
         out
     }
 
-    /// A bounded run takes no stdin and always leads its own process group, which is what it kills.
+    // WHY: every run leads its own session (a job on Windows), which dies with it on a timeout or a
+    // dropped future: `kill_on_drop` reaches the child alone, so a `git` under `hyprlayer` outlived it.
+    // A session, not a group: an interactive login shell in a background group stops on SIGTTIN.
     fn spawn_child(&self, bounded: bool) -> Result<tokio::process::Child> {
         let mut cmd = tokio::process::Command::new(&self.program);
         cmd.args(&self.args)
@@ -271,13 +265,17 @@ impl Exec {
         {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             const CREATE_SUSPENDED: u32 = 0x0000_0004;
-            // WHY: a bounded child is held until `GroupGuard` has put it in its job, so nothing it starts escapes.
-            cmd.creation_flags(CREATE_NO_WINDOW | if bounded { CREATE_SUSPENDED } else { 0 });
+            // WHY: held until `GroupGuard` has put it in its job, so nothing it starts escapes.
+            cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
         }
 
         #[cfg(unix)]
-        if self.own_process_group || bounded {
-            cmd.process_group(0);
+        // SAFETY: setsid is async-signal-safe and touches no parent state.
+        unsafe {
+            cmd.pre_exec(|| match libc::setsid() {
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            });
         }
 
         cmd.spawn().map_err(|e| {
@@ -293,13 +291,12 @@ impl Exec {
 
     async fn spawn_and_wait(&self) -> Result<ExecOutput> {
         let mut child = self.spawn_child(false)?;
+        let mut group = GroupGuard::new(&child)?;
 
         let mut stdout_pipe = child.stdout.take().expect("stdout piped");
         let mut stderr_pipe = child.stderr.take().expect("stderr piped");
         let mut stdin_pipe = child.stdin.take();
         let stdin_data = self.stdin.clone();
-        #[cfg(unix)]
-        let child_pid = child.id();
 
         let work = async {
             let mut stdout = Vec::new();
@@ -330,21 +327,15 @@ impl Exec {
         };
 
         match tokio::time::timeout(self.timeout, work).await {
-            Ok(result) => Ok(result?),
-            Err(_) => {
-                #[cfg(unix)]
-                if self.own_process_group
-                    && let Some(pid) = child_pid
-                {
-                    // SAFETY: killpg takes two integers and touches no memory; `pid` leads the group
-                    // this command was spawned into.
-                    unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
-                }
-                Err(CoreError::ExecTimeout {
-                    program: program_name(&self.program_display()),
-                    seconds: self.timeout.as_secs(),
-                })
+            Ok(result) => {
+                let output = result?;
+                group.disarm();
+                Ok(output)
             }
+            Err(_) => Err(CoreError::ExecTimeout {
+                program: program_name(&self.program_display()),
+                seconds: self.timeout.as_secs(),
+            }),
         }
     }
 
@@ -386,9 +377,7 @@ impl GroupGuard {
         {
             let job = job::JobObject::without_limits()
                 .and_then(|job| job.adopt(child).map(|()| job))
-                .inspect_err(|e| {
-                    tracing::warn!("a timed-out check's descendants may outlive it: {e}")
-                })
+                .inspect_err(|e| tracing::warn!("a stopped run's descendants may outlive it: {e}"))
                 .ok();
             let resumed = child
                 .id()

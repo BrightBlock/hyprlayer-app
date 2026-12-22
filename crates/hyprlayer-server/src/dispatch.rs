@@ -116,6 +116,7 @@ use crate::rpc::{
     Request, ResolvedBranchPrefixes, Response, ScriptRefusal, SessionImage, WatchedSession,
     WorkstreamView, WorktreeFile,
 };
+use crate::running::RunningRequests;
 use crate::streams::StreamState;
 
 /// What a response frame is encoded from.
@@ -135,6 +136,7 @@ pub struct Server {
     /// Requests run concurrently; without this a stale union of watches could land last.
     worktree_watch: tokio::sync::Mutex<()>,
     admission: Admission,
+    running: Arc<RunningRequests>,
 }
 
 /// How long `shutdown_when_idle` waits for admitted requests to finish before it answers busy.
@@ -148,11 +150,16 @@ impl Server {
             clients,
             worktree_watch: tokio::sync::Mutex::new(()),
             admission: Admission::default(),
+            running: Arc::default(),
         }
     }
 
     pub(crate) fn admission(&self) -> &Admission {
         &self.admission
+    }
+
+    pub(crate) fn running(&self) -> &Arc<RunningRequests> {
+        &self.running
     }
 
     /// `idle_for_swap` on what this runtime holds now.

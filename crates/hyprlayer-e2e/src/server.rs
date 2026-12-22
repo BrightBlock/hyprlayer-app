@@ -34,7 +34,8 @@ pub struct Stopped {
 impl Server {
     pub async fn start(sandbox: &Sandbox) -> Self {
         let stderr = sandbox.logs.join("server-stderr.log");
-        let child = Command::new(binary())
+        let mut command = Command::new(binary());
+        command
             .arg("serve")
             .env_clear()
             .envs(sandbox.server_env())
@@ -42,9 +43,11 @@ impl Server {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(&stderr).expect("create the stderr log"))
-            .kill_on_drop(true)
-            .spawn()
-            .expect("spawn hyprlayer-server");
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        let child = sandbox_job::spawn_in(&sandbox.root, &mut command);
+        #[cfg(not(windows))]
+        let child = command.spawn().expect("spawn hyprlayer-server");
         let mut server = Self {
             child,
             socket: sandbox.socket(),
@@ -159,7 +162,14 @@ impl Drop for Server {
 /// or dropped leaves it behind. Panics when something survives the SIGKILL, so a scenario cannot
 /// leave a process behind unnoticed.
 pub(crate) fn reap_sandbox(roots: &[String]) {
-    let left = reap(roots, survivors(roots));
+    #[cfg(windows)]
+    let ended = sandbox_job::end(roots);
+    #[cfg(not(windows))]
+    let ended = Vec::new();
+    let left: Vec<_> = ended
+        .into_iter()
+        .chain(reap(roots, survivors(roots)))
+        .collect();
     if !left.is_empty() && !std::thread::panicking() {
         panic!("the scenario left live processes after teardown: {left:?}");
     }
@@ -249,6 +259,59 @@ fn reap(roots: &[String], doomed: Vec<(u32, String)>) -> Vec<(u32, String)> {
 #[cfg(not(unix))]
 fn reap(_: &[String], _: Vec<(u32, String)>) -> Vec<(u32, String)> {
     Vec::new()
+}
+
+// WHY: Windows has no process groups, and a child inherits the test's output handles, so an orphan
+// of the server holds them past the test (nextest's LEAK). Every server of a sandbox runs in one
+// kill-on-close job that forbids breakaway, ended when the sandbox drops.
+#[cfg(windows)]
+mod sandbox_job {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::{LazyLock, Mutex, PoisonError};
+    use std::time::{Duration, Instant};
+
+    use hyprlayer_core::process::job::{JobObject, resume_process};
+    use tokio::process::{Child, Command};
+
+    static JOBS: LazyLock<Mutex<HashMap<PathBuf, JobObject>>> = LazyLock::new(Default::default);
+
+    pub(super) fn spawn_in(root: &Path, command: &mut Command) -> Child {
+        const CREATE_SUSPENDED: u32 = 0x0000_0004;
+        // WHY: held until it is in the job, so nothing the server starts at once escapes it.
+        command.creation_flags(CREATE_SUSPENDED);
+        let child = command.spawn().expect("spawn hyprlayer-server");
+        let mut jobs = JOBS.lock().unwrap_or_else(PoisonError::into_inner);
+        let job = jobs
+            .entry(root.to_path_buf())
+            .or_insert_with(|| JobObject::kill_on_close().expect("create the sandbox's job"));
+        job.adopt(&child)
+            .expect("put hyprlayer-server in the sandbox's job");
+        resume_process(child.id().expect("a spawned server has a pid"))
+            .expect("resume hyprlayer-server");
+        child
+    }
+
+    pub(super) fn end(roots: &[String]) -> Vec<(u32, String)> {
+        let job = roots.iter().find_map(|root| {
+            JOBS.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(Path::new(root.trim_end_matches('/')))
+        });
+        let Some(job) = job else {
+            return Vec::new();
+        };
+        let leftover = job.members();
+        if !leftover.is_empty() {
+            eprintln!("ending what the scenario left running: {leftover:?}");
+        }
+        job.terminate();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !job.is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        job.members()
+    }
 }
 
 /// A killed child nobody has waited for still answers `kill(pid, 0)`.

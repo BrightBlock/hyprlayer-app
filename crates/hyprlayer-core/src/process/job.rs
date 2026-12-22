@@ -3,14 +3,15 @@ use std::io;
 use tokio::process::Child;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
-    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
-    TerminateJobObject,
+    JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, QueryInformationJobObject,
+    SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
 
@@ -98,7 +99,7 @@ impl JobObject {
     }
 
     /// The caller keeps `process` open for the duration of the call.
-    pub fn adopt_raw(&self, process: HANDLE) -> io::Result<()> {
+    pub(crate) fn adopt_raw(&self, process: HANDLE) -> io::Result<()> {
         // SAFETY: the caller guarantees `process` is a live process handle.
         let ok = unsafe { AssignProcessToJobObject(self.0, process) };
         if ok == 0 {
@@ -127,6 +128,58 @@ impl JobObject {
         };
         ok != 0 && info.ActiveProcesses == 0
     }
+
+    pub fn members(&self) -> Vec<(u32, String)> {
+        #[repr(C)]
+        struct PidList {
+            assigned: u32,
+            listed: u32,
+            pids: [usize; 256],
+        }
+        let mut list: PidList = unsafe { std::mem::zeroed() };
+        // SAFETY: `PidList` has JOBOBJECT_BASIC_PROCESS_ID_LIST's layout with a longer array, sized below.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                self.0,
+                JobObjectBasicProcessIdList,
+                std::ptr::addr_of_mut!(list).cast(),
+                std::mem::size_of::<PidList>() as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Vec::new();
+        }
+        let pids = &list.pids[..(list.listed as usize).min(list.pids.len())];
+        let names = image_names();
+        pids.iter()
+            .map(|&pid| pid as u32)
+            .map(|pid| (pid, names.get(&pid).cloned().unwrap_or_default()))
+            .collect()
+    }
+}
+
+fn image_names() -> std::collections::HashMap<u32, String> {
+    // SAFETY: the snapshot handle is closed below; `entry` is sized as the API requires.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Default::default();
+    }
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut names = std::collections::HashMap::new();
+    // SAFETY: `snapshot` is live and `entry` outlives each call.
+    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
+    while more {
+        let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(0);
+        names.insert(
+            entry.th32ProcessID,
+            String::from_utf16_lossy(&entry.szExeFile[..len]),
+        );
+        more = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+    }
+    unsafe { CloseHandle(snapshot) };
+    names
 }
 
 impl Drop for JobObject {

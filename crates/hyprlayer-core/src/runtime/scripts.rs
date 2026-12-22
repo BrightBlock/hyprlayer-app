@@ -400,7 +400,6 @@ impl ScriptService<'_> {
             .args(&launch.args)
             .cwd(&launch.cwd)
             .envs(launch.env.iter().map(|(key, value)| (key, value)))
-            .own_process_group()
             .timeout(Duration::from_secs(timeout));
 
         let started = std::time::Instant::now();
