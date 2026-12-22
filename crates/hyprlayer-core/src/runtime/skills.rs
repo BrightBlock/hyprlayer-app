@@ -91,10 +91,12 @@ impl SkillService<'_> {
     pub async fn read_file(&self, project_path: Option<String>, path: String) -> Result<String> {
         ensure_running(self.runtime)?;
         let home = self.skill_home();
+        let global_store = self.global_store();
         blocking(move || {
             crate::skills::read_skill_file(
                 project_path.as_deref().map(Path::new),
                 &home,
+                global_store.as_deref(),
                 Path::new(&path),
             )
         })
@@ -109,10 +111,12 @@ impl SkillService<'_> {
     ) -> Result<crate::skills::SkillAssetText> {
         ensure_running(self.runtime)?;
         let home = self.skill_home();
+        let global_store = self.global_store();
         blocking(move || {
             crate::skills::read_skill_asset(
                 project_path.as_deref().map(Path::new),
                 &home,
+                global_store.as_deref(),
                 Path::new(&skill_path),
                 &rel_path,
             )
