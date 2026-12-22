@@ -268,7 +268,7 @@ fn gpui_workstreams() {
     let (over_strip, _) = shell.wait(SETTLE, |d| {
         painted(d, "drawer-scrim") && painted(d, "drawer:diff") && painted(d, "tab:1:1")
     });
-    let through = shell.click("tab:1:1");
+    let covered = !shell.click("tab:1:1");
     let (shut, d) = shell.wait(SETTLE, |d| drawer(d).is_none());
     let occluded = active_title(&d) == held;
     shell.chord("tab.selectLast");
@@ -312,7 +312,7 @@ fn gpui_workstreams() {
         "a click over the scrim never reaches the strip beneath, Escape closes the drawer, Home drops it, Library swaps it for its own, the rail opens it, and going back drops it",
         two
             && over_strip
-            && through
+            && covered
             && shut
             && occluded
             && one
