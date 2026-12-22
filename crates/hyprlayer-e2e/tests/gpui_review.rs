@@ -55,7 +55,6 @@ fn composer<'a>(view: &'a Value, key: &str) -> Option<&'a Value> {
         .find(|c| c["key"] == key)
 }
 
-#[cfg(unix)]
 fn session_tab(dump: &Value, id: &str) -> bool {
     all_tabs(dump).any(|t| t["kind"] == "session" && t["key"] == id)
 }
@@ -106,12 +105,10 @@ fn gpui_review() {
     let io = Io::start();
     let sandbox = Sandbox::new();
     let mut j = Journey::new("gpui_review", &sandbox);
-    #[cfg(unix)] // windows: the implement agent stub is a `#!/bin/sh` script
     let claude = sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::SESSION_LIFECYCLE);
     let repo = sandbox.fixture_repo("demo", &[(README, README_BASE), (CALC, CALC_BASE)]);
     let server = io.handle().block_on(Server::start(&sandbox));
     let client = server.client();
-    // windows: no claude, so the cut desktop leaving would stop the server unless this client stays announced.
     io.handle()
         .block_on(client.announce_client("e2e".into(), "e2e".into(), vec![]))
         .expect("announce_client");
@@ -621,9 +618,7 @@ fn gpui_review() {
     j.step(
         "submit a change request: the implement agent receives it once and the round is delivered",
     );
-    #[cfg(unix)] // windows: no stub agent, so no session can take the review
     let implement = io.handle().block_on(launch_implement(&client, &ws));
-    #[cfg(unix)]
     let (_, _) = shell.wait(SETTLE, |d| review(d)["agent"] == json!("Claude Code"));
     shell.click("review-submit");
     let (open, _) = shell.wait(SETTLE, |d| painted(d, "review-verdict:request_changes"));
@@ -632,14 +627,8 @@ fn gpui_review() {
     let (submitted, _) = shell.wait(SETTLE, |d| {
         review(d)["submit"].is_null() && review(d)["delivering"] == json!(false)
     });
-    // The delivery's mark lands before its re-read, so wait for what each platform ends on.
-    let ends_on = if cfg!(unix) {
-        "Changes requested"
-    } else {
-        "Not delivered · Resend"
-    };
     let (settled, dump) = shell.wait(SETTLE, |d| {
-        review(d)["status"] == json!(ends_on) && review(d)["delivering"] == json!(false)
+        review(d)["status"] == json!("Changes requested") && review(d)["delivering"] == json!(false)
     });
     let after = read(&io, &client, &ws);
     let round = after.rounds.last().cloned();
@@ -657,9 +646,8 @@ fn gpui_review() {
             && message.contains("Why sum here?"),
         json!({ "round": round.as_ref().map(|r| r.number), "comments": round.as_ref().map(|r| r.comment_count) }),
     );
-    #[cfg(unix)]
     let delivered = {
-        let turns = user_turns(&sandbox, &implement);
+        let turns = logged_turns(&mut shell, &sandbox, &implement, &message);
         let copies = turns.iter().filter(|t| **t == message).count();
         j.note("implement_turns", json!(turns.len()));
         copies == 1
@@ -668,23 +656,17 @@ fn gpui_review() {
             && review(&dump)["status"] == json!("Changes requested")
             && session_tab(&dump, &implement)
     };
-    #[cfg(not(unix))]
-    let delivered = round.as_ref().is_some_and(|r| !r.delivered)
-        && review(&dump)["status"] == json!("Not delivered · Resend");
     j.note("delivery_status", review(&dump)["status"].clone());
     j.guard(
-        "with a live implement session (unix) it takes the message once, the round is marked delivered and its tab opens; with none that can start (windows) the header offers Resend",
+        "with a live implement session it takes the message once, the round is marked delivered and its tab opens",
         settled && delivered,
         json!({}),
     );
 
     j.step("an ended implement session is resumed for the next change request, not replaced");
-    #[cfg(unix)]
     let resumed = resume(&mut j, &io, &mut shell, &client, &sandbox, &ws, &implement);
-    #[cfg(not(unix))] // windows: no stub agent, so there is no implement session to end and resume
-    let resumed = true;
     j.guard(
-        "with a stub agent (unix) killed, a change request (the default verdict) reaches that same session once, resumed, and starts no general session",
+        "with a stub agent killed, a change request (the default verdict) reaches that same session once, resumed, and starts no general session",
         resumed,
         json!({}),
     );
@@ -692,12 +674,9 @@ fn gpui_review() {
     j.step(
         "Resend relaunches the general session whose launch failed, rather than starting another",
     );
-    #[cfg(unix)]
     let (relaunched, evidence) = relaunch(&mut j, &io, &mut shell, &client, &sandbox, &ws, &claude);
-    #[cfg(not(unix))] // windows: no stub agent, so no launch can fail and then succeed
-    let (relaunched, evidence) = (true, json!({}));
     j.guard(
-        "with no harness to launch (unix), the round's own general session fails and Resend, once the harness is back, delivers into it: one general session, which took the text once",
+        "with no harness to launch, the round's own general session fails and Resend, once the harness is back, delivers into it: one general session, which took the text once",
         relaunched,
         evidence,
     );
@@ -738,7 +717,6 @@ fn gpui_review() {
 }
 
 /// The implement session ends; the next change request resumes it rather than starting another.
-#[cfg(unix)]
 fn resume(
     j: &mut Journey,
     io: &Io,
@@ -782,7 +760,7 @@ fn resume(
         .last()
         .and_then(|r| r.message.clone())
         .unwrap_or_default();
-    let copies = user_turns(sandbox, implement)
+    let copies = logged_turns(shell, sandbox, implement, &message)
         .iter()
         .filter(|t| **t == message)
         .count();
@@ -819,7 +797,6 @@ fn resume(
 
 /// With the harness gone the implement session can't resume and the round's own general session
 /// fails to launch; once it is back, Resend relaunches that session.
-#[cfg(unix)]
 fn relaunch(
     j: &mut Journey,
     io: &Io,
@@ -879,6 +856,7 @@ fn relaunch(
     let resent = shell.click("review-resend");
     let (delivered, dump) = shell.wait(SETTLE, |d| {
         review(d)["delivering"] == json!(false)
+            && review(d)["status"] == json!("Changes requested")
             && read(io, client, ws)
                 .rounds
                 .last()
@@ -891,7 +869,7 @@ fn relaunch(
         .unwrap_or_default();
     let after = general();
     let own = after.first().map(|s| s.id.clone()).unwrap_or_default();
-    let copies = user_turns(sandbox, &own)
+    let copies = logged_turns(shell, sandbox, &own, &message)
         .iter()
         .filter(|t| **t == message)
         .count();
@@ -927,7 +905,6 @@ fn relaunch(
 }
 
 /// A live implement session on the stub, its first turn done.
-#[cfg(unix)]
 async fn launch_implement(client: &RpcClient, ws: &str) -> String {
     use hyprlayer_core::{Harness, SessionEvent, Stage};
     use hyprlayer_server::streams::StreamStartOpts;
@@ -959,8 +936,15 @@ async fn launch_implement(client: &RpcClient, ws: &str) -> String {
     session.id
 }
 
+// WHY: delivery is marked once the server has written the turn, which a stub still starting up has not read.
+fn logged_turns(shell: &mut Shell, sandbox: &Sandbox, session: &str, message: &str) -> Vec<String> {
+    shell.wait(SETTLE, |_| {
+        user_turns(sandbox, session).iter().any(|t| t == message)
+    });
+    user_turns(sandbox, session)
+}
+
 /// Every user turn the stub received for a session, in order.
-#[cfg(unix)]
 fn user_turns(sandbox: &Sandbox, session: &str) -> Vec<String> {
     std::fs::read_to_string(sandbox.root.join("harness.log"))
         .unwrap_or_default()

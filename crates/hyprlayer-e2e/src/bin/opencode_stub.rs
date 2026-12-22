@@ -21,9 +21,10 @@
 //! and a closed attempt reads as not found.
 
 use std::collections::{HashMap, VecDeque};
+use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
@@ -191,11 +192,10 @@ impl Stub {
                     Some(None) => respond(stream, 200, &json!({ "data": { "status": "pending" } })),
                     Some(Some(label)) => {
                         if self.attempts.lock().unwrap().remove(*attempt).is_some() {
-                            let mut all = self.credentials();
-                            all.push(json!({ "id": format!("crd_{}", self.next()), "integrationID": "stubauth",
+                            let entry = json!({ "id": format!("crd_{}", self.next()), "integrationID": "stubauth",
                                 "label": label, "active": true,
-                                "value": { "type": "oauth", "methodID": "device", "refresh": "r", "access": "a", "expires": 1 } }));
-                            self.save_credentials(&all);
+                                "value": { "type": "oauth", "methodID": "device", "refresh": "r", "access": "a", "expires": 1 } });
+                            self.edit_credentials(|all| all.push(entry));
                         }
                         respond(stream, 200, &json!({ "data": { "status": "complete" } }))
                     }
@@ -210,20 +210,16 @@ impl Stub {
             }
             ("GET", ["credential"]) => respond(stream, 200, &json!({ "data": self.credentials() })),
             ("POST", ["credential"]) => {
-                let mut all = self.credentials();
                 let id = format!("crd_{}", self.next());
                 let entry = json!({
                     "id": id, "integrationID": request.body["integrationID"],
                     "label": request.body["label"], "active": true, "value": request.body["value"],
                 });
-                all.push(entry.clone());
-                self.save_credentials(&all);
+                self.edit_credentials(|all| all.push(entry.clone()));
                 respond(stream, 200, &json!({ "data": entry }))
             }
             ("DELETE", ["credential", id]) => {
-                let mut all = self.credentials();
-                all.retain(|c| c["id"] != *id);
-                self.save_credentials(&all);
+                self.edit_credentials(|all| all.retain(|c| c["id"] != *id));
                 respond_empty(stream)
             }
             ("POST", ["session"]) => {
@@ -238,7 +234,7 @@ impl Stub {
                     "directory": request.body.pointer("/location/directory"),
                     "prompts": [], "messages": [],
                 });
-                self.save(&id, &session);
+                replace(&self.file(&id), &session);
                 respond(stream, 200, &json!({ "data": { "id": id } }))
             }
             ("GET", ["session", "active"]) => {
@@ -255,16 +251,16 @@ impl Stub {
                 None => not_found(stream, id),
             },
             ("DELETE", ["session", id]) => {
+                let _lock = self.lock();
                 let _ = std::fs::remove_file(self.file(id));
                 respond_empty(stream)
             }
             ("POST", ["session", id, "model"]) => {
-                let Some(mut session) = self.load(id) else {
-                    return not_found(stream, id);
-                };
-                session["model"] = request.body["model"].clone();
-                self.save(id, &session);
-                respond_empty(stream)
+                let model = request.body["model"].clone();
+                match self.edit(id, |session| session["model"] = model) {
+                    Some(()) => respond_empty(stream),
+                    None => not_found(stream, id),
+                }
             }
             ("GET", ["session", id, "message"]) => {
                 let Some(session) = self.load(id) else {
@@ -433,29 +429,29 @@ impl Stub {
             let Some((message, text)) = next else {
                 break;
             };
-            let Some(mut session) = self.load(id) else {
+            let taken = self.edit(id, |session| {
+                self.emit(
+                    "session.inbox.delivered",
+                    json!({ "sessionID": id, "inboxID": message }),
+                );
+                let prompts: Vec<String> =
+                    serde_json::from_value(session["prompts"].clone()).unwrap_or_default();
+                let all: Vec<&String> = prompts.iter().chain([&text]).collect();
+                session["prompts"] = json!(all);
+                push(
+                    session,
+                    json!({ "id": message, "type": "user", "text": text, "time": { "created": now() } }),
+                );
+                (session["model"].clone(), prompts)
+            });
+            let Some((model, prompts)) = taken else {
                 break;
             };
-            self.emit(
-                "session.inbox.delivered",
-                json!({ "sessionID": id, "inboxID": message }),
-            );
-            let model = session["model"].clone();
-            let prompts: Vec<String> =
-                serde_json::from_value(session["prompts"].clone()).unwrap_or_default();
             let reply = format!(
                 "model={} earlier=[{}]",
                 model["id"].as_str().unwrap_or("default"),
                 prompts.join(" | ")
             );
-            let mut all = prompts;
-            all.push(text.clone());
-            session["prompts"] = json!(all);
-            push(
-                &mut session,
-                json!({ "id": message, "type": "user", "text": text, "time": { "created": now() } }),
-            );
-            self.save(id, &session);
             let failure = control.fail.clone().or_else(|| self.unknown_model(&model));
             if let Some(failure) = failure {
                 let error = json!({ "type": "provider.unknown", "message": failure });
@@ -489,13 +485,10 @@ impl Stub {
             self.emit("session.text.ended", json!({ "sessionID": id, "assistantMessageID": assistant, "ordinal": 0, "text": reply }));
             self.emit("session.step.ended", json!({ "sessionID": id, "assistantMessageID": assistant, "finish": "stop",
                 "cost": 0.0, "tokens": { "input": 10, "output": 5, "reasoning": 0, "cache": { "read": 0, "write": 0 } } }));
-            if let Some(mut session) = self.load(id) {
-                push(
-                    &mut session,
-                    json!({ "id": assistant, "type": "assistant", "agent": "build", "content": content, "time": { "created": now() } }),
-                );
-                self.save(id, &session);
-            }
+            self.edit(id, |session| push(
+                session,
+                json!({ "id": assistant, "type": "assistant", "agent": "build", "content": content, "time": { "created": now() } }),
+            ));
         }
         self.end(id, "succeeded", json!({ "sessionID": id }));
         if control.subagent {
@@ -715,13 +708,10 @@ impl Stub {
     }
 
     fn end(&self, id: &str, outcome: &str, event: Value) {
-        if let Some(mut session) = self.load(id) {
-            push(
-                &mut session,
-                json!({ "id": format!("msg_stub{}", self.next()), "type": "idle", "outcome": outcome, "time": { "created": now() } }),
-            );
-            self.save(id, &session);
-        }
+        self.edit(id, |session| push(
+            session,
+            json!({ "id": format!("msg_stub{}", self.next()), "type": "idle", "outcome": outcome, "time": { "created": now() } }),
+        ));
         {
             let mut live = self.live.lock().unwrap();
             if let Some(l) = live.get_mut(id) {
@@ -800,9 +790,18 @@ impl Stub {
             .unwrap_or_default()
     }
 
-    fn save_credentials(&self, all: &[Value]) {
-        std::fs::write(self.root.join("credentials.json"), json!(all).to_string())
-            .expect("save credentials");
+    fn edit_credentials(&self, edit: impl FnOnce(&mut Vec<Value>)) {
+        let _lock = self.lock().expect("lock the store");
+        let mut all = self.credentials();
+        edit(&mut all);
+        replace(&self.root.join("credentials.json"), &json!(all));
+    }
+
+    // WHY: a file lock, not a mutex: a retired server keeps its sessions while its replacement serves the same store.
+    fn lock(&self) -> std::io::Result<File> {
+        let lock = File::create(self.root.join("store.lock"))?;
+        lock.lock()?;
+        Ok(lock)
     }
 
     fn file(&self, id: &str) -> PathBuf {
@@ -813,8 +812,12 @@ impl Stub {
         serde_json::from_slice(&std::fs::read(self.file(id)).ok()?).ok()
     }
 
-    fn save(&self, id: &str, session: &Value) {
-        std::fs::write(self.file(id), session.to_string()).expect("save a session");
+    fn edit<T>(&self, id: &str, edit: impl FnOnce(&mut Value) -> T) -> Option<T> {
+        let _lock = self.lock().ok()?;
+        let mut session = self.load(id)?;
+        let edited = edit(&mut session);
+        replace(&self.file(id), &session);
+        Some(edited)
     }
 }
 
@@ -836,6 +839,13 @@ struct Control {
     late_ask: bool,
     fail: Option<String>,
     cut: Option<String>,
+}
+
+// WHY: reads take no lock, so each must find the old file or the new one, never a half-written one.
+fn replace(path: &Path, value: &Value) {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, value.to_string()).expect("write the store");
+    std::fs::rename(&tmp, path).expect("replace the store");
 }
 
 fn stub_integration() -> Value {
