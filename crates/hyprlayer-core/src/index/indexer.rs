@@ -9,6 +9,7 @@ use xxhash_rust::xxh3::xxh3_64;
 
 use super::roots::ThoughtsRoot;
 use super::search;
+use super::spelling::Spellings;
 use crate::agent::Harness;
 use crate::docs::excerpt::excerpt;
 use crate::docs::frontmatter::{self, Frontmatter};
@@ -140,6 +141,7 @@ type Records = HashMap<String, Arc<DocRecord>>;
 #[derive(Debug, Default)]
 pub struct ThoughtsIndex {
     pub(super) records: RwLock<Records>,
+    roots: RwLock<Vec<PathBuf>>,
     changed_mid_scan: Mutex<Option<HashSet<PathBuf>>>,
     scan_lock: Mutex<()>,
 }
@@ -185,26 +187,39 @@ impl Scan<'_> {
     }
 
     fn reread(&mut self, changed: &HashSet<PathBuf>) {
-        let respelled: Vec<&PathBuf> = changed.iter().filter(|path| is_respelled(path)).collect();
-        let present = |path: &Path| !respelled.iter().any(|old| path.starts_with(old));
-        let (files, others): (Vec<&PathBuf>, Vec<&PathBuf>) = changed
-            .iter()
-            .partition(|path| path.is_file() && present(path));
-        if !others.is_empty() {
-            let others: HashSet<&Path> = others.iter().map(|path| path.as_path()).collect();
-            self.records
-                .retain(|id, _| !Path::new(id).ancestors().any(|a| others.contains(a)));
-        }
+        let mut spellings = Spellings::default();
+        let mut cleared: HashSet<PathBuf> = HashSet::new();
+        let mut found: Vec<(&ThoughtsRoot, PathBuf, bool)> = Vec::new();
         let roots = self.roots;
         for root in roots {
-            for file in files.iter().filter(|path| path.starts_with(&root.root)) {
-                self.read(root, file);
+            for path in changed.iter().filter(|path| path.starts_with(&root.root)) {
+                let on_disk = spellings.on_disk(&root.root, path).and_then(|real| {
+                    std::fs::metadata(&real)
+                        .ok()
+                        .filter(|meta| meta.is_file() || meta.is_dir())
+                        .map(|meta| (real, meta.is_dir()))
+                });
+                match &on_disk {
+                    Some((real, false)) if real == path => {}
+                    Some((real, true)) => {
+                        cleared.extend([path.clone(), real.clone()]);
+                    }
+                    _ => {
+                        cleared.insert(path.clone());
+                    }
+                }
+                found.extend(on_disk.map(|(real, is_dir)| (root, real, is_dir)));
             }
-            for dir in others
-                .iter()
-                .filter(|path| path.starts_with(&root.root) && path.is_dir() && present(path))
-            {
-                self.walk(root, dir);
+        }
+        if !cleared.is_empty() {
+            self.records
+                .retain(|id, _| !Path::new(id).ancestors().any(|a| cleared.contains(a)));
+        }
+        for (root, path, is_dir) in found {
+            if is_dir {
+                self.walk(root, &path);
+            } else {
+                self.read(root, &path);
             }
         }
     }
@@ -233,6 +248,8 @@ impl ThoughtsIndex {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         *self.changed_mid_scan() = Some(HashSet::new());
+        *self.roots.write().expect("index lock poisoned") =
+            roots.iter().map(|root| root.root.clone()).collect();
 
         let mut scan = Scan {
             roots,
@@ -270,7 +287,13 @@ impl ThoughtsIndex {
         let indexed = map.len() as u32;
         drop(map);
         // WHY: the debouncer drops both events of a doc created and deleted within one window.
-        self.remove_missing();
+        self.remove_missing(
+            &roots
+                .iter()
+                .map(|root| root.root.as_path())
+                .collect::<Vec<_>>(),
+            None,
+        );
         ScanStats {
             indexed,
             ..scan.stats
@@ -278,6 +301,13 @@ impl ThoughtsIndex {
     }
 
     pub fn upsert_path(&self, root: &ThoughtsRoot, abs: &Path) -> Option<String> {
+        Self::classify(root, abs)?;
+        self.note_changed([abs]);
+        let spelled = Spellings::default().on_disk(&root.root, abs)?;
+        self.upsert_spelled(root, &spelled)
+    }
+
+    pub(super) fn upsert_spelled(&self, root: &ThoughtsRoot, abs: &Path) -> Option<String> {
         let parts = Self::classify(root, abs)?;
         self.note_changed([abs]);
         let id = abs.to_string_lossy().into_owned();
@@ -320,7 +350,7 @@ impl ThoughtsIndex {
         doc_walk(dir)
             .filter_map(Result::ok)
             .filter(|e| e.file_type().is_file())
-            .filter_map(|e| self.upsert_path(root, e.path()))
+            .filter_map(|e| self.upsert_spelled(root, e.path()))
             .collect()
     }
 
@@ -334,14 +364,24 @@ impl ThoughtsIndex {
             .map(|_| id)
     }
 
-    pub(crate) fn remove_missing(&self) -> Vec<String> {
+    pub(crate) fn remove_missing(
+        &self,
+        roots: &[&Path],
+        within: Option<&[PathBuf]>,
+    ) -> Vec<String> {
         let ids: Vec<String> = {
             let map = self.records.read().expect("index lock poisoned");
-            map.keys().cloned().collect()
+            map.keys()
+                .filter(|id| {
+                    within.is_none_or(|dirs| dirs.iter().any(|d| Path::new(id).starts_with(d)))
+                })
+                .cloned()
+                .collect()
         };
+        let mut spellings = Spellings::default();
         let missing: Vec<String> = ids
             .into_iter()
-            .filter(|id| !Path::new(id).exists())
+            .filter(|id| !spellings.is_current(roots, Path::new(id)))
             .collect();
         if missing.is_empty() {
             return missing;
@@ -478,16 +518,24 @@ impl ThoughtsIndex {
     }
 
     pub fn resolve_id(&self, id: &str) -> Option<String> {
-        {
+        let indexed = |path: &Path| {
+            let id = path.to_string_lossy();
             let map = self.records.read().expect("index lock poisoned");
-            if map.contains_key(id) {
-                return Some(id.to_string());
-            }
-        }
-        let canonical = dunce::canonicalize(id).ok()?;
-        let canonical = canonical.to_string_lossy().into_owned();
-        let map = self.records.read().expect("index lock poisoned");
-        map.contains_key(&canonical).then_some(canonical)
+            map.contains_key(id.as_ref()).then(|| id.into_owned())
+        };
+        let path = Path::new(id);
+        indexed(path)
+            .or_else(|| self.spelled(path).and_then(|spelled| indexed(&spelled)))
+            .or_else(|| dunce::canonicalize(path).ok().and_then(|c| indexed(&c)))
+    }
+
+    fn spelled(&self, path: &Path) -> Option<PathBuf> {
+        let roots = self.roots.read().expect("index lock poisoned");
+        let root = roots
+            .iter()
+            .filter(|root| path.starts_with(root))
+            .max_by_key(|root| root.components().count())?;
+        Spellings::default().on_disk(root, path)
     }
 
     pub fn classify(
@@ -529,7 +577,7 @@ impl ThoughtsIndex {
     }
 }
 
-fn is_ignored_component(name: &str) -> bool {
+pub(super) fn is_ignored_component(name: &str) -> bool {
     name.starts_with('.') || matches!(name, "searchable" | "_comments" | "node_modules")
 }
 
@@ -552,20 +600,6 @@ fn doc_walk(dir: &Path) -> impl Iterator<Item = walkdir::Result<walkdir::DirEntr
         .max_depth(MAX_SCAN_DEPTH)
         .into_iter()
         .filter_entry(|e| e.depth() == 0 || !is_ignored_component(&e.file_name().to_string_lossy()))
-}
-
-// WHY: where names ignore case, a path still resolves by its old spelling after a rename to another case.
-pub(super) fn is_respelled(path: &Path) -> bool {
-    let is_link = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink());
-    let on_disk = std::fs::canonicalize(path).ok();
-    on_disk
-        .as_deref()
-        .and_then(Path::file_name)
-        .zip(path.file_name())
-        .map(|(now, was)| (now.to_string_lossy(), was.to_string_lossy()))
-        .is_some_and(|(now, was)| {
-            !is_link && now != was && now.to_lowercase() == was.to_lowercase()
-        })
 }
 
 fn read_doc(abs: &Path) -> Option<(std::fs::Metadata, Vec<u8>)> {

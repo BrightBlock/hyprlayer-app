@@ -611,6 +611,47 @@
       "guards": [
         {
           "evidence": {
+            "listedOnce": true,
+            "settled": true
+          },
+          "guard": "a folder deleted and created again in another case, as git applies it, is listed once",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "current": true
+          },
+          "guard": "a doc saved over through another case of its name shows its new content",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "listedOnce": true
+          },
+          "guard": "a symlinked doc or folder renamed only by case is listed once",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "listedOnce": true
+          },
+          "guard": "a doc the app creates in a folder whose case changed is listed once, as on disk",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "gone": true
+          },
+          "guard": "a doc deleted through another case of its name is gone",
+          "ok": true
+        }
+      ],
+      "step": "a case-only rename however it lands lists each doc once, as on disk"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "exit": 0,
             "listening": false
           },
