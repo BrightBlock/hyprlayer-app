@@ -1431,8 +1431,6 @@ pub(super) fn observe_pty(state: PtyAgentState) -> Observed {
     }
 }
 
-/// Whether a paste now would land as a message, rather than answer the agent's prompt or send a
-/// person's draft.
 fn paste_check(agents: &PtyAgents, terminal_id: &str) -> Paste {
     let Some(now) = agents.snapshot(terminal_id) else {
         return Paste::Refused("that agent is no longer running");
@@ -1464,12 +1462,10 @@ fn refusal(check: Paste) -> Option<&'static str> {
     }
 }
 
-/// Why a paste now would not land as a message; `None` when it may go.
 pub(super) fn paste_refusal(agents: &PtyAgents, terminal_id: &str) -> Option<&'static str> {
     refusal(paste_check(agents, terminal_id))
 }
 
-/// `paste_refusal` once the screen shows the input box or a prompt, within `SCREEN_WAIT`.
 async fn painted_refusal(agents: &PtyAgents, terminal_id: &str) -> Option<&'static str> {
     let deadline = Instant::now() + SCREEN_WAIT;
     loop {
@@ -1608,8 +1604,7 @@ async fn submit(agents: &PtyAgents, terminal_id: &str, pty: &PtySession) -> Resu
     Ok(())
 }
 
-/// Whether an Enter now would send the paste rather than answer a prompt that opened since; `None`
-/// while the screen shows neither.
+// WHY: mid-repaint the screen shows neither the box nor a prompt, so `None` waits for the next read.
 fn submittable(agents: &PtyAgents, terminal_id: &str, pty: &PtySession) -> Option<bool> {
     let Some(now) = agents.snapshot(terminal_id) else {
         return Some(false);

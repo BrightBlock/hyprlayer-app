@@ -2,7 +2,7 @@
 //! attached from the desktop in a `TestAppContext`. After every step the grid's painted text must
 //! equal the `FrameScreen` it paints. Then the scripts dock (`ScriptDock.tsx`). Needs
 //! `--features gpui`.
-#![cfg(unix)] // windows: types POSIX shell commands into a ConPTY terminal, which runs the Windows shell
+#![cfg(unix)] // windows: in a Dec 22 port attempt its kitty and modifyOtherKeys keys, bracketed-paste and Escape probes read nothing back through ConPTY, and it checks its shells exited with `ps`
 
 use std::time::{Duration, Instant};
 

@@ -973,16 +973,14 @@ pub(super) fn composing(rows: &[String]) -> bool {
             .any(|w| is_rule(&w[0]) && w[1].starts_with('❯'))
 }
 
-/// What a paste would do now.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Paste {
     Lands,
     Refused(&'static str),
-    /// Neither the input box nor a prompt: a read mid-repaint, which a moment later shows one.
+    // WHY: a read mid-repaint shows neither the input box nor a prompt; a moment later it shows one.
     Unpainted,
 }
 
-/// Whether a paste into claude's input box would land as a message.
 pub(super) fn paste_check(screen: &Screen) -> Paste {
     let Some((rows, bright)) = screen.rows_and_bright() else {
         return Paste::Refused("the agent's screen can't be read");

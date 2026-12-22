@@ -136,7 +136,6 @@ fn menu_kind(text: &str) -> Seen {
         .unwrap_or(Seen::Choice)
 }
 
-/// Whether a paste now would land as a message of its own.
 pub(super) fn paste_check(rows: &[String]) -> Paste {
     match classify(rows) {
         Some(Seen::Ready | Seen::Interrupted | Seen::Working) => Paste::Lands,

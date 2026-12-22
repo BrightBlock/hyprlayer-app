@@ -4,7 +4,6 @@
 //! Desktops that announce `size_owner` keep the size with its owner until another takes it,
 //! and a desktop from before them still takes it by typing.
 //! Desktops that render frames are `shared_terminal_screen`'s.
-#![cfg(unix)] // windows: types POSIX shell commands into a ConPTY terminal, which runs the Windows shell
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,10 +25,22 @@ const TAKER: Features = Features {
 const SETTLE: Duration = Duration::from_millis(1000);
 /// Prints the pty's size on every resize, and on each line typed draws a picker
 /// with a 105-column line, then erases it two rows up and redraws, as a TUI does.
-const SHELL: &str = "trap 'echo \"SIZE $(stty size)\"' WINCH; \
+const SHELL: &str = match cfg!(windows) {
+    true => {
+        "$e = [char]27; $last = ''; $n = 0; 'READY'; while ($true) { \
+        $s = '{0} {1}' -f [Console]::WindowHeight, [Console]::WindowWidth; \
+        if ($last -and $s -ne $last) { $n++; 'SIZE ' + $s + ' #' + $n }; $last = $s; \
+        while ([Console]::KeyAvailable) { if ([Console]::ReadKey($true).Key -eq 'Enter') { \
+        'PICK ' + ('0' * 100); 'footer'; [Console]::Write($e + '[2A' + $e + '[JPICKED' + [char]10) } }; \
+        Start-Sleep -Milliseconds 50 }"
+    }
+    false => {
+        "n=0; trap 'n=$((n + 1)); echo \"SIZE $(stty size) #$n\"' WINCH; \
     (while read -r line; do printf 'PICK %s\\nfooter\\n' \"$(printf '%0100d' 0)\"; \
     printf '\\033[2A\\033[JPICKED\\n'; done) </dev/tty & \
-    echo READY; while :; do sleep 0.05; done";
+    echo READY; while :; do sleep 0.05; done"
+    }
+};
 
 /// What xterm answers a program's queries with: status, cursor, DA1/DA2, DECRQM, colours, focus.
 const REPLIES: &[&str] = &[
@@ -361,7 +372,19 @@ async fn shared_terminal_size() {
         .expect("focus the first desktop");
     let returned = a.wait_for_size([120, 40]).await
         && b.wait_for_size([120, 40]).await
-        && eventually(WAIT, || a.text().matches("SIZE 40 120").count() == 2).await;
+        && eventually(WAIT, || {
+            last_print(&a.text(), "SIZE 40 120") > last_print(&a.text(), "SIZE 20 90")
+        })
+        .await;
+    j.note(
+        "sizes_printed",
+        json!(
+            a.text()
+                .lines()
+                .filter(|l| l.contains("SIZE"))
+                .collect::<Vec<_>>()
+        ),
+    );
     j.guard(
         "and focusing back returns it",
         returned,
@@ -484,4 +507,18 @@ async fn shared_terminal_size() {
 
     let _ = c.terminal_close(owned).await;
     j.finish();
+}
+
+// WHY: ConPTY repaints the screen on a resize, re-emitting older prints; the numbering tells them apart.
+fn last_print(text: &str, size: &str) -> u32 {
+    text.match_indices(&format!("{size} #"))
+        .filter_map(|(at, m)| {
+            let digits: String = text[at + m.len()..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            digits.parse().ok()
+        })
+        .max()
+        .unwrap_or(0)
 }
