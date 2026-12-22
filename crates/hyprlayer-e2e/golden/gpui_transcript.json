@@ -93,8 +93,7 @@
       "guards": [
         {
           "evidence": {
-            "expected": 287.0,
-            "height": 287.0
+            "offBy": 0.0
           },
           "guard": "a row of h1-h4, each over a one-line paragraph, matches expected markdown layout height",
           "ok": true

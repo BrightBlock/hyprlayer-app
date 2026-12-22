@@ -1,5 +1,3 @@
-#![cfg(unix)] // windows: hits nextest's 300 s limit on Windows in the Dec 20 audit, stuck or slow undiagnosed
-
 use std::time::Duration;
 
 use hyprlayer_core::{Harness, Stage};
@@ -125,9 +123,17 @@ fn gpui_session_images() {
         .iter()
         .enumerate()
         .map(|(n, reply)| {
-            format!(
-                r#"{{"type":"assistant","message":{{"id":"msg_shot_{n}","role":"assistant","content":[{{"type":"text","text":"{reply}"}}]}},"session_id":"{{sid}}"}}"#
-            ) + "\n"
+            json!({
+                "type": "assistant",
+                "message": {
+                    "id": format!("msg_shot_{n}"),
+                    "role": "assistant",
+                    "content": [{ "type": "text", "text": reply }],
+                },
+                "session_id": "{sid}",
+            })
+            .to_string()
+                + "\n"
         })
         .collect();
     goal_stub::control(&sandbox, "script", &script);

@@ -183,7 +183,7 @@ fn graphql(dir: &Path, args: &[String]) -> Reply {
     }
     let key = key(branch);
     let oid = head_oid(branch);
-    let suffix = format!(":{key}.json");
+    let suffix = format!("~{key}.json");
     let own = dir.join(format!("{key}.json"));
     let nodes: Vec<String> = std::iter::once(own)
         .chain(state_files(dir).into_iter().filter(|p| {
