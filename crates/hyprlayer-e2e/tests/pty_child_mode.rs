@@ -4,7 +4,6 @@
 //!
 //! The caller is `goal_stub`'s claude stand-in driven through `hyprlayer-server mcp`; its PTY
 //! child is `agent_stub`'s PTY claude.
-#![cfg(unix)] // windows: not yet ported: its PTY stub agents are `#!/bin/sh` scripts
 
 use std::collections::BTreeMap;
 use std::time::Duration;

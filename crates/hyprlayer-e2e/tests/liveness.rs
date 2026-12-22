@@ -1,7 +1,6 @@
 //! A link that goes silent without closing is noticed on both ends within
 //! `NOTICED_WITHIN`, while an idle link, a slow and busy one, and a client
 //! from before the heartbeat all stay connected past that deadline.
-#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -87,10 +86,9 @@ where
 }
 
 async fn phone(socket: &Path) -> (Arc<RpcClient>, Arc<Link>) {
-    let unix = tokio::net::UnixStream::connect(socket)
+    let (srv_rd, srv_wr) = hyprlayer_e2e::wire::connect_split(socket)
         .await
         .expect("connect to the sandbox socket");
-    let (srv_rd, srv_wr) = unix.into_split();
     let (client_end, proxy_end) = tokio::io::duplex(64 * 1024);
     let (cli_rd, cli_wr) = tokio::io::split(proxy_end);
     let link = Arc::new(Link::default());
@@ -194,17 +192,16 @@ fn secs(d: Duration) -> f64 {
 
 /// A client from before the heartbeat: a bare hello, then raw requests, read by a task that only drains.
 struct OldClient {
-    writer: tokio::net::unix::OwnedWriteHalf,
+    writer: hyprlayer_e2e::wire::WriteHalf,
     answered: Arc<AtomicU64>,
     closed: Arc<AtomicBool>,
 }
 
 impl OldClient {
     async fn connect(socket: &Path) -> Self {
-        let unix = tokio::net::UnixStream::connect(socket)
+        let (mut rd, mut writer) = hyprlayer_e2e::wire::connect_split(socket)
             .await
             .expect("connect to the sandbox socket");
-        let (mut rd, mut writer) = unix.into_split();
         let hello = json!({ "hello": { "protocol_version": PROTOCOL_VERSION } }).to_string();
         writer
             .write_all(&encode_control(&hello))

@@ -1319,6 +1319,7 @@ async fn shared_terminal_flood() {
     j.finish();
 }
 
+// windows: reads the server's memory and CPU from `/proc`, which only Linux has
 #[cfg(target_os = "linux")]
 mod baseline {
     use super::*;

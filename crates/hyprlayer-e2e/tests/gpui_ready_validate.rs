@@ -3,7 +3,6 @@
 //! a new agent, issues, Fix all (and its failed send), Accept, Skip and the subagent run, the validate tab's mapping,
 //! the plan's coverage, Files grouped by plan task, and Ship's busy state. Needs
 //! `--features gpui`.
-#![cfg(unix)] // windows: the stub's checks are POSIX shell
 
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;

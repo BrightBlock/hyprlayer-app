@@ -4,7 +4,7 @@
 //! guardrails, an unhooked TUI for a non-bypass caller, or the setting off keeps a session.
 //!
 //! The lead is `goal_stub`'s claude stand-in and the engine `agent_stub`'s PTY claude.
-#![cfg(unix)] // windows: not yet ported: its PTY stub agents are `#!/bin/sh` scripts, and it links and probes with Unix calls
+#![cfg(unix)] // windows: links archived-contexts with `std::os::unix::fs::symlink` and probes the volume with Unix `MetadataExt` and `hdiutil`
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

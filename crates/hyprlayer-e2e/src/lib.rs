@@ -20,6 +20,7 @@ mod sandbox;
 mod server;
 mod terminal;
 pub mod windows_cli;
+pub mod wire;
 
 use std::collections::BTreeSet;
 

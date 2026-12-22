@@ -2,7 +2,7 @@
 //! subagent that runs until its task ends, the user message toolbar, and an Edit's diff on hover.
 //! A turn replays `fixtures/transcript-showcase.jsonl` through `goal_stub`'s `script`. Needs
 //! `--features gpui`.
-#![cfg(unix)] // windows: not yet ported
+#![cfg(unix)] // windows: undiagnosed failure on Windows in the Dec 20 audit
 
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};

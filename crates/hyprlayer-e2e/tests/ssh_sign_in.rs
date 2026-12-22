@@ -1,7 +1,7 @@
 //! Signing in to a host the way the desktop does: the real `ssh`, a
 //! password-only sshd on an x86_64 Linux host, the e2e-askpass helper bin,
 //! and the relay. A responder stands in for the window.
-#![cfg(unix)]
+#![cfg(unix)] // windows: needs ssh, a password-only sshd in a Docker Linux host, and an askpass ssh can run
 
 use std::collections::HashSet;
 use std::io::Write;

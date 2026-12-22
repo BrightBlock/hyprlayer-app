@@ -1,6 +1,6 @@
 //! ADR-0009's promise: terminals outlive the client that opened them, and the
 //! profile's state outlives the server process.
-#![cfg(unix)] // windows: not yet ported: drives /bin/sh in a PTY over a raw Unix socket
+#![cfg(unix)] // windows: types POSIX shell commands into a ConPTY terminal, which runs the Windows shell
 
 use std::path::PathBuf;
 use std::time::Duration;

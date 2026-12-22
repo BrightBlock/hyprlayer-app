@@ -1,10 +1,7 @@
 //! Two devices on one server, each watching a worktree: each hears the
 //! workstream it watches and nothing else, a shared watch survives one device
 //! moving off it, and a device leaving releases only its own watches.
-#![cfg(unix)] // windows: not yet ported: drops a raw Unix socket connection
 
-use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,7 +26,7 @@ async fn worktree_watch_per_connection() {
     let server = Server::start(&sandbox).await;
     let desktop = server.client();
     let mut desktop_rx = desktop.take_events().expect("the desktop's runtime events");
-    let (phone, phone_socket) = killable(server.socket()).await;
+    let (phone, phone_link) = killable(server.socket()).await;
     let mut phone_rx = phone.take_events().expect("the phone's runtime events");
 
     let project = onboard_and_import(&mut j, &desktop, &sandbox, &repo).await;
@@ -103,9 +100,7 @@ async fn worktree_watch_per_connection() {
     let released = format!("worktree watch on {b}: released");
     let releases = || sandbox.server_log().matches(&released).count();
     let before = releases();
-    phone_socket
-        .shutdown(Shutdown::Both)
-        .expect("close the phone's socket");
+    phone_link.abort();
     let phone_gone =
         tokio::time::timeout(HEARD, async { while phone_rx.recv().await.is_some() {} })
             .await
@@ -242,11 +237,14 @@ fn touch(worktree: &str, name: &str) {
 }
 
 /// A connection the test can drop from under its client, the way a phone loses its link.
-async fn killable(socket: &Path) -> (Arc<RpcClient>, UnixStream) {
-    let stream = UnixStream::connect(socket).expect("connect to the sandbox socket");
-    let kill = stream.try_clone().expect("clone the socket");
-    stream.set_nonblocking(true).expect("nonblocking socket");
-    let stream = tokio::net::UnixStream::from_std(stream).expect("register the socket");
-    let client = RpcClient::connect(stream).await.expect("handshake");
-    (client, kill)
+async fn killable(socket: &Path) -> (Arc<RpcClient>, tokio::task::JoinHandle<()>) {
+    let mut server = hyprlayer_e2e::wire::connect(socket)
+        .await
+        .expect("connect to the sandbox socket");
+    let (client_end, mut proxy_end) = tokio::io::duplex(64 * 1024);
+    let link = tokio::spawn(async move {
+        let _ = tokio::io::copy_bidirectional(&mut proxy_end, &mut server).await;
+    });
+    let client = RpcClient::connect(client_end).await.expect("handshake");
+    (client, link)
 }

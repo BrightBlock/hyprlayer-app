@@ -3,7 +3,6 @@
 //! opens a terminal agent, whose model and effort the status bar's shared cluster drives. Against
 //! `goal_stub`'s claude, and `agent_stub`'s TUI claude for the terminal agent's model and effort.
 //! Needs `--features gpui`.
-#![cfg(unix)] // windows: the terminal step's PTY echo is a Unix tty's
 
 use std::path::Path;
 use std::time::{Duration, Instant};

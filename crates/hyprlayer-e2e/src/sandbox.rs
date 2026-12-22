@@ -173,7 +173,7 @@ impl Sandbox {
         pins.insert("git".into(), json!(self.git));
         pins.insert("hyprlayer".into(), json!(self.hyprlayer));
         for name in ABSENT {
-            pins.insert(name.into(), json!(self.root.join("absent").join(name)));
+            pins.insert(name.into(), json!(self.absent(name)));
         }
         let settings = json!({ "binaryOverrides": pins });
         std::fs::write(
@@ -352,11 +352,14 @@ impl Sandbox {
         let shell = self.sh();
         let shim = crate::journey::target_and_profile().1.join("sh_stub.exe");
         let staged = script.with_extension("exe");
-        std::fs::hard_link(&shim, &staged)
-            .or_else(|_| hyprlayer_core::process::copy_executable(&shim, &staged))
-            .unwrap_or_else(|e| panic!("stage the sh shim {}: {e}", shim.display()));
         std::fs::write(script.with_extension("shell"), shell.display().to_string())
             .expect("write the shim's .shell file");
+        // WHY: a restaged stub may still be running, and Windows refuses to replace a running exe.
+        if !staged.is_file() {
+            std::fs::hard_link(&shim, &staged)
+                .or_else(|_| hyprlayer_core::process::copy_executable(&shim, &staged))
+                .unwrap_or_else(|e| panic!("stage the sh shim {}: {e}", shim.display()));
+        }
         staged
     }
 
@@ -380,8 +383,20 @@ impl Sandbox {
         assert!(ABSENT.contains(&name), "{name} is not pinned absent");
         let path = self.root.join("absent").join(name);
         std::fs::create_dir_all(path.parent().expect("absent dir")).expect("create the absent dir");
-        hyprlayer_core::process::write_executable(&path, script).expect("write an installed tool");
-        path
+        let run = self.write_script(&path, script);
+        assert_eq!(
+            run,
+            self.absent(name),
+            "{name}'s stub is where its pin points"
+        );
+        run
+    }
+
+    // WHY: on Windows the pin names the shim `write_script` stages, so an install lands where it points.
+    fn absent(&self, name: &str) -> PathBuf {
+        self.root
+            .join("absent")
+            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
     }
 
     /// Lets one of the `ABSENT` pins reach a real binary on the host. Only a
