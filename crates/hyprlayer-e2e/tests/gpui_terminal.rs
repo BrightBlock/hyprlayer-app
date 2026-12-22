@@ -2,7 +2,7 @@
 //! attached from the desktop in a `TestAppContext`. After every step the grid's painted text must
 //! equal the `FrameScreen` it paints. Then the scripts dock (`ScriptDock.tsx`). Needs
 //! `--features gpui`.
-#![cfg(unix)] // windows: in a Dec 22 port attempt its kitty and modifyOtherKeys keys, bracketed-paste and Escape probes read nothing back through ConPTY, and it checks its shells exited with `ps`
+#![cfg(unix)] // windows: types POSIX shell (`cat -v`, Ctrl+D) into its PowerShell terminal, checks its shells exited with `ps`, and in a Dec 22 port attempt its kitty-keys, bracketed-paste and file-drop probes read nothing back, cause undiagnosed
 
 use std::time::{Duration, Instant};
 

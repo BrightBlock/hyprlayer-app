@@ -3,7 +3,7 @@
 //! (`hyprlayer-client`). Every case compares their screens cell by cell. A raw tap, which renders
 //! and answers nothing, feeds a libghostty model the bytes the program wrote; frame desktops C and
 //! D must show what that model holds, cells, wraps, history and key modes, exactly.
-#![cfg(unix)] // windows: under ConPTY the program heard none of the desktop's theme replies or Ctrl+F3 and the grids diverged after a resize (Dec 22 port), and frames are timed with libc's thread CPU clock
+#![cfg(unix)] // windows: in a Dec 22 port attempt the program heard none of the desktop's theme replies or Ctrl+F3, the grids diverged after a resize, and the flood test's stub exited at once, cause undiagnosed; it also times frames with libc's thread CPU clock
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
