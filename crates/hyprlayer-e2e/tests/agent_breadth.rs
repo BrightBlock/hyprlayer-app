@@ -4,7 +4,6 @@
 //!
 //! The caller is `goal_stub`'s claude stand-in driven through `hyprlayer-server mcp`; its PTY
 //! children are `agent_stub`'s PTY claude. Nothing here covers the real binaries.
-#![cfg(unix)] // windows: agent control refuses a PTY stub's messages with "the agent is showing a prompt" when none is open (ConPTY screen reading or the sh shim; left to the terminal and PTY work)
 
 use std::path::Path;
 use std::time::Duration;
