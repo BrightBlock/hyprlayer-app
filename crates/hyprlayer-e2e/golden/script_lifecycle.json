@@ -112,6 +112,21 @@
       "guards": [
         {
           "evidence": {
+            "exit": 3,
+            "first": true,
+            "phase": "Failed",
+            "second": false
+          },
+          "guard": "the script fails with the command's exit code before the next command runs",
+          "ok": true
+        }
+      ],
+      "step": "a failing command stops the script"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "exit": 0,
             "listening": false
           },
