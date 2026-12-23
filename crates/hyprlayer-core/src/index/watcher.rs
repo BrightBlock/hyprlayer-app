@@ -9,8 +9,9 @@ use notify_debouncer_full::{
     DebounceEventResult, DebouncedEvent, Debouncer, RecommendedCache, new_debouncer,
 };
 
-use super::indexer::{ThoughtsIndex, is_respelled};
+use super::indexer::{ThoughtsIndex, is_ignored_component};
 use super::roots::{RootCanon, ThoughtsRoot, canon_roots, rebase_onto_roots};
+use super::spelling::{NAMES_IGNORE_CASE, Spellings};
 use crate::error::{CoreError, Result};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -448,37 +449,54 @@ fn handle_batch(
 
     let mut updated: Vec<String> = Vec::new();
     let mut removed: Vec<String> = Vec::new();
+    let mut spellings = Spellings::default();
+    let mut walked: HashSet<PathBuf> = HashSet::new();
+    let mut unmatched: HashSet<PathBuf> = HashSet::new();
     for path in paths {
         let Some((root, local)) = rebase_onto_roots(watched, &path) else {
             continue;
         };
-        let on_disk = std::fs::metadata(&local)
-            .ok()
-            .filter(|_| !(appeared.contains(&path) && is_respelled(&local)));
+        let on_disk = spellings
+            .on_disk(&root.root, &local)
+            .and_then(|spelled| std::fs::metadata(&spelled).ok().map(|meta| (spelled, meta)));
+        if on_disk
+            .as_ref()
+            .is_none_or(|(spelled, _)| *spelled != local)
+        {
+            let gone: Vec<String> = match index.remove_path(&local) {
+                Some(id) => vec![id],
+                None => index.remove_subtree(&local),
+            };
+            // WHY: an event can name another case of a doc's spelling, as a delete through it does.
+            if gone.is_empty() && NAMES_IGNORE_CASE && may_hold_docs(&root.root, &local) {
+                unmatched.insert(local.clone());
+            }
+            removed.extend(gone);
+        }
         match on_disk {
-            Some(meta) if meta.is_file() => {
-                if let Some(id) = index.upsert_path(root, &local) {
-                    updated.push(id);
-                }
+            Some((spelled, meta)) if meta.is_file() => {
+                updated.extend(index.upsert_spelled(root, &spelled));
             }
             // WHY: a directory renamed into place raises one event, for itself; and inotify watches a new one
             // only once its create is read, so files written in the meantime raise none.
-            Some(meta) if meta.is_dir() && appeared.contains(&path) => {
-                updated.extend(index.upsert_subtree(root, &local));
+            Some((spelled, meta))
+                if meta.is_dir()
+                    && (spelled != local || appeared.contains(&path))
+                    && walked.insert(spelled.clone()) =>
+            {
+                updated.extend(index.upsert_subtree(root, &spelled));
             }
-            Some(_) => {}
-            None => {
-                if let Some(id) = index.remove_path(&local) {
-                    removed.push(id);
-                } else {
-                    removed.extend(index.remove_subtree(&local));
-                }
-            }
+            _ => {}
         }
     }
 
-    if sweep_missing {
-        for id in index.remove_missing() {
+    if sweep_missing || !unmatched.is_empty() {
+        let roots: Vec<&Path> = watched.iter().map(|w| w.root.root.as_path()).collect();
+        let stale = match sweep_missing {
+            true => index.remove_missing(&roots),
+            false => index.remove_respelled(&roots, &unmatched),
+        };
+        for id in stale {
             if !removed.contains(&id) {
                 removed.push(id);
             }
@@ -491,6 +509,13 @@ fn handle_batch(
     if !removed.is_empty() {
         on_event(IndexEvent::Removed { ids: removed });
     }
+}
+
+fn may_hold_docs(root: &Path, path: &Path) -> bool {
+    path.strip_prefix(root).is_ok_and(|rel| {
+        rel.components()
+            .all(|c| !is_ignored_component(&c.as_os_str().to_string_lossy()))
+    })
 }
 
 pub(crate) fn notify_to_core(err: notify::Error) -> CoreError {

@@ -3272,6 +3272,7 @@ dependencies = [
  "git2",
  "globset",
  "hyprlayer-models",
+ "icu_normalizer",
  "image",
  "junction",
  "libc",
