@@ -250,6 +250,7 @@ impl ThoughtsIndex {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         *self.changed_mid_scan() = Some(HashSet::new());
+        self.listings.forget();
         *self.roots.write().expect("index lock poisoned") =
             roots.iter().map(|root| root.root.clone()).collect();
 
@@ -628,7 +629,11 @@ fn doc_walk(dir: &Path) -> impl Iterator<Item = walkdir::Result<(PathBuf, bool)>
         .follow_links(true)
         .max_depth(MAX_SCAN_DEPTH)
         .into_iter()
-        .filter_entry(|e| e.depth() == 0 || !is_ignored_component(&e.file_name().to_string_lossy()))
+        .filter_entry(|e| {
+            let name = e.file_name().to_string_lossy();
+            // WHY: Windows drops a trailing dot from a name in a plain path, so a doc under it would read its twin.
+            e.depth() == 0 || !(is_ignored_component(&name) || cfg!(windows) && name.ends_with('.'))
+        })
         .map(move |entry| {
             entry.map(|entry| {
                 let path = match entry.path().strip_prefix(&walked) {

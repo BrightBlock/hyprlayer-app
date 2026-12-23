@@ -1646,6 +1646,104 @@ async fn doc_round_trip() {
     );
     j.guard("a sweep keeps both", kept, json!({ "kept": kept }));
 
+    j.step("roots spelled with a trailing dot or a verbatim prefix list their docs");
+    let spelled_roots: Vec<(&str, PathBuf, PathBuf)> = [
+        ("twins", "{}"),
+        ("dotted", "{}."),
+        ("slash-verbatim", "//?/{}"),
+        ("mixed-verbatim", r"\\?/{}"),
+    ]
+    .into_iter()
+    .map(|(name, form)| {
+        let root = profile_root(&sandbox, name);
+        std::fs::write(root.join("doc.md"), note(name, "in a spelled root\n")).unwrap();
+        let shown = root.display().to_string();
+        let spelled = match (cfg!(windows), name) {
+            (false, _) => shown,
+            (true, "slash-verbatim") => form.replace("{}", &shown.replace('\\', "/")),
+            (true, _) => form.replace("{}", &shown),
+        };
+        (name, root, PathBuf::from(spelled))
+    })
+    .collect();
+    let (_, twins, spelled_twins) = &spelled_roots[0];
+    std::fs::create_dir_all(twins.join("dtwin")).unwrap();
+    std::fs::write(twins.join("dtwin/same.md"), note("Plain", "plain twin\n")).unwrap();
+    if cfg!(windows) {
+        let dotted_twin = verbatim(&twins.join("dtwin."));
+        std::fs::create_dir_all(&dotted_twin).unwrap();
+        for name in ["same.md", "only-dotted.md"] {
+            std::fs::write(
+                dotted_twin.join(name),
+                note("Dotted", "dotted twin, longer\n"),
+            )
+            .unwrap();
+        }
+    }
+    let mut with_spelled = sandbox.read_json(&config);
+    let profiles = with_spelled
+        .pointer_mut("/thoughts/profiles")
+        .and_then(Value::as_object_mut)
+        .expect("the config has profiles");
+    let as_json = |path: &Path| serde_json::to_string(&path.display().to_string()).unwrap();
+    let template = serde_json::to_string(&profiles["renamed"]).unwrap();
+    for (name, _, spelled) in &spelled_roots {
+        let profile = template.replace(&as_json(&bulk_root), &as_json(spelled));
+        assert_ne!(profile, template, "the renamed profile names the bulk root");
+        profiles.insert(
+            format!("spelled-{name}"),
+            serde_json::from_str(&profile).unwrap(),
+        );
+    }
+    let logged = sandbox.server_log().len();
+    std::fs::write(
+        &config,
+        serde_json::to_string_pretty(&with_spelled).unwrap(),
+    )
+    .unwrap();
+    let rescanned = eventually(Duration::from_secs(20), || async {
+        sandbox.server_log()[logged..].contains("across 6 roots")
+    })
+    .await;
+    assert!(rescanned, "the spelled roots were not scanned");
+    let mut listed_and_saved = serde_json::Map::new();
+    for (name, _, spelled) in &spelled_roots {
+        let id = spelled.join("doc.md").display().to_string();
+        let saved = match client.get_doc(id.clone()).await {
+            Ok(doc) => client
+                .save_doc_parts(id, "saved\n".into(), no_op_patch(), doc.mtime_ms)
+                .await
+                .is_ok(),
+            Err(_) => false,
+        };
+        listed_and_saved.insert(name.to_string(), saved.into());
+    }
+    let all_saved = listed_and_saved.values().all(|saved| saved == true);
+    j.guard(
+        "a doc in a root spelled with a trailing dot, or with a verbatim prefix in either separator, is listed and saves",
+        all_saved,
+        Value::Object(listed_and_saved),
+    );
+    let sizes = indexed_sizes(&client).await;
+    let under_dot = sizes
+        .keys()
+        .any(|path| path.starts_with(spelled_twins.join("dtwin.")));
+    let plain_kept = client
+        .get_doc(
+            spelled_twins
+                .join("dtwin")
+                .join("same.md")
+                .display()
+                .to_string(),
+        )
+        .await
+        .is_ok_and(|doc| doc.body.contains("plain twin"));
+    j.guard(
+        "a folder whose name ends in a dot is left out, and its plain twin keeps its own content",
+        !under_dot && plain_kept,
+        json!({ "leftOut": !under_dot, "plainKept": plain_kept }),
+    );
+
     j.step("shutdown");
     let stopped = server.shutdown(&client).await;
     j.guard(

@@ -678,6 +678,29 @@
       "guards": [
         {
           "evidence": {
+            "dotted": true,
+            "mixed-verbatim": true,
+            "slash-verbatim": true,
+            "twins": true
+          },
+          "guard": "a doc in a root spelled with a trailing dot, or with a verbatim prefix in either separator, is listed and saves",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "leftOut": true,
+            "plainKept": true
+          },
+          "guard": "a folder whose name ends in a dot is left out, and its plain twin keeps its own content",
+          "ok": true
+        }
+      ],
+      "step": "roots spelled with a trailing dot or a verbatim prefix list their docs"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "exit": 0,
             "listening": false
           },
