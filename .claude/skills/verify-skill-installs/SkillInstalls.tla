@@ -25,14 +25,17 @@ VARIABLES
   foreign,
   crashes, faults, damage,
   justDone,
-  committed, aside, purged, edited, repairOf
+  committed, aside, purged, edited, repairOf,
+  stuck, owed, lookalike
 
 vars == <<store, link, lock, storeJunk, linkJunk, pc, ver, idx, made, states,
           oldStore, swapped, tmpLink, owned0, foreign, crashes, faults, damage,
-          justDone, committed, aside, purged, edited, repairOf>>
+          justDone, committed, aside, purged, edited, repairOf, stuck, owed, lookalike>>
 (* committed: link paths the index tracks; aside: Windows stubs set aside by a swap recorded in the git dir;
    purged: committed links the person or Remove deleted; edited: committed stubs the person
-   changed ("mine"); repairOf: whose repair is running *)
+   changed ("mine"); repairOf: whose repair is running; stuck: this operation's sweep met a held
+   file and kept its records; owed: a launch skipped its repair while an operation held the mutex;
+   lookalike: a file of the person's beside the links named like a swap's leftover *)
 gitVars == <<committed, aside, purged, edited, repairOf>>
 opVars == <<pc, ver, idx, made, states, oldStore, swapped, tmpLink, owned0>>
 fsVars == <<store, link, lock, storeJunk, linkJunk>>
@@ -50,11 +53,19 @@ State(t) == StateIn(link, t)
 
 Owned(t) == State(t) \notin {"absent", "foreign"}
 
-(* repair::sweep: a stub a recorded swap set aside before its symlink moved in goes back if its
-   link path is free, and is dropped if not. It acts only on swaps recorded in the git dir, so no
-   file of the person's beside the links is ever taken for one. *)
+(* Layout::sweep_swaps: a stub a recorded swap set aside before its symlink moved in goes back if its
+   link path is free, and is dropped if not; every other recorded leftover beside the links goes. It
+   acts only on recorded swaps, so the person's lookalike file is never taken for one. A held file
+   (Windows) stops a put-back or a removal: that swap keeps its record and temp link, and the next
+   sweep tries again. j is the leftover count the sweep starts from. *)
 Unaside == [t \in Targets |-> IF t \in aside /\ link[t] = "none" THEN "text" ELSE link[t]]
 Unpurged == purged \ {t \in aside : link[t] = "none"}
+Sweep(j) ==
+  \/ /\ link' = Unaside /\ aside' = {} /\ purged' = Unpurged
+     /\ linkJunk' = 0 /\ stuck' = FALSE /\ UNCHANGED faults
+  \/ /\ aside # {} /\ faults < MaxFaults /\ faults' = faults + 1 /\ stuck' = TRUE
+     /\ \/ UNCHANGED <<link, aside, purged>> /\ linkJunk' = j
+        \/ link' = Unaside /\ aside' = {} /\ purged' = Unpurged /\ linkJunk' = j
 
 (* layout::link_skill: a symlink; on Windows the symlink may be refused and a marked copy
    of the store made (tmp beside, mark, rename: one step here) *)
@@ -75,6 +86,7 @@ Init ==
   /\ justDone = "none"
   /\ committed = {t \in Targets : link[t] = "text"}
   /\ aside = {} /\ purged = {} /\ edited = {} /\ repairOf = "launch"
+  /\ stuck = FALSE /\ owed = FALSE /\ lookalike = TRUE
 
 Finish(op) == /\ pc' = "idle" /\ justDone' = op
 
@@ -85,14 +97,14 @@ InstallStart(v) ==
   /\ pc = "idle"
   /\ ver' = v
   /\ justDone' = "none"
-  /\ link' = Unaside /\ aside' = {} /\ purged' = Unpurged
-  /\ IF \E t \in Targets : Unaside[t] # "none" \/ lock # "none"
+  /\ Sweep(linkJunk)
+  /\ IF \E t \in Targets : link'[t] # "none" \/ lock # "none"
      THEN pc' = "idle"
      ELSE pc' = "i_clear"
-  /\ storeJunk' = 0 /\ linkJunk' = 0
+  /\ storeJunk' = 0
   /\ made' = {} /\ swapped' = {} /\ tmpLink' = FALSE /\ idx' = 1
   /\ UNCHANGED <<store, lock, states, oldStore, owned0, foreign,
-                 crashes, faults, damage>>
+                 crashes, damage>>
   /\ UNCHANGED <<committed, edited, repairOf>>
 
 (* `if store_dir.exists() { remove_dir_all }`, then the tmp copy *)
@@ -124,13 +136,14 @@ InstallLink ==
                  tmpLink, owned0, foreign, crashes, faults, damage, justDone>>
   /\ UNCHANGED <<committed, aside, edited, repairOf>>
 
-(* lock::write, tmp + rename *)
+(* lock::write, tmp + rename, then the repair EndRepair runs *)
 InstallLock ==
   /\ pc = "i_lock"
   /\ lock' = ver
-  /\ Finish("install")
-  /\ UNCHANGED <<store, link, storeJunk, linkJunk, ver, idx, made, states,
+  /\ pc' = "p_tmp" /\ idx' = 1 /\ repairOf' = "install"
+  /\ UNCHANGED <<store, link, storeJunk, linkJunk, ver, made, states, justDone,
                  oldStore, swapped, tmpLink, owned0, foreign, crashes, faults, damage>>
+  /\ UNCHANGED <<committed, aside, purged, edited>>
 
 (* Undo::run *)
 InstallUndo ==
@@ -159,15 +172,14 @@ ReplaceStart(v) ==
   /\ UNCHANGED <<store, link, lock, linkJunk, states, oldStore, owned0, foreign,
                  crashes, faults, damage>>
 
-(* sweep_leftovers beside the links, then the link states by the old lock *)
+(* sweep_swaps (SkillService::install, before install::commit), then the link states by the old lock *)
 ReplaceSweep ==
   /\ pc = "r_sweep"
-  /\ linkJunk' = 0
-  /\ link' = Unaside /\ aside' = {} /\ purged' = Unpurged
-  /\ states' = [t \in Targets |-> StateIn(Unaside, t)]
+  /\ Sweep(linkJunk)
+  /\ states' = [t \in Targets |-> StateIn(link', t)]
   /\ pc' = "r_aside"
   /\ UNCHANGED <<store, lock, storeJunk, ver, idx, made, oldStore, swapped,
-                 tmpLink, owned0, foreign, crashes, faults, damage, justDone>>
+                 tmpLink, owned0, foreign, crashes, damage, justDone>>
   /\ UNCHANGED <<committed, edited, repairOf>>
 
 (* rename(store_dir, .old-<token>), then the tmp copy *)
@@ -252,11 +264,10 @@ ReplaceLock ==
 ReplaceClean ==
   /\ pc = "r_clean"
   /\ storeJunk' = storeJunk - (IF oldStore # "none" THEN 1 ELSE 0)
-  /\ linkJunk' = linkJunk - Cardinality(swapped)
+  /\ Sweep(linkJunk - Cardinality(swapped))
   /\ pc' = "p_tmp" /\ idx' = 1 /\ repairOf' = "replace"
-  /\ link' = Unaside /\ aside' = {} /\ purged' = Unpurged
   /\ UNCHANGED <<store, lock, ver, made, states, oldStore, swapped,
-                 tmpLink, owned0, foreign, crashes, faults, damage, justDone>>
+                 tmpLink, owned0, foreign, crashes, damage, justDone>>
   /\ UNCHANGED <<committed, edited>>
 
 (* ReplaceUndo::run: new links out, set-asides back, tmps and new store out, old store back *)
@@ -285,14 +296,14 @@ ReplaceUndo ==
 RemoveStart ==
   /\ pc = "idle"
   /\ justDone' = "none"
-  /\ link' = Unaside /\ aside' = {} /\ purged' = Unpurged
-  /\ owned0' = {t \in Targets : StateIn(Unaside, t) \notin {"absent", "foreign"}}
+  /\ Sweep(linkJunk)
+  /\ owned0' = {t \in Targets : StateIn(link', t) \notin {"absent", "foreign"}}
   /\ IF owned0' = {} /\ lock = "none" /\ store = "none"
      THEN pc' = "idle"
      ELSE pc' = "m_links"
-  /\ storeJunk' = 0 /\ linkJunk' = 0
+  /\ storeJunk' = 0
   /\ made' = {} /\ swapped' = {} /\ tmpLink' = FALSE /\ idx' = 1
-  /\ UNCHANGED <<store, lock, ver, states, oldStore, foreign, crashes, faults, damage>>
+  /\ UNCHANGED <<store, lock, ver, states, oldStore, foreign, crashes, damage>>
   /\ UNCHANGED <<committed, edited, repairOf>>
 
 RemoveLinks ==
@@ -316,21 +327,24 @@ RemoveStore ==
   /\ UNCHANGED <<link, lock, storeJunk, linkJunk, ver, idx, made, states, oldStore,
                  swapped, tmpLink, owned0, foreign, crashes, faults, damage, justDone>>
 
+(* lock::write, then the repair EndRepair runs *)
 RemoveLock ==
   /\ pc = "m_lock"
   /\ lock' = "none"
-  /\ Finish("remove")
-  /\ UNCHANGED <<store, link, storeJunk, linkJunk, ver, idx, made, states, oldStore,
+  /\ pc' = "p_tmp" /\ idx' = 1 /\ repairOf' = "remove"
+  /\ UNCHANGED <<store, link, storeJunk, linkJunk, ver, made, states, oldStore, justDone,
                  swapped, tmpLink, owned0, foreign, crashes, faults, damage>>
+  /\ UNCHANGED <<committed, aside, purged, edited>>
 
-(* A step of remove fails: it returns the error with no undo *)
+(* A step of remove fails: it returns the error with no undo, and EndRepair still runs the repair *)
 RemoveFails ==
   /\ pc \in {"m_links", "m_store", "m_lock"}
   /\ faults < MaxFaults
   /\ faults' = faults + 1
-  /\ pc' = "idle"
-  /\ UNCHANGED <<fsVars, ver, idx, made, states, oldStore, swapped, tmpLink, owned0,
+  /\ pc' = "p_tmp" /\ idx' = 1 /\ repairOf' = "launch"
+  /\ UNCHANGED <<fsVars, ver, made, states, oldStore, swapped, tmpLink, owned0,
                  foreign, crashes, damage, justDone>>
+  /\ UNCHANGED <<committed, aside, purged, edited>>
 
 ----------------------------------------------------------------------------
 (* SkillService::restore_entry: a store whose content_hash differs from the lock's
@@ -346,10 +360,10 @@ RestoreStart ==
             [] store = "none" -> "s_adopt"
             [] OTHER -> "s_aside"
   /\ oldStore' = "none"
-  /\ storeJunk' = 0 /\ linkJunk' = 0
+  /\ storeJunk' = 0
   /\ made' = {} /\ swapped' = {} /\ tmpLink' = FALSE /\ idx' = 1
-  /\ link' = Unaside /\ aside' = {} /\ purged' = Unpurged
-  /\ UNCHANGED <<store, lock, ver, states, owned0, foreign, crashes, faults, damage>>
+  /\ Sweep(linkJunk)
+  /\ UNCHANGED <<store, lock, ver, states, owned0, foreign, crashes, damage>>
   /\ UNCHANGED <<committed, repairOf, edited>>
 
 (* rename(store_dir, .old-<token>) *)
@@ -406,7 +420,7 @@ RestoreFails ==
                  tmpLink, owned0, foreign, crashes, damage, justDone>>
 
 ----------------------------------------------------------------------------
-(* runtime::skills::repair_now: repair::sweep, repair::find, then repair::link_stubs. Each
+(* runtime::skills::repair_now: Layout::sweep_swaps, repair::find, then repair::link_stubs. Each
    text file whose store dir exists gets its swap recorded in the git dir, then a symlink made
    beside it and moved over it. On Unix the move is one rename; on Windows the stub is first set
    aside beside it, renamed back if the move fails, and removed after. Windows may refuse the symlink, leaving the text
@@ -418,14 +432,14 @@ RepairStart ==
   /\ pc = "idle"
   /\ justDone' = "none"
   /\ pc' = "p_tmp" /\ idx' = 1
-  /\ link' = Unaside /\ aside' = {} /\ purged' = Unpurged /\ repairOf' = "launch"
-  /\ UNCHANGED <<store, lock, storeJunk, linkJunk, ver, made, states, oldStore, swapped,
-                 tmpLink, owned0, foreign, crashes, faults, damage, committed, edited>>
+  /\ Sweep(linkJunk) /\ repairOf' = "launch"
+  /\ UNCHANGED <<store, lock, storeJunk, ver, made, states, oldStore, swapped,
+                 tmpLink, owned0, foreign, crashes, damage, committed, edited>>
 
 RepairNext == IF idx = 2
-              THEN /\ pc' = "idle" /\ UNCHANGED idx
+              THEN /\ pc' = "idle" /\ UNCHANGED idx /\ owed' = FALSE
                    /\ justDone' = IF repairOf = "launch" THEN justDone ELSE repairOf
-              ELSE pc' = "p_tmp" /\ idx' = idx + 1 /\ UNCHANGED justDone
+              ELSE pc' = "p_tmp" /\ idx' = idx + 1 /\ UNCHANGED <<justDone, owed>>
 
 RepairKeep == <<store, lock, storeJunk, ver, made, states, oldStore, swapped, tmpLink,
                 owned0, foreign, crashes, faults, damage>>
@@ -435,7 +449,7 @@ RepairTmp ==
   /\ pc = "p_tmp"
   /\ IF link[Order[idx]] = "text" /\ store # "none"
      THEN \/ linkJunk' = linkJunk + 1 /\ pc' = (IF Windows THEN "p_aside" ELSE "p_in")
-                /\ UNCHANGED <<idx, justDone>>
+                /\ UNCHANGED <<idx, justDone, owed>>
           \/ Windows /\ RepairNext /\ UNCHANGED linkJunk
      ELSE RepairNext /\ UNCHANGED linkJunk
   /\ UNCHANGED <<link>> /\ UNCHANGED RepairKeep /\ UNCHANGED gitVars
@@ -454,7 +468,7 @@ RepairIn ==
   /\ pc = "p_in"
   /\ link' = [link EXCEPT ![Order[idx]] = "sym"]
   /\ IF Windows
-     THEN /\ pc' = "p_drop" /\ UNCHANGED <<idx, justDone, linkJunk>>
+     THEN /\ pc' = "p_drop" /\ UNCHANGED <<idx, justDone, linkJunk, owed>>
           /\ aside' = aside \ {Order[idx]}
      ELSE RepairNext /\ linkJunk' = linkJunk - 1 /\ UNCHANGED aside
   /\ UNCHANGED RepairKeep /\ UNCHANGED <<committed, purged, repairOf, edited>>
@@ -482,6 +496,14 @@ RepairFails ==
         [] OTHER -> UNCHANGED <<link, linkJunk, aside>>
   /\ UNCHANGED <<store, lock, storeJunk, ver, made, states, oldStore, swapped, tmpLink,
                  owned0, foreign, crashes, damage, justDone, committed, purged, edited>>
+
+(* A launch while an operation holds the scope mutex skips its repair (try_lock) *)
+LaunchSkipped ==
+  /\ pc \notin {"idle", "p_tmp", "p_aside", "p_in", "p_drop"}
+  /\ ~owed
+  /\ owed' = TRUE
+  /\ UNCHANGED <<fsVars, opVars, foreign, crashes, faults, damage, justDone, gitVars,
+                 stuck, lookalike>>
 
 ----------------------------------------------------------------------------
 (* The server is killed mid-operation: no undo runs. A committed link path an update left
@@ -527,19 +549,24 @@ Damage ==
 Done == pc = "idle" /\ UNCHANGED vars
 
 Next ==
-  \/ /\ \/ \E v \in Versions : ReplaceStart(v)
-        \/ InstallClear \/ InstallStore
-        \/ ReplaceAside \/ ReplaceStore \/ ReplaceLink \/ ReplaceMake
-        \/ ReplaceRefreshAside \/ ReplaceRefreshIn \/ ReplaceLock \/ ReplaceUndo
-        \/ RemoveStore \/ RemoveLock \/ RemoveFails
-        \/ RestoreAside \/ RestoreAdopt \/ RestoreClean \/ RestoreFails
-        \/ InstallLock
-     /\ UNCHANGED gitVars
-  \/ \E v \in Versions : InstallStart(v)
-  \/ InstallLink \/ InstallUndo \/ ReplaceSweep \/ ReplaceClean \/ RemoveStart \/ RemoveLinks
-  \/ RestoreStart \/ RestoreRelink
-  \/ RepairStart \/ RepairTmp \/ RepairAside \/ RepairIn \/ RepairDrop \/ RepairFails
-  \/ Crash \/ Damage \/ Done
+  \/ /\ \/ /\ \/ \E v \in Versions : ReplaceStart(v)
+              \/ InstallClear \/ InstallStore
+              \/ ReplaceAside \/ ReplaceStore \/ ReplaceLink \/ ReplaceMake
+              \/ ReplaceRefreshAside \/ ReplaceRefreshIn \/ ReplaceLock \/ ReplaceUndo
+              \/ RemoveStore
+              \/ RestoreAside \/ RestoreAdopt \/ RestoreClean \/ RestoreFails
+           /\ UNCHANGED gitVars
+        \/ InstallLock \/ RemoveLock \/ RemoveFails
+        \/ InstallLink \/ InstallUndo \/ RemoveLinks \/ RestoreRelink
+        \/ RepairAside \/ RepairFails \/ Crash \/ Damage
+     /\ UNCHANGED <<stuck, owed, lookalike>>
+  \/ /\ \/ \E v \in Versions : InstallStart(v)
+        \/ ReplaceSweep \/ ReplaceClean \/ RemoveStart \/ RestoreStart \/ RepairStart
+     /\ UNCHANGED <<owed, lookalike>>
+  \/ /\ RepairTmp \/ RepairIn \/ RepairDrop
+     /\ UNCHANGED <<stuck, lookalike>>
+  \/ LaunchSkipped
+  \/ Done
 
 Spec == Init /\ [][Next]_vars
 
@@ -550,6 +577,7 @@ TypeOK ==
   /\ store \in {"none"} \cup Versions
   /\ lock \in {"none"} \cup Versions
   /\ storeJunk \in Nat /\ linkJunk \in Nat
+  /\ stuck \in BOOLEAN /\ owed \in BOOLEAN /\ lookalike \in BOOLEAN
 
 (* An entry someone else put at a link path is never deleted or replaced. *)
 ForeignUntouched == \A t \in foreign : link[t] = "foreign"
@@ -562,7 +590,7 @@ AppEntriesOwned ==
 (* A finished install, update or restore leaves the store matching the lock and
    every link resolving to it (or someone else's entry left alone). An update or restore
    leaves a committed link to the repair: a symlink, never a copy, or a text file Windows
-   refused. *)
+   refused, or still set aside where a held file stopped the sweep. *)
 Consistent ==
   /\ lock # "none" /\ store = lock
   /\ \A t \in Targets : link[t] \in {"sym", Copy(lock), "foreign"}
@@ -572,7 +600,7 @@ Settled ==
   /\ \A t \in Targets \ committed : link[t] \in {"sym", Copy(lock), "foreign"}
   /\ \A t \in committed :
        \/ link[t] \in {"sym", Copy(lock), "foreign", "mine"} \cup (IF Windows THEN {"text"} ELSE {})
-       \/ link[t] = "none" /\ t \in purged
+       \/ link[t] = "none" /\ (t \in purged \/ (stuck /\ t \in aside))
 
 (* A finished remove leaves nothing of the skill but other people's entries. *)
 Clean ==
@@ -584,10 +612,18 @@ FinishedOpsConsistent ==
   /\ justDone \in {"replace", "restore"} => Settled
   /\ justDone = "remove" => Clean
 
-(* A finished operation leaves no `.tmp-` or `.old-` dirs from earlier crashes. *)
+(* A finished operation leaves no `.tmp-` or `.old-` dirs from earlier crashes, unless a held file
+   stopped its sweep, which keeps their records for the next one. *)
 LeftoversSwept ==
-  /\ justDone # "none" => (storeJunk = 0 /\ linkJunk = 0)
-  /\ justDone \in {"replace", "restore"} => aside = {}
+  /\ justDone # "none" => (storeJunk = 0 /\ (linkJunk = 0 \/ stuck))
+  /\ justDone \in {"replace", "restore"} => (aside = {} \/ stuck)
+
+(* A file of the person's beside the links, named like a swap's leftover, is never removed. *)
+LookalikesKept == lookalike
+
+(* A launch that skipped its repair while an operation held the mutex is covered by the repair that
+   operation runs when it ends, so no finished operation leaves a launch's stubs unlinked. *)
+LaunchesRepaired == justDone # "none" => ~owed
 
 (* A committed stub the person edited is never replaced or moved by the app. *)
 EditsKept == \A t \in edited : link[t] = "mine"

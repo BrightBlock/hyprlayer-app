@@ -15,6 +15,7 @@ pub mod lock;
 pub mod repair;
 pub mod skillfish;
 pub mod skills_sh;
+pub mod swaps;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]

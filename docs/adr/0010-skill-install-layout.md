@@ -1,6 +1,6 @@
 # ADR 0010: Installed skills live in app-owned stores reached by per-skill links
 
-**Status:** proposed · 2026-10-05 · amended 2026-11-11 (the server's embedded orchestration plugin is per-launch, not an installed skill) · amended 2026-11-22 (copy-fallback links carry an ownership marker) · amended 2026-12-22 (committed links checked out as text files are repaired in place; Restore and updates leave them to that repair)
+**Status:** proposed · 2026-10-05 · amended 2026-11-11 (the server's embedded orchestration plugin is per-launch, not an installed skill) · amended 2026-11-22 (copy-fallback links carry an ownership marker) · amended 2026-12-22 (committed links checked out as text files are repaired in place; Restore and updates leave them to that repair) · amended 2026-12-23 (every write beside a link is recorded and only recorded swaps are swept; Remove ends with the repair; per-case hints)
 
 ## Decision
 
@@ -38,8 +38,9 @@ write, so ADR-0002 needs no exception.
 
 **Windows.** Global: `symlink_dir`, then a junction on OS error 1314, then a copy. Project:
 `symlink_dir`, then a copy (a junction is absolute and useless checked in). The app builds
-a copy in a tmp dir beside the link, writes its marker, and renames it into place, so a crash
-before the lock write still leaves a copy the app recognises. A copy whose content differs from
+a copy in a tmp dir beside the link, writes its marker, and renames it into place, so a crash before the lock write still leaves a copy the app recognises. That tmp dir, like an
+update's refreshed copy and every link it sets aside, is a swap recorded before it is written (see
+below). A copy whose content differs from
 the lock's is stale: remove takes it, restore replaces it, and an update refreshes it. A folder without
 the marker is recognised only through the lock and hash.
 
@@ -77,7 +78,9 @@ dangling and text-file links are re-created (symlink, then copy); a foreign
 entry at a link path is never touched. A link path the checkout's index tracks is left to the
 repair below while it is absent or a text file, by Restore and by an update alike, and both run
 the repair when they finish; where Windows refuses the symlink that skill is reported skipped,
-never copied. Entries with an unknown `source` are
+never copied. An update's link step says `done` only for a link that is there when it returns: one it
+left (a tracked link the person deleted or changed, someone else's entry) is `skipped` with why, and
+one the repair failed to link is `failed` with the error. Entries with an unknown `source` are
 skipped everywhere. `skillfish.json` is read-only: candidates come from the checkout's and
 the home's file, and nothing ever writes it.
 
@@ -87,9 +90,11 @@ With `core.symlinks=false` (Git for Windows' default) git checks out a committed
 text file holding its target, and claude and codex skip it. The server repairs such a link,
 under the project scope's mutex, when it creates a workstream worktree, restores one from the
 archive, launches an agent (native, PTY or the legacy `agent_open`) in one, and at the end of a
-project-scope install, update or Restore, which runs it however the operation ends, a failure
-included. A launch never waits for the mutex: while another skill operation holds it,
-the launch skips the repair and logs that it did.
+project-scope install, update, remove or Restore, which runs it however the operation ends, a
+failure included. A launch never waits for the mutex: while another skill operation holds it, the
+launch skips the repair and logs that it did, and that operation's own repair covers it. A launch
+reads the index only when a link dir holds a regular file of at most 1 KiB, and reads it again only
+when the index file's size or mtime moves.
 
 It repairs only a stub git itself wrote for an untouched committed link: an index entry under
 `.claude/skills/` or `.agents/skills/` of mode `120000`, with neither skip-worktree nor
@@ -99,17 +104,28 @@ exactly the blob's bytes, and where no symlink stands on any path component betw
 checkout and the link or its store dir (checked per component, so a case-only spelling on a
 case-insensitive volume still matches). A deleted link, a link the user replaced or edited, an
 entry the user flagged, or a blob with any other bytes is left alone, and a project-scope Restore
-reports that skill as skipped with the path and the `git checkout --` that puts the committed
-link back. An index git2 can't read (a split or sparse index) leaves every link as it is, with a
+reports that skill as skipped with a hint for its case: `git checkout -- <path>` for a deleted or
+changed link, `git update-index --no-skip-worktree` (or `--no-assume-unchanged`) then that checkout
+for a flagged entry, and for a blob that isn't the app's exact target (a trailing newline), that the
+link must be committed again, since a checkout writes the same bytes back. An index path whose
+`.claude/skills` or `.agents/skills` differs only in case counts where both spellings name one
+directory (a case-insensitive volume). An index git2 can't read (a split or sparse index) leaves every link as it is, with a
 warning in the log naming the extension.
 
-The repair records each swap in the worktree's own git dir (`<gitdir>/hyprlayer-links/<id>`),
+Every write beside a link path is a recorded swap: the repair's, an update's copy refresh and the
+links it sets aside, and Windows' copy fallback. A swap's record (`<id>`, holding the link's side and
+folder) is written before anything lands beside the link, in the checkout's git dir
+(`<gitdir>/hyprlayer-links/`) for a git checkout and in `<store>/.hyprlayer-swaps/` otherwise (the
+global scope, or a project that isn't a git checkout), and is dropped only once nothing it names is
+left. The repair records its swap there,
 makes a symlink holding that target at `.<f>.tmp-<id>` beside the stub, reads the stub's bytes
 again, and renames the symlink over it (on Windows the stub is first set aside at
 `.<f>.old-<id>` and renamed back if the move fails). An edit landing in the microseconds between
 that read and the rename is still replaced. Each repair, install, update, remove and Restore
 first sweeps the recorded swaps: a set-aside stub goes back while its swap's tmp link is still
-there and its link path is empty, and is dropped otherwise. Only recorded paths are touched, so a
+there and its link path is empty, and is dropped otherwise; a copy swap's tmp and set-aside entries
+are removed. A put-back or removal that fails (a file another process holds on Windows) keeps the
+swap's tmp link and record, and the next sweep tries again. Only recorded paths are touched, so a
 file of the person's with a lookalike name is never taken for a leftover. A failing stub is
 logged, a project-scope Restore reports its skill as failed with the error, and the rest are
 still linked. Where the git dir can't be written, the stub stays. Git compares a symlink's target with the blob, so `git status` shows no change. The
@@ -120,9 +136,8 @@ index bit is set, and merges, checkouts and sparse checkouts work as on any chec
 makes a junction or a copy. Where Windows refuses the symlink (OS error 1314: no Developer Mode,
 no elevation) the stub stays a text file, the server logs a warning, and a project-scope Restore
 reports that skill as skipped with how to turn on Developer Mode. Undo: delete the symlink and
-`git checkout --` the path; the next repair point links it again. A crash in an update's copy
-refresh at a tracked link path leaves it empty, and nothing then tells that from a deletion:
-`git checkout -- <path>` brings it back.
+`git checkout --` the path; the next repair point links it again. A crash in an update's copy refresh at a tracked link path leaves it empty (its record only
+drops the leftovers): `git checkout -- <path>` brings it back.
 
 ## Lockfile
 

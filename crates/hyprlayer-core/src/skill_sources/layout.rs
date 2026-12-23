@@ -9,7 +9,9 @@ use super::{
     SkillConflict, SkillConflictReason, SkillLockState, content_hash, content_hash_without,
 };
 
-const MAX_LINK_TEXT: u64 = 1024;
+pub const MAX_LINK_TEXT: u64 = 1024;
+pub const LINK_JOURNAL: &str = "hyprlayer-links";
+const STORE_JOURNAL: &str = ".hyprlayer-swaps";
 
 /// Where one scope keeps its real copies, links and lock (ADR-0010).
 #[derive(Debug, Clone)]
@@ -191,7 +193,7 @@ impl Layout {
         self.store.join(folder)
     }
 
-    fn parent(&self, target: SkillTarget) -> &Path {
+    pub fn link_dir(&self, target: SkillTarget) -> &Path {
         match target {
             SkillTarget::Claude => &self.claude_skills,
             SkillTarget::Agents => &self.agents_skills,
@@ -199,7 +201,7 @@ impl Layout {
     }
 
     pub fn link_path(&self, target: SkillTarget, folder: &str) -> PathBuf {
-        self.parent(target).join(folder)
+        self.link_dir(target).join(folder)
     }
 
     /// Project links are relative so a committed link survives a clone; global ones are absolute.
@@ -224,7 +226,7 @@ impl Layout {
     ) -> std::io::Result<Vec<(Vec<SkillTarget>, PathBuf)>> {
         let mut out: Vec<(Vec<SkillTarget>, PathBuf, PathBuf)> = Vec::new();
         for &target in targets {
-            let parent = self.parent(target);
+            let parent = self.link_dir(target);
             std::fs::create_dir_all(parent)?;
             let physical = std::fs::canonicalize(parent)?;
             match out.iter_mut().find(|(_, _, seen)| *seen == physical) {
@@ -235,20 +237,18 @@ impl Layout {
         Ok(out.into_iter().map(|(t, link, _)| (t, link)).collect())
     }
 
-    /// Crashed copy refreshes leave `.<folder>.tmp-*` / `.old-*` beside the links.
-    pub fn sweep_leftovers(&self, folder: &str) {
-        let prefixes = [format!(".{folder}.tmp-"), format!(".{folder}.old-")];
-        for parent in [&self.claude_skills, &self.agents_skills] {
-            let Ok(entries) = std::fs::read_dir(parent) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if prefixes.iter().any(|p| name.starts_with(p)) {
-                    remove_any(&entry.path());
-                }
-            }
-        }
+    // WHY: a git checkout's swaps are recorded in its git dir, so they never show in `git status`.
+    pub fn swaps_dir(&self) -> PathBuf {
+        self.checkout()
+            .and_then(|c| git2::Repository::open(c).ok())
+            .map(|repo| repo.path().join(LINK_JOURNAL))
+            .unwrap_or_else(|| self.store.join(STORE_JOURNAL))
+    }
+
+    pub fn sweep_swaps(&self) {
+        super::swaps::sweep(&self.swaps_dir(), |side, folder| {
+            self.link_path(side, folder)
+        });
     }
 
     pub fn store_matches(&self, folder: &str, entry: &LockEntry) -> bool {
@@ -317,7 +317,7 @@ impl Layout {
                     remove_link(&link).map_err(std::io::Error::other)?;
                 }
             }
-            link_skill(&self.link_target(carried[0], folder), &link, self.scope)?;
+            self.link_skill(carried[0], folder)?;
             changed = true;
         }
         Ok(changed)
@@ -401,50 +401,64 @@ pub fn remove_link(link: &Path) -> crate::error::Result<()> {
     crate::worktree::thoughts_links::remove_existing_link(link, &meta)
 }
 
-/// Never deletes: an occupied path is the caller's refusal to make.
-pub fn link_skill(target: &Path, link: &Path, scope: SkillScope) -> std::io::Result<LinkMade> {
-    #[cfg(unix)]
-    {
-        let _ = scope;
-        std::os::unix::fs::symlink(target, link)?;
-        Ok(LinkMade::Symlink)
-    }
-    #[cfg(windows)]
-    {
-        // WHY: a `/` in a relative link target is written as-is, and Windows then can't follow it (os error 123).
-        let target: PathBuf = target.components().collect();
-        let absolute = if target.is_absolute() {
-            target.clone()
-        } else {
-            link.parent().unwrap_or(Path::new("")).join(&target)
-        };
-        match std::os::windows::fs::symlink_dir(&target, link) {
-            Ok(()) => return Ok(LinkMade::Symlink),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(e),
-            Err(e) if e.raw_os_error() == Some(1314) && scope == SkillScope::Global => {
-                if junction::create(&absolute, link).is_ok() {
-                    return Ok(LinkMade::Junction);
-                }
-            }
-            Err(_) => {}
+impl Layout {
+    // WHY: never deletes: an occupied path is the caller's refusal to make.
+    pub fn link_skill(&self, side: SkillTarget, folder: &str) -> std::io::Result<LinkMade> {
+        let (target, link) = (self.link_target(side, folder), self.link_path(side, folder));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link)?;
+            Ok(LinkMade::Symlink)
         }
-        copy_dir(&absolute, link)?;
-        Ok(LinkMade::Copy)
+        #[cfg(windows)]
+        {
+            // WHY: a `/` in a relative link target is written as-is, and Windows then can't follow it (os error 123).
+            let target: PathBuf = target.components().collect();
+            let absolute = if target.is_absolute() {
+                target.clone()
+            } else {
+                link.parent().unwrap_or(Path::new("")).join(&target)
+            };
+            match std::os::windows::fs::symlink_dir(&target, &link) {
+                Ok(()) => return Ok(LinkMade::Symlink),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(e),
+                Err(e) if e.raw_os_error() == Some(1314) && self.scope == SkillScope::Global => {
+                    if junction::create(&absolute, &link).is_ok() {
+                        return Ok(LinkMade::Junction);
+                    }
+                }
+                Err(_) => {}
+            }
+            self.copy_dir(side, folder, &absolute, &link)?;
+            Ok(LinkMade::Copy)
+        }
     }
-}
 
-#[cfg(windows)]
-fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
-    let name = to.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = to.with_file_name(format!(".{name}.tmp-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir(&tmp)?;
-    let copied = copy_tree(from, &tmp)
-        .and_then(|()| mark_copy(&tmp))
-        .and_then(|()| std::fs::rename(&tmp, to));
-    if copied.is_err() {
-        let _ = std::fs::remove_dir_all(&tmp);
+    #[cfg(windows)]
+    fn copy_dir(
+        &self,
+        side: SkillTarget,
+        folder: &str,
+        from: &Path,
+        to: &Path,
+    ) -> std::io::Result<()> {
+        let swap = super::swaps::begin(
+            &self.swaps_dir(),
+            super::swaps::Kind::Copy,
+            side,
+            folder,
+            to,
+        )?;
+        let copied = std::fs::create_dir(&swap.tmp)
+            .and_then(|()| copy_tree(from, &swap.tmp))
+            .and_then(|()| mark_copy(&swap.tmp))
+            .and_then(|()| std::fs::rename(&swap.tmp, to));
+        if copied.is_err() {
+            let _ = std::fs::remove_dir_all(&swap.tmp);
+        }
+        swap.settle();
+        copied
     }
-    copied
 }
 
 pub fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {

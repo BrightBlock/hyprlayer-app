@@ -6,6 +6,8 @@ PASS unix LeftoversSwept
 PASS unix StubKept
 PASS unix EditsKept
 PASS unix DeletionsKept
+PASS unix LookalikesKept
+PASS unix LaunchesRepaired
 PASS windows TypeOK
 PASS windows ForeignUntouched
 PASS windows AppEntriesOwned
@@ -14,3 +16,5 @@ PASS windows LeftoversSwept
 PASS windows StubKept
 PASS windows EditsKept
 PASS windows DeletionsKept
+PASS windows LookalikesKept
+PASS windows LaunchesRepaired
