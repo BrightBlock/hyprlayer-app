@@ -53,7 +53,8 @@ fn started_at(pid: u32) -> Option<u64> {
 }
 
 // WHY: only a process proven to be the CLI counts: one at its pid started when it did, or, with no
-// process at that pid, a member of the session it led, since no pid is reused while that session lives.
+// process at that pid, a git of the session it led started within its run, since no pid is reused
+// while that session lives.
 fn orphan_running(running: &Path) -> Option<Orphan> {
     let (pid, start) = std::fs::read_to_string(running)
         .ok()
@@ -63,34 +64,61 @@ fn orphan_running(running: &Path) -> Option<Orphan> {
         })
         .filter(|&(pid, start)| pid > 1 && pid <= i32::MAX as u32 && start > 0)?;
     let mut system = sysinfo::System::new().ok()?;
-    system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    system.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::All,
+        true,
+        sysinfo::ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::Always),
+    );
     match system.process(sysinfo::Pid::from_u32(pid)) {
         Some(leader) if leader.start_time().abs_diff(start) > START_SLACK => None,
         Some(leader) if leader.status() != sysinfo::ProcessStatus::Zombie => {
             Some(Orphan::Process(pid, start))
         }
-        _ => session_alive(&system, pid, start).then_some(Orphan::Group(pid, start)),
+        _ => Some(session_workers(&system, pid, start))
+            .filter(|workers| !workers.is_empty())
+            .map(|workers| Orphan::Workers(workers, start)),
     }
 }
 
 enum Orphan {
     Process(u32, u64),
-    Group(u32, u64),
+    Workers(Vec<u32>, u64),
 }
 
 #[cfg(unix)]
-fn session_alive(system: &sysinfo::System, sid: u32, start: u64) -> bool {
-    system.processes().values().any(|process| {
-        process.session_id() == Some(sysinfo::Pid::from_u32(sid))
-            && process.status() != sysinfo::ProcessStatus::Zombie
-            && process.start_time() + START_SLACK >= start
-    })
+fn session_workers(system: &sysinfo::System, sid: u32, start: u64) -> Vec<u32> {
+    let run = start.saturating_sub(START_SLACK)..=start + (SYNC_TIMEOUT + GIT_TIMEOUT).as_secs();
+    let mut workers: Vec<u32> = system
+        .processes()
+        .values()
+        .filter(|process| {
+            process.session_id() == Some(sysinfo::Pid::from_u32(sid))
+                && process.status() != sysinfo::ProcessStatus::Zombie
+                && run.contains(&process.start_time())
+                && sync_worker(process)
+        })
+        .map(|process| process.pid().as_u32())
+        .collect();
+    workers.sort_unstable();
+    workers
+}
+
+// WHY: a git helper daemon the sync started (credential-cache, fsmonitor) outlives the sync by design.
+#[cfg(unix)]
+fn sync_worker(process: &sysinfo::Process) -> bool {
+    let name = process.name().to_string_lossy();
+    let daemon = name.ends_with("--daemon")
+        || process
+            .cmd()
+            .iter()
+            .any(|arg| arg.to_string_lossy().ends_with("--daemon"));
+    (name.starts_with("git") || name.starts_with("hyprlayer")) && !daemon
 }
 
 // windows: the CLI's job object is not reopened here, so only its own pid is watched
 #[cfg(windows)]
-fn session_alive(_system: &sysinfo::System, _sid: u32, _start: u64) -> bool {
-    false
+fn session_workers(_system: &sysinfo::System, _sid: u32, _start: u64) -> Vec<u32> {
+    Vec::new()
 }
 
 fn age(start: u64) -> u64 {
@@ -227,12 +255,36 @@ impl SyncGuard {
         let running = git_dir.join(RUNNING);
         let waited = tokio::time::Instant::now();
         while let Some(orphan) = orphan_running(&running) {
-            let (who, end, start) = match orphan {
-                Orphan::Process(pid, start) => {
-                    (format!("process {pid}"), "it and its process group", start)
-                }
-                Orphan::Group(pgid, start) => {
-                    (format!("process group {pgid}"), "that group", start)
+            let (who, hung, start) = match orphan {
+                Orphan::Process(pid, start) => (
+                    format!("process {pid}"),
+                    format!(
+                        "If process {pid} is hung, end it and its process group, then sync again. Otherwise wait for it to end."
+                    ),
+                    start,
+                ),
+                Orphan::Workers(pids, start) => {
+                    let listed = pids
+                        .iter()
+                        .map(u32::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    match pids.len() {
+                        1 => (
+                            format!("git process {listed}"),
+                            format!(
+                                "If git process {listed} is hung, end it, then sync again. Otherwise wait for it to end."
+                            ),
+                            start,
+                        ),
+                        _ => (
+                            format!("git processes {listed}"),
+                            format!(
+                                "If git processes {listed} are hung, end them, then sync again. Otherwise wait for them to end."
+                            ),
+                            start,
+                        ),
+                    }
                 }
             };
             let outlived = age(start) >= (SYNC_TIMEOUT + GIT_TIMEOUT).as_secs();
@@ -242,9 +294,7 @@ impl SyncGuard {
                     state: format!(
                         "still being synced by {who}, which a stopped server left running"
                     ),
-                    remedy: format!(
-                        "If {who} is hung, end {end}, then sync again. Otherwise wait for it to end."
-                    ),
+                    remedy: hung,
                 });
             }
             tokio::time::sleep(ORPHAN_POLL).await;

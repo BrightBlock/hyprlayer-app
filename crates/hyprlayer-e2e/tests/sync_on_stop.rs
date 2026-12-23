@@ -1390,3 +1390,113 @@ async fn sync_two_installs() {
     assert!(stopped.status.success(), "install A stops");
     j.finish();
 }
+
+// windows: a stopped sync is watched by its CLI's pid alone there, with no session to outlive it
+#[cfg(unix)]
+fn in_new_session(sandbox: &Sandbox, script: &str) -> (u32, u64, u32) {
+    use std::os::unix::process::CommandExt;
+    let mut leader = std::process::Command::new("sh");
+    leader
+        .args(["-c", script])
+        .current_dir(&sandbox.root)
+        .stdin(std::process::Stdio::null());
+    // SAFETY: setsid is async-signal-safe and touches only the child.
+    unsafe {
+        leader.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let start = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock after the epoch")
+        .as_secs();
+    let child = leader
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("start the session leader");
+    let pid = child.id();
+    let out = child.wait_with_output().expect("the leader ends");
+    let member = String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse()
+        .expect("the member's pid");
+    (pid, start, member)
+}
+
+// windows: the left daemon and the waited git need a session of their own, which Windows lacks
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sync_skips_left_git_daemon() {
+    let sandbox = Sandbox::new();
+    let mut j = Journey::new("sync_skips_left_git_daemon", &sandbox);
+    let Shared {
+        server,
+        client,
+        project,
+        thoughts,
+        ..
+    } = shared_with_teammate(&mut j, &sandbox, "# plan\n\nline one\n").await;
+    let git_dir = PathBuf::from(sandbox.git(&thoughts, &["rev-parse", "--absolute-git-dir"]));
+    let running = git_dir.join("hyprlayer-sync.pid");
+    let alive = |pid: u32| {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .is_ok_and(|status| status.success())
+    };
+    let end = |pid: u32| {
+        let _ = std::process::Command::new("kill")
+            .arg(pid.to_string())
+            .status();
+    };
+
+    j.step("a stopped sync's session holds only the credential cache daemon its git started");
+    let cache = sandbox.root.join("cred-cache");
+    std::fs::create_dir_all(&cache).expect("make the cache dir");
+    std::fs::set_permissions(&cache, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .expect("git wants the cache dir private");
+    let (leader, start, daemon) = in_new_session(
+        &sandbox,
+        &format!(
+            "git credential-cache--daemon '{}' </dev/null >/dev/null 2>&1 & echo $!",
+            cache.join("sock").display()
+        ),
+    );
+    std::fs::write(&running, format!("{leader} {start}")).expect("record the stopped sync");
+    let lingered = alive(daemon);
+    let begun = Instant::now();
+    // WHY: an idle credential cache daemon exits on its own after 30 s.
+    let synced = tokio::time::timeout(Duration::from_secs(20), sync(&client, &project)).await;
+    let prompt = begun.elapsed() < Duration::from_secs(10);
+    let cleared = !running.exists();
+    end(daemon);
+    j.guard(
+        "a git helper daemon left in the stopped sync's session does not hold the next sync",
+        lingered && synced.as_ref().is_ok_and(|s| s.is_ok()) && prompt && cleared,
+        json!({ "daemonLingered": lingered, "synced": synced.as_ref().is_ok_and(|s| s.is_ok()), "prompt": prompt, "recordCleared": cleared }),
+    );
+
+    j.step("a stopped sync's session still has a git working in it");
+    let (leader, start, worker) = in_new_session(
+        &sandbox,
+        "mkfifo hold; exec 3<>hold; git hash-object --stdin <&3 >/dev/null 2>&1 & echo $!",
+    );
+    std::fs::write(&running, format!("{leader} {start}")).expect("record the stopped sync");
+    let begun = Instant::now();
+    let (synced, _) = tokio::join!(sync(&client, &project), async {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        end(worker);
+    });
+    let waited = begun.elapsed() >= Duration::from_secs(3);
+    let _ = std::fs::remove_file(sandbox.root.join("hold"));
+    j.guard(
+        "the next sync waits for that git, then syncs once it ends",
+        synced.is_ok() && waited && !running.exists(),
+        json!({ "synced": synced.is_ok(), "waited": waited, "recordCleared": !running.exists() }),
+    );
+
+    let stopped = server.shutdown(&client).await;
+    assert!(stopped.status.success(), "the server stops");
+    j.finish();
+}

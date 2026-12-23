@@ -557,12 +557,15 @@ fn thoughts_sync_remedy(stderr: &str) -> Option<String> {
         .iter()
         .any(|m| stderr.contains(m));
     match () {
-        _ if locked => Some(
-            "A git that ended early left `.git/index.lock` in the thoughts repo. If no git is running \
-             there, delete that file, finish or abort any rebase it left (`git status` says), then \
-             sync again."
-                .into(),
-        ),
+        _ if locked => Some(format!(
+            "Git's index lock{} in the thoughts repo is held, by a git still running there or one \
+             that stopped early. If no git is running there, delete that file, then sync again.",
+            stderr
+                .split('\'')
+                .find(|part| part.ends_with("index.lock"))
+                .map(|lock| format!(" at {lock}"))
+                .unwrap_or_default()
+        )),
         _ if stderr.contains("git pull --rebase") => Some(
             "Pull in the thoughts repo and resolve the conflict there, then sync again.".into(),
         ),

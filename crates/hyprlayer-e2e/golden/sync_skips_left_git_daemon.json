@@ -1,0 +1,38 @@
+{
+  "scenario": "sync_skips_left_git_daemon",
+  "steps": [
+    {
+      "guards": [],
+      "step": "the thoughts repo syncs a plan to a remote a teammate shares"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "daemonLingered": true,
+            "prompt": true,
+            "recordCleared": true,
+            "synced": true
+          },
+          "guard": "a git helper daemon left in the stopped sync's session does not hold the next sync",
+          "ok": true
+        }
+      ],
+      "step": "a stopped sync's session holds only the credential cache daemon its git started"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "recordCleared": true,
+            "synced": true,
+            "waited": true
+          },
+          "guard": "the next sync waits for that git, then syncs once it ends",
+          "ok": true
+        }
+      ],
+      "step": "a stopped sync's session still has a git working in it"
+    }
+  ]
+}
