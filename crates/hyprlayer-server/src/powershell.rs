@@ -142,8 +142,18 @@ fn cmd_agrees(text: &str, ops: &[usize]) -> Result<(), String> {
     for (i, b) in text.bytes().enumerate() {
         match b {
             b'"' => quoted = !quoted,
-            b'!' => return refuse("`!`, which cmd may expand", "leave it out"),
-            b'^' if !quoted => return refuse("`^`, cmd's escape", "leave it out"),
+            b'!' if pair(text, i, '!') => {
+                return refuse(
+                    "a `!name!` pair, which cmd may expand",
+                    "put a space between the two `!`",
+                );
+            }
+            b'^' if !quoted => {
+                return refuse(
+                    "an unquoted `^`, cmd's escape",
+                    "put the argument in double quotes, as in `\"HEAD^\"`",
+                );
+            }
             b'%' if !quoted => {
                 return refuse(
                     "an unquoted `%`, which cmd expands",
@@ -151,12 +161,11 @@ fn cmd_agrees(text: &str, ops: &[usize]) -> Result<(), String> {
                 );
             }
             b'%' => {
-                let name = text[i + 1..].split(['%', '"']).next().unwrap_or("");
-                let closed = text[i + 1 + name.len()..].starts_with('%');
-                if closed && !name.is_empty() && !name.contains(' ') {
+                if pair(text, i, '%') {
                     return refuse(
-                        &format!("`%{name}%`, which cmd expands"),
-                        "write the value in place",
+                        "a `%name%` pair, which cmd expands",
+                        "write the value in place, or keep a space or other mark between \
+placeholders, as in `--format=\"%h %s\"` or `\"%h %x09 %s\"`",
                     );
                 }
             }
@@ -170,6 +179,12 @@ fn cmd_agrees(text: &str, ops: &[usize]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+// WHY: cmd expands `%name%` (and `!name!` when delayed expansion is on) inside quotes too.
+fn pair(text: &str, at: usize, mark: char) -> bool {
+    let name = text[at + 1..].split([mark, '"']).next().unwrap_or("");
+    !name.is_empty() && !name.contains(' ') && text[at + 1 + name.len()..].starts_with(mark)
 }
 
 fn lex(text: &str) -> Result<(Vec<Tok>, Vec<usize>), String> {
@@ -331,6 +346,10 @@ fn word(text: &str, start: usize) -> Result<(Word, usize), String> {
                             i += 1;
                             break;
                         }
+                        Some(b'$') if matches!(b.get(i + 1), Some(b'"' | b' ' | b'\t')) => {
+                            out.text.push('$');
+                            i += 1;
+                        }
                         Some(b'$') => {
                             return refuse("a variable in a string", "write the value in place");
                         }
@@ -343,6 +362,10 @@ fn word(text: &str, start: usize) -> Result<(Word, usize), String> {
                         }
                     }
                 }
+            }
+            b'$' if i > start && b.get(i + 1).is_none_or(|c| b" \t\r\n;|,&<>}".contains(c)) => {
+                out.text.push('$');
+                i += 1;
             }
             b'$' => return refuse("a variable", "write the value in place"),
             b'`' => return refuse("a backtick escape", "quote the argument instead"),
@@ -567,7 +590,7 @@ fn spec(verb: Verb) -> Spec {
         },
         Verb::Copy => Spec {
             valued: &["-path", "-literalpath", "-destination"],
-            switches: &["-recurse", "-force", "-container"],
+            switches: &["-force"],
             positional: &["-path", "-destination"],
         },
         Verb::Move => Spec {
