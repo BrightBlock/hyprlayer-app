@@ -24,6 +24,21 @@
       "guards": [
         {
           "evidence": {
+            "lingered": true,
+            "prompt": true,
+            "recordCleared": true,
+            "synced": true
+          },
+          "guard": "only a git or hyprlayer process working in the thoughts repo holds the next sync",
+          "ok": true
+        }
+      ],
+      "step": "a stopped sync's session holds a git working outside the thoughts repo and a git-named helper"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "recordCleared": true,
             "synced": true,
             "waited": true
@@ -32,7 +47,20 @@
           "ok": true
         }
       ],
-      "step": "a stopped sync's session still has a git working in it"
+      "step": "a stopped sync's session still has a git working in the thoughts repo on a path ending in --daemon"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "namesEach": true,
+            "syncedAfter": true
+          },
+          "guard": "the refusal names each outliving process by what it is",
+          "ok": true
+        }
+      ],
+      "step": "a git and a hyprlayer process outlive a stopped sync for its whole run"
     }
   ]
 }

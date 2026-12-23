@@ -53,9 +53,9 @@ fn started_at(pid: u32) -> Option<u64> {
 }
 
 // WHY: only a process proven to be the CLI counts: one at its pid started when it did, or, with no
-// process at that pid, a git of the session it led started within its run, since no pid is reused
-// while that session lives.
-fn orphan_running(running: &Path) -> Option<Orphan> {
+// process at that pid, a git or hyprlayer of the session it led, started within its run and working
+// in this repo, since no pid is reused while that session lives.
+fn orphan_running(running: &Path, dirs: &[PathBuf]) -> Option<Orphan> {
     let (pid, start) = std::fs::read_to_string(running)
         .ok()
         .and_then(|stamp| {
@@ -67,14 +67,16 @@ fn orphan_running(running: &Path) -> Option<Orphan> {
     system.refresh_processes_specifics(
         sysinfo::ProcessesToUpdate::All,
         true,
-        sysinfo::ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::Always),
+        sysinfo::ProcessRefreshKind::nothing()
+            .with_cmd(sysinfo::UpdateKind::Always)
+            .with_cwd(sysinfo::UpdateKind::Always),
     );
     match system.process(sysinfo::Pid::from_u32(pid)) {
         Some(leader) if leader.start_time().abs_diff(start) > START_SLACK => None,
         Some(leader) if leader.status() != sysinfo::ProcessStatus::Zombie => {
             Some(Orphan::Process(pid, start))
         }
-        _ => Some(session_workers(&system, pid, start))
+        _ => Some(session_workers(&system, pid, start, dirs))
             .filter(|workers| !workers.is_empty())
             .map(|workers| Orphan::Workers(workers, start)),
     }
@@ -82,22 +84,59 @@ fn orphan_running(running: &Path) -> Option<Orphan> {
 
 enum Orphan {
     Process(u32, u64),
-    Workers(Vec<u32>, u64),
+    Workers(Vec<(u32, &'static str)>, u64),
+}
+
+const WORKERS: [&str; 2] = ["git", "hyprlayer"];
+
+fn named(workers: &[(u32, &str)]) -> String {
+    WORKERS
+        .iter()
+        .filter_map(|kind| {
+            let pids: Vec<String> = workers
+                .iter()
+                .filter(|(_, worker)| worker == kind)
+                .map(|(pid, _)| pid.to_string())
+                .collect();
+            match pids.len() {
+                0 => None,
+                1 => Some(format!("{kind} process {}", pids[0])),
+                _ => Some(format!("{kind} processes {}", pids.join(", "))),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" and ")
+}
+
+// WHY: git chdirs to the worktree top, which a subdirectory root does not contain.
+fn repo_dirs(root: &Path, git_dir: &Path) -> Vec<PathBuf> {
+    let top = crate::gitops::open_repo(root)
+        .ok()
+        .and_then(|repo| repo.workdir().map(Path::to_path_buf));
+    [Some(root.to_path_buf()), top, Some(git_dir.to_path_buf())]
+        .into_iter()
+        .flatten()
+        .filter_map(|dir| dir.canonicalize().ok())
+        .collect()
 }
 
 #[cfg(unix)]
-fn session_workers(system: &sysinfo::System, sid: u32, start: u64) -> Vec<u32> {
+fn session_workers(
+    system: &sysinfo::System,
+    sid: u32,
+    start: u64,
+    dirs: &[PathBuf],
+) -> Vec<(u32, &'static str)> {
     let run = start.saturating_sub(START_SLACK)..=start + (SYNC_TIMEOUT + GIT_TIMEOUT).as_secs();
-    let mut workers: Vec<u32> = system
+    let mut workers: Vec<(u32, &'static str)> = system
         .processes()
         .values()
         .filter(|process| {
             process.session_id() == Some(sysinfo::Pid::from_u32(sid))
                 && process.status() != sysinfo::ProcessStatus::Zombie
                 && run.contains(&process.start_time())
-                && sync_worker(process)
         })
-        .map(|process| process.pid().as_u32())
+        .filter_map(|process| Some((process.pid().as_u32(), sync_worker(process, dirs)?)))
         .collect();
     workers.sort_unstable();
     workers
@@ -105,19 +144,56 @@ fn session_workers(system: &sysinfo::System, sid: u32, start: u64) -> Vec<u32> {
 
 // WHY: a git helper daemon the sync started (credential-cache, fsmonitor) outlives the sync by design.
 #[cfg(unix)]
-fn sync_worker(process: &sysinfo::Process) -> bool {
+const DAEMONS: [&str; 2] = ["credential-cache--daemon", "fsmonitor--daemon"];
+// WHY: git's global options that take their value as the next argument, before the subcommand.
+#[cfg(unix)]
+const VALUED: [&str; 7] = [
+    "-C",
+    "-c",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--config-env",
+    "--super-prefix",
+];
+
+// WHY: the sync's own processes run as this user, so their cwd always reads; an unreadable one is
+// another user's, which the sync never started.
+#[cfg(unix)]
+fn sync_worker(process: &sysinfo::Process, dirs: &[PathBuf]) -> Option<&'static str> {
     let name = process.name().to_string_lossy();
-    let daemon = name.ends_with("--daemon")
-        || process
-            .cmd()
-            .iter()
-            .any(|arg| arg.to_string_lossy().ends_with("--daemon"));
-    (name.starts_with("git") || name.starts_with("hyprlayer")) && !daemon
+    let kind = WORKERS.into_iter().find(|worker| *worker == name)?;
+    let in_repo = process
+        .cwd()
+        .is_some_and(|cwd| dirs.iter().any(|dir| cwd.starts_with(dir)));
+    let daemon = kind == "git"
+        && git_subcommand(process.cmd()).is_some_and(|sub| DAEMONS.contains(&sub.as_str()));
+    (in_repo && !daemon).then_some(kind)
+}
+
+#[cfg(unix)]
+fn git_subcommand(cmd: &[std::ffi::OsString]) -> Option<String> {
+    let mut args = cmd.iter().skip(1).map(|arg| arg.to_string_lossy());
+    while let Some(arg) = args.next() {
+        match arg.as_ref() {
+            valued if VALUED.contains(&valued) => {
+                args.next();
+            }
+            flag if flag.starts_with('-') => {}
+            sub => return Some(sub.to_string()),
+        }
+    }
+    None
 }
 
 // windows: the CLI's job object is not reopened here, so only its own pid is watched
 #[cfg(windows)]
-fn session_workers(_system: &sysinfo::System, _sid: u32, _start: u64) -> Vec<u32> {
+fn session_workers(
+    _system: &sysinfo::System,
+    _sid: u32,
+    _start: u64,
+    _dirs: &[PathBuf],
+) -> Vec<(u32, &'static str)> {
     Vec::new()
 }
 
@@ -253,8 +329,9 @@ impl SyncGuard {
             err => err,
         })?;
         let running = git_dir.join(RUNNING);
+        let dirs = repo_dirs(root, &git_dir);
         let waited = tokio::time::Instant::now();
-        while let Some(orphan) = orphan_running(&running) {
+        while let Some(orphan) = orphan_running(&running, &dirs) {
             let (who, hung, start) = match orphan {
                 Orphan::Process(pid, start) => (
                     format!("process {pid}"),
@@ -263,28 +340,17 @@ impl SyncGuard {
                     ),
                     start,
                 ),
-                Orphan::Workers(pids, start) => {
-                    let listed = pids
-                        .iter()
-                        .map(u32::to_string)
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    match pids.len() {
-                        1 => (
-                            format!("git process {listed}"),
-                            format!(
-                                "If git process {listed} is hung, end it, then sync again. Otherwise wait for it to end."
-                            ),
-                            start,
+                Orphan::Workers(workers, start) => {
+                    let who = named(&workers);
+                    let hung = match workers.len() {
+                        1 => format!(
+                            "If {who} is hung, end it, then sync again. Otherwise wait for it to end."
                         ),
-                        _ => (
-                            format!("git processes {listed}"),
-                            format!(
-                                "If git processes {listed} are hung, end them, then sync again. Otherwise wait for them to end."
-                            ),
-                            start,
+                        _ => format!(
+                            "If {who} are hung, end them, then sync again. Otherwise wait for them to end."
                         ),
-                    }
+                    };
+                    (who, hung, start)
                 }
             };
             let outlived = age(start) >= (SYNC_TIMEOUT + GIT_TIMEOUT).as_secs();

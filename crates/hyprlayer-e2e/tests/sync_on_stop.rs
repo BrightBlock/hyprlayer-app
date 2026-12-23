@@ -751,6 +751,54 @@ async fn sync_refuses_unsettled_repo() {
         json!({ "namesLock": named, "untouched": before == after, "synced": synced.is_ok(), "staleRecordCleared": stale_cleared }),
     );
 
+    j.step("in a git dir named with an apostrophe, a git takes the index lock while the CLI pulls");
+    let quoted = sandbox.root.join("it's thoughts-git");
+    std::fs::rename(&git_dir, &quoted).expect("rename the git dir");
+    std::fs::write(
+        thoughts.join(".git"),
+        format!("gitdir: {}\n", quoted.to_string_lossy().replace('\\', "/")),
+    )
+    .expect("point the gitfile at it");
+    let lock = quoted.join("index.lock");
+    let hooks = sandbox.root.join("lock-hooks");
+    std::fs::create_dir_all(&hooks).expect("create the hooks dir");
+    sandbox.write_script(
+        &hooks.join("pre-rebase"),
+        &format!(
+            "#!/bin/sh\n: > \"{}\"\n",
+            lock.to_string_lossy().replace('\\', "/")
+        ),
+    );
+    sandbox.git(
+        &thoughts,
+        &["config", "core.hooksPath", &hooks.to_string_lossy()],
+    );
+    std::fs::write(shared.join("mine.md"), "my note\n").expect("write my note");
+    teammate_push(&mate.join("theirs.md"), "their note\n", "their note");
+    let remedy = client
+        .call(Request::SyncThoughts {
+            path: project.to_string(),
+            message: None,
+        })
+        .await
+        .err()
+        .and_then(|e| e.remedy)
+        .unwrap_or_default();
+    let named = remedy
+        .split_once("index lock at ")
+        .and_then(|(_, rest)| rest.split_once(" in the thoughts repo"))
+        .is_some_and(|(path, _)| {
+            path.ends_with("it's thoughts-git/index.lock") && Path::new(path).exists()
+        });
+    sandbox.git(&thoughts, &["config", "--unset", "core.hooksPath"]);
+    let _ = std::fs::remove_file(&lock);
+    let synced = sync(&client, &project).await;
+    j.guard(
+        "a pull the lock stops names the whole lock path, apostrophe and all, and syncs once it is gone",
+        named && synced.is_ok(),
+        json!({ "namesWholePath": named, "synced": synced.is_ok() }),
+    );
+
     let stopped = server.shutdown(&client).await;
     assert!(stopped.status.success(), "the server stops");
     j.finish();
@@ -1393,12 +1441,12 @@ async fn sync_two_installs() {
 
 // windows: a stopped sync is watched by its CLI's pid alone there, with no session to outlive it
 #[cfg(unix)]
-fn in_new_session(sandbox: &Sandbox, script: &str) -> (u32, u64, u32) {
+fn in_new_session(cwd: &Path, script: &str) -> (u32, u64, Vec<u32>) {
     use std::os::unix::process::CommandExt;
     let mut leader = std::process::Command::new("sh");
     leader
         .args(["-c", script])
-        .current_dir(&sandbox.root)
+        .current_dir(cwd)
         .stdin(std::process::Stdio::null());
     // SAFETY: setsid is async-signal-safe and touches only the child.
     unsafe {
@@ -1417,11 +1465,11 @@ fn in_new_session(sandbox: &Sandbox, script: &str) -> (u32, u64, u32) {
         .expect("start the session leader");
     let pid = child.id();
     let out = child.wait_with_output().expect("the leader ends");
-    let member = String::from_utf8_lossy(&out.stdout)
-        .trim()
-        .parse()
-        .expect("the member's pid");
-    (pid, start, member)
+    let members = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|line| line.trim().parse().expect("a member's pid"))
+        .collect();
+    (pid, start, members)
 }
 
 // windows: the left daemon and the waited git need a session of their own, which Windows lacks
@@ -1456,13 +1504,14 @@ async fn sync_skips_left_git_daemon() {
     std::fs::create_dir_all(&cache).expect("make the cache dir");
     std::fs::set_permissions(&cache, std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .expect("git wants the cache dir private");
-    let (leader, start, daemon) = in_new_session(
-        &sandbox,
+    let (leader, start, members) = in_new_session(
+        &thoughts,
         &format!(
             "git credential-cache--daemon '{}' </dev/null >/dev/null 2>&1 & echo $!",
             cache.join("sock").display()
         ),
     );
+    let daemon = members[0];
     std::fs::write(&running, format!("{leader} {start}")).expect("record the stopped sync");
     let lingered = alive(daemon);
     let begun = Instant::now();
@@ -1477,24 +1526,109 @@ async fn sync_skips_left_git_daemon() {
         json!({ "daemonLingered": lingered, "synced": synced.as_ref().is_ok_and(|s| s.is_ok()), "prompt": prompt, "recordCleared": cleared }),
     );
 
-    j.step("a stopped sync's session still has a git working in it");
-    let (leader, start, worker) = in_new_session(
-        &sandbox,
-        "mkfifo hold; exec 3<>hold; git hash-object --stdin <&3 >/dev/null 2>&1 & echo $!",
+    let hold = sandbox.root.join("hold");
+    let held_git = |args: &str| {
+        format!(
+            "mkfifo '{hold}' 2>/dev/null; exec 3<>'{hold}'; git {args} <&3 >/dev/null 2>&1 & echo $!",
+            hold = hold.display()
+        )
+    };
+    // WHY: macOS kills a copy of a system binary such as sleep, so the stand-ins are copies of git.
+    let exec_git = PathBuf::from(sandbox.git(&sandbox.root, &["--exec-path"])).join("git");
+    let copy_named = |name: &str| {
+        let copy = sandbox.root.join(name);
+        std::fs::copy(&exec_git, &copy).expect("copy git under another name");
+        copy
+    };
+
+    j.step("a stopped sync's session holds a git working outside the thoughts repo and a git-named helper");
+    let helper = copy_named("gitstatusd");
+    let (leader, start, members) = in_new_session(
+        &sandbox.root,
+        &format!(
+            "{}; (cd '{}' && exec '{}' hash-object --stdin <&3 >/dev/null 2>&1) & echo $!",
+            held_git("hash-object --stdin"),
+            thoughts.display(),
+            helper.display()
+        ),
     );
     std::fs::write(&running, format!("{leader} {start}")).expect("record the stopped sync");
+    let lingered = members.iter().all(|pid| alive(*pid));
     let begun = Instant::now();
-    let (synced, _) = tokio::join!(sync(&client, &project), async {
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        end(worker);
-    });
-    let waited = begun.elapsed() >= Duration::from_secs(3);
-    let _ = std::fs::remove_file(sandbox.root.join("hold"));
+    let synced = tokio::time::timeout(Duration::from_secs(20), sync(&client, &project)).await;
+    let prompt = begun.elapsed() < Duration::from_secs(10);
+    let cleared = !running.exists();
+    members.iter().for_each(|pid| end(*pid));
+    // WHY: a sync this timeout gave up on still runs in the server, and would overlap the next step.
+    if synced.is_err() {
+        let _ = sync(&client, &project).await;
+    }
+    j.guard(
+        "only a git or hyprlayer process working in the thoughts repo holds the next sync",
+        lingered && synced.as_ref().is_ok_and(|s| s.is_ok()) && prompt && cleared,
+        json!({ "lingered": lingered, "synced": synced.as_ref().is_ok_and(|s| s.is_ok()), "prompt": prompt, "recordCleared": cleared }),
+    );
+
+    j.step("a stopped sync's session still has a git working in the thoughts repo on a path ending in --daemon");
+    let (leader, start, members) = in_new_session(
+        &thoughts,
+        &held_git("hash-object --stdin --path=notes--daemon"),
+    );
+    let worker = members[0];
+    std::fs::write(&running, format!("{leader} {start}")).expect("record the stopped sync");
+    let begun = Instant::now();
+    let ((synced, took), _) = tokio::join!(
+        async { (sync(&client, &project).await, begun.elapsed()) },
+        async {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            end(worker);
+        }
+    );
+    let waited = took >= Duration::from_secs(3);
     j.guard(
         "the next sync waits for that git, then syncs once it ends",
         synced.is_ok() && waited && !running.exists(),
         json!({ "synced": synced.is_ok(), "waited": waited, "recordCleared": !running.exists() }),
     );
+
+    j.step("a git and a hyprlayer process outlive a stopped sync for its whole run");
+    let cli = copy_named("hyprlayer");
+    let (leader, start, members) = in_new_session(
+        &thoughts,
+        &format!(
+            "{}; '{}' hash-object --stdin <&3 >/dev/null 2>&1 & echo $!",
+            held_git("hash-object --stdin"),
+            cli.display()
+        ),
+    );
+    let (git, hyprlayer) = (members[0], members[1]);
+    // WHY: its members start within 360 s of the record, and the record is 360 s old once this sleep ends.
+    std::fs::write(&running, format!("{leader} {}", start - 357)).expect("record the stopped sync");
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    let said = client
+        .call(Request::SyncThoughts {
+            path: project.to_string(),
+            message: None,
+        })
+        .await
+        .err()
+        .filter(|e| e.code == "thoughts_unsettled")
+        .map(|e| format!("{} {}", e.message, e.remedy.unwrap_or_default()));
+    let both = format!("git process {git} and hyprlayer process {hyprlayer}");
+    let named = said.as_deref().is_some_and(|said| {
+        said.contains(&format!("by {both},"))
+            && said.contains(&format!("If {both} are hung, end them"))
+    });
+    end(git);
+    end(hyprlayer);
+    let _ = std::fs::remove_file(&running);
+    let synced = sync(&client, &project).await;
+    j.guard(
+        "the refusal names each outliving process by what it is",
+        named && synced.is_ok(),
+        json!({ "namesEach": named, "syncedAfter": synced.is_ok() }),
+    );
+    let _ = std::fs::remove_file(&hold);
 
     let stopped = server.shutdown(&client).await;
     assert!(stopped.status.success(), "the server stops");
