@@ -563,9 +563,9 @@ fn thoughts_sync_remedy(stderr: &str) -> Option<String> {
             "Git's index lock{} in the thoughts repo is held, by a git still running there or one \
              that stopped early. If no git is running there, delete that file, then sync again.",
             stderr
-                .split('\'')
-                .find(|part| part.ends_with("index.lock"))
-                .map(|lock| format!(" at {lock}"))
+                .split_once("Unable to create '")
+                .and_then(|(_, rest)| rest.split_once("': File exists"))
+                .map(|(lock, _)| format!(" at {lock}"))
                 .unwrap_or_default()
         )),
         _ if stderr.contains("git pull --rebase") => Some(
