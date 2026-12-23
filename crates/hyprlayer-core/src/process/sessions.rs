@@ -38,7 +38,8 @@ impl RunRecord {
             .filter(|_| cfg!(unix) && fate == Fate::Ends)
             .and_then(|(server, leader)| {
                 let path = server.dir.join(format!("{leader}.run"));
-                let stamp = format!("{} {} {}", server.pid, server.start, now_secs());
+                let start = started_at(leader).unwrap_or_else(now_secs);
+                let stamp = format!("{} {} {start}", server.pid, server.start);
                 std::fs::write(&path, stamp).ok().map(|()| path)
             });
         Self(path)
@@ -122,12 +123,7 @@ fn sweep(profile: &Path) -> HashSet<(u32, u64)> {
         .into_iter()
         .filter(|record| Some(record.server) != me)
         .partition(|record| running(record.server.0, record.server.1));
-    let left = || {
-        orphaned
-            .iter()
-            .flat_map(|record| members(record.leader, record.start))
-            .collect::<Vec<_>>()
-    };
+    let left = || members(&orphaned);
     let found = left();
     if !found.is_empty() {
         tracing::warn!(
@@ -143,10 +139,7 @@ fn sweep(profile: &Path) -> HashSet<(u32, u64)> {
 }
 
 pub fn recorded_runs(profile: &Path) -> Vec<(u32, String)> {
-    records(profile)
-        .iter()
-        .flat_map(|record| members(record.leader, record.start))
-        .collect()
+    members(&records(profile))
 }
 
 fn now_secs() -> u64 {
@@ -184,7 +177,10 @@ fn live(process: &sysinfo::Process) -> bool {
 // WHY: no pid is reused while a session it named lives, so a member of session `leader` that started
 // after the run did is the run's; a live leader that started at another time is someone else's.
 #[cfg(unix)]
-fn members(leader: u32, start: u64) -> Vec<(u32, String)> {
+fn members(records: &[Record]) -> Vec<(u32, String)> {
+    if records.is_empty() {
+        return Vec::new();
+    }
     let Ok(mut system) = sysinfo::System::new() else {
         return Vec::new();
     };
@@ -193,21 +189,24 @@ fn members(leader: u32, start: u64) -> Vec<(u32, String)> {
         true,
         sysinfo::ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::Always),
     );
-    let sid = sysinfo::Pid::from_u32(leader);
-    if system
-        .process(sid)
-        .is_some_and(|process| process.start_time().abs_diff(start) > START_SLACK)
-    {
-        return Vec::new();
-    }
+    let runs: Vec<(sysinfo::Pid, u64)> = records
+        .iter()
+        .map(|record| (sysinfo::Pid::from_u32(record.leader), record.start))
+        .filter(|&(sid, start)| {
+            system
+                .process(sid)
+                .is_none_or(|leader| leader.start_time().abs_diff(start) <= START_SLACK)
+        })
+        .collect();
     let mut found: Vec<(u32, String)> = system
         .processes()
         .values()
         .filter(|process| {
-            process.session_id() == Some(sid)
-                && live(process)
-                && process.start_time() + START_SLACK >= start
+            live(process)
                 && !daemon(process)
+                && runs.iter().any(|&(sid, start)| {
+                    process.session_id() == Some(sid) && process.start_time() + START_SLACK >= start
+                })
         })
         .map(|process| {
             (
@@ -222,7 +221,7 @@ fn members(leader: u32, start: u64) -> Vec<(u32, String)> {
 
 // windows: a run's job is kill-on-close, so a killed server's runs end with it and none is recorded
 #[cfg(not(unix))]
-fn members(_leader: u32, _start: u64) -> Vec<(u32, String)> {
+fn members(_records: &[Record]) -> Vec<(u32, String)> {
     Vec::new()
 }
 
