@@ -9,7 +9,7 @@ use xxhash_rust::xxh3::xxh3_64;
 
 use super::roots::ThoughtsRoot;
 use super::search;
-use super::spelling::{self, Spellings};
+use super::spelling::{self, Listings, Spellings};
 use crate::agent::Harness;
 use crate::docs::excerpt::excerpt;
 use crate::docs::frontmatter::{self, Frontmatter};
@@ -144,10 +144,12 @@ pub struct ThoughtsIndex {
     roots: RwLock<Vec<PathBuf>>,
     changed_mid_scan: Mutex<Option<HashSet<PathBuf>>>,
     scan_lock: Mutex<()>,
+    listings: Listings,
 }
 
 struct Scan<'a> {
     roots: &'a [ThoughtsRoot],
+    listings: &'a Listings,
     records: Records,
     unreadable: HashSet<String>,
     stats: ScanStats,
@@ -157,7 +159,7 @@ impl Scan<'_> {
     fn walk(&mut self, root: &ThoughtsRoot, dir: &Path) {
         for entry in doc_walk(dir) {
             match entry {
-                Ok(entry) if entry.file_type().is_file() => self.read(root, entry.path()),
+                Ok((path, true)) => self.read(root, &path),
                 Ok(_) => {}
                 Err(err) => {
                     tracing::warn!(error = %err, "scan error");
@@ -187,14 +189,14 @@ impl Scan<'_> {
     }
 
     fn reread(&mut self, changed: &HashSet<PathBuf>) {
-        let mut spellings = Spellings::default();
+        let mut spellings = Spellings::new(self.listings);
         let mut cleared: HashSet<PathBuf> = HashSet::new();
         let mut found: Vec<(&ThoughtsRoot, PathBuf, bool)> = Vec::new();
         let roots = self.roots;
         for root in roots {
             for path in changed.iter().filter(|path| path.starts_with(&root.root)) {
                 let on_disk = spellings.on_disk(&root.root, path).and_then(|real| {
-                    std::fs::metadata(&real)
+                    std::fs::metadata(spelling::lookup_form(&real))
                         .ok()
                         .filter(|meta| meta.is_file() || meta.is_dir())
                         .map(|meta| (real, meta.is_dir()))
@@ -253,6 +255,7 @@ impl ThoughtsIndex {
 
         let mut scan = Scan {
             roots,
+            listings: &self.listings,
             records: Records::new(),
             unreadable: HashSet::new(),
             stats: ScanStats::default(),
@@ -302,7 +305,7 @@ impl ThoughtsIndex {
     pub fn upsert_path(&self, root: &ThoughtsRoot, abs: &Path) -> Option<String> {
         Self::classify(root, abs)?;
         self.note_changed([abs]);
-        let spelled = Spellings::default().on_disk(&root.root, abs)?;
+        let spelled = self.spellings().on_disk(&root.root, abs)?;
         self.upsert_spelled(root, &spelled)
     }
 
@@ -348,8 +351,8 @@ impl ThoughtsIndex {
     pub fn upsert_subtree(&self, root: &ThoughtsRoot, dir: &Path) -> Vec<String> {
         doc_walk(dir)
             .filter_map(Result::ok)
-            .filter(|e| e.file_type().is_file())
-            .filter_map(|e| self.upsert_spelled(root, e.path()))
+            .filter(|(_, is_file)| *is_file)
+            .filter_map(|(path, _)| self.upsert_spelled(root, &path))
             .collect()
     }
 
@@ -391,7 +394,7 @@ impl ThoughtsIndex {
     }
 
     fn remove_stale(&self, roots: &[&Path], ids: Vec<String>) -> Vec<String> {
-        let mut sweep = Spellings::default();
+        let mut sweep = self.spellings();
         let missing: Vec<String> = ids
             .into_iter()
             .filter(|id| !sweep.is_current(roots, Path::new(id)))
@@ -556,7 +559,11 @@ impl ThoughtsIndex {
             .filter(|root| path.starts_with(root))
             .max_by_key(|root| root.components().count())?
             .clone();
-        Spellings::default().on_disk(&root, path)
+        self.spellings().on_disk(&root, path)
+    }
+
+    pub(super) fn spellings(&self) -> Spellings<'_> {
+        Spellings::new(&self.listings)
     }
 
     pub fn classify(
@@ -615,12 +622,22 @@ fn area_for(seg: &str) -> (Area, &'static str) {
     }
 }
 
-fn doc_walk(dir: &Path) -> impl Iterator<Item = walkdir::Result<walkdir::DirEntry>> {
-    WalkDir::new(dir)
+fn doc_walk(dir: &Path) -> impl Iterator<Item = walkdir::Result<(PathBuf, bool)>> + '_ {
+    let walked = spelling::lookup_form(dir).into_owned();
+    WalkDir::new(&walked)
         .follow_links(true)
         .max_depth(MAX_SCAN_DEPTH)
         .into_iter()
         .filter_entry(|e| e.depth() == 0 || !is_ignored_component(&e.file_name().to_string_lossy()))
+        .map(move |entry| {
+            entry.map(|entry| {
+                let path = match entry.path().strip_prefix(&walked) {
+                    Ok(rel) if !rel.as_os_str().is_empty() => dir.join(rel),
+                    _ => dir.to_path_buf(),
+                };
+                (path, entry.file_type().is_file())
+            })
+        })
 }
 
 fn read_doc(abs: &Path) -> Option<(std::fs::Metadata, Vec<u8>)> {

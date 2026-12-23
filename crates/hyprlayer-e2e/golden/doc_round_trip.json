@@ -652,6 +652,32 @@
       "guards": [
         {
           "evidence": {
+            "listed": true
+          },
+          "guard": "a hard link to a symlinked doc is listed beside the symlink",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "listed": true
+          },
+          "guard": "a folder renamed into place with a trailing space lists its docs, saved ones as saved",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "kept": true
+          },
+          "guard": "a sweep keeps both",
+          "ok": true
+        }
+      ],
+      "step": "a hard link to a symlinked doc, and a folder whose name ends in a space, list their docs"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "exit": 0,
             "listening": false
           },

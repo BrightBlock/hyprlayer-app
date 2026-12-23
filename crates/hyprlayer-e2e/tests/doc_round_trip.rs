@@ -240,6 +240,17 @@ fn link(target: &Path, at: &Path) -> bool {
     linked.is_ok()
 }
 
+// WHY: Windows drops a trailing space from a path's last name unless the path is verbatim.
+fn verbatim(path: &Path) -> PathBuf {
+    match cfg!(windows) {
+        true => PathBuf::from(format!(
+            r"\\?\{}",
+            path.display().to_string().replace('/', "\\")
+        )),
+        false => path.to_path_buf(),
+    }
+}
+
 fn is_current(sizes: &HashMap<PathBuf, u64>, path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| sizes.get(path) == Some(&m.len()))
 }
@@ -1587,6 +1598,53 @@ async fn doc_round_trip() {
         deleted,
         json!({ "gone": deleted }),
     );
+
+    j.step(
+        "a hard link to a symlinked doc, and a folder whose name ends in a space, list their docs",
+    );
+    let hard_linked_dir = race_dir.join("hard-linked");
+    std::fs::create_dir_all(&hard_linked_dir).unwrap();
+    let hard_linked = link(&targets.join("doc.md"), &hard_linked_dir.join("sym.md"))
+        && std::fs::hard_link(
+            hard_linked_dir.join("sym.md"),
+            hard_linked_dir.join("twin.md"),
+        )
+        .is_ok()
+        && std::fs::symlink_metadata(hard_linked_dir.join("twin.md"))
+            .is_ok_and(|meta| meta.file_type().is_symlink());
+    assert!(
+        hard_linked || cfg!(windows),
+        "could not hard link a symlink"
+    );
+    let spaced = race_dir.join("spaced ");
+    let staged = sandbox.root.join("spaced-outside");
+    write_docs_in(&staged);
+    rename_dir(&staged, &verbatim(&spaced)).await;
+    let spaced_docs = docs_in(&spaced);
+    std::fs::write(&spaced_docs[0], note("Moved", "saved in place, longer\n")).unwrap();
+    let both_links = !hard_linked
+        || eventually(Duration::from_secs(5), || async {
+            lists_as_on_disk(&client, &race_dir, "hard-linked").await
+        })
+        .await;
+    let spaced_listed = is_indexed(spaced_docs.clone()).await;
+    // WHY: a create sweeps every doc the index holds against the disk.
+    std::fs::write(race_dir.join("sweep.png"), "x").unwrap();
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let swept = indexed_sizes(&client).await;
+    let kept = spaced_docs.iter().all(|path| is_current(&swept, path))
+        && (!hard_linked || lists_as_on_disk(&client, &race_dir, "hard-linked").await);
+    j.guard(
+        "a hard link to a symlinked doc is listed beside the symlink",
+        both_links,
+        json!({ "listed": both_links }),
+    );
+    j.guard(
+        "a folder renamed into place with a trailing space lists its docs, saved ones as saved",
+        spaced_listed,
+        json!({ "listed": spaced_listed }),
+    );
+    j.guard("a sweep keeps both", kept, json!({ "kept": kept }));
 
     j.step("shutdown");
     let stopped = server.shutdown(&client).await;
