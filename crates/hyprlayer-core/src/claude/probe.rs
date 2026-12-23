@@ -1,12 +1,10 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
 
 use super::protocol::control_request_json;
 use crate::error::{CoreError, Result};
@@ -56,42 +54,27 @@ async fn ask(
     cwd: &Path,
     env: &[(String, String)],
 ) -> Result<Vec<ClaudeModel>> {
-    let mut cmd = Command::new(bin);
-    crate::process::appimage::scrub_tokio(&mut cmd);
-    cmd.arg("-p")
+    let mut child = crate::process::Exec::new(bin)
+        .arg("-p")
         .args(["--input-format", "stream-json"])
         .args(["--output-format", "stream-json"])
         .arg("--verbose")
-        .current_dir(cwd)
+        .cwd(cwd)
         .env("PATH", path_env)
         .env("CLAUDE_CODE_ENTRYPOINT", "hyprlayer-app")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    for (k, v) in env {
-        cmd.env(k, v);
-    }
-    #[cfg(windows)]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    let mut child = cmd.spawn().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            CoreError::BinaryMissing {
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .spawn_interactive()
+        .map_err(|e| match e {
+            CoreError::BinaryMissing { .. } => CoreError::BinaryMissing {
                 name: "claude".into(),
-            }
-        } else {
-            CoreError::Io(e)
-        }
-    })?;
-    let stdin = child.stdin.take().expect("stdin piped");
-    let stdout = child.stdout.take().expect("stdout piped");
+            },
+            e => e,
+        })?;
+    let stdin = child.take_stdin().expect("stdin piped");
+    let stdout = child.take_stdout().expect("stdout piped");
 
     let out = exchange(stdin, stdout).await;
-    let _ = child.kill().await;
+    child.end().await;
     out
 }
 

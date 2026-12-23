@@ -559,10 +559,13 @@ impl Default for Sandbox {
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
-        crate::server::reap_sandbox(&[
-            format!("{}/", self.given.display()),
-            format!("{}/", self.root.display()),
-        ]);
+        crate::server::reap_sandbox(
+            &[
+                format!("{}/", self.given.display()),
+                format!("{}/", self.root.display()),
+            ],
+            std::slice::from_ref(&self.app_data),
+        );
         if std::env::var_os("HYPRLAYER_E2E_KEEP").is_some()
             && let Some(dir) = self.dir.take()
         {

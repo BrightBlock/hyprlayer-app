@@ -8,6 +8,12 @@ PASS ChildTurnEnds-expiry.NoticeOnce
 PASS ChildTurnEnds-expiry.NoCutNotice
 PASS ChildTurnEnds-expiry.NoStaleHalt
 FAIL ChildTurnEnds-expiry.NoWaitedNotice # broken variant: the code before finding 14 (a wait's hand-over expired after WAIT_GRACE, so a notice queued to the spawner's turn end came anyway)
+PASS ChildTurnEnds-followup.TypeOK
+PASS ChildTurnEnds-followup.NoticeOnce
+PASS ChildTurnEnds-followup.NoCutNotice
+PASS ChildTurnEnds-followup.NoStaleHalt
+PASS ChildTurnEnds-followup.NoWaitedNotice
+PASS ChildTurnEnds-followup.NoEarlyReport
 PASS ChildTurnEnds-grace.TypeOK
 PASS ChildTurnEnds-grace.NoticeOnce
 PASS ChildTurnEnds-grace.NoCutNotice
@@ -18,6 +24,12 @@ PASS ChildTurnEnds-old.NoticeOnce
 FAIL ChildTurnEnds-old.NoCutNotice      # broken variant: the code before the fixes (finding 5)
 FAIL ChildTurnEnds-old.NoStaleHalt      # broken variant: findings 1-3
 PASS ChildTurnEnds-old.NoWaitedNotice
+PASS ChildTurnEnds-unheld.TypeOK
+PASS ChildTurnEnds-unheld.NoticeOnce
+PASS ChildTurnEnds-unheld.NoCutNotice
+PASS ChildTurnEnds-unheld.NoStaleHalt
+PASS ChildTurnEnds-unheld.NoWaitedNotice
+FAIL ChildTurnEnds-unheld.NoEarlyReport # broken variant: the code before finding 15 (a ship child's first turn end was told before its describe turn ran)
 PASS ChildTurnEnds-waits.TypeOK
 PASS ChildTurnEnds-waits.NoticeOnce
 PASS ChildTurnEnds-waits.NoCutNotice

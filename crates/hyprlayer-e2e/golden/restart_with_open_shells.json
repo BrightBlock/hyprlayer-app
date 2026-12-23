@@ -1,0 +1,38 @@
+{
+  "scenario": "restart_with_open_shells",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "allStarted": true
+          },
+          "guard": "every shell starts",
+          "ok": true
+        }
+      ],
+      "step": "the server runs many open shells"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "lockFreedInBudget": true,
+            "socketGone": true
+          },
+          "guard": "the socket goes within a released desktop's wait, and the profile lock frees before its last spawn",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "exited": true,
+            "served": true
+          },
+          "guard": "a spawn serves the profile, and the stopped server exits",
+          "ok": true
+        }
+      ],
+      "step": "a released desktop restarts the server"
+    }
+  ]
+}

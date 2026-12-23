@@ -1,0 +1,71 @@
+{
+  "scenario": "doc_ids_respelled_at_scale",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "exit": 0
+          },
+          "guard": "the server stopped cleanly",
+          "ok": true
+        }
+      ],
+      "step": "create the profile database"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "differs": true,
+            "moved": [
+              0,
+              0,
+              0
+            ]
+          },
+          "guard": "main's spelling differs, and no row is under the current one yet",
+          "ok": true
+        }
+      ],
+      "step": "seed every doc's rows under main's spelling, beside many other links"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "moved": [
+              3000,
+              3000,
+              3000
+            ]
+          },
+          "guard": "every read, attribution and link follows its doc to the current spelling",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "probedBeforeMove": true,
+            "withinBound": true
+          },
+          "guard": "the database answered within the bound while the rows moved",
+          "ok": true
+        }
+      ],
+      "step": "start again: every row moves while the database keeps answering"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "exit": 0,
+            "listening": false
+          },
+          "guard": "shutdown stops the server cleanly",
+          "ok": true
+        }
+      ],
+      "step": "shutdown"
+    }
+  ]
+}

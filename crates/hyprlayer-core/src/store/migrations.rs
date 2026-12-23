@@ -404,6 +404,7 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE pty_agents ADD COLUMN exited INTEGER NOT NULL DEFAULT 0;",
     "ALTER TABLE held_messages ADD COLUMN attachments TEXT;",
     "ALTER TABLE projects ADD COLUMN icon TEXT;",
+    "CREATE INDEX idx_workstream_docs_path ON workstream_docs(doc_path);",
 ];
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {

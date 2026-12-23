@@ -11,7 +11,7 @@ use gpui::{
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::settings::AppSettings;
-use hyprlayer_core::storage_path::{is_full_path, names_root};
+use hyprlayer_core::storage_path::{PathStyle, in_effect, is_full_path, names_root};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::input::InputEvent;
 use hyprlayer_ui::scale::zpx;
@@ -202,15 +202,22 @@ impl Storage {
                 .as_ref()
                 .is_none_or(|s| s.generation != generation)
         {
-            let from_setting = view
-                .worktree_root
-                .as_deref()
+            let from_setting = in_effect(view.worktree_root.as_deref(), PathStyle::of(&root))
                 .is_some_and(|saved| names_root(saved, &root));
             self.started = Some(Started {
                 generation,
                 root,
                 from_setting,
             });
+        }
+        let style = self.server_style();
+        for location in Location::ALL {
+            if location
+                .stored(&view)
+                .is_some_and(|saved| !is_full_path(&saved, style))
+            {
+                self.set_invalid(location, true, cx);
+            }
         }
         for location in Location::ALL {
             let wanted = self
@@ -249,12 +256,20 @@ impl Storage {
             .filter(|root| blank && !root.is_empty())
     }
 
+    fn server_style(&self) -> Option<PathStyle> {
+        self.started.as_ref().and_then(|s| PathStyle::of(&s.root))
+    }
+
     /// The stored worktree location differs from the one the running server opened with.
     fn restart_needed(&self, cx: &App) -> bool {
         let stored = self.ctx.settings.read(cx).view().map(|a| a.worktree_root);
         match (&self.started, stored) {
-            (Some(started), Some(Some(root))) => !names_root(&root, &started.root),
-            (Some(started), Some(None)) => started.from_setting,
+            (Some(started), Some(saved)) => {
+                match in_effect(saved.as_deref(), PathStyle::of(&started.root)) {
+                    Some(root) => !names_root(root, &started.root),
+                    None => started.from_setting,
+                }
+            }
             _ => false,
         }
     }
@@ -266,7 +281,7 @@ impl Storage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let invalid = !is_full_path(text);
+        let invalid = !is_full_path(text, self.server_style());
         self.set_invalid(location, invalid, cx);
         if invalid {
             return;

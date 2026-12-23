@@ -1,12 +1,10 @@
 use std::ffi::OsString;
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
 
 use super::protocol::{Incoming, decode_line};
 use crate::error::{CoreError, Result};
@@ -127,35 +125,21 @@ async fn ask(bin: &Path, path_env: &OsString, calls: &[(&str, Value)]) -> Result
 async fn ask_inner(bin: &Path, path_env: &OsString, calls: &[(&str, Value)]) -> Result<Vec<Value>> {
     let _startup = super::startup_lock().lock().await;
 
-    let mut cmd = Command::new(bin);
-    crate::process::appimage::scrub_tokio(&mut cmd);
-    cmd.args(["app-server", "--stdio"])
+    let mut child = crate::process::Exec::new(bin)
+        .args(["app-server", "--stdio"])
         .env("PATH", path_env)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    #[cfg(windows)]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    let mut child = cmd.spawn().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            CoreError::BinaryMissing {
+        .spawn_interactive()
+        .map_err(|e| match e {
+            CoreError::BinaryMissing { .. } => CoreError::BinaryMissing {
                 name: "codex".into(),
-            }
-        } else {
-            CoreError::Io(e)
-        }
-    })?;
-    let stdin = child.stdin.take().expect("stdin piped");
-    let stdout = child.stdout.take().expect("stdout piped");
+            },
+            e => e,
+        })?;
+    let stdin = child.take_stdin().expect("stdin piped");
+    let stdout = child.take_stdout().expect("stdout piped");
 
     let out = exchange(stdin, stdout, calls).await;
-
-    let _ = child.kill().await;
+    child.end().await;
     out
 }
 

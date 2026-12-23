@@ -273,7 +273,7 @@ CanRollBack(c) ==
 Reverts(v) == v < newest /\ ~(Rollback /\ failed = newest)
 
 (* No server listening: connect_or_spawn's spawn_and_connect (supervisor.rs:1306) *)
-(* or the relay's spawn_detached (relay.rs:43) starts this desktop's own build, or *)
+(* or the relay's start_server (relay.rs) starts this desktop's own build, or     *)
 (* with SpawnNewest the swap record's newer target. A target that fails is marked  *)
 (* failed in the record, and with Rollback the version it replaced starts instead. *)
 (* While a stopped server still holds the profile lock the new one exits with      *)

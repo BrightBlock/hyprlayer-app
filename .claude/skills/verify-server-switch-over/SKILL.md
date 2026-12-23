@@ -51,7 +51,7 @@ and `BadPassesVersion`, whether that binary still answers `--version`:
 | `Rollback` | A target that cannot start brings back the version it replaced and is not tried again. On this machine the update also runs its own server with `--version` first and stops nothing when that fails. | `mark_failed` in `start_own` (supervisor.rs:1648) and `provision::mark_failed` (supervisor.rs:807); `swap_record::may_update` (swap_record.rs:106) in `update_when_idle` (update.rs:223); `preflight_local_swap` (supervisor.rs:1401). |
 | `KeepReplaced` | This machine keeps a copy of its server, so a target that fails to serve, even one that passed `--version`, rolls back to it; the connect path records its swap and does not replace a server again for a target that failed. | `keep_own_server` (supervisor.rs:1319) from `connect_own` (supervisor.rs:259) copies the binary into `kept_server::keep` (kept_server.rs:53) when the attached server's build is this app's, dropping any other kept version; `server_to_start` (supervisor.rs:1231) reaches it through `kept_server::find`; `start_own` (supervisor.rs:1631) starts it once its target fails; `replace_own_server` and `evict_and_respawn` write the record (`record_swap`, supervisor.rs:1295) and `replacement` (from `connect_own`) refuses a second replacement of a too-old server once `own_update_failed`; an older server that still fits is used, flagged outdated. |
 | `ToastChecksVersion` | "Server updated" is shown only when the server that answers is the version the update installed. | `Swap::landed` (hosts mod.rs:89) from `reconnected` (mod.rs:397). |
-| `SpawnTakesLock` | A new server cannot start while a stopping one still holds the profile lock (`runtime_in_use`, supervisor.rs:1741). |
+| `SpawnTakesLock` | A new server cannot start while a stopping one still holds the profile lock (`runtime_in_use`). The desktop's `spawn_server` retries it (supervisor.rs:1741) and so does the relay's `start_server`, which starts the server again until one listens. |
 | `ConnClosesOnStop` | A stopped server hangs up its connections (`SocketServer::run`, server lib.rs:640) and the relay ends when either side does (relay.rs:65). |
 
 Four more describe the service manager. Configs without a service set `Service = FALSE`,
@@ -225,7 +225,7 @@ failing without the mechanism that keeps it.
 | `Swap(c)` | `swap_server` (mod.rs:873) → `stop_server` (mod.rs:1003): `stop_local` (mod.rs:1116) runs the preflight, writes the record and calls `shutdown_when_idle`; or `provision::update` (provision.rs:248), whose `stop_script` (provision.rs:158) writes the record and runs `stop --if-idle`. A refused stop restores the record and retries after `BUSY_RETRY` |
 | `Confirmed(c)` | the dialog's or bar's update after its confirm (layer.rs:595), or Settings' Restart server under its warning (storage.rs:380) |
 | `StopServer` | `Control::Shutdown` (server lib.rs:1095) or `hyprlayer-server stop`: `SocketServer::run` ends and drops every connection (lib.rs:640–668); the runtime then shuts down holding the profile lock |
-| `ServerExits` | that process exiting, which frees the lock |
+| `ServerExits` | that process freeing the profile lock: `Runtime::release_profile` after `HyprlayerRuntime::shutdown`, whose teardown is held to `TEARDOWN_BUDGET` (runtime/shutdown.rs), before it finishes the runs its stop let go on |
 | `Ended(c)` | `Msg::Ended` (connection.rs:452) |
 | `RetryElapses(c)` | `auto.retry_after` passing (`RETRY`, update.rs:27) |
 | `Attach(c)` | `supervisor::connect` onto a listening server; `reconnected` (mod.rs:397) toasts per `Swap::landed` (mod.rs:89); on this machine `keep_own_server` (supervisor.rs:1319) keeps a server of the desktop's own build |
@@ -234,7 +234,7 @@ failing without the mechanism that keeps it.
 | `Crash` | the server dying on a signal; the service restarts it if it started it |
 | `ServiceOff` | the person switching "Start servers at login" off: `Autostart::remove`, or a host's `autostart::remote::script(false)`, run from `apply_autostart`. Bounded to once; switching it back on is not modeled |
 | `ServiceStart` | systemd, launchd or the scheduled task running the launcher: the binary in `server-autostart/target`. One that loses the profile lock exits 1 and is not restarted |
-| `Spawn(c)` | `connect_or_spawn` → `spawn_and_connect` → `start_own` (supervisor.rs:1631) of `server_to_start` (supervisor.rs:1231), or a relay at the version `ssh_relay_connect` picks (supervisor.rs:669); a target that does not serve (exits, refuses the handshake, or does not answer within `SPAWN_LISTEN_RETRIES`) is marked failed and, here, the kept server it replaced starts in its place; `runtime_in_use` retries |
+| `Spawn(c)` | `connect_or_spawn` → `spawn_and_connect` → `start_own` (supervisor.rs:1631) of `server_to_start` (supervisor.rs:1231), or a relay at the version `ssh_relay_connect` picks (supervisor.rs:669); a target that does not serve (exits, refuses the handshake, or does not answer within `SPAWN_LISTEN_RETRIES`) is marked failed and, here, the kept server it replaced starts in its place; `runtime_in_use` retries: the desktop's spawn, and the relay's `start_server` (relay.rs) |
 
 ## What it leaves out
 
@@ -282,6 +282,13 @@ failing without the mechanism that keeps it.
   target with the record and puts it back with the record when the stop is refused;
   `mark_failed_script` points it at the replaced version. A host without lingering starts
   its service at the person's login, not at boot; the model's `Reboot` is that start.
+- Time. A spawn that finds the profile in use is retried for a while, not forever: a released desktop
+  spawns 5 times 1 s apart once the socket goes, the relay for 30 s, and a relay from before
+  `start_server` not at all. The model takes every stop as freeing the lock within those. The code keeps
+  that by holding a stopping server's teardown to about 3 s (`TEARDOWN_BUDGET` for its tasks and goal
+  runners, then at least `APP_SERVER_FLOOR` for codex app-servers), and the server logs the time
+  from unbinding to the release, with a warning past 4 s. A relay older than this server can still lose
+  a restart; `relay_restart_while_lock_held` shows the current relay does not.
 - Bounds: two versions, at most two desktops, two auto-update stops, one confirmed
   stop, one reboot and one crash.
 

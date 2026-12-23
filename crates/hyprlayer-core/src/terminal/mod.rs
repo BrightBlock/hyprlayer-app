@@ -3,6 +3,7 @@ pub mod frames;
 pub mod screen;
 pub mod text;
 
+use std::borrow::Borrow;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -809,23 +810,39 @@ impl PtySession {
     }
 
     pub fn kill(&self) {
-        self.killed.store(true, Ordering::SeqCst);
+        Self::kill_all(&[self]);
+    }
+
+    pub fn kill_all<S: Borrow<PtySession>>(sessions: &[S]) {
+        let sessions = || sessions.iter().map(Borrow::borrow);
+        sessions().for_each(|s: &PtySession| s.killed.store(true, Ordering::SeqCst));
+        // WHY: an interactive shell runs each background job in its own group and forwards a hangup
+        // to them, but a SIGKILLed shell forwards nothing. Every group is hung up before the one
+        // grace, which paid per shell kept a stop with many open past a restart's wait.
         #[cfg(unix)]
-        if let Some(pid) = self.pid {
-            let pgid = unsafe { libc::getpgid(pid as libc::pid_t) };
-            if pgid > 0 {
-                // An interactive shell runs each background job in its own group and forwards a
-                // hangup to them, but a SIGKILLed shell forwards nothing: hang up first.
-                unsafe { libc::killpg(pgid, libc::SIGHUP) };
+        {
+            let groups: Vec<libc::pid_t> = sessions()
+                .filter_map(|s| s.pid)
+                .map(|pid| unsafe { libc::getpgid(pid as libc::pid_t) })
+                .filter(|pgid| *pgid > 0)
+                .collect();
+            if !groups.is_empty() {
+                groups.iter().for_each(|&pgid| unsafe {
+                    libc::killpg(pgid, libc::SIGHUP);
+                });
                 std::thread::sleep(HANGUP_GRACE);
-                unsafe { libc::killpg(pgid, libc::SIGKILL) };
+                groups.iter().for_each(|&pgid| unsafe {
+                    libc::killpg(pgid, libc::SIGKILL);
+                });
             }
         }
-        #[cfg(windows)]
-        if let Some(job) = &self.job {
-            job.terminate();
-        }
-        let _ = self.killer.lock().unwrap().kill();
+        sessions().for_each(|s: &PtySession| {
+            #[cfg(windows)]
+            if let Some(job) = &s.job {
+                job.terminate();
+            }
+            let _ = s.killer.lock().unwrap().kill();
+        });
     }
 
     /// Whether every process the terminal started has exited, so none holds its cwd open.
