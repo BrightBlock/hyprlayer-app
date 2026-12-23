@@ -18,6 +18,7 @@ use crate::{logging, socket};
 /// runs migrations, and a debug build hashes its own binary first.
 const SPAWN_LISTEN_RETRIES: u32 = 300;
 const CONNECT_RETRY_DELAY: Duration = Duration::from_millis(100);
+const RESPAWN_DELAY: Duration = Duration::from_millis(500);
 
 /// Connects to the profile's socket and splices `io` to it until either side
 /// closes. `io` is the process's own stdin/stdout in production; a test
@@ -39,24 +40,9 @@ where
         }
         Err(e) => {
             tracing::info!("no server at {} ({e}); starting one", path.display());
-            let (mut child, stderr_start) =
-                spawn_detached(&app_config_dir, &app_data_dir, log_dir)?;
-            let said = || {
-                stderr_start
-                    .map(|start| logging::stderr_since(log_dir, start))
-                    .unwrap_or_default()
-            };
-            match wait_for_spawn(&mut child, &app_data_dir, said).await {
-                Ok(stream) => stream,
-                // What the server said on its way out is the reason; the
-                // wait only says it never listened.
-                Err(failure) => {
-                    return Err(io::Error::other(match said().trim() {
-                        "" => failure,
-                        said => format!("{failure}; the server said: {said}"),
-                    }));
-                }
-            }
+            start_server(&app_config_dir, &app_data_dir, log_dir)
+                .await
+                .map_err(io::Error::other)?
         }
     };
     let started = Instant::now();
@@ -114,36 +100,57 @@ fn spawn_detached(
     Ok((child, start))
 }
 
-/// Waits for the spawned server to listen. An exit fails at once, unless it
-/// lost the profile lock to a server another relay started at the same
-/// moment, which will be listening shortly. The path is resolved on every try:
-/// a crashed server's pointer can name a dead socket while the new one binds
-/// elsewhere.
-async fn wait_for_spawn(
-    child: &mut tokio::process::Child,
+// WHY: a server that exits on `runtime_in_use` lost the profile lock to one another relay started,
+// which will listen shortly, or to a stopping one, which will not; nothing else starts the next server
+// then, so it is started again until one listens.
+async fn start_server(
+    app_config_dir: &Path,
     app_data_dir: &Path,
-    said: impl Fn() -> String,
+    log_dir: &Path,
 ) -> Result<socket::ClientStream, String> {
-    let mut lost_the_race = false;
+    let waited = CONNECT_RETRY_DELAY * SPAWN_LISTEN_RETRIES;
+    let deadline = Instant::now() + waited;
+    let spawn = || spawn_detached(app_config_dir, app_data_dir, log_dir).map_err(|e| e.to_string());
+    let mut spawned = Some(spawn()?);
+    let mut lost_at = Instant::now();
+    let mut last_said = String::new();
     let mut last_err = None;
-    for _ in 0..SPAWN_LISTEN_RETRIES {
+    while Instant::now() < deadline {
         match socket::connect(&socket::socket_path(app_data_dir)).await {
             Ok(stream) => return Ok(stream),
             Err(e) => last_err = Some(e),
         }
-        if !lost_the_race && let Ok(Some(status)) = child.try_wait() {
-            if !said().contains("runtime_in_use") {
-                return Err(format!("the server exited during startup ({status})"));
+        if let Some((child, stderr_start)) = spawned.as_mut()
+            && let Ok(Some(status)) = child.try_wait()
+        {
+            let said = stderr_start
+                .map(|start| logging::stderr_since(log_dir, start))
+                .unwrap_or_default();
+            if !said.contains("runtime_in_use") {
+                let failure = format!("the server exited during startup ({status})");
+                return Err(match said.trim() {
+                    "" => failure,
+                    said => format!("{failure}; the server said: {said}"),
+                });
             }
-            lost_the_race = true;
+            tracing::info!("the server it started found the profile in use; starting another");
+            spawned = None;
+            lost_at = Instant::now();
+            last_said = said;
+        }
+        if spawned.is_none() && lost_at.elapsed() >= RESPAWN_DELAY {
+            spawned = Some(spawn()?);
         }
         tokio::time::sleep(CONNECT_RETRY_DELAY).await;
     }
-    let waited = CONNECT_RETRY_DELAY * SPAWN_LISTEN_RETRIES;
-    Err(format!(
+    let failure = format!(
         "the server did not listen at {} within {}s{}",
         socket::socket_path(app_data_dir).display(),
         waited.as_secs(),
         last_err.map(|e| format!(" ({e})")).unwrap_or_default()
-    ))
+    );
+    Err(match last_said.trim() {
+        "" => failure,
+        said => format!("{failure}; the server said: {said}"),
+    })
 }

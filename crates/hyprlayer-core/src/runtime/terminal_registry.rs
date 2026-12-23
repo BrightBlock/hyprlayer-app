@@ -92,11 +92,9 @@ impl TerminalRegistry {
             tracing::warn!("terminal registry busy at shutdown; its shells were not killed");
             return None;
         };
-        let count = live.len();
-        for (_, session) in live.drain() {
-            session.kill();
-        }
-        Some(count)
+        let sessions: Vec<Arc<PtySession>> = live.drain().map(|(_, session)| session).collect();
+        PtySession::kill_all(&sessions);
+        Some(sessions.len())
     }
 
     /// Kills them and returns the sessions, for a caller that must wait for them to let go.
@@ -108,9 +106,7 @@ impl TerminalRegistry {
             .map(|(k, _)| k.clone())
             .collect();
         let removed: Vec<_> = ids.iter().filter_map(|id| g.remove(id)).collect();
-        for s in &removed {
-            s.kill();
-        }
+        PtySession::kill_all(&removed);
         removed
     }
 }

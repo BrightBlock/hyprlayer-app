@@ -662,7 +662,7 @@ impl PtyAgents {
 
     /// For shutdown, which doesn't wait for the exit watchers: one that ignores `SIGTERM` is
     /// killed, so the next server's resume of its thread finds no app-server still holding it.
-    pub(crate) fn stop_app_servers(&self) {
+    pub(crate) fn stop_app_servers(&self, until: Option<Instant>) {
         let remotes: Vec<Arc<CodexRemote>> = lock(&self.entries)
             .values()
             .filter_map(|e| e.remote.clone())
@@ -670,7 +670,7 @@ impl PtyAgents {
         for remote in &remotes {
             remote.stop();
         }
-        let deadline = Instant::now() + APP_SERVER_GRACE;
+        let deadline = until.unwrap_or_else(|| Instant::now() + APP_SERVER_GRACE);
         while remotes.iter().any(|r| r.running()) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
         }

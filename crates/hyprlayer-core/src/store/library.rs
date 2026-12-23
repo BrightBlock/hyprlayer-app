@@ -129,7 +129,7 @@ impl Db {
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
             for (old, new) in moves {
-                tx.execute(
+                tx.prepare_cached(
                     "INSERT INTO doc_reads (doc_id, read_mtime_ms, read_hash, read_size, unread, updated_at)
                      SELECT ?2, read_mtime_ms, read_hash, read_size, unread, updated_at
                        FROM doc_reads WHERE doc_id = ?1
@@ -138,28 +138,28 @@ impl Db {
                          read_size = excluded.read_size, unread = excluded.unread,
                          updated_at = excluded.updated_at
                      WHERE excluded.updated_at > doc_reads.updated_at",
-                    params![old, new],
-                )?;
-                tx.execute(
+                )?
+                .execute(params![old, new])?;
+                tx.prepare_cached(
                     "INSERT INTO doc_agents (doc_id, session_id, harness, workstream_id, first_at, last_at)
                      SELECT ?2, session_id, harness, workstream_id, first_at, last_at
                        FROM doc_agents WHERE doc_id = ?1
                      ON CONFLICT(doc_id, session_id) DO UPDATE SET
                          first_at = min(first_at, excluded.first_at),
                          last_at = max(last_at, excluded.last_at)",
-                    params![old, new],
-                )?;
-                tx.execute(
+                )?
+                .execute(params![old, new])?;
+                tx.prepare_cached(
                     "INSERT OR IGNORE INTO workstream_docs (workstream_id, doc_path, role)
                      SELECT workstream_id, ?2, role FROM workstream_docs WHERE doc_path = ?1",
-                    params![old, new],
-                )?;
+                )?
+                .execute(params![old, new])?;
                 for table in [
                     "DELETE FROM doc_reads WHERE doc_id = ?1",
                     "DELETE FROM doc_agents WHERE doc_id = ?1",
                     "DELETE FROM workstream_docs WHERE doc_path = ?1",
                 ] {
-                    tx.execute(table, params![old])?;
+                    tx.prepare_cached(table)?.execute(params![old])?;
                 }
             }
             tx.commit()
