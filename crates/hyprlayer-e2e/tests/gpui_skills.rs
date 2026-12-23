@@ -529,18 +529,6 @@ fn gpui_skills() {
             "restored": resolves(),
         }),
     );
-    let mut status = vec!["status", "--porcelain", "--untracked-files=all", "--"];
-    status.extend(project_links.iter().map(|(link, _)| *link));
-    let changed: Vec<String> = sandbox
-        .git(&repo, &status)
-        .lines()
-        .map(str::to_string)
-        .collect();
-    j.guard(
-        "the committed links Restore made real show no change in git status",
-        changed.is_empty(),
-        json!({ "gitStatus": changed }),
-    );
 
     j.step("when the branch tip moves, Check for updates finds both and Update all applies them");
     std::fs::write(src.join("skills/demo/SKILL.md"), DEMO_V2).expect("change demo");

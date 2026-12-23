@@ -910,6 +910,19 @@
         },
         {
           "evidence": {
+            "gitStatus": [
+              "D .claude/skills/gone"
+            ],
+            "goneAbsent": true,
+            "mineFlag": "S",
+            "mineStub": true,
+            "newlineStub": true
+          },
+          "guard": "a link blob with a stray byte, a user's skip-worktree entry and a link the user deleted are left alone",
+          "ok": true
+        },
+        {
+          "evidence": {
             "appStatus": [],
             "gitStatus": [],
             "loadable": true,

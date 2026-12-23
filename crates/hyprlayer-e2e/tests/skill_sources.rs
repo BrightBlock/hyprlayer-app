@@ -34,10 +34,6 @@ async fn skill_sources() {
     );
     let (api_addr, api_requests) = skills_sh_stub().await;
     sandbox.set_env("HYPRLAYER_SKILLS_API_URL", format!("http://{api_addr}"));
-    // WHY: the Windows test host has symlink rights; most Windows checkouts with text-file links don't.
-    if cfg!(windows) {
-        sandbox.set_env("HYPRLAYER_SKILLS_LINK", "junction");
-    }
     let repo = sandbox.fixture_repo("app", &[("README.md", "# app\n")]);
     let src = skill_source(&sandbox);
     let mut j = Journey::new("skill_sources", &sandbox);
@@ -1635,10 +1631,12 @@ async fn skill_sources() {
 
     j.step("a committed skill link checked out without symlinks is loadable in the worktree");
     let committed_md = "---\nname: committed\ndescription: Committed skill.\n---\n\nBody.\n";
-    let committed_store = repo.join(".agents/hyprlayer/skills/committed");
-    std::fs::create_dir_all(&committed_store).expect("create the committed store");
-    std::fs::write(committed_store.join("SKILL.md"), committed_md).expect("write it");
-    sandbox.git(&repo, &["add", ".agents/hyprlayer/skills/committed"]);
+    for folder in ["committed", "newline", "mine", "gone"] {
+        let store = repo.join(".agents/hyprlayer/skills").join(folder);
+        std::fs::create_dir_all(&store).expect("create the committed store");
+        std::fs::write(store.join("SKILL.md"), committed_md).expect("write it");
+    }
+    sandbox.git(&repo, &["add", ".agents/hyprlayer/skills"]);
     let committed_links = [
         (
             ".claude/skills/committed",
@@ -1646,8 +1644,16 @@ async fn skill_sources() {
         ),
         (".agents/skills/committed", "../hyprlayer/skills/committed"),
     ];
+    let others = [
+        (
+            ".claude/skills/newline",
+            "../../.agents/hyprlayer/skills/newline\n",
+        ),
+        (".claude/skills/mine", "../../.agents/hyprlayer/skills/mine"),
+        (".claude/skills/gone", "../../.agents/hyprlayer/skills/gone"),
+    ];
     let link_text = sandbox.root.join("committed-link-target");
-    for (link, target) in committed_links {
+    for (link, target) in committed_links.into_iter().chain(others) {
         std::fs::write(&link_text, target).expect("write the link text");
         let blob = sandbox.git(
             &repo,
@@ -1690,11 +1696,9 @@ async fn skill_sources() {
             .map(str::to_string)
             .collect()
     };
-    // WHY: Windows takes the junction path, which git reads as a dir, so its links carry skip-worktree.
-    let tag = if cfg!(windows) { "S " } else { "H " };
     let index_as_expected = |wt: &Path| {
         let listed = sandbox.git(wt, &["ls-files", "-v", "--", rels[0], rels[1]]);
-        listed.lines().count() == 2 && listed.lines().all(|l| l.starts_with(tag))
+        listed.lines().count() == 2 && listed.lines().all(|l| l.starts_with("H "))
     };
     let app_dirty = async |id: &str| -> Vec<String> {
         client
@@ -1764,6 +1768,61 @@ async fn skill_sources() {
         stubbed && made && cli_dirty.is_empty() && app.is_empty(),
         json!({ "stubs": stubbed, "loadable": made, "gitStatus": cli_dirty, "appStatus": app }),
     );
+
+    let (newline, mine, gone) = (
+        worktree.join(".claude/skills/newline"),
+        worktree.join(".claude/skills/mine"),
+        worktree.join(".claude/skills/gone"),
+    );
+    remove_symlink(&mine).expect("unlink mine");
+    sandbox.git(&worktree, &["checkout", "--", ".claude/skills/mine"]);
+    sandbox.git(
+        &worktree,
+        &[
+            "update-index",
+            "--skip-worktree",
+            "--",
+            ".claude/skills/mine",
+        ],
+    );
+    remove_symlink(&gone).expect("unlink gone");
+    j.call(
+        &client,
+        Request::RestoreSkills {
+            project_path: Some(worktree.display().to_string()),
+            scope: SkillScope::Project,
+        },
+    )
+    .await
+    .expect("restore the worktree's skills again");
+    let is_file = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
+    let mine_flag = sandbox.git(&worktree, &["ls-files", "-v", "--", ".claude/skills/mine"]);
+    let others_dirty = git_dirty(&worktree);
+    j.guard(
+        "a link blob with a stray byte, a user's skip-worktree entry and a link the user deleted are left alone",
+        is_file(&newline)
+            && is_file(&mine)
+            && mine_flag.starts_with("S ")
+            && std::fs::symlink_metadata(&gone).is_err()
+            && others_dirty.iter().map(|l| l.trim()).eq(["D .claude/skills/gone"]),
+        json!({
+            "newlineStub": is_file(&newline),
+            "mineStub": is_file(&mine),
+            "mineFlag": mine_flag.chars().next(),
+            "goneAbsent": std::fs::symlink_metadata(&gone).is_err(),
+            "gitStatus": others_dirty,
+        }),
+    );
+    sandbox.git(
+        &worktree,
+        &[
+            "update-index",
+            "--no-skip-worktree",
+            "--",
+            ".claude/skills/mine",
+        ],
+    );
+    sandbox.git(&worktree, &["checkout", "--", ".claude/skills/gone"]);
 
     j.call(
         &client,

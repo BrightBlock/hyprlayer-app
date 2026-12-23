@@ -320,6 +320,14 @@ RestoreStart ==
   /\ made' = {} /\ swapped' = {} /\ tmpLink' = FALSE /\ idx' = 1
   /\ UNCHANGED <<store, link, lock, ver, states, owned0, foreign, crashes, faults, damage>>
 
+(* Windows: a committed text-file link the repair could not turn into a symlink is skipped,
+   never copied *)
+RestoreKeepsText ==
+  /\ pc = "idle"
+  /\ Windows /\ lock # "none" /\ \E t \in Targets : link[t] = "text"
+  /\ justDone' = "none"
+  /\ UNCHANGED <<fsVars, opVars, foreign, crashes, faults, damage>>
+
 (* rename(store_dir, .old-<token>) *)
 RestoreAside ==
   /\ pc = "s_aside"
@@ -371,45 +379,70 @@ RestoreFails ==
                  tmpLink, owned0, foreign, crashes, damage, justDone>>
 
 ----------------------------------------------------------------------------
-(* repair::swap after SkillService::repair_locked set the skip-worktree bits: each text
-   file whose store dir exists is removed, then a link (a junction on Windows) made. *)
+(* SkillService::repair_locked: repair::find, then repair::link_stubs. Each text file whose
+   store dir exists gets a symlink made at .<f>.tmp-<uuid> beside it and moved over it. On Unix
+   the move is one rename; on Windows the stub is renamed to .<f>.old-<uuid> first, renamed back
+   if the move fails, and removed after. Windows may refuse the symlink, leaving the text
+   file. try_fold stops at the first other error. Never a junction or a copy. *)
 
 RepairStart ==
   /\ pc = "idle"
   /\ justDone' = "none"
-  /\ pc' = "p_remove" /\ idx' = 1
+  /\ pc' = "p_tmp" /\ idx' = 1
   /\ UNCHANGED <<fsVars, ver, made, states, oldStore, swapped, tmpLink, owned0, foreign,
                  crashes, faults, damage>>
 
 RepairNext == IF idx = 2 THEN pc' = "idle" /\ UNCHANGED idx
-              ELSE pc' = "p_remove" /\ idx' = idx + 1
+              ELSE pc' = "p_tmp" /\ idx' = idx + 1
 
-(* remove_link(stub) *)
-RepairRemove ==
-  /\ pc = "p_remove"
-  /\ LET t == Order[idx] IN
-       IF link[t] = "text" /\ store # "none"
-       THEN link' = [link EXCEPT ![t] = "none"] /\ pc' = "p_make" /\ UNCHANGED idx
-       ELSE RepairNext /\ UNCHANGED link
-  /\ UNCHANGED <<store, lock, storeJunk, linkJunk, ver, made, states, oldStore, swapped,
-                 tmpLink, owned0, foreign, crashes, faults, damage, justDone>>
+RepairKeep == <<store, lock, storeJunk, ver, made, states, oldStore, swapped, tmpLink,
+                owned0, foreign, crashes, faults, damage, justDone>>
 
-(* make_link: a symlink, or a junction on Windows; never a copy *)
-RepairMake ==
-  /\ pc = "p_make"
+(* symlink(target, .<f>.tmp-<uuid>), or Windows' refusal *)
+RepairTmp ==
+  /\ pc = "p_tmp"
+  /\ IF link[Order[idx]] = "text" /\ store # "none"
+     THEN \/ linkJunk' = linkJunk + 1 /\ pc' = (IF Windows THEN "p_aside" ELSE "p_in")
+                /\ UNCHANGED idx
+          \/ Windows /\ RepairNext /\ UNCHANGED linkJunk
+     ELSE RepairNext /\ UNCHANGED linkJunk
+  /\ UNCHANGED <<link>> /\ UNCHANGED RepairKeep
+
+(* Windows: rename(stub, .<f>.old-<uuid>) *)
+RepairAside ==
+  /\ pc = "p_aside"
+  /\ link' = [link EXCEPT ![Order[idx]] = "none"]
+  /\ linkJunk' = linkJunk + 1
+  /\ pc' = "p_in"
+  /\ UNCHANGED idx /\ UNCHANGED RepairKeep
+
+(* rename(tmp, link) *)
+RepairIn ==
+  /\ pc = "p_in"
   /\ link' = [link EXCEPT ![Order[idx]] = "sym"]
-  /\ RepairNext
-  /\ UNCHANGED <<store, lock, storeJunk, linkJunk, ver, made, states, oldStore, swapped,
-                 tmpLink, owned0, foreign, crashes, faults, damage, justDone>>
+  /\ linkJunk' = linkJunk - 1
+  /\ IF Windows THEN pc' = "p_drop" /\ UNCHANGED idx ELSE RepairNext
+  /\ UNCHANGED RepairKeep
 
-(* try_fold stops at the first error and undoes nothing *)
+(* Windows: remove_file(.<f>.old-<uuid>) *)
+RepairDrop ==
+  /\ pc = "p_drop"
+  /\ linkJunk' = linkJunk - 1
+  /\ RepairNext
+  /\ UNCHANGED link /\ UNCHANGED RepairKeep
+
+(* A failed rename(tmp, link): Windows renames the stub back; the tmp link is removed *)
 RepairFails ==
-  /\ pc \in {"p_remove", "p_make"}
+  /\ pc \in {"p_tmp", "p_aside", "p_in"}
   /\ faults < MaxFaults
   /\ faults' = faults + 1
   /\ pc' = "idle"
-  /\ UNCHANGED <<fsVars, ver, idx, made, states, oldStore, swapped, tmpLink, owned0, foreign,
-                 crashes, damage, justDone>>
+  /\ CASE pc = "p_in" /\ Windows ->
+            link' = [link EXCEPT ![Order[idx]] = "text"] /\ linkJunk' = linkJunk - 2
+        [] pc \in {"p_aside", "p_in"} -> linkJunk' = linkJunk - 1 /\ UNCHANGED link
+        [] OTHER -> UNCHANGED <<link, linkJunk>>
+  /\ UNCHANGED <<store, lock, storeJunk, ver, idx, made, states, oldStore, swapped, tmpLink,
+                 owned0, foreign, crashes, damage, justDone>>
 
 ----------------------------------------------------------------------------
 (* The server is killed mid-operation: no undo runs *)
@@ -450,7 +483,8 @@ Next ==
   \/ RemoveStart \/ RemoveLinks \/ RemoveStore \/ RemoveLock \/ RemoveFails
   \/ RestoreStart \/ RestoreAside \/ RestoreAdopt \/ RestoreClean \/ RestoreRelink
   \/ RestoreFails
-  \/ RepairStart \/ RepairRemove \/ RepairMake \/ RepairFails
+  \/ RepairStart \/ RepairTmp \/ RepairAside \/ RepairIn \/ RepairDrop \/ RepairFails
+  \/ RestoreKeepsText
   \/ Crash \/ Damage \/ Done
 
 Spec == Init /\ [][Next]_vars

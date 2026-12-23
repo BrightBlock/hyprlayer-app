@@ -220,5 +220,3 @@
 "crates/hyprlayer-core/src/runtime/skills.rs" = ["skill_sources", "gpui_skills"]
 "crates/hyprlayer-e2e/tests/skill_sources.rs" = ["skill_sources"]
 "crates/hyprlayer-e2e/golden/skill_sources.json" = ["skill_sources"]
-"crates/hyprlayer-e2e/tests/gpui_skills.rs" = ["gpui_skills"]
-"crates/hyprlayer-e2e/golden/gpui_skills.json" = ["gpui_skills"]

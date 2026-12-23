@@ -1,6 +1,6 @@
 ---
 name: verify-skill-installs
-description: Model-check skill install, update (replace), remove, restore and the text-file link repair against crashes, failed steps and other people's files with TLA+ (ADR-0010). Use before merging any change to skill_sources/install.rs (commit, replace, remove, adopt_into_store, the undo structs), skill_sources/layout.rs (link_state, owned, link_skill, relink, sweep_leftovers, sweep_store, lock_state), skill_sources/lock.rs's write, skill_sources/repair.rs (find, swap), or SkillService::restore_entry or repair_locked, and whenever a skill is reported stuck installed, impossible to remove, or out of step with its lock.
+description: Model-check skill install, update (replace), remove, restore and the text-file link repair against crashes, failed steps and other people's files with TLA+ (ADR-0010). Use before merging any change to skill_sources/install.rs (commit, replace, remove, adopt_into_store, the undo structs), skill_sources/layout.rs (link_state, owned, link_skill, relink, sweep_leftovers, sweep_store, lock_state), skill_sources/lock.rs's write, skill_sources/repair.rs (find, link_stubs), or SkillService::restore_entry or repair_locked, and whenever a skill is reported stuck installed, impossible to remove, or out of step with its lock.
 ---
 
 # Verify skill installs
@@ -122,7 +122,7 @@ gets swept, and which calls hold the scope mutex.
 | `ReplaceUndo` (each set-aside link comes back as it was, recorded in `swapped`) | `ReplaceUndo::run`, install.rs:455 |
 | `RemoveStart` … `RemoveLock` | `install::remove`, install.rs:415 (links, store, lock; no undo) |
 | `Init`'s `text` links | a committed skill checked out with `core.symlinks=false`: its store and lock arrive with it, each link a text file |
-| `RepairStart` … `RepairFails` | `SkillService::repair_locked` (runtime/skills.rs): `repair::find`, then `repair::symlink_stubs` (a symlink at a tmp name renamed over the stub: one step, finer than the model's two) and, for stubs Windows refused one, the skip-worktree bits then `repair::junction_stubs`: `remove_link`, then a junction; never a copy; stopping at the first error |
+| `RepairStart` … `RepairFails`, `RestoreKeepsText` | `SkillService::repair_locked` (runtime/skills.rs): `repair::find` (an untouched committed stub of the app's exact target), then `repair::link_stubs`: per stub `symlink_over` (symlink at `.<f>.tmp-*`; Unix renames it over the stub, Windows sets the stub aside as `.<f>.old-*`, renames, removes the old one and renames it back on a failed move), Windows' refusal leaving the text file, `try_fold` stopping at the first other error; never a junction, copy or index bit. A refused folder is reported `Skipped` by `SkillService::restore`, not relinked |
 | `RestoreStart` … `RestoreRelink` | `SkillService::restore_entry`, runtime/skills.rs:539: `Layout::store_matches` (layout.rs:238) → `adopt_into_store` (install.rs:615: tmp copy, set a stale store aside, rename, `remove_any`) → `Layout::relink` (layout.rs:287) |
 | atomic lock write | `lock::write`, lock.rs:83 (tmp + rename) |
 | one operation at a time | `skill_locks.lock(&key)` in `restore`/`install`/`remove`/`repair_links`, runtime/skills.rs:518/698/719 |
@@ -137,8 +137,9 @@ separate `let _ =` call; see the next section.
 - One folder, two versions (`A`, `B`), both link targets, at most 1 crash, 1 failed
   step and 2 outside changes per behavior.
 - Left out: two link targets that share one physical dir (`link_paths` dedup);
-  repair's absent-with-skip-worktree case (after a crash between its two steps; restore
-  remakes an absent link too) and its stale-junction case (a moved worktree);
+  which text files repair takes (`find`'s index and blob checks: here every text link is
+  a committed stub); a text file that isn't committed (Restore still relinks it on Windows,
+  where the model may also skip it);
   the junction step (it behaves like a symlink here); the copy fallback's tmp,
   marker write and rename (one step here, so no leftover of its own); a copy
   someone edited (its marker stops matching and it reads as foreign); an undo that

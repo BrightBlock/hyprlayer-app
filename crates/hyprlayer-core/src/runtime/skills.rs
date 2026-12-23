@@ -1,11 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hyprlayer_models::{SkillScope, SkillSourceKind, SkillTarget};
 
 use crate::error::{CoreError, Result};
-use crate::process::Exec;
 use crate::process::binaries::{BinaryKind, parse_semver};
 use crate::skill_sources::fetch::{self, Git, Resolved};
 use crate::skill_sources::install::{self, StagedSource};
@@ -29,7 +28,6 @@ const SEARCH_TIMEOUT: Duration = Duration::from_secs(10);
 const SEARCH_MAX_BYTES: usize = 512 * 1024;
 const SEARCH_LIMIT: u32 = 20;
 const SEARCH_MIN_CHARS: usize = 2;
-const UPDATE_INDEX_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn ensure_running(runtime: &HyprlayerRuntime) -> Result<()> {
     if runtime.coordinator.is_stopped() {
@@ -523,11 +521,16 @@ impl SkillService<'_> {
         let key = self.scope_lock_key(scope, checkout.as_deref())?;
         let staging_root = self.prepare_staging().await?;
         let _guard = self.runtime.skill_locks.lock(&key).await;
-        if let (SkillScope::Project, Some(checkout)) = (scope, &checkout)
-            && let Err(e) = self.repair_locked(checkout).await
-        {
-            tracing::warn!("repairing skill links in {}: {e}", checkout.display());
-        }
+        let refused: BTreeSet<String> = match (scope, &checkout) {
+            (SkillScope::Project, Some(checkout)) => self
+                .repair_locked(checkout)
+                .await
+                .refused
+                .into_iter()
+                .map(|stub| stub.folder)
+                .collect(),
+            _ => BTreeSet::new(),
+        };
         let swept = layout.clone();
         let lock = blocking(move || {
             swept.sweep_store();
@@ -538,13 +541,28 @@ impl SkillService<'_> {
             Ok(lock)
         })
         .await?;
+        let kept = |name: &String| SkillRestoreEntry {
+            name: name.clone(),
+            outcome: SkillRestoreOutcome::Skipped,
+            preview: None,
+            detail: Some(repair::DEVELOPER_MODE_HINT.to_string()),
+        };
         let mut entries = Vec::new();
         for (folder, entry) in &lock.skills {
-            entries.push(
-                self.restore_entry(&layout, &lock, folder, entry, &staging_root)
-                    .await,
-            );
+            entries.push(match refused.contains(folder) {
+                true => kept(folder),
+                false => {
+                    self.restore_entry(&layout, &lock, folder, entry, &staging_root)
+                        .await
+                }
+            });
         }
+        entries.extend(
+            refused
+                .iter()
+                .filter(|folder| !lock.skills.contains_key(*folder))
+                .map(kept),
+        );
         Ok(SkillRestoreReport { scope, entries })
     }
 
@@ -729,84 +747,41 @@ impl SkillService<'_> {
         let layout = self.layout(scope, checkout.as_deref())?;
         let key = self.scope_lock_key(scope, checkout.as_deref())?;
         let _guard = self.runtime.skill_locks.lock(&key).await;
-        let repaired = match (scope, checkout.clone()) {
-            (SkillScope::Project, Some(dir)) => {
-                let (at, folder) = (dir.clone(), name.clone());
-                let rels = blocking(move || Ok(repair::flagged(&at, &folder))).await?;
-                self.skip_worktree(&dir, &rels, false).await?;
-                Some((dir, rels))
-            }
-            _ => None,
-        };
         blocking(move || {
             layout.sweep_store();
             layout.sweep_leftovers(&name);
-            install::remove(&layout, &name)?;
-            if let Some((dir, rels)) = repaired {
-                repair::forget(&dir, &rels)?;
-            }
-            Ok(())
+            install::remove(&layout, &name)
         })
         .await
     }
 
     pub async fn repair_links(&self, checkout: &Path) {
-        let repaired = match self.scope_lock_key(SkillScope::Project, Some(checkout)) {
-            Ok(key) => {
-                let _guard = self.runtime.skill_locks.lock(&key).await;
-                self.repair_locked(checkout).await
-            }
-            Err(e) => Err(e),
+        let Ok(key) = self.scope_lock_key(SkillScope::Project, Some(checkout)) else {
+            return;
         };
+        let _guard = self.runtime.skill_locks.lock(&key).await;
+        self.repair_locked(checkout).await;
+    }
+
+    async fn repair_locked(&self, checkout: &Path) -> repair::Repaired {
+        let dir = checkout.to_path_buf();
+        let repaired = blocking(move || Ok(repair::link_stubs(repair::find(&dir))?)).await;
+        let at = checkout.display();
         match repaired {
-            Ok(0) => {}
-            Ok(made) => tracing::info!("linked {made} skill stub(s) in {}", checkout.display()),
-            Err(e) => tracing::warn!("repairing skill links in {}: {e}", checkout.display()),
+            Ok(repaired) => {
+                if repaired.made > 0 {
+                    tracing::info!("linked {} skill stub(s) in {at}", repaired.made);
+                }
+                if !repaired.refused.is_empty() {
+                    tracing::warn!("{at}: {}", repair::DEVELOPER_MODE_HINT);
+                }
+                repaired
+            }
+            Err(e) => {
+                tracing::warn!("linking skill stubs in {at}: {e}");
+                repair::Repaired::default()
+            }
         }
-    }
-
-    async fn repair_locked(&self, checkout: &Path) -> Result<usize> {
-        let dir = checkout.to_path_buf();
-        let stubs = blocking(move || Ok(repair::find(&dir))).await?;
-        if stubs.is_empty() {
-            return Ok(0);
-        }
-        let symlinks = repair::symlinks_allowed(&self.runtime.environment);
-        let (made, left) = blocking(move || Ok(repair::symlink_stubs(stubs, symlinks)?)).await?;
-        if left.is_empty() {
-            return Ok(made);
-        }
-        let unflagged: Vec<String> = left
-            .iter()
-            .filter(|s| !s.flagged)
-            .map(|s| s.rel.clone())
-            .collect();
-        self.skip_worktree(checkout, &unflagged, true).await?;
-        let dir = checkout.to_path_buf();
-        let joined = blocking(move || Ok(repair::junction_stubs(&dir, &left)?)).await?;
-        Ok(made + joined)
-    }
-
-    async fn skip_worktree(&self, checkout: &Path, rels: &[String], on: bool) -> Result<()> {
-        if rels.is_empty() {
-            return Ok(());
-        }
-        let git = self.runtime.binaries.require(BinaryKind::Git).await?;
-        let flag = if on {
-            "--skip-worktree"
-        } else {
-            "--no-skip-worktree"
-        };
-        Exec::new(git)
-            .arg("-C")
-            .arg(checkout)
-            .args(["update-index", flag, "--"])
-            .args(rels)
-            .envs(self.runtime.child_env().await)
-            .timeout(UPDATE_INDEX_TIMEOUT)
-            .run()
-            .await?;
-        Ok(())
     }
 }
 
