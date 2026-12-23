@@ -242,7 +242,9 @@ pub enum CoreError {
     #[error("The thoughts location has to be a full path, not {path:?}.")]
     ThoughtsLocationInvalid { path: String },
 
-    #[error("{path:?} leaves the home folder: each part after ~ has to be a folder name.")]
+    #[error(
+        "{path:?} can't be used: a part after ~ names a drive, which would replace the home folder."
+    )]
     PathLeavesHome { path: String },
 
     #[error("The storage location has to be a full path, not {path:?}.")]
