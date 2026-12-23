@@ -910,23 +910,31 @@
         },
         {
           "evidence": {
+            "committedLoadable": true,
             "editedStub": true,
+            "explained": true,
             "gitStatus": [
+              "?? .claude/skills/.committed.old-11111111-2222-4333-8444-555555555555",
+              "?? .claude/skills/.notes.old-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              "?? .claude/skills/.notes.tmp-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
               "D .claude/skills/gone",
               "M .claude/skills/edited"
             ],
             "goneAbsent": true,
+            "indexLocked": false,
+            "lookalikesKept": true,
             "mineFlag": "S",
             "mineStub": true,
             "newlineStub": true,
             "outcomes": {
-              "edited": "ok",
-              "gone": "ok",
-              "mine": "ok",
-              "newline": "ok"
-            }
+              "edited": "skipped",
+              "gone": "skipped",
+              "mine": "skipped",
+              "newline": "skipped"
+            },
+            "ranGit": false
           },
-          "guard": "Restore leaves a locked skill's stray-byte blob, skip-worktree entry, deleted link and edited stub alone",
+          "guard": "Restore leaves a locked skill's stray-byte blob, skip-worktree entry, deleted link, edited stub and the person's lookalike files alone, says why, and runs no git",
           "ok": true
         },
         {

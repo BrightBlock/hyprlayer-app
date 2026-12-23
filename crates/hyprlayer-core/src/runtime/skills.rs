@@ -5,7 +5,6 @@ use std::time::Duration;
 use hyprlayer_models::{SkillScope, SkillSourceKind, SkillTarget};
 
 use crate::error::{CoreError, Result};
-use crate::process::Exec;
 use crate::process::binaries::{BinaryKind, parse_semver};
 use crate::skill_sources::fetch::{self, Git, Resolved};
 use crate::skill_sources::install::{self, StagedSource};
@@ -29,7 +28,6 @@ const SEARCH_TIMEOUT: Duration = Duration::from_secs(10);
 const SEARCH_MAX_BYTES: usize = 512 * 1024;
 const SEARCH_LIMIT: u32 = 20;
 const SEARCH_MIN_CHARS: usize = 2;
-const REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn ensure_running(runtime: &HyprlayerRuntime) -> Result<()> {
     if runtime.coordinator.is_stopped() {
@@ -522,57 +520,88 @@ impl SkillService<'_> {
         let layout = self.layout(scope, checkout.as_deref())?;
         let key = self.scope_lock_key(scope, checkout.as_deref())?;
         let staging_root = self.prepare_staging().await?;
-        let _guard = self.runtime.skill_locks.lock(&key).await;
-        let swept = layout.clone();
         let project = checkout.clone().filter(|_| scope == SkillScope::Project);
-        let lock = blocking(move || {
-            if let Some(dir) = &project {
-                repair::sweep(dir);
+        let end = EndRepair::new(self.runtime.skill_locks.lock(&key).await, project);
+        let restored = self.restore_locked(&layout, &staging_root).await;
+        let refused: BTreeSet<String> = end
+            .finish()
+            .await
+            .refused
+            .into_iter()
+            .map(|stub| stub.folder)
+            .collect();
+        let (lock, entries, committed) = restored?;
+        let layout = layout.clone();
+        let kept = blocking(move || {
+            Ok(lock
+                .skills
+                .iter()
+                .filter_map(|(folder, entry)| {
+                    let links = layout.kept_links(folder, entry, &lock, &committed);
+                    (!links.is_empty()).then(|| (folder.clone(), kept_detail(&layout, &links)))
+                })
+                .collect::<HashMap<String, String>>())
+        })
+        .await?;
+        let skipped = |name: &String, detail: String| SkillRestoreEntry {
+            name: name.clone(),
+            outcome: SkillRestoreOutcome::Skipped,
+            preview: None,
+            detail: Some(detail),
+        };
+        let hint = || repair::DEVELOPER_MODE_HINT.to_string();
+        let listed: BTreeSet<String> = entries.iter().map(|e| e.name.clone()).collect();
+        let entries = entries
+            .into_iter()
+            .map(|e| match (refused.contains(&e.name), kept.get(&e.name)) {
+                (true, _) => skipped(&e.name, hint()),
+                (false, Some(detail))
+                    if matches!(
+                        e.outcome,
+                        SkillRestoreOutcome::Ok
+                            | SkillRestoreOutcome::Relinked
+                            | SkillRestoreOutcome::Refetched
+                    ) =>
+                {
+                    skipped(&e.name, detail.clone())
+                }
+                _ => e,
+            })
+            .chain(
+                refused
+                    .difference(&listed)
+                    .map(|name| skipped(name, hint())),
+            )
+            .collect();
+        Ok(SkillRestoreReport { scope, entries })
+    }
+
+    async fn restore_locked(
+        &self,
+        layout: &Layout,
+        staging_root: &Path,
+    ) -> Result<(SkillLock, Vec<SkillRestoreEntry>, repair::Committed)> {
+        let swept = layout.clone();
+        let (lock, committed) = blocking(move || {
+            if let Some(checkout) = swept.checkout() {
+                repair::sweep(checkout);
             }
             swept.sweep_store();
             let lock = lock::read(&swept.lock)?;
             for folder in lock.skills.keys() {
                 swept.sweep_leftovers(folder);
             }
-            Ok(lock)
+            Ok((lock, swept.committed()))
         })
         .await?;
         let mut entries = Vec::new();
         for (folder, entry) in &lock.skills {
             entries.push(
-                self.restore_entry(&layout, &lock, folder, entry, &staging_root)
+                self.restore_entry(layout, &lock, folder, entry, staging_root, &committed)
                     .await,
             );
         }
-        let refused: BTreeSet<String> = match (scope, &checkout) {
-            (SkillScope::Project, Some(checkout)) => self
-                .repair_locked(checkout)
-                .await
-                .refused
-                .into_iter()
-                .map(|stub| stub.folder)
-                .collect(),
-            _ => BTreeSet::new(),
-        };
-        let kept = |name: &String| SkillRestoreEntry {
-            name: name.clone(),
-            outcome: SkillRestoreOutcome::Skipped,
-            preview: None,
-            detail: Some(repair::DEVELOPER_MODE_HINT.to_string()),
-        };
-        let listed: BTreeSet<String> = entries.iter().map(|e| e.name.clone()).collect();
-        let entries = entries
-            .into_iter()
-            .map(|e| {
-                if refused.contains(&e.name) {
-                    kept(&e.name)
-                } else {
-                    e
-                }
-            })
-            .chain(refused.difference(&listed).map(kept))
-            .collect();
-        Ok(SkillRestoreReport { scope, entries })
+        Ok((lock, entries, committed))
     }
 
     async fn restore_entry(
@@ -582,6 +611,7 @@ impl SkillService<'_> {
         folder: &str,
         entry: &LockEntry,
         staging_root: &Path,
+        committed: &repair::Committed,
     ) -> SkillRestoreEntry {
         let report = |outcome, preview, detail: Option<String>| SkillRestoreEntry {
             name: folder.to_string(),
@@ -637,8 +667,9 @@ impl SkillService<'_> {
             outcome = SkillRestoreOutcome::Refetched;
         }
         let (layout, folder_owned) = (layout.clone(), folder.to_string());
-        let (entry, lock) = (entry.clone(), lock.clone());
-        let relinked = blocking(move || Ok(layout.relink(&folder_owned, &entry, &lock)?)).await;
+        let (entry, lock, committed) = (entry.clone(), lock.clone(), committed.clone());
+        let relinked =
+            blocking(move || Ok(layout.relink(&folder_owned, &entry, &lock, &committed)?)).await;
         match relinked {
             Ok(true) if outcome == SkillRestoreOutcome::Ok => {
                 outcome = SkillRestoreOutcome::Relinked;
@@ -734,16 +765,18 @@ impl SkillService<'_> {
         let layout = self.layout(scope, checkout.as_deref())?;
         let key = self.scope_lock_key(scope, checkout.as_deref())?;
         let staging_root = self.staging_root();
-        let _guard = self.runtime.skill_locks.lock(&key).await;
+        let project = checkout.filter(|_| scope == SkillScope::Project);
+        let end = EndRepair::new(self.runtime.skill_locks.lock(&key).await, project);
         let report = blocking(move || {
+            if let Some(checkout) = layout.checkout() {
+                repair::sweep(checkout);
+            }
             layout.sweep_store();
             install::commit(&staging_root, &token, &layout, &targets)
         })
-        .await?;
-        if let (SkillScope::Project, Some(checkout)) = (scope, &checkout) {
-            self.repair_locked(checkout).await;
-        }
-        Ok(report)
+        .await;
+        end.finish().await;
+        report
     }
 
     pub async fn remove(
@@ -772,60 +805,93 @@ impl SkillService<'_> {
         let Ok(key) = self.scope_lock_key(SkillScope::Project, Some(checkout)) else {
             return;
         };
-        let Some(_guard) = self.runtime.skill_locks.try_lock(&key) else {
+        let Some(guard) = self.runtime.skill_locks.try_lock(&key) else {
             tracing::info!(
                 "skipped linking skill stubs in {}: a skill operation there is running",
                 checkout.display()
             );
             return;
         };
-        self.repair_locked(checkout).await;
-    }
-
-    async fn repair_locked(&self, checkout: &Path) -> repair::Repaired {
-        let dir = checkout.to_path_buf();
-        let repaired = blocking(move || {
-            repair::sweep(&dir);
-            Ok(repair::link_stubs(repair::find(&dir))?)
-        })
-        .await;
-        let at = checkout.display();
-        match repaired {
-            Ok(repaired) => {
-                if !repaired.linked.is_empty() {
-                    tracing::info!("linked {} skill stub(s) in {at}", repaired.linked.len());
-                    self.refresh_index(checkout, &repaired.linked).await;
-                }
-                if !repaired.refused.is_empty() {
-                    tracing::warn!("{at}: {}", repair::DEVELOPER_MODE_HINT);
-                }
-                repaired
-            }
-            Err(e) => {
-                tracing::warn!("linking skill stubs in {at}: {e}");
-                repair::Repaired::default()
-            }
-        }
+        EndRepair::new(guard, Some(checkout.to_path_buf()))
+            .finish()
+            .await;
     }
 }
 
-impl SkillService<'_> {
-    async fn refresh_index(&self, checkout: &Path, rels: &[String]) {
-        let refreshed = match self.runtime.binaries.require(BinaryKind::Git).await {
-            Ok(git) => Exec::new(git)
-                .arg("-C")
-                .arg(checkout)
-                .args(["update-index", "-q", "--refresh", "--"])
-                .args(rels)
-                .envs(self.runtime.child_env().await)
-                .timeout(REFRESH_TIMEOUT)
-                .run()
-                .await
-                .map(|_| ()),
-            Err(e) => Err(e),
+fn kept_detail(layout: &Layout, links: &[PathBuf]) -> String {
+    let rels: Vec<String> = links
+        .iter()
+        .map(|link| {
+            layout
+                .checkout()
+                .and_then(|c| link.strip_prefix(c).ok())
+                .unwrap_or(link)
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    format!(
+        "git tracks {} and this checkout has it changed or deleted, so Restore leaves it. \
+         `git checkout -- {}` puts back the committed link.",
+        rels.join(", "),
+        rels.join(" ")
+    )
+}
+
+fn repair_now(checkout: &Path) -> repair::Repaired {
+    repair::sweep(checkout);
+    let repaired = repair::link_stubs(repair::find(checkout));
+    let at = checkout.display();
+    if !repaired.linked.is_empty() {
+        tracing::info!("linked {} skill stub(s) in {at}", repaired.linked.len());
+    }
+    if !repaired.refused.is_empty() {
+        tracing::warn!("{at}: {}", repair::DEVELOPER_MODE_HINT);
+    }
+    for (rel, e) in &repaired.failed {
+        tracing::warn!("linking the skill stub {rel} in {at}: {e}");
+    }
+    repaired
+}
+
+// WHY: the repair runs at the end of a skill operation even when it fails or its caller goes away,
+// and keeps the scope's lock until it is done.
+struct EndRepair {
+    lock: Option<tokio::sync::OwnedMutexGuard<()>>,
+    checkout: Option<PathBuf>,
+}
+
+impl EndRepair {
+    fn new(lock: tokio::sync::OwnedMutexGuard<()>, checkout: Option<PathBuf>) -> Self {
+        Self {
+            lock: Some(lock),
+            checkout,
+        }
+    }
+
+    async fn finish(mut self) -> repair::Repaired {
+        let (lock, checkout) = (self.lock.take(), self.checkout.take());
+        let Some(checkout) = checkout else {
+            return repair::Repaired::default();
         };
-        if let Err(e) = refreshed {
-            tracing::warn!("refreshing the index of {}: {e}", checkout.display());
+        tokio::task::spawn_blocking(move || {
+            let repaired = repair_now(&checkout);
+            drop(lock);
+            repaired
+        })
+        .await
+        .unwrap_or_default()
+    }
+}
+
+impl Drop for EndRepair {
+    fn drop(&mut self) {
+        let (lock, checkout) = (self.lock.take(), self.checkout.take());
+        if let (Some(checkout), Ok(runtime)) = (checkout, tokio::runtime::Handle::try_current()) {
+            runtime.spawn_blocking(move || {
+                repair_now(&checkout);
+                drop(lock);
+            });
         }
     }
 }

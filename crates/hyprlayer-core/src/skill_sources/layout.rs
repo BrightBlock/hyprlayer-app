@@ -175,14 +175,16 @@ impl Layout {
         }
     }
 
+    pub fn checkout(&self) -> Option<&Path> {
+        self.claude_skills
+            .parent()
+            .and_then(Path::parent)
+            .filter(|_| self.scope == SkillScope::Project)
+    }
+
     pub fn committed(&self) -> super::repair::Committed {
-        match (
-            self.scope,
-            self.claude_skills.parent().and_then(Path::parent),
-        ) {
-            (SkillScope::Project, Some(checkout)) => super::repair::committed(checkout),
-            _ => super::repair::Committed::none(),
-        }
+        self.checkout()
+            .map_or_else(super::repair::Committed::none, super::repair::committed)
     }
 
     pub fn store_dir(&self, folder: &str) -> PathBuf {
@@ -237,7 +239,6 @@ impl Layout {
     pub fn sweep_leftovers(&self, folder: &str) {
         let prefixes = [format!(".{folder}.tmp-"), format!(".{folder}.old-")];
         for parent in [&self.claude_skills, &self.agents_skills] {
-            super::repair::sweep_dir(parent, Some(folder));
             let Ok(entries) = std::fs::read_dir(parent) else {
                 continue;
             };
@@ -304,8 +305,8 @@ impl Layout {
         folder: &str,
         entry: &LockEntry,
         lock: &SkillLock,
+        committed: &super::repair::Committed,
     ) -> std::io::Result<bool> {
-        let committed = self.committed();
         let mut changed = false;
         for (carried, link) in self.link_paths(&lock_targets(entry), folder)? {
             match link_state(&link, &self.store, folder, lock) {
@@ -320,6 +321,20 @@ impl Layout {
             changed = true;
         }
         Ok(changed)
+    }
+
+    pub fn kept_links(
+        &self,
+        folder: &str,
+        entry: &LockEntry,
+        lock: &SkillLock,
+        committed: &super::repair::Committed,
+    ) -> Vec<PathBuf> {
+        lock_targets(entry)
+            .into_iter()
+            .map(|target| self.link_path(target, folder))
+            .filter(|link| committed.holds(link, link_state(link, &self.store, folder, lock)))
+            .collect()
     }
 
     /// Why `folder` can't be installed in this scope, if it can't.

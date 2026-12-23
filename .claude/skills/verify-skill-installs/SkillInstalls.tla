@@ -30,7 +30,7 @@ VARIABLES
 vars == <<store, link, lock, storeJunk, linkJunk, pc, ver, idx, made, states,
           oldStore, swapped, tmpLink, owned0, foreign, crashes, faults, damage,
           justDone, committed, aside, purged, edited, repairOf>>
-(* committed: link paths the index tracks; aside: Windows stubs moved to .<f>.old-<uuid>;
+(* committed: link paths the index tracks; aside: Windows stubs moved into the git dir's swaps;
    purged: committed links the person or Remove deleted; edited: committed stubs the person
    changed ("mine"); repairOf: whose repair is running *)
 gitVars == <<committed, aside, purged, edited, repairOf>>
@@ -50,8 +50,9 @@ State(t) == StateIn(link, t)
 
 Owned(t) == State(t) \notin {"absent", "foreign"}
 
-(* repair::sweep_dir: a stub a crash left at .<f>.old-<uuid> before its symlink moved in goes back if its
-   link path is free, and is dropped if not *)
+(* repair::sweep: a stub a crash left in the git dir before its symlink moved in goes back if its
+   link path is free, and is dropped if not. It reads only the git dir, so no file of the person's
+   beside the links is ever taken for one. *)
 Unaside == [t \in Targets |-> IF t \in aside /\ link[t] = "none" THEN "text" ELSE link[t]]
 Unpurged == purged \ {t \in aside : link[t] = "none"}
 
@@ -405,13 +406,13 @@ RestoreFails ==
                  tmpLink, owned0, foreign, crashes, damage, justDone>>
 
 ----------------------------------------------------------------------------
-(* SkillService::repair_locked: repair::sweep, repair::find, then repair::link_stubs. Each
-   text file whose store dir exists gets a symlink made at .<f>.tmp-<uuid> beside it and moved
-   over it. On Unix the move is one rename; on Windows the stub is renamed to .<f>.old-<uuid>
-   first, renamed back if the move fails, and removed after. Windows may refuse the symlink,
-   leaving the text file. try_fold stops at the first other error. Never a junction or a copy.
-   A launch starts one only when the scope mutex is free (try_lock); an update or Restore runs
-   one last. *)
+(* runtime::skills::repair_now: repair::sweep, repair::find, then repair::link_stubs. Each
+   text file whose store dir exists gets a symlink made in the git dir and moved over it. On
+   Unix the move is one rename; on Windows the stub is first renamed into the git dir, renamed
+   back if the move fails, and removed after. Windows may refuse the symlink, leaving the text
+   file. Any other error is recorded and the next stub tried. Never a junction or a copy. A
+   launch starts one only when the scope mutex is free (try_lock); an install, update or
+   Restore runs one last, on every way out. *)
 
 RepairStart ==
   /\ pc = "idle"
@@ -465,20 +466,22 @@ RepairDrop ==
   /\ RepairNext
   /\ UNCHANGED link /\ UNCHANGED RepairKeep /\ UNCHANGED gitVars
 
-(* A failed rename(tmp, link): Windows renames the stub back; the tmp link is removed *)
+(* A failed step: Windows renames the stub back and the tmp link is removed; the next stub is
+   tried, and the operation the repair ends isn't counted settled, since the failure is reported *)
 RepairFails ==
   /\ pc \in {"p_tmp", "p_aside", "p_in"}
   /\ faults < MaxFaults
   /\ faults' = faults + 1
-  /\ pc' = "idle"
+  /\ repairOf' = "launch"
+  /\ IF idx = 2 THEN pc' = "idle" /\ UNCHANGED idx ELSE pc' = "p_tmp" /\ idx' = idx + 1
   /\ CASE pc = "p_in" /\ Windows ->
             /\ link' = [link EXCEPT ![Order[idx]] = "text"] /\ linkJunk' = linkJunk - 1
             /\ aside' = aside \ {Order[idx]}
         [] pc \in {"p_aside", "p_in"} ->
             linkJunk' = linkJunk - 1 /\ UNCHANGED <<link, aside>>
         [] OTHER -> UNCHANGED <<link, linkJunk, aside>>
-  /\ UNCHANGED <<store, lock, storeJunk, ver, idx, made, states, oldStore, swapped, tmpLink,
-                 owned0, foreign, crashes, damage, justDone, committed, purged, edited, repairOf>>
+  /\ UNCHANGED <<store, lock, storeJunk, ver, made, states, oldStore, swapped, tmpLink,
+                 owned0, foreign, crashes, damage, justDone, committed, purged, edited>>
 
 ----------------------------------------------------------------------------
 (* The server is killed mid-operation: no undo runs. A committed link path an update left
@@ -591,11 +594,11 @@ EditsKept == \A t \in edited : link[t] = "mine"
 
 (* A committed link the person or Remove deleted, or the person replaced with their own entry,
    is made again only by the person's install, which takes it off purged, as does git's own stub
-   coming back from .<f>.old-<uuid>. *)
+   coming back from the git dir. *)
 DeletionsKept == \A t \in purged : link[t] \in {"none", "foreign"}
 
 (* A committed link is only ever absent because the person or Remove deleted it, or for the
-   moment a crash left its stub at .<f>.old-<uuid>, which the next repair or restore puts back. *)
+   moment a crash left its stub in the git dir, which the next repair puts back. *)
 StubKept ==
   pc = "idle" => \A t \in committed : link[t] = "none" => t \in purged \/ t \in aside
 

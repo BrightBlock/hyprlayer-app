@@ -1820,6 +1820,37 @@ async fn skill_sources() {
         ],
     );
     remove_symlink(&gone).expect("unlink gone");
+    rels.iter()
+        .for_each(|rel| remove_symlink(worktree.join(rel)).expect("unlink committed"));
+    sandbox.git(&worktree, &["checkout", "--", rels[0], rels[1]]);
+    let skills_dir = worktree.join(".claude/skills");
+    let notes = [
+        (
+            ".committed.old-11111111-2222-4333-8444-555555555555",
+            "my notes\n",
+        ),
+        (
+            ".notes.old-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+            "more notes\n",
+        ),
+    ];
+    notes.iter().for_each(|(name, body)| {
+        std::fs::write(skills_dir.join(name), body).expect("write the person's file")
+    });
+    let lookalike_link = skills_dir.join(".notes.tmp-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+    symlink("../../README.md", &lookalike_link).expect("link the person's own link");
+    let hook = sandbox.root.join("fsmonitor-hook");
+    let hook_ran = sandbox.root.join("fsmonitor-ran");
+    std::fs::write(
+        &hook,
+        format!("#!/bin/sh\necho ran > '{}'\nexit 1\n", hook_ran.display()),
+    )
+    .expect("write the fsmonitor hook");
+    #[cfg(unix)] // windows: git runs the hook through its shell, so it needs no executable bit
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .expect("make the hook executable");
+    let hook_path = hook.display().to_string().replace('\\', "/");
+    sandbox.git(&worktree, &["config", "core.fsmonitor", &hook_path]);
     let report = j
         .call(
             &client,
@@ -1830,6 +1861,18 @@ async fn skill_sources() {
         )
         .await
         .expect("restore the worktree's skills again");
+    sandbox.git(&worktree, &["config", "--unset", "core.fsmonitor"]);
+    let ran_git = hook_ran.exists();
+    let index_lock = sandbox
+        .git(&worktree, &["rev-parse", "--git-path", "index.lock"])
+        .trim()
+        .to_string();
+    let index_locked = worktree.join(&index_lock).exists() || Path::new(&index_lock).exists();
+    let notes_kept = notes.iter().all(|(name, body)| {
+        std::fs::read_to_string(skills_dir.join(name)).is_ok_and(|t| t == *body)
+    });
+    let link_kept =
+        std::fs::symlink_metadata(&lookalike_link).is_ok_and(|m| m.file_type().is_symlink());
     let outcomes: BTreeMap<String, String> = report
         .pointer("/entries")
         .and_then(Value::as_array)
@@ -1837,6 +1880,26 @@ async fn skill_sources() {
         .flatten()
         .map(|e| (text(e, "/name"), text(e, "/outcome")))
         .collect();
+    let details: BTreeMap<String, String> = report
+        .pointer("/entries")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|e| {
+            (
+                text(e, "/name"),
+                e.pointer("/detail")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            )
+        })
+        .collect();
+    let explained = locked.iter().all(|f| {
+        details
+            .get(*f)
+            .is_some_and(|d| d.contains(&format!("git checkout -- .claude/skills/{f}")))
+    });
     let is_file = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
     let mine_flag = sandbox.git(&worktree, &["ls-files", "-v", "--", ".claude/skills/mine"]);
     let mut others_dirty: Vec<String> = git_dirty(&worktree)
@@ -1845,24 +1908,46 @@ async fn skill_sources() {
         .collect();
     others_dirty.sort();
     j.guard(
-        "Restore leaves a locked skill's stray-byte blob, skip-worktree entry, deleted link and edited stub alone",
+        "Restore leaves a locked skill's stray-byte blob, skip-worktree entry, deleted link, edited stub and the person's lookalike files alone, says why, and runs no git",
         is_file(&newline)
             && is_file(&mine)
             && is_file(&edited)
             && mine_flag.starts_with("S ")
             && std::fs::symlink_metadata(&gone).is_err()
-            && others_dirty == ["D .claude/skills/gone", "M .claude/skills/edited"]
-            && locked.iter().all(|f| outcomes.get(*f).map(String::as_str) == Some("ok")),
+            && loadable(&worktree)
+            && notes_kept
+            && link_kept
+            && !ran_git
+            && !index_locked
+            && others_dirty
+                == [
+                    "?? .claude/skills/.committed.old-11111111-2222-4333-8444-555555555555",
+                    "?? .claude/skills/.notes.old-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+                    "?? .claude/skills/.notes.tmp-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+                    "D .claude/skills/gone",
+                    "M .claude/skills/edited",
+                ]
+            && locked.iter().all(|f| outcomes.get(*f).map(String::as_str) == Some("skipped"))
+            && explained,
         json!({
             "newlineStub": is_file(&newline),
             "mineStub": is_file(&mine),
             "editedStub": is_file(&edited),
             "mineFlag": mine_flag.chars().next(),
             "goneAbsent": std::fs::symlink_metadata(&gone).is_err(),
+            "committedLoadable": loadable(&worktree),
+            "lookalikesKept": notes_kept && link_kept,
+            "ranGit": ran_git,
+            "indexLocked": index_locked,
             "gitStatus": others_dirty,
             "outcomes": outcomes,
+            "explained": explained,
         }),
     );
+    notes.iter().for_each(|(name, _)| {
+        std::fs::remove_file(skills_dir.join(name)).expect("remove the person's file")
+    });
+    remove_symlink(&lookalike_link).expect("remove the person's link");
     sandbox.git(&worktree, &["checkout", "--", ".claude/skills/edited"]);
     sandbox.git(
         &worktree,
