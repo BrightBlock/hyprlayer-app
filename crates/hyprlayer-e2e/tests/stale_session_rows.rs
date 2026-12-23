@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -251,7 +251,7 @@ async fn stale_session_rows() {
         json!({ "parked": state_of(&states, &parked) }),
     );
     drop(resumed);
-    let gone = crash(server).await;
+    let gone = server.crash().await;
     j.guard(
         "the crashed server stops listening",
         gone,
@@ -281,13 +281,13 @@ async fn stale_session_rows() {
     );
 
     j.step("a session that never answers its wake is woken three times at most, stored or not");
-    let gone = crash(server).await;
+    let gone = server.crash().await;
     let (server, _client) = boot(&mut j, &sandbox).await;
     let third = wake_passes(&sandbox, 3).await;
     let wakes_after_third =
         stub_record_when(&stubs, &names, |r| r["loop"]["wakes"] == 3).await["loop"]["wakes"]
             .clone();
-    let gone = gone && crash(server).await;
+    let gone = gone && server.crash().await;
     // As if each restart had landed before the actor stored its wake's echo.
     let unstored = rusqlite::Connection::open(sandbox.app_data.join("hyprlayer.db"))
         .expect("open the profile db")
@@ -341,9 +341,9 @@ async fn stale_session_rows() {
         streams.push(events);
     }
     drop(streams);
-    let gone = crash(server).await;
+    let gone = server.crash().await;
     let windowed = Server::start(&sandbox).await;
-    let gone = gone && crash(windowed).await;
+    let gone = gone && windowed.crash().await;
     let windowed_pass = pass_count(&sandbox) > 4;
     std::fs::write(stubs.join("slow"), "").expect("slow the stub's inits");
     let (server, client) = boot(&mut j, &sandbox).await;
@@ -422,22 +422,6 @@ async fn boot(j: &mut Journey, sandbox: &Sandbox) -> (Server, Arc<RpcClient>) {
     .await
     .expect("set_env_overlay");
     (server, client)
-}
-
-async fn crash(server: Server) -> bool {
-    let socket = server.socket().to_path_buf();
-    // kill_on_drop: SIGKILL, so no exit event is ever written.
-    drop(server);
-    let deadline = Instant::now() + IO;
-    loop {
-        if RpcClient::connect_socket(&socket).await.is_err() {
-            return true;
-        }
-        if Instant::now() > deadline {
-            return false;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
 }
 
 async fn wake_passes(sandbox: &Sandbox, n: usize) -> bool {
