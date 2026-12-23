@@ -265,31 +265,39 @@ mod sys {
     enum Seen {
         Gone,
         Zombie,
+        // WHY: only macOS reads a zombie as a failed lookup.
+        #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+        Vanishing,
         Unread,
         Live(u64),
     }
 
-    pub(super) fn started(pid: u32) -> Option<u64> {
-        (0..READ_TRIES).find_map(|_| match seen(pid) {
-            Seen::Live(start) => Some(start),
-            Seen::Gone | Seen::Zombie => None,
-            Seen::Unread => {
+    fn settled(pid: u32) -> Seen {
+        std::iter::successors(Some(seen(pid)), |last| {
+            matches!(last, Seen::Unread | Seen::Vanishing).then(|| {
                 std::thread::sleep(READ_RETRY);
-                None
-            }
+                seen(pid)
+            })
         })
+        .take(READ_TRIES)
+        .last()
+        .unwrap_or(Seen::Unread)
+    }
+
+    pub(super) fn started(pid: u32) -> Option<u64> {
+        match settled(pid) {
+            Seen::Live(start) => Some(start),
+            Seen::Gone | Seen::Zombie | Seen::Vanishing | Seen::Unread => None,
+        }
     }
 
     // WHY: `Some(false)` only on positive evidence: no such pid, a zombie, or another start.
     pub(super) fn is(process: Identity) -> Option<bool> {
-        (0..READ_TRIES).find_map(|_| match seen(process.pid) {
-            Seen::Gone | Seen::Zombie => Some(false),
+        match settled(process.pid) {
+            Seen::Gone | Seen::Zombie | Seen::Vanishing => Some(false),
             Seen::Live(start) => Some(start == process.start),
-            Seen::Unread => {
-                std::thread::sleep(READ_RETRY);
-                None
-            }
-        })
+            Seen::Unread => None,
+        }
     }
 
     fn exists(pid: u32) -> bool {
@@ -320,8 +328,9 @@ mod sys {
         match (read == size, errno) {
             (true, _) if info.pbi_status == libc::SZOMB => Seen::Zombie,
             (true, _) => Seen::Live(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec),
-            // WHY: PROC_PIDTBSDINFO fails with ESRCH on a zombie, which `kill` still finds.
-            (false, Some(libc::ESRCH)) if exists(pid) => Seen::Zombie,
+            // WHY: PROC_PIDTBSDINFO fails with ESRCH on a zombie, which `kill` still finds, so only a
+            // read that stays so counts.
+            (false, Some(libc::ESRCH)) if exists(pid) => Seen::Vanishing,
             (false, Some(libc::ESRCH)) => Seen::Gone,
             (false, _) => Seen::Unread,
         }
@@ -399,6 +408,7 @@ mod sys {
         };
         let sids: Vec<sysinfo::Pid> = leaders
             .iter()
+            .filter(|&&leader| is(leader) == Some(true))
             .map(|leader| sysinfo::Pid::from_u32(leader.pid))
             .collect();
         let mut found: Vec<(Identity, String)> = system
