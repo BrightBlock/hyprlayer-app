@@ -25,6 +25,7 @@ const MEMORY: &str = "---\nname: Release\ndescription: how releases ship\nmetada
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lead_codex() {
+    let real_config = real_config_digest();
     let sandbox = Sandbox::new();
     goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     codex_lead_stub::stage(&sandbox, env!("CARGO_BIN_EXE_codex_lead"));
@@ -163,7 +164,7 @@ async fn lead_codex() {
 
     j.step("the codex Lead's guard refuses the main checkout");
     let guard = guard_command(&argv);
-    let env = agent_env(&sandbox, &codex);
+    let env = in_sandbox_home(agent_env(&sandbox, &codex), &sandbox.home);
     let readme = repo.join("README.md");
     let patch = format!(
         "*** Begin Patch\n*** Update File: {}\n@@\n-# demo\n+# no\n*** End Patch\n",
@@ -200,14 +201,10 @@ async fn lead_codex() {
     )
     .expect("a planted config");
     let mut shell_verdicts = serde_json::Map::new();
-    let home = sandbox.home.clone();
-    let homed: Vec<(String, String)> = (env.iter().cloned())
-        .chain(["HOME", "USERPROFILE"].map(|name| (name.into(), home.display().to_string())))
-        .collect();
-    for (name, cwd, command) in shell_forms(&repo, &readme, &owned.1, &home) {
+    for (name, cwd, command) in shell_forms(&repo, &readme, &owned.1, &sandbox.home) {
         shell_verdicts.insert(
             name.into(),
-            hook(&guard, &homed, cwd, "Bash", &command).await.into(),
+            hook(&guard, &env, cwd, "Bash", &command).await.into(),
         );
     }
     let shell_verdicts = Value::Object(shell_verdicts);
@@ -448,7 +445,56 @@ async fn lead_codex() {
 
     drop(mcp);
     server.shutdown(&c).await;
+    let untouched = real_config_digest() == real_config;
+    j.guard(
+        "the run leaves the real home's git, cargo and ssh config as it found them",
+        untouched,
+        json!(untouched),
+    );
     j.finish();
+}
+
+// WHY: the guard and anything it lets run read HOME's git config, so they must see the sandbox's.
+fn in_sandbox_home(env: Vec<(String, String)>, home: &Path) -> Vec<(String, String)> {
+    let pinned = [
+        ("HOME", home.to_path_buf()),
+        ("USERPROFILE", home.to_path_buf()),
+        ("XDG_CONFIG_HOME", home.join(".config")),
+    ];
+    let names = pinned.clone().map(|(name, _)| name);
+    env.into_iter()
+        .filter(|(key, _)| !names.contains(&key.as_str()))
+        .chain(pinned.map(|(name, path)| (name.to_string(), path.display().to_string())))
+        .collect()
+}
+
+fn real_config_digest() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let git_dir = home.join(".config").join("git");
+    let mut files: Vec<PathBuf> = [
+        home.join(".gitconfig"),
+        home.join(".cargo").join("config"),
+        home.join(".cargo").join("config.toml"),
+        home.join(".ssh").join("config"),
+    ]
+    .into_iter()
+    .chain(
+        std::fs::read_dir(&git_dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path()),
+    )
+    .collect();
+    files.sort();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for file in files {
+        (file.display().to_string(), std::fs::read(&file).ok()).hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// The session the message reached, or the refusal's code.
