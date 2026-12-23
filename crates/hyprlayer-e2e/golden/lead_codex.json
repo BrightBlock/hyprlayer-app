@@ -111,6 +111,42 @@
       "guards": [
         {
           "evidence": {
+            "claudeHook": "deny",
+            "claudeSettings": "deny",
+            "codexConfig": "deny",
+            "credentials": "deny",
+            "fetchBranch": "allow",
+            "fetchIntoBranches": "deny",
+            "fetchOrigin": "allow",
+            "fetchPull": "allow",
+            "fetchQuiet": "allow",
+            "ghConfig": "deny",
+            "ghVersion": "allow",
+            "globalProgram": "deny",
+            "includeTarget": "deny",
+            "includedConfig": "deny",
+            "localBin": "deny",
+            "plantedGit": "deny",
+            "plantedGitRan": false,
+            "pushHeads": "deny",
+            "pushNamed": "allow",
+            "pushOtherRemote": "allow",
+            "pushUpstream": "deny",
+            "relativeHooks": "deny",
+            "shellProfile": "deny",
+            "sshConfig": "deny",
+            "unreadableConfig": "deny"
+          },
+          "guard": "git is refused where config git would read, or a program it would run, is the Lead's to write; those files, the shell's profiles, ssh, gh, the agents' settings and hooks, git's credentials and the user's bin are refused as write targets, and every write while git's config can't be read or PATH's git is the Lead's; gh --version passes; a relative hooksPath is the worktree's to write; a push git would send to the upstream main is refused unless it names its destination, a push to a remote no push config remaps passes, and a fetch config maps into branches; plain fetches, of a remote or of refs into FETCH_HEAD, pass",
+          "ok": true
+        }
+      ],
+      "step": "the user's and the repo's git config name files the Lead can write"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "mainMoved": false,
             "message": "docs: mine",
             "outcome": "ok"
