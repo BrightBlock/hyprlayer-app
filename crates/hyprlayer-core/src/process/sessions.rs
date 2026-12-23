@@ -240,7 +240,11 @@ fn end(leaders: &[Identity]) {
     while !remaining().is_empty() && started.elapsed() < sys::TERM_GRACE {
         std::thread::sleep(Duration::from_millis(50));
     }
-    sys::signal(&remaining(), sys::Signal::Kill);
+    let same: Vec<Identity> = remaining()
+        .into_iter()
+        .filter(|&member| sys::is(member) == Some(true))
+        .collect();
+    sys::signal(&same, sys::Signal::Kill);
 }
 
 #[cfg(unix)]
