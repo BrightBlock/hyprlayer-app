@@ -14,6 +14,8 @@ const LOCK: &str = "hyprlayer-sync.lock";
 // start time stay here until its run ends; the next sync waits for that process.
 const RUNNING: &str = "hyprlayer-sync.pid";
 const ORPHAN_POLL: Duration = Duration::from_millis(250);
+// WHY: Linux derives a start time from boot time and ticks, so two reads can differ by a second.
+const START_SLACK: u64 = 2;
 // WHY: an editor's or prompt's own `git status` holds index.lock for a moment.
 const INDEX_RETRY: Duration = Duration::from_millis(250);
 // WHY: a sparse checkout can flag thousands of paths, and the refusal is shown whole.
@@ -52,22 +54,28 @@ fn started_at(pid: u32) -> Option<u64> {
 
 // WHY: only a process proven to be the CLI counts: one at its pid started when it did, or, with no
 // process at that pid, a member of the session it led, since no pid is reused while that session lives.
-fn orphan_running(running: &Path) -> Option<(u32, u64)> {
+fn orphan_running(running: &Path) -> Option<Orphan> {
     let (pid, start) = std::fs::read_to_string(running)
         .ok()
         .and_then(|stamp| {
             let (pid, start) = stamp.trim().split_once(' ')?;
             Some((pid.parse::<u32>().ok()?, start.parse::<u64>().ok()?))
         })
-        .filter(|&(pid, start)| pid > 0 && start > 0)?;
+        .filter(|&(pid, start)| pid > 1 && pid <= i32::MAX as u32 && start > 0)?;
     let mut system = sysinfo::System::new().ok()?;
     system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-    let ours = match system.process(sysinfo::Pid::from_u32(pid)) {
-        Some(leader) if leader.start_time().abs_diff(start) > 1 => false,
-        Some(leader) if leader.status() != sysinfo::ProcessStatus::Zombie => true,
-        _ => session_alive(&system, pid, start),
-    };
-    ours.then_some((pid, start))
+    match system.process(sysinfo::Pid::from_u32(pid)) {
+        Some(leader) if leader.start_time().abs_diff(start) > START_SLACK => None,
+        Some(leader) if leader.status() != sysinfo::ProcessStatus::Zombie => {
+            Some(Orphan::Process(pid, start))
+        }
+        _ => session_alive(&system, pid, start).then_some(Orphan::Group(pid, start)),
+    }
+}
+
+enum Orphan {
+    Process(u32, u64),
+    Group(u32, u64),
 }
 
 #[cfg(unix)]
@@ -75,7 +83,7 @@ fn session_alive(system: &sysinfo::System, sid: u32, start: u64) -> bool {
     system.processes().values().any(|process| {
         process.session_id() == Some(sysinfo::Pid::from_u32(sid))
             && process.status() != sysinfo::ProcessStatus::Zombie
-            && process.start_time() + 1 >= start
+            && process.start_time() + START_SLACK >= start
     })
 }
 
@@ -218,16 +226,24 @@ impl SyncGuard {
         })?;
         let running = git_dir.join(RUNNING);
         let waited = tokio::time::Instant::now();
-        while let Some((pid, start)) = orphan_running(&running) {
+        while let Some(orphan) = orphan_running(&running) {
+            let (who, end, start) = match orphan {
+                Orphan::Process(pid, start) => {
+                    (format!("process {pid}"), "it and its process group", start)
+                }
+                Orphan::Group(pgid, start) => {
+                    (format!("process group {pgid}"), "that group", start)
+                }
+            };
             let outlived = age(start) >= (SYNC_TIMEOUT + GIT_TIMEOUT).as_secs();
             if outlived || waited.elapsed() >= SYNC_TIMEOUT {
                 return Err(CoreError::ThoughtsUnsettled {
                     path: root.display().to_string(),
                     state: format!(
-                        "still being synced by process {pid}, which a stopped server left running"
+                        "still being synced by {who}, which a stopped server left running"
                     ),
                     remedy: format!(
-                        "If process {pid} is hung, end it and its process group, then sync again. Otherwise wait for it to end."
+                        "If {who} is hung, end {end}, then sync again. Otherwise wait for it to end."
                     ),
                 });
             }
