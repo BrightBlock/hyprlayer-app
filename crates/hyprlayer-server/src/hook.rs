@@ -2602,11 +2602,13 @@ fn effective_config(tree: &Path, env: &Env) -> Option<Vec<ConfigEntry>> {
     let home = env("HOME").or_else(|| env("USERPROFILE"));
     Some(
         fields
-            .chunks_exact(2)
-            .map(|pair| {
-                let (key, value) = pair[1].split_once('\n').unwrap_or((pair[1], "true"));
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[origin, entry]| {
+                let (key, value) = entry.split_once('\n').unwrap_or((entry, "true"));
                 ConfigEntry {
-                    origin: pair[0]
+                    origin: origin
                         .strip_prefix("file:")
                         .map(|file| tree.join(home_path(file, home.as_deref()))),
                     key: key.to_ascii_lowercase(),
