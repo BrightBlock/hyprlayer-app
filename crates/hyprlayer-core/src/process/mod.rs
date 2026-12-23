@@ -546,7 +546,7 @@ impl Run {
             }
             None => {
                 tracing::warn!("`{program}` ran past its timeout or a stop's window; ending it");
-                group.terminate(&mut child, writing.as_deref()).await;
+                group.terminate(&mut child, writing.is_some()).await;
                 RunEnded::Ended
             }
         }
@@ -606,21 +606,17 @@ impl GroupGuard {
         }
     }
 
-    // WHY: SIGTERM first, so a `git` removes its `index.lock` on its way out, even one whose parent
-    // exits at once. Windows has no such signal for a windowless child, so its tree is ended at once.
-    async fn terminate(
-        &mut self,
-        child: &mut tokio::process::Child,
-        writing: Option<&(dyn Fn() -> bool + Send + Sync)>,
-    ) {
+    // WHY: SIGTERM first, so a `git` removes its `index.lock` on its way out. A writing run's git
+    // gets the whole grace, since its parent exits at once and the unreaped leader hides the rest of
+    // the group. Windows has no such signal for a windowless child, so its tree is ended at once.
+    async fn terminate(&mut self, child: &mut tokio::process::Child, writes: bool) {
         #[cfg(not(unix))]
-        let _ = writing;
+        let _ = writes;
         #[cfg(unix)]
         if let Some(pgid) = self.pgid {
             unsafe { libc::killpg(pgid as libc::pid_t, libc::SIGTERM) };
             let started = Instant::now();
-            let busy = || !exited_unreaped(pgid) || writing.is_some_and(|writing| writing());
-            while busy() && started.elapsed() < TERM_GRACE {
+            while (writes || !exited_unreaped(pgid)) && started.elapsed() < TERM_GRACE {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         }
