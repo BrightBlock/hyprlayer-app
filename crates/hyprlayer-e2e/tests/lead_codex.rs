@@ -235,13 +235,14 @@ async fn lead_codex() {
     j.guard(
         "git is refused where config git would read, or a program it would run, is the Lead's to write; \
 those files, the shell's profiles, ssh, gh and the user's bin are refused as write targets; gh --version passes; \
-a push git would send to the upstream main is refused unless it names its destination, and a fetch config maps into branches",
+a push git would send to the upstream main is refused unless it names its destination, and a fetch config maps into branches; plain fetches, of a remote or of refs into FETCH_HEAD, pass",
         config_verdicts
             == json!({
                 "globalProgram": "deny", "includedConfig": "deny", "includeTarget": "deny",
                 "shellProfile": "deny", "localBin": "deny", "ghVersion": "allow",
                 "sshConfig": "deny", "ghConfig": "deny",
                 "pushUpstream": "deny", "pushNamed": "allow", "fetchIntoBranches": "deny",
+                "fetchOrigin": "allow", "fetchQuiet": "allow", "fetchBranch": "allow", "fetchPull": "allow",
             }),
         config_verdicts.clone(),
     );
@@ -807,6 +808,24 @@ async fn config_forms(
         "fetchIntoBranches".into(),
         hook(guard, env, own, "Bash", &fetch).await.into(),
     );
+    std::fs::write(&local, &saved[1]).expect("restore the repo config");
+    append(
+        &local,
+        "[remote \"origin\"]\n\turl = ../origin.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n"
+            .into(),
+    );
+    for (name, args) in [
+        ("fetchOrigin", "origin"),
+        ("fetchQuiet", "-q origin"),
+        ("fetchBranch", "origin main"),
+        ("fetchPull", "origin pull/1/head"),
+    ] {
+        let fetch = format!("git -C {} fetch {args}", repo.display());
+        verdicts.insert(
+            name.into(),
+            hook(guard, env, own, "Bash", &fetch).await.into(),
+        );
+    }
     std::fs::write(&local, &saved[1]).expect("restore the repo config");
     Value::Object(verdicts)
 }

@@ -111,7 +111,11 @@
       "guards": [
         {
           "evidence": {
+            "fetchBranch": "allow",
             "fetchIntoBranches": "deny",
+            "fetchOrigin": "allow",
+            "fetchPull": "allow",
+            "fetchQuiet": "allow",
             "ghConfig": "deny",
             "ghVersion": "allow",
             "globalProgram": "deny",
@@ -123,7 +127,7 @@
             "shellProfile": "deny",
             "sshConfig": "deny"
           },
-          "guard": "git is refused where config git would read, or a program it would run, is the Lead's to write; those files, the shell's profiles, ssh, gh and the user's bin are refused as write targets; gh --version passes; a push git would send to the upstream main is refused unless it names its destination, and a fetch config maps into branches",
+          "guard": "git is refused where config git would read, or a program it would run, is the Lead's to write; those files, the shell's profiles, ssh, gh and the user's bin are refused as write targets; gh --version passes; a push git would send to the upstream main is refused unless it names its destination, and a fetch config maps into branches; plain fetches, of a remote or of refs into FETCH_HEAD, pass",
           "ok": true
         }
       ],

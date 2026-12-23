@@ -2517,9 +2517,16 @@ fn fetch_refused(rest: &[String]) -> Option<String> {
         .iter()
         .filter(|a| a.starts_with('-'))
         .all(|a| matches!(a.as_str(), "--prune" | "-p" | "-q" | "--quiet"));
-    (!plain || names.len() > 1 || names.iter().any(|n| !remote_name(n))).then(|| {
-        "`git fetch` with a refspec, a path or another option: the guard allows only \
-`git fetch [--prune] [-q] [<remote>]`"
+    // WHY: a refspec with no `:<dst>` lands only in FETCH_HEAD and the remote's tracking refs.
+    let into_fetch_head = |spec: &&String| {
+        !spec.contains(':') && !spec.starts_with(['+', '^']) && spec.as_str() != "tag"
+    };
+    let named = names
+        .split_first()
+        .is_none_or(|(remote, specs)| remote_name(remote) && specs.iter().all(into_fetch_head));
+    (!plain || !named).then(|| {
+        "`git fetch` with a path, a `<src>:<dst>` refspec or another option: the guard allows only \
+`git fetch [--prune] [-q] [<remote> [<ref>…]]`"
             .to_string()
     })
 }
