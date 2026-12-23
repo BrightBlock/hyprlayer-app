@@ -701,12 +701,45 @@ async fn sync_refuses_unsettled_repo() {
         json!({ "merging": merging, "refused": refused.as_deref().is_some_and(|said| !said.contains('`')), "untouched": before == after && still_merging }),
     );
 
+    j.step("a stopped server's sync record now names a process that is not its sync");
+    let running = git_dir.join("hyprlayer-sync.pid");
+    let long_ago = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock after the epoch")
+        .as_secs()
+        - 1000;
+    let mut stranger = std::process::Command::new("git");
+    stranger
+        .args(["hash-object", "--stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null());
+    // windows: no process group to lead there, so the stranger only takes the recorded pid
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut stranger, 0);
+    let mut stranger = stranger.spawn().expect("start an unrelated process");
+    std::fs::write(&running, format!("{} {long_ago}", stranger.id()))
+        .expect("record the reused pid");
+    let reused = sync(&client, &project).await;
+    let reused_cleared = !running.exists();
+    stranger.kill().expect("end the unrelated process");
+    let _ = stranger.wait();
+    std::fs::write(&running, format!("0 {long_ago}")).expect("record a garbage pid");
+    let garbage = sync(&client, &project).await;
+    let garbage_cleared = !running.exists();
+    j.guard(
+        "a sync record whose pid now belongs to an unrelated process, or no pid at all, is dropped and the sync runs",
+        reused.is_ok() && reused_cleared && garbage.is_ok() && garbage_cleared,
+        json!({ "reusedSynced": reused.is_ok(), "reusedCleared": reused_cleared, "garbageSynced": garbage.is_ok(), "garbageCleared": garbage_cleared }),
+    );
+
     j.step("behind a gitfile, git left its index lock when the app syncs");
     let lock = git_dir.join("index.lock");
     std::fs::write(&lock, "").expect("leave an index lock");
+    std::fs::write(&running, format!("0 {long_ago}")).expect("record a garbage pid");
     let before = snapshot(&sandbox, &thoughts, &git_dir, &plan);
     let said = refusal(&client, &project).await;
     let after = snapshot(&sandbox, &thoughts, &git_dir, &plan);
+    let stale_cleared = !running.exists();
     let named = said.as_deref().is_some_and(|said| {
         said.contains("thoughts-git") && said.contains("index.lock") && !said.contains('`')
     });
@@ -714,8 +747,8 @@ async fn sync_refuses_unsettled_repo() {
     let synced = sync(&client, &project).await;
     j.guard(
         "a sync refuses a left index lock by its path, printing no command, and syncs once the user deletes it",
-        named && before == after && synced.is_ok(),
-        json!({ "namesLock": named, "untouched": before == after, "synced": synced.is_ok() }),
+        named && before == after && synced.is_ok() && stale_cleared,
+        json!({ "namesLock": named, "untouched": before == after, "synced": synced.is_ok(), "staleRecordCleared": stale_cleared }),
     );
 
     let stopped = server.shutdown(&client).await;

@@ -66,7 +66,23 @@
       "guards": [
         {
           "evidence": {
+            "garbageCleared": true,
+            "garbageSynced": true,
+            "reusedCleared": true,
+            "reusedSynced": true
+          },
+          "guard": "a sync record whose pid now belongs to an unrelated process, or no pid at all, is dropped and the sync runs",
+          "ok": true
+        }
+      ],
+      "step": "a stopped server's sync record now names a process that is not its sync"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "namesLock": true,
+            "staleRecordCleared": true,
             "synced": true,
             "untouched": true
           },

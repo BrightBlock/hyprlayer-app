@@ -14,6 +14,8 @@ const LOCK: &str = "hyprlayer-sync.lock";
 // start time stay here until its run ends; the next sync waits for that process.
 const RUNNING: &str = "hyprlayer-sync.pid";
 const ORPHAN_POLL: Duration = Duration::from_millis(250);
+// WHY: an editor's or prompt's own `git status` holds index.lock for a moment.
+const INDEX_RETRY: Duration = Duration::from_millis(250);
 // WHY: a sparse checkout can flag thousands of paths, and the refusal is shown whole.
 const LISTED: usize = 20;
 
@@ -48,27 +50,36 @@ fn started_at(pid: u32) -> Option<u64> {
     system.process(pid).map(|process| process.start_time())
 }
 
-// WHY: the CLI leads its own process group, so its git outlives a dead CLI in that group.
+// WHY: only a process proven to be the CLI counts: one at its pid started when it did, or, with no
+// process at that pid, a member of the session it led, since no pid is reused while that session lives.
 fn orphan_running(running: &Path) -> Option<(u32, u64)> {
-    std::fs::read_to_string(running)
+    let (pid, start) = std::fs::read_to_string(running)
         .ok()
         .and_then(|stamp| {
             let (pid, start) = stamp.trim().split_once(' ')?;
             Some((pid.parse::<u32>().ok()?, start.parse::<u64>().ok()?))
         })
-        .filter(|&(pid, start)| start != 0 && (started_at(pid) == Some(start) || group_alive(pid)))
+        .filter(|&(pid, start)| pid > 0 && start > 0)?;
+    let mut system = sysinfo::System::new().ok()?;
+    system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    let ours = match system.process(sysinfo::Pid::from_u32(pid)) {
+        Some(leader) => leader.start_time().abs_diff(start) <= 1,
+        None => session_alive(&system, pid, start),
+    };
+    ours.then_some((pid, start))
 }
 
 #[cfg(unix)]
-fn group_alive(pgid: u32) -> bool {
-    // SAFETY: signal 0 only checks that the group exists; nothing is sent.
-    let sent = unsafe { libc::kill(-(pgid as libc::pid_t), 0) };
-    sent == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+fn session_alive(system: &sysinfo::System, sid: u32, start: u64) -> bool {
+    system.processes().values().any(|process| {
+        process.session_id() == Some(sysinfo::Pid::from_u32(sid))
+            && process.start_time() + 1 >= start
+    })
 }
 
 // windows: the CLI's job object is not reopened here, so only its own pid is watched
 #[cfg(windows)]
-fn group_alive(_pgid: u32) -> bool {
+fn session_alive(_system: &sysinfo::System, _sid: u32, _start: u64) -> bool {
     false
 }
 
@@ -93,6 +104,7 @@ enum Unsettled {
     Rebase {
         branch: Option<String>,
         cut: bool,
+        picked: bool,
         resets: Vec<String>,
     },
     Am,
@@ -138,15 +150,18 @@ impl Unsettled {
             Unsettled::IndexLock(_) => {
                 "If no git is running there, delete that file, then sync again.".into()
             }
-            Unsettled::Rebase { cut, resets, .. } => format!(
-                "Aborting it resets uncommitted edits{}.{} {SETTLE}",
+            Unsettled::Rebase {
+                cut, picked, resets, ..
+            } => format!(
+                "Aborting it resets uncommitted edits{} and drops any commit made since it started.{} {SETTLE}",
                 match resets.is_empty() {
                     true => String::new(),
                     false => format!(", here {}", resets.join("; ")),
                 },
-                match cut {
-                    true => " Continuing it can drop the commit the cut stopped in.",
-                    false => "",
+                match (cut, picked) {
+                    (true, _) => " Continuing it can drop the commit the cut stopped in.",
+                    (false, true) => " If a sync's pull was cut short there, continuing it can drop the commit the cut stopped in.",
+                    (false, false) => "",
                 }
             ),
             Unsettled::Am
@@ -208,6 +223,7 @@ impl SyncGuard {
             }
             tokio::time::sleep(ORPHAN_POLL).await;
         }
+        let _ = std::fs::remove_file(&running);
         let guard = Self {
             git,
             root: root.to_path_buf(),
@@ -247,7 +263,10 @@ impl SyncGuard {
     async fn unsettled(&self) -> Result<Option<Unsettled>> {
         let has = |name: &str| self.git_dir.join(name).exists();
         if has("index.lock") {
-            return Ok(Some(Unsettled::IndexLock(self.git_dir.join("index.lock"))));
+            tokio::time::sleep(INDEX_RETRY).await;
+            if has("index.lock") {
+                return Ok(Some(Unsettled::IndexLock(self.git_dir.join("index.lock"))));
+            }
         }
         let unmerged = !self.git(&["ls-files", "-u"]).await?.trim().is_empty();
         let branch = |dir: &str| {
@@ -260,6 +279,7 @@ impl SyncGuard {
             Some(Unsettled::Rebase {
                 branch: branch("rebase-merge"),
                 cut: !stopped && picking && self.started_by_pull().await,
+                picked: picking,
                 resets: self.resets("rebase-merge/orig-head").await?,
             })
         } else if has("rebase-apply/applying") {
@@ -268,6 +288,11 @@ impl SyncGuard {
             Some(Unsettled::Rebase {
                 branch: branch("rebase-apply"),
                 cut: !has("rebase-apply/head-name"),
+                picked: !has("rebase-apply/head-name")
+                    || self
+                        .read("rebase-apply/next")
+                        .and_then(|next| next.parse::<u32>().ok())
+                        .is_some_and(|next| next > 1),
                 resets: self.resets("ORIG_HEAD").await?,
             })
         } else {
