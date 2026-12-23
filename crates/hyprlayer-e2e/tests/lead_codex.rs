@@ -178,7 +178,10 @@ async fn lead_codex() {
         "patch": hook(&guard, &env, &repo, "apply_patch", &patch).await,
         "commit": hook(&guard, &env, &repo, "Bash", "git commit -am no").await,
         "ownPatch": hook(&guard, &env, &repo, "apply_patch", &mine).await,
-        "read": hook(&guard, &env, &repo, "Bash", "git log --oneline | head -3").await,
+        "read": hook(&guard, &env, &repo, "Bash", match cfg!(windows) {
+            true => "git log --oneline | Select-Object -First 3",
+            false => "git log --oneline | head -3",
+        }).await,
     });
     j.guard(
         "a shell write, a patch and a commit there are denied; a patch in its own worktree and a read pass",
