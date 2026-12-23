@@ -910,15 +910,23 @@
         },
         {
           "evidence": {
+            "editedStub": true,
             "gitStatus": [
-              "D .claude/skills/gone"
+              "D .claude/skills/gone",
+              "M .claude/skills/edited"
             ],
             "goneAbsent": true,
             "mineFlag": "S",
             "mineStub": true,
-            "newlineStub": true
+            "newlineStub": true,
+            "outcomes": {
+              "edited": "ok",
+              "gone": "ok",
+              "mine": "ok",
+              "newline": "ok"
+            }
           },
-          "guard": "a link blob with a stray byte, a user's skip-worktree entry and a link the user deleted are left alone",
+          "guard": "Restore leaves a locked skill's stray-byte blob, skip-worktree entry, deleted link and edited stub alone",
           "ok": true
         },
         {

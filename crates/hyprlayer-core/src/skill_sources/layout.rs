@@ -175,6 +175,16 @@ impl Layout {
         }
     }
 
+    pub fn committed(&self) -> super::repair::Committed {
+        match (
+            self.scope,
+            self.claude_skills.parent().and_then(Path::parent),
+        ) {
+            (SkillScope::Project, Some(checkout)) => super::repair::committed(checkout),
+            _ => super::repair::Committed::none(),
+        }
+    }
+
     pub fn store_dir(&self, folder: &str) -> PathBuf {
         self.store.join(folder)
     }
@@ -227,6 +237,7 @@ impl Layout {
     pub fn sweep_leftovers(&self, folder: &str) {
         let prefixes = [format!(".{folder}.tmp-"), format!(".{folder}.old-")];
         for parent in [&self.claude_skills, &self.agents_skills] {
+            super::repair::sweep_dir(parent, Some(folder));
             let Ok(entries) = std::fs::read_dir(parent) else {
                 continue;
             };
@@ -294,10 +305,12 @@ impl Layout {
         entry: &LockEntry,
         lock: &SkillLock,
     ) -> std::io::Result<bool> {
+        let committed = self.committed();
         let mut changed = false;
         for (carried, link) in self.link_paths(&lock_targets(entry), folder)? {
             match link_state(&link, &self.store, folder, lock) {
                 LinkState::Healthy | LinkState::Foreign => continue,
+                state if committed.holds(&link, state) => continue,
                 LinkState::Absent => {}
                 LinkState::Dangling | LinkState::TextFile | LinkState::Stale => {
                     remove_link(&link).map_err(std::io::Error::other)?;

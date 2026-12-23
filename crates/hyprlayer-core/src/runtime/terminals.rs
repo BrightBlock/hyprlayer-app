@@ -449,6 +449,10 @@ impl TerminalService<'_> {
             .workstreams()
             .hold_unarchived(&req.workstream_id)
             .await?;
+        self.runtime
+            .skills()
+            .repair_links(Path::new(&ws.worktree_path))
+            .await;
         let env = self.runtime.child_env().await;
         let LoginCommand { program, args } =
             login_command(&agent_command_line(&req.command, &req.args));

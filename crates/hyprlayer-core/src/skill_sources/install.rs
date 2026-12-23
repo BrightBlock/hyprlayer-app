@@ -519,6 +519,7 @@ fn replace(
         .map(|(_, link)| layout::link_state(link, &layout.store, folder, &lock))
         .collect();
     let store_dir = layout.store_dir(folder);
+    let committed = layout.committed();
 
     let mut undo = ReplaceUndo::default();
     let outcome = (|| -> Result<()> {
@@ -549,7 +550,7 @@ fn replace(
                     refresh_copy(link, &store_dir, folder, &mut undo)?;
                     Some("copied".to_string())
                 }
-                LinkState::Absent | LinkState::TextFile => {
+                LinkState::Absent | LinkState::TextFile if !committed.holds(link, *state) => {
                     if *state == LinkState::TextFile {
                         set_aside(link, folder, &mut undo)?;
                     }
