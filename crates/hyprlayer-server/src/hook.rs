@@ -1467,6 +1467,7 @@ struct Walk<'g> {
     pushed: Vec<PathBuf>,
     /// What the command line assigns, with `UNKNOWN` where a value can't be known.
     vars: HashMap<String, String>,
+    linked: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
 impl<'g> Walk<'g> {
@@ -1477,6 +1478,7 @@ impl<'g> Walk<'g> {
             previous: None,
             pushed: Vec::new(),
             vars: HashMap::new(),
+            linked: Default::default(),
         }
     }
 
@@ -1545,6 +1547,19 @@ impl<'g> Walk<'g> {
         let program = base_name(&plain[start]);
         let program = program.as_str();
         let text = |args: &[String]| args.join(" ").replace(WILD, "");
+        if self.linked.get() {
+            return Some(format!(
+                "`{program}` after `ln -s` in the same call: make a link in a call of its own"
+            ));
+        }
+        let symbolic = |flag: &String| {
+            flag == "--symbolic"
+                || flag == "--symbolic-link"
+                || (flag.starts_with('-') && !flag.starts_with("--") && flag.contains('s'))
+        };
+        if matches!(program, "ln" | "cp") && args.iter().any(symbolic) {
+            self.linked.set(true);
+        }
         match program {
             "cd" | "pushd" => {
                 self.cd(program, args);
