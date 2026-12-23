@@ -108,6 +108,13 @@
         },
         {
           "evidence": {
+            "decoyAlive": true
+          },
+          "guard": "a session whose leader is gone is left running though a copied run record names it",
+          "ok": true
+        },
+        {
+          "evidence": {
             "checkRuns": 2,
             "iteration": 1,
             "iterations": 1,

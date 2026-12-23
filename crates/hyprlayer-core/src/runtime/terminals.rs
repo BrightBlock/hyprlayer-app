@@ -1517,6 +1517,7 @@ async fn mint_codex(command: &str, worktree: &Path, path: &str) -> Option<String
         .cwd(worktree)
         .env("PATH", path)
         .timeout(MINT_TIMEOUT)
+        .discard_stderr()
         .run_unchecked()
         .await
         .ok()?;

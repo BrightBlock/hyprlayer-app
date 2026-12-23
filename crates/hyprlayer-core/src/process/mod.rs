@@ -54,6 +54,7 @@ pub struct Exec {
     repo: Option<PathBuf>,
     writing: Option<Writing>,
     fate: Fate,
+    stderr_discarded: bool,
 }
 
 type Writing = Arc<dyn Fn() -> bool + Send + Sync>;
@@ -85,6 +86,7 @@ impl Exec {
             repo: None,
             writing: None,
             fate: Fate::Ends,
+            stderr_discarded: false,
         }
     }
 
@@ -171,6 +173,13 @@ impl Exec {
 
     // WHY: the next sync waits for a sync a killed server left (`hyprlayer-sync.pid`), so the next
     // server's sweep leaves it running instead of cutting it mid-rebase.
+    // WHY: a run's output is read to EOF, and a helper the program leaves running can hold stderr
+    // open long after it exits.
+    pub fn discard_stderr(mut self) -> Self {
+        self.stderr_discarded = true;
+        self
+    }
+
     pub fn kept_past_server(mut self) -> Self {
         self.fate = Fate::Kept;
         self
@@ -180,7 +189,7 @@ impl Exec {
     // harness started, not the harness alone.
     pub fn spawn_interactive(&self) -> Result<Interactive> {
         let mut child = self.spawn_child(Mode::Interactive)?;
-        let group = GroupGuard::new(&child, self.fate, self.timeout)?;
+        let group = GroupGuard::new(&child, self.fate)?;
         Ok(Interactive {
             stdin: child.stdin.take(),
             stdout: child.stdout.take(),
@@ -245,7 +254,7 @@ impl Exec {
         }
 
         let mut child = self.spawn_child(Mode::Unfed)?;
-        let mut group = GroupGuard::new(&child, self.fate, self.timeout)?;
+        let mut group = GroupGuard::new(&child, self.fate)?;
         let mut pipes = Pipes::new(&mut child, ring_bytes);
         let deadline = tokio::time::sleep(self.timeout);
         tokio::pin!(deadline);
@@ -334,9 +343,9 @@ impl Exec {
                 Mode::Unfed => Stdio::null(),
             })
             .stdout(Stdio::piped())
-            .stderr(match mode {
-                Mode::Interactive => Stdio::null(),
-                Mode::Fed | Mode::Unfed => Stdio::piped(),
+            .stderr(match (mode, self.stderr_discarded) {
+                (Mode::Interactive, _) | (_, true) => Stdio::null(),
+                (Mode::Fed | Mode::Unfed, false) => Stdio::piped(),
             })
             .kill_on_drop(true);
 
@@ -390,7 +399,7 @@ impl Exec {
             Some(_) => Mode::Fed,
             None => Mode::Unfed,
         })?;
-        let group = GroupGuard::new(&child, self.fate, self.timeout)?;
+        let group = GroupGuard::new(&child, self.fate)?;
         if let (Some(hold), Some(pid)) = (&self.holding, child.id()) {
             hold.spawned(pid);
         }
@@ -398,7 +407,7 @@ impl Exec {
         let run = Run {
             program: program_name(&self.program_display()),
             stdout: child.stdout.take().expect("stdout piped"),
-            stderr: child.stderr.take().expect("stderr piped"),
+            stderr: child.stderr.take(),
             stdin: child.stdin.take().zip(self.stdin.clone()),
             child,
             group,
@@ -546,7 +555,7 @@ struct Run {
     child: tokio::process::Child,
     group: GroupGuard,
     stdout: tokio::process::ChildStdout,
-    stderr: tokio::process::ChildStderr,
+    stderr: Option<tokio::process::ChildStderr>,
     stdin: Option<(tokio::process::ChildStdin, Vec<u8>)>,
     deadline: tokio::time::Instant,
     window: Option<Duration>,
@@ -586,9 +595,15 @@ impl Run {
                     }
                     Ok::<(), std::io::Error>(())
                 };
+                let read_err = async {
+                    match stderr.as_mut() {
+                        Some(pipe) => pipe.read_to_end(&mut err).await.map(drop),
+                        None => Ok(()),
+                    }
+                };
                 let (out_res, err_res, in_res, status) = tokio::join!(
                     stdout.read_to_end(&mut out),
-                    stderr.read_to_end(&mut err),
+                    read_err,
                     write_stdin,
                     child.wait(),
                 );
@@ -651,8 +666,8 @@ struct GroupGuard {
 }
 
 impl GroupGuard {
-    fn new(child: &tokio::process::Child, fate: Fate, timeout: Duration) -> Result<Self> {
-        let record = RunRecord::new(child.id(), fate, timeout);
+    fn new(child: &tokio::process::Child, fate: Fate) -> Result<Self> {
+        let record = RunRecord::new(child.id(), fate);
         #[cfg(unix)]
         {
             Ok(Self {
@@ -798,7 +813,7 @@ impl Pipes {
     fn new(child: &mut tokio::process::Child, ring_bytes: usize) -> Self {
         Self {
             stdout: Some(child.stdout.take().expect("stdout piped")),
-            stderr: Some(child.stderr.take().expect("stderr piped")),
+            stderr: child.stderr.take(),
             out_chunk: vec![0; BOUNDED_READ_CHUNK],
             err_chunk: vec![0; BOUNDED_READ_CHUNK],
             ring: Ring {
