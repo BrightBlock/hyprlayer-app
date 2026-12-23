@@ -1,0 +1,20 @@
+{
+  "scenario": "relay_restart_while_lock_held",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "exited": true,
+            "firstLost": true,
+            "served": true,
+            "socketGone": true
+          },
+          "guard": "the relay's first server finds the profile in use, and the relay starts another that serves it once it is free",
+          "ok": true
+        }
+      ],
+      "step": "a desktop on another machine restarts the server through a relay while the stopped one holds the profile"
+    }
+  ]
+}

@@ -112,9 +112,11 @@ async fn onboarding_refuses_input_that_escapes_the_profile() {
     let mut moved = client.get_app_settings().await.expect("get_app_settings");
     moved.worktree_root = Some(format!("~/{drive}:moved"));
     let saved = client.set_app_settings(moved).await;
-    let refused = saved.as_ref().is_err_and(|e| e.code == "invalid_path");
+    let refused = saved
+        .as_ref()
+        .is_err_and(|e| e.code == "invalid_path" && e.message.contains("names a drive"));
     j.guard(
-        "saving one is refused with invalid_path where it would leave the home (Windows)",
+        "saving one is refused with invalid_path, naming the drive, where it would leave the home (Windows)",
         refused == cfg!(windows),
         json!({ "refusedWhereItLeavesHome": refused == cfg!(windows) }),
     );

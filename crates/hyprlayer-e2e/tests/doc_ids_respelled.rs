@@ -369,3 +369,182 @@ async fn read_marks_and_attribution_survive_a_respelled_root() {
     );
     j.finish();
 }
+
+const MANY_DOCS: usize = 3_000;
+const OTHER_LINKS: usize = 60_000;
+const WORKSTREAMS: usize = 1_000;
+const STALL_BOUND: Duration = Duration::from_millis(1_500);
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_large_respell_never_stalls_the_database() {
+    let mut sandbox = Sandbox::new();
+    let home = if cfg!(windows) {
+        sandbox.home.display().to_string()
+    } else {
+        let home = format!("{}/", sandbox.home.display());
+        sandbox.set_env("HOME", home.clone());
+        home
+    };
+    let root = sandbox.home.join("thoughts");
+    let plans = root.join("repos").join("proj").join("shared").join("plans");
+    std::fs::create_dir_all(&plans).expect("mkdir");
+    let docs: Vec<String> = (0..MANY_DOCS)
+        .map(|i| {
+            let doc = plans.join(format!("plan-{i}.md"));
+            std::fs::write(&doc, "# seeded\n").expect("seed a doc");
+            doc.to_string_lossy().into_owned()
+        })
+        .collect();
+    let mut config = sandbox.read_json(&sandbox.cli_config());
+    config["thoughts"] = json!({
+        "user": "e2e",
+        "backend": {
+            "kind": "git",
+            "thoughtsRepo": "~/thoughts",
+            "reposDir": "repos",
+            "globalDir": "global",
+        },
+        "repoMappings": {},
+        "profiles": {},
+    });
+    std::fs::write(
+        sandbox.cli_config(),
+        serde_json::to_vec_pretty(&config).expect("encode the CLI config"),
+    )
+    .expect("seed the thoughts config");
+    let head_root = root.to_string_lossy().into_owned();
+    let main_root = format!("{home}/thoughts");
+    let respell = |id: &str| {
+        id.strip_prefix(&head_root)
+            .map(|rest| format!("{main_root}{rest}"))
+            .unwrap_or_else(|| id.to_string())
+    };
+    let mut j = Journey::new("doc_ids_respelled_at_scale", &sandbox);
+
+    j.step("create the profile database");
+    let server = Server::start(&sandbox).await;
+    let client = server.client();
+    let stopped = server.shutdown(&client).await;
+    j.guard(
+        "the server stopped cleanly",
+        stopped.status.success(),
+        json!({ "exit": stopped.status.code() }),
+    );
+
+    j.step("seed every doc's rows under main's spelling, beside many other links");
+    let worktree = sandbox.root.join("worktree");
+    std::fs::create_dir_all(&worktree).expect("mkdir the worktree");
+    {
+        let mut db = profile_db(&sandbox);
+        let tx = db.transaction().expect("begin the seed");
+        let workstream = |i: usize| format!("ws-{}", i % WORKSTREAMS);
+        for i in 0..WORKSTREAMS {
+            tx.execute(
+                "INSERT INTO workstreams (id, project_path, title, slug, branch, worktree_path, base_branch,
+                                          created_at, updated_at)
+                 VALUES (?1, ?2, ?1, ?1, ?1, ?2, 'main', 1, 1)",
+                rusqlite::params![workstream(i), worktree.to_string_lossy()],
+            )
+            .expect("seed a workstream");
+        }
+        for (i, doc) in docs.iter().enumerate() {
+            let old = respell(doc);
+            tx.execute(
+                "INSERT INTO doc_reads (doc_id, read_mtime_ms, unread, updated_at) VALUES (?1, 0, 0, 1)",
+                rusqlite::params![old],
+            )
+            .expect("seed a read");
+            tx.execute(
+                "INSERT INTO doc_agents (doc_id, session_id, harness, workstream_id, first_at, last_at)
+                 VALUES (?1, ?2, 'claude', ?3, 1, 1)",
+                rusqlite::params![old, MAIN_SESSION, workstream(i)],
+            )
+            .expect("seed an attribution");
+            tx.execute(
+                "INSERT INTO workstream_docs (workstream_id, doc_path, role) VALUES (?1, ?2, 'plan')",
+                rusqlite::params![workstream(i), old],
+            )
+            .expect("seed a link");
+        }
+        for i in 0..OTHER_LINKS {
+            tx.execute(
+                "INSERT INTO workstream_docs (workstream_id, doc_path, role) VALUES (?1, ?2, 'other')",
+                rusqlite::params![workstream(i), format!("elsewhere/{i}.md")],
+            )
+            .expect("seed another link");
+        }
+        tx.commit().expect("commit the seed");
+    }
+    let moved = |sandbox: &Sandbox| {
+        let count = |table: &str, column: &str| {
+            profile_db(sandbox)
+                .query_row(
+                    &format!("SELECT count(*) FROM {table} WHERE {column} LIKE ?1 || '%'"),
+                    rusqlite::params![head_root],
+                    |row| row.get::<_, i64>(0),
+                )
+                .expect("count moved rows") as usize
+        };
+        [
+            count("doc_reads", "doc_id"),
+            count("doc_agents", "doc_id"),
+            count("workstream_docs", "doc_path"),
+        ]
+    };
+    j.guard(
+        "main's spelling differs, and no row is under the current one yet",
+        main_root != head_root && moved(&sandbox) == [0, 0, 0],
+        json!({ "differs": main_root != head_root, "moved": moved(&sandbox) }),
+    );
+
+    j.step("start again: every row moves while the database keeps answering");
+    let started = tokio::time::Instant::now();
+    let server = Server::start(&sandbox).await;
+    let client = server.client();
+    let deadline = started + Duration::from_secs(120);
+    let (mut slowest, mut probes, mut probed_before_move) = (Duration::ZERO, 0usize, false);
+    let all = [MANY_DOCS; 3];
+    let finished = loop {
+        let before = moved(&sandbox);
+        if before == all {
+            break true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            break false;
+        }
+        let at = tokio::time::Instant::now();
+        let _ = client.project_source_of("probe".to_string()).await;
+        slowest = slowest.max(at.elapsed());
+        probes += 1;
+        probed_before_move |= before == [0, 0, 0];
+    };
+    j.note(
+        "respell_at_scale",
+        json!({
+            "docs": MANY_DOCS,
+            "otherLinks": OTHER_LINKS,
+            "probes": probes,
+            "slowestProbeMs": slowest.as_millis() as u64,
+            "untilMovedMs": started.elapsed().as_millis() as u64,
+        }),
+    );
+    j.guard(
+        "every read, attribution and link follows its doc to the current spelling",
+        finished,
+        json!({ "moved": moved(&sandbox) }),
+    );
+    j.guard(
+        "the database answered within the bound while the rows moved",
+        probed_before_move && slowest < STALL_BOUND,
+        json!({ "probedBeforeMove": probed_before_move, "withinBound": slowest < STALL_BOUND }),
+    );
+
+    j.step("shutdown");
+    let stopped = server.shutdown(&client).await;
+    j.guard(
+        "shutdown stops the server cleanly",
+        stopped.status.success() && !stopped.still_listening,
+        json!({ "exit": stopped.status.code(), "listening": stopped.still_listening }),
+    );
+    j.finish();
+}

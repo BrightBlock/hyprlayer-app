@@ -127,6 +127,11 @@ Two related, harness-aware seams sit alongside it:
     `resume_session` or a server restart. A user interjecting while the first turn is
     in flight can still make the waiter fire on the wrong `TurnDone`. Their user
     message is persisted, and delivered live to attachments that asked for echoes.
+    *(Amended 2026-12-23 —)* A spawned child's first turn is no report while its
+    follow-up is owed: the spawner's "finished its turn" notice and `wait_agent` wait
+    for the follow-up's turn (`ChildNotices::owe_followup`, verify-child-notices).
+    Folding `/describe_pr` into Ship's first turn is not an option, since the Ship
+    agent cannot invoke skills.
   - **Goal loops** (`runtime/sessions/goal_loop.rs`, driven by `GoalService`) are
     persisted in `goals` and `goal_iterations` and capped by iterations and active
     time. A goal's driver task is spawned and registered, never awaited inside
