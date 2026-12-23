@@ -48,14 +48,35 @@ fn started_at(pid: u32) -> Option<u64> {
     system.process(pid).map(|process| process.start_time())
 }
 
-fn orphan_running(running: &Path) -> bool {
+// WHY: the CLI leads its own process group, so its git outlives a dead CLI in that group.
+fn orphan_running(running: &Path) -> Option<(u32, u64)> {
     std::fs::read_to_string(running)
         .ok()
         .and_then(|stamp| {
             let (pid, start) = stamp.trim().split_once(' ')?;
             Some((pid.parse::<u32>().ok()?, start.parse::<u64>().ok()?))
         })
-        .is_some_and(|(pid, start)| start != 0 && started_at(pid) == Some(start))
+        .filter(|&(pid, start)| start != 0 && (started_at(pid) == Some(start) || group_alive(pid)))
+}
+
+#[cfg(unix)]
+fn group_alive(pgid: u32) -> bool {
+    // SAFETY: signal 0 only checks that the group exists; nothing is sent.
+    let sent = unsafe { libc::kill(-(pgid as libc::pid_t), 0) };
+    sent == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+// windows: the CLI's job object is not reopened here, so only its own pid is watched
+#[cfg(windows)]
+fn group_alive(_pgid: u32) -> bool {
+    false
+}
+
+fn age(start: u64) -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|now| now.as_secs().saturating_sub(start))
+        .unwrap_or(0)
 }
 
 // WHY: a sync never undoes a rebase it finds, since nothing proves which run started it; it refuses
@@ -172,12 +193,17 @@ impl SyncGuard {
         .await?;
         let running = git_dir.join(RUNNING);
         let waited = tokio::time::Instant::now();
-        while orphan_running(&running) {
-            if waited.elapsed() >= SYNC_TIMEOUT {
+        while let Some((pid, start)) = orphan_running(&running) {
+            let outlived = age(start) >= (SYNC_TIMEOUT + GIT_TIMEOUT).as_secs();
+            if outlived || waited.elapsed() >= SYNC_TIMEOUT {
                 return Err(CoreError::ThoughtsUnsettled {
                     path: root.display().to_string(),
-                    state: "still being synced by a run a stopped server left".into(),
-                    remedy: "Wait for it to end, then sync again.".into(),
+                    state: format!(
+                        "still being synced by process {pid}, which a stopped server left running"
+                    ),
+                    remedy: format!(
+                        "If process {pid} is hung, end it and its process group, then sync again. Otherwise wait for it to end."
+                    ),
                 });
             }
             tokio::time::sleep(ORPHAN_POLL).await;
