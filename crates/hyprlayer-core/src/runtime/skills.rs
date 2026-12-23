@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -523,14 +523,9 @@ impl SkillService<'_> {
         let project = checkout.clone().filter(|_| scope == SkillScope::Project);
         let end = EndRepair::new(self.runtime.skill_locks.lock(&key).await, project);
         let restored = self.restore_locked(&layout, &staging_root).await;
-        let refused: BTreeSet<String> = end
-            .finish()
-            .await
-            .refused
-            .into_iter()
-            .map(|stub| stub.folder)
-            .collect();
+        let repaired = end.finish().await;
         let (lock, entries, committed) = restored?;
+        let unreadable = matches!(committed, repair::Committed::Unreadable);
         let layout = layout.clone();
         let kept = blocking(move || {
             Ok(lock
@@ -538,24 +533,50 @@ impl SkillService<'_> {
                 .iter()
                 .filter_map(|(folder, entry)| {
                     let links = layout.kept_links(folder, entry, &lock, &committed);
-                    (!links.is_empty()).then(|| (folder.clone(), kept_detail(&layout, &links)))
+                    (!links.is_empty()).then(|| {
+                        let detail = match unreadable {
+                            true => UNREADABLE_INDEX.to_string(),
+                            false => kept_detail(&layout, &links),
+                        };
+                        (folder.clone(), (SkillRestoreOutcome::Skipped, detail))
+                    })
                 })
-                .collect::<HashMap<String, String>>())
+                .collect::<BTreeMap<String, (SkillRestoreOutcome, String)>>())
         })
         .await?;
-        let skipped = |name: &String, detail: String| SkillRestoreEntry {
-            name: name.clone(),
-            outcome: SkillRestoreOutcome::Skipped,
-            preview: None,
-            detail: Some(detail),
-        };
-        let hint = || repair::DEVELOPER_MODE_HINT.to_string();
+        let failed = repaired.failed.iter().filter_map(|(rel, e)| {
+            let folder = Path::new(rel).file_name()?.to_str()?.to_string();
+            Some((
+                folder,
+                (
+                    SkillRestoreOutcome::Failed,
+                    format!("linking {rel} failed: {e}"),
+                ),
+            ))
+        });
+        let refused = repaired.refused.into_iter().map(|stub| {
+            (
+                stub.folder,
+                (
+                    SkillRestoreOutcome::Skipped,
+                    repair::DEVELOPER_MODE_HINT.to_string(),
+                ),
+            )
+        });
+        let notes: BTreeMap<String, (SkillRestoreOutcome, String)> =
+            kept.into_iter().chain(failed).chain(refused).collect();
+        let noted =
+            |name: &String, (outcome, detail): &(SkillRestoreOutcome, String)| SkillRestoreEntry {
+                name: name.clone(),
+                outcome: *outcome,
+                preview: None,
+                detail: Some(detail.clone()),
+            };
         let listed: BTreeSet<String> = entries.iter().map(|e| e.name.clone()).collect();
         let entries = entries
             .into_iter()
-            .map(|e| match (refused.contains(&e.name), kept.get(&e.name)) {
-                (true, _) => skipped(&e.name, hint()),
-                (false, Some(detail))
+            .map(|e| match notes.get(&e.name) {
+                Some(note)
                     if matches!(
                         e.outcome,
                         SkillRestoreOutcome::Ok
@@ -563,14 +584,15 @@ impl SkillService<'_> {
                             | SkillRestoreOutcome::Refetched
                     ) =>
                 {
-                    skipped(&e.name, detail.clone())
+                    noted(&e.name, note)
                 }
                 _ => e,
             })
             .chain(
-                refused
-                    .difference(&listed)
-                    .map(|name| skipped(name, hint())),
+                notes
+                    .iter()
+                    .filter(|(name, _)| !listed.contains(*name))
+                    .map(|(name, note)| noted(name, note)),
             )
             .collect();
         Ok(SkillRestoreReport { scope, entries })
@@ -794,6 +816,9 @@ impl SkillService<'_> {
         let key = self.scope_lock_key(scope, checkout.as_deref())?;
         let _guard = self.runtime.skill_locks.lock(&key).await;
         blocking(move || {
+            if let Some(checkout) = layout.checkout() {
+                repair::sweep(checkout);
+            }
             layout.sweep_store();
             layout.sweep_leftovers(&name);
             install::remove(&layout, &name)
@@ -817,6 +842,9 @@ impl SkillService<'_> {
             .await;
     }
 }
+
+const UNREADABLE_INDEX: &str = "git2 can't read this checkout's index (a split or sparse index), \
+     so Restore leaves its committed links as they are.";
 
 fn kept_detail(layout: &Layout, links: &[PathBuf]) -> String {
     let rels: Vec<String> = links

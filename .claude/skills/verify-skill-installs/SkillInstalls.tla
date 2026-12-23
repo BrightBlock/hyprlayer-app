@@ -30,7 +30,7 @@ VARIABLES
 vars == <<store, link, lock, storeJunk, linkJunk, pc, ver, idx, made, states,
           oldStore, swapped, tmpLink, owned0, foreign, crashes, faults, damage,
           justDone, committed, aside, purged, edited, repairOf>>
-(* committed: link paths the index tracks; aside: Windows stubs moved into the git dir's swaps;
+(* committed: link paths the index tracks; aside: Windows stubs set aside by a swap recorded in the git dir;
    purged: committed links the person or Remove deleted; edited: committed stubs the person
    changed ("mine"); repairOf: whose repair is running *)
 gitVars == <<committed, aside, purged, edited, repairOf>>
@@ -50,9 +50,9 @@ State(t) == StateIn(link, t)
 
 Owned(t) == State(t) \notin {"absent", "foreign"}
 
-(* repair::sweep: a stub a crash left in the git dir before its symlink moved in goes back if its
-   link path is free, and is dropped if not. It reads only the git dir, so no file of the person's
-   beside the links is ever taken for one. *)
+(* repair::sweep: a stub a recorded swap set aside before its symlink moved in goes back if its
+   link path is free, and is dropped if not. It acts only on swaps recorded in the git dir, so no
+   file of the person's beside the links is ever taken for one. *)
 Unaside == [t \in Targets |-> IF t \in aside /\ link[t] = "none" THEN "text" ELSE link[t]]
 Unpurged == purged \ {t \in aside : link[t] = "none"}
 
@@ -407,9 +407,9 @@ RestoreFails ==
 
 ----------------------------------------------------------------------------
 (* runtime::skills::repair_now: repair::sweep, repair::find, then repair::link_stubs. Each
-   text file whose store dir exists gets a symlink made in the git dir and moved over it. On
-   Unix the move is one rename; on Windows the stub is first renamed into the git dir, renamed
-   back if the move fails, and removed after. Windows may refuse the symlink, leaving the text
+   text file whose store dir exists gets its swap recorded in the git dir, then a symlink made
+   beside it and moved over it. On Unix the move is one rename; on Windows the stub is first set
+   aside beside it, renamed back if the move fails, and removed after. Windows may refuse the symlink, leaving the text
    file. Any other error is recorded and the next stub tried. Never a junction or a copy. A
    launch starts one only when the scope mutex is free (try_lock); an install, update or
    Restore runs one last, on every way out. *)
@@ -594,11 +594,11 @@ EditsKept == \A t \in edited : link[t] = "mine"
 
 (* A committed link the person or Remove deleted, or the person replaced with their own entry,
    is made again only by the person's install, which takes it off purged, as does git's own stub
-   coming back from the git dir. *)
+   coming back from where a swap set it aside. *)
 DeletionsKept == \A t \in purged : link[t] \in {"none", "foreign"}
 
 (* A committed link is only ever absent because the person or Remove deleted it, or for the
-   moment a crash left its stub in the git dir, which the next repair puts back. *)
+   moment a crash left its stub set aside, which the next repair puts back. *)
 StubKept ==
   pc = "idle" => \A t \in committed : link[t] = "none" => t \in purged \/ t \in aside
 

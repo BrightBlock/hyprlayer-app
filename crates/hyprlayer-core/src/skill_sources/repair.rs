@@ -121,8 +121,8 @@ fn plain(checkout: &Path, dir: &Path) -> bool {
     })
 }
 
-// WHY: the swap's temp link and set-aside stub live in the worktree's own git dir, where no file of the
-// person's can carry their names, and which is normally on the worktree's filesystem so rename works.
+// WHY: each swap is recorded in the worktree's git dir before it writes beside the link, and the sweep
+// acts only on recorded swaps, so no file of the person's can be taken for a leftover.
 fn swaps_dir(repo: &git2::Repository) -> PathBuf {
     repo.path().join("hyprlayer-links")
 }
@@ -184,34 +184,15 @@ pub fn link_stubs(stubs: Vec<Stub>) -> Repaired {
         })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Tmp,
-    Old,
+fn beside(link: &Path, kind: &str, id: uuid::Uuid) -> PathBuf {
+    let name = link.file_name().unwrap_or_default().to_string_lossy();
+    link.with_file_name(format!(".{name}.{kind}-{id}"))
 }
 
-impl Kind {
-    fn tag(self) -> &'static str {
-        match self {
-            Kind::Tmp => "tmp",
-            Kind::Old => "old",
-        }
-    }
-}
-
-fn swap_name(side: SkillTarget, folder: &str, id: uuid::Uuid, kind: Kind) -> String {
-    format!("{}.{folder}.{id}.{}", side.as_str(), kind.tag())
-}
-
-fn parse_swap(name: &str) -> Option<(SkillTarget, &str, uuid::Uuid, Kind)> {
-    let (rest, kind) = [Kind::Tmp, Kind::Old]
-        .into_iter()
-        .find_map(|k| Some((name.strip_suffix(&format!(".{}", k.tag()))?, k)))?;
-    let (rest, id) = rest.rsplit_once('.')?;
-    let (side, folder) = rest.split_once('.')?;
+fn parse_record(text: &str) -> Option<(SkillTarget, &str)> {
+    let (side, folder) = text.split_once(' ')?;
     let side = SkillTarget::parse(side)?;
-    let id = uuid::Uuid::parse_str(id).ok()?;
-    crate::skills::is_valid_skill_name(folder).then_some((side, folder, id, kind))
+    crate::skills::is_valid_skill_name(folder).then_some((side, folder))
 }
 
 // WHY: a set-aside stub goes back only while its swap's temp link is still there and the link path is
@@ -220,35 +201,35 @@ pub fn sweep(checkout: &Path) {
     let Ok(repo) = git2::Repository::open(checkout) else {
         return;
     };
-    let swaps = swaps_dir(&repo);
-    let Ok(entries) = std::fs::read_dir(&swaps) else {
+    let Ok(records) = std::fs::read_dir(swaps_dir(&repo)) else {
         return;
     };
     let layout = Layout::project(checkout);
-    let found: Vec<(String, (SkillTarget, String, uuid::Uuid, Kind))> = entries
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().to_str()?.to_string();
-            let (side, folder, id, kind) = parse_swap(&name)?;
-            let parsed = (side, folder.to_string(), id, kind);
-            Some((name, parsed))
-        })
-        .collect();
-    let has_tmp = |id: uuid::Uuid| {
-        found
-            .iter()
-            .any(|(_, (_, _, i, k))| *i == id && *k == Kind::Tmp)
-    };
-    for (name, (side, folder, id, _)) in found.iter().filter(|(_, (.., k))| *k == Kind::Old) {
-        let link = layout.link_path(*side, folder);
-        let _ = if has_tmp(*id) && std::fs::symlink_metadata(&link).is_err() {
-            std::fs::rename(swaps.join(name), &link)
-        } else {
-            std::fs::remove_file(swaps.join(name))
-        };
-    }
-    for (name, _) in found.iter().filter(|(_, (.., k))| *k == Kind::Tmp) {
-        let _ = remove_symlink(&swaps.join(name));
+    for record in records.flatten() {
+        let path = record.path();
+        let swap = std::fs::read_to_string(&path).ok().and_then(|text| {
+            let (side, folder) = parse_record(text.trim())?;
+            let id = uuid::Uuid::parse_str(record.file_name().to_str()?).ok()?;
+            Some((layout.link_path(side, folder), id))
+        });
+        if let Some((link, id)) = swap {
+            let (tmp, old) = (beside(&link, "tmp", id), beside(&link, "old", id));
+            let is = |p: &Path, f: fn(&std::fs::Metadata) -> bool| {
+                std::fs::symlink_metadata(p).is_ok_and(|m| f(&m))
+            };
+            let tmp_link = is(&tmp, |m| m.file_type().is_symlink());
+            if is(&old, std::fs::Metadata::is_file) {
+                let _ = if tmp_link && std::fs::symlink_metadata(&link).is_err() {
+                    std::fs::rename(&old, &link)
+                } else {
+                    std::fs::remove_file(&old)
+                };
+            }
+            if tmp_link {
+                let _ = remove_symlink(&tmp);
+            }
+        }
+        let _ = std::fs::remove_file(&path);
     }
 }
 
@@ -260,25 +241,29 @@ fn remove_symlink(path: &Path) -> std::io::Result<()> {
 // microseconds in which an edit to the stub can still be replaced.
 fn symlink_over(stub: &Stub) -> std::io::Result<bool> {
     let id = uuid::Uuid::new_v4();
-    let at = |kind| {
-        stub.swaps
-            .join(swap_name(stub.side, &stub.folder, id, kind))
-    };
-    let (tmp, old) = (at(Kind::Tmp), at(Kind::Old));
+    let record = stub.swaps.join(id.to_string());
     std::fs::create_dir_all(&stub.swaps)?;
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&stub.target, &tmp)?;
-    // WHY: Windows can't follow a `/` in a relative target.
-    #[cfg(windows)]
-    std::os::windows::fs::symlink_dir(
-        Path::new(&stub.target).components().collect::<PathBuf>(),
-        &tmp,
-    )?;
-    if !is_stub(&stub.link, &stub.target) {
-        let _ = remove_symlink(&tmp);
-        return Ok(false);
+    std::fs::write(&record, format!("{} {}", stub.side.as_str(), stub.folder))?;
+    let (tmp, old) = (beside(&stub.link, "tmp", id), beside(&stub.link, "old", id));
+    let swapped = (|| {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&stub.target, &tmp)?;
+        // WHY: Windows can't follow a `/` in a relative target.
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(
+            Path::new(&stub.target).components().collect::<PathBuf>(),
+            &tmp,
+        )?;
+        if !is_stub(&stub.link, &stub.target) {
+            let _ = remove_symlink(&tmp);
+            return Ok(false);
+        }
+        swap_in(&tmp, &stub.link, &old).map(|()| true)
+    })();
+    if std::fs::symlink_metadata(&old).is_err() {
+        let _ = std::fs::remove_file(&record);
     }
-    swap_in(&tmp, &stub.link, &old).map(|()| true)
+    swapped
 }
 
 #[cfg(unix)]

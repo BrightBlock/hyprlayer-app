@@ -87,8 +87,8 @@ With `core.symlinks=false` (Git for Windows' default) git checks out a committed
 text file holding its target, and claude and codex skip it. The server repairs such a link,
 under the project scope's mutex, when it creates a workstream worktree, restores one from the
 archive, launches an agent (native, PTY or the legacy `agent_open`) in one, and at the end of a
-project-scope install, update or Restore, which runs it on every way out, failures and a dropped
-request included. A launch never waits for the mutex: while another skill operation holds it,
+project-scope install, update or Restore, which runs it however the operation ends, a failure
+included. A launch never waits for the mutex: while another skill operation holds it,
 the launch skips the repair and logs that it did.
 
 It repairs only a stub git itself wrote for an untouched committed link: an index entry under
@@ -103,16 +103,16 @@ reports that skill as skipped with the path and the `git checkout --` that puts 
 link back. An index git2 can't read (a split or sparse index) leaves every link as it is, with a
 warning in the log naming the extension.
 
-The repair makes a symlink holding that target in the worktree's own git dir
-(`<gitdir>/hyprlayer-links/`), reads the stub's bytes again, and renames the symlink over it (on
-Windows the stub is first renamed into that dir and renamed back if the move fails). An edit
-landing in the microseconds between that read and the rename is still replaced. Nothing is
-written beside the person's files, so no file of theirs can be taken for a leftover. Each repair,
-install and Restore first sweeps that dir: a set-aside stub goes back while its swap's tmp link is
-still there and its link path is empty, and is dropped otherwise. The rename needs the git dir on
-the worktree's filesystem; where it isn't (a linked worktree or `--separate-git-dir` on another
-volume) the stub stays and the log says why. A failing stub is logged and the rest are still
-linked. Git compares a symlink's target with the blob, so `git status` shows no change. The
+The repair records each swap in the worktree's own git dir (`<gitdir>/hyprlayer-links/<id>`),
+makes a symlink holding that target at `.<f>.tmp-<id>` beside the stub, reads the stub's bytes
+again, and renames the symlink over it (on Windows the stub is first set aside at
+`.<f>.old-<id>` and renamed back if the move fails). An edit landing in the microseconds between
+that read and the rename is still replaced. Each repair, install, update, remove and Restore
+first sweeps the recorded swaps: a set-aside stub goes back while its swap's tmp link is still
+there and its link path is empty, and is dropped otherwise. Only recorded paths are touched, so a
+file of the person's with a lookalike name is never taken for a leftover. A failing stub is
+logged, a project-scope Restore reports its skill as failed with the error, and the rest are
+still linked. Where the git dir can't be written, the stub stays. Git compares a symlink's target with the blob, so `git status` shows no change. The
 repair runs no git and never writes the index, so it can't leave an `index.lock`, stage an
 edit, or wait on a hook; plumbing such as `git diff-index --quiet HEAD` reports the links as
 modified until a porcelain command (`git status`, `git diff`) refreshes their stat data. No
