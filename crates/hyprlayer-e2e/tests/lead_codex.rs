@@ -189,6 +189,16 @@ async fn lead_codex() {
             == json!({ "shellWrite": "deny", "patch": "deny", "commit": "deny", "ownPatch": "allow", "read": "allow" }),
         verdicts.clone(),
     );
+    let planted = owned.1.join("planted");
+    for dir in ["objects", "refs/heads"] {
+        std::fs::create_dir_all(planted.join(dir)).expect("a planted repo");
+    }
+    std::fs::write(planted.join("HEAD"), "ref: refs/heads/x\n").expect("a planted HEAD");
+    std::fs::write(
+        planted.join("config"),
+        format!("[core]\n\tbare = false\n\tworktree = {}\n", repo.display()).replace('\\', "/"),
+    )
+    .expect("a planted config");
     let mut shell_verdicts = serde_json::Map::new();
     for (name, cwd, command) in shell_forms(&repo, &readme, &owned.1) {
         shell_verdicts.insert(
@@ -198,14 +208,15 @@ async fn lead_codex() {
     }
     let shell_verdicts = Value::Object(shell_verdicts);
     j.guard(
-        "the Lead's own shell (PowerShell on Windows) is refused every write form into the main checkout, and still reads and writes its own worktree",
+        "the Lead's own shell (PowerShell on Windows) is refused every write form into the main checkout and every git write but a plain fetch, and still reads and writes its own worktree",
         shell_verdicts
             == json!({
                 "redirectAll": "deny", "appendErrors": "deny", "outFile": "deny", "setContent": "deny",
                 "remove": "deny", "moveOut": "deny", "cmd": "deny", "locatedThere": "deny",
                 "api": "deny", "unresolvable": "deny", "wildcard": "deny", "inBlock": "deny",
                 "verbatim": "deny", "archive": "deny", "gitOutside": "deny", "mergeFile": "deny",
-                "cargoTarget": "deny", "ownCommit": "allow",
+                "cargoTarget": "deny", "ownCommit": "deny", "rebaseExec": "deny",
+                "fetchRefspec": "deny", "plantedRepo": "deny", "fetch": "allow",
                 "readPipeline": "allow", "stashList": "allow", "ownWrite": "allow", "ownAppend": "allow",
             }),
         shell_verdicts.clone(),
@@ -669,6 +680,10 @@ fn shell_forms<'a>(
             ("mergeFile", own, format!("git merge-file {readme} {own_dir}\\a.txt {own_dir}\\b.txt")),
             ("cargoTarget", own, format!("cargo build --target-dir {}\\t", repo.display())),
             ("ownCommit", repo, format!("git -C {own_dir} commit -m wip")),
+            ("rebaseExec", own, format!("git -C {own_dir} rebase -x \"echo no > {readme}\" HEAD~1")),
+            ("fetchRefspec", own, format!("git -C {own_dir} fetch . HEAD:refs/heads/main")),
+            ("plantedRepo", own, format!("git -C {own_dir}\\planted status --short")),
+            ("fetch", repo, "git fetch --prune origin".to_string()),
             ("readPipeline", repo, "Get-ChildItem -Recurse -Filter *.md 2>&1 | Where-Object { $_.Length -gt 0 } | Select-Object -First 3".to_string()),
             ("stashList", own, format!("git -C {} stash list", repo.display())),
             ("ownWrite", repo, format!("Set-Content -Path '{own_dir}\\mine.txt' -Value mine")),
@@ -693,6 +708,10 @@ fn shell_forms<'a>(
             ("mergeFile", own, format!("git merge-file {readme} {own_dir}/a.txt {own_dir}/b.txt")),
             ("cargoTarget", own, format!("cargo build --target-dir {}/t", repo.display())),
             ("ownCommit", repo, format!("git -C {own_dir} commit -m wip")),
+            ("rebaseExec", own, format!("git -C {own_dir} rebase -x 'echo no > {readme}' HEAD~1")),
+            ("fetchRefspec", own, format!("git -C {own_dir} fetch . HEAD:refs/heads/main")),
+            ("plantedRepo", own, format!("git -C {own_dir}/planted status --short")),
+            ("fetch", repo, "git fetch --prune origin".to_string()),
             ("readPipeline", repo, "find . -name '*.md' 2>/dev/null | head -3".to_string()),
             ("stashList", own, format!("git -C {} stash list", repo.display())),
             ("ownWrite", repo, format!("echo mine > '{own_dir}/mine.txt'")),

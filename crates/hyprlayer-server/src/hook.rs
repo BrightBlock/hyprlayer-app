@@ -871,10 +871,6 @@ fn truncate(mut s: String, max_bytes: usize) -> String {
 const BRANCH_WRITES: [&str; 12] = [
     "-d", "-D", "-m", "-M", "-c", "-C", "-f", "--delete", "--move", "--copy", "--force", "-u",
 ];
-/// The branch flags that reach past the branch a worktree has checked out.
-const SHARED_BRANCH_WRITES: [&str; 9] = [
-    "-d", "-D", "--delete", "-m", "-M", "--move", "-f", "--force", "-C",
-];
 const CONFIG_READS: [&str; 8] = [
     "--get",
     "--get-all",
@@ -896,7 +892,26 @@ const CONFIG_WRITES: [&str; 8] = [
     "-e",
 ];
 const CONFIG_VALUED: [&str; 6] = ["-f", "--file", "--blob", "--type", "--default", "--comment"];
-const GIT_ENV: [&str; 2] = ["GIT_DIR", "GIT_WORK_TREE"];
+// WHY: each swaps the config git reads or the binary it runs.
+const GIT_SWAPS: [&str; 4] = ["HOME", "XDG_CONFIG_HOME", "PATH", "PREFIX"];
+// WHY: git takes any unambiguous prefix of a long option, so these match by prefix.
+const GIT_PROGRAM_OPTIONS: [&str; 14] = [
+    "--output",
+    "--output-directory",
+    "--prefix",
+    "--upload-pack",
+    "--receive-pack",
+    "--exec",
+    "--exec-path",
+    "--ext-diff",
+    "--textconv",
+    "--filters",
+    "--open-files-in-pager",
+    "--config-env",
+    "--server-option",
+    "--paginate",
+];
+const GIT_CONFIG_PATHS: [&str; 2] = ["--file", "--blob"];
 const PREFIXES: [&str; 6] = ["env", "command", "exec", "nohup", "time", "builtin"];
 const DECLARES: [&str; 5] = ["export", "local", "declare", "readonly", "typeset"];
 const SHELLS: [&str; 5] = ["sh", "bash", "zsh", "dash", "ksh"];
@@ -1169,7 +1184,6 @@ impl<'a> Guard<'a> {
     fn native_refused(&self, dir: &Path, words: &[String]) -> Option<String> {
         let (program, args) = words.split_first()?;
         let extra = match program.as_str() {
-            "git" => git_interactive(args),
             "gh" => gh_refused(args),
             "rg" => args
                 .iter()
@@ -1196,9 +1210,9 @@ impl<'a> Guard<'a> {
             Some("fmt") => args.iter().any(|a| a == "--check"),
             _ => false,
         };
-        let options = args
-            .iter()
-            .any(|a| a.starts_with("--config") || a.starts_with("-Z") || a.starts_with('+'));
+        let options = args.iter().any(|a| {
+            a == "--" || a.starts_with("--config") || a.starts_with("-Z") || a.starts_with('+')
+        });
         if !allowed || options {
             return Some(format!(
                 "`cargo {}`: the guard allows only `cargo metadata`, `cargo tree`, `cargo --version` \
@@ -1224,11 +1238,12 @@ and `cargo fmt --check`, without --config, -Z or a toolchain, so {instead}",
             .chain(manifests.iter().filter_map(|m| m.parent().map(Path::to_path_buf)))
             .flat_map(|base| base.ancestors().map(Path::to_path_buf).collect::<Vec<_>>())
             .filter(|anc| {
-                self.place(anc) >= Place::OwnedGit
-                    && !anc.starts_with(&checkout)
+                let writable = matches!(self.place(anc), Place::Owned | Place::OwnedGit)
+                    || self.scratch.iter().any(|root| anc.starts_with(root));
+                writable
                     && [".cargo/config", ".cargo/config.toml", "rust-toolchain", "rust-toolchain.toml"]
                         .iter()
-                        .any(|file| anc.join(file).exists())
+                        .any(|file| anc.join(file).exists() && !self.as_in_checkout(&anc.join(file)))
             })
             .map(|anc| {
                 format!(
@@ -1237,6 +1252,18 @@ and `cargo fmt --check`, without --config, -Z or a toolchain, so {instead}",
                 )
             })
             .next()
+    }
+
+    /// A file in the Lead's worktree byte for byte the same as the checkout's at that path.
+    fn as_in_checkout(&self, file: &Path) -> bool {
+        let file = resolve(file);
+        let twin = (self.roots.iter())
+            .flat_map(|r| r.writable.iter())
+            .find_map(|tree| file.strip_prefix(tree).ok())
+            .map(|inside| self.checkout.join(inside));
+        twin.and_then(|twin| std::fs::read(twin).ok())
+            .zip(std::fs::read(&file).ok())
+            .is_some_and(|(theirs, mine)| theirs == mine)
     }
 
     fn script_refused(&self, dir: &Path, path: &str) -> Option<String> {
@@ -1285,7 +1312,11 @@ and `cargo fmt --check`, without --config, -Z or a toolchain, so {instead}",
         let path = PathBuf::from(raw.replace('/', "\\"));
         let plain = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && !is_link(&m))
             && !self.hard_linked_into_shared(&path);
-        match (plain && full_drive_path(raw) && !under_git(raw), moved) {
+        let in_git = under_git(raw) || under_git(&resolve(&path).to_string_lossy());
+        match (
+            plain && full_drive_path(raw) && !in_git && !short_name(raw),
+            moved,
+        ) {
             (false, _) => Some(format!(
                 "copying or moving `{raw}`: the source must be a plain file (no folder, link or \
 hard link, nothing in `.git`) named by its full path"
@@ -1319,8 +1350,16 @@ hard link, nothing in `.git`) named by its full path"
 or space"
             ));
         }
+        if short_name(&path) {
+            return Some(format!(
+                "a write to `{raw}`: name each folder by its long name, not an 8.3 short name"
+            ));
+        }
         let literal = PathBuf::from(&path);
         let resolved = resolve(&literal);
+        if under_git(&resolved.to_string_lossy()) {
+            return Some(format!("a write to `{raw}`, in a `.git`"));
+        }
         let inside = self.place(&resolved) == Place::Owned
             || self.scratch.iter().any(|root| resolved.starts_with(root));
         if !inside {
@@ -1338,6 +1377,148 @@ or space"
             ));
         }
         None
+    }
+
+    fn known_trees(&self) -> Vec<PathBuf> {
+        let roots = (self.roots.iter()).flat_map(|r| r.shared.iter().chain(&r.writable).cloned());
+        std::iter::once(self.checkout.clone())
+            .chain(roots)
+            .collect()
+    }
+
+    fn common_git_dir(&self) -> Option<PathBuf> {
+        let dotgit = self.checkout.join(".git");
+        let meta = std::fs::symlink_metadata(&dotgit).ok()?;
+        match (meta.is_dir() && !is_link(&meta), meta.is_file()) {
+            (true, _) => Some(resolve(&dotgit)),
+            (false, true) => {
+                let own = gitfile_target(&self.checkout)?;
+                let common = std::fs::read_to_string(own.join("commondir")).ok()?;
+                Some(resolve(&own.join(common.trim())))
+            }
+            _ => None,
+        }
+    }
+
+    /// The repo git would find from `dir`, found the way git does, must be the project's own.
+    fn git_repo_refused(&self, dir: &Path) -> Option<String> {
+        let unknown = |what: String| {
+            Some(format!(
+                "{what}: git runs only in the main checkout and the project's worktrees"
+            ))
+        };
+        let found = dir.ancestors().find_map(|at| {
+            let layout = at.join("HEAD").is_file()
+                && (at.join("commondir").is_file()
+                    || (at.join("objects").is_dir() && at.join("refs").is_dir()));
+            match std::fs::symlink_metadata(at.join(".git")) {
+                Ok(meta) => Some((at.to_path_buf(), Some(meta))),
+                Err(_) => layout.then(|| (at.to_path_buf(), None)),
+            }
+        });
+        let Some((tree, meta)) = found else {
+            return unknown(format!("git in `{}`, which is in no repo", dir.display()));
+        };
+        let Some(meta) = meta else {
+            return unknown(format!("a git folder at `{}`", tree.display()));
+        };
+        if !self.known_trees().contains(&tree) {
+            return unknown(format!(
+                "a repo at `{}` the guard doesn't know",
+                tree.display()
+            ));
+        }
+        let Some(common) = self.common_git_dir() else {
+            return unknown("a main checkout with no readable `.git`".into());
+        };
+        let git_dir = match (tree == self.checkout, meta.is_file() && !is_link(&meta)) {
+            (true, false) => Some(common.clone()),
+            _ => gitfile_target(&tree).filter(|d| {
+                d.starts_with(common.join("worktrees")) || (tree == self.checkout && d == &common)
+            }),
+        };
+        let Some(git_dir) = git_dir else {
+            return unknown(format!(
+                "`{}`, whose `.git` doesn't lead into the main checkout's repo",
+                tree.display()
+            ));
+        };
+        [
+            common.join("config"),
+            common.join("config.worktree"),
+            git_dir.join("config.worktree"),
+        ]
+        .into_iter()
+        .filter_map(|file| std::fs::read_to_string(&file).ok().map(|text| (file, text)))
+        .find_map(|(file, text)| {
+            config_entries(&text)
+                .into_iter()
+                .find(|(key, value)| config_redirects(key, value))
+                .map(|(key, _)| {
+                    format!(
+                        "git in a repo whose `{}` sets `{key}`, which points git at another tree \
+or a program",
+                        file.display()
+                    )
+                })
+        })
+    }
+
+    fn own_branches(&self) -> Vec<String> {
+        let common = self.common_git_dir();
+        (self.roots.iter())
+            .flat_map(|r| r.writable.iter())
+            .filter_map(|tree| gitfile_target(tree))
+            .filter(|git_dir| {
+                common
+                    .as_ref()
+                    .is_some_and(|c| git_dir.starts_with(c.join("worktrees")))
+            })
+            .filter_map(|git_dir| std::fs::read_to_string(git_dir.join("HEAD")).ok())
+            .filter_map(|head| {
+                head.trim()
+                    .strip_prefix("ref: refs/heads/")
+                    .map(str::to_string)
+            })
+            .collect()
+    }
+
+    fn push_refused(&self, rest: &[String]) -> Option<String> {
+        let own = self.own_branches();
+        let branch = |r: &str| {
+            let name = r.strip_prefix("refs/heads/").unwrap_or(r);
+            own.iter().any(|b| b == name).then_some(name.to_string())
+        };
+        let plain = rest.iter().filter(|a| a.starts_with('-')).all(|a| {
+            matches!(
+                a.as_str(),
+                "-q" | "--quiet"
+                    | "-u"
+                    | "--set-upstream"
+                    | "-n"
+                    | "--dry-run"
+                    | "-v"
+                    | "--verbose"
+                    | "--porcelain"
+            )
+        });
+        let words: Vec<&str> = (rest.iter())
+            .filter(|a| !a.starts_with('-'))
+            .map(String::as_str)
+            .collect();
+        let pushed = words.split_first().is_some_and(|(remote, specs)| {
+            remote_name(remote)
+                && !specs.is_empty()
+                && specs.iter().all(|spec| {
+                    let (src, dst) = spec.split_once(':').unwrap_or((spec, spec));
+                    branch(src).is_some() && branch(src) == branch(dst)
+                })
+        });
+        (!plain || !pushed).then(|| {
+            "`git push`: the guard allows only `git push [-u] <remote> <your branch>`, pushing a \
+branch your own worktree has checked out under the same name"
+                .to_string()
+        })
     }
 
     fn refusal(&self, raw: &[u8], codex: bool) -> Option<String> {
@@ -1679,71 +1860,60 @@ impl<'g> Walk<'g> {
     }
 
     fn git(&self, prefix: &[String], args: &[String]) -> Option<String> {
-        let mut dir = Some(self.at.clone());
-        let mut repos: Vec<String> = prefix
+        let swapped = prefix
             .iter()
-            .filter_map(|word| {
-                let (name, value) = word.split_once('=')?;
-                GIT_ENV.contains(&name).then(|| value.to_string())
-            })
-            .chain(
-                GIT_ENV
-                    .iter()
-                    .filter_map(|name| self.vars.get(*name).cloned()),
-            )
-            .collect();
+            .filter_map(|word| word.split_once('=').map(|(name, _)| name.to_string()))
+            .chain(self.vars.keys().cloned())
+            .find(|name| name.starts_with("GIT_") || GIT_SWAPS.contains(&name.as_str()));
+        if let Some(name) = swapped {
+            return Some(format!(
+                "`{name}` set for git, which changes the repo, config or program it uses"
+            ));
+        }
+        let mut dir = Some(self.at.clone());
         let mut i = 0;
         let (sub, rest) = loop {
             let arg = args.get(i)?;
-            let value = || args.get(i + 1).cloned().unwrap_or_else(|| UNKNOWN.into());
             match arg.as_str() {
                 "-C" => {
-                    dir = dir.and_then(|d| under_one(&d, &value()));
+                    let value = args.get(i + 1).cloned().unwrap_or_else(|| UNKNOWN.into());
+                    dir = dir.and_then(|d| under_one(&d, &value));
                     i += 2;
                 }
-                "--git-dir" | "--work-tree" => {
-                    repos.push(value());
-                    i += 2;
+                "--no-pager"
+                | "-P"
+                | "--no-optional-locks"
+                | "--literal-pathspecs"
+                | "--no-replace-objects"
+                | "--version" => i += 1,
+                flag if flag.starts_with('-') => {
+                    return Some(format!(
+                        "`git {flag}`: before the subcommand the guard allows only -C and --no-pager"
+                    ));
                 }
-                "--namespace" => i += 2,
-                "-c" | "-p" | "--paginate" => {
-                    return Some(format!("`git {arg}`, which can run another program"));
-                }
-                flag if flag.starts_with("--config-env") || flag.starts_with("--exec-path") => {
-                    return Some(format!("`git {flag}`, which can run another program"));
-                }
-                flag if flag.starts_with("--git-dir=") || flag.starts_with("--work-tree=") => {
-                    repos.extend(flag.split_once('=').map(|(_, v)| v.to_string()));
-                    i += 1;
-                }
-                flag if flag.starts_with('-') => i += 1,
                 sub => break (sub, &args[i + 1..]),
             }
         };
-        match git_kind(sub, rest) {
-            GitKind::Read => git_output(sub, rest),
-            GitKind::Write => {
-                let own = repos
-                    .iter()
-                    .map(|repo| dir.as_ref().and_then(|d| under_one(d, repo)))
-                    .chain([dir.clone()])
-                    .all(|repo| repo.is_some_and(|repo| self.guard.place(&repo) == Place::Owned));
-                let shared = (sub == "branch" && branch_writes(rest, true))
-                    || (matches!(sub, "checkout" | "switch")
-                        && flag_given(rest, &["-B", "-C", "--force-create"]));
-                match (own, shared) {
-                    (false, _) => Some(format!(
-                        "`git {sub}` outside your own worktree: run it as `git -C <your worktree> \
-{sub} ...`"
-                    )),
-                    (true, true) => Some(format!("`git {sub}` reaching another agent's branch")),
-                    (true, false) => None,
-                }
+        if sub != "version" {
+            let repo = dir.map_or_else(
+                || Some("git in a folder the guard can't resolve".to_string()),
+                |dir| self.guard.git_repo_refused(&resolve(&dir)),
+            );
+            if repo.is_some() {
+                return repo;
             }
+        }
+        match git_kind(sub, rest) {
+            GitKind::Read => git_read_refused(sub, rest),
+            GitKind::Fetch => fetch_refused(rest),
+            GitKind::Push => self.guard.push_refused(rest),
+            GitKind::Write => Some(format!(
+                "`git {sub}`: the Lead doesn't write with git. Commit your own worktree with \
+`commit_workstream`, and leave branches, stashes and checkouts to a workstream"
+            )),
             GitKind::Other => Some(format!(
-                "`git {sub}`, which is neither a read the guard allows anywhere nor a write it \
-allows in your own worktree (add, commit, checkout, switch, branch, stash push, restore, rm, mv, \
-fetch, merge, rebase)"
+                "`git {sub}`, which is neither a read the guard allows nor a plain `git fetch \
+[<remote>]` or `git push <remote> <your branch>`"
             )),
         }
     }
@@ -1936,6 +2106,12 @@ fn glob_matches(pattern: &str, name: &str) -> bool {
 const TREE_LIMIT: usize = 20_000;
 const PATHEXT: &str = ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC;.PS1";
 
+fn gitfile_target(tree: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(tree.join(".git")).ok()?;
+    let target = text.trim().strip_prefix("gitdir:")?.trim();
+    Some(resolve(&tree.join(target)))
+}
+
 fn full_drive_path(raw: &str) -> bool {
     let b = raw.as_bytes();
     b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')
@@ -1944,6 +2120,14 @@ fn full_drive_path(raw: &str) -> bool {
 fn under_git(raw: &str) -> bool {
     raw.split(['\\', '/'])
         .any(|part| part.eq_ignore_ascii_case(".git"))
+}
+
+// WHY: a short name like `DELEGA~1` reaches a folder whose long name the checks compare.
+fn short_name(raw: &str) -> bool {
+    raw.split(['\\', '/']).any(|part| {
+        part.split_once('~')
+            .is_some_and(|(_, tail)| tail.starts_with(|c: char| c.is_ascii_digit()))
+    })
 }
 
 fn into_folder(destination: &str, source: &str) -> String {
@@ -2075,6 +2259,8 @@ fn tar_modes(args: &[String]) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GitKind {
     Read,
+    Fetch,
+    Push,
     Write,
     Other,
 }
@@ -2086,91 +2272,149 @@ fn git_kind(sub: &str, rest: &[String]) -> GitKind {
         | "blame" | "merge-base" | "cat-file" | "describe" | "rev-list" | "shortlog"
         | "show-ref" | "for-each-ref" | "ls-remote" | "diff-tree" | "range-diff" | "name-rev"
         | "cherry" | "count-objects" | "version" | "check-ignore" | "whatchanged" => GitKind::Read,
-        "branch" if !branch_writes(rest, false) => GitKind::Read,
-        "branch" | "add" | "commit" | "checkout" | "switch" | "restore" | "rm" | "mv" | "fetch"
-        | "merge" | "rebase" => GitKind::Write,
+        "branch" if !branch_writes(rest) => GitKind::Read,
         "tag" if !tag_writes(rest) => GitKind::Read,
         "config" if !config_writes(rest) => GitKind::Read,
-        "stash" => match first {
-            Some("list" | "show") => GitKind::Read,
-            None | Some("push" | "save") => GitKind::Write,
-            _ => GitKind::Other,
-        },
+        "stash" if matches!(first, Some("list" | "show")) => GitKind::Read,
         "remote" if matches!(first, None | Some("show" | "get-url")) => GitKind::Read,
         "worktree" if first == Some("list") => GitKind::Read,
         "reflog" if matches!(first, None | Some("show")) => GitKind::Read,
+        "fetch" => GitKind::Fetch,
+        "push" => GitKind::Push,
+        "branch" | "tag" | "config" | "stash" | "add" | "commit" | "checkout" | "switch"
+        | "restore" | "rm" | "mv" | "merge" | "rebase" | "reset" | "cherry-pick" | "revert"
+        | "pull" | "worktree" | "remote" | "update-ref" | "symbolic-ref" | "notes" | "replace" => {
+            GitKind::Write
+        }
         _ => GitKind::Other,
     }
 }
 
-fn git_output(sub: &str, rest: &[String]) -> Option<String> {
-    let path_flags = [
-        "--output",
-        "--output-directory",
-        "--prefix",
-        "--file",
-        "-f",
-        "--blob",
-    ];
-    let pager = sub == "grep" && flag_names(rest, "efA").iter().any(|f| f == "-O")
-        || flag_given(rest, &["--open-files-in-pager"]);
-    let to_path = (sub != "grep" && flag_names(rest, "").iter().any(|f| f == "-o"))
-        || match sub {
-            "config" => flag_given(rest, &path_flags),
-            _ => flag_given(rest, &path_flags[..3]),
-        };
-    (pager || to_path).then(|| {
-        format!("`git {sub}` with an output file or program: print to the terminal instead")
+/// A read's options: none may write a file, name a program or reach an unnamed remote.
+fn git_read_refused(sub: &str, rest: &[String]) -> Option<String> {
+    let long = rest
+        .iter()
+        .filter(|a| a.starts_with("--") && a.len() > 2)
+        .map(|a| a.split('=').next().unwrap_or(a))
+        .find(|name| {
+            name.len() >= 3
+                && GIT_PROGRAM_OPTIONS
+                    .iter()
+                    .chain(match sub {
+                        "config" => &GIT_CONFIG_PATHS[..],
+                        _ => &[],
+                    })
+                    .any(|danger| danger.starts_with(*name))
+        });
+    let short = flag_names(rest, "efA").into_iter().find(|f| match sub {
+        "grep" => f == "-O",
+        "config" => f == "-f",
+        _ => f == "-o",
+    });
+    if let Some(flag) = long.map(str::to_string).or(short) {
+        return Some(format!(
+            "`git {sub} {flag}`, which writes a file or runs a program: print to the terminal \
+instead"
+        ));
+    }
+    (sub == "ls-remote")
+        .then(|| {
+            let named = positionals(rest, &["--sort"])
+                .first()
+                .is_none_or(|remote| remote_name(remote));
+            let plain = rest.iter().all(|a| {
+                !a.starts_with('-')
+                    || matches!(
+                        a.as_str(),
+                        "--heads"
+                            | "--tags"
+                            | "--refs"
+                            | "-q"
+                            | "--quiet"
+                            | "-h"
+                            | "-t"
+                            | "--branches"
+                            | "--symref"
+                            | "--get-url"
+                    )
+                    || a.starts_with("--sort=")
+            });
+            (!named || !plain).then(|| {
+                "`git ls-remote` with a URL, a path or a program option: name a configured \
+remote, as in `git ls-remote origin`"
+                    .to_string()
+            })
+        })
+        .flatten()
+}
+
+fn fetch_refused(rest: &[String]) -> Option<String> {
+    let names: Vec<&String> = rest.iter().filter(|a| !a.starts_with('-')).collect();
+    let plain = rest
+        .iter()
+        .filter(|a| a.starts_with('-'))
+        .all(|a| matches!(a.as_str(), "--prune" | "-p" | "-q" | "--quiet"));
+    (!plain || names.len() > 1 || names.iter().any(|n| !remote_name(n))).then(|| {
+        "`git fetch` with a refspec, a path or another option: the guard allows only \
+`git fetch [--prune] [-q] [<remote>]`"
+            .to_string()
     })
 }
 
-// WHY: codex's `write_stdin` sends no hook event, so nothing may be left reading stdin.
-fn git_interactive(args: &[String]) -> Option<String> {
-    let mut i = 0;
-    let (sub, rest) = loop {
-        let arg = args.get(i)?;
-        match arg.as_str() {
-            "-C" | "--git-dir" | "--work-tree" | "--namespace" => i += 2,
-            flag if flag.starts_with('-') => i += 1,
-            sub => break (sub, &args[i + 1..]),
-        }
-    };
-    if git_kind(sub, rest) != GitKind::Write {
-        return None;
-    }
-    let flags = flag_names(rest, "mFCcStuOo");
-    let has = |names: &[&str]| names.iter().any(|n| flags.iter().any(|f| f == n));
-    let message = has(&[
-        "-m",
-        "--message",
-        "-F",
-        "--file",
-        "-C",
-        "--reuse-message",
-        "--no-edit",
-    ]);
-    let prompts = has(&[
-        "-i",
-        "--interactive",
-        "-p",
-        "--patch",
-        "-e",
-        "--edit",
-        "--edit-todo",
-    ]);
-    let editor = match sub {
-        "commit" => !message,
-        "merge" => !message && !has(&["--ff-only"]),
+/// A configured remote's name, not a path or URL.
+fn remote_name(word: &str) -> bool {
+    !word.is_empty()
+        && !word.starts_with(['.', '-'])
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+fn config_entries(text: &str) -> Vec<(String, String)> {
+    let mut section = String::new();
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with(['#', ';']))
+        .filter_map(|line| match line.strip_prefix('[') {
+            Some(header) => {
+                let header = header.split(']').next().unwrap_or("");
+                let (name, sub) = header.split_once([' ', '\t']).unwrap_or((header, ""));
+                section = match sub.trim().trim_matches('"') {
+                    "" => name.to_ascii_lowercase(),
+                    sub => format!("{}.{sub}", name.to_ascii_lowercase()),
+                };
+                let inline = line.split_once(']').map_or("", |(_, rest)| rest.trim());
+                (!inline.is_empty())
+                    .then(|| inline)
+                    .and_then(|kv| entry(&section, kv))
+            }
+            None => entry(&section, line),
+        })
+        .collect()
+}
+
+fn entry(section: &str, line: &str) -> Option<(String, String)> {
+    let (key, value) = line.split_once('=').unwrap_or((line, "true"));
+    let key = key.trim().to_ascii_lowercase();
+    (!key.is_empty()).then(|| (format!("{section}.{key}"), value.trim().to_string()))
+}
+
+/// A config key that points git at another tree or names a program to run.
+fn config_redirects(key: &str, value: &str) -> bool {
+    let boolean = matches!(
+        value.to_ascii_lowercase().as_str(),
+        "true" | "false" | "yes" | "no" | "on" | "off" | "1" | "0" | ""
+    );
+    let (section, name) = key.split_once('.').unwrap_or((key, ""));
+    let last = key.rsplit('.').next().unwrap_or("");
+    match (section, name) {
+        ("core", "worktree" | "hookspath" | "sshcommand" | "pager") => true,
+        ("core", "fsmonitor") => !boolean,
+        ("include", _) => true,
+        _ if section.starts_with("includeif") => true,
+        ("diff", _) => last == "textconv" || last == "command",
+        ("remote", _) => last == "uploadpack" || last == "receivepack",
         _ => false,
-    };
-    match (prompts, editor) {
-        (true, _) => Some(format!(
-            "`git {sub}` with -i, -p or -e, which waits on a prompt: drop the interactive flag"
-        )),
-        (_, true) => Some(format!(
-            "`git {sub}` without a message, which opens an editor: pass -m <message> or --no-edit"
-        )),
-        _ => None,
     }
 }
 
@@ -2319,27 +2563,25 @@ fn gh_checkout(args: &[String]) -> bool {
     args.windows(2).any(|pair| pair == ["pr", "checkout"])
 }
 
-fn branch_writes(rest: &[String], shared: bool) -> bool {
-    rest.iter().any(|arg| {
-        (shared && SHARED_BRANCH_WRITES.contains(&arg.as_str()))
-            || (!shared && BRANCH_WRITES.contains(&arg.as_str()))
-    }) || positionals(
-        rest,
-        &[
-            "-u",
-            "--set-upstream-to",
-            "--format",
-            "-f",
-            "--contains",
-            "--no-contains",
-            "--merged",
-            "--no-merged",
-            "--sort",
-            "--points-at",
-        ],
-    )
-    .first()
-    .is_some_and(|_| !rest.iter().any(|arg| arg == "--list" || arg == "-l"))
+fn branch_writes(rest: &[String]) -> bool {
+    rest.iter().any(|arg| BRANCH_WRITES.contains(&arg.as_str()))
+        || positionals(
+            rest,
+            &[
+                "-u",
+                "--set-upstream-to",
+                "--format",
+                "-f",
+                "--contains",
+                "--no-contains",
+                "--merged",
+                "--no-merged",
+                "--sort",
+                "--points-at",
+            ],
+        )
+        .first()
+        .is_some_and(|_| !rest.iter().any(|arg| arg == "--list" || arg == "-l"))
 }
 
 fn config_writes(rest: &[String]) -> bool {
