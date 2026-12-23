@@ -1,6 +1,6 @@
 # ADR 0010: Installed skills live in app-owned stores reached by per-skill links
 
-**Status:** proposed · 2026-10-05 · amended 2026-11-11 (the server's embedded orchestration plugin is per-launch, not an installed skill) · amended 2026-11-22 (copy-fallback links carry an ownership marker)
+**Status:** proposed · 2026-10-05 · amended 2026-11-11 (the server's embedded orchestration plugin is per-launch, not an installed skill) · amended 2026-11-22 (copy-fallback links carry an ownership marker) · amended 2026-12-22 (committed links checked out as text files are repaired in place; Restore and updates leave them to that repair)
 
 ## Decision
 
@@ -15,7 +15,7 @@ manages these stores.
 
 `<config>` is the directory of the CLI's `config.json`, derived as `AgentService::store_root`
 does, so there is no new path field. Project scope is the project checkout the Workshop
-scope picker names, never a workstream worktree; workstreams see the skill once it is
+scope picker names, never a workstream worktree (only the text-file repair below runs there); workstreams see the skill once it is
 committed and merged. An install only changes the working tree and stages nothing.
 
 **Folder name is the key.** `<f>` is the preview's `name` at first install. It is the lock
@@ -28,7 +28,7 @@ lock's, or that holds a `.hyprlayer-copy` marker equal to the content hash of th
 it; or it is a small regular file whose trimmed content resolves to that skill's store
 dir (a Windows checkout of a committed symlink). `installed` on a row, the collision test and `remove_skill` share this one
 predicate. Listing and reading follow an owned text file to that store dir, and only when the dir
-canonicalizes inside the store; they never repair it, which is Restore's job. Nothing else is ever deleted.
+canonicalizes inside the store; they never repair it. Nothing else is ever deleted.
 
 **The CLI boundary.** `<config>/skills/` and `.agents/hyprlayer/skills/` are app-owned. They
 are never under `hyprlayer/agents/`: the CLI treats any link into `agents/` as its own
@@ -74,10 +74,55 @@ or whose content hash differs from the lock's (an update cut off before its lock
 fetch that matches the lock's hash is moved in, with the stale store set aside until the move
 lands; any other fetch returns for approval through the same replace branch. Missing,
 dangling and text-file links are re-created (symlink, then copy); a foreign
-entry at a link path is never touched. On Windows a repaired project link shows as modified
-in `git status` until the checkout supports symlinks. Entries with an unknown `source` are
+entry at a link path is never touched. A link path the checkout's index tracks is left to the
+repair below while it is absent or a text file, by Restore and by an update alike, and both run
+the repair when they finish; where Windows refuses the symlink that skill is reported skipped,
+never copied. Entries with an unknown `source` are
 skipped everywhere. `skillfish.json` is read-only: candidates come from the checkout's and
 the home's file, and nothing ever writes it.
+
+## Text-file links in a checkout
+
+With `core.symlinks=false` (Git for Windows' default) git checks out a committed link as a
+text file holding its target, and claude and codex skip it. The server repairs such a link,
+under the project scope's mutex, when it creates a workstream worktree, restores one from the
+archive, launches an agent (native, PTY or the legacy `agent_open`) in one, and at the end of a
+project-scope install, update or Restore, which runs it however the operation ends, a failure
+included. A launch never waits for the mutex: while another skill operation holds it,
+the launch skips the repair and logs that it did.
+
+It repairs only a stub git itself wrote for an untouched committed link: an index entry under
+`.claude/skills/` or `.agents/skills/` of mode `120000`, with neither skip-worktree nor
+assume-unchanged set, whose blob is byte for byte the target the app writes
+(`../../.agents/hyprlayer/skills/<f>` or `../hyprlayer/skills/<f>`), whose worktree file holds
+exactly the blob's bytes, and where no symlink stands on any path component between the
+checkout and the link or its store dir (checked per component, so a case-only spelling on a
+case-insensitive volume still matches). A deleted link, a link the user replaced or edited, an
+entry the user flagged, or a blob with any other bytes is left alone, and a project-scope Restore
+reports that skill as skipped with the path and the `git checkout --` that puts the committed
+link back. An index git2 can't read (a split or sparse index) leaves every link as it is, with a
+warning in the log naming the extension.
+
+The repair records each swap in the worktree's own git dir (`<gitdir>/hyprlayer-links/<id>`),
+makes a symlink holding that target at `.<f>.tmp-<id>` beside the stub, reads the stub's bytes
+again, and renames the symlink over it (on Windows the stub is first set aside at
+`.<f>.old-<id>` and renamed back if the move fails). An edit landing in the microseconds between
+that read and the rename is still replaced. Each repair, install, update, remove and Restore
+first sweeps the recorded swaps: a set-aside stub goes back while its swap's tmp link is still
+there and its link path is empty, and is dropped otherwise. Only recorded paths are touched, so a
+file of the person's with a lookalike name is never taken for a leftover. A failing stub is
+logged, a project-scope Restore reports its skill as failed with the error, and the rest are
+still linked. Where the git dir can't be written, the stub stays. Git compares a symlink's target with the blob, so `git status` shows no change. The
+repair runs no git and never writes the index, so it can't leave an `index.lock`, stage an
+edit, or wait on a hook; plumbing such as `git diff-index --quiet HEAD` reports the links as
+modified until a porcelain command (`git status`, `git diff`) refreshes their stat data. No
+index bit is set, and merges, checkouts and sparse checkouts work as on any checkout. It never
+makes a junction or a copy. Where Windows refuses the symlink (OS error 1314: no Developer Mode,
+no elevation) the stub stays a text file, the server logs a warning, and a project-scope Restore
+reports that skill as skipped with how to turn on Developer Mode. Undo: delete the symlink and
+`git checkout --` the path; the next repair point links it again. A crash in an update's copy
+refresh at a tracked link path leaves it empty, and nothing then tells that from a deletion:
+`git checkout -- <path>` brings it back.
 
 ## Lockfile
 

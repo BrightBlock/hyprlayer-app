@@ -47,6 +47,12 @@ impl SkillLocks {
             .lock_owned()
             .await
     }
+
+    pub(crate) fn try_lock(&self, key: &Path) -> Option<OwnedMutexGuard<()>> {
+        checkout(&self.stores, &key.to_string_lossy())
+            .try_lock_owned()
+            .ok()
+    }
 }
 
 /// Holds both guards for the lifetime of a locked workstream operation. The
