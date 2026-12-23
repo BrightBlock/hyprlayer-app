@@ -706,6 +706,8 @@ async fn sync_refuses_unsettled_repo() {
     j.finish();
 }
 
+// windows: only the cut scenario, which kills from a git hook Git for Windows cannot aim, follows them
+#[cfg(unix)]
 struct Literal {
     ran: Vec<String>,
     synced: bool,
@@ -714,6 +716,8 @@ struct Literal {
 
 // WHY: runs every backticked git command a refusal prints, as printed, until a sync succeeds or a
 // refusal prints none; `held` is that last refusal leaving the repo as it found it.
+// windows: only the cut scenario, which kills from a git hook Git for Windows cannot aim, follows them
+#[cfg(unix)]
 async fn follow_literally(
     sandbox: &Sandbox,
     client: &RpcClient,
