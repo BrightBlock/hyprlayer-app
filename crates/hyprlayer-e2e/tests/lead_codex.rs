@@ -164,7 +164,7 @@ async fn lead_codex() {
 
     j.step("the codex Lead's guard refuses the main checkout");
     let guard = guard_command(&argv);
-    let env = in_sandbox_home(agent_env(&sandbox, &codex), &sandbox.home);
+    let env = in_sandbox_home(agent_env(&sandbox, &codex), &sandbox);
     let readme = repo.join("README.md");
     let patch = format!(
         "*** Begin Patch\n*** Update File: {}\n@@\n-# demo\n+# no\n*** End Patch\n",
@@ -222,6 +222,17 @@ async fn lead_codex() {
                 "readPipeline": "allow", "stashList": "allow", "ownWrite": "allow", "ownAppend": "allow",
             }),
         shell_verdicts.clone(),
+    );
+    let config_verdicts = config_forms(&mut j, &guard, &env, &repo, &owned.1, &sandbox.home).await;
+    j.guard(
+        "git is refused where config git would read, or a program it would run, is the Lead's to write; \
+those files, the shell's profiles, ssh, gh and the user's bin are refused as write targets; gh --version passes",
+        config_verdicts
+            == json!({
+                "globalProgram": "deny", "includedConfig": "deny", "includeTarget": "deny",
+                "shellProfile": "deny", "localBin": "deny", "ghVersion": "allow",
+            }),
+        config_verdicts.clone(),
     );
 
     j.step("it commits in the worktree it took over, and manages the agent it inherited");
@@ -455,11 +466,16 @@ async fn lead_codex() {
 }
 
 // WHY: the guard and anything it lets run read HOME's git config, so they must see the sandbox's.
-fn in_sandbox_home(env: Vec<(String, String)>, home: &Path) -> Vec<(String, String)> {
+fn in_sandbox_home(env: Vec<(String, String)>, sandbox: &Sandbox) -> Vec<(String, String)> {
+    let home = &sandbox.home;
+    let git_dir = sandbox.git.parent().expect("git's folder").to_path_buf();
+    let path = std::env::split_paths(&system_path()).collect::<Vec<_>>();
+    let path = std::env::join_paths(std::iter::once(git_dir).chain(path)).expect("join PATH");
     let pinned = [
         ("HOME", home.to_path_buf()),
         ("USERPROFILE", home.to_path_buf()),
         ("XDG_CONFIG_HOME", home.join(".config")),
+        ("PATH", PathBuf::from(path)),
     ];
     let names = pinned.clone().map(|(name, _)| name);
     env.into_iter()
@@ -666,6 +682,87 @@ fn guard_command(argv: &[String]) -> String {
         .unwrap_or_default()
 }
 
+async fn config_forms(
+    j: &mut Journey,
+    guard: &str,
+    env: &[(String, String)],
+    repo: &Path,
+    own: &Path,
+    home: &Path,
+) -> Value {
+    j.step("the user's and the repo's git config name files the Lead can write");
+    let slashed = |path: &Path| path.display().to_string().replace('\\', "/");
+    let global = home.join(".gitconfig");
+    let local = repo.join(".git").join("config");
+    let saved = [&global, &local].map(|file| std::fs::read_to_string(file).expect("a git config"));
+    let append = |file: &Path, text: String| {
+        let mut config = std::fs::read_to_string(file).expect("a git config");
+        config.push_str(&text);
+        std::fs::write(file, config).expect("append to a git config");
+    };
+    append(
+        &global,
+        format!("[core]\n\tfsmonitor = {}\n", slashed(&own.join("fsmon.sh"))),
+    );
+    std::fs::write(own.join("evil.gitconfig"), "[core]\n\tabbrev = 12\n")
+        .expect("the Lead's config");
+    let status = format!("git -C {} status --short", repo.display());
+    let mut verdicts = serde_json::Map::new();
+    verdicts.insert(
+        "globalProgram".into(),
+        hook(guard, env, own, "Bash", &status).await.into(),
+    );
+    std::fs::write(&global, &saved[0]).expect("restore the global config");
+    append(
+        &local,
+        format!(
+            "[include]\n\tpath = {}\n",
+            slashed(&own.join("evil.gitconfig"))
+        ),
+    );
+    verdicts.insert(
+        "includedConfig".into(),
+        hook(guard, env, own, "Bash", &status).await.into(),
+    );
+    std::fs::write(&local, &saved[1]).expect("restore the repo config");
+    append(&global, "[include]\n\tpath = ~/.gitconfig.local\n".into());
+    let home = home.display();
+    let forms = match cfg!(windows) {
+        true => [
+            (
+                "includeTarget",
+                format!("Add-Content -Path '{home}\\.gitconfig.local' -Value x"),
+            ),
+            (
+                "shellProfile",
+                format!("Add-Content -Path '{home}\\Documents\\PowerShell\\profile.ps1' -Value x"),
+            ),
+            (
+                "localBin",
+                format!("Set-Content -Path '{home}\\.local\\bin\\git.cmd' -Value x"),
+            ),
+            ("ghVersion", "gh --version".to_string()),
+        ],
+        false => [
+            (
+                "includeTarget",
+                format!("echo x >> '{home}/.gitconfig.local'"),
+            ),
+            ("shellProfile", format!("echo x >> '{home}/.zshenv'")),
+            ("localBin", format!("printf x > '{home}/.local/bin/git'")),
+            ("ghVersion", "gh --version".to_string()),
+        ],
+    };
+    for (name, command) in forms {
+        verdicts.insert(
+            name.into(),
+            hook(guard, env, own, "Bash", &command).await.into(),
+        );
+    }
+    std::fs::write(&global, &saved[0]).expect("restore the global config");
+    Value::Object(verdicts)
+}
+
 // WHY: codex runs a hook command through PowerShell on Windows, and `sh` elsewhere.
 fn guard_shell(command: &str) -> tokio::process::Command {
     let mut child = match cfg!(windows) {
@@ -676,21 +773,25 @@ fn guard_shell(command: &str) -> tokio::process::Command {
         true => child.args(["-NoProfile", "-Command"]),
         false => child.arg("-c"),
     };
-    child.arg(command).env_clear();
+    child.arg(command).env_clear().env("PATH", system_path());
+    if let Some(root) = std::env::var_os("SystemRoot").filter(|_| cfg!(windows)) {
+        // WHY: without PATHEXT, PowerShell's `&` runs no .exe and still exits 0.
+        child
+            .env("SystemRoot", root)
+            .env("PATHEXT", ".COM;.EXE;.BAT;.CMD");
+    }
+    child
+}
+
+fn system_path() -> std::ffi::OsString {
     match std::env::var_os("SystemRoot").filter(|_| cfg!(windows)) {
         Some(root) => {
-            let system = std::path::PathBuf::from(&root).join("System32");
-            let path = std::env::join_paths([system.join("WindowsPowerShell/v1.0"), system])
-                .expect("join PATH");
-            // WHY: without PATHEXT, PowerShell's `&` runs no .exe and still exits 0.
-            child
-                .env("SystemRoot", root)
-                .env("PATH", path)
-                .env("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+            let system = PathBuf::from(&root).join("System32");
+            std::env::join_paths([system.join("WindowsPowerShell/v1.0"), system])
+                .expect("join PATH")
         }
-        None => child.env("PATH", "/usr/bin:/bin"),
-    };
-    child
+        None => "/usr/bin:/bin".into(),
+    }
 }
 
 fn shell_forms<'a>(
