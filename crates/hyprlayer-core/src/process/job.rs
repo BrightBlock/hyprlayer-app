@@ -66,6 +66,13 @@ impl JobObject {
         Self::with_limits(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK)
     }
 
+    // WHY: a finished run's leftovers (a git daemon) outlive its job's handle, as on Unix.
+    pub fn keep_on_close(&self) {
+        if let Err(e) = self.set_limits(0) {
+            tracing::warn!("a finished run's processes end with its job: {e}");
+        }
+    }
+
     fn with_limits(flags: u32) -> io::Result<Self> {
         // SAFETY: Null parameters create an unnamed job; Drop owns the handle.
         let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
@@ -73,13 +80,17 @@ impl JobObject {
             return Err(io::Error::last_os_error());
         }
         let job = Self(handle);
+        job.set_limits(flags)?;
+        Ok(job)
+    }
 
+    fn set_limits(&self, flags: u32) -> io::Result<()> {
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
         info.BasicLimitInformation.LimitFlags = flags;
         // SAFETY: `info` matches the requested class and outlives the call.
         let ok = unsafe {
             SetInformationJobObject(
-                job.0,
+                self.0,
                 JobObjectExtendedLimitInformation,
                 std::ptr::addr_of!(info).cast(),
                 std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
@@ -88,7 +99,7 @@ impl JobObject {
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(job)
+        Ok(())
     }
 
     pub fn adopt(&self, child: &Child) -> io::Result<()> {

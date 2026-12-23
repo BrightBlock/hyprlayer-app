@@ -101,6 +101,13 @@
         },
         {
           "evidence": {
+            "ended": true
+          },
+          "guard": "the check the crashed server ran is ended within 5 s of the restart",
+          "ok": true
+        },
+        {
+          "evidence": {
             "checkRuns": 2,
             "iteration": 1,
             "iterations": 1,

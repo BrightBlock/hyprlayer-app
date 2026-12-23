@@ -181,14 +181,17 @@ async fn goal_server_restart() {
     j.step("a crash mid-check re-runs the checks");
     let s3 = new_session(&mut j, &client, &sandbox, &ws, "$S3", &[]).await;
     let runs = controls.join("mid-check-runs.log");
+    let crashed_check = controls.join("crashed-check.pid");
     let check = match cfg!(windows) {
         true => format!(
-            "Add-Content -LiteralPath {0} run; if (@(Get-Content -LiteralPath {0}).Count -le 1) {{ Start-Sleep -Seconds 20 }}",
-            quote(&runs)
+            "Add-Content -LiteralPath {0} run; if (@(Get-Content -LiteralPath {0}).Count -le 1) {{ Set-Content -LiteralPath {1} $PID; Start-Sleep -Seconds 60 }}",
+            quote(&runs),
+            quote(&crashed_check)
         ),
         false => format!(
-            r#"echo run >> {0}; [ "$(wc -l < {0})" -gt 1 ] || sleep 20; true"#,
-            quote(&runs)
+            r#"echo run >> {0}; [ "$(wc -l < {0})" -gt 1 ] || {{ echo $$ > {1}; sleep 60; }}; true"#,
+            quote(&runs),
+            quote(&crashed_check)
         ),
     };
     let g3 = start(
@@ -199,7 +202,8 @@ async fn goal_server_restart() {
         "$G3",
     )
     .await;
-    let checking = eventually(IO, || lines(&runs) == 1).await;
+    let checking = eventually(IO, || alive(&read_file(&crashed_check))).await;
+    let shell = read_file(&crashed_check);
     let gone = crash_server(server).await;
     j.guard(
         "the server dies while the check runs",
@@ -207,6 +211,12 @@ async fn goal_server_restart() {
         json!({ "checking": checking, "gone": gone }),
     );
     (server, client) = boot(&mut j, &sandbox, None).await;
+    let ended = eventually(Duration::from_secs(5), || !alive(&shell)).await;
+    j.guard(
+        "the check the crashed server ran is ended within 5 s of the restart",
+        ended,
+        json!({ "ended": ended }),
+    );
     let done = wait_ended(&client, &g3.id).await;
     j.guard(
         "the check runs again and the iteration is not re-sent",

@@ -189,6 +189,7 @@ impl HyprlayerRuntime {
 
         let profile_lock = ProfileLock::acquire(&paths.app_data_dir)?;
         crate::process::repo_holds(paths.app_data_dir.join(".runs"));
+        crate::process::record_runs(&paths.app_data_dir).await;
 
         migrations::apply_pending(&paths)?;
 
