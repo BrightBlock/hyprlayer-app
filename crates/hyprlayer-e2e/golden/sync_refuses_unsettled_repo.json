@@ -1,0 +1,51 @@
+{
+  "scenario": "sync_refuses_unsettled_repo",
+  "steps": [
+    {
+      "guards": [],
+      "step": "the thoughts repo syncs a plan to a remote a teammate shares"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "refused": true,
+            "untouched": true,
+            "userStopped": true
+          },
+          "guard": "a sync refuses a rebase the user is resolving, and leaves their resolution as it was",
+          "ok": true
+        }
+      ],
+      "step": "the user is resolving a conflict in their own rebase when the app syncs"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "continued": true,
+            "resolutionPushed": true,
+            "synced": true
+          },
+          "guard": "once the user finishes the rebase, the sync pushes their resolution",
+          "ok": true
+        }
+      ],
+      "step": "the user finishes their rebase, and the app syncs it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "merging": true,
+            "refused": true,
+            "untouched": true
+          },
+          "guard": "behind a gitfile, a sync refuses a merge the user has open and leaves it as it was",
+          "ok": true
+        }
+      ],
+      "step": "behind a gitfile, the user has a merge open when the app syncs"
+    }
+  ]
+}

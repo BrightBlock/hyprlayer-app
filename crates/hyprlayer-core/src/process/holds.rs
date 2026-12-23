@@ -1,7 +1,8 @@
 use std::collections::HashMap;
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use tokio::time::Instant;
 
@@ -9,6 +10,9 @@ use tokio::time::Instant;
 // stopped server that hangs.
 const OLDER_RUN_WAIT: Duration = Duration::from_secs(30 * 60);
 const POLL: Duration = Duration::from_millis(100);
+// WHY: a holder creates and locks its file at once, so an unlocked one this old belongs to a server
+// that died.
+const DEAD_AFTER: Duration = Duration::from_secs(60);
 
 struct Server {
     dir: PathBuf,
@@ -18,16 +22,36 @@ struct Server {
 static SERVER: OnceLock<Server> = OnceLock::new();
 type Held = HashMap<PathBuf, (std::fs::File, usize)>;
 static HELD: Mutex<Option<Held>> = Mutex::new(None);
+static WAITED: Mutex<Option<HashMap<PathBuf, (Instant, bool)>>> = Mutex::new(None);
 
-// WHY: a server's runs in one repo share one lock file named for the server's start, so the next
-// server can see that an older one, stopped or not, still runs something there.
+// WHY: a server's runs in one repo share one lock file named for the server's place in a start
+// sequence, so the next server can see that an older one, stopped or not, still runs something there.
+// A counter, not the clock, which can step back between two starts.
 pub fn repo_holds(dir: PathBuf) {
-    let started = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let name = format!("{started:032}-{:010}.lock", std::process::id());
+    let seq = next_start(&dir).unwrap_or_else(|e| {
+        tracing::warn!("no start sequence in {}: {e}", dir.display());
+        0
+    });
+    let name = format!("{seq:020}-{:010}.lock", std::process::id());
     let _ = SERVER.set(Server { dir, name });
+}
+
+fn next_start(dir: &Path) -> std::io::Result<u64> {
+    std::fs::create_dir_all(dir)?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join("starts"))?;
+    file.lock()?;
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    let next = text.trim().parse::<u64>().unwrap_or(0) + 1;
+    file.set_len(0)?;
+    file.rewind()?;
+    file.write_all(next.to_string().as_bytes())?;
+    Ok(next)
 }
 
 // WHY: a project's worktrees share one git dir, so a run in any of them can trip over another's
@@ -38,7 +62,7 @@ fn common_dir(repo: &Path) -> PathBuf {
         .find_map(|dir| {
             let dot = dir.join(".git");
             match dot.is_dir() {
-                true => Some(dot),
+                true => Some(std::fs::canonicalize(&dot).unwrap_or(dot)),
                 false => std::fs::read_to_string(&dot).ok().and_then(|link| {
                     let git_dir = dir.join(link.trim().strip_prefix("gitdir:")?.trim());
                     let common = std::fs::read_to_string(git_dir.join("commondir"))
@@ -70,7 +94,9 @@ fn open(lock: &Path) -> std::io::Result<std::fs::File> {
         .open(lock)
 }
 
-pub(super) struct RepoHold(PathBuf);
+pub(super) struct RepoHold {
+    lock: PathBuf,
+}
 
 pub(super) fn hold(repo: &Path) -> Option<RepoHold> {
     let server = SERVER.get()?;
@@ -81,15 +107,16 @@ pub(super) fn hold(repo: &Path) -> Option<RepoHold> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let held = held.get_or_insert_with(HashMap::new);
-    match held.get_mut(&lock) {
-        Some((_, count)) => *count += 1,
+    let (file, count) = match held.remove(&lock) {
+        Some((file, count)) => (file, count + 1),
         None => {
             let file = open(&lock).ok()?;
             let _ = file.lock();
-            held.insert(lock.clone(), (file, 1));
+            (file, 1)
         }
-    }
-    Some(RepoHold(lock))
+    };
+    held.insert(lock.clone(), (file, count));
+    Some(RepoHold { lock })
 }
 
 impl Drop for RepoHold {
@@ -98,42 +125,75 @@ impl Drop for RepoHold {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(held) = held.as_mut() else { return };
-        let last = held.get_mut(&self.0).is_some_and(|(_, count)| {
+        let last = held.get_mut(&self.lock).is_some_and(|(_, count)| {
             *count -= 1;
             *count == 0
         });
         if last {
-            held.remove(&self.0);
-            let _ = std::fs::remove_file(&self.0);
+            held.remove(&self.lock);
+            let _ = std::fs::remove_file(&self.lock);
         }
     }
 }
 
-fn older_holds(hold: &RepoHold) -> bool {
-    let (Some(dir), Some(own)) = (hold.0.parent(), hold.0.file_name()) else {
-        return false;
+fn dead(lock: &Path) -> bool {
+    std::fs::metadata(lock)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|at| SystemTime::now().duration_since(at).ok())
+        .is_some_and(|age| age > DEAD_AFTER)
+}
+
+// WHY: each older holder gets one wait budget per server, so a hung one costs it once, not once per run.
+fn older_holds(hold: &RepoHold) -> Vec<PathBuf> {
+    let (Some(dir), Some(own)) = (hold.lock.parent(), hold.lock.file_name()) else {
+        return Vec::new();
     };
-    std::fs::read_dir(dir)
+    let held: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|entry| entry.file_name().as_os_str() < own)
-        .any(|entry| {
-            open(&entry.path())
-                .is_ok_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+        .map(|entry| entry.path())
+        .filter(|lock| match open(lock).map(|file| file.try_lock()) {
+            Ok(Err(std::fs::TryLockError::WouldBlock)) => true,
+            Ok(Ok(())) if dead(lock) => {
+                let _ = std::fs::remove_file(lock);
+                false
+            }
+            _ => false,
         })
+        .collect();
+    let mut waited = WAITED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let waited = waited.get_or_insert_with(HashMap::new);
+    let now = Instant::now();
+    held.into_iter()
+        .filter(|lock| {
+            let (since, gave_up) = waited.entry(lock.clone()).or_insert((now, false));
+            let waits = now < *since + OLDER_RUN_WAIT;
+            if !waits && !*gave_up {
+                tracing::warn!(
+                    "stopped waiting for an older server's runs in {}",
+                    lock.display()
+                );
+                *gave_up = true;
+            }
+            waits
+        })
+        .collect()
 }
 
 // WHY: a stopped server's git or Setup may still be writing this repo; a run started beside it
 // would trip over its `index.lock`, or leave it tripping over ours.
 pub(super) async fn outwait_older(hold: &RepoHold, program: &str) {
-    let deadline = Instant::now() + OLDER_RUN_WAIT;
     let waited = Instant::now();
     let mut logged = false;
-    while older_holds(hold) {
-        if Instant::now() >= deadline {
-            tracing::warn!("`{program}` stopped waiting for an older server's runs in its repo");
-            return;
+    loop {
+        let older = older_holds(hold);
+        if older.is_empty() {
+            break;
         }
         if !logged {
             tracing::info!("`{program}` waits for an older server's runs in its repo");

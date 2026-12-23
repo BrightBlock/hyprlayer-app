@@ -216,4 +216,5 @@
 "crates/hyprlayer-core/src/runtime/image_paths.rs" = ["gpui_session_images"]
 "crates/hyprlayer-core/src/runtime/image_scale.rs" = ["gpui_session_images", "gpui_project_surfaces"]
 "crates/hyprlayer-core/src/runtime/avatars.rs" = ["gpui_project_surfaces", "gpui_transcript", "gpui_session_images"]
+"crates/hyprlayer-core/src/thoughts_sync.rs" = ["sync_on_stop", "gpui_thoughts_sync"]
 "crates/hyprlayer-core/src/runtime/mod.rs" = ["sync_on_stop", "update_on_stop", "doc_round_trip", "gpui_session_images", "gpui_project_surfaces", "gpui_transcript"]

@@ -1,0 +1,52 @@
+{
+  "scenario": "sync_undoes_cut_rebase",
+  "steps": [
+    {
+      "guards": [],
+      "step": "the thoughts repo syncs a plan to a remote a teammate shares"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "cut": true,
+            "editsKept": true,
+            "refused": true
+          },
+          "guard": "a sync refuses a rebase a cut sync left while the tree has edits made since, and keeps them",
+          "ok": true
+        }
+      ],
+      "step": "a sync is cut mid-rebase, and the user edits a note before the next one"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "allPushed": true,
+            "replyPushed": true,
+            "synced": true,
+            "undone": true
+          },
+          "guard": "the sync then pushes the edits with every note",
+          "ok": true
+        }
+      ],
+      "step": "the user stashes the edits, aborts the rebase and pops them, as the refusal says"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "cut": true,
+            "onBranch": true,
+            "synced": true
+          },
+          "guard": "the next sync undoes the cut rebase and syncs every note",
+          "ok": true
+        }
+      ],
+      "step": "a sync is cut mid-rebase in a clean tree"
+    }
+  ]
+}

@@ -66,6 +66,7 @@ pub mod system;
 pub mod task_list;
 pub mod terminal;
 pub mod thoughts_repo;
+pub mod thoughts_sync;
 pub mod worktree;
 
 pub use error::{CoreError, Result};

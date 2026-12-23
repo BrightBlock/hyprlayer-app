@@ -1410,51 +1410,29 @@ impl ProjectService<'_> {
             .await
             .map(PathBuf::from);
         let _turn = match &thoughts {
+            Some(thoughts) => Some(crate::process::repo_turn(thoughts, "thoughts sync").await),
+            None => None,
+        };
+        let guard = match &thoughts {
             Some(thoughts) => {
-                let turn = crate::process::repo_turn(thoughts, "thoughts sync").await;
-                self.abort_cut_rebase(thoughts).await;
-                Some(turn)
+                let git = self.runtime.binaries.require(BinaryKind::Git).await?;
+                crate::thoughts_sync::SyncGuard::begin(git, thoughts).await?
             }
             None => None,
         };
-        let output = HyprCli::new(&self.runtime.binaries)
+        let synced = HyprCli::new(&self.runtime.binaries)
             .thoughts_sync(
                 Path::new(&req.path),
-                thoughts.as_deref(),
+                thoughts.as_deref().zip(guard.as_ref().map(|g| g.git_dir())),
                 req.message.as_deref(),
             )
-            .await?;
+            .await;
+        if let Some(guard) = guard {
+            guard.end();
+        }
+        let output = synced?;
         self.runtime.config.invalidate().await;
         Ok(SyncThoughtsResult { output })
-    }
-
-    // WHY: a sync ended mid-rebase (its timeout, a crash) leaves HEAD detached, and the CLI then
-    // commits onto it and fails every push; aborting restores the branch with its notes.
-    async fn abort_cut_rebase(&self, thoughts: &Path) {
-        if !crate::hyprcli::thoughts_rebase_left(&thoughts.join(".git")) {
-            return;
-        }
-        let Ok(git) = self.runtime.binaries.require(BinaryKind::Git).await else {
-            return;
-        };
-        let aborted = crate::process::Exec::new(git)
-            .arg("-C")
-            .arg(thoughts)
-            .args(["rebase", "--abort"])
-            .finishes_on_stop()
-            .timeout(std::time::Duration::from_secs(60))
-            .run()
-            .await;
-        match aborted {
-            Ok(_) => tracing::info!(
-                "aborted the rebase a cut sync left in {}",
-                thoughts.display()
-            ),
-            Err(e) => tracing::warn!(
-                "could not abort the rebase left in {}: {e}",
-                thoughts.display()
-            ),
-        }
     }
 
     pub async fn backend_health(&self, path: &str) -> Result<BackendHealth> {

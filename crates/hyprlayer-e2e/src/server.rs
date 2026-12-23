@@ -303,7 +303,7 @@ fn reap(_: &[String], _: Vec<(u32, String)>) -> Vec<(u32, String)> {
     Vec::new()
 }
 
-// WHY: Windows has no process groups, and a child inherits the test's output handles, so an orphan
+// windows: Windows has no process groups, and a child inherits the test's output handles, so an orphan
 // of the server holds them past the test (nextest's LEAK). Every server of a sandbox runs in one
 // kill-on-close job that forbids breakaway, ended when the sandbox drops.
 #[cfg(windows)]

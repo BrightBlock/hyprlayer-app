@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use hyprlayer_core::runtime::library::CreateDocumentRequest;
 use hyprlayer_e2e::flows::onboard_and_import;
-use hyprlayer_e2e::{Journey, Request, Sandbox, Server, json, text};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
 use hyprlayer_server::client::RpcClient;
 
 const REACHED: Duration = Duration::from_secs(60);
@@ -423,5 +423,359 @@ async fn sync_cut_mid_rebase() {
     );
     let stopped = server.shutdown(&client).await;
     assert!(stopped.status.success(), "the second server stops");
+    j.finish();
+}
+
+fn commit(sandbox: &Sandbox, dir: &Path, message: &str) {
+    sandbox.git(dir, &["add", "-A"]);
+    sandbox.git(
+        dir,
+        &[
+            "-c",
+            "user.name=e2e",
+            "-c",
+            "user.email=e2e@example.com",
+            "commit",
+            "--quiet",
+            "-m",
+            message,
+        ],
+    );
+}
+
+fn git_may_fail(sandbox: &Sandbox, dir: &Path, args: &[&str]) -> bool {
+    std::process::Command::new(&sandbox.git)
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=e2e", "-c", "user.email=e2e@example.com"])
+        .args(args)
+        .env_clear()
+        .envs(sandbox.server_env())
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
+fn snapshot(sandbox: &Sandbox, thoughts: &Path, git_dir: &Path, file: &Path) -> Value {
+    json!({
+        "head": std::fs::read_to_string(git_dir.join("HEAD")).ok(),
+        "status": sandbox.git(thoughts, &["status", "--porcelain"]),
+        "file": std::fs::read_to_string(file).ok(),
+        "rebasing": git_dir.join("rebase-merge").exists(),
+    })
+}
+
+fn unsettled(synced: &Result<(), String>) -> bool {
+    synced
+        .as_ref()
+        .err()
+        .is_some_and(|code| code == "thoughts_unsettled")
+}
+
+async fn sync(client: &RpcClient, project: &str) -> Result<(), String> {
+    client
+        .call(Request::SyncThoughts {
+            path: project.to_string(),
+            message: None,
+        })
+        .await
+        .map(|_| ())
+        .map_err(|e| e.code)
+}
+
+struct Shared {
+    server: Server,
+    client: std::sync::Arc<RpcClient>,
+    project: String,
+    shared: PathBuf,
+    thoughts: PathBuf,
+    remote: PathBuf,
+    mate: PathBuf,
+}
+
+async fn shared_with_teammate(j: &mut Journey, sandbox: &Sandbox, plan: &str) -> Shared {
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let server = Server::start(sandbox).await;
+    let client = server.client();
+    let project = onboard_and_import(j, &client, sandbox, &repo).await;
+
+    j.step("the thoughts repo syncs a plan to a remote a teammate shares");
+    let shared = shared_dir(j, &client, &project).await;
+    let thoughts = PathBuf::from(sandbox.git(&shared, &["rev-parse", "--show-toplevel"]));
+    let remote = sandbox.root.join("thoughts-remote.git");
+    sandbox.git(
+        &sandbox.root,
+        &[
+            "init",
+            "--quiet",
+            "--bare",
+            "-b",
+            "main",
+            &remote.to_string_lossy(),
+        ],
+    );
+    sandbox.git(
+        &shared,
+        &["remote", "add", "origin", &remote.to_string_lossy()],
+    );
+    std::fs::write(shared.join("plan.md"), plan).expect("write the plan");
+    sync(&client, &project).await.expect("the first sync");
+    let mate = sandbox.root.join("teammate");
+    sandbox.git(
+        &sandbox.root,
+        &[
+            "clone",
+            "--quiet",
+            &remote.to_string_lossy(),
+            &mate.to_string_lossy(),
+        ],
+    );
+    Shared {
+        server,
+        client,
+        project,
+        shared,
+        thoughts,
+        remote,
+        mate,
+    }
+}
+
+fn behind_gitfile(sandbox: &Sandbox, thoughts: &Path) -> PathBuf {
+    let moved = sandbox.root.join("thoughts-git");
+    std::fs::rename(thoughts.join(".git"), &moved).expect("move the git dir");
+    std::fs::write(
+        thoughts.join(".git"),
+        format!("gitdir: {}\n", moved.to_string_lossy().replace('\\', "/")),
+    )
+    .expect("write the gitfile");
+    PathBuf::from(sandbox.git(thoughts, &["rev-parse", "--absolute-git-dir"]))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sync_refuses_unsettled_repo() {
+    let sandbox = Sandbox::new();
+    let mut j = Journey::new("sync_refuses_unsettled_repo", &sandbox);
+    let Shared {
+        server,
+        client,
+        project,
+        shared,
+        thoughts,
+        remote,
+        mate,
+    } = shared_with_teammate(&mut j, &sandbox, "# plan\n\nline one\n").await;
+    let plan = shared.join("plan.md");
+    let mate_plan = PathBuf::from(sandbox.git(&mate, &["ls-files", "--full-name", "*plan.md"]));
+    let mate_plan = mate.join(mate_plan);
+    let teammate_push = |file: &Path, body: &str, message: &str| {
+        sandbox.git(&mate, &["pull", "--quiet", "--rebase", "origin", "main"]);
+        std::fs::write(file, body).expect("write the teammate's file");
+        commit(&sandbox, &mate, message);
+        sandbox.git(&mate, &["push", "--quiet", "origin", "HEAD:main"]);
+    };
+
+    j.step("the user is resolving a conflict in their own rebase when the app syncs");
+    std::fs::write(&plan, "# plan\n\nline one, as I wrote it\n").expect("edit the plan");
+    commit(&sandbox, &thoughts, "my plan edit");
+    teammate_push(
+        &mate_plan,
+        "# plan\n\nline one, as the teammate wrote it\n",
+        "theirs",
+    );
+    let stopped = !git_may_fail(&sandbox, &thoughts, &["pull", "--rebase", "origin", "main"]);
+    let resolution = "# plan\n\nline one, as we agreed\n";
+    std::fs::write(&plan, resolution).expect("resolve the conflict");
+    let git_dir = PathBuf::from(sandbox.git(&shared, &["rev-parse", "--absolute-git-dir"]));
+    let before = snapshot(&sandbox, &thoughts, &git_dir, &plan);
+    let refused = sync(&client, &project).await;
+    let after = snapshot(&sandbox, &thoughts, &git_dir, &plan);
+    j.guard(
+        "a sync refuses a rebase the user is resolving, and leaves their resolution as it was",
+        stopped && unsettled(&refused) && before == after,
+        json!({ "userStopped": stopped, "refused": unsettled(&refused), "untouched": before == after }),
+    );
+
+    j.step("the user finishes their rebase, and the app syncs it");
+    sandbox.git(&thoughts, &["add", "-A"]);
+    let continued = git_may_fail(
+        &sandbox,
+        &thoughts,
+        &["-c", "core.editor=true", "rebase", "--continue"],
+    );
+    let synced = sync(&client, &project).await;
+    let pushed = sandbox.git(
+        &remote,
+        &[
+            "show",
+            &format!(
+                "main:{}",
+                mate_plan
+                    .strip_prefix(&mate)
+                    .expect("in the clone")
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            ),
+        ],
+    );
+    j.guard(
+        "once the user finishes the rebase, the sync pushes their resolution",
+        continued && synced.is_ok() && pushed.trim() == resolution.trim(),
+        json!({ "continued": continued, "synced": synced.is_ok(), "resolutionPushed": pushed.trim() == resolution.trim() }),
+    );
+
+    j.step("behind a gitfile, the user has a merge open when the app syncs");
+    let git_dir = behind_gitfile(&sandbox, &thoughts);
+    sandbox.git(&thoughts, &["checkout", "--quiet", "-b", "side"]);
+    std::fs::write(shared.join("aside.md"), "an aside\n").expect("write an aside");
+    commit(&sandbox, &thoughts, "an aside");
+    sandbox.git(&thoughts, &["checkout", "--quiet", "main"]);
+    sandbox.git(
+        &thoughts,
+        &["merge", "--quiet", "--no-ff", "--no-commit", "side"],
+    );
+    let merging = git_dir.join("MERGE_HEAD").exists();
+    let before = snapshot(&sandbox, &thoughts, &git_dir, &plan);
+    let refused = sync(&client, &project).await;
+    let after = snapshot(&sandbox, &thoughts, &git_dir, &plan);
+    let still_merging = git_dir.join("MERGE_HEAD").exists();
+    sandbox.git(&thoughts, &["merge", "--abort"]);
+    sandbox.git(&thoughts, &["branch", "--quiet", "-D", "side"]);
+    j.guard(
+        "behind a gitfile, a sync refuses a merge the user has open and leaves it as it was",
+        merging && unsettled(&refused) && before == after && still_merging,
+        json!({ "merging": merging, "refused": unsettled(&refused), "untouched": before == after && still_merging }),
+    );
+
+    let stopped = server.shutdown(&client).await;
+    assert!(stopped.status.success(), "the server stops");
+    j.finish();
+}
+
+// windows: the cut kills the sync's whole process group from a git hook with `ps` and `kill`, which
+// Git for Windows' shell cannot aim at native processes
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sync_undoes_cut_rebase() {
+    let sandbox = Sandbox::new();
+    let mut j = Journey::new("sync_undoes_cut_rebase", &sandbox);
+    let Shared {
+        server,
+        client,
+        project,
+        shared,
+        thoughts,
+        remote,
+        mate,
+    } = shared_with_teammate(&mut j, &sandbox, "# plan\n").await;
+    let git_dir = behind_gitfile(&sandbox, &thoughts);
+    let (sandbox, client, project) = (&sandbox, &client, project.as_str());
+    let (thoughts, git_dir, remote, mate) = (&thoughts, &git_dir, &remote, &mate);
+    let flag = sandbox.root.join("cut-once");
+    let hooks = sandbox.root.join("cut-hooks");
+    std::fs::create_dir_all(&hooks).expect("create the hooks dir");
+    let rebase = git_dir.join("rebase-merge");
+    sandbox.write_script(
+        &hooks.join("reference-transaction"),
+        &format!(
+            "#!/bin/sh\n[ \"$1\" = committed ] || exit 0\n[ -f '{flag}' ] && [ -f '{rebase}/done' ] || exit 0\n[ \"$(wc -l < '{rebase}/done')\" -ge 2 ] || exit 0\nrm -f '{flag}'\nkill -9 -- -$(ps -o pgid= -p $$ | tr -d ' ')\n",
+            flag = flag.display(),
+            rebase = rebase.display(),
+        ),
+    );
+    sandbox.git(
+        thoughts,
+        &["config", "core.hooksPath", &hooks.to_string_lossy()],
+    );
+    let notes = thoughts.join("cut-notes");
+    std::fs::create_dir_all(&notes).expect("create a dir");
+    let mut round = 0;
+    let mut cut = |label: &str| {
+        round += 1;
+        let note = mate.join(format!("mate-{round}.md"));
+        sandbox.git(mate, &["pull", "--quiet", "--rebase", "origin", "main"]);
+        std::fs::write(&note, "a teammate's note\n").expect("write a note");
+        commit(sandbox, mate, label);
+        sandbox.git(mate, &["push", "--quiet", "origin", "HEAD:main"]);
+        (0..5).for_each(|i| {
+            std::fs::write(
+                notes.join(format!("r{round}-{i}.md")),
+                format!("note {i}\n"),
+            )
+            .expect("write a note");
+            commit(sandbox, thoughts, &format!("note {round}-{i}"));
+        });
+        std::fs::write(&flag, "").expect("arm the cut");
+        format!("mate-{round}.md")
+    };
+    let all_pushed = |names: &[String]| {
+        let tree = sandbox.git(remote, &["ls-tree", "-r", "--name-only", "main"]);
+        names
+            .iter()
+            .all(|name| tree.lines().any(|path| path.ends_with(name.as_str())))
+    };
+
+    j.step("a sync is cut mid-rebase, and the user edits a note before the next one");
+    let mate_note = cut("cut one");
+    let first = sync(client, project).await;
+    let left = rebase.exists();
+    let plan = shared.join("plan.md");
+    std::fs::write(&plan, "# plan\nmy reply\n").expect("edit the plan");
+    std::fs::write(thoughts.join("fresh.md"), "a new note\n").expect("write a new note");
+    let refused = sync(client, project).await;
+    let kept = std::fs::read_to_string(&plan).is_ok_and(|body| body.contains("my reply"))
+        && thoughts.join("fresh.md").exists()
+        && rebase.exists();
+    j.guard(
+        "a sync refuses a rebase a cut sync left while the tree has edits made since, and keeps them",
+        first.is_err() && left && unsettled(&refused) && kept,
+        json!({ "cut": first.is_err() && left, "refused": unsettled(&refused), "editsKept": kept }),
+    );
+
+    j.step("the user stashes the edits, aborts the rebase and pops them, as the refusal says");
+    let undone = [
+        "stash push --quiet -u",
+        "rebase --abort",
+        "stash pop --quiet",
+    ]
+    .iter()
+    .all(|step| git_may_fail(sandbox, thoughts, &step.split(' ').collect::<Vec<_>>()));
+    let synced = sync(client, project).await;
+    let plan_path = sandbox.git(thoughts, &["ls-files", "--full-name", "*plan.md"]);
+    let reply = sandbox
+        .git(remote, &["show", &format!("main:{plan_path}")])
+        .contains("my reply");
+    let notes: Vec<String> = std::iter::once(mate_note)
+        .chain(["fresh.md".to_string()])
+        .chain((0..5).map(|i| format!("r1-{i}.md")))
+        .collect();
+    j.guard(
+        "the sync then pushes the edits with every note",
+        undone && synced.is_ok() && reply && all_pushed(&notes),
+        json!({ "undone": undone, "synced": synced.is_ok(), "replyPushed": reply, "allPushed": all_pushed(&notes) }),
+    );
+
+    j.step("a sync is cut mid-rebase in a clean tree");
+    let mate_note = cut("cut two");
+    let first = sync(client, project).await;
+    let left = rebase.exists();
+    let again = sync(client, project).await;
+    let on_branch =
+        std::fs::read_to_string(git_dir.join("HEAD")).is_ok_and(|head| head.starts_with("ref: "));
+    j.guard(
+        "the next sync undoes the cut rebase and syncs every note",
+        first.is_err()
+            && left
+            && again.is_ok()
+            && on_branch
+            && !rebase.exists()
+            && all_pushed(
+                &std::iter::once(mate_note)
+                    .chain((0..5).map(|i| format!("r2-{i}.md")))
+                    .collect::<Vec<_>>(),
+            ),
+        json!({ "cut": first.is_err() && left, "synced": again.is_ok(), "onBranch": on_branch }),
+    );
+    let stopped = server.shutdown(client).await;
+    assert!(stopped.status.success(), "the server stops");
     j.finish();
 }

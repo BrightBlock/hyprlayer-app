@@ -32,6 +32,7 @@ const BOUNDED_REAP: Duration = Duration::from_secs(2);
 #[cfg(unix)]
 const TERM_GRACE: Duration = Duration::from_secs(2);
 const LOCK_POLL: Duration = Duration::from_millis(250);
+const WRITE_RECHECK: Duration = Duration::from_millis(250);
 const STDERR_TAIL_CHARS: usize = 2000;
 /// Longer arguments are prompts or file bodies; the log gets their length.
 const LOGGED_ARG_CHARS: usize = 200;
@@ -143,8 +144,8 @@ impl Exec {
         self
     }
 
-    // WHY: a stop's window cuts a run that is only waiting on a network, but not one `writing` says is
-    // mid-write: that one keeps its own timeout.
+    // WHY: a stop's window cuts a run that is only waiting on a network, but not while `writing` says
+    // it is mid-write: it is cut once that ends, or at its own timeout.
     pub fn writing_while(mut self, writing: impl Fn() -> bool + Send + Sync + 'static) -> Self {
         self.writing = Some(Arc::new(writing));
         self
@@ -384,11 +385,26 @@ impl Exec {
             .truncate(false)
             .write(true)
             .open(lock)?;
-        let deadline = Instant::now() + self.timeout;
+        let holder = lock.with_extension("holder");
+        let read_holder = || std::fs::read_to_string(&holder).ok();
+        let mut seen = read_holder();
+        let mut deadline = Instant::now() + self.timeout;
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(file),
+                Ok(()) => {
+                    let stamp =
+                        format!("{} {:?}", std::process::id(), std::time::SystemTime::now());
+                    let _ = std::fs::write(&holder, stamp);
+                    return Ok(file);
+                }
                 Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    // WHY: each holder ahead runs under its own timeout, so the wait is bounded per holder,
+                    // not for the whole queue.
+                    let now = read_holder();
+                    if now != seen {
+                        seen = now;
+                        deadline = Instant::now() + self.timeout;
+                    }
                     tokio::time::sleep(LOCK_POLL).await;
                 }
                 Err(std::fs::TryLockError::WouldBlock) => {
@@ -500,14 +516,18 @@ impl Run {
                 })
             };
             tokio::pin!(work);
+            let mut held = false;
             loop {
                 let until = finish::deadline(deadline, window, *stop.borrow_and_update());
                 tokio::select! {
                     output = &mut work => break Some(output),
                     _ = tokio::time::sleep_until(until) => {
                         if until < deadline && writing.as_ref().is_some_and(|writing| writing()) {
-                            tracing::info!("`{program}` is mid-write at its stop's window; it keeps its timeout");
-                            window = None;
+                            if !held {
+                                tracing::info!("`{program}` is mid-write at its stop's window; it runs until the write ends");
+                                held = true;
+                            }
+                            window = window.map(|window| window + WRITE_RECHECK);
                         } else {
                             break None;
                         }
@@ -526,7 +546,7 @@ impl Run {
             }
             None => {
                 tracing::warn!("`{program}` ran past its timeout or a stop's window; ending it");
-                group.terminate(&mut child).await;
+                group.terminate(&mut child, writing.as_deref()).await;
                 RunEnded::Ended
             }
         }
@@ -586,14 +606,21 @@ impl GroupGuard {
         }
     }
 
-    // WHY: SIGTERM first, so a `git` removes its `index.lock` on its way out. Windows has no such
-    // signal for a windowless child, so its tree is ended at once.
-    async fn terminate(&mut self, child: &mut tokio::process::Child) {
+    // WHY: SIGTERM first, so a `git` removes its `index.lock` on its way out, even one whose parent
+    // exits at once. Windows has no such signal for a windowless child, so its tree is ended at once.
+    async fn terminate(
+        &mut self,
+        child: &mut tokio::process::Child,
+        writing: Option<&(dyn Fn() -> bool + Send + Sync)>,
+    ) {
+        #[cfg(not(unix))]
+        let _ = writing;
         #[cfg(unix)]
         if let Some(pgid) = self.pgid {
             unsafe { libc::killpg(pgid as libc::pid_t, libc::SIGTERM) };
             let started = Instant::now();
-            while !exited_unreaped(pgid) && started.elapsed() < TERM_GRACE {
+            let busy = || !exited_unreaped(pgid) || writing.is_some_and(|writing| writing());
+            while busy() && started.elapsed() < TERM_GRACE {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         }

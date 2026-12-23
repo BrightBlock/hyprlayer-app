@@ -56,6 +56,13 @@ pub enum CoreError {
     #[error("Thoughts are not configured yet.")]
     ThoughtsNotConfigured,
 
+    #[error("The thoughts repo at {path} is {state}, so it was not synced.")]
+    ThoughtsUnsettled {
+        path: String,
+        state: String,
+        remedy: String,
+    },
+
     #[error("GitHub Copilot models are no longer supported")]
     OpencodeProviderUnsupported,
 
@@ -717,6 +724,7 @@ impl CoreError {
             CoreError::ThoughtsNotConfigured => {
                 Some("Add the repository as a project first.".into())
             }
+            CoreError::ThoughtsUnsettled { remedy, .. } => Some(remedy.clone()),
             CoreError::OpencodeProviderUnsupported => {
                 Some("Choose a model from a supported OpenCode provider.".into())
             }
@@ -1007,6 +1015,7 @@ impl CoreError {
             CoreError::SessionSequenceConflict { .. } => "session_sequence_conflict",
             CoreError::SessionEpochAdvanced { .. } => "session_epoch_advanced",
             CoreError::ThoughtsNotConfigured => "config_missing",
+            CoreError::ThoughtsUnsettled { .. } => "thoughts_unsettled",
             CoreError::OpencodeProviderUnsupported => "opencode_provider_unsupported",
             CoreError::OpencodeProviderKeyUnsupported { .. } => "opencode_provider_unsupported",
             CoreError::OpencodeModelUnavailable { .. } => "opencode_model_unavailable",

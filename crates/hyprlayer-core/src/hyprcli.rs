@@ -181,7 +181,7 @@ impl<'a> HyprCli<'a> {
     pub async fn thoughts_sync(
         &self,
         repo_path: &Path,
-        thoughts: Option<&Path>,
+        thoughts: Option<(&Path, &Path)>,
         message: Option<&str>,
     ) -> Result<String> {
         let mut args = vec!["thoughts", "sync"];
@@ -190,13 +190,13 @@ impl<'a> HyprCli<'a> {
             args.push(m);
         }
         let exec = self
-            .command(repo_path, &args, Duration::from_secs(300))
+            .command(repo_path, &args, crate::thoughts_sync::SYNC_TIMEOUT)
             .await?;
         let exec = match thoughts {
-            Some(thoughts) => {
-                let git_dir = thoughts.join(".git");
-                exec.in_repo(thoughts)
-                    .writing_while(move || thoughts_writing(&git_dir))
+            Some((root, git_dir)) => {
+                let git_dir = git_dir.to_path_buf();
+                exec.in_repo(root)
+                    .writing_while(move || crate::thoughts_sync::writing(&git_dir))
             }
             None => exec,
         };
@@ -326,18 +326,4 @@ impl<'a> HyprCli<'a> {
 fn parse_detail(e: &serde_json::Error, stdout: &str) -> String {
     let head: String = stdout.trim_start().chars().take(160).collect();
     format!("{e}; the output began {head:?}")
-}
-
-// WHY: the sync's git holds `index.lock` while it writes the index and keeps a rebase dir through
-// the rebase; a cut in either leaves the thoughts repo wedged.
-pub fn thoughts_writing(git_dir: &Path) -> bool {
-    ["index.lock", "rebase-merge", "rebase-apply"]
-        .iter()
-        .any(|name| git_dir.join(name).exists())
-}
-
-pub fn thoughts_rebase_left(git_dir: &Path) -> bool {
-    ["rebase-merge", "rebase-apply"]
-        .iter()
-        .any(|name| git_dir.join(name).exists())
 }
