@@ -1099,9 +1099,11 @@ impl<'a> Guard<'a> {
                     )
                 });
             origin.or_else(|| {
-                runs_program(&entry.key, &entry.value)
-                    .then(|| named_programs(&entry.value, tree, self.env))
-                    .unwrap_or_default()
+                let programs = match runs_program(&entry.key, &entry.value) {
+                    true => named_programs(&entry.value, tree, self.env),
+                    false => Vec::new(),
+                };
+                programs
                     .into_iter()
                     .find(|program| self.authored(program))
                     .map(|program| {
