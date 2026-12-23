@@ -285,7 +285,8 @@ failing without the mechanism that keeps it.
 - Time. A spawn that finds the profile in use is retried for a while, not forever: a released desktop
   spawns 5 times 1 s apart once the socket goes, the relay for 30 s, and a relay from before
   `start_server` not at all. The model takes every stop as freeing the lock within those. The code keeps
-  that by holding a stopping server's teardown to `TEARDOWN_BUDGET` (2 s), and the server logs the time
+  that by holding a stopping server's teardown to about 3 s (`TEARDOWN_BUDGET` for its tasks and goal
+  runners, then at least `APP_SERVER_FLOOR` for codex app-servers), and the server logs the time
   from unbinding to the release, with a warning past 4 s. A relay older than this server can still lose
   a restart; `relay_restart_while_lock_held` shows the current relay does not.
 - Bounds: two versions, at most two desktops, two auto-update stops, one confirmed

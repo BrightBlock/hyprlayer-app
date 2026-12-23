@@ -8,9 +8,12 @@ use hyprlayer_server::client::{RpcClient, TerminalStream};
 
 use crate::sync_on_stop::{RELEASED_LOCK_BUDGET, lock_freed, respawn, socket_gone};
 
-// WHY: each open shell is hung up before it is killed, so enough of them make the stop slow: on
-// Unix, ending them one at a time took longer than a released desktop's spawns wait.
-const SHELLS: usize = 50;
+// WHY: on Unix each open shell is hung up before it is killed, and ending them one at a time took
+// longer than a released desktop's spawns wait. Windows has no hang-up grace, and each PowerShell is heavy.
+const SHELLS: usize = match cfg!(windows) {
+    true => 5,
+    false => 50,
+};
 const SHELL: &str = match cfg!(windows) {
     true => "Start-Sleep 600",
     false => "sleep 600",
@@ -32,7 +35,7 @@ async fn open_shells(j: &mut Journey, client: &RpcClient) -> Vec<TerminalStream>
     j.guard(
         "every shell starts",
         streams.len() == SHELLS,
-        json!({ "shells": streams.len() }),
+        json!({ "allStarted": streams.len() == SHELLS }),
     );
     streams
 }

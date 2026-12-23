@@ -7,6 +7,7 @@ use tokio::sync::Notify;
 // WHY: the profile lock frees only after the teardown, and a released desktop's spawns give up about
 // 4 s after the socket goes; a relay older than this server gives up at once.
 pub const TEARDOWN_BUDGET: Duration = Duration::from_secs(2);
+pub const APP_SERVER_FLOOR: Duration = Duration::from_secs(1);
 
 const OPEN: u8 = 0;
 const RUNNING: u8 = 1;

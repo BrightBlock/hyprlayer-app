@@ -792,10 +792,13 @@ impl HyprlayerRuntime {
                 let deadline = start + shutdown::TEARDOWN_BUDGET;
                 let mut tasks = std::mem::take(&mut *self.tasks.lock().await);
                 tasks.extend(self.goal_runners.take_all());
+                let forced_tasks = shutdown::stop_tasks(tasks, deadline).await
+                    + shutdown::stop_tasks(self.goal_runners.take_all(), deadline).await;
+
                 self.pty_agents.server_stopping();
-                let app_servers = self.pty_agents.signal_app_servers();
-                let forced_tasks = shutdown::stop_tasks(tasks, deadline).await;
-                app_servers.end(deadline);
+                self.pty_agents.stop_app_servers(Some(
+                    deadline.max(std::time::Instant::now() + shutdown::APP_SERVER_FLOOR),
+                ));
                 let terminals = self.terminals.kill_all_blocking();
                 self.session_actors.server_stopping();
                 let sessions = self.session_registry.kill_all_blocking();
@@ -805,7 +808,8 @@ impl HyprlayerRuntime {
                     .is_err()
                 {
                     tracing::warn!(
-                        "the opencode manager was still busy at shutdown; killing what it holds"
+                        "the opencode manager was still busy at shutdown; the next server reaps \
+                         an opencode serve it left"
                     );
                     self.opencode.kill_blocking();
                 }
@@ -844,7 +848,7 @@ impl HyprlayerRuntime {
     pub fn shutdown_now(&self) {
         self.coordinator.shutdown_now(|| {
             self.pty_agents.server_stopping();
-            self.pty_agents.stop_app_servers();
+            self.pty_agents.stop_app_servers(None);
             self.terminals.kill_all_blocking();
             self.session_actors.server_stopping();
             self.session_registry.kill_all_blocking();

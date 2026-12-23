@@ -5,7 +5,7 @@
       "guards": [
         {
           "evidence": {
-            "shells": 50
+            "allStarted": true
           },
           "guard": "every shell starts",
           "ok": true

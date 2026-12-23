@@ -232,20 +232,6 @@ impl Holder {
 /// Remembered per server run; a restart forgets them.
 const ENDED_KEPT: usize = 256;
 
-pub(crate) struct StoppingAppServers(Vec<Arc<CodexRemote>>);
-
-impl StoppingAppServers {
-    pub(crate) fn end(self, deadline: Instant) {
-        let remotes = self.0;
-        while remotes.iter().any(|r| r.running()) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        for remote in remotes.iter().filter(|r| r.running()) {
-            remote.kill_now();
-        }
-    }
-}
-
 /// Why a stored agent's row was dropped, so nothing resumes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ended {
@@ -676,18 +662,21 @@ impl PtyAgents {
 
     /// For shutdown, which doesn't wait for the exit watchers: one that ignores `SIGTERM` is
     /// killed, so the next server's resume of its thread finds no app-server still holding it.
-    pub(crate) fn stop_app_servers(&self) {
-        self.signal_app_servers()
-            .end(Instant::now() + APP_SERVER_GRACE);
-    }
-
-    pub(crate) fn signal_app_servers(&self) -> StoppingAppServers {
+    pub(crate) fn stop_app_servers(&self, until: Option<Instant>) {
         let remotes: Vec<Arc<CodexRemote>> = lock(&self.entries)
             .values()
             .filter_map(|e| e.remote.clone())
             .collect();
-        remotes.iter().for_each(|remote| remote.stop());
-        StoppingAppServers(remotes)
+        for remote in &remotes {
+            remote.stop();
+        }
+        let deadline = until.unwrap_or_else(|| Instant::now() + APP_SERVER_GRACE);
+        while remotes.iter().any(|r| r.running()) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        for remote in remotes.iter().filter(|r| r.running()) {
+            remote.kill_now();
+        }
     }
 
     pub(crate) fn set_switch_pending(&self, terminal_id: &str, pending: bool) {
