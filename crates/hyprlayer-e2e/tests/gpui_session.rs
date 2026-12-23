@@ -45,7 +45,7 @@ use hyprlayer_desktop::shell;
 use hyprlayer_e2e::agent_stub::{
     McpDriver, agent_env, env_var, set_level, tool_text, update_settings,
 };
-use hyprlayer_e2e::desktop::{draw_requested_frames, panes, settle};
+use hyprlayer_e2e::desktop::{draw_requested_frames, landed, panes, settle};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::plans::{PLAN, shared_thoughts};
 use hyprlayer_e2e::proxy::Proxy;
@@ -332,14 +332,14 @@ impl Run {
     }
 
     fn click(&mut self, id: &str) -> bool {
-        let bounds = self.cx.read(|cx| Tracker::find(cx, id));
-        bounds.is_some_and(|b| {
-            self.window
-                .update(&mut self.cx, |_, window, cx| {
-                    drive::click(window, b.center(), cx)
-                })
-                .is_ok()
-        })
+        let aim = self
+            .window
+            .update(&mut self.cx, |_, window, cx| {
+                drive::press_id(window, id, MouseButton::Left, cx)
+            })
+            .ok()
+            .flatten();
+        landed(id, aim)
     }
 
     /// cmd/ctrl-V of a one-pixel PNG in the focused composer, as a screenshot paste is.

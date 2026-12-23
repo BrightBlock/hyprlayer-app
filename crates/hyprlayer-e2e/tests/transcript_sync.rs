@@ -112,11 +112,14 @@ async fn transcript_sync() {
     let sandbox = Sandbox::new();
     sandbox.stage_tool("claude", FAKE_CLAUDE);
     let harness_log = sandbox.root.join("harness.log");
-    let harness_saw = |needle: &str| {
+    let harness_lines = |needle: &str| {
         std::fs::read_to_string(&harness_log)
             .unwrap_or_default()
-            .contains(needle)
+            .lines()
+            .filter(|l| l.contains(needle))
+            .count()
     };
+    let harness_saw = |needle: &str| harness_lines(needle) > 0;
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let mut j = Journey::new("transcript_sync", &sandbox);
     let server = Server::start(&sandbox).await;
@@ -367,9 +370,9 @@ async fn transcript_sync() {
         (8, 8, 4),
     );
     j.guard(
-        "B's text never reached the harness",
-        !harness_saw("E2E_B_EARLY"),
-        json!({ "harnessSawIt": harness_saw("E2E_B_EARLY") }),
+        "B's text never reached the harness, which logged A's turn before it",
+        harness_saw("E2E_SELF_TWO") && !harness_saw("E2E_B_EARLY"),
+        json!({ "harnessSawA": harness_saw("E2E_SELF_TWO"), "harnessSawIt": harness_saw("E2E_B_EARLY") }),
     );
     let (rev, cursor) = pull(&mut j, &b.client, &sid, b_cursor).await;
     b_cursor = cursor;
@@ -472,9 +475,9 @@ async fn transcript_sync() {
         (9, 9, 1),
     );
     j.guard(
-        "B's text never reached the harness",
-        !harness_saw("E2E_PROMPT_B"),
-        json!({ "harnessSawIt": harness_saw("E2E_PROMPT_B") }),
+        "B's text never reached the harness, which logged A's asking turn",
+        harness_saw("E2E_PROMPT_THREE") && !harness_saw("E2E_PROMPT_B"),
+        json!({ "harnessSawA": harness_saw("E2E_PROMPT_THREE"), "harnessSawIt": harness_saw("E2E_PROMPT_B") }),
     );
     j.call(
         &a,
@@ -512,10 +515,13 @@ async fn transcript_sync() {
         |e| matches!(e, SessionEvent::UserMessage { text, .. } if text.contains("E2E_PROMPT_B")),
     );
     j.guard(
-        "the resend after pulling is accepted and attributed to B",
-        resent.is_ok() && b_turn.is_some_and(|i| author_id(i) == Some("client-b")),
+        "the resend after pulling is accepted, reaches the harness and is attributed to B",
+        resent.is_ok()
+            && harness_saw("E2E_PROMPT_B")
+            && b_turn.is_some_and(|i| author_id(i) == Some("client-b")),
         json!({
             "error": err_code(&resent),
+            "harnessSawIt": harness_saw("E2E_PROMPT_B"),
             "rev": b_turn.map(|i| i.rev),
             "device": b_turn.and_then(author_device),
         }),
@@ -607,6 +613,17 @@ async fn transcript_sync() {
         "no author is inferred for a nonce-less message",
         legacy_author == Some(Value::Null),
         json!({ "author": legacy_author }),
+    );
+    j.guard(
+        "once later turns are logged, the harness still has neither refused send, and B's resend once",
+        harness_saw("E2E_LEGACY")
+            && !harness_saw("E2E_B_EARLY")
+            && harness_lines("E2E_PROMPT_B") == 1,
+        json!({
+            "legacy": harness_lines("E2E_LEGACY"),
+            "early": harness_lines("E2E_B_EARLY"),
+            "promptB": harness_lines("E2E_PROMPT_B"),
+        }),
     );
     let behind = j.call(&a, send(&sid, "E2E_A_BEHIND", None, Some(14))).await;
     stale_guard(

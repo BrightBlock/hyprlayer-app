@@ -64,7 +64,7 @@ impl Server {
             if let Some(status) = self.child.try_wait().expect("poll the server") {
                 panic!(
                     "hyprlayer-server exited before listening ({status}): {}",
-                    std::fs::read_to_string(&self.stderr).unwrap_or_default()
+                    tail(&self.stderr)
                 );
             }
             if let Ok(client) = RpcClient::connect_socket(&self.socket).await {
@@ -146,12 +146,52 @@ impl Server {
 /// the server started is swept by `Sandbox`'s drop (`reap_sandbox`).
 impl Drop for Server {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.report_exit();
+        }
         if !matches!(self.child.try_wait(), Ok(None)) {
             return;
         }
         let _ = self.child.start_kill();
         hyprlayer_core::process::orphan::reap_now(&self.opencode_pid);
     }
+}
+
+impl Server {
+    // WHY: a server that crashed shows a scenario only `server_disconnected`; its exit lands a
+    // moment after its socket closes.
+    fn report_exit(&mut self) {
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let status = std::iter::from_fn(|| {
+            (Instant::now() < deadline).then(|| {
+                let status = self.child.try_wait().ok().flatten();
+                if status.is_none() {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                status
+            })
+        })
+        .flatten()
+        .next();
+        if let Some(status) = status.filter(|s| !s.success()) {
+            let log = self.stderr.display();
+            match tail(&self.stderr) {
+                t if t.is_empty() => {
+                    eprintln!("[e2e] hyprlayer-server had exited ({status}); {log} is empty")
+                }
+                t => eprintln!(
+                    "[e2e] hyprlayer-server had exited ({status}); the end of {log}:\n{t}"
+                ),
+            }
+        }
+    }
+}
+
+fn tail(log: &Path) -> String {
+    const LINES: usize = 40;
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(LINES)..].join("\n")
 }
 
 /// Ends everything that names a sandbox root, and what runs under it: a harness (a codex

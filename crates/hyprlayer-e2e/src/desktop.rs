@@ -24,7 +24,7 @@ use hyprlayer_desktop::keymap;
 use hyprlayer_desktop::navigation::Navigation;
 use hyprlayer_desktop::shell;
 use hyprlayer_desktop::tabs::tree::{SESSION, TabSpec};
-use hyprlayer_ui::track::Tracker;
+use hyprlayer_ui::track::{Aim, Tracker};
 use serde_json::Value;
 
 use crate::Sandbox;
@@ -428,18 +428,20 @@ impl Shell {
     }
 
     pub fn click(&mut self, id: &str) -> bool {
+        self.press_id(id, MouseButton::Left)
+    }
+
+    fn press_id(&mut self, id: &str, button: MouseButton) -> bool {
         self.cx.run_until_parked();
-        let Some(bounds) = self.cx.read(|cx| Tracker::find(cx, id)) else {
-            return false;
-        };
-        let clicked = self
+        let aim = self
             .cx
             .update_window(self.window.into(), |_, window, cx| {
-                drive::click(window, bounds.center(), cx)
+                drive::press_id(window, id, button, cx)
             })
-            .is_ok();
+            .ok()
+            .flatten();
         self.cx.run_until_parked();
-        clicked
+        landed(id, aim)
     }
 
     /// A left click at `at`, in window coordinates.
@@ -466,18 +468,7 @@ impl Shell {
 
     /// Opens `id`'s context menu as a right-click does; the menu paints on the next frame.
     pub fn right_click(&mut self, id: &str) -> bool {
-        self.cx.run_until_parked();
-        let Some(bounds) = self.cx.read(|cx| Tracker::find(cx, id)) else {
-            return false;
-        };
-        let clicked = self
-            .cx
-            .update_window(self.window.into(), |_, window, cx| {
-                drive::right_click(window, bounds.center(), cx)
-            })
-            .is_ok();
-        self.cx.run_until_parked();
-        clicked
+        self.press_id(id, MouseButton::Right)
     }
 
     /// Moves the pointer onto `id`'s centre, as a hover does.
@@ -808,6 +799,17 @@ impl Shell {
             VisualTestContext::from_window(self.window.into(), &self.cx).deactivate_window();
         }
         self.cx.run_until_parked();
+    }
+}
+
+pub fn landed(id: &str, aim: Option<Aim>) -> bool {
+    match aim {
+        Some(Aim::Open(_)) => true,
+        Some(Aim::Covered { by, .. }) => {
+            eprintln!("[e2e] press missed: {}", drive::covered(id, &by));
+            false
+        }
+        None => false,
     }
 }
 
