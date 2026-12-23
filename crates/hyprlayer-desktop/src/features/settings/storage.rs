@@ -210,7 +210,7 @@ impl Storage {
                 from_setting,
             });
         }
-        let style = self.started.as_ref().and_then(|s| PathStyle::of(&s.root));
+        let style = self.server_style();
         for location in Location::ALL {
             if location
                 .stored(&view)
@@ -256,6 +256,10 @@ impl Storage {
             .filter(|root| blank && !root.is_empty())
     }
 
+    fn server_style(&self) -> Option<PathStyle> {
+        self.started.as_ref().and_then(|s| PathStyle::of(&s.root))
+    }
+
     /// The stored worktree location differs from the one the running server opened with.
     fn restart_needed(&self, cx: &App) -> bool {
         let stored = self.ctx.settings.read(cx).view().map(|a| a.worktree_root);
@@ -277,8 +281,7 @@ impl Storage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let style = self.started.as_ref().and_then(|s| PathStyle::of(&s.root));
-        let invalid = !is_full_path(text, style);
+        let invalid = !is_full_path(text, self.server_style());
         self.set_invalid(location, invalid, cx);
         if invalid {
             return;
