@@ -1100,9 +1100,10 @@ impl<'a> Guard<'a> {
                 });
             origin.or_else(|| {
                 runs_program(&entry.key, &entry.value)
-                    .then(|| named_program(&entry.value, tree, self.env))
-                    .flatten()
-                    .filter(|program| self.authored(program))
+                    .then(|| named_programs(&entry.value, tree, self.env))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|program| self.authored(program))
                     .map(|program| {
                         format!(
                             "git, whose `{}` runs `{}`, a file you can write",
@@ -1555,6 +1556,36 @@ or a program",
                 })
         })
         .map_or(Ok(tree), Err)
+    }
+
+    // WHY: a `remote.<name>.fetch` into `refs/heads/` makes a plain `git fetch` move shared branches.
+    fn fetch_mapping_refused(&self, tree: &Path) -> Option<String> {
+        let entries = effective_config(tree, self.env)?;
+        entries
+            .iter()
+            .find(|e| {
+                let refspec = e.value.trim_start_matches('+');
+                let fetched = e.key.starts_with("remote.") && e.key.ends_with(".fetch");
+                let into = refspec.split_once(':').map_or("", |(_, dst)| dst);
+                let mirror = e.key.starts_with("remote.")
+                    && e.key.ends_with(".mirror")
+                    && !matches!(
+                        e.value.to_ascii_lowercase().as_str(),
+                        "false" | "no" | "off" | "0"
+                    );
+                mirror
+                    || (fetched
+                        && !refspec.starts_with('^')
+                        && !into.is_empty()
+                        && !into.starts_with("refs/remotes/")
+                        && !into.starts_with("refs/tags/"))
+            })
+            .map(|e| {
+                format!(
+                    "`git fetch`, which `{} = {}` points outside `refs/remotes/`",
+                    e.key, e.value
+                )
+            })
     }
 
     fn own_branches(&self) -> Vec<String> {
@@ -2033,7 +2064,10 @@ impl<'g> Walk<'g> {
         };
         match git_kind(sub, rest) {
             GitKind::Read => git_read_refused(sub, rest),
-            GitKind::Fetch => fetch_refused(rest),
+            GitKind::Fetch => fetch_refused(rest).or_else(|| {
+                tree.as_deref()
+                    .and_then(|tree| self.guard.fetch_mapping_refused(tree))
+            }),
             GitKind::Push => self.guard.push_refused(rest, tree.as_deref()),
             GitKind::Write => Some(format!(
                 "`git {sub}`: the Lead doesn't write with git. Commit your own worktree with \
@@ -2577,6 +2611,7 @@ fn personal_files(env: &Env) -> Vec<PathBuf> {
     in_home.chain(named).collect()
 }
 
+#[derive(Clone)]
 struct ConfigEntry {
     origin: Option<PathBuf>,
     key: String,
@@ -2586,6 +2621,20 @@ struct ConfigEntry {
 const GIT_CONFIG_BUDGET: Duration = Duration::from_secs(2);
 
 fn effective_config(tree: &Path, env: &Env) -> Option<Vec<ConfigEntry>> {
+    type Read = std::sync::Mutex<HashMap<PathBuf, Option<Vec<ConfigEntry>>>>;
+    static READ: std::sync::OnceLock<Read> = std::sync::OnceLock::new();
+    let read = READ.get_or_init(Default::default);
+    if let Some(known) = read.lock().ok()?.get(tree) {
+        return known.clone();
+    }
+    let entries = read_config(tree, env);
+    read.lock()
+        .ok()?
+        .insert(tree.to_path_buf(), entries.clone());
+    entries
+}
+
+fn read_config(tree: &Path, env: &Env) -> Option<Vec<ConfigEntry>> {
     let mut command = std::process::Command::new("git");
     command
         .arg("-C")
@@ -2632,16 +2681,20 @@ fn config_named_files(checkout: &Path, env: &Env) -> Vec<PathBuf> {
     effective_config(checkout, env)
         .unwrap_or_default()
         .into_iter()
-        .filter_map(|entry| {
+        .flat_map(|entry| {
             let include = entry.key.starts_with("include") && entry.key.ends_with(".path");
             match include {
-                true => entry.origin.as_ref().map(|origin| {
-                    let base = origin.parent().unwrap_or(checkout);
-                    base.join(home_path(&entry.value, home.as_deref()))
-                }),
-                false => runs_program(&entry.key, &entry.value)
-                    .then(|| named_program(&entry.value, checkout, env))
-                    .flatten(),
+                true => (entry.origin.as_ref())
+                    .map(|origin| {
+                        let base = origin.parent().unwrap_or(checkout);
+                        base.join(home_path(&entry.value, home.as_deref()))
+                    })
+                    .into_iter()
+                    .collect(),
+                false => match runs_program(&entry.key, &entry.value) {
+                    true => named_programs(&entry.value, checkout, env),
+                    false => Vec::new(),
+                },
             }
         })
         .collect()
@@ -2671,22 +2724,43 @@ fn runs_program(key: &str, value: &str) -> bool {
     }
 }
 
-fn named_program(value: &str, tree: &Path, env: &Env) -> Option<PathBuf> {
-    let command = value.trim().trim_start_matches('!').trim_start();
-    let word = match command.chars().next()? {
-        quote @ ('"' | '\'') => command[1..].split(quote).next()?,
-        _ => command.split_whitespace().next()?,
-    };
-    let home = env("HOME").or_else(|| env("USERPROFILE"));
-    let path = home_path(word, home.as_deref());
-    match word.contains(['/', '\\']) {
-        true => Some(tree.join(path)),
-        false => env("PATH").and_then(|dirs| {
-            std::env::split_paths(&dirs)
-                .flat_map(|dir| [dir.join(word), dir.join(format!("{word}.exe"))])
-                .find(|file| file.is_file())
-        }),
+fn config_words(command: &str) -> Vec<String> {
+    let (mut words, mut word, mut quote) = (Vec::new(), String::new(), None);
+    for c in command.chars() {
+        match (quote, c) {
+            (Some(open), c) if c == open => quote = None,
+            (Some(_), c) => word.push(c),
+            (None, '"' | '\'') => quote = Some(c),
+            (None, c) if c.is_whitespace() || matches!(c, '=' | ';' | '|' | '&') => {
+                words.push(std::mem::take(&mut word))
+            }
+            (None, c) => word.push(c),
+        }
     }
+    words.push(word);
+    words.retain(|word| !word.is_empty());
+    words
+}
+
+fn named_programs(value: &str, tree: &Path, env: &Env) -> Vec<PathBuf> {
+    let words = config_words(value.trim().trim_start_matches('!'));
+    let home = env("HOME").or_else(|| env("USERPROFILE"));
+    let on_path = words
+        .first()
+        .filter(|word| !word.contains(['/', '\\']))
+        .and_then(|word| {
+            env("PATH").and_then(|dirs| {
+                std::env::split_paths(&dirs)
+                    .flat_map(|dir| [dir.join(word), dir.join(format!("{word}.exe"))])
+                    .find(|file| file.is_file())
+            })
+        });
+    words
+        .iter()
+        .filter(|word| word.contains(['/', '\\']))
+        .map(|word| tree.join(home_path(word, home.as_deref())))
+        .chain(on_path)
+        .collect()
 }
 
 fn gh_refused(args: &[String]) -> Option<String> {

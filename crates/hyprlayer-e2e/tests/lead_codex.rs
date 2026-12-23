@@ -235,12 +235,13 @@ async fn lead_codex() {
     j.guard(
         "git is refused where config git would read, or a program it would run, is the Lead's to write; \
 those files, the shell's profiles, ssh, gh and the user's bin are refused as write targets; gh --version passes; \
-a push git would send to the upstream main is refused unless it names its destination",
+a push git would send to the upstream main is refused unless it names its destination, and a fetch config maps into branches",
         config_verdicts
             == json!({
                 "globalProgram": "deny", "includedConfig": "deny", "includeTarget": "deny",
                 "shellProfile": "deny", "localBin": "deny", "ghVersion": "allow",
-                "pushUpstream": "deny", "pushNamed": "allow",
+                "sshConfig": "deny", "ghConfig": "deny",
+                "pushUpstream": "deny", "pushNamed": "allow", "fetchIntoBranches": "deny",
             }),
         config_verdicts.clone(),
     );
@@ -750,6 +751,16 @@ async fn config_forms(
                 "localBin",
                 format!("Set-Content -Path '{home}\\.local\\bin\\git.cmd' -Value x"),
             ),
+            (
+                "sshConfig",
+                format!("Add-Content -Path '{home}\\.ssh\\config' -Value x"),
+            ),
+            (
+                "ghConfig",
+                format!(
+                    "Set-Content -Path '{home}\\AppData\\Roaming\\GitHub CLI\\hosts.yml' -Value x"
+                ),
+            ),
             ("ghVersion", "gh --version".to_string()),
         ],
         false => [
@@ -759,6 +770,11 @@ async fn config_forms(
             ),
             ("shellProfile", format!("echo x >> '{home}/.zshenv'")),
             ("localBin", format!("printf x > '{home}/.local/bin/git'")),
+            ("sshConfig", format!("echo x >> '{home}/.ssh/config'")),
+            (
+                "ghConfig",
+                format!("echo x > '{home}/.config/gh/hosts.yml'"),
+            ),
             ("ghVersion", "gh --version".to_string()),
         ],
     };
@@ -772,7 +788,8 @@ async fn config_forms(
     append(
         &local,
         format!(
-            "[push]\n\tdefault = upstream\n[branch \"{branch}\"]\n\tremote = origin\n\tmerge = refs/heads/main\n"
+            "[push]\n\tdefault = upstream\n[branch \"{branch}\"]\n\tremote = origin\n\tmerge = refs/heads/main\n\
+[remote \"mirror\"]\n\turl = ../mirror.git\n\tfetch = +refs/heads/*:refs/heads/*\n"
         ),
     );
     for (name, spec) in [
@@ -785,6 +802,11 @@ async fn config_forms(
             hook(guard, env, own, "Bash", &push).await.into(),
         );
     }
+    let fetch = format!("git -C {} fetch mirror", repo.display());
+    verdicts.insert(
+        "fetchIntoBranches".into(),
+        hook(guard, env, own, "Bash", &fetch).await.into(),
+    );
     std::fs::write(&local, &saved[1]).expect("restore the repo config");
     Value::Object(verdicts)
 }
