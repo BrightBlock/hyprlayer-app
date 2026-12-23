@@ -9,41 +9,28 @@
       "guards": [
         {
           "evidence": {
+            "allPushed": true,
             "cut": true,
-            "editsKept": true,
-            "hiddenNamed": true,
-            "refused": true
+            "followed": true,
+            "hiddenEditsPushed": true,
+            "synced": true
           },
-          "guard": "a sync refuses a rebase a cut sync left while the tree has edits made since, keeps them, and names the hidden one",
+          "guard": "following the refusal as printed syncs every note and both hidden edits",
           "ok": true
         }
       ],
-      "step": "a sync is cut mid-rebase, and the user edits a note git is told to ignore before the next one"
+      "step": "a sync is cut mid-rebase, and the user edits notes git is told to ignore before the next one"
     },
     {
       "guards": [
         {
           "evidence": {
             "allPushed": true,
-            "replyPushed": true,
-            "synced": true,
-            "undone": true
-          },
-          "guard": "the sync then pushes the edits with every note",
-          "ok": true
-        }
-      ],
-      "step": "the user unflags the note, stashes the edits, aborts the rebase and pops them, as the refusal says"
-    },
-    {
-      "guards": [
-        {
-          "evidence": {
-            "commitKept": true,
             "cut": true,
-            "refused": true
+            "followed": true,
+            "synced": true
           },
-          "guard": "a sync refuses a rebase a cut sync left once a commit was made on it, and keeps the commit",
+          "guard": "following the refusal as printed syncs the commit with every note",
           "ok": true
         }
       ],
@@ -54,31 +41,16 @@
         {
           "evidence": {
             "allPushed": true,
-            "synced": true,
-            "undone": true
-          },
-          "guard": "the sync then pushes the commit with every note",
-          "ok": true
-        }
-      ],
-      "step": "the user keeps the commit on a branch, aborts the rebase and merges it, as the refusal says"
-    },
-    {
-      "guards": [
-        {
-          "evidence": {
-            "aborted": true,
-            "allPushed": true,
             "cut": true,
-            "leftAsItWas": true,
-            "refused": true,
+            "followed": true,
+            "stashKept": true,
             "synced": true
           },
-          "guard": "a sync refuses a rebase a cut sync left in a clean tree, and syncs every note once the user aborts it",
+          "guard": "following the refusal as printed syncs every note and leaves the older stash alone",
           "ok": true
         }
       ],
-      "step": "a sync is cut mid-rebase in a clean tree, and the user aborts it as the refusal says"
+      "step": "a sync is cut mid-rebase in a clean tree, with an older stash the user keeps"
     },
     {
       "guards": [
@@ -86,14 +58,15 @@
           "evidence": {
             "allPushed": true,
             "cut": true,
-            "remedyWorks": true,
+            "followed": true,
+            "onMain": true,
             "synced": true
           },
-          "guard": "the refusal names `git am --abort` and the branch, and the sync then pushes every note",
+          "guard": "following the refusal as printed returns to main and syncs the commit with every note",
           "ok": true
         }
       ],
-      "step": "with git's apply backend, a sync is cut mid-rebase before git records its branch"
+      "step": "with git's apply backend and a second branch at its tip, a sync is cut before git records its branch"
     }
   ]
 }

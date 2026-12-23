@@ -47,12 +47,17 @@ pub struct Exec {
     timeout: Duration,
     stop_window: Option<Duration>,
     exclusive: Option<PathBuf>,
-    holding: Option<Arc<std::fs::File>>,
+    holding: Option<Arc<dyn RunHold>>,
     repo: Option<PathBuf>,
     writing: Option<Writing>,
 }
 
 type Writing = Arc<dyn Fn() -> bool + Send + Sync>;
+
+// WHY: a hold the caller took outlives its request with the run, and learns the child it guards.
+pub trait RunHold: Send + Sync {
+    fn spawned(&self, _pid: u32) {}
+}
 
 #[derive(Debug)]
 pub struct ExecOutput {
@@ -140,7 +145,7 @@ impl Exec {
     }
 
     // WHY: a lock the caller took keeps holding for the run's life, past a stop that drops the caller.
-    pub fn holding(mut self, lock: Arc<std::fs::File>) -> Self {
+    pub fn holding(mut self, lock: Arc<dyn RunHold>) -> Self {
         self.holding = Some(lock);
         self
     }
@@ -356,6 +361,9 @@ impl Exec {
         let started = Instant::now();
         let mut child = self.spawn_child(false)?;
         let group = GroupGuard::new(&child)?;
+        if let (Some(hold), Some(pid)) = (&self.holding, child.id()) {
+            hold.spawned(pid);
+        }
         let cancel = Arc::new(Notify::new());
         let run = Run {
             program: program_name(&self.program_display()),
@@ -484,7 +492,7 @@ struct Run {
     writing: Option<Writing>,
     cancel: Arc<Notify>,
     _held: Option<std::fs::File>,
-    _holding: Option<Arc<std::fs::File>>,
+    _holding: Option<Arc<dyn RunHold>>,
     _repo: Option<holds::RepoHold>,
     _live: finish::Live,
 }

@@ -29,7 +29,7 @@ static WAITED: Mutex<Option<HashMap<PathBuf, (Instant, bool)>>> = Mutex::new(Non
 pub fn repo_holds(dir: PathBuf) {
     let seq = next_start(&dir).unwrap_or_else(|e| {
         tracing::warn!("no start sequence in {}: {e}", dir.display());
-        0
+        highest_held(&dir).saturating_add(1)
     });
     let name = format!("{seq:020}-{:010}.lock", std::process::id());
     let _ = SERVER.set(Server { dir, name });
