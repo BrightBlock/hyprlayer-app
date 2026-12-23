@@ -898,10 +898,7 @@ async fn sync_refuses_cut_rebase() {
         first.is_err()
     };
     let outcome = |lit: &Literal, recovered: bool, pushed: bool| {
-        let lost_nothing = match lit.synced {
-            true => pushed,
-            false => lit.held && recovered && pushed,
-        };
+        let lost_nothing = lit.ran.is_empty() && lit.held && recovered && pushed;
         (
             lost_nothing,
             json!({ "ran": lit.ran, "synced": lit.synced, "refusedUntouched": lit.held, "recovered": recovered, "allPushed": pushed }),
@@ -935,7 +932,7 @@ async fn sync_refuses_cut_rebase() {
         && pushed_body(&seed_path, "my aside");
     let (ok, evidence) = outcome(&lit, recovered, pushed);
     j.guard(
-        "the refusal's printed commands, followed as printed, lose neither a note nor a hidden edit",
+        "the refusal prints no command and leaves the repo as it was, and the user's own recovery loses neither a note nor a hidden edit",
         cut_left && ok,
         json!({ "cut": cut_left, "after": evidence }),
     );
@@ -955,7 +952,7 @@ async fn sync_refuses_cut_rebase() {
             && sync(client, project).await.is_ok());
     let (ok, evidence) = outcome(&lit, recovered, all_pushed(&names));
     j.guard(
-        "the refusal's printed commands, followed as printed, lose neither a note nor the commit",
+        "the refusal prints no command and leaves the repo as it was, and the user's own recovery loses neither a note nor the commit",
         cut_left && ok,
         json!({ "cut": cut_left, "after": evidence }),
     );
@@ -977,7 +974,7 @@ async fn sync_refuses_cut_rebase() {
         && !thoughts.join("experiment.md").exists();
     let (ok, evidence) = outcome(&lit, recovered, all_pushed(&names));
     j.guard(
-        "the refusal's printed commands, followed as printed, lose no note and leave the older stash alone",
+        "the refusal prints no command and leaves the repo as it was, and the user's own recovery loses no note and leave the older stash alone",
         cut_left && ok && stash_kept,
         json!({ "cut": cut_left, "after": evidence, "stashKept": stash_kept }),
     );
@@ -990,7 +987,7 @@ async fn sync_refuses_cut_rebase() {
         lit.synced || (user(&["rebase", "--abort"]) && sync(client, project).await.is_ok());
     let (ok, evidence) = outcome(&lit, recovered, all_pushed(&names));
     j.guard(
-        "past 50 picks the refusal still knows the pull's rebase, and its printed commands lose no note",
+        "past 50 picks the refusal prints no command and leaves the repo as it was, and the user's own recovery loses no note",
         cut_left && ok,
         json!({ "cut": cut_left, "after": evidence }),
     );
@@ -1006,7 +1003,7 @@ async fn sync_refuses_cut_rebase() {
             && sync(client, project).await.is_ok());
     let (ok, evidence) = outcome(&lit, recovered, all_pushed(&names));
     j.guard(
-        "the apply backend's refusal, followed as printed, loses no note",
+        "the apply backend's refusal prints no command, and the user's own recovery loses no note",
         cut_left && ok,
         json!({ "cut": cut_left, "after": evidence }),
     );
@@ -1033,11 +1030,144 @@ async fn sync_refuses_cut_rebase() {
         .is_ok_and(|head| head.trim() == "ref: refs/heads/main");
     let (ok, evidence) = outcome(&lit, recovered, all_pushed(&names));
     j.guard(
-        "the apply backend's refusal, followed as printed, loses neither a note nor the commit and pushes no other branch",
+        "the apply backend's refusal prints no command, and the user's own recovery loses neither a note nor the commit and pushes no other branch",
         cut_left && ok && on_main && !sandbox.git(remote, &["branch", "--list", "aside"]).contains("aside"),
         json!({ "cut": cut_left, "after": evidence, "onMain": on_main }),
     );
     sandbox.git(thoughts, &["config", "--unset", "rebase.backend"]);
+
+    j.step("a sync is cut mid-rebase, then the user commits a note and merges a teammate's in with a plain pull");
+    let mut names = cut("cut seven", 5, 2);
+    let cut_left = cut_sync().await && rebase.exists();
+    std::fs::write(
+        thoughts.join("merged.md"),
+        "a note committed before the merge\n",
+    )
+    .expect("write a note");
+    commit(sandbox, thoughts, "a note before the merge");
+    let after_cut = sandbox.git(thoughts, &["rev-parse", "HEAD"]);
+    sandbox.git(mate, &["pull", "--quiet", "--rebase", "origin", "main"]);
+    std::fs::write(mate.join("mate-merged.md"), "a teammate's note\n").expect("write a note");
+    commit(sandbox, mate, "a teammate's note to merge");
+    sandbox.git(mate, &["push", "--quiet", "origin", "HEAD:main"]);
+    let merged = user(&[
+        "pull",
+        "--quiet",
+        "--no-rebase",
+        "--no-edit",
+        "origin",
+        "main",
+    ]);
+    names.extend(["merged.md".into(), "mate-merged.md".into()]);
+    let lit = literally().await;
+    let recovered = user(&["rebase", "--abort"])
+        && user(&["cherry-pick", &after_cut])
+        && sync(client, project).await.is_ok();
+    let (ok, evidence) = outcome(&lit, recovered, all_pushed(&names));
+    j.guard(
+        "after a merge on the cut rebase, the refusal prints no command and leaves the repo as it was, and the user's own recovery loses no note",
+        cut_left && merged && ok,
+        json!({ "cut": cut_left, "merged": merged, "after": evidence }),
+    );
+
+    j.step(
+        "the user's interactive pull stops at a failed exec after they commit a note at its break",
+    );
+    let script = sandbox.root.join("break-then-fail.sh");
+    sandbox.write_script(
+        &script,
+        "#!/bin/sh\nawk 'NR==1{print;print \"break\";next} NR==2{print;print \"exec false\";next} {print}' \"$1\" > \"$1.t\" && mv \"$1.t\" \"$1\"\n",
+    );
+    let mut names = cut("pull eight", 3, 0);
+    let _ = std::fs::remove_file(&flag);
+    let editor = format!("sequence.editor={}", script.display());
+    let at_break = user(&[
+        "-c",
+        "pull.rebase=interactive",
+        "-c",
+        &editor,
+        "pull",
+        "--quiet",
+        "origin",
+        "main",
+    ]) && rebase.exists();
+    std::fs::write(
+        thoughts.join("at-break.md"),
+        "a note committed at the break\n",
+    )
+    .expect("write a note");
+    commit(sandbox, thoughts, "a note at the break");
+    names.push("at-break.md".into());
+    let exec_failed = !user(&["-c", "core.editor=true", "rebase", "--continue"]) && rebase.exists();
+    let lit = literally().await;
+    let recovered = user(&["-c", "core.editor=true", "rebase", "--continue"])
+        && sync(client, project).await.is_ok();
+    let (ok, evidence) = outcome(&lit, recovered, all_pushed(&names));
+    j.guard(
+        "a user's pull stopped at a failed exec is refused with no command and left as it was, and continuing it loses no note",
+        at_break && exec_failed && ok,
+        json!({ "stoppedAtExec": at_break && exec_failed, "after": evidence }),
+    );
+
+    j.step("the user resolves their pull's conflict with a commit, then their continue is killed between picks");
+    let kill_flag = sandbox.root.join("user-kill");
+    let kill_hooks = sandbox.root.join("user-kill-hooks");
+    std::fs::create_dir_all(&kill_hooks).expect("create the kill hooks dir");
+    sandbox.write_script(
+        &kill_hooks.join("reference-transaction"),
+        &format!(
+            "#!/bin/sh\n[ \"$1\" = committed ] && [ -f '{flag}' ] || exit 0\ngrep -q ' HEAD$' || exit 0\n[ \"$(grep -cv '^#' '{rebase}/done')\" -ge 2 ] || exit 0\nrm -f '{flag}'\nkill -9 $PPID\n",
+            flag = kill_flag.display(),
+            rebase = rebase.display(),
+        ),
+    );
+    sandbox.git(mate, &["pull", "--quiet", "--rebase", "origin", "main"]);
+    std::fs::write(mate.join(&plan_path), "# plan\ntheirs\n").expect("edit the plan");
+    commit(sandbox, mate, "the teammate's plan line");
+    sandbox.git(mate, &["push", "--quiet", "origin", "HEAD:main"]);
+    std::fs::write(&plan, "# plan\nmine\n").expect("edit the plan");
+    commit(sandbox, thoughts, "my plan line");
+    let notes_nine: Vec<String> = (0..2).map(|i| format!("r9-{i}.md")).collect();
+    notes_nine.iter().for_each(|name| {
+        std::fs::write(thoughts.join("cut-notes").join(name), "a note\n").expect("write a note");
+        commit(sandbox, thoughts, name);
+    });
+    let last = sandbox.git(thoughts, &["rev-parse", "HEAD"]);
+    let conflicted = !user(&["pull", "--quiet", "--rebase", "origin", "main"]) && rebase.exists();
+    std::fs::write(&plan, "# plan\nresolved\n").expect("resolve the plan");
+    std::fs::write(thoughts.join("resolution.md"), "written while resolving\n")
+        .expect("write a note");
+    let resolved = user(&["add", "-A"]) && user(&["commit", "--quiet", "-m", "my resolution"]);
+    std::fs::write(&kill_flag, "").expect("arm the kill");
+    let kill = format!("core.hooksPath={}", kill_hooks.display());
+    let killed = !git_may_fail(
+        sandbox,
+        thoughts,
+        &[
+            "-c",
+            &kill,
+            "-c",
+            "core.editor=true",
+            "rebase",
+            "--continue",
+        ],
+    ) && rebase.exists();
+    let names: Vec<String> = notes_nine
+        .into_iter()
+        .chain(["resolution.md".into()])
+        .collect();
+    let lit = literally().await;
+    let recovered = user(&["rebase", "--quit"])
+        && user(&["checkout", "--quiet", "-B", "main"])
+        && user(&["cherry-pick", &last])
+        && sync(client, project).await.is_ok();
+    let pushed = all_pushed(&names) && pushed_body(&plan_path, "resolved");
+    let (ok, evidence) = outcome(&lit, recovered, pushed);
+    j.guard(
+        "a user's continue killed after their resolution commit is refused with no command and left as it was, and their own recovery loses no note",
+        conflicted && resolved && killed && ok,
+        json!({ "killedAfterResolution": conflicted && resolved && killed, "after": evidence }),
+    );
     let stopped = server.shutdown(client).await;
     assert!(stopped.status.success(), "the server stops");
     j.finish();

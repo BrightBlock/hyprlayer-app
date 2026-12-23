@@ -18,7 +18,7 @@
             },
             "cut": true
           },
-          "guard": "the refusal's printed commands, followed as printed, lose neither a note nor a hidden edit",
+          "guard": "the refusal prints no command and leaves the repo as it was, and the user's own recovery loses neither a note nor a hidden edit",
           "ok": true
         }
       ],
@@ -37,7 +37,7 @@
             },
             "cut": true
           },
-          "guard": "the refusal's printed commands, followed as printed, lose neither a note nor the commit",
+          "guard": "the refusal prints no command and leaves the repo as it was, and the user's own recovery loses neither a note nor the commit",
           "ok": true
         }
       ],
@@ -49,17 +49,15 @@
           "evidence": {
             "after": {
               "allPushed": true,
-              "ran": [
-                "rebase --abort"
-              ],
+              "ran": [],
               "recovered": true,
-              "refusedUntouched": false,
-              "synced": true
+              "refusedUntouched": true,
+              "synced": false
             },
             "cut": true,
             "stashKept": true
           },
-          "guard": "the refusal's printed commands, followed as printed, lose no note and leave the older stash alone",
+          "guard": "the refusal prints no command and leaves the repo as it was, and the user's own recovery loses no note and leave the older stash alone",
           "ok": true
         }
       ],
@@ -71,16 +69,14 @@
           "evidence": {
             "after": {
               "allPushed": true,
-              "ran": [
-                "rebase --abort"
-              ],
+              "ran": [],
               "recovered": true,
-              "refusedUntouched": false,
-              "synced": true
+              "refusedUntouched": true,
+              "synced": false
             },
             "cut": true
           },
-          "guard": "past 50 picks the refusal still knows the pull's rebase, and its printed commands lose no note",
+          "guard": "past 50 picks the refusal prints no command and leaves the repo as it was, and the user's own recovery loses no note",
           "ok": true
         }
       ],
@@ -92,16 +88,14 @@
           "evidence": {
             "after": {
               "allPushed": true,
-              "ran": [
-                "am --abort"
-              ],
+              "ran": [],
               "recovered": true,
               "refusedUntouched": true,
               "synced": false
             },
             "cut": true
           },
-          "guard": "the apply backend's refusal, followed as printed, loses no note",
+          "guard": "the apply backend's refusal prints no command, and the user's own recovery loses no note",
           "ok": true
         }
       ],
@@ -121,11 +115,69 @@
             "cut": true,
             "onMain": true
           },
-          "guard": "the apply backend's refusal, followed as printed, loses neither a note nor the commit and pushes no other branch",
+          "guard": "the apply backend's refusal prints no command, and the user's own recovery loses neither a note nor the commit and pushes no other branch",
           "ok": true
         }
       ],
       "step": "with git's apply backend and a second branch at its tip, a note is committed after the cut"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "after": {
+              "allPushed": true,
+              "ran": [],
+              "recovered": true,
+              "refusedUntouched": true,
+              "synced": false
+            },
+            "cut": true,
+            "merged": true
+          },
+          "guard": "after a merge on the cut rebase, the refusal prints no command and leaves the repo as it was, and the user's own recovery loses no note",
+          "ok": true
+        }
+      ],
+      "step": "a sync is cut mid-rebase, then the user commits a note and merges a teammate's in with a plain pull"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "after": {
+              "allPushed": true,
+              "ran": [],
+              "recovered": true,
+              "refusedUntouched": true,
+              "synced": false
+            },
+            "stoppedAtExec": true
+          },
+          "guard": "a user's pull stopped at a failed exec is refused with no command and left as it was, and continuing it loses no note",
+          "ok": true
+        }
+      ],
+      "step": "the user's interactive pull stops at a failed exec after they commit a note at its break"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "after": {
+              "allPushed": true,
+              "ran": [],
+              "recovered": true,
+              "refusedUntouched": true,
+              "synced": false
+            },
+            "killedAfterResolution": true
+          },
+          "guard": "a user's continue killed after their resolution commit is refused with no command and left as it was, and their own recovery loses no note",
+          "ok": true
+        }
+      ],
+      "step": "the user resolves their pull's conflict with a commit, then their continue is killed between picks"
     }
   ]
 }

@@ -67,9 +67,11 @@ pub struct SyncGuard {
 
 enum Unsettled {
     IndexLock(PathBuf),
-    Rebase(Option<String>),
-    CutPull(Option<String>, Vec<String>),
-    CutApply(Vec<String>),
+    Rebase {
+        branch: Option<String>,
+        cut: bool,
+        resets: Vec<String>,
+    },
     Am,
     Merge,
     CherryPick,
@@ -79,27 +81,23 @@ enum Unsettled {
     Detached,
 }
 
-const FINISH: &str = "Finish or abort it there, then sync again.";
-
-fn of_branch(branch: &Option<String>) -> String {
-    branch
-        .as_ref()
-        .map(|branch| format!(" of {branch}"))
-        .unwrap_or_default()
-}
+const SETTLE: &str = "Settle it there, then sync again.";
 
 impl Unsettled {
     fn state(&self) -> String {
         match self {
             Unsettled::IndexLock(lock) => format!("locked by {}", lock.display()),
-            Unsettled::Rebase(branch) => format!("in the middle of a rebase{}", of_branch(branch)),
-            Unsettled::CutPull(branch, _) => format!(
-                "in the middle of a pull's rebase{} that stopped between commits",
-                of_branch(branch)
+            Unsettled::Rebase { branch, cut, .. } => format!(
+                "in the middle of a rebase{}{}",
+                branch
+                    .as_ref()
+                    .map(|branch| format!(" of {branch}"))
+                    .unwrap_or_else(|| " of a branch git did not record".into()),
+                match cut {
+                    true => ", which may be a sync's pull that was cut short",
+                    false => "",
+                }
             ),
-            Unsettled::CutApply(_) => {
-                "in the middle of a rebase that stopped before git recorded its branch".into()
-            }
             Unsettled::Am => "in the middle of a git am".into(),
             Unsettled::Merge => "in the middle of a merge".into(),
             Unsettled::CherryPick => "in the middle of a cherry-pick".into(),
@@ -110,32 +108,28 @@ impl Unsettled {
         }
     }
 
-    // WHY: a command is printed only where running it loses nothing in every state it is printed for;
-    // anything else is the user's call.
+    // WHY: no git command is printed, since none is safe in every state a refusal can name; only the
+    // index lock's removal cannot lose a commit.
     fn remedy(&self) -> String {
-        const DROPS: &str = "Continuing it can drop the commit it stopped in.";
-        let kept = |blockers: &[String]| {
-            format!(
-                "It was left as it is, since aborting it would reset {}. {DROPS}",
-                blockers.join("; ")
-            )
-        };
         match self {
             Unsettled::IndexLock(_) => {
                 "If no git is running there, delete that file, then sync again.".into()
             }
-            Unsettled::CutPull(_, blockers) if blockers.is_empty() => format!(
-                "If no git is running there, run `git rebase --abort` there, then sync again. {DROPS}"
+            Unsettled::Rebase { cut, resets, .. } => format!(
+                "Aborting it resets uncommitted edits{}.{} {SETTLE}",
+                match resets.is_empty() {
+                    true => String::new(),
+                    false => format!(", here {}", resets.join("; ")),
+                },
+                match cut {
+                    true => " Continuing it can drop the commit the cut stopped in.",
+                    false => "",
+                }
             ),
-            Unsettled::CutApply(blockers) if blockers.is_empty() => {
-                "If no git is running there, run `git am --abort` there, check out your branch, then sync again.".into()
-            }
-            Unsettled::CutPull(_, blockers) | Unsettled::CutApply(blockers) => kept(blockers),
-            Unsettled::Rebase(_)
-            | Unsettled::Am
+            Unsettled::Am
             | Unsettled::Merge
             | Unsettled::CherryPick
-            | Unsettled::Revert => FINISH.into(),
+            | Unsettled::Revert => SETTLE.into(),
             Unsettled::Bisect => "End it there, then sync again.".into(),
             Unsettled::Conflicts => "Resolve them there and commit, then sync again.".into(),
             Unsettled::Detached => {
@@ -235,19 +229,19 @@ impl SyncGuard {
         let found = if has("rebase-merge") {
             let stopped = has("rebase-merge/stopped-sha") || has("REBASE_HEAD") || unmerged;
             let picking = has("rebase-merge/done");
-            match !stopped && picking && self.started_by_pull().await {
-                true => Some(Unsettled::CutPull(
-                    branch("rebase-merge"),
-                    self.blockers("rebase-merge/orig-head").await?,
-                )),
-                false => Some(Unsettled::Rebase(branch("rebase-merge"))),
-            }
+            Some(Unsettled::Rebase {
+                branch: branch("rebase-merge"),
+                cut: !stopped && picking && self.started_by_pull().await,
+                resets: self.resets("rebase-merge/orig-head").await?,
+            })
         } else if has("rebase-apply/applying") {
             Some(Unsettled::Am)
-        } else if has("rebase-apply/head-name") {
-            Some(Unsettled::Rebase(branch("rebase-apply")))
         } else if has("rebase-apply") {
-            Some(Unsettled::CutApply(self.blockers("ORIG_HEAD").await?))
+            Some(Unsettled::Rebase {
+                branch: branch("rebase-apply"),
+                cut: !has("rebase-apply/head-name"),
+                resets: self.resets("ORIG_HEAD").await?,
+            })
         } else {
             [
                 ("MERGE_HEAD", Unsettled::Merge),
@@ -266,8 +260,8 @@ impl SyncGuard {
         Ok(found.or(detached.then_some(Unsettled::Detached)))
     }
 
-    // WHY: the newest rebase start in HEAD's whole reflog is this rebase's when it checked out its
-    // `onto`; a pull's carries the pull's action. Anything unreadable counts as the user's rebase.
+    // WHY: only words the refusal ("may be"); the newest rebase start in HEAD's whole reflog is this
+    // rebase's when it checked out its `onto`, and a pull's carries the pull's action.
     async fn started_by_pull(&self) -> bool {
         let start = self
             .git(&[
@@ -290,9 +284,8 @@ impl SyncGuard {
     }
 
     // WHY: an abort resets the tree to the rebase's start (`rebase-merge/orig-head`; `git am --abort`
-    // uses ORIG_HEAD), losing what the user changed since its last step: tree edits, edits git is told
-    // not to look at, ignored files that start tracks, and commits or moves of HEAD.
-    async fn blockers(&self, orig_head: &str) -> Result<Vec<String>> {
+    // uses ORIG_HEAD): tree edits, edits git is told not to look at, and ignored files that start tracks.
+    async fn resets(&self, orig_head: &str) -> Result<Vec<String>> {
         let list = |what: &str, paths: Vec<String>| {
             (!paths.is_empty()).then(|| format!("{what}: {}", paths.join(", ")))
         };
@@ -325,21 +318,10 @@ impl SyncGuard {
         .filter(|path| tracked.contains(path))
         .map(str::to_string)
         .collect();
-        let newest = self
-            .git(&["log", "-g", "-1", "--format=%gs", "HEAD"])
-            .await
-            .unwrap_or_default();
-        let newest = newest.trim();
-        let moved = match newest {
-            "" => Some("anything since, which HEAD's reflog cannot show".to_string()),
-            subject if subject.starts_with("pull ") || subject.starts_with("rebase") => None,
-            subject => Some(format!("what HEAD did since (its last step: {subject})")),
-        };
         Ok([
             list("the changes to", edits),
             list("the paths git is told to skip or assume unchanged", flagged),
             list("the ignored files its start tracks", ignored),
-            moved,
             start
                 .is_none()
                 .then(|| "whatever its start holds, which git did not record".to_string()),
