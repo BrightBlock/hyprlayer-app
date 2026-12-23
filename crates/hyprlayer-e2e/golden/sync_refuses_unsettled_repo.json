@@ -91,6 +91,19 @@
         }
       ],
       "step": "behind a gitfile, git left its index lock when the app syncs"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "namesWholePath": true,
+            "synced": true
+          },
+          "guard": "a pull the lock stops names the whole lock path, apostrophe and all, and syncs once it is gone",
+          "ok": true
+        }
+      ],
+      "step": "in a git dir named with an apostrophe, a git takes the index lock while the CLI pulls"
     }
   ]
 }

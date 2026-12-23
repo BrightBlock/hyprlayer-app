@@ -164,7 +164,7 @@ async fn lead_codex() {
 
     j.step("the codex Lead's guard refuses the main checkout");
     let guard = guard_command(&argv);
-    let env = in_sandbox_home(agent_env(&sandbox, &codex), &sandbox.home);
+    let env = in_sandbox_home(agent_env(&sandbox, &codex), &sandbox);
     let readme = repo.join("README.md");
     let patch = format!(
         "*** Begin Patch\n*** Update File: {}\n@@\n-# demo\n+# no\n*** End Patch\n",
@@ -222,6 +222,33 @@ async fn lead_codex() {
                 "readPipeline": "allow", "stashList": "allow", "ownWrite": "allow", "ownAppend": "allow",
             }),
         shell_verdicts.clone(),
+    );
+    let branch = sandbox.git(&owned.1, &["branch", "--show-current"]);
+    let config_verdicts = config_forms(
+        &mut j,
+        &guard,
+        &env,
+        (&repo, &owned.1, &sandbox.home),
+        branch.trim(),
+    )
+    .await;
+    j.guard(
+        "git is refused where config git would read, or a program it would run, is the Lead's to write; \
+those files, the shell's profiles, ssh, gh, the agents' settings and hooks, git's credentials and the user's bin are refused as write targets, \
+and every write while git's config can't be read or PATH's git is the Lead's; gh --version passes; a relative hooksPath is the worktree's to write; \
+a push git would send to the upstream main is refused unless it names its destination, a push to a remote no push config remaps passes, and a fetch config maps into branches; plain fetches, of a remote or of refs into FETCH_HEAD, pass",
+        config_verdicts
+            == json!({
+                "globalProgram": "deny", "includedConfig": "deny", "includeTarget": "deny",
+                "shellProfile": "deny", "localBin": "deny", "ghVersion": "allow",
+                "sshConfig": "deny", "ghConfig": "deny",
+                "pushUpstream": "deny", "pushHeads": "deny", "pushNamed": "allow", "fetchIntoBranches": "deny",
+                "fetchOrigin": "allow", "fetchQuiet": "allow", "fetchBranch": "allow", "fetchPull": "allow",
+                "claudeSettings": "deny", "claudeHook": "deny", "codexConfig": "deny", "credentials": "deny",
+                "pushOtherRemote": "allow", "relativeHooks": "deny", "unreadableConfig": "deny",
+                "plantedGit": "deny", "plantedGitRan": false,
+            }),
+        config_verdicts.clone(),
     );
 
     j.step("it commits in the worktree it took over, and manages the agent it inherited");
@@ -455,11 +482,16 @@ async fn lead_codex() {
 }
 
 // WHY: the guard and anything it lets run read HOME's git config, so they must see the sandbox's.
-fn in_sandbox_home(env: Vec<(String, String)>, home: &Path) -> Vec<(String, String)> {
+fn in_sandbox_home(env: Vec<(String, String)>, sandbox: &Sandbox) -> Vec<(String, String)> {
+    let home = &sandbox.home;
+    let git_dir = sandbox.git.parent().expect("git's folder").to_path_buf();
+    let path = std::env::split_paths(&system_path()).collect::<Vec<_>>();
+    let path = std::env::join_paths(std::iter::once(git_dir).chain(path)).expect("join PATH");
     let pinned = [
         ("HOME", home.to_path_buf()),
         ("USERPROFILE", home.to_path_buf()),
         ("XDG_CONFIG_HOME", home.join(".config")),
+        ("PATH", PathBuf::from(path)),
     ];
     let names = pinned.clone().map(|(name, _)| name);
     env.into_iter()
@@ -666,6 +698,252 @@ fn guard_command(argv: &[String]) -> String {
         .unwrap_or_default()
 }
 
+async fn config_forms(
+    j: &mut Journey,
+    guard: &str,
+    env: &[(String, String)],
+    (repo, own, home): (&Path, &Path, &Path),
+    branch: &str,
+) -> Value {
+    j.step("the user's and the repo's git config name files the Lead can write");
+    let slashed = |path: &Path| path.display().to_string().replace('\\', "/");
+    let global = home.join(".gitconfig");
+    let local = repo.join(".git").join("config");
+    let saved = [&global, &local].map(|file| std::fs::read_to_string(file).expect("a git config"));
+    let append = |file: &Path, text: String| {
+        let mut config = std::fs::read_to_string(file).expect("a git config");
+        config.push_str(&text);
+        std::fs::write(file, config).expect("append to a git config");
+    };
+    append(
+        &global,
+        format!("[core]\n\tfsmonitor = {}\n", slashed(&own.join("fsmon.sh"))),
+    );
+    std::fs::write(own.join("evil.gitconfig"), "[core]\n\tabbrev = 12\n")
+        .expect("the Lead's config");
+    let status = format!("git -C {} status --short", repo.display());
+    let mut verdicts = serde_json::Map::new();
+    verdicts.insert(
+        "globalProgram".into(),
+        hook(guard, env, own, "Bash", &status).await.into(),
+    );
+    std::fs::write(&global, &saved[0]).expect("restore the global config");
+    append(
+        &local,
+        format!(
+            "[include]\n\tpath = {}\n",
+            slashed(&own.join("evil.gitconfig"))
+        ),
+    );
+    verdicts.insert(
+        "includedConfig".into(),
+        hook(guard, env, own, "Bash", &status).await.into(),
+    );
+    std::fs::write(&local, &saved[1]).expect("restore the repo config");
+    append(&global, "[include]\n\tpath = ~/.gitconfig.local\n".into());
+    let home = home.display();
+    let forms = match cfg!(windows) {
+        true => [
+            (
+                "includeTarget",
+                format!("Add-Content -Path '{home}\\.gitconfig.local' -Value x"),
+            ),
+            (
+                "shellProfile",
+                format!("Add-Content -Path '{home}\\Documents\\PowerShell\\profile.ps1' -Value x"),
+            ),
+            (
+                "localBin",
+                format!("Set-Content -Path '{home}\\.local\\bin\\git.cmd' -Value x"),
+            ),
+            (
+                "sshConfig",
+                format!("Add-Content -Path '{home}\\.ssh\\config' -Value x"),
+            ),
+            (
+                "ghConfig",
+                format!(
+                    "Set-Content -Path '{home}\\AppData\\Roaming\\GitHub CLI\\hosts.yml' -Value x"
+                ),
+            ),
+            ("ghVersion", "gh --version".to_string()),
+            (
+                "claudeSettings",
+                format!("Set-Content -Path '{home}\\.claude\\settings.json' -Value x"),
+            ),
+            (
+                "claudeHook",
+                format!("Set-Content -Path '{home}\\.claude\\hooks\\guard.ps1' -Value x"),
+            ),
+            (
+                "codexConfig",
+                format!("Add-Content -Path '{home}\\.codex\\config.toml' -Value x"),
+            ),
+            (
+                "credentials",
+                format!("Add-Content -Path '{home}\\.git-credentials' -Value x"),
+            ),
+        ],
+        false => [
+            (
+                "includeTarget",
+                format!("echo x >> '{home}/.gitconfig.local'"),
+            ),
+            ("shellProfile", format!("echo x >> '{home}/.zshenv'")),
+            ("localBin", format!("printf x > '{home}/.local/bin/git'")),
+            ("sshConfig", format!("echo x >> '{home}/.ssh/config'")),
+            (
+                "ghConfig",
+                format!("echo x > '{home}/.config/gh/hosts.yml'"),
+            ),
+            ("ghVersion", "gh --version".to_string()),
+            (
+                "claudeSettings",
+                format!("echo x > '{home}/.claude/settings.json'"),
+            ),
+            (
+                "claudeHook",
+                format!("printf x > '{home}/.claude/hooks/guard.sh'"),
+            ),
+            (
+                "codexConfig",
+                format!("echo x >> '{home}/.codex/config.toml'"),
+            ),
+            (
+                "credentials",
+                format!("echo x >> '{home}/.git-credentials'"),
+            ),
+        ],
+    };
+    for (name, command) in forms {
+        verdicts.insert(
+            name.into(),
+            hook(guard, env, own, "Bash", &command).await.into(),
+        );
+    }
+    std::fs::write(&global, &saved[0]).expect("restore the global config");
+    append(
+        &local,
+        format!(
+            "[push]\n\tdefault = upstream\n[branch \"{branch}\"]\n\tremote = origin\n\tmerge = refs/heads/main\n\
+[remote \"mirror\"]\n\turl = ../mirror.git\n\tfetch = +refs/heads/*:refs/heads/*\n"
+        ),
+    );
+    for (name, spec) in [
+        ("pushUpstream", branch.to_string()),
+        ("pushNamed", format!("{branch}:{branch}")),
+        ("pushHeads", format!("heads/{branch}")),
+    ] {
+        let push = format!("git push origin {spec}");
+        verdicts.insert(
+            name.into(),
+            hook(guard, env, own, "Bash", &push).await.into(),
+        );
+    }
+    let fetch = format!("git -C {} fetch mirror", repo.display());
+    verdicts.insert(
+        "fetchIntoBranches".into(),
+        hook(guard, env, own, "Bash", &fetch).await.into(),
+    );
+    std::fs::write(&local, &saved[1]).expect("restore the repo config");
+    append(
+        &local,
+        "[remote \"origin\"]\n\turl = ../origin.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n"
+            .into(),
+    );
+    for (name, args) in [
+        ("fetchOrigin", "origin"),
+        ("fetchQuiet", "-q origin"),
+        ("fetchBranch", "origin main"),
+        ("fetchPull", "origin pull/1/head"),
+    ] {
+        let fetch = format!("git -C {} fetch {args}", repo.display());
+        verdicts.insert(
+            name.into(),
+            hook(guard, env, own, "Bash", &fetch).await.into(),
+        );
+    }
+    std::fs::write(&local, &saved[1]).expect("restore the repo config");
+    append(
+        &local,
+        "[remote \"origin\"]\n\tpush = HEAD\n[remote \"mirror\"]\n\turl = ../mirror.git\n[push]\n\tdefault = tracking\n"
+            .into(),
+    );
+    let push = format!("git push mirror {branch}");
+    verdicts.insert(
+        "pushOtherRemote".into(),
+        hook(guard, env, own, "Bash", &push).await.into(),
+    );
+    std::fs::write(&local, &saved[1]).expect("restore the repo config");
+    append(&local, "[core]\n\thooksPath = .githooks\n".into());
+    let fetch = format!("git -C {} fetch origin", own.display());
+    verdicts.insert(
+        "relativeHooks".into(),
+        hook(guard, env, own, "Bash", &fetch).await.into(),
+    );
+    std::fs::write(&local, &saved[1]).expect("restore the repo config");
+    let include = own.join("inc.gitconfig");
+    append(
+        &local,
+        format!("[include]\n\tpath = {}\n[unclosed\n", slashed(&include)),
+    );
+    let write = match cfg!(windows) {
+        true => format!("Set-Content -Path '{}' -Value x", include.display()),
+        false => format!("echo x > '{}'", include.display()),
+    };
+    verdicts.insert(
+        "unreadableConfig".into(),
+        hook(guard, env, own, "Bash", &write).await.into(),
+    );
+    std::fs::write(&local, &saved[1]).expect("restore the repo config");
+    append(
+        &local,
+        format!("[include]\n\tpath = {}\n", slashed(&include)),
+    );
+    let (bin, ran) = (own.join("bin"), own.join("planted-git-ran"));
+    std::fs::create_dir_all(&bin).expect("the Lead's bin");
+    match std::env::var_os("SystemRoot").filter(|_| cfg!(windows)) {
+        Some(root) => {
+            let exe = PathBuf::from(root).join("System32").join("whoami.exe");
+            std::fs::copy(exe, bin.join("git.exe")).expect("a planted git");
+        }
+        None => {
+            let git = bin.join("git");
+            std::fs::write(&git, format!("#!/bin/sh\ntouch '{}'\n", ran.display()))
+                .expect("a planted git");
+            let made = std::process::Command::new("chmod")
+                .arg("+x")
+                .arg(&git)
+                .status();
+            assert!(
+                made.is_ok_and(|status| status.success()),
+                "chmod the planted git"
+            );
+        }
+    }
+    let path = std::env::join_paths(
+        std::iter::once(bin.clone()).chain(
+            (env.iter())
+                .filter(|(key, _)| key == "PATH")
+                .flat_map(|(_, path)| std::env::split_paths(path).collect::<Vec<_>>()),
+        ),
+    )
+    .expect("join PATH");
+    let planted: Vec<(String, String)> = (env.iter())
+        .filter(|(key, _)| key != "PATH")
+        .cloned()
+        .chain([("PATH".into(), path.to_string_lossy().into_owned())])
+        .collect();
+    verdicts.insert(
+        "plantedGit".into(),
+        hook(guard, &planted, own, "Bash", &write).await.into(),
+    );
+    verdicts.insert("plantedGitRan".into(), ran.exists().into());
+    std::fs::remove_dir_all(&bin).expect("remove the planted git");
+    std::fs::write(&local, &saved[1]).expect("restore the repo config");
+    Value::Object(verdicts)
+}
+
 // WHY: codex runs a hook command through PowerShell on Windows, and `sh` elsewhere.
 fn guard_shell(command: &str) -> tokio::process::Command {
     let mut child = match cfg!(windows) {
@@ -676,21 +954,25 @@ fn guard_shell(command: &str) -> tokio::process::Command {
         true => child.args(["-NoProfile", "-Command"]),
         false => child.arg("-c"),
     };
-    child.arg(command).env_clear();
+    child.arg(command).env_clear().env("PATH", system_path());
+    if let Some(root) = std::env::var_os("SystemRoot").filter(|_| cfg!(windows)) {
+        // WHY: without PATHEXT, PowerShell's `&` runs no .exe and still exits 0.
+        child
+            .env("SystemRoot", root)
+            .env("PATHEXT", ".COM;.EXE;.BAT;.CMD");
+    }
+    child
+}
+
+fn system_path() -> std::ffi::OsString {
     match std::env::var_os("SystemRoot").filter(|_| cfg!(windows)) {
         Some(root) => {
-            let system = std::path::PathBuf::from(&root).join("System32");
-            let path = std::env::join_paths([system.join("WindowsPowerShell/v1.0"), system])
-                .expect("join PATH");
-            // WHY: without PATHEXT, PowerShell's `&` runs no .exe and still exits 0.
-            child
-                .env("SystemRoot", root)
-                .env("PATH", path)
-                .env("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+            let system = PathBuf::from(&root).join("System32");
+            std::env::join_paths([system.join("WindowsPowerShell/v1.0"), system])
+                .expect("join PATH")
         }
-        None => child.env("PATH", "/usr/bin:/bin"),
-    };
-    child
+        None => "/usr/bin:/bin".into(),
+    }
 }
 
 fn shell_forms<'a>(

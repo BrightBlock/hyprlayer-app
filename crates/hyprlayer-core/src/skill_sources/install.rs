@@ -9,6 +9,7 @@ use crate::error::{CoreError, Result};
 use super::fetch::Fetched;
 use super::layout::{self, Layout, LinkMade, LinkState, remove_any, remove_link};
 use super::lock::{self, LockEntry};
+use super::swaps::{self, Kind, Swap};
 use super::{
     SkillChanges, SkillInstallPreview, SkillInstallReport, SkillInstallStep, SkillInstallStepKind,
     SkillPreviewFile, SkillTrustFlags, content_hash, file_hashes,
@@ -301,7 +302,6 @@ pub fn commit(
             name: folder.to_string(),
         });
     }
-    layout.sweep_leftovers(folder);
     for &target in targets {
         let link = layout.link_path(target, folder);
         if std::fs::symlink_metadata(&link).is_ok() {
@@ -338,9 +338,9 @@ pub fn commit(
 
         for (carried, link) in layout.link_paths(targets, folder)? {
             let started = Instant::now();
-            let made =
-                layout::link_skill(&layout.link_target(carried[0], folder), &link, layout.scope)
-                    .map_err(|e| collision(e, folder))?;
+            let made = layout
+                .link_skill(carried[0], folder)
+                .map_err(|e| collision(e, folder))?;
             undo.links.push(link);
             let detail = match made {
                 LinkMade::Symlink => None,
@@ -397,10 +397,20 @@ fn record(
     detail: Option<String>,
     started: Instant,
 ) {
+    record_as(steps, kind, target, (StepStatus::Done, detail), started);
+}
+
+fn record_as(
+    steps: &mut Vec<SkillInstallStep>,
+    kind: SkillInstallStepKind,
+    target: Option<SkillTarget>,
+    (status, detail): (StepStatus, Option<String>),
+    started: Instant,
+) {
     steps.push(SkillInstallStep {
         kind,
         target,
-        status: StepStatus::Done,
+        status,
         detail,
         elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
     });
@@ -426,7 +436,9 @@ pub fn remove(layout: &Layout, folder: &str) -> Result<()> {
         });
     }
     for link in owned {
-        remove_link(link)?;
+        if std::fs::symlink_metadata(link).is_ok() {
+            remove_link(link)?;
+        }
     }
     if store_dir.exists() {
         std::fs::remove_dir_all(&store_dir)?;
@@ -444,8 +456,7 @@ pub fn remove(layout: &Layout, folder: &str) -> Result<()> {
 #[derive(Default)]
 struct ReplaceUndo {
     links: Vec<PathBuf>,
-    /// `(link, set-aside original)`, in the order they were swapped.
-    swapped: Vec<(PathBuf, PathBuf)>,
+    swaps: Vec<(PathBuf, Swap)>,
     tmps: Vec<PathBuf>,
     new_store: bool,
     old_store: Option<PathBuf>,
@@ -456,9 +467,17 @@ impl ReplaceUndo {
         for link in &self.links {
             let _ = remove_link(link);
         }
-        for (link, old) in self.swapped.iter().rev() {
-            let _ = remove_link(link);
-            let _ = std::fs::rename(old, link);
+        for (link, swap) in self.swaps.iter().rev() {
+            if std::fs::symlink_metadata(&swap.old).is_ok() {
+                if std::fs::symlink_metadata(link).is_ok() {
+                    let _ = remove_link(link);
+                }
+                let _ = std::fs::rename(&swap.old, link);
+            }
+            if std::fs::symlink_metadata(&swap.tmp).is_ok() {
+                remove_any(&swap.tmp);
+            }
+            swap.settle();
         }
         for tmp in &self.tmps {
             let _ = std::fs::remove_dir_all(tmp);
@@ -472,27 +491,44 @@ impl ReplaceUndo {
     }
 }
 
-fn beside(link: &Path, folder: &str, kind: &str) -> PathBuf {
-    link.with_file_name(format!(".{folder}.{kind}-{}", uuid::Uuid::new_v4()))
-}
-
 /// Swaps a copy-fallback link for a fresh copy of the new store, keeping the old until the end.
-fn refresh_copy(link: &Path, store_dir: &Path, folder: &str, undo: &mut ReplaceUndo) -> Result<()> {
-    let tmp = beside(link, folder, "tmp");
+fn refresh_copy(
+    journal: Option<&Path>,
+    (side, folder): (SkillTarget, &str),
+    link: &Path,
+    store_dir: &Path,
+    undo: &mut ReplaceUndo,
+) -> Result<()> {
+    let swap = swaps::begin_or_unrecorded(journal, Kind::Copy, side, folder, link);
+    let (tmp, old) = (swap.tmp.clone(), swap.old.clone());
+    undo.swaps.push((link.to_path_buf(), swap));
     std::fs::create_dir(&tmp)?;
-    undo.tmps.push(tmp.clone());
     layout::copy_tree(store_dir, &tmp)?;
     layout::mark_copy(&tmp)?;
-    set_aside(link, folder, undo)?;
+    std::fs::rename(link, &old)?;
     std::fs::rename(&tmp, link)?;
     Ok(())
 }
 
-fn set_aside(link: &Path, folder: &str, undo: &mut ReplaceUndo) -> Result<()> {
-    let old = beside(link, folder, "old");
+fn set_aside(
+    journal: Option<&Path>,
+    (side, folder): (SkillTarget, &str),
+    link: &Path,
+    undo: &mut ReplaceUndo,
+) -> Result<()> {
+    let swap = swaps::begin_or_unrecorded(journal, Kind::Copy, side, folder, link);
+    let old = swap.old.clone();
+    undo.swaps.push((link.to_path_buf(), swap));
     std::fs::rename(link, &old)?;
-    undo.swapped.push((link.to_path_buf(), old));
     Ok(())
+}
+
+fn made_detail(made: LinkMade) -> Option<String> {
+    match made {
+        LinkMade::Symlink => None,
+        LinkMade::Junction => Some("junction".to_string()),
+        LinkMade::Copy => Some("copied".to_string()),
+    }
 }
 
 /// Install over an existing lock entry (an update, or an approved restore): the new content
@@ -511,7 +547,6 @@ fn replace(
             name: folder.to_string(),
         });
     };
-    layout.sweep_leftovers(folder);
     let links = layout.link_paths(&layout::lock_targets(&entry), folder)?;
     // Classified by the old lock hash, before the store moves.
     let states: Vec<LinkState> = links
@@ -520,6 +555,7 @@ fn replace(
         .collect();
     let store_dir = layout.store_dir(folder);
     let committed = layout.committed();
+    let journal = layout.swaps_dir();
 
     let mut undo = ReplaceUndo::default();
     let outcome = (|| -> Result<()> {
@@ -544,38 +580,41 @@ fn replace(
 
         for ((carried, link), state) in links.iter().zip(&states) {
             let started = Instant::now();
+            let side = (carried[0], folder);
             let is_copy = std::fs::symlink_metadata(link).is_ok_and(|m| m.is_dir());
-            let detail = match state {
+            let outcome = match state {
                 LinkState::Healthy | LinkState::Stale if is_copy => {
-                    refresh_copy(link, &store_dir, folder, &mut undo)?;
-                    Some("copied".to_string())
+                    refresh_copy(journal.as_deref(), side, link, &store_dir, &mut undo)?;
+                    (StepStatus::Done, Some("copied".to_string()))
                 }
-                LinkState::Absent | LinkState::TextFile if !committed.holds(link, *state) => {
+                state if committed.holds(link, *state) => {
+                    (StepStatus::Skipped, Some(committed.hint(layout, link)))
+                }
+                LinkState::Absent | LinkState::TextFile => {
                     if *state == LinkState::TextFile {
-                        set_aside(link, folder, &mut undo)?;
+                        set_aside(journal.as_deref(), side, link, &mut undo)?;
                     }
-                    let made = layout::link_skill(
-                        &layout.link_target(carried[0], folder),
-                        link,
-                        layout.scope,
-                    )?;
+                    let made = layout.link_skill(carried[0], folder)?;
                     if *state == LinkState::Absent {
                         undo.links.push(link.clone());
                     }
-                    match made {
-                        LinkMade::Symlink => None,
-                        LinkMade::Junction => Some("junction".to_string()),
-                        LinkMade::Copy => Some("copied".to_string()),
-                    }
+                    (StepStatus::Done, made_detail(made))
                 }
-                _ => None,
+                LinkState::Foreign => (
+                    StepStatus::Skipped,
+                    Some(format!(
+                        "Someone else's entry is at {}, so the update leaves it.",
+                        link.display()
+                    )),
+                ),
+                _ => (StepStatus::Done, None),
             };
             for &target in carried {
-                record(
+                record_as(
                     steps,
                     SkillInstallStepKind::Link,
                     Some(target),
-                    detail.clone(),
+                    outcome.clone(),
                     started,
                 );
             }
@@ -599,12 +638,12 @@ fn replace(
             Err(e)
         }
         Ok(()) => {
-            for old in undo
-                .old_store
-                .iter()
-                .chain(undo.swapped.iter().map(|(_, old)| old))
-            {
+            if let Some(old) = &undo.old_store {
                 remove_any(old);
+            }
+            for (_, swap) in &undo.swaps {
+                remove_any(&swap.old);
+                swap.settle();
             }
             Ok(())
         }

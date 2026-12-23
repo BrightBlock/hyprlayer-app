@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use hyprlayer_models::{SkillScope, SkillSourceKind, SkillTarget};
+use hyprlayer_models::{SkillScope, SkillSourceKind, SkillTarget, StepStatus};
 
 use crate::error::{CoreError, Result};
 use crate::process::binaries::{BinaryKind, parse_semver};
@@ -15,9 +15,9 @@ use crate::skill_sources::skills_sh::{
     self, SkillLeaderboardPage, SkillSearchResult, SkillsShView,
 };
 use crate::skill_sources::{
-    SkillInstallPreview, SkillInstallReport, SkillLockStatus, SkillRestoreEntry,
-    SkillRestoreOutcome, SkillRestoreReport, SkillSourceInput, SkillSourceRef, SkillUpdate,
-    SkillfishCandidate, github, skillfish,
+    SkillInstallPreview, SkillInstallReport, SkillInstallStepKind, SkillLockStatus,
+    SkillRestoreEntry, SkillRestoreOutcome, SkillRestoreReport, SkillSourceInput, SkillSourceRef,
+    SkillUpdate, SkillfishCandidate, github, skillfish,
 };
 use crate::skills::{SkillFile, SkillHome};
 
@@ -524,35 +524,37 @@ impl SkillService<'_> {
         let end = EndRepair::new(self.runtime.skill_locks.lock(&key).await, project);
         let restored = self.restore_locked(&layout, &staging_root).await;
         let repaired = end.finish().await;
-        let (lock, entries, committed) = restored?;
-        let unreadable = matches!(committed, repair::Committed::Unreadable);
+        let (lock, entries, _) = restored?;
         let layout = layout.clone();
         let kept = blocking(move || {
+            let committed = layout.committed();
             Ok(lock
                 .skills
                 .iter()
                 .filter_map(|(folder, entry)| {
                     let links = layout.kept_links(folder, entry, &lock, &committed);
                     (!links.is_empty()).then(|| {
-                        let detail = match unreadable {
-                            true => UNREADABLE_INDEX.to_string(),
-                            false => kept_detail(&layout, &links),
-                        };
-                        (folder.clone(), (SkillRestoreOutcome::Skipped, detail))
+                        let hints: Vec<String> = links
+                            .iter()
+                            .map(|link| committed.hint(&layout, link))
+                            .collect();
+                        (
+                            folder.clone(),
+                            (SkillRestoreOutcome::Skipped, hints.join(" ")),
+                        )
                     })
                 })
                 .collect::<BTreeMap<String, (SkillRestoreOutcome, String)>>())
         })
         .await?;
-        let failed = repaired.failed.iter().filter_map(|(rel, e)| {
-            let folder = Path::new(rel).file_name()?.to_str()?.to_string();
-            Some((
-                folder,
+        let failed = repaired.failed.iter().map(|(stub, e)| {
+            (
+                stub.folder.clone(),
                 (
                     SkillRestoreOutcome::Failed,
-                    format!("linking {rel} failed: {e}"),
+                    format!("linking {} failed: {e}", stub.rel),
                 ),
-            ))
+            )
         });
         let refused = repaired.refused.into_iter().map(|stub| {
             (
@@ -605,14 +607,9 @@ impl SkillService<'_> {
     ) -> Result<(SkillLock, Vec<SkillRestoreEntry>, repair::Committed)> {
         let swept = layout.clone();
         let (lock, committed) = blocking(move || {
-            if let Some(checkout) = swept.checkout() {
-                repair::sweep(checkout);
-            }
+            swept.sweep_swaps();
             swept.sweep_store();
             let lock = lock::read(&swept.lock)?;
-            for folder in lock.skills.keys() {
-                swept.sweep_leftovers(folder);
-            }
             Ok((lock, swept.committed()))
         })
         .await?;
@@ -789,16 +786,18 @@ impl SkillService<'_> {
         let staging_root = self.staging_root();
         let project = checkout.filter(|_| scope == SkillScope::Project);
         let end = EndRepair::new(self.runtime.skill_locks.lock(&key).await, project);
+        let settled = layout.clone();
         let report = blocking(move || {
-            if let Some(checkout) = layout.checkout() {
-                repair::sweep(checkout);
-            }
+            layout.sweep_swaps();
             layout.sweep_store();
             install::commit(&staging_root, &token, &layout, &targets)
         })
         .await;
-        end.finish().await;
-        report
+        let repaired = end.finish().await;
+        report.map(|mut report| {
+            settle_link_steps(&mut report, &repaired, &settled);
+            report
+        })
     }
 
     pub async fn remove(
@@ -814,16 +813,16 @@ impl SkillService<'_> {
         let checkout = project_checkout(project_path)?;
         let layout = self.layout(scope, checkout.as_deref())?;
         let key = self.scope_lock_key(scope, checkout.as_deref())?;
-        let _guard = self.runtime.skill_locks.lock(&key).await;
-        blocking(move || {
-            if let Some(checkout) = layout.checkout() {
-                repair::sweep(checkout);
-            }
+        let project = checkout.filter(|_| scope == SkillScope::Project);
+        let end = EndRepair::new(self.runtime.skill_locks.lock(&key).await, project);
+        let removed = blocking(move || {
+            layout.sweep_swaps();
             layout.sweep_store();
-            layout.sweep_leftovers(&name);
             install::remove(&layout, &name)
         })
-        .await
+        .await;
+        end.finish().await;
+        removed
     }
 
     pub async fn repair_links(&self, checkout: &Path) {
@@ -843,31 +842,51 @@ impl SkillService<'_> {
     }
 }
 
-const UNREADABLE_INDEX: &str = "git2 can't read this checkout's index (a split or sparse index), \
-     so Restore leaves its committed links as they are.";
-
-fn kept_detail(layout: &Layout, links: &[PathBuf]) -> String {
-    let rels: Vec<String> = links
-        .iter()
-        .map(|link| {
-            layout
-                .checkout()
-                .and_then(|c| link.strip_prefix(c).ok())
-                .unwrap_or(link)
-                .to_string_lossy()
-                .replace('\\', "/")
-        })
-        .collect();
-    format!(
-        "git tracks {} and this checkout has it changed or deleted, so Restore leaves it. \
-         `git checkout -- {}` puts back the committed link.",
-        rels.join(", "),
-        rels.join(" ")
-    )
+// WHY: a link step an update left to the repair reports what the repair did with it.
+fn settle_link_steps(
+    report: &mut SkillInstallReport,
+    repaired: &repair::Repaired,
+    layout: &Layout,
+) {
+    let name = report.name.clone();
+    for step in report
+        .steps
+        .iter_mut()
+        .filter(|s| s.kind == SkillInstallStepKind::Link && s.status == StepStatus::Skipped)
+    {
+        let Some(target) = step.target else {
+            continue;
+        };
+        let dir = std::fs::canonicalize(layout.link_dir(target)).ok();
+        let is = |stub: &repair::Stub| {
+            stub.folder == name
+                && (stub.side == target
+                    || stub.link_dir().and_then(|d| std::fs::canonicalize(d).ok()) == dir)
+        };
+        let settled = if repaired.linked.iter().any(is) {
+            Some((StepStatus::Done, None))
+        } else if let Some((stub, e)) = repaired.failed.iter().find(|(stub, _)| is(stub)) {
+            Some((
+                StepStatus::Failed,
+                Some(format!("linking {} failed: {e}", stub.rel)),
+            ))
+        } else {
+            repaired.refused.iter().any(is).then(|| {
+                (
+                    StepStatus::Skipped,
+                    Some(repair::DEVELOPER_MODE_HINT.to_string()),
+                )
+            })
+        };
+        if let Some((status, detail)) = settled {
+            step.status = status;
+            step.detail = detail;
+        }
+    }
 }
 
 fn repair_now(checkout: &Path) -> repair::Repaired {
-    repair::sweep(checkout);
+    Layout::project(checkout).sweep_swaps();
     let repaired = repair::link_stubs(repair::find(checkout));
     let at = checkout.display();
     if !repaired.linked.is_empty() {
@@ -876,8 +895,8 @@ fn repair_now(checkout: &Path) -> repair::Repaired {
     if !repaired.refused.is_empty() {
         tracing::warn!("{at}: {}", repair::DEVELOPER_MODE_HINT);
     }
-    for (rel, e) in &repaired.failed {
-        tracing::warn!("linking the skill stub {rel} in {at}: {e}");
+    for (stub, e) in &repaired.failed {
+        tracing::warn!("linking the skill stub {} in {at}: {e}", stub.rel);
     }
     repaired
 }
