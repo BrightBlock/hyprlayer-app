@@ -14,6 +14,8 @@ const LOCK: &str = "hyprlayer-sync.lock";
 // start time stay here until its run ends; the next sync waits for that process.
 const RUNNING: &str = "hyprlayer-sync.pid";
 const ORPHAN_POLL: Duration = Duration::from_millis(250);
+// WHY: a sparse checkout can flag thousands of paths, and the refusal is shown whole.
+const LISTED: usize = 20;
 
 pub struct SyncLock {
     _file: std::fs::File,
@@ -287,7 +289,16 @@ impl SyncGuard {
     // uses ORIG_HEAD): tree edits, edits git is told not to look at, and ignored files that start tracks.
     async fn resets(&self, orig_head: &str) -> Result<Vec<String>> {
         let list = |what: &str, paths: Vec<String>| {
-            (!paths.is_empty()).then(|| format!("{what}: {}", paths.join(", ")))
+            let more = match paths.len().saturating_sub(LISTED) {
+                0 => String::new(),
+                rest => format!(" and {rest} more"),
+            };
+            (!paths.is_empty()).then(|| {
+                format!(
+                    "{what}: {}{more}",
+                    paths[..paths.len().min(LISTED)].join(", ")
+                )
+            })
         };
         let edits = status_paths(&self.git(&["status", "--porcelain", "-z"]).await?);
         let flagged: Vec<String> = nul_fields(&self.git(&["ls-files", "-v", "-z"]).await?)
