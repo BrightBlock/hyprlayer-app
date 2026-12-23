@@ -248,9 +248,7 @@ impl SyncGuard {
         } else if has("rebase-apply/head-name") {
             Some(Unsettled::Rebase(branch("rebase-apply")))
         } else if has("rebase-apply") {
-            Some(Unsettled::CutApply(
-                self.blockers("rebase-apply/orig-head").await?,
-            ))
+            Some(Unsettled::CutApply(self.blockers("ORIG_HEAD").await?))
         } else {
             [
                 ("MERGE_HEAD", Unsettled::Merge),
@@ -292,9 +290,9 @@ impl SyncGuard {
             .is_some_and(|((at, subject), onto)| at == onto && subject.starts_with("pull "))
     }
 
-    // WHY: an abort resets the tree to `orig-head`, so anything the user changed since the rebase's
-    // last step is lost: tree edits, edits git is told not to look at, ignored files that branch
-    // tracks, and commits or moves of HEAD.
+    // WHY: an abort resets the tree to the rebase's start (`rebase-merge/orig-head`; `git am --abort`
+    // uses ORIG_HEAD), losing what the user changed since its last step: tree edits, edits git is told
+    // not to look at, ignored files that start tracks, and commits or moves of HEAD.
     async fn blockers(&self, orig_head: &str) -> Result<Vec<String>> {
         let list = |what: &str, paths: Vec<String>| {
             (!paths.is_empty()).then(|| format!("{what}: {}", paths.join(", ")))
@@ -305,9 +303,10 @@ impl SyncGuard {
             .filter(|(tag, _)| *tag == "S" || tag.chars().all(|c| c.is_ascii_lowercase()))
             .map(|(_, path)| path.to_string())
             .collect();
-        let tracked = match self.read(orig_head) {
+        let start = self.read(orig_head);
+        let tracked = match &start {
             Some(orig) => {
-                self.git(&["ls-tree", "-r", "-z", "--name-only", &orig])
+                self.git(&["ls-tree", "-r", "-z", "--name-only", orig])
                     .await?
             }
             None => String::new(),
@@ -340,8 +339,11 @@ impl SyncGuard {
         Ok([
             list("the changes to", edits),
             list("the paths git is told to skip or assume unchanged", flagged),
-            list("the ignored files that branch tracks", ignored),
+            list("the ignored files its start tracks", ignored),
             moved,
+            start
+                .is_none()
+                .then(|| "whatever its start holds, which git did not record".to_string()),
         ]
         .into_iter()
         .flatten()
