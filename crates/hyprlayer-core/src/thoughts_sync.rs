@@ -149,16 +149,38 @@ impl SyncGuard {
     }
 
     // WHY: picks the remedy only; a pull's rebase cut between picks loses the cut one to `--continue`.
+    // A start older than this rebase's `onto` is an earlier one's, as while its todo is still open.
     async fn started_by_pull(&self) -> bool {
-        self.git(&["reflog", "-50", "--format=%gs", "HEAD"])
-            .await
+        let began = std::fs::metadata(self.git_dir.join("rebase-merge/onto"))
+            .and_then(|meta| meta.modified())
             .ok()
-            .and_then(|log| {
-                log.lines()
-                    .find(|subject| subject.contains(" (start): "))
-                    .map(|start| start.starts_with("pull "))
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|at| at.as_secs().saturating_sub(1));
+        let log = self
+            .git(&[
+                "reflog",
+                "-50",
+                "--date=unix",
+                "--format=%gd%x09%gs",
+                "HEAD",
+            ])
+            .await
+            .ok();
+        let start = log.as_deref().and_then(|log| {
+            log.lines()
+                .filter_map(|line| line.split_once('\t'))
+                .find(|(_, subject)| subject.contains(" (start): "))
+        });
+        let at = |selector: &str| {
+            selector
+                .split_once("@{")
+                .and_then(|(_, at)| at.trim_end_matches('}').parse::<u64>().ok())
+        };
+        start
+            .zip(began)
+            .is_some_and(|((selector, subject), began)| {
+                subject.starts_with("pull ") && at(selector).is_some_and(|at| at >= began)
             })
-            .unwrap_or(false)
     }
 
     // WHY: the apply backend writes `head-name` only once `am` stops, so a cut one names no branch;

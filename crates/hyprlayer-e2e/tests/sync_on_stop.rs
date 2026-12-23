@@ -860,7 +860,9 @@ async fn sync_refuses_cut_rebase() {
         "a sync refuses a rebase a cut sync left in a clean tree, and syncs every note once the user aborts it",
         first.is_err()
             && left
-            && said.as_deref().is_some_and(|said| said.contains("git rebase --abort"))
+            && said.as_deref().is_some_and(|said| {
+                said.starts_with("If a sync may still be running") && said.contains("git rebase --abort")
+            })
             && still
             && aborted
             && synced.is_ok()
