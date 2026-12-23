@@ -70,6 +70,39 @@
           },
           "guard": "a shell write, a patch and a commit there are denied; a patch in its own worktree and a read pass",
           "ok": true
+        },
+        {
+          "evidence": {
+            "api": "deny",
+            "appendErrors": "deny",
+            "archive": "deny",
+            "cargoTarget": "deny",
+            "cmd": "deny",
+            "fetch": "allow",
+            "fetchRefspec": "deny",
+            "gitOutside": "deny",
+            "globalConfig": "deny",
+            "inBlock": "deny",
+            "locatedThere": "deny",
+            "mergeFile": "deny",
+            "moveOut": "deny",
+            "outFile": "deny",
+            "ownAppend": "allow",
+            "ownCommit": "deny",
+            "ownWrite": "allow",
+            "plantedRepo": "deny",
+            "readPipeline": "allow",
+            "rebaseExec": "deny",
+            "redirectAll": "deny",
+            "remove": "deny",
+            "setContent": "deny",
+            "stashList": "allow",
+            "unresolvable": "deny",
+            "verbatim": "deny",
+            "wildcard": "deny"
+          },
+          "guard": "the Lead's own shell (PowerShell on Windows) is refused every write form into the main checkout and every git write but a plain fetch, and still reads and writes its own worktree",
+          "ok": true
         }
       ],
       "step": "the codex Lead's guard refuses the main checkout"
@@ -168,6 +201,11 @@
             "refused": true
           },
           "guard": "the commit is refused and the Lead's script never runs",
+          "ok": true
+        },
+        {
+          "evidence": true,
+          "guard": "the run leaves the real home's git, cargo and ssh config as it found them",
           "ok": true
         }
       ],

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::Duration;
 
 use hyprlayer_core::lead::LEAD_SCRATCH_ENV;
@@ -14,6 +14,7 @@ use hyprlayer_models::{
 use serde_json::Value;
 
 use crate::client::RpcClient;
+use crate::powershell::{self, Step, Verb};
 use crate::shell::{self, Command, Item, KEYWORDS, Part, Script, Simple, Word, is_name};
 
 /// A slow or hung server must never stall the agent's turn.
@@ -693,7 +694,10 @@ fn opencode_written_paths(name: &str, input: &Value, cwd: Option<&str>) -> Vec<S
         return Vec::new();
     };
     match cwd {
-        Some(cwd) => vec![Path::new(cwd).join(path).to_string_lossy().into_owned()],
+        Some(cwd) => under(Path::new(cwd), path)
+            .map(|p| p.to_string_lossy().into_owned())
+            .into_iter()
+            .collect(),
         // Without its `cwd` a relative path would resolve against the server's.
         None if Path::new(path).is_absolute() => vec![path.to_string()],
         None => Vec::new(),
@@ -828,7 +832,7 @@ fn antigravity_written_paths(
         .iter()
         .filter_map(|key| args.get(key)?.as_str())
         .filter_map(|p| match cwd {
-            Some(cwd) => Some(cwd.join(p).to_string_lossy().into_owned()),
+            Some(cwd) => under(cwd, p).map(|p| p.to_string_lossy().into_owned()),
             None if Path::new(p).is_absolute() => Some(p.to_string()),
             None => None,
         })
@@ -848,7 +852,7 @@ fn written_paths(payload: &serde_json::Map<String, Value>) -> Vec<String> {
         .filter_map(|p| p?.as_str())
         // Without its `cwd` a relative path would resolve against the server's.
         .filter_map(|p| match cwd {
-            Some(cwd) => Some(cwd.join(p).to_string_lossy().into_owned()),
+            Some(cwd) => under(cwd, p).map(|p| p.to_string_lossy().into_owned()),
             None => Path::new(p).is_absolute().then(|| p.to_string()),
         })
         .collect();
@@ -864,46 +868,8 @@ fn truncate(mut s: String, max_bytes: usize) -> String {
     s
 }
 
-/// Changes a checkout's branch, index or files.
-const MUTATING_GIT: [&str; 20] = [
-    "add",
-    "am",
-    "apply",
-    "checkout",
-    "checkout-index",
-    "cherry-pick",
-    "clean",
-    "commit",
-    "merge",
-    "mv",
-    "pull",
-    "read-tree",
-    "rebase",
-    "reset",
-    "restore",
-    "revert",
-    "rm",
-    "stash",
-    "switch",
-    "update-index",
-];
-
 const BRANCH_WRITES: [&str; 12] = [
     "-d", "-D", "-m", "-M", "-c", "-C", "-f", "--delete", "--move", "--copy", "--force", "-u",
-];
-/// The branch flags that reach past the branch a worktree has checked out.
-const SHARED_BRANCH_WRITES: [&str; 9] = [
-    "-d", "-D", "--delete", "-m", "-M", "--move", "-f", "--force", "-C",
-];
-const REMOTE_WRITES: [&str; 8] = [
-    "add",
-    "rename",
-    "remove",
-    "rm",
-    "set-url",
-    "set-head",
-    "set-branches",
-    "prune",
 ];
 const CONFIG_READS: [&str; 8] = [
     "--get",
@@ -926,7 +892,26 @@ const CONFIG_WRITES: [&str; 8] = [
     "-e",
 ];
 const CONFIG_VALUED: [&str; 6] = ["-f", "--file", "--blob", "--type", "--default", "--comment"];
-const GIT_ENV: [&str; 2] = ["GIT_DIR", "GIT_WORK_TREE"];
+// WHY: each swaps the config git reads or the binary it runs.
+const GIT_SWAPS: [&str; 4] = ["HOME", "XDG_CONFIG_HOME", "PATH", "PREFIX"];
+// WHY: git takes any unambiguous prefix of a long option, so these match by prefix.
+const GIT_PROGRAM_OPTIONS: [&str; 14] = [
+    "--output",
+    "--output-directory",
+    "--prefix",
+    "--upload-pack",
+    "--receive-pack",
+    "--exec",
+    "--exec-path",
+    "--ext-diff",
+    "--textconv",
+    "--filters",
+    "--open-files-in-pager",
+    "--config-env",
+    "--server-option",
+    "--paginate",
+];
+const GIT_CONFIG_PATHS: [&str; 2] = ["--file", "--blob"];
 const PREFIXES: [&str; 6] = ["env", "command", "exec", "nohup", "time", "builtin"];
 const DECLARES: [&str; 5] = ["export", "local", "declare", "readonly", "typeset"];
 const SHELLS: [&str; 5] = ["sh", "bash", "zsh", "dash", "ksh"];
@@ -938,9 +923,13 @@ const PATCH_HEADERS: [&str; 4] = [
 ];
 /// Under claude's 5 s hook timeout.
 const SCOPE_BUDGET: Duration = Duration::from_secs(3);
+// WHY: codex's hook has no 5 s timeout, and a slow host misses 3 s.
+const CODEX_SCOPE_BUDGET: Duration = Duration::from_secs(10);
 const UNREADABLE: &str = "The Lead's guard could not read this tool call, so it is refused.";
 /// Stands for what a word's expansion can't know; a bash string never holds a NUL.
 const UNKNOWN: char = '\0';
+// WHY: marks the glob or brace character after it, which the shell expands to names it finds.
+const WILD: char = '\u{1}';
 
 /// `hyprlayer-server lead-guard <checkout> [--codex]`: the Lead's PreToolUse hook on claude, or on
 /// codex with `--codex`. The Lead writes only in the workstream worktrees it owns and its scratch
@@ -957,7 +946,11 @@ pub async fn run_lead_guard(checkout: &str, codex: bool) -> i32 {
     let reason = match Guard::new(checkout, None, &env).refusal(&raw, codex) {
         None => None,
         Some(_) => {
-            let scope = tokio::time::timeout(SCOPE_BUDGET, crate::mcp::lead_write_scope())
+            let budget = match codex {
+                true => CODEX_SCOPE_BUDGET,
+                false => SCOPE_BUDGET,
+            };
+            let scope = tokio::time::timeout(budget, crate::mcp::lead_write_scope())
                 .await
                 .ok()
                 .flatten();
@@ -1006,6 +999,7 @@ struct Guard<'a> {
     roots: Option<Roots>,
     /// Folders where a write may name a file the guard can't know: scratch and the temp dirs.
     temp: Vec<PathBuf>,
+    scratch: Vec<PathBuf>,
     env: &'a Env,
 }
 
@@ -1019,19 +1013,41 @@ impl<'a> Guard<'a> {
                 .map(|path| resolve(&path))
                 .collect()
         };
+        let personal: Vec<PathBuf> = ["HOME", "USERPROFILE"]
+            .into_iter()
+            .filter_map(env)
+            .map(PathBuf::from)
+            .flat_map(|home| {
+                [".gitconfig", ".config/git", ".cargo", ".rustup"]
+                    .map(|part| part.split('/').fold(home.clone(), |at, p| at.join(p)))
+            })
+            .chain(env("XDG_CONFIG_HOME").map(|xdg| PathBuf::from(xdg).join("git")))
+            .chain(
+                ["CARGO_HOME", "RUSTUP_HOME"]
+                    .into_iter()
+                    .filter_map(env)
+                    .map(PathBuf::from),
+            )
+            .collect();
         let roots = scope.map(|scope| Roots {
             shared: known(scope.protected.clone())
                 .into_iter()
                 .chain([checkout.clone()])
+                .chain(known(personal))
                 .collect(),
             writable: known(scope.writable.clone()),
             memory_dir: known(vec![scope.memory_dir.clone()]).pop(),
         });
+        let scratch = scope
+            .map(|scope| scope.scratch.clone())
+            .into_iter()
+            .chain(env(LEAD_SCRATCH_ENV).map(PathBuf::from))
+            .collect();
         let temp = scope
             .map(|scope| scope.scratch.clone())
             .into_iter()
             .chain(
-                [LEAD_SCRATCH_ENV, "TMPDIR"]
+                [LEAD_SCRATCH_ENV, "TMPDIR", "TEMP", "TMP"]
                     .into_iter()
                     .filter_map(env)
                     .map(PathBuf::from),
@@ -1042,6 +1058,7 @@ impl<'a> Guard<'a> {
             checkout,
             roots,
             temp: known(temp),
+            scratch: known(scratch),
             env,
         }
     }
@@ -1058,12 +1075,17 @@ impl<'a> Guard<'a> {
             .writable
             .iter()
             .find_map(|root| path.strip_prefix(root).ok())
-            .map_or(Place::Outside, |inside| {
-                match inside.components().any(|part| part.as_os_str() == ".git") {
+            .map_or_else(
+                // WHY: a share or device path can reach the checkout under a name no root has.
+                || match remote(&path) {
+                    true => Place::Shared,
+                    false => Place::Outside,
+                },
+                |inside| match inside.components().any(|part| part.as_os_str() == ".git") {
                     true => Place::OwnedGit,
                     false => Place::Owned,
-                }
-            })
+                },
+            )
     }
 
     /// The file tools write in the Lead's own worktrees and, unless it's a patch, claude's memory.
@@ -1085,18 +1107,456 @@ impl<'a> Guard<'a> {
     /// A shell write to an expanded `target`. One the guard can't resolve is refused, unless all
     /// it lacks is a name inside a known directory under scratch or a temp dir.
     fn write_refused(&self, at: &Path, target: &str) -> bool {
-        match target.split_once(UNKNOWN) {
-            None => {
-                let path = at.join(target);
+        let msys = msys_path(target);
+        self.one_write_refused(at, target) || (msys != target && self.one_write_refused(at, &msys))
+    }
+
+    fn one_write_refused(&self, at: &Path, target: &str) -> bool {
+        let Some(split) = target.find([UNKNOWN, WILD]) else {
+            return under(at, target).is_none_or(|path| {
                 (!resolve(&path).starts_with("/dev") && self.place(&path) <= Place::OwnedGit)
                     || self.hard_linked_into_shared(&path)
+            });
+        };
+        let (known, tail) = target.split_at(split);
+        let unknown = tail.contains(UNKNOWN);
+        let component = known.rfind(is_separator).map_or(0, |end| end + 1);
+        let dir = match known.rfind(is_separator) {
+            Some(end) => under(at, &known[..=end]),
+            None => (!unknown).then(|| at.to_path_buf()),
+        };
+        dir.map(|dir| resolve(&dir))
+            .is_none_or(|dir| match unknown {
+                true => {
+                    tail.contains("..")
+                        || !self.temp.iter().any(|t| dir.starts_with(t))
+                        || self.place(&dir) <= Place::OwnedGit
+                }
+                false => self.glob_refused(&dir, &target[component..]),
+            })
+    }
+
+    fn glob_refused(&self, dir: &Path, pattern: &str) -> bool {
+        let parts: Vec<&str> = pattern
+            .split(is_separator)
+            .filter(|part| !part.is_empty() && *part != ".")
+            .collect();
+        let Some(roots) = &self.roots else {
+            return true;
+        };
+        let guarded = (roots.shared.iter().cloned())
+            .chain(roots.writable.iter().map(|root| root.join(".git")));
+        parts.contains(&"..")
+            || self.place(dir) <= Place::OwnedGit
+            || self.matches_refused(dir, &parts)
+            || guarded
+                .filter_map(|root| root.strip_prefix(dir).ok().map(Path::to_path_buf))
+                .any(|inside| {
+                    inside
+                        .components()
+                        .zip(&parts)
+                        .all(|(name, part)| glob_matches(part, &name.as_os_str().to_string_lossy()))
+                })
+    }
+
+    fn matches_refused(&self, dir: &Path, parts: &[&str]) -> bool {
+        let mut seen = 0;
+        let mut current = vec![dir.to_path_buf()];
+        for (i, part) in parts.iter().enumerate() {
+            let last = i + 1 == parts.len();
+            let mut next = Vec::new();
+            for entry in current
+                .iter()
+                .filter_map(|d| std::fs::read_dir(d).ok())
+                .flatten()
+                .flatten()
+            {
+                seen += 1;
+                if seen > TREE_LIMIT {
+                    return true;
+                }
+                if !glob_matches(part, &entry.file_name().to_string_lossy()) {
+                    continue;
+                }
+                let path = entry.path();
+                let link = std::fs::symlink_metadata(&path).is_ok_and(|m| is_link(&m));
+                if (link && !last)
+                    || (last
+                        && (self.place(&path) <= Place::OwnedGit
+                            || self.hard_linked_into_shared(&path)))
+                {
+                    return true;
+                }
+                if path.is_dir() {
+                    next.push(path);
+                }
             }
-            Some((known, tail)) => known
-                .rfind('/')
-                .map(|end| resolve(&at.join(&known[..=end])))
-                .filter(|dir| !tail.contains("..") && self.temp.iter().any(|t| dir.starts_with(t)))
-                .is_none_or(|dir| self.place(&dir) <= Place::OwnedGit),
+            current = next;
         }
+        false
+    }
+
+    fn steps_refused(&self, dir: &Path, steps: &[Step]) -> Option<String> {
+        steps.iter().find_map(|step| match step {
+            Step::Native(words) => self.native_refused(dir, words),
+            Step::Script(path) => self.script_refused(dir, path),
+            Step::Write(write) => self.ps_write_refused(dir, write),
+        })
+    }
+
+    fn native_refused(&self, dir: &Path, words: &[String]) -> Option<String> {
+        let (program, args) = words.split_first()?;
+        let extra = match program.as_str() {
+            "gh" => gh_refused(args),
+            "rg" => args
+                .iter()
+                .find(|a| a.starts_with("--pre") || a.starts_with("--hostname-bin"))
+                .map(|a| format!("`rg {a}`, which runs another program")),
+            "cargo" => self.cargo_refused(dir, args),
+            _ => None,
+        };
+        extra.or_else(|| {
+            let simple = Simple {
+                words: words.iter().map(|w| literal(w)).collect(),
+                ..Simple::default()
+            };
+            Walk::new(self, dir).simple(&simple, false)
+        })
+    }
+
+    fn cargo_refused(&self, dir: &Path, args: &[String]) -> Option<String> {
+        let instead = "run builds and tests through `run_script` or in a workstream";
+        let sub = args.iter().find(|a| !a.starts_with('-'));
+        let allowed = match sub.map(String::as_str) {
+            None => args.iter().all(|a| a == "--version" || a == "-V"),
+            Some("metadata" | "tree") => true,
+            Some("fmt") => args.iter().any(|a| a == "--check"),
+            _ => false,
+        };
+        let options = args.iter().any(|a| {
+            a == "--" || a.starts_with("--config") || a.starts_with("-Z") || a.starts_with('+')
+        });
+        if !allowed || options {
+            return Some(format!(
+                "`cargo {}`: the guard allows only `cargo metadata`, `cargo tree`, `cargo --version` \
+and `cargo fmt --check`, without --config, -Z or a toolchain, so {instead}",
+                args.join(" ")
+            ));
+        }
+        let manifests: Vec<PathBuf> = flag_values(args, &[], &["--manifest-path"])
+            .into_iter()
+            .map(|m| under(dir, m).map(|m| resolve(&m)))
+            .collect::<Option<_>>()?;
+        let checkout = resolve(&self.checkout);
+        if let Some(m) = manifests
+            .iter()
+            .find(|m| !m.starts_with(&checkout) && self.place(m) != Place::Owned)
+        {
+            return Some(format!(
+                "`--manifest-path {}`, outside the main checkout and your own worktree",
+                m.display()
+            ));
+        }
+        std::iter::once(resolve(dir))
+            .chain(manifests.iter().filter_map(|m| m.parent().map(Path::to_path_buf)))
+            .flat_map(|base| base.ancestors().map(Path::to_path_buf).collect::<Vec<_>>())
+            .filter(|anc| {
+                // WHY: before the scope is known any folder outside the checkout may be the Lead's.
+                let writable = match self.roots {
+                    None => !anc.starts_with(&checkout),
+                    Some(_) => {
+                        matches!(self.place(anc), Place::Owned | Place::OwnedGit)
+                            || self.scratch.iter().any(|root| anc.starts_with(root))
+                    }
+                };
+                writable
+                    && [
+                        [".cargo", "config"],
+                        [".cargo", "config.toml"],
+                        ["rust-toolchain", ""],
+                        ["rust-toolchain.toml", ""],
+                    ]
+                    .iter()
+                    .map(|parts| {
+                        (parts.iter())
+                            .filter(|part| !part.is_empty())
+                            .fold(anc.clone(), |at, part| at.join(part))
+                    })
+                    .any(|file| file.exists() && !self.as_in_checkout(&file))
+            })
+            .map(|anc| {
+                format!(
+                    "a cargo or toolchain config in `{}`, which can name a program to run: {instead}",
+                    anc.display()
+                )
+            })
+            .next()
+    }
+
+    fn as_in_checkout(&self, file: &Path) -> bool {
+        let file = resolve(file);
+        let twin = (self.roots.iter())
+            .flat_map(|r| r.writable.iter())
+            .find_map(|tree| file.strip_prefix(tree).ok())
+            .map(|inside| self.checkout.join(inside));
+        twin.and_then(|twin| std::fs::read(twin).ok())
+            .zip(std::fs::read(&file).ok())
+            .is_some_and(|(theirs, mine)| theirs == mine)
+    }
+
+    fn script_refused(&self, dir: &Path, path: &str) -> Option<String> {
+        let scripts = resolve(&self.checkout.join("scripts"));
+        under(dir, path)
+            .map(|p| resolve(&p))
+            .filter(|p| p.starts_with(&scripts) && p.is_file())
+            .is_none()
+            .then(|| format!("`{path}`: only the main checkout's own `scripts` run, by full path"))
+    }
+
+    fn ps_write_refused(&self, dir: &Path, write: &powershell::Write) -> Option<String> {
+        let created = |target: &str, source: Option<&str>| {
+            let name = match (Path::new(target).is_dir(), source) {
+                (true, Some(source)) => source,
+                _ => target,
+            };
+            runnable(name, self.env).then(|| {
+                format!(
+                    "`{target}`, a program cmd could run from its folder: use another extension"
+                )
+            })
+        };
+        let path = write.path.as_str();
+        let destination = write.destination.as_deref().unwrap_or("");
+        match write.verb {
+            Verb::SetContent | Verb::AddContent => self
+                .ps_target_refused(dir, path)
+                .or_else(|| created(path, None)),
+            Verb::NewItem => self
+                .ps_target_refused(dir, path)
+                .or_else(|| (!write.directory).then(|| created(path, None)).flatten()),
+            Verb::Remove => self
+                .ps_target_refused(dir, path)
+                .or_else(|| tree_refused(path, |_| false)),
+            Verb::Copy | Verb::Move => {
+                let file = into_folder(destination, path);
+                self.source_refused(path, write.verb == Verb::Move)
+                    .or_else(|| self.ps_target_refused(dir, &file))
+                    .or_else(|| created(&file, None))
+            }
+        }
+    }
+
+    fn source_refused(&self, raw: &str, moved: bool) -> Option<String> {
+        let path = PathBuf::from(raw.replace('/', "\\"));
+        let plain = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && !is_link(&m))
+            && !self.hard_linked_into_shared(&path);
+        let in_git = under_git(raw) || under_git(&resolve(&path).to_string_lossy());
+        match (
+            plain && full_drive_path(raw) && !in_git && !short_name(raw),
+            moved,
+        ) {
+            (false, _) => Some(format!(
+                "copying or moving `{raw}`: the source must be a plain file (no folder, link or \
+hard link, nothing in `.git`) named by its full path"
+            )),
+            (true, true) => self.ps_target_refused(Path::new(""), raw),
+            (true, false) => None,
+        }
+    }
+
+    fn ps_target_refused(&self, _dir: &Path, raw: &str) -> Option<String> {
+        let path = raw.replace('/', "\\");
+        if !full_drive_path(&path) {
+            return Some(format!(
+                "a write to `{raw}`, which isn't a full drive path: write `C:\\...` in full"
+            ));
+        }
+        if under_git(&path) {
+            return Some(format!("a write to `{raw}`, in a `.git`"));
+        }
+        if path[2..].contains(':') {
+            return Some(format!(
+                "a write to `{raw}`, which names a stream or provider"
+            ));
+        }
+        let odd = path[3..]
+            .split('\\')
+            .any(|part| part == "." || part == ".." || part.ends_with(['.', ' ']));
+        if odd {
+            return Some(format!(
+                "a write to `{raw}`: name each folder plainly, without `.`, `..` or a trailing dot \
+or space"
+            ));
+        }
+        if short_name(&path) {
+            return Some(format!(
+                "a write to `{raw}`: name each folder by its long name, not an 8.3 short name"
+            ));
+        }
+        let literal = PathBuf::from(&path);
+        let resolved = resolve(&literal);
+        if under_git(&resolved.to_string_lossy()) {
+            return Some(format!("a write to `{raw}`, in a `.git`"));
+        }
+        let inside = self.place(&resolved) == Place::Owned
+            || self.scratch.iter().any(|root| resolved.starts_with(root));
+        if !inside {
+            return Some(format!(
+                "a write to `{raw}`, outside the Lead's own worktrees and scratch"
+            ));
+        }
+        let linked = literal
+            .ancestors()
+            .filter_map(|a| std::fs::symlink_metadata(a).ok())
+            .any(|m| is_link(&m));
+        if linked || self.hard_linked_into_shared(&resolved) {
+            return Some(format!(
+                "a write to `{raw}`, which passes through a link, junction or hard link"
+            ));
+        }
+        None
+    }
+
+    fn known_trees(&self) -> Vec<PathBuf> {
+        let roots = (self.roots.iter()).flat_map(|r| r.shared.iter().chain(&r.writable).cloned());
+        std::iter::once(self.checkout.clone())
+            .chain(roots)
+            .collect()
+    }
+
+    fn common_git_dir(&self) -> Option<PathBuf> {
+        let dotgit = self.checkout.join(".git");
+        let meta = std::fs::symlink_metadata(&dotgit).ok()?;
+        match (meta.is_dir() && !is_link(&meta), meta.is_file()) {
+            (true, _) => Some(resolve(&dotgit)),
+            (false, true) => {
+                let own = gitfile_target(&self.checkout)?;
+                let common = std::fs::read_to_string(own.join("commondir")).ok()?;
+                Some(resolve(&own.join(common.trim())))
+            }
+            _ => None,
+        }
+    }
+
+    // WHY: git finds its repo at the first `.git` or bare layout above `dir`, so a planted one wins.
+    fn git_repo_refused(&self, dir: &Path) -> Option<String> {
+        let unknown = |what: String| {
+            Some(format!(
+                "{what}: git runs only in the main checkout and the project's worktrees"
+            ))
+        };
+        let found = dir.ancestors().find_map(|at| {
+            let layout = at.join("HEAD").is_file()
+                && (at.join("commondir").is_file()
+                    || (at.join("objects").is_dir() && at.join("refs").is_dir()));
+            match std::fs::symlink_metadata(at.join(".git")) {
+                Ok(meta) => Some((at.to_path_buf(), Some(meta))),
+                Err(_) => layout.then(|| (at.to_path_buf(), None)),
+            }
+        });
+        let Some((tree, meta)) = found else {
+            return unknown(format!("git in `{}`, which is in no repo", dir.display()));
+        };
+        let Some(meta) = meta else {
+            return unknown(format!("a git folder at `{}`", tree.display()));
+        };
+        if !self.known_trees().contains(&tree) {
+            return unknown(format!(
+                "a repo at `{}` the guard doesn't know",
+                tree.display()
+            ));
+        }
+        let Some(common) = self.common_git_dir() else {
+            return unknown("a main checkout with no readable `.git`".into());
+        };
+        let git_dir = match (tree == self.checkout, meta.is_file() && !is_link(&meta)) {
+            (true, false) => Some(common.clone()),
+            _ => gitfile_target(&tree).filter(|d| {
+                d.starts_with(common.join("worktrees")) || (tree == self.checkout && d == &common)
+            }),
+        };
+        let Some(git_dir) = git_dir else {
+            return unknown(format!(
+                "`{}`, whose `.git` doesn't lead into the main checkout's repo",
+                tree.display()
+            ));
+        };
+        [
+            common.join("config"),
+            common.join("config.worktree"),
+            git_dir.join("config.worktree"),
+        ]
+        .into_iter()
+        .filter_map(|file| std::fs::read_to_string(&file).ok().map(|text| (file, text)))
+        .find_map(|(file, text)| {
+            config_entries(&text)
+                .into_iter()
+                .find(|(key, value)| config_redirects(key, value))
+                .map(|(key, _)| {
+                    format!(
+                        "git in a repo whose `{}` sets `{key}`, which points git at another tree \
+or a program",
+                        file.display()
+                    )
+                })
+        })
+    }
+
+    fn own_branches(&self) -> Vec<String> {
+        let common = self.common_git_dir();
+        (self.roots.iter())
+            .flat_map(|r| r.writable.iter())
+            .filter_map(|tree| gitfile_target(tree))
+            .filter(|git_dir| {
+                common
+                    .as_ref()
+                    .is_some_and(|c| git_dir.starts_with(c.join("worktrees")))
+            })
+            .filter_map(|git_dir| std::fs::read_to_string(git_dir.join("HEAD")).ok())
+            .filter_map(|head| {
+                head.trim()
+                    .strip_prefix("ref: refs/heads/")
+                    .map(str::to_string)
+            })
+            .collect()
+    }
+
+    fn push_refused(&self, rest: &[String]) -> Option<String> {
+        let own = self.own_branches();
+        let branch = |r: &str| {
+            let name = r.strip_prefix("refs/heads/").unwrap_or(r);
+            own.iter().any(|b| b == name).then_some(name.to_string())
+        };
+        let plain = rest.iter().filter(|a| a.starts_with('-')).all(|a| {
+            matches!(
+                a.as_str(),
+                "-q" | "--quiet"
+                    | "-u"
+                    | "--set-upstream"
+                    | "-n"
+                    | "--dry-run"
+                    | "-v"
+                    | "--verbose"
+                    | "--porcelain"
+            )
+        });
+        let words: Vec<&str> = (rest.iter())
+            .filter(|a| !a.starts_with('-'))
+            .map(String::as_str)
+            .collect();
+        let pushed = words.split_first().is_some_and(|(remote, specs)| {
+            remote_name(remote)
+                && !specs.is_empty()
+                && specs.iter().all(|spec| {
+                    let (src, dst) = spec.split_once(':').unwrap_or((spec, spec));
+                    branch(src).is_some() && branch(src) == branch(dst)
+                })
+        });
+        (!plain || !pushed).then(|| {
+            "`git push`: the guard allows only `git push [-u] <remote> <your branch>`, pushing a \
+branch your own worktree has checked out under the same name"
+                .to_string()
+        })
     }
 
     fn refusal(&self, raw: &[u8], codex: bool) -> Option<String> {
@@ -1116,16 +1576,28 @@ impl<'a> Guard<'a> {
             "apply_patch" => {
                 let paths = text("command").map(patch_paths).unwrap_or_default();
                 let allowed = !paths.is_empty()
-                    && paths
-                        .iter()
-                        .all(|path| self.may_edit(&cwd.join(path), false));
+                    && paths.iter().all(|path| {
+                        under(&cwd, path).is_some_and(|path| self.may_edit(&path, false))
+                    });
                 (!allowed).then(|| "a patch".to_string())
             }
             "Edit" | "Write" | "NotebookEdit" => {
                 let Some(path) = text("file_path").or_else(|| text("notebook_path")) else {
                     return Some(UNREADABLE.into());
                 };
-                (!self.may_edit(&cwd.join(path), true)).then(|| "a file edit".to_string())
+                (!under(&cwd, path).is_some_and(|path| self.may_edit(&path, true)))
+                    .then(|| "a file edit".to_string())
+            }
+            "Bash" if codex && cfg!(windows) => {
+                let Some(command) = text("command") else {
+                    return Some(UNREADABLE.into());
+                };
+                match powershell::read(command) {
+                    Err(why) => Some(why),
+                    Ok(steps) => [&cwd, &self.checkout]
+                        .into_iter()
+                        .find_map(|dir| self.steps_refused(dir, &steps)),
+                }
             }
             "Bash" => {
                 let Some(command) = text("command") else {
@@ -1140,10 +1612,17 @@ impl<'a> Guard<'a> {
             }
             _ => None,
         };
+        let unscoped = match self.roots {
+            None => {
+                " The guard couldn't load the Lead's write scope from the server in time, so \
+it treated every folder as the main checkout: retry the call."
+            }
+            Some(_) => "",
+        };
         refused.map(|what| {
             format!(
                 "The Lead writes only in the workstream worktrees it owns and its scratch folder \
-(`$HYPRLAYER_LEAD_SCRATCH`). Refused {what}."
+(`$HYPRLAYER_LEAD_SCRATCH`). Refused {what}.{unscoped}"
             )
         })
     }
@@ -1188,9 +1667,20 @@ impl<'a> Guard<'a> {
         })
     }
 
-    #[cfg(not(unix))]
-    fn hard_linked_into_shared(&self, _path: &Path) -> bool {
-        false
+    #[cfg(windows)]
+    fn hard_linked_into_shared(&self, path: &Path) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        };
+
+        let Ok(file) = std::fs::File::open(resolve(path)) else {
+            return false;
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: the handle stays open for the call and `info` is a valid out pointer.
+        let read = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+        read != 0 && info.nNumberOfLinks > 1
     }
 }
 
@@ -1215,6 +1705,7 @@ struct Walk<'g> {
     pushed: Vec<PathBuf>,
     /// What the command line assigns, with `UNKNOWN` where a value can't be known.
     vars: HashMap<String, String>,
+    linked: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
 impl<'g> Walk<'g> {
@@ -1225,6 +1716,7 @@ impl<'g> Walk<'g> {
             previous: None,
             pushed: Vec::new(),
             vars: HashMap::new(),
+            linked: Default::default(),
         }
     }
 
@@ -1286,9 +1778,26 @@ impl<'g> Walk<'g> {
             return None;
         }
         let words: Vec<String> = simple.words.iter().map(|w| self.expand(w)).collect();
-        let (prefix, words) = words.split_at(program_start(&words));
-        let (program, args) = words.split_first()?;
-        let program = base_name(program);
+        let plain: Vec<String> = words.iter().map(|w| w.replace(WILD, "")).collect();
+        let start = program_start(&plain);
+        let (prefix, words) = words.split_at(start);
+        let (_, args) = words.split_first()?;
+        let program = base_name(&plain[start]);
+        let program = program.as_str();
+        let text = |args: &[String]| args.join(" ").replace(WILD, "");
+        if self.linked.get() {
+            return Some(format!(
+                "`{program}` after `ln -s` in the same call: make a link in a call of its own"
+            ));
+        }
+        let symbolic = |flag: &String| {
+            flag == "--symbolic"
+                || flag == "--symbolic-link"
+                || (flag.starts_with('-') && !flag.starts_with("--") && flag.contains('s'))
+        };
+        if matches!(program, "ln" | "cp") && args.iter().any(symbolic) {
+            self.linked.set(true);
+        }
         match program {
             "cd" | "pushd" => {
                 self.cd(program, args);
@@ -1301,9 +1810,17 @@ impl<'g> Walk<'g> {
                 None
             }
             "git" => self.git(prefix, args),
-            "eval" => self.clone().script(&shell::parse(&args.join(" "))),
-            sh if SHELLS.contains(&sh) => {
-                shell_command(args).and_then(|command| self.clone().script(&shell::parse(command)))
+            "eval" => self.clone().script(&shell::parse(&text(args))),
+            sh if SHELLS.contains(&sh) => shell_command(args).and_then(|command| {
+                self.clone()
+                    .script(&shell::parse(&command.replace(WILD, "")))
+            }),
+            "cmd" | "powershell" | "pwsh" | "wsl" | "fsutil" | "subst" | "mountvol"
+            | "diskpart" => Some(format!(
+                "`{program}`, whose commands the guard doesn't read (run them directly)"
+            )),
+            "net" if args.first().is_some_and(|a| a.eq_ignore_ascii_case("use")) => {
+                Some("`net use`".into())
             }
             "gh" if gh_checkout(args) && self.guard.place(&self.at) == Place::Shared => {
                 Some("`gh pr checkout`".into())
@@ -1355,10 +1872,11 @@ impl<'g> Walk<'g> {
         if sources.is_empty() {
             return false;
         }
+        let place = |word: &str| under_one(&self.at, word).map(|path| self.guard.place(&path));
         sources
             .iter()
-            .any(|source| self.guard.place(&self.at.join(source)) == Place::Shared)
-            && self.guard.place(&self.at.join(target)) == Place::Owned
+            .any(|source| place(source).is_none_or(|p| p == Place::Shared))
+            && place(target).is_none_or(|p| p == Place::Owned)
     }
 
     fn cd(&mut self, program: &str, args: &[String]) {
@@ -1370,7 +1888,7 @@ impl<'g> Walk<'g> {
                     .clone()
                     .unwrap_or_else(|| self.guard.checkout.clone()),
             ),
-            Some(dir) => match join(&self.at, dir) {
+            Some(dir) => match under_one(&self.at, dir) {
                 Some(path) => Some(path).filter(|d| d.is_dir()),
                 None => Some(self.guard.checkout.clone()),
             },
@@ -1387,54 +1905,70 @@ impl<'g> Walk<'g> {
     }
 
     fn git(&self, prefix: &[String], args: &[String]) -> Option<String> {
-        let mut dir = Some(self.at.clone());
-        let mut repos: Vec<String> = prefix
+        let swapped = prefix
             .iter()
-            .filter_map(|word| {
-                let (name, value) = word.split_once('=')?;
-                GIT_ENV.contains(&name).then(|| value.to_string())
-            })
-            .chain(
-                GIT_ENV
-                    .iter()
-                    .filter_map(|name| self.vars.get(*name).cloned()),
-            )
-            .collect();
+            .filter_map(|word| word.split_once('=').map(|(name, _)| name.to_string()))
+            .chain(self.vars.keys().cloned())
+            .find(|name| name.starts_with("GIT_") || GIT_SWAPS.contains(&name.as_str()));
+        if let Some(name) = swapped {
+            return Some(format!(
+                "`{name}` set for git, which changes the repo, config or program it uses"
+            ));
+        }
+        if let Some(name) = ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"]
+            .into_iter()
+            .find(|name| (self.guard.env)(name).is_some())
+        {
+            return Some(format!(
+                "git while the Lead's environment sets `{name}`, a config file the guard doesn't read"
+            ));
+        }
+        let mut dir = Some(self.at.clone());
         let mut i = 0;
         let (sub, rest) = loop {
             let arg = args.get(i)?;
-            let value = || args.get(i + 1).cloned().unwrap_or_else(|| UNKNOWN.into());
             match arg.as_str() {
                 "-C" => {
-                    dir = dir.and_then(|d| join(&d, &value()));
+                    let value = args.get(i + 1).cloned().unwrap_or_else(|| UNKNOWN.into());
+                    dir = dir.and_then(|d| under_one(&d, &value));
                     i += 2;
                 }
-                "--git-dir" | "--work-tree" => {
-                    repos.push(value());
-                    i += 2;
+                "--no-pager"
+                | "-P"
+                | "--no-optional-locks"
+                | "--literal-pathspecs"
+                | "--no-replace-objects"
+                | "--version" => i += 1,
+                flag if flag.starts_with('-') => {
+                    return Some(format!(
+                        "`git {flag}`: before the subcommand the guard allows only -C and --no-pager"
+                    ));
                 }
-                "-c" | "--namespace" | "--config-env" => i += 2,
-                flag if flag.starts_with("--git-dir=") || flag.starts_with("--work-tree=") => {
-                    repos.extend(flag.split_once('=').map(|(_, v)| v.to_string()));
-                    i += 1;
-                }
-                flag if flag.starts_with('-') => i += 1,
                 sub => break (sub, &args[i + 1..]),
             }
         };
-        let place = repos
-            .iter()
-            .map(|repo| dir.as_ref().and_then(|d| join(d, repo)))
-            .chain([dir.clone()])
-            .map(|repo| repo.map_or(Place::Shared, |repo| self.guard.place(&repo)))
-            .min()
-            .unwrap_or(Place::Shared);
-        let refused = match place {
-            Place::Shared | Place::OwnedGit => changes_checkout(sub, rest),
-            Place::Owned => changes_shared_git(sub, rest),
-            Place::Outside => false,
-        };
-        refused.then(|| format!("`git {sub}`"))
+        if sub != "version" {
+            let repo = dir.map_or_else(
+                || Some("git in a folder the guard can't resolve".to_string()),
+                |dir| self.guard.git_repo_refused(&resolve(&dir)),
+            );
+            if repo.is_some() {
+                return repo;
+            }
+        }
+        match git_kind(sub, rest) {
+            GitKind::Read => git_read_refused(sub, rest),
+            GitKind::Fetch => fetch_refused(rest),
+            GitKind::Push => self.guard.push_refused(rest),
+            GitKind::Write => Some(format!(
+                "`git {sub}`: the Lead doesn't write with git. Commit your own worktree with \
+`commit_workstream`, and leave branches, stashes and checkouts to a workstream"
+            )),
+            GitKind::Other => Some(format!(
+                "`git {sub}`, which is neither a read the guard allows nor a plain `git fetch \
+[<remote>]` or `git push <remote> <your branch>`"
+            )),
+        }
     }
 
     /// A word as bash would expand it, with `UNKNOWN` for each part the guard can't know.
@@ -1442,6 +1976,16 @@ impl<'g> Walk<'g> {
         word.parts
             .iter()
             .map(|part| match part {
+                Part::Lit {
+                    text,
+                    quoted: false,
+                } => text
+                    .chars()
+                    .flat_map(|c| match c {
+                        '*' | '?' | '[' | '{' => vec![WILD, c],
+                        c => vec![c],
+                    })
+                    .collect(),
                 Part::Lit { text, .. } => text.clone(),
                 Part::Tilde(user) if user.is_empty() => self.lookup("HOME"),
                 Part::Var(name) => self.lookup(name),
@@ -1497,20 +2041,464 @@ impl<'g> Walk<'g> {
             .or_else(|| template.and_then(|t| t.rfind('/').map(|end| t[..end].to_string())))
             .or(tmpdir)
             .unwrap_or_else(|| "/tmp".into());
-        Some(format!("{}/{UNKNOWN}", self.at.join(base).display()))
+        let dir = under(&self.at, &base)?;
+        Some(format!(
+            "{}{}{UNKNOWN}",
+            dir.display(),
+            std::path::MAIN_SEPARATOR
+        ))
     }
 }
 
-/// `dir` joined with an expanded word, `None` when part of the word is unknown.
-fn join(dir: &Path, word: &str) -> Option<PathBuf> {
-    (!word.contains(UNKNOWN)).then(|| dir.join(word))
+fn under(dir: &Path, word: &str) -> Option<PathBuf> {
+    if word.contains([UNKNOWN, WILD]) {
+        return None;
+    }
+    let path = Path::new(word);
+    match path.components().next() {
+        // WHY: Windows' join drops `dir` for `C:x`, which is relative to C:'s own current folder.
+        Some(Component::Prefix(prefix)) if !path.has_root() => (drive(prefix.kind()).is_some()
+            && drive(prefix.kind()) == dir_drive(dir))
+        .then(|| dir.join(path.components().skip(1).collect::<PathBuf>())),
+        _ => Some(dir.join(path)),
+    }
 }
 
-fn base_name(program: &str) -> &str {
-    Path::new(program)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(program)
+/// WHY: PowerShell reads `/c/x` from the current drive, MSYS as `C:\x`; a cd or git path needs one.
+fn under_one(dir: &Path, word: &str) -> Option<PathBuf> {
+    (msys_path(word) == word)
+        .then(|| under(dir, word))
+        .flatten()
+}
+
+fn drive(prefix: Prefix<'_>) -> Option<u8> {
+    match prefix {
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => Some(letter.to_ascii_uppercase()),
+        _ => None,
+    }
+}
+
+fn dir_drive(dir: &Path) -> Option<u8> {
+    match dir.components().next() {
+        Some(Component::Prefix(prefix)) => drive(prefix.kind()),
+        _ => None,
+    }
+}
+
+/// WHY: MSYS programs and Git Bash open `/c/x` and `/cygdrive/c/x` as `C:\x`.
+fn msys_path(word: &str) -> std::borrow::Cow<'_, str> {
+    let rest = (word.strip_prefix("/cygdrive/"))
+        .or_else(|| word.strip_prefix('/'))
+        .filter(|_| cfg!(windows));
+    let mut chars = rest.unwrap_or_default().chars();
+    match (rest, chars.next(), chars.next()) {
+        (Some(rest), Some(letter), None | Some('/')) if letter.is_ascii_alphabetic() => format!(
+            "{}:\\{}",
+            letter.to_ascii_uppercase(),
+            rest.get(2..).unwrap_or_default()
+        )
+        .into(),
+        _ => word.into(),
+    }
+}
+
+fn is_separator(c: char) -> bool {
+    c == '/' || (cfg!(windows) && c == '\\')
+}
+
+fn remote(path: &Path) -> bool {
+    matches!(path.components().next(), Some(Component::Prefix(prefix))
+        if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+}
+
+fn glob_matches(pattern: &str, name: &str) -> bool {
+    #[derive(Clone, Copy)]
+    enum Tok {
+        Any,
+        One,
+        Lit(char),
+    }
+    let mut toks = Vec::new();
+    let mut chars = pattern.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, chars.peek().copied()) {
+            (WILD, Some('*')) | (WILD, Some('{')) => {
+                let close = match chars.next() {
+                    Some('{') => Some('}'),
+                    _ => None,
+                };
+                if let Some(close) = close {
+                    chars.by_ref().find(|c| *c == close);
+                }
+                toks.push(Tok::Any);
+            }
+            (WILD, Some('?')) => {
+                chars.next();
+                toks.push(Tok::One);
+            }
+            (WILD, Some('[')) => {
+                chars.next();
+                chars.by_ref().find(|c| *c == ']');
+                toks.push(Tok::One);
+            }
+            (c, _) => toks.extend(c.to_lowercase().map(Tok::Lit)),
+        }
+    }
+    let name: Vec<char> = name.chars().flat_map(char::to_lowercase).collect();
+    fn matches(toks: &[Tok], name: &[char]) -> bool {
+        match toks.split_first() {
+            None => name.is_empty(),
+            Some((Tok::Any, rest)) => (0..=name.len()).any(|skip| matches(rest, &name[skip..])),
+            Some((Tok::One, rest)) => !name.is_empty() && matches(rest, &name[1..]),
+            Some((Tok::Lit(c), rest)) => name.first() == Some(c) && matches(rest, &name[1..]),
+        }
+    }
+    matches(&toks, &name)
+}
+
+const TREE_LIMIT: usize = 20_000;
+const PATHEXT: &str = ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC;.PS1";
+
+fn gitfile_target(tree: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(tree.join(".git")).ok()?;
+    let target = text.trim().strip_prefix("gitdir:")?.trim();
+    Some(resolve(&tree.join(target)))
+}
+
+fn full_drive_path(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')
+}
+
+fn under_git(raw: &str) -> bool {
+    raw.split(['\\', '/'])
+        .any(|part| part.eq_ignore_ascii_case(".git"))
+}
+
+// WHY: a short name like `DELEGA~1` reaches a folder whose long name the checks compare.
+fn short_name(raw: &str) -> bool {
+    raw.split(['\\', '/']).any(|part| {
+        part.split_once('~')
+            .is_some_and(|(_, tail)| tail.starts_with(|c: char| c.is_ascii_digit()))
+    })
+}
+
+fn into_folder(destination: &str, source: &str) -> String {
+    let name = source.rsplit(['\\', '/']).next().unwrap_or(source);
+    match Path::new(destination).is_dir() {
+        true => format!("{}\\{name}", destination.trim_end_matches(['\\', '/'])),
+        false => destination.to_string(),
+    }
+}
+
+fn literal(text: &str) -> Word {
+    Word {
+        parts: vec![Part::Lit {
+            text: text.to_string(),
+            quoted: true,
+        }],
+        text: text.to_string(),
+    }
+}
+
+#[cfg(windows)]
+fn is_link(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_link(meta: &std::fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
+}
+
+// WHY: cmd runs a program from its working folder before PATH.
+fn runnable(name: &str, env: &Env) -> bool {
+    let name = name.to_ascii_uppercase();
+    env("PATHEXT")
+        .unwrap_or_default()
+        .split(';')
+        .chain(PATHEXT.split(';'))
+        .any(|ext| !ext.is_empty() && name.ends_with(&ext.to_ascii_uppercase()))
+}
+
+fn tree_refused(raw: &str, bad: impl Fn(&str) -> bool) -> Option<String> {
+    let mut pending = vec![PathBuf::from(raw)];
+    let mut seen = 0;
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            seen += 1;
+            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
+            if seen > TREE_LIMIT || is_link(&meta) || bad(&entry.file_name().to_string_lossy()) {
+                return Some(format!(
+                    "`{raw}`, a folder holding a link, a junction, a program or too much to check"
+                ));
+            }
+            if meta.is_dir() {
+                pending.push(entry.path());
+            }
+        }
+    }
+    None
+}
+
+fn flag_names(args: &[String], valued: &str) -> Vec<String> {
+    args.iter()
+        .filter(|a| a.starts_with('-') && a.len() > 1)
+        .flat_map(|a| match a.strip_prefix("--") {
+            Some(long) => vec![format!("--{}", long.split('=').next().unwrap_or(long))],
+            None => {
+                let letters: Vec<char> = a[1..].chars().collect();
+                let end = letters
+                    .iter()
+                    .position(|c| valued.contains(*c))
+                    .map_or(letters.len(), |i| i + 1);
+                letters[..end].iter().map(|c| format!("-{c}")).collect()
+            }
+        })
+        .collect()
+}
+
+fn flag_given(args: &[String], flags: &[&str]) -> bool {
+    args.iter().any(|a| {
+        flags
+            .iter()
+            .any(|f| a == f || a.strip_prefix(f).is_some_and(|rest| rest.starts_with('=')))
+    })
+}
+
+fn flag_values<'a>(args: &'a [String], short: &[char], long: &[&str]) -> Vec<&'a str> {
+    args.iter()
+        .enumerate()
+        .filter_map(|(i, arg)| {
+            let next = || args.get(i + 1).map(String::as_str);
+            if let Some(rest) = arg.strip_prefix("--") {
+                let (name, value) = rest
+                    .split_once('=')
+                    .map_or((rest, None), |(n, v)| (n, Some(v)));
+                return long
+                    .iter()
+                    .any(|l| l.trim_start_matches('-') == name)
+                    .then(|| value.or_else(next))
+                    .flatten();
+            }
+            let cluster = arg.strip_prefix('-')?;
+            let at = cluster.find(|c| short.contains(&c))?;
+            let value = &cluster[at + 1..];
+            match value.is_empty() {
+                true => next(),
+                false => Some(value),
+            }
+        })
+        .collect()
+}
+
+fn tar_modes(args: &[String]) -> String {
+    args.iter()
+        .enumerate()
+        .filter(|(i, a)| {
+            (*i == 0 && !a.starts_with('-')) || (a.starts_with('-') && !a.starts_with("--"))
+        })
+        .map(|(_, a)| a.trim_start_matches('-').to_string())
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GitKind {
+    Read,
+    Fetch,
+    Push,
+    Write,
+    Other,
+}
+
+fn git_kind(sub: &str, rest: &[String]) -> GitKind {
+    let first = positionals(rest, &[]).first().copied();
+    match sub {
+        "status" | "log" | "diff" | "show" | "rev-parse" | "ls-files" | "ls-tree" | "grep"
+        | "blame" | "merge-base" | "cat-file" | "describe" | "rev-list" | "shortlog"
+        | "show-ref" | "for-each-ref" | "ls-remote" | "diff-tree" | "range-diff" | "name-rev"
+        | "cherry" | "count-objects" | "version" | "check-ignore" | "whatchanged" => GitKind::Read,
+        "branch" if !branch_writes(rest) => GitKind::Read,
+        "tag" if !tag_writes(rest) => GitKind::Read,
+        "config" if !config_writes(rest) => GitKind::Read,
+        "stash" if matches!(first, Some("list" | "show")) => GitKind::Read,
+        "remote" if matches!(first, None | Some("show" | "get-url")) => GitKind::Read,
+        "worktree" if first == Some("list") => GitKind::Read,
+        "reflog" if matches!(first, None | Some("show")) => GitKind::Read,
+        "fetch" => GitKind::Fetch,
+        "push" => GitKind::Push,
+        "branch" | "tag" | "config" | "stash" | "add" | "commit" | "checkout" | "switch"
+        | "restore" | "rm" | "mv" | "merge" | "rebase" | "reset" | "cherry-pick" | "revert"
+        | "pull" | "worktree" | "remote" | "update-ref" | "symbolic-ref" | "notes" | "replace" => {
+            GitKind::Write
+        }
+        _ => GitKind::Other,
+    }
+}
+
+fn git_read_refused(sub: &str, rest: &[String]) -> Option<String> {
+    let long = rest
+        .iter()
+        .filter(|a| a.starts_with("--") && a.len() > 2)
+        .map(|a| a.split('=').next().unwrap_or(a))
+        .find(|name| {
+            name.len() >= 3
+                && GIT_PROGRAM_OPTIONS
+                    .iter()
+                    .chain(match sub {
+                        "config" => &GIT_CONFIG_PATHS[..],
+                        _ => &[],
+                    })
+                    .any(|danger| danger.starts_with(*name))
+        });
+    let short = flag_names(rest, "efA").into_iter().find(|f| match sub {
+        "grep" => f == "-O",
+        "config" => f == "-f",
+        _ => f == "-o",
+    });
+    if let Some(flag) = long.map(str::to_string).or(short) {
+        return Some(format!(
+            "`git {sub} {flag}`, which writes a file or runs a program: print to the terminal \
+instead"
+        ));
+    }
+    (sub == "ls-remote")
+        .then(|| {
+            let named = positionals(rest, &["--sort"])
+                .first()
+                .is_none_or(|remote| remote_name(remote));
+            let plain = rest.iter().all(|a| {
+                !a.starts_with('-')
+                    || matches!(
+                        a.as_str(),
+                        "--heads"
+                            | "--tags"
+                            | "--refs"
+                            | "-q"
+                            | "--quiet"
+                            | "-h"
+                            | "-t"
+                            | "--branches"
+                            | "--symref"
+                            | "--get-url"
+                    )
+                    || a.starts_with("--sort=")
+            });
+            (!named || !plain).then(|| {
+                "`git ls-remote` with a URL, a path or a program option: name a configured \
+remote, as in `git ls-remote origin`"
+                    .to_string()
+            })
+        })
+        .flatten()
+}
+
+fn fetch_refused(rest: &[String]) -> Option<String> {
+    let names: Vec<&String> = rest.iter().filter(|a| !a.starts_with('-')).collect();
+    let plain = rest
+        .iter()
+        .filter(|a| a.starts_with('-'))
+        .all(|a| matches!(a.as_str(), "--prune" | "-p" | "-q" | "--quiet"));
+    (!plain || names.len() > 1 || names.iter().any(|n| !remote_name(n))).then(|| {
+        "`git fetch` with a refspec, a path or another option: the guard allows only \
+`git fetch [--prune] [-q] [<remote>]`"
+            .to_string()
+    })
+}
+
+fn remote_name(word: &str) -> bool {
+    !word.is_empty()
+        && !word.starts_with(['.', '-'])
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+fn config_entries(text: &str) -> Vec<(String, String)> {
+    let mut section = String::new();
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with(['#', ';']))
+        .filter_map(|line| match line.strip_prefix('[') {
+            Some(header) => {
+                let header = header.split(']').next().unwrap_or("");
+                let (name, sub) = header.split_once([' ', '\t']).unwrap_or((header, ""));
+                section = match sub.trim().trim_matches('"') {
+                    "" => name.to_ascii_lowercase(),
+                    sub => format!("{}.{sub}", name.to_ascii_lowercase()),
+                };
+                let inline = line.split_once(']').map_or("", |(_, rest)| rest.trim());
+                (!inline.is_empty())
+                    .then_some(inline)
+                    .and_then(|kv| entry(&section, kv))
+            }
+            None => entry(&section, line),
+        })
+        .collect()
+}
+
+fn entry(section: &str, line: &str) -> Option<(String, String)> {
+    let (key, value) = line.split_once('=').unwrap_or((line, "true"));
+    let key = key.trim().to_ascii_lowercase();
+    (!key.is_empty()).then(|| (format!("{section}.{key}"), value.trim().to_string()))
+}
+
+fn config_redirects(key: &str, value: &str) -> bool {
+    let boolean = matches!(
+        value.to_ascii_lowercase().as_str(),
+        "true" | "false" | "yes" | "no" | "on" | "off" | "1" | "0" | ""
+    );
+    match key {
+        "core.worktree" => true,
+        "core.fsmonitor" => !boolean,
+        _ => false,
+    }
+}
+
+fn gh_refused(args: &[String]) -> Option<String> {
+    let words = positionals(args, &["-R", "--repo"]);
+    let pair = (
+        words.first().copied().unwrap_or(""),
+        words.get(1).copied().unwrap_or(""),
+    );
+    let flags = flag_names(args, "bFRtsmrB");
+    let has = |names: &[&str]| names.iter().any(|n| flags.iter().any(|f| f == n));
+    let allowed = match pair {
+        ("api" | "search", _) | ("auth", "status") => true,
+        ("pr", "view" | "list" | "status" | "diff" | "checks") => true,
+        ("issue", "view" | "list" | "status") => true,
+        ("run", "view" | "list" | "watch") | ("repo", "view") => true,
+        ("release" | "workflow", "view" | "list") => true,
+        ("pr", "merge") => has(&["--squash", "-s", "--merge", "-m", "--rebase", "-r"]),
+        ("pr" | "issue", "comment") => has(&["-b", "--body", "-F", "--body-file"]),
+        _ => false,
+    };
+    (!allowed).then(|| {
+        format!(
+            "`gh {} {}`, which may prompt or write files: the guard allows gh reads, `pr merge` \
+with a method flag and comments with --body",
+            pair.0, pair.1
+        )
+    })
+}
+
+fn base_name(program: &str) -> String {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let name = match cfg!(windows) {
+        true => name.to_ascii_lowercase(),
+        false => name.to_string(),
+    };
+    [".exe", ".com"]
+        .iter()
+        .find_map(|ext| name.strip_suffix(ext))
+        .map_or_else(|| name.clone(), str::to_string)
 }
 
 /// Where the program starts, past what runs a command rather than being it: `VAR=x`,
@@ -1558,7 +2546,7 @@ fn reads_script_from_stdin(command: &Command) -> bool {
         .collect();
     let words = &words[program_start(&words)..];
     words.split_first().is_some_and(|(program, args)| {
-        SHELLS.contains(&base_name(program))
+        SHELLS.contains(&base_name(program).as_str())
             && args
                 .iter()
                 .all(|arg| arg.starts_with('-') && !is_command_flag(arg))
@@ -1608,24 +2596,6 @@ fn assignment(word: &Word) -> Option<(String, Word)> {
     ))
 }
 
-/// Writes to the project's shared `.git` beyond the branch a worktree has checked out.
-fn changes_shared_git(sub: &str, rest: &[String]) -> bool {
-    match sub {
-        "worktree" => rest.first().is_some_and(|w| w != "list"),
-        "update-ref" => true,
-        "symbolic-ref" => symbolic_ref_writes(rest),
-        "branch" => branch_writes(rest, true),
-        "config" => config_writes(rest),
-        "remote" => positionals(rest, &[])
-            .first()
-            .is_some_and(|verb| REMOTE_WRITES.contains(verb)),
-        "tag" => tag_writes(rest),
-        "stash" => true,
-        "notes" | "replace" => true,
-        _ => false,
-    }
-}
-
 fn tag_writes(rest: &[String]) -> bool {
     rest.iter().any(|arg| BRANCH_WRITES.contains(&arg.as_str()))
         || positionals(rest, &["-m", "--message", "-F", "--file"])
@@ -1637,41 +2607,25 @@ fn gh_checkout(args: &[String]) -> bool {
     args.windows(2).any(|pair| pair == ["pr", "checkout"])
 }
 
-/// Changes a checkout or the refs and config it shares.
-fn changes_checkout(sub: &str, rest: &[String]) -> bool {
-    changes_shared_git(sub, rest)
-        || match sub {
-            "branch" => branch_writes(rest, false),
-            _ => MUTATING_GIT.contains(&sub),
-        }
-}
-
-fn branch_writes(rest: &[String], shared: bool) -> bool {
-    rest.iter().any(|arg| {
-        (shared && SHARED_BRANCH_WRITES.contains(&arg.as_str()))
-            || (!shared && BRANCH_WRITES.contains(&arg.as_str()))
-    }) || positionals(
-        rest,
-        &[
-            "-u",
-            "--set-upstream-to",
-            "--format",
-            "-f",
-            "--contains",
-            "--no-contains",
-            "--merged",
-            "--no-merged",
-            "--sort",
-            "--points-at",
-        ],
-    )
-    .first()
-    .is_some_and(|_| !rest.iter().any(|arg| arg == "--list" || arg == "-l"))
-}
-
-fn symbolic_ref_writes(rest: &[String]) -> bool {
-    let deletes = rest.iter().any(|w| w == "-d" || w == "--delete");
-    deletes || positionals(rest, &["-m"]).len() >= 2
+fn branch_writes(rest: &[String]) -> bool {
+    rest.iter().any(|arg| BRANCH_WRITES.contains(&arg.as_str()))
+        || positionals(
+            rest,
+            &[
+                "-u",
+                "--set-upstream-to",
+                "--format",
+                "-f",
+                "--contains",
+                "--no-contains",
+                "--merged",
+                "--no-merged",
+                "--sort",
+                "--points-at",
+            ],
+        )
+        .first()
+        .is_some_and(|_| !rest.iter().any(|arg| arg == "--list" || arg == "-l"))
 }
 
 fn config_writes(rest: &[String]) -> bool {
@@ -1732,6 +2686,100 @@ fn shell_writes<'a>(program: &str, args: &'a [String]) -> Vec<&'a str> {
             files
         }
         "dd" => args.iter().filter_map(|a| a.strip_prefix("of=")).collect(),
+        "tar" | "bsdtar" => {
+            let modes = tar_modes(args);
+            let extract = modes.contains('x') || flag_given(args, &["--extract", "--get"]);
+            let create = modes.contains(['c', 'r', 'u'])
+                || flag_given(args, &["--create", "--append", "--update"]);
+            let dirs = flag_values(args, &['C'], &["--directory"]);
+            match (extract, create) {
+                (true, _) if dirs.is_empty() => vec!["."],
+                (true, _) => dirs,
+                (_, true) => flag_values(args, &['f'], &["--file"]),
+                _ => Vec::new(),
+            }
+        }
+        "cargo" => {
+            let sub = args
+                .iter()
+                .find(|a| !a.starts_with(['-', '+']))
+                .map(String::as_str);
+            let manifest = flag_values(args, &[], &["--manifest-path"]);
+            let workspace = match manifest.is_empty() {
+                true => vec!["."],
+                false => manifest,
+            };
+            let edits = match sub {
+                Some("fmt") => !args.iter().any(|a| a == "--check"),
+                Some("clippy") => args.iter().any(|a| a == "--fix"),
+                Some("fix" | "add" | "remove" | "rm" | "update" | "generate-lockfile") => true,
+                _ => false,
+            };
+            let made = match sub {
+                Some("new" | "init" | "vendor") => {
+                    let after = args.iter().skip_while(|a| Some(a.as_str()) != sub).skip(1);
+                    let named: Vec<&str> = after
+                        .filter(|a| !a.starts_with('-'))
+                        .map(String::as_str)
+                        .take(1)
+                        .collect();
+                    match named.is_empty() {
+                        true => vec!["."],
+                        false => named,
+                    }
+                }
+                _ => Vec::new(),
+            };
+            flag_values(
+                args,
+                &[],
+                &["--target-dir", "--root", "--out-dir", "--artifact-dir"],
+            )
+            .into_iter()
+            .chain(made)
+            .chain(workspace.into_iter().filter(|_| edits))
+            .collect()
+        }
+        "curl" => {
+            let named = args.iter().any(|a| {
+                a == "--remote-name"
+                    || a == "--remote-name-all"
+                    || (a.starts_with('-') && !a.starts_with("--") && a.contains('O'))
+            });
+            let mut out = flag_values(
+                args,
+                &['o', 'D', 'c'],
+                &[
+                    "--output",
+                    "--output-dir",
+                    "--dump-header",
+                    "--cookie-jar",
+                    "--trace",
+                    "--trace-ascii",
+                    "--stderr",
+                    "--libcurl",
+                    "--etag-save",
+                ],
+            );
+            if named {
+                out.push(".");
+            }
+            out
+        }
+        "xcopy" | "robocopy" => {
+            let paths: Vec<&str> = (args.iter())
+                .filter(|a| !a.starts_with('/'))
+                .map(String::as_str)
+                .collect();
+            let moves = (program == "robocopy")
+                && args
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case("/mov") || a.eq_ignore_ascii_case("/move"));
+            let dest = paths.get(1).copied().unwrap_or(".");
+            std::iter::once(dest)
+                .chain(paths.first().copied().filter(|_| moves))
+                .collect()
+        }
         _ => Vec::new(),
     }
 }
@@ -1743,6 +2791,10 @@ fn resolve(path: &Path) -> PathBuf {
     for part in path.components() {
         match part {
             std::path::Component::ParentDir => {
+                // WHY: unix takes `..` from where a symlink leads; Windows drops it by name first.
+                if let Some(real) = cfg!(unix).then(|| normal.canonicalize().ok()).flatten() {
+                    normal = real;
+                }
                 normal.pop();
             }
             std::path::Component::CurDir => {}
