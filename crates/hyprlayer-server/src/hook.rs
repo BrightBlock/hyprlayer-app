@@ -1361,7 +1361,7 @@ or space"
                 let Some(command) = text("command") else {
                     return Some(UNREADABLE.into());
                 };
-                match powershell::read(command, self.env) {
+                match powershell::read(command) {
                     Err(why) => Some(why),
                     Ok(steps) => [&cwd, &self.checkout]
                         .into_iter()

@@ -95,10 +95,10 @@ enum Tok {
     Merge,
 }
 
-pub(crate) fn read(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Step>, String> {
+pub(crate) fn read(text: &str) -> Result<Vec<Step>, String> {
     plain(text)?;
     let (toks, ops) = lex(text)?;
-    cmd_agrees(text, &ops, env)?;
+    cmd_agrees(text, &ops)?;
     toks.split(|tok| matches!(tok, Tok::End))
         .filter(|statement| !statement.is_empty())
         .map(statement)
@@ -137,11 +137,7 @@ fn plain(text: &str) -> Result<(), String> {
 }
 
 // WHY: `"` is cmd's only quote; each `|`, `>` or `&` cmd reads must be one PowerShell reads.
-fn cmd_agrees(
-    text: &str,
-    ops: &[usize],
-    env: &dyn Fn(&str) -> Option<String>,
-) -> Result<(), String> {
+fn cmd_agrees(text: &str, ops: &[usize]) -> Result<(), String> {
     let mut quoted = false;
     for (i, b) in text.bytes().enumerate() {
         match b {
@@ -157,10 +153,10 @@ fn cmd_agrees(
             b'%' => {
                 let name = text[i + 1..].split(['%', '"']).next().unwrap_or("");
                 let closed = text[i + 1 + name.len()..].starts_with('%');
-                if closed && !name.is_empty() && env(name).is_some() {
+                if closed && !name.is_empty() && !name.contains(' ') {
                     return refuse(
                         &format!("`%{name}%`, which cmd expands"),
-                        "write its value in place",
+                        "write the value in place",
                     );
                 }
             }
