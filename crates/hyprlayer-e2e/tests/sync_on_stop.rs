@@ -487,7 +487,7 @@ async fn sync(client: &RpcClient, project: &str) -> Result<(), String> {
         .map_err(|e| e.code)
 }
 
-async fn remedy(client: &RpcClient, project: &str) -> Option<String> {
+async fn refusal(client: &RpcClient, project: &str) -> Option<String> {
     client
         .call(Request::SyncThoughts {
             path: project.to_string(),
@@ -496,7 +496,7 @@ async fn remedy(client: &RpcClient, project: &str) -> Option<String> {
         .await
         .err()
         .filter(|e| e.code == "thoughts_unsettled")
-        .and_then(|e| e.remedy)
+        .map(|e| format!("{} {}", e.message, e.remedy.unwrap_or_default()))
 }
 
 fn bare_remote(sandbox: &Sandbox) -> PathBuf {
@@ -666,16 +666,16 @@ async fn sync_refuses_unsettled_repo() {
     std::fs::write(&plan, "# plan\n\nmy own line\n").expect("edit the plan");
     commit(&sandbox, &thoughts, "my own line");
     let stopped = !git_may_fail(&sandbox, &thoughts, &["am", &patch.to_string_lossy()]);
-    let said = remedy(&client, &project).await;
+    let said = refusal(&client, &project).await;
     let named = said
         .as_deref()
-        .is_some_and(|said| said.contains("git am --abort"));
+        .is_some_and(|said| said.contains("git am") && !said.contains('`'));
     let aborted = git_may_fail(&sandbox, &thoughts, &["am", "--abort"]);
     let synced = sync(&client, &project).await;
     j.guard(
-        "a sync refuses a stopped `git am` with its own remedy, and syncs once the user aborts it",
+        "a sync refuses a stopped `git am` by name, printing no command, and syncs once the user aborts it",
         stopped && named && aborted && synced.is_ok(),
-        json!({ "amStopped": stopped, "remedyNamesAm": named, "aborted": aborted, "synced": synced.is_ok() }),
+        json!({ "amStopped": stopped, "namesAmOnly": named, "aborted": aborted, "synced": synced.is_ok() }),
     );
 
     j.step("behind a gitfile, the user has a merge open when the app syncs");
@@ -706,6 +706,81 @@ async fn sync_refuses_unsettled_repo() {
     j.finish();
 }
 
+struct Literal {
+    ran: Vec<String>,
+    synced: bool,
+    held: bool,
+}
+
+// WHY: runs every backticked git command a refusal prints, as printed, until a sync succeeds or a
+// refusal prints none; `held` is that last refusal leaving the repo as it found it.
+async fn follow_literally(
+    sandbox: &Sandbox,
+    client: &RpcClient,
+    project: &str,
+    thoughts: &Path,
+    git_dir: &Path,
+    no_hooks: &str,
+    file: &Path,
+) -> Literal {
+    let mut ran = Vec::new();
+    for _ in 0..3 {
+        let before = snapshot(sandbox, thoughts, git_dir, file);
+        let said = match client
+            .call(Request::SyncThoughts {
+                path: project.to_string(),
+                message: None,
+            })
+            .await
+        {
+            Ok(_) => {
+                return Literal {
+                    ran,
+                    synced: true,
+                    held: false,
+                };
+            }
+            Err(e) if e.code == "thoughts_unsettled" => e.remedy.unwrap_or_default(),
+            Err(_) => break,
+        };
+        let held = snapshot(sandbox, thoughts, git_dir, file) == before;
+        let commands: Vec<String> = said
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .filter_map(|command| command.strip_prefix("git "))
+            .map(str::to_string)
+            .collect();
+        if commands.is_empty() {
+            return Literal {
+                ran,
+                synced: false,
+                held,
+            };
+        }
+        for command in commands {
+            let args: Vec<&str> = ["-c", no_hooks]
+                .into_iter()
+                .chain(command.split(' '))
+                .collect();
+            let ok = git_may_fail(sandbox, thoughts, &args);
+            ran.push(command);
+            if !ok {
+                return Literal {
+                    ran,
+                    synced: false,
+                    held: false,
+                };
+            }
+        }
+    }
+    Literal {
+        ran,
+        synced: false,
+        held: false,
+    }
+}
+
 // windows: the cut kills the sync's whole process group from a git hook with `ps` and `kill`, which
 // Git for Windows' shell cannot aim at native processes
 #[cfg(unix)]
@@ -725,7 +800,7 @@ async fn sync_refuses_cut_rebase() {
     let git_dir = behind_gitfile(&sandbox, &thoughts);
     let (sandbox, client, project) = (&sandbox, &client, project.as_str());
     let (thoughts, git_dir, remote, mate) = (&thoughts, &git_dir, &remote, &mate);
-    let flag = sandbox.root.join("cut-once");
+    let flag = sandbox.root.join("cut-at");
     let hooks = sandbox.root.join("cut-hooks");
     std::fs::create_dir_all(&hooks).expect("create the hooks dir");
     let rebase = git_dir.join("rebase-merge");
@@ -733,7 +808,7 @@ async fn sync_refuses_cut_rebase() {
     sandbox.write_script(
         &hooks.join("reference-transaction"),
         &format!(
-            "#!/bin/sh\n[ \"$1\" = committed ] && [ -f '{flag}' ] || exit 0\nn=0\n[ -f '{rebase}/done' ] && n=$(wc -l < '{rebase}/done')\n[ -f '{apply}/next' ] && n=$(( $(cat '{apply}/next') - 1 ))\n[ \"$n\" -ge 2 ] || exit 0\nrm -f '{flag}'\nkill -9 -- -$(ps -o pgid= -p $$ | tr -d ' ')\n",
+            "#!/bin/sh\n[ \"$1\" = committed ] && [ -f '{flag}' ] || exit 0\nn=0\n[ -f '{rebase}/done' ] && n=$(wc -l < '{rebase}/done')\n[ -f '{apply}/next' ] && n=$(( $(cat '{apply}/next') - 1 ))\n[ \"$n\" -ge \"$(cat '{flag}')\" ] || exit 0\nrm -f '{flag}'\nkill -9 -- -$(ps -o pgid= -p $$ | tr -d ' ')\n",
             flag = flag.display(),
             rebase = rebase.display(),
             apply = apply.display(),
@@ -746,14 +821,14 @@ async fn sync_refuses_cut_rebase() {
     let notes = thoughts.join("cut-notes");
     std::fs::create_dir_all(&notes).expect("create a dir");
     let mut round = 0;
-    let mut cut = |label: &str| {
+    let mut cut = |label: &str, count: usize, at: usize| {
         round += 1;
         let note = mate.join(format!("mate-{round}.md"));
         sandbox.git(mate, &["pull", "--quiet", "--rebase", "origin", "main"]);
         std::fs::write(&note, "a teammate's note\n").expect("write a note");
         commit(sandbox, mate, label);
         sandbox.git(mate, &["push", "--quiet", "origin", "HEAD:main"]);
-        (0..5).for_each(|i| {
+        (0..count).for_each(|i| {
             std::fs::write(
                 notes.join(format!("r{round}-{i}.md")),
                 format!("note {i}\n"),
@@ -763,8 +838,10 @@ async fn sync_refuses_cut_rebase() {
                 .expect("rewrite the log");
             commit(sandbox, thoughts, &format!("note {round}-{i}"));
         });
-        std::fs::write(&flag, "").expect("arm the cut");
-        format!("mate-{round}.md")
+        std::fs::write(&flag, at.to_string()).expect("arm the cut");
+        std::iter::once(format!("mate-{round}.md"))
+            .chain((0..count).map(move |i| format!("r{round}-{i}.md")))
+            .collect::<Vec<String>>()
     };
     let all_pushed = |names: &[String]| {
         let tree = sandbox.git(remote, &["ls-tree", "-r", "--name-only", "main"]);
@@ -772,37 +849,47 @@ async fn sync_refuses_cut_rebase() {
             .iter()
             .all(|name| tree.lines().any(|path| path.ends_with(name.as_str())))
     };
-
     let user_hooks = sandbox.root.join("user-hooks");
     std::fs::create_dir_all(&user_hooks).expect("create the user's hooks dir");
     let no_hooks = format!("core.hooksPath={}", user_hooks.to_string_lossy());
-    let follow = |said: &Option<String>| {
-        said.as_deref().is_some_and(|said| {
-            let commands: Vec<&str> = said.split('`').skip(1).step_by(2).collect();
-            !commands.is_empty()
-                && commands.iter().all(|command| {
-                    command.strip_prefix("git ").is_some_and(|args| {
-                        let args: Vec<&str> = ["-c", &no_hooks]
-                            .into_iter()
-                            .chain(args.split(' '))
-                            .collect();
-                        git_may_fail(sandbox, thoughts, &args)
-                    })
-                })
-        })
+    let user = |args: &[&str]| {
+        let args: Vec<&str> = ["-c", no_hooks.as_str()]
+            .iter()
+            .chain(args)
+            .copied()
+            .collect();
+        git_may_fail(sandbox, thoughts, &args)
     };
     let pushed_body = |path: &str, body: &str| {
         sandbox
             .git(remote, &["show", &format!("main:{path}")])
             .contains(body)
     };
+    let plan = shared.join("plan.md");
+    let literally = || {
+        follow_literally(
+            sandbox, client, project, thoughts, git_dir, &no_hooks, &plan,
+        )
+    };
+    let cut_sync = || async {
+        let first = sync(client, project).await;
+        let _ = std::fs::remove_file(&flag);
+        first.is_err()
+    };
+    let outcome = |lit: &Literal, recovered: bool, pushed: bool| {
+        let lost_nothing = match lit.synced {
+            true => pushed,
+            false => lit.held && recovered && pushed,
+        };
+        (
+            lost_nothing,
+            json!({ "ran": lit.ran, "synced": lit.synced, "refusedUntouched": lit.held, "recovered": recovered, "allPushed": pushed }),
+        )
+    };
 
     j.step("a sync is cut mid-rebase, and the user edits notes git is told to ignore before the next one");
-    let mate_note = cut("cut one");
-    let first = sync(client, project).await;
-    let _ = std::fs::remove_file(&flag);
-    let left = rebase.exists();
-    let plan = shared.join("plan.md");
+    let mut names = cut("cut one", 5, 2);
+    let cut_left = cut_sync().await && rebase.exists();
     let plan_path = sandbox.git(thoughts, &["ls-files", "--full-name", "*plan.md"]);
     let seed_path = sandbox.git(thoughts, &["ls-files", "--full-name", "*seed*"]);
     sandbox.git(
@@ -813,39 +900,43 @@ async fn sync_refuses_cut_rebase() {
     std::fs::write(&plan, "# plan\nmy reply\n").expect("edit the plan");
     std::fs::write(thoughts.join(&seed_path), "# seed\nmy aside\n").expect("edit the seed");
     std::fs::write(thoughts.join("fresh.md"), "a new note\n").expect("write a new note");
-    let said = remedy(client, project).await;
-    let followed = follow(&said);
-    let synced = sync(client, project).await;
-    let notes: Vec<String> = std::iter::once(mate_note)
-        .chain(["fresh.md".to_string()])
-        .chain((0..5).map(|i| format!("r1-{i}.md")))
-        .collect();
-    let kept = pushed_body(&plan_path, "my reply") && pushed_body(&seed_path, "my aside");
+    names.push("fresh.md".into());
+    let lit = literally().await;
+    let recovered = lit.synced
+        || (user(&["update-index", "--no-assume-unchanged", &plan_path])
+            && user(&["update-index", "--no-skip-worktree", &seed_path])
+            && user(&["stash", "push", "--quiet", "-u", "-m", "round one"])
+            && user(&["rebase", "--abort"])
+            && user(&["stash", "pop", "--quiet"])
+            && sync(client, project).await.is_ok());
+    let pushed = all_pushed(&names)
+        && pushed_body(&plan_path, "my reply")
+        && pushed_body(&seed_path, "my aside");
+    let (ok, evidence) = outcome(&lit, recovered, pushed);
     j.guard(
-        "following the refusal as printed syncs every note and both hidden edits",
-        first.is_err() && left && followed && synced.is_ok() && kept && all_pushed(&notes),
-        json!({ "cut": first.is_err() && left, "followed": followed, "synced": synced.is_ok(), "hiddenEditsPushed": kept, "allPushed": all_pushed(&notes) }),
+        "the refusal's printed commands, followed as printed, lose neither a note nor a hidden edit",
+        cut_left && ok,
+        json!({ "cut": cut_left, "after": evidence }),
     );
 
     j.step("a sync is cut mid-rebase, and a note is committed on its detached HEAD");
-    let mate_note = cut("cut two");
-    let first = sync(client, project).await;
-    let _ = std::fs::remove_file(&flag);
-    let left = rebase.exists();
+    let mut names = cut("cut two", 5, 2);
+    let cut_left = cut_sync().await && rebase.exists();
     std::fs::write(thoughts.join("kept.md"), "a note committed after the cut\n")
         .expect("write a note");
     commit(sandbox, thoughts, "a note after the cut");
-    let said = remedy(client, project).await;
-    let followed = follow(&said);
-    let synced = sync(client, project).await;
-    let notes: Vec<String> = [mate_note, "kept.md".to_string()]
-        .into_iter()
-        .chain((0..5).map(|i| format!("r2-{i}.md")))
-        .collect();
+    names.push("kept.md".into());
+    let after_cut = sandbox.git(thoughts, &["rev-parse", "HEAD"]);
+    let lit = literally().await;
+    let recovered = lit.synced
+        || (user(&["rebase", "--abort"])
+            && user(&["cherry-pick", &after_cut])
+            && sync(client, project).await.is_ok());
+    let (ok, evidence) = outcome(&lit, recovered, all_pushed(&names));
     j.guard(
-        "following the refusal as printed syncs the commit with every note",
-        first.is_err() && left && followed && synced.is_ok() && all_pushed(&notes),
-        json!({ "cut": first.is_err() && left, "followed": followed, "synced": synced.is_ok(), "allPushed": all_pushed(&notes) }),
+        "the refusal's printed commands, followed as printed, lose neither a note nor the commit",
+        cut_left && ok,
+        json!({ "cut": cut_left, "after": evidence }),
     );
 
     j.step("a sync is cut mid-rebase in a clean tree, with an older stash the user keeps");
@@ -854,57 +945,78 @@ async fn sync_refuses_cut_rebase() {
         thoughts,
         &["stash", "push", "--quiet", "-u", "-m", "old experiment"],
     );
-    let mate_note = cut("cut three");
-    let first = sync(client, project).await;
-    let _ = std::fs::remove_file(&flag);
-    let left = rebase.exists();
-    let said = remedy(client, project).await;
-    let waits = said
-        .as_deref()
-        .is_some_and(|said| said.starts_with("If a sync may still be running"));
-    let followed = follow(&said);
-    let synced = sync(client, project).await;
+    let names = cut("cut three", 5, 2);
+    let cut_left = cut_sync().await && rebase.exists();
+    let lit = literally().await;
+    let recovered =
+        lit.synced || (user(&["rebase", "--abort"]) && sync(client, project).await.is_ok());
     let stash_kept = sandbox
         .git(thoughts, &["stash", "list"])
         .contains("old experiment")
         && !thoughts.join("experiment.md").exists();
-    let notes: Vec<String> = std::iter::once(mate_note)
-        .chain((0..5).map(|i| format!("r3-{i}.md")))
-        .collect();
+    let (ok, evidence) = outcome(&lit, recovered, all_pushed(&names));
     j.guard(
-        "following the refusal as printed syncs every note and leaves the older stash alone",
-        first.is_err() && left && waits && followed && synced.is_ok() && stash_kept && all_pushed(&notes),
-        json!({ "cut": first.is_err() && left, "followed": waits && followed, "synced": synced.is_ok(), "stashKept": stash_kept, "allPushed": all_pushed(&notes) }),
+        "the refusal's printed commands, followed as printed, lose no note and leave the older stash alone",
+        cut_left && ok && stash_kept,
+        json!({ "cut": cut_left, "after": evidence, "stashKept": stash_kept }),
     );
 
-    j.step("with git's apply backend and a second branch at its tip, a sync is cut before git records its branch");
+    j.step("a sync is cut after 60 picks of a rebase of 70 notes");
+    let names = cut("cut four", 70, 60);
+    let cut_left = cut_sync().await && rebase.exists();
+    let lit = literally().await;
+    let recovered =
+        lit.synced || (user(&["rebase", "--abort"]) && sync(client, project).await.is_ok());
+    let (ok, evidence) = outcome(&lit, recovered, all_pushed(&names));
+    j.guard(
+        "past 50 picks the refusal still knows the pull's rebase, and its printed commands lose no note",
+        cut_left && ok,
+        json!({ "cut": cut_left, "after": evidence }),
+    );
+
+    j.step("with git's apply backend, a sync is cut before git records its branch");
     sandbox.git(thoughts, &["config", "rebase.backend", "apply"]);
-    let mate_note = cut("cut four");
+    let names = cut("cut five", 5, 2);
+    let cut_left = cut_sync().await && apply.exists() && !apply.join("head-name").exists();
+    let lit = literally().await;
+    let recovered = lit.synced
+        || ((!apply.exists() || user(&["am", "--abort"]))
+            && user(&["checkout", "--quiet", "main"])
+            && sync(client, project).await.is_ok());
+    let (ok, evidence) = outcome(&lit, recovered, all_pushed(&names));
+    j.guard(
+        "the apply backend's refusal, followed as printed, loses no note",
+        cut_left && ok,
+        json!({ "cut": cut_left, "after": evidence }),
+    );
+
+    j.step("with git's apply backend and a second branch at its tip, a note is committed after the cut");
+    let mut names = cut("cut six", 5, 2);
     sandbox.git(thoughts, &["-c", &no_hooks, "branch", "aside"]);
-    let first = sync(client, project).await;
-    let _ = std::fs::remove_file(&flag);
-    let left = apply.exists() && !apply.join("head-name").exists();
+    let cut_left = cut_sync().await && apply.exists() && !apply.join("head-name").exists();
     std::fs::write(
         thoughts.join("later.md"),
         "a note committed after the cut\n",
     )
     .expect("write a note");
     commit(sandbox, thoughts, "a note after the cut");
-    let said = remedy(client, project).await;
-    let followed = follow(&said);
-    sandbox.git(thoughts, &["config", "--unset", "rebase.backend"]);
-    let synced = sync(client, project).await;
+    names.push("later.md".into());
+    let after_cut = sandbox.git(thoughts, &["rev-parse", "HEAD"]);
+    let lit = literally().await;
+    let recovered = lit.synced
+        || (user(&["am", "--abort"])
+            && user(&["checkout", "--quiet", "main"])
+            && user(&["cherry-pick", &after_cut])
+            && sync(client, project).await.is_ok());
     let on_main = std::fs::read_to_string(git_dir.join("HEAD"))
         .is_ok_and(|head| head.trim() == "ref: refs/heads/main");
-    let notes: Vec<String> = [mate_note, "later.md".to_string()]
-        .into_iter()
-        .chain((0..5).map(|i| format!("r4-{i}.md")))
-        .collect();
+    let (ok, evidence) = outcome(&lit, recovered, all_pushed(&names));
     j.guard(
-        "following the refusal as printed returns to main and syncs the commit with every note",
-        first.is_err() && left && followed && synced.is_ok() && on_main && all_pushed(&notes),
-        json!({ "cut": first.is_err() && left, "followed": followed, "synced": synced.is_ok(), "onMain": on_main, "allPushed": all_pushed(&notes) }),
+        "the apply backend's refusal, followed as printed, loses neither a note nor the commit and pushes no other branch",
+        cut_left && ok && on_main && !sandbox.git(remote, &["branch", "--list", "aside"]).contains("aside"),
+        json!({ "cut": cut_left, "after": evidence, "onMain": on_main }),
     );
+    sandbox.git(thoughts, &["config", "--unset", "rebase.backend"]);
     let stopped = server.shutdown(client).await;
     assert!(stopped.status.success(), "the server stops");
     j.finish();

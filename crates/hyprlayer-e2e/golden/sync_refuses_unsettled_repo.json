@@ -39,10 +39,10 @@
           "evidence": {
             "aborted": true,
             "amStopped": true,
-            "remedyNamesAm": true,
+            "namesAmOnly": true,
             "synced": true
           },
-          "guard": "a sync refuses a stopped `git am` with its own remedy, and syncs once the user aborts it",
+          "guard": "a sync refuses a stopped `git am` by name, printing no command, and syncs once the user aborts it",
           "ok": true
         }
       ],

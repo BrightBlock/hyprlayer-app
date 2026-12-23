@@ -9,13 +9,16 @@
       "guards": [
         {
           "evidence": {
-            "allPushed": true,
-            "cut": true,
-            "followed": true,
-            "hiddenEditsPushed": true,
-            "synced": true
+            "after": {
+              "allPushed": true,
+              "ran": [],
+              "recovered": true,
+              "refusedUntouched": true,
+              "synced": false
+            },
+            "cut": true
           },
-          "guard": "following the refusal as printed syncs every note and both hidden edits",
+          "guard": "the refusal's printed commands, followed as printed, lose neither a note nor a hidden edit",
           "ok": true
         }
       ],
@@ -25,12 +28,16 @@
       "guards": [
         {
           "evidence": {
-            "allPushed": true,
-            "cut": true,
-            "followed": true,
-            "synced": true
+            "after": {
+              "allPushed": true,
+              "ran": [],
+              "recovered": true,
+              "refusedUntouched": true,
+              "synced": false
+            },
+            "cut": true
           },
-          "guard": "following the refusal as printed syncs the commit with every note",
+          "guard": "the refusal's printed commands, followed as printed, lose neither a note nor the commit",
           "ok": true
         }
       ],
@@ -40,13 +47,19 @@
       "guards": [
         {
           "evidence": {
-            "allPushed": true,
+            "after": {
+              "allPushed": true,
+              "ran": [
+                "rebase --abort"
+              ],
+              "recovered": true,
+              "refusedUntouched": false,
+              "synced": true
+            },
             "cut": true,
-            "followed": true,
-            "stashKept": true,
-            "synced": true
+            "stashKept": true
           },
-          "guard": "following the refusal as printed syncs every note and leaves the older stash alone",
+          "guard": "the refusal's printed commands, followed as printed, lose no note and leave the older stash alone",
           "ok": true
         }
       ],
@@ -56,17 +69,63 @@
       "guards": [
         {
           "evidence": {
-            "allPushed": true,
-            "cut": true,
-            "followed": true,
-            "onMain": true,
-            "synced": true
+            "after": {
+              "allPushed": true,
+              "ran": [
+                "rebase --abort"
+              ],
+              "recovered": true,
+              "refusedUntouched": false,
+              "synced": true
+            },
+            "cut": true
           },
-          "guard": "following the refusal as printed returns to main and syncs the commit with every note",
+          "guard": "past 50 picks the refusal still knows the pull's rebase, and its printed commands lose no note",
           "ok": true
         }
       ],
-      "step": "with git's apply backend and a second branch at its tip, a sync is cut before git records its branch"
+      "step": "a sync is cut after 60 picks of a rebase of 70 notes"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "after": {
+              "allPushed": true,
+              "ran": [
+                "am --abort"
+              ],
+              "recovered": true,
+              "refusedUntouched": true,
+              "synced": false
+            },
+            "cut": true
+          },
+          "guard": "the apply backend's refusal, followed as printed, loses no note",
+          "ok": true
+        }
+      ],
+      "step": "with git's apply backend, a sync is cut before git records its branch"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "after": {
+              "allPushed": true,
+              "ran": [],
+              "recovered": true,
+              "refusedUntouched": true,
+              "synced": false
+            },
+            "cut": true,
+            "onMain": true
+          },
+          "guard": "the apply backend's refusal, followed as printed, loses neither a note nor the commit and pushes no other branch",
+          "ok": true
+        }
+      ],
+      "step": "with git's apply backend and a second branch at its tip, a note is committed after the cut"
     }
   ]
 }
