@@ -879,9 +879,14 @@ async fn sync_refuses_cut_rebase() {
     let names = said
         .as_deref()
         .is_some_and(|said| said.contains("git am --abort") && said.contains("git checkout main"));
-    let undone = ["am --abort", "checkout --quiet main"]
-        .iter()
-        .all(|step| git_may_fail(sandbox, thoughts, &step.split(' ').collect::<Vec<_>>()));
+    let am_aborted = git_may_fail(sandbox, thoughts, &["am", "--abort"]);
+    let detached = remedy(client, project).await;
+    let checked_out = git_may_fail(sandbox, thoughts, &["checkout", "--quiet", "main"]);
+    let undone = am_aborted
+        && detached
+            .as_deref()
+            .is_some_and(|said| said.contains("git checkout main"))
+        && checked_out;
     sandbox.git(thoughts, &["config", "--unset", "rebase.backend"]);
     let synced = sync(client, project).await;
     let notes: Vec<String> = std::iter::once(mate_note)

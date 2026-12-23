@@ -71,7 +71,7 @@ the profile lock frees; every other config sets both `TRUE`:
 | Constant | When `TRUE` | Where the code does it |
 |---|---|---|
 | `FreesLockFirst` | A stopped server frees the profile lock while a git it started in a worktree still runs, so the next server can serve before that git ends. | `Runtime::release_profile`, then `process::finish_runs` (server lib.rs `serve`); `git_in` keeps local writes to their own timeout. |
-| `WaitsForOlderRuns` | A run in a repo (a local git write or fetch, a Setup or Archive script, a thoughts sync) waits before it starts while an older server holds a run there, up to 30 min per older holder, longer than any run's timeout. | `Exec::in_repo` (`git_in`, `run_lifecycle`, the sync), which holds `<app data>/.runs/<repo>/<server start seq>-<pid>.lock` for the run's life (`process/holds.rs`; the seq comes from `.runs/starts`, not the clock); a waiting run is dropped with its request at a stop. |
+| `WaitsForOlderRuns` | A run in a repo (a local git write or fetch, a Setup or Archive script, a thoughts sync) waits before it starts while an older server holds a run there, up to 30 min per older holder, longer than any run's timeout. | `Exec::in_repo` (`git_in`, `run_lifecycle`, the sync), which holds `<app data>/.runs/<repo>/<server start seq>-<pid>.lock` for the run's life (`process/holds.rs`; the seq comes from `.runs/starts`, not the clock); a waiting run is dropped with its request at a stop. A thoughts sync also holds `<thoughts git dir>/hyprlayer-sync.lock` from its state check to its CLI's end, which orders installs with their own app data; the model leaves that lock out. |
 
 ## The rules
 

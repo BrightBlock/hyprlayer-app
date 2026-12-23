@@ -29,6 +29,7 @@ enum Unsettled {
     Revert,
     Bisect,
     Conflicts,
+    Detached { branch: Option<String> },
 }
 
 impl Unsettled {
@@ -47,6 +48,7 @@ impl Unsettled {
             Unsettled::Revert => "in the middle of a revert",
             Unsettled::Bisect => "in the middle of a bisect",
             Unsettled::Conflicts => "holding unresolved conflicts",
+            Unsettled::Detached { .. } => "not on a branch",
         }
     }
 
@@ -76,6 +78,10 @@ impl Unsettled {
             }
             Unsettled::Bisect => "End it there (`git bisect reset`), then sync again.".into(),
             Unsettled::Conflicts => "Resolve them there and commit, then sync again.".into(),
+            Unsettled::Detached { branch } => format!(
+                "Keep any commits there (`git branch kept`), check out your branch (`git checkout {}`) and merge them (`git merge kept`), then sync again.",
+                branch.as_deref().unwrap_or("<your branch>")
+            ),
         }
     }
 }
@@ -121,7 +127,8 @@ impl SyncGuard {
         let unmerged = !self.git(&["ls-files", "-u"]).await?.trim().is_empty();
         let found = if has("rebase-merge") {
             let stopped = has("rebase-merge/stopped-sha") || has("REBASE_HEAD") || unmerged;
-            Some(match !stopped && self.started_by_pull().await {
+            let picking = has("rebase-merge/done");
+            Some(match !stopped && picking && self.started_by_pull().await {
                 true => Unsettled::CutPull,
                 false => Unsettled::Rebase,
             })
@@ -145,11 +152,18 @@ impl SyncGuard {
             .map(|(_, found)| found)
             .or(unmerged.then_some(Unsettled::Conflicts))
         };
-        Ok(found)
+        let detached = std::fs::read_to_string(self.git_dir.join("HEAD"))
+            .is_ok_and(|head| !head.starts_with("ref:"));
+        Ok(match found {
+            None if detached => Some(Unsettled::Detached {
+                branch: self.branch_at_orig_head().await,
+            }),
+            found => found,
+        })
     }
 
     // WHY: picks the remedy only; a pull's rebase cut between picks loses the cut one to `--continue`.
-    // A start older than this rebase's `onto` is an earlier one's, as while its todo is still open.
+    // A start older than this rebase's `onto` is an earlier one's.
     async fn started_by_pull(&self) -> bool {
         let began = std::fs::metadata(self.git_dir.join("rebase-merge/onto"))
             .and_then(|meta| meta.modified())
