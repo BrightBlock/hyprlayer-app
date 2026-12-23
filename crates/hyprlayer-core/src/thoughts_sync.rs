@@ -163,10 +163,10 @@ impl Unsettled {
             Unsettled::Rebase {
                 cut, picked, resets, ..
             } => format!(
-                "Aborting it resets uncommitted edits{}, can overwrite or delete ignored and filtered files, and drops any commit made since it started, by git or any other tool.{} {SETTLE}",
+                "Aborting it resets uncommitted edits, can overwrite or delete ignored and filtered files, and drops any commit made since it started, by git or any other tool.{}{} {SETTLE}",
                 match resets.is_empty() {
                     true => String::new(),
-                    false => format!(", here {}", resets.join("; ")),
+                    false => format!(" Here it would reset {}.", resets.join("; ")),
                 },
                 match (cut, picked) {
                     (true, _) => " Continuing it can drop the commit the cut stopped in.",
