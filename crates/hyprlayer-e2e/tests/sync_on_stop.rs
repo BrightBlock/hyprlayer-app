@@ -620,12 +620,12 @@ async fn sync_refuses_unsettled_repo() {
     std::fs::write(&plan, resolution).expect("resolve the conflict");
     let git_dir = PathBuf::from(sandbox.git(&shared, &["rev-parse", "--absolute-git-dir"]));
     let before = snapshot(&sandbox, &thoughts, &git_dir, &plan);
-    let refused = sync(&client, &project).await;
+    let refused = refusal(&client, &project).await;
     let after = snapshot(&sandbox, &thoughts, &git_dir, &plan);
     j.guard(
         "a sync refuses a rebase the user is resolving, and leaves their resolution as it was",
-        stopped && unsettled(&refused) && before == after,
-        json!({ "userStopped": stopped, "refused": unsettled(&refused), "untouched": before == after }),
+        stopped && refused.as_deref().is_some_and(|said| !said.contains('`')) && before == after,
+        json!({ "userStopped": stopped, "refused": refused.as_deref().is_some_and(|said| !said.contains('`')), "untouched": before == after }),
     );
 
     j.step("the user finishes their rebase, and the app syncs it");
@@ -690,15 +690,32 @@ async fn sync_refuses_unsettled_repo() {
     );
     let merging = git_dir.join("MERGE_HEAD").exists();
     let before = snapshot(&sandbox, &thoughts, &git_dir, &plan);
-    let refused = sync(&client, &project).await;
+    let refused = refusal(&client, &project).await;
     let after = snapshot(&sandbox, &thoughts, &git_dir, &plan);
     let still_merging = git_dir.join("MERGE_HEAD").exists();
     sandbox.git(&thoughts, &["merge", "--abort"]);
     sandbox.git(&thoughts, &["branch", "--quiet", "-D", "side"]);
     j.guard(
         "behind a gitfile, a sync refuses a merge the user has open and leaves it as it was",
-        merging && unsettled(&refused) && before == after && still_merging,
-        json!({ "merging": merging, "refused": unsettled(&refused), "untouched": before == after && still_merging }),
+        merging && refused.as_deref().is_some_and(|said| !said.contains('`')) && before == after && still_merging,
+        json!({ "merging": merging, "refused": refused.as_deref().is_some_and(|said| !said.contains('`')), "untouched": before == after && still_merging }),
+    );
+
+    j.step("behind a gitfile, git left its index lock when the app syncs");
+    let lock = git_dir.join("index.lock");
+    std::fs::write(&lock, "").expect("leave an index lock");
+    let before = snapshot(&sandbox, &thoughts, &git_dir, &plan);
+    let said = refusal(&client, &project).await;
+    let after = snapshot(&sandbox, &thoughts, &git_dir, &plan);
+    let named = said.as_deref().is_some_and(|said| {
+        said.contains("thoughts-git") && said.contains("index.lock") && !said.contains('`')
+    });
+    std::fs::remove_file(&lock).expect("delete the index lock");
+    let synced = sync(&client, &project).await;
+    j.guard(
+        "a sync refuses a left index lock by its path, printing no command, and syncs once the user deletes it",
+        named && before == after && synced.is_ok(),
+        json!({ "namesLock": named, "untouched": before == after, "synced": synced.is_ok() }),
     );
 
     let stopped = server.shutdown(&client).await;

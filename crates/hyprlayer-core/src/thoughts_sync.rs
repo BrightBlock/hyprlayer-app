@@ -98,8 +98,7 @@ impl Unsettled {
                 of_branch(branch)
             ),
             Unsettled::CutApply(_) => {
-                "in the middle of a pull's rebase that stopped before git recorded its branch"
-                    .into()
+                "in the middle of a rebase that stopped before git recorded its branch".into()
             }
             Unsettled::Am => "in the middle of a git am".into(),
             Unsettled::Merge => "in the middle of a merge".into(),

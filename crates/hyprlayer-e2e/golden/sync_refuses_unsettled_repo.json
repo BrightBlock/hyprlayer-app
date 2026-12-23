@@ -61,6 +61,20 @@
         }
       ],
       "step": "behind a gitfile, the user has a merge open when the app syncs"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "namesLock": true,
+            "synced": true,
+            "untouched": true
+          },
+          "guard": "a sync refuses a left index lock by its path, printing no command, and syncs once the user deletes it",
+          "ok": true
+        }
+      ],
+      "step": "behind a gitfile, git left its index lock when the app syncs"
     }
   ]
 }
