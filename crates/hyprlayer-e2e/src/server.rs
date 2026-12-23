@@ -225,14 +225,14 @@ fn tail(log: &Path) -> String {
 /// app-server, a claude stand-in) leads a process group of its own, so a server that was killed
 /// or dropped leaves it behind. Panics when something survives the SIGKILL, so a scenario cannot
 /// leave a process behind unnoticed.
-pub(crate) fn reap_sandbox(roots: &[String]) {
+pub(crate) fn reap_sandbox(roots: &[String], profiles: &[PathBuf]) {
     #[cfg(windows)]
     let ended = sandbox_job::end(roots);
     #[cfg(not(windows))]
     let ended = Vec::new();
     let left: Vec<_> = ended
         .into_iter()
-        .chain(reap(roots, survivors(roots)))
+        .chain(reap(roots, profiles, survivors(roots, profiles)))
         .collect();
     if !left.is_empty() && !std::thread::panicking() {
         panic!("the scenario left live processes after teardown: {left:?}");
@@ -241,12 +241,18 @@ pub(crate) fn reap_sandbox(roots: &[String]) {
 
 /// `(pid, command)` of every process whose command line names a sandbox root, plus the
 /// descendants of those. This test process is never among them.
-fn survivors(roots: &[String]) -> Vec<(u32, String)> {
+fn survivors(roots: &[String], profiles: &[PathBuf]) -> Vec<(u32, String)> {
     let table = process_table();
     let named = |command: &str| roots.iter().any(|root| command.contains(root.as_str()));
+    // WHY: a killed server's runs are reparented and their command lines name no sandbox path.
+    let marked: Vec<u32> = profiles
+        .iter()
+        .flat_map(|profile| hyprlayer_core::process::recorded_runs(profile))
+        .map(|(pid, _)| pid)
+        .collect();
     let mut found: Vec<u32> = table
         .iter()
-        .filter(|(_, _, command)| named(command))
+        .filter(|(pid, _, command)| named(command) || marked.contains(pid))
         .map(|(pid, _, _)| *pid)
         .collect();
     let mut grown = true;
@@ -293,7 +299,7 @@ fn process_table() -> Vec<(u32, u32, String)> {
 /// SIGKILLs `doomed` (each one's group too, as the harnesses lead their own) and waits for
 /// them to go; returns whoever is still alive.
 #[cfg(unix)]
-fn reap(roots: &[String], doomed: Vec<(u32, String)>) -> Vec<(u32, String)> {
+fn reap(roots: &[String], profiles: &[PathBuf], doomed: Vec<(u32, String)>) -> Vec<(u32, String)> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         for (pid, _) in &doomed {
@@ -303,7 +309,7 @@ fn reap(roots: &[String], doomed: Vec<(u32, String)>) -> Vec<(u32, String)> {
             }
         }
         std::thread::sleep(Duration::from_millis(50));
-        let alive: Vec<_> = survivors(roots)
+        let alive: Vec<_> = survivors(roots, profiles)
             .into_iter()
             .chain(
                 doomed
@@ -321,7 +327,7 @@ fn reap(roots: &[String], doomed: Vec<(u32, String)>) -> Vec<(u32, String)> {
 }
 
 #[cfg(not(unix))]
-fn reap(_: &[String], _: Vec<(u32, String)>) -> Vec<(u32, String)> {
+fn reap(_: &[String], _: &[PathBuf], _: Vec<(u32, String)>) -> Vec<(u32, String)> {
     Vec::new()
 }
 

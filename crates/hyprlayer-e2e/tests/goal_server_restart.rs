@@ -181,14 +181,17 @@ async fn goal_server_restart() {
     j.step("a crash mid-check re-runs the checks");
     let s3 = new_session(&mut j, &client, &sandbox, &ws, "$S3", &[]).await;
     let runs = controls.join("mid-check-runs.log");
+    let crashed_check = controls.join("crashed-check.pid");
     let check = match cfg!(windows) {
         true => format!(
-            "Add-Content -LiteralPath {0} run; if (@(Get-Content -LiteralPath {0}).Count -le 1) {{ Start-Sleep -Seconds 20 }}",
-            quote(&runs)
+            "Add-Content -LiteralPath {0} run; if (@(Get-Content -LiteralPath {0}).Count -le 1) {{ Set-Content -LiteralPath {1} $PID; Start-Sleep -Seconds 60 }}",
+            quote(&runs),
+            quote(&crashed_check)
         ),
         false => format!(
-            r#"echo run >> {0}; [ "$(wc -l < {0})" -gt 1 ] || sleep 20; true"#,
-            quote(&runs)
+            r#"echo run >> {0}; [ "$(wc -l < {0})" -gt 1 ] || {{ echo $$ > {1}; sleep 60; }}; true"#,
+            quote(&runs),
+            quote(&crashed_check)
         ),
     };
     let g3 = start(
@@ -199,14 +202,29 @@ async fn goal_server_restart() {
         "$G3",
     )
     .await;
-    let checking = eventually(IO, || lines(&runs) == 1).await;
+    let checking = eventually(IO, || alive(&read_file(&crashed_check))).await;
+    let shell = read_file(&crashed_check);
     let gone = server.crash().await;
     j.guard(
         "the server dies while the check runs",
         checking && gone,
         json!({ "checking": checking, "gone": gone }),
     );
+    let decoy = unrelated_session(&controls, &sandbox.app_data);
     (server, client) = boot(&mut j, &sandbox, None).await;
+    let ended = eventually(Duration::from_secs(5), || !alive(&shell)).await;
+    j.guard(
+        "the check the crashed server ran is ended within 5 s of the restart",
+        ended,
+        json!({ "ended": ended }),
+    );
+    let decoy_alive = hyprlayer_e2e::shell::alive(decoy);
+    hyprlayer_e2e::shell::force_kill(decoy);
+    j.guard(
+        "a session whose leader is gone is left running though a copied run record names it",
+        decoy_alive,
+        json!({ "decoyAlive": decoy_alive }),
+    );
     let done = wait_ended(&client, &g3.id).await;
     j.guard(
         "the check runs again and the iteration is not re-sent",
@@ -569,6 +587,46 @@ fn goal_texts(log: &[SessionLogEntry]) -> Vec<String> {
 
 fn note_of(detail: &GoalDetail, index: usize) -> Option<GoalIterationNote> {
     detail.iterations.get(index).and_then(|i| i.note)
+}
+
+// windows: no run is recorded there, since a run's job ends with its server
+#[cfg(unix)]
+fn unrelated_session(controls: &Path, profile: &Path) -> u32 {
+    use std::os::unix::process::CommandExt;
+    let sleeper = controls.join("decoy.pid");
+    let mut leader = std::process::Command::new("/bin/sh");
+    leader.arg("-c").arg(format!(
+        "sleep 120 >/dev/null 2>&1 & echo $! > {}",
+        quote(&sleeper)
+    ));
+    // SAFETY: setsid is async-signal-safe and touches no parent state.
+    unsafe {
+        leader.pre_exec(|| match libc::setsid() {
+            -1 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        });
+    }
+    let mut leader = leader.spawn().expect("start the decoy session");
+    let sid = leader.id();
+    leader.wait().expect("the decoy's leader exits");
+    let runs = profile.join(".exec-runs");
+    let record = std::fs::read_dir(&runs)
+        .expect("the crashed server's run records")
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "run"))
+        .expect("the crashed check's run record");
+    std::fs::copy(&record, runs.join(format!("{sid}.run"))).expect("copy the run record");
+    read_file(&sleeper).parse().expect("the decoy's pid")
+}
+
+#[cfg(windows)]
+fn unrelated_session(_controls: &Path, _profile: &Path) -> u32 {
+    std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", "Start-Sleep -Seconds 120"])
+        .spawn()
+        .expect("start the decoy")
+        .id()
 }
 
 fn read_file(path: &Path) -> String {

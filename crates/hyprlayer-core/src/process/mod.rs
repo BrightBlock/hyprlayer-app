@@ -8,6 +8,7 @@ mod holds;
 pub mod job;
 pub mod login_shell;
 pub mod orphan;
+mod sessions;
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -24,6 +25,8 @@ use crate::error::{CoreError, Result};
 pub use executable::{copy_executable, write_executable};
 pub use finish::{begin_stop, end_runs, finish_runs};
 pub use holds::{RepoTurn, repo_holds, repo_turn};
+use sessions::{Fate, RunRecord};
+pub use sessions::{record_runs, recorded_runs};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 const BOUNDED_READ_CHUNK: usize = 8 * 1024;
@@ -50,6 +53,8 @@ pub struct Exec {
     holding: Option<Arc<dyn RunHold>>,
     repo: Option<PathBuf>,
     writing: Option<Writing>,
+    fate: Fate,
+    stderr_discarded: bool,
 }
 
 type Writing = Arc<dyn Fn() -> bool + Send + Sync>;
@@ -80,6 +85,8 @@ impl Exec {
             holding: None,
             repo: None,
             writing: None,
+            fate: Fate::Ends,
+            stderr_discarded: false,
         }
     }
 
@@ -164,6 +171,33 @@ impl Exec {
         self
     }
 
+    // WHY: a run's output is read to EOF, and a helper the program leaves running can hold stderr
+    // open long after it exits.
+    pub fn discard_stderr(mut self) -> Self {
+        self.stderr_discarded = true;
+        self
+    }
+
+    // WHY: the next sync waits for a sync a killed server left (`hyprlayer-sync.pid`), so the next
+    // server's sweep leaves it running instead of cutting it mid-rebase.
+    pub fn kept_past_server(mut self) -> Self {
+        self.fate = Fate::Kept;
+        self
+    }
+
+    // WHY: a probe talks over stdin and stdout, and dropping it mid-exchange must end what its
+    // harness started, not the harness alone.
+    pub fn spawn_interactive(&self) -> Result<Interactive> {
+        let mut child = self.spawn_child(Mode::Interactive)?;
+        let group = GroupGuard::new(&child, self.fate)?;
+        Ok(Interactive {
+            stdin: child.stdin.take(),
+            stdout: child.stdout.take(),
+            group,
+            child,
+        })
+    }
+
     pub async fn run(self) -> Result<ExecOutput> {
         let output = self.run_unchecked().await?;
         if output.exit_code == Some(0) {
@@ -219,8 +253,8 @@ impl Exec {
             });
         }
 
-        let mut child = self.spawn_child(true)?;
-        let mut group = GroupGuard::new(&child)?;
+        let mut child = self.spawn_child(Mode::Unfed)?;
+        let mut group = GroupGuard::new(&child, self.fate)?;
         let mut pipes = Pipes::new(&mut child, ring_bytes);
         let deadline = tokio::time::sleep(self.timeout);
         tokio::pin!(deadline);
@@ -301,16 +335,18 @@ impl Exec {
     // WHY: every run leads its own session (a job on Windows), which dies with it on a timeout or a
     // dropped future: `kill_on_drop` reaches the child alone, so a `git` under `hyprlayer` outlived it.
     // A session, not a group: an interactive login shell in a background group stops on SIGTTIN.
-    fn spawn_child(&self, bounded: bool) -> Result<tokio::process::Child> {
+    fn spawn_child(&self, mode: Mode) -> Result<tokio::process::Child> {
         let mut cmd = tokio::process::Command::new(&self.program);
         cmd.args(&self.args)
-            .stdin(if self.stdin.is_some() && !bounded {
-                Stdio::piped()
-            } else {
-                Stdio::null()
+            .stdin(match mode {
+                Mode::Interactive | Mode::Fed => Stdio::piped(),
+                Mode::Unfed => Stdio::null(),
             })
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(match (mode, self.stderr_discarded) {
+                (Mode::Interactive, _) | (_, true) => Stdio::null(),
+                (Mode::Fed | Mode::Unfed, false) => Stdio::piped(),
+            })
             .kill_on_drop(true);
 
         if let Some(cwd) = &self.cwd {
@@ -359,8 +395,11 @@ impl Exec {
             holds::outwait_older(repo, &self.describe()).await;
         }
         let started = Instant::now();
-        let mut child = self.spawn_child(false)?;
-        let group = GroupGuard::new(&child)?;
+        let mut child = self.spawn_child(match self.stdin {
+            Some(_) => Mode::Fed,
+            None => Mode::Unfed,
+        })?;
+        let group = GroupGuard::new(&child, self.fate)?;
         if let (Some(hold), Some(pid)) = (&self.holding, child.id()) {
             hold.spawned(pid);
         }
@@ -368,7 +407,7 @@ impl Exec {
         let run = Run {
             program: program_name(&self.program_display()),
             stdout: child.stdout.take().expect("stdout piped"),
-            stderr: child.stderr.take().expect("stderr piped"),
+            stderr: child.stderr.take(),
             stdin: child.stdin.take().zip(self.stdin.clone()),
             child,
             group,
@@ -447,6 +486,37 @@ pub async fn lock_exclusive(
     }
 }
 
+#[derive(Clone, Copy)]
+enum Mode {
+    Interactive,
+    Fed,
+    Unfed,
+}
+
+pub struct Interactive {
+    group: GroupGuard,
+    child: tokio::process::Child,
+    stdin: Option<tokio::process::ChildStdin>,
+    stdout: Option<tokio::process::ChildStdout>,
+}
+
+impl Interactive {
+    pub fn take_stdin(&mut self) -> Option<tokio::process::ChildStdin> {
+        self.stdin.take()
+    }
+
+    pub fn take_stdout(&mut self) -> Option<tokio::process::ChildStdout> {
+        self.stdout.take()
+    }
+
+    pub async fn end(mut self) {
+        self.group.kill();
+        let _ = self.child.start_kill();
+        let _ = tokio::time::timeout(BOUNDED_REAP, self.child.wait()).await;
+        self.group.disarm();
+    }
+}
+
 #[derive(Debug)]
 pub struct BoundedOutput {
     pub tail: String,
@@ -485,7 +555,7 @@ struct Run {
     child: tokio::process::Child,
     group: GroupGuard,
     stdout: tokio::process::ChildStdout,
-    stderr: tokio::process::ChildStderr,
+    stderr: Option<tokio::process::ChildStderr>,
     stdin: Option<(tokio::process::ChildStdin, Vec<u8>)>,
     deadline: tokio::time::Instant,
     window: Option<Duration>,
@@ -525,9 +595,15 @@ impl Run {
                     }
                     Ok::<(), std::io::Error>(())
                 };
+                let read_err = async {
+                    match stderr.as_mut() {
+                        Some(pipe) => pipe.read_to_end(&mut err).await.map(drop),
+                        None => Ok(()),
+                    }
+                };
                 let (out_res, err_res, in_res, status) = tokio::join!(
                     stdout.read_to_end(&mut out),
-                    stderr.read_to_end(&mut err),
+                    read_err,
                     write_stdin,
                     child.wait(),
                 );
@@ -579,9 +655,10 @@ impl Run {
     }
 }
 
-// WHY: `kill_on_drop` reaches only the child. On Windows the tree is a job object that is terminated,
-// not kill-on-close, so a disarmed guard leaves a finished run's processes alone as on Unix.
+// WHY: `kill_on_drop` reaches only the child. On Windows the tree is a kill-on-close job, so it ends
+// with a killed server, and a disarmed guard clears that first to leave a finished run's processes alone.
 struct GroupGuard {
+    record: RunRecord,
     #[cfg(unix)]
     pgid: Option<u32>,
     #[cfg(windows)]
@@ -589,14 +666,22 @@ struct GroupGuard {
 }
 
 impl GroupGuard {
-    fn new(child: &tokio::process::Child) -> Result<Self> {
+    fn new(child: &tokio::process::Child, fate: Fate) -> Result<Self> {
+        let record = RunRecord::new(child.id(), fate);
         #[cfg(unix)]
         {
-            Ok(Self { pgid: child.id() })
+            Ok(Self {
+                record,
+                pgid: child.id(),
+            })
         }
         #[cfg(windows)]
         {
-            let job = job::JobObject::without_limits()
+            let job = match fate {
+                Fate::Ends => job::JobObject::kill_on_close(),
+                Fate::Kept => job::JobObject::without_limits(),
+            };
+            let job = job
                 .and_then(|job| job.adopt(child).map(|()| job))
                 .inspect_err(|e| tracing::warn!("a stopped run's descendants may outlive it: {e}"))
                 .ok();
@@ -605,7 +690,7 @@ impl GroupGuard {
                 .ok_or_else(|| std::io::Error::other("child already reaped"))
                 .and_then(job::resume_process);
             match resumed {
-                Ok(()) => Ok(Self { job }),
+                Ok(()) => Ok(Self { record, job }),
                 Err(e) => {
                     if let Some(job) = &job {
                         job.terminate();
@@ -616,8 +701,8 @@ impl GroupGuard {
         }
         #[cfg(not(any(unix, windows)))]
         {
-            let _ = child;
-            Ok(Self {})
+            let _ = fate;
+            Ok(Self { record })
         }
     }
 
@@ -652,13 +737,14 @@ impl GroupGuard {
     }
 
     fn disarm(&mut self) {
+        self.record.release();
         #[cfg(unix)]
         {
             self.pgid = None;
         }
         #[cfg(windows)]
-        {
-            self.job = None;
+        if let Some(job) = self.job.take() {
+            job.keep_on_close();
         }
     }
 }
@@ -682,6 +768,7 @@ fn exited_unreaped(pid: u32) -> bool {
 impl Drop for GroupGuard {
     fn drop(&mut self) {
         self.kill();
+        self.record.release();
     }
 }
 
@@ -726,7 +813,7 @@ impl Pipes {
     fn new(child: &mut tokio::process::Child, ring_bytes: usize) -> Self {
         Self {
             stdout: Some(child.stdout.take().expect("stdout piped")),
-            stderr: Some(child.stderr.take().expect("stderr piped")),
+            stderr: child.stderr.take(),
             out_chunk: vec![0; BOUNDED_READ_CHUNK],
             err_chunk: vec![0; BOUNDED_READ_CHUNK],
             ring: Ring {

@@ -220,6 +220,7 @@
 "crates/hyprlayer-core/src/runtime/image_scale.rs" = ["gpui_session_images", "gpui_project_surfaces"]
 "crates/hyprlayer-core/src/runtime/avatars.rs" = ["gpui_project_surfaces", "gpui_transcript", "gpui_session_images"]
 "crates/hyprlayer-core/src/thoughts_sync.rs" = ["sync_on_stop", "gpui_thoughts_sync"]
+"crates/hyprlayer-core/src/process/sessions.rs" = ["goal_server_restart", "goal_check_processes", "sync_on_stop"]
 "crates/hyprlayer-core/src/runtime/mod.rs" = ["restart_window", "sync_on_stop", "update_on_stop", "doc_round_trip", "gpui_session_images", "gpui_project_surfaces", "gpui_transcript"]
 "crates/hyprlayer-core/src/runtime/shutdown.rs" = ["restart_window", "sync_on_stop", "update_on_stop", "goal_server_restart", "outlives_the_client"]
 "crates/hyprlayer-core/src/runtime/goals/mod.rs" = ["@goal_stub", "restart_window"]

@@ -197,6 +197,7 @@ impl<'a> HyprCli<'a> {
                 let git_dir = guard.git_dir().to_path_buf();
                 exec.in_repo(root)
                     .holding(guard.lock())
+                    .kept_past_server()
                     .writing_while(move || crate::thoughts_sync::writing(&git_dir))
             }
             None => exec,

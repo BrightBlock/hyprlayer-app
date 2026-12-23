@@ -1379,16 +1379,7 @@ impl TerminalService<'_> {
         let path = self.runtime.binaries.augmented_path().await;
         let worktree = PathBuf::from(&ws.worktree_path);
         let path = path.to_string_lossy().into_owned();
-        let command = req.command;
-        let id = tokio::time::timeout(
-            MINT_TIMEOUT,
-            tokio::task::spawn_blocking(move || mint_codex_blocking(&command, &worktree, &path)),
-        )
-        .await
-        .ok()
-        .and_then(std::result::Result::ok)
-        .flatten();
-        Ok(id)
+        Ok(mint_codex(&req.command, &worktree, &path).await)
     }
 
     pub async fn session_exists(&self, req: SessionExistsRequest) -> Result<bool> {
@@ -1513,11 +1504,8 @@ fn capture_codex(
     best.map(|(_, id)| id)
 }
 
-fn mint_codex_blocking(command: &str, worktree: &Path, path: &str) -> Option<String> {
-    use std::process::{Command, Stdio};
-    let mut cmd = Command::new(command);
-    crate::process::appimage::scrub_std(&mut cmd);
-    let mut child = cmd
+async fn mint_codex(command: &str, worktree: &Path, path: &str) -> Option<String> {
+    let out = crate::process::Exec::new(command)
         .args([
             "exec",
             "--json",
@@ -1526,32 +1514,21 @@ fn mint_codex_blocking(command: &str, worktree: &Path, path: &str) -> Option<Str
             "read-only",
             "hello.",
         ])
-        .current_dir(worktree)
+        .cwd(worktree)
         .env("PATH", path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
+        .timeout(MINT_TIMEOUT)
+        .discard_stderr()
+        .run_unchecked()
+        .await
         .ok()?;
-    let mut id = None;
-    if let Some(stdout) = child.stdout.take() {
-        for line in std::io::BufReader::new(stdout)
-            .lines()
-            .map_while(std::result::Result::ok)
-        {
-            if id.is_none()
-                && let Ok(v) = serde_json::from_str::<serde_json::Value>(&line)
-                && v.get("type").and_then(|t| t.as_str()) == Some("thread.started")
-            {
-                id = v
-                    .get("thread_id")
-                    .and_then(|t| t.as_str())
-                    .map(String::from);
-            }
-        }
-    }
-    let _ = child.wait();
-    id
+    out.stdout.lines().find_map(|line| {
+        let v = serde_json::from_str::<serde_json::Value>(line).ok()?;
+        (v.get("type").and_then(|t| t.as_str()) == Some("thread.started")).then(|| {
+            v.get("thread_id")
+                .and_then(|t| t.as_str())
+                .map(String::from)
+        })?
+    })
 }
 
 /// Only the worktree's own project key counts: `claude --resume` looks nowhere else.
