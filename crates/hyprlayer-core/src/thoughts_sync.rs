@@ -63,8 +63,9 @@ fn orphan_running(running: &Path) -> Option<(u32, u64)> {
     let mut system = sysinfo::System::new().ok()?;
     system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
     let ours = match system.process(sysinfo::Pid::from_u32(pid)) {
-        Some(leader) => leader.start_time().abs_diff(start) <= 1,
-        None => session_alive(&system, pid, start),
+        Some(leader) if leader.start_time().abs_diff(start) > 1 => false,
+        Some(leader) if leader.status() != sysinfo::ProcessStatus::Zombie => true,
+        _ => session_alive(&system, pid, start),
     };
     ours.then_some((pid, start))
 }
@@ -73,6 +74,7 @@ fn orphan_running(running: &Path) -> Option<(u32, u64)> {
 fn session_alive(system: &sysinfo::System, sid: u32, start: u64) -> bool {
     system.processes().values().any(|process| {
         process.session_id() == Some(sysinfo::Pid::from_u32(sid))
+            && process.status() != sysinfo::ProcessStatus::Zombie
             && process.start_time() + 1 >= start
     })
 }
@@ -153,7 +155,7 @@ impl Unsettled {
             Unsettled::Rebase {
                 cut, picked, resets, ..
             } => format!(
-                "Aborting it resets uncommitted edits{} and drops any commit made since it started.{} {SETTLE}",
+                "Aborting it resets uncommitted edits{}, can overwrite or delete ignored and filtered files, and drops any commit made since it started, by git or any other tool.{} {SETTLE}",
                 match resets.is_empty() {
                     true => String::new(),
                     false => format!(", here {}", resets.join("; ")),
@@ -205,7 +207,15 @@ impl SyncGuard {
             SYNC_TIMEOUT + GIT_TIMEOUT,
             "thoughts sync",
         )
-        .await?;
+        .await
+        .map_err(|err| match err {
+            CoreError::ExecTimeout { seconds, .. } => CoreError::ThoughtsUnsettled {
+                path: root.display().to_string(),
+                state: format!("held by another sync for over {} minutes", seconds / 60),
+                remedy: "Try again once that sync ends.".into(),
+            },
+            err => err,
+        })?;
         let running = git_dir.join(RUNNING);
         let waited = tokio::time::Instant::now();
         while let Some((pid, start)) = orphan_running(&running) {
