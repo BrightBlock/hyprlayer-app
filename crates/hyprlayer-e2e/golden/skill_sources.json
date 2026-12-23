@@ -915,6 +915,8 @@
             "explained": true,
             "gitStatus": [
               "?? .claude/skills/.committed.old-11111111-2222-4333-8444-555555555555",
+              "?? .claude/skills/.edited.tmp-cccccccc-dddd-4eee-8fff-000000000000",
+              "?? .claude/skills/.newline.old-bbbbbbbb-cccc-4ddd-8eee-ffffffffffff",
               "?? .claude/skills/.notes.old-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
               "?? .claude/skills/.notes.tmp-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
               "D .claude/skills/gone",
@@ -939,6 +941,50 @@
         },
         {
           "evidence": {
+            "mineGoneEdited": [
+              true,
+              true,
+              true
+            ],
+            "newlineStub": true
+          },
+          "guard": "the hinted git commands put back links the next Restore makes loadable, and a link committed with other bytes stays",
+          "ok": true
+        }
+      ],
+      "step": "a committed skill link checked out without symlinks is loadable in the worktree"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "leftovers": [
+              false,
+              false,
+              false,
+              false,
+              false,
+              false
+            ],
+            "loadable": true,
+            "whileHeld": {
+              "linkEmpty": true,
+              "otherLinked": true,
+              "recordKept": true,
+              "stubAside": true,
+              "tmpKept": true
+            }
+          },
+          "guard": "a failed put-back keeps the stub's record and temp link, and the next sweep puts it back and drops them",
+          "ok": true
+        }
+      ],
+      "step": "a swap whose put-back fails keeps its record until it succeeds"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "appStatus": [],
             "gitStatus": [],
             "loadable": true,
@@ -952,15 +998,151 @@
             "gitStatus": [
               " D .agents/skills/committed",
               " D .claude/skills/committed",
+              "?? .claude/skills/.committed.old-44444444-5555-4666-8777-888888888888",
               "D .agents/hyprlayer/skills/committed/SKILL.md"
+            ],
+            "lookalikeKept": true,
+            "otherStub": [
+              true,
+              true
             ],
             "unlinked": true
           },
-          "guard": "removing a relinked committed skill shows its links as deleted in git status",
+          "guard": "removing a relinked committed skill shows its links as deleted in git status, links another stub at its end, and keeps the person's lookalike file",
           "ok": true
         }
       ],
-      "step": "a committed skill link checked out without symlinks is loadable in the worktree"
+      "step": "a worktree with committed links moves and drops a skill"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "goneLeftDeleted": true,
+            "mineLinked": true,
+            "steps": {
+              "deleted": {
+                "hinted": true,
+                "status": "skipped"
+              },
+              "otherBytes": {
+                "hinted": true,
+                "status": "skipped"
+              },
+              "repairFailed": {
+                "hinted": true,
+                "status": "failed"
+              },
+              "repaired": {
+                "hinted": true,
+                "status": "done"
+              }
+            }
+          },
+          "guard": "an update's link steps say done only for links that are there, and why it left the others",
+          "ok": true
+        }
+      ],
+      "step": "an update reports the committed links it leaves"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "git2Opens": false,
+            "kept": [
+              true,
+              true,
+              true,
+              true
+            ]
+          },
+          "guard": "a checkout git2 can't open keeps no journal, so a committed journal symlink deletes nothing",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "kept": {
+              "filed": true,
+              "flagged": true
+            }
+          },
+          "guard": "a link path another index spelling flags or tracks as a file stays the person's file",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "besideLinks": [
+              ".x.old-notes"
+            ],
+            "journal": [
+              "notes.txt"
+            ]
+          },
+          "guard": "a torn record's swap is cleared by its id, and nothing else in the journal or beside links goes",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "aliased": {
+              "Ok": [
+                [
+                  "agents",
+                  "done"
+                ],
+                [
+                  "claude",
+                  "done"
+                ]
+              ]
+            },
+            "changed": [
+              "",
+              ""
+            ],
+            "loads": [
+              true,
+              true
+            ],
+            "reversed": {
+              "Ok": [
+                [
+                  "agents",
+                  "done"
+                ],
+                [
+                  "claude",
+                  "done"
+                ]
+              ]
+            }
+          },
+          "guard": "an update in one skills dir shared by both agents reports both links done and leaves the committed link clean in git status",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "removed": null
+          },
+          "guard": "removing a skill from one skills dir shared by both agents succeeds",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "steps": {
+              "Ok": [
+                [
+                  "claude",
+                  "done"
+                ]
+              ]
+            }
+          },
+          "guard": "an update links an untracked text-file link where the journal can't be written",
+          "ok": true
+        }
+      ],
+      "step": "nothing of the person's beside a skill link is deleted or replaced"
     },
     {
       "guards": [
