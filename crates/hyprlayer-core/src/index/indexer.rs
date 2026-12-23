@@ -624,7 +624,7 @@ fn area_for(seg: &str) -> (Area, &'static str) {
 }
 
 fn doc_walk(dir: &Path) -> impl Iterator<Item = walkdir::Result<(PathBuf, bool)>> + '_ {
-    let walked = spelling::lookup_form(dir).into_owned();
+    let walked = spelling::walk_form(dir).into_owned();
     WalkDir::new(&walked)
         .follow_links(true)
         .max_depth(MAX_SCAN_DEPTH)

@@ -1650,6 +1650,7 @@ async fn doc_round_trip() {
     let spelled_roots: Vec<(&str, PathBuf, PathBuf)> = [
         ("twins", "{}"),
         ("dotted", "{}."),
+        ("dotted-parent", r"{}.\{}"),
         ("slash-verbatim", "//?/{}"),
         ("mixed-verbatim", r"\\?/{}"),
     ]
@@ -1657,10 +1658,16 @@ async fn doc_round_trip() {
     .map(|(name, form)| {
         let root = profile_root(&sandbox, name);
         std::fs::write(root.join("doc.md"), note(name, "in a spelled root\n")).unwrap();
+        let spaced = verbatim(&root.join("spaced "));
+        std::fs::create_dir_all(&spaced).unwrap();
+        std::fs::write(spaced.join("doc.md"), note(name, "in a spaced folder\n")).unwrap();
         let shown = root.display().to_string();
         let spelled = match (cfg!(windows), name) {
             (false, _) => shown,
             (true, "slash-verbatim") => form.replace("{}", &shown.replace('\\', "/")),
+            (true, "dotted-parent") => form
+                .replacen("{}", &root.parent().unwrap().display().to_string(), 1)
+                .replacen("{}", &root.file_name().unwrap().to_string_lossy(), 1),
             (true, _) => form.replace("{}", &shown),
         };
         (name, root, PathBuf::from(spelled))
@@ -1702,28 +1709,45 @@ async fn doc_round_trip() {
     )
     .unwrap();
     let rescanned = eventually(Duration::from_secs(20), || async {
-        sandbox.server_log()[logged..].contains("across 6 roots")
+        sandbox.server_log()[logged..].contains("across 7 roots")
     })
     .await;
     assert!(rescanned, "the spelled roots were not scanned");
     let mut listed_and_saved = serde_json::Map::new();
     for (name, _, spelled) in &spelled_roots {
-        let id = spelled.join("doc.md").display().to_string();
-        let saved = match client.get_doc(id.clone()).await {
-            Ok(doc) => client
-                .save_doc_parts(id, "saved\n".into(), no_op_patch(), doc.mtime_ms)
-                .await
-                .is_ok(),
-            Err(_) => false,
-        };
+        let mut saved = true;
+        for doc in [
+            spelled.join("doc.md"),
+            spelled.join("spaced ").join("doc.md"),
+        ] {
+            let id = doc.display().to_string();
+            saved &= match client.get_doc(id.clone()).await {
+                Ok(doc) => client
+                    .save_doc_parts(id, "saved\n".into(), no_op_patch(), doc.mtime_ms)
+                    .await
+                    .is_ok(),
+                Err(_) => false,
+            };
+        }
         listed_and_saved.insert(name.to_string(), saved.into());
     }
     let all_saved = listed_and_saved.values().all(|saved| saved == true);
     j.guard(
-        "a doc in a root spelled with a trailing dot, or with a verbatim prefix in either separator, is listed and saves",
+        "docs in a root spelled with a trailing dot or a verbatim prefix, a folder ending in a space included, are listed and save",
         all_saved,
         Value::Object(listed_and_saved),
     );
+    if cfg!(windows) {
+        let dotted_twin = verbatim(&twins.join("dtwin."));
+        for name in ["same.md", "late.md"] {
+            std::fs::write(
+                dotted_twin.join(name),
+                note("Dotted", "dotted, written late\n"),
+            )
+            .unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
     let sizes = indexed_sizes(&client).await;
     let under_dot = sizes
         .keys()
@@ -1739,7 +1763,7 @@ async fn doc_round_trip() {
         .await
         .is_ok_and(|doc| doc.body.contains("plain twin"));
     j.guard(
-        "a folder whose name ends in a dot is left out, and its plain twin keeps its own content",
+        "a folder whose name ends in a dot is left out, written to or not, and its plain twin keeps its own content",
         !under_dot && plain_kept,
         json!({ "leftOut": !under_dot, "plainKept": plain_kept }),
     );

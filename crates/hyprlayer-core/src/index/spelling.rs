@@ -360,29 +360,42 @@ fn unprefixed(given: &str) -> &str {
 }
 
 // WHY: Windows drops a trailing space from a path's last name (and dots from every name) unless the path is verbatim,
-// and fails past MAX_PATH; only those paths take the `\\?\` form, with the dots dropped as Windows would.
+// and fails past MAX_PATH; only those paths take the `\\?\` form. A prefix spelled any other way (`//?/`, `\\.\`) is
+// not verbatim, so Windows trims it too.
 #[cfg(windows)]
 pub(super) fn lookup_form(path: &Path) -> std::borrow::Cow<'_, Path> {
-    let Some(given) = path.to_str() else {
+    let needs_verbatim = path.to_str().is_some_and(|given| {
+        let spaced = parts(unprefixed(given))
+            .last()
+            .is_some_and(|last| last.ends_with(' '));
+        spaced || given.encode_utf16().count() >= 260
+    });
+    match needs_verbatim {
+        true => walk_form(path),
+        false => path.into(),
+    }
+}
+
+// WHY: a walk lists its children under the path it starts from, so only a `\\?\` start keeps their trailing spaces;
+// the start's own names lose their trailing dots, as Windows would drop them.
+#[cfg(windows)]
+pub(super) fn walk_form(path: &Path) -> std::borrow::Cow<'_, Path> {
+    let Some(given) = path.to_str().filter(|given| !given.starts_with(r"\\?\")) else {
         return path.into();
     };
-    let parts = parts(given);
-    let spaced = parts.last().is_some_and(|last| last.ends_with(' '));
-    let long = given.encode_utf16().count() >= 260;
-    let plain = matches!(parts.as_slice(), ["", "", "?" | ".", ..])
-        || parts.iter().any(|part| matches!(*part, "." | ".."))
-        || !(spaced || long);
-    if plain {
+    let parts = parts(unprefixed(given));
+    if parts.iter().any(|part| matches!(*part, "." | "..")) {
         return path.into();
     }
     let last = parts.len() - 1;
+    let spaced = parts[last].ends_with(' ');
     let names = |from: usize| {
         parts
             .iter()
             .enumerate()
             .skip(from)
             .filter(|(_, part)| !part.is_empty())
-            .map(|(at, part)| match spaced && at < last {
+            .map(|(at, part)| match at < last || !spaced {
                 true => part.trim_end_matches('.'),
                 false => part,
             })
@@ -393,14 +406,17 @@ pub(super) fn lookup_form(path: &Path) -> std::borrow::Cow<'_, Path> {
         [drive, _, ..] if drive.len() == 2 && drive.ends_with(':') => {
             Some(format!("{drive}\\{}", names(1)))
         }
-        ["", "", server, _, ..] if spaced && !server.is_empty() => {
-            Some(format!("UNC\\{}", names(2)))
-        }
+        ["", "", server, _, ..] if !server.is_empty() => Some(format!("UNC\\{}", names(2))),
         _ => None,
     };
     verbatim.map_or(path.into(), |rest| {
         PathBuf::from(format!(r"\\?\{rest}")).into()
     })
+}
+
+#[cfg(not(windows))]
+pub(super) fn walk_form(path: &Path) -> std::borrow::Cow<'_, Path> {
+    path.into()
 }
 
 #[cfg(not(windows))]
