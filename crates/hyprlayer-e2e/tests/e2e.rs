@@ -59,6 +59,7 @@ mod session_working;
 mod settings_persistence;
 mod shared_terminal_screen;
 mod shared_terminal_size;
+mod ship_reports_after_describe;
 mod skill_sources;
 mod ssh_sign_in;
 mod stale_session_rows;

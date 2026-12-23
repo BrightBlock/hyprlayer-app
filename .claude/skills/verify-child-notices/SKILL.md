@@ -1,6 +1,6 @@
 ---
 name: verify-child-notices
-description: Model-check, with TLA+, how a spawned session child's notices come into existence for its spawner. A child's "finished its turn" notice must reach the spawner once, never for a turn the spawner cut short. A question the spawner relayed to the user (source `relay:<child>`) must close when the child's ask ends, and an ask its child exits or is cut with costs the spawner one notice. Use before merging a change to notices.rs (ChildNotices and its halt/take_halt/drop_halt, watch/unwatch, awaiting/awaited/returned/tell_turn/ChildTurn/child_gone/keep_children/line_up and Place, NoticeGuard::claim/heard_by, relay/take_relay/settle_relay/claim_ends/put_back/end_told/forget and its ends; spawn_worker, on_child_event, on_event, resync, notice_asks, notice_turn_end, cut_asks, ask_end, settle_relays, settled, tell_settled, withdraw_relayed_questions, relay_questions, asks_over, withdraw_dead_relays, halting, session_spawner, hearer, cut, withdraw_relays, answering), leads.rs's lead_heir, wake.rs's notify_spawner_guarded, caller_ready, deliver, claimed, forward_to, relaying or relayed, spawn.rs's send_message interrupt path, wait_session or the PTY kill and interrupt, dispatch.rs's interrupt_session, kill_session or withdraw_session_relays, sessions' interrupt_marking/kill_marking/SessionActors::cut, or the forwarder's Control::Cut, ActorState::cut, close_turn or announce_revision (closed_turn). Also use whenever a spawner never hears a child's turn end, hears one twice, hears one it already got from wait_agent or prompt_and_wait, hears both "exited before its ask was answered" and "finished its turn" for one kill, or a relayed question stays open after the child's ask is gone.
+description: Model-check, with TLA+, how a spawned session child's notices come into existence for its spawner. A child's "finished its turn" notice must reach the spawner once, never for a turn the spawner cut short. A question the spawner relayed to the user (source `relay:<child>`) must close when the child's ask ends, and an ask its child exits or is cut with costs the spawner one notice. Use before merging a change to notices.rs (ChildNotices and its halt/take_halt/drop_halt, watch/unwatch, awaiting/awaited/returned/tell_turn/ChildTurn/child_gone/keep_children/line_up and Place, NoticeGuard::claim/heard_by, relay/take_relay/settle_relay/claim_ends/put_back/end_told/forget and its ends, owe_followup/owes_followup/hold_turn_end/followup_opened/closes_lost/settle_followup/followup_settled and its continued; spawn_worker, on_child_event, on_event, resync, notice_asks, notice_turn_end, cut_asks, ask_end, settle_relays, settled, tell_settled, withdraw_relayed_questions, relay_questions, asks_over, withdraw_dead_relays, halting, session_spawner, hearer, cut, withdraw_relays, answering), leads.rs's lead_heir, wake.rs's notify_spawner_guarded, caller_ready, deliver, claimed, forward_to, relaying or relayed, spawn.rs's send_message interrupt path, wait_session, observe or the PTY kill and interrupt, dispatch.rs's interrupt_session, kill_session or withdraw_session_relays, sessions' interrupt_marking/kill_marking/SessionActors::cut, service.rs's send_first_turn/continue_first_turn or followup.rs, or the forwarder's Control::Cut, ActorState::cut, close_turn or announce_revision (closed_turn). Also use whenever a spawner never hears a child's turn end, hears one twice, hears one it already got from wait_agent or prompt_and_wait, hears both "exited before its ask was answered" and "finished its turn" for one kill, or a relayed question stays open after the child's ask is gone.
 ---
 
 # Verify child notices
@@ -46,6 +46,8 @@ The configs:
 |---|---|
 | `ChildTurnEnds.cfg` | The code, without waits (`MaxWaits = 0`). Every rule passes. |
 | `ChildTurnEnds-waits.cfg` | The code with a wait. Every rule passes. |
+| `ChildTurnEnds-followup.cfg` | The waits config with a first-turn follow-up (`Followup = TRUE`). Every rule passes. |
+| `ChildTurnEnds-unheld.cfg` | The same with `OldFollowup = TRUE`, the code before finding 15 was fixed. A broken variant: `NoEarlyReport` fails. |
 | `ChildTurnEnds-expiry.cfg` | The waits config with `OldExpiry = TRUE`, the code before finding 14 was fixed. A broken variant: `NoWaitedNotice` fails. |
 | `ChildTurnEnds-grace.cfg` | The same with `OldGrace = TRUE`, the code before finding 4 was fixed. A broken variant: `NoStaleHalt` fails. |
 | `ChildTurnEnds-old.cfg` | `Old = TRUE`, the code before findings 1–3 and 5 were fixed. A broken variant: it shows `NoCutNotice` and `NoStaleHalt` can fail. |
@@ -64,6 +66,7 @@ The configs:
 | `ChildTurnEnds.NoCutNotice` | The spawner never reads "finished its turn" for a turn its own interrupt or kill cut short. | A notice that reads like a normal finish, for a turn the spawner stopped. |
 | `ChildTurnEnds.NoStaleHalt` | Once everything settles, every turn end the spawner did not set out to cut has reached it exactly once. The exceptions: a wait that returned the child idle handed it over, a lag lost its event (`resync` lets those go by design), or a restart cut it. | The spawner (often the Lead) never learns the child finished and waits on it forever. |
 | `ChildTurnEnds.NoWaitedNotice` | A turn end a wait returned to the spawner is never noticed to it again, however late its queued notice comes due. | The spawner (often the Lead) reads a report it already acted on, at its own turn end, sometimes for a child it has since killed. |
+| `ChildTurnEnds.NoEarlyReport` | A first turn the server's follow-up continued is never noticed to the spawner, and no wait returns the child idle before the follow-up's turn ends. | A ship child reports its placeholder PR body as done, and the Lead acts on it before `/describe_pr` has run. |
 | `ChildRelays.RelayClosesWithAsk` | Once everything settles, a question the spawner relayed to the user is open only while the child still asks. | The user is asked to answer for an ask that no longer exists, and the spawner's turn waits on them. |
 | `ChildRelays.NoEarlyWithdraw` | A relay question is never withdrawn as "answered" or "exited" while its ask is still open. | The user's question disappears with a false reason, and the child's ask is left unanswered. |
 | `ChildRelays.AskNoticeOnce` | The spawner reads each ask's notice at most once. | The spawner relays or answers one ask twice. |
@@ -269,6 +272,46 @@ live run (`NoWaitedNotice` was added for it). All are fixed in the code. Finding
     `observe`, the PTY snapshot's count), not one taken after it returned, so
     a turn opened in between is not handed. A notice forwarded to a Lead's
     successor is checked against the successor (`heard_by`).
+15. **A ship child reported its placeholder PR as done.** Seen live on every
+    Lead-spawned ship agent: the server splits ship into two turns (the
+    first opens the PR with a placeholder body, a follow-up turn runs
+    `/describe_pr`), and the worker told the first turn's end as the
+    child's report, so the Lead acted on it, often sending its own
+    `/describe_pr`, before the description was written. A `wait_agent` in
+    the gap could return the child idle with the same placeholder. TLC's
+    shortest path on `-unheld`: the first turn ends, the spawner's wait
+    returns the child idle with that turn's reply, and only then is the
+    follow-up sent; with no wait, the worker's notice for the first turn
+    reaches the spawner the same way, as the E2E scenario
+    `ship_reports_after_describe` shows on the code before the fix.
+    Fixed: `send_first_turn` marks the child (`owe_followup`), the worker
+    holds the first turn's end (`hold_turn_end`), and
+    `continue_first_turn` settles the follow-up (`followup_settled`): a sent
+    one spends the held end, and its own turn's end is the one report; an
+    unsent one tells the held end. The first turn is told apart by order:
+    the first close the worker reads after the debt is the first turn's,
+    and a later one is told. A first fix compared the turn's opening time
+    with a `now_ms()` stamp of the send; on a fast host both fell in one
+    millisecond, so the first turn's end went out early. The model's
+    stamps were strictly ordered, so it could not show that; the model now
+    has no stamp. `observe` reads a child with a follow-up owed as working,
+    and a sent follow-up stays owed until a turn opens after the first
+    close (`followup_opened`): the harness echoes the follow-up, and so
+    opens its turn, only after `send_app_turn` returns (`FollowupSend`,
+    then `FollowupOpen`). A close before the send (a message from the
+    spawner, or the follow-up's own turn ending before the settle) passes
+    the hold: it is told and covers the held end (`superseded`), and if it
+    is cut the held end stays held. After a lag, `closes_lost` stops
+    holding, since the first close may be among the lost events: the first
+    turn's end may then come early (`blind` exempts it from
+    `NoEarlyReport`), but it is never lost. The model assumes what the code
+    does with no await in between: the follow-up task sees the first
+    turn's end before another turn opens, and settles an unsent follow-up
+    at once. `Open` also keeps a turn free for the follow-up, a bound of
+    the model. A failed send that lets a newer turn's report reach the
+    spawner first leaves the held end covered (`superseded`), and a restart
+    before the follow-up's turn opens cuts the first turn's end
+    (`byRestart`).
 
 ## Does a change touch the verified code?
 
@@ -285,6 +328,7 @@ git diff --stat 49f66af266b42c1e08985eb88a2994e3e8208c75 -- \
   crates/hyprlayer-core/src/runtime/sessions/forwarder.rs \
   crates/hyprlayer-core/src/runtime/sessions/mod.rs \
   crates/hyprlayer-core/src/runtime/sessions/service.rs \
+  crates/hyprlayer-core/src/runtime/sessions/followup.rs \
   crates/hyprlayer-core/src/runtime/sessions/goal_loop.rs \
   crates/hyprlayer-core/src/runtime/mod.rs \
   crates/hyprlayer-core/src/claude/driver.rs \
