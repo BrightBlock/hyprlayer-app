@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use hyprlayer_core::models::goal::{
     Goal, GoalCheck, GoalDetail, GoalIterationNote, GoalLimits, GoalPauseReason, GoalSource,
@@ -138,7 +138,7 @@ async fn goal_server_restart() {
     let in_slow = wait_working(&client, &s2, 1).await;
     let pid = read_pid(&controls, &s2);
     let in_slow = in_slow && alive(&pid);
-    let gone = crash_server(server).await;
+    let gone = server.crash().await;
     j.guard(
         "the crashed server stops listening while the stub is mid-turn",
         in_slow && gone,
@@ -204,7 +204,7 @@ async fn goal_server_restart() {
     .await;
     let checking = eventually(IO, || alive(&read_file(&crashed_check))).await;
     let shell = read_file(&crashed_check);
-    let gone = crash_server(server).await;
+    let gone = server.crash().await;
     j.guard(
         "the server dies while the check runs",
         checking && gone,
@@ -337,7 +337,7 @@ async fn goal_server_restart() {
         let in_slow = wait_working(&client, &s6, k).await;
         let pid = read_pid(&controls, &s6);
         let in_slow = in_slow && alive(&pid);
-        let gone = crash_server(server).await;
+        let gone = server.crash().await;
         (server, client) = boot(&mut j, &sandbox, None).await;
         let reaped = eventually(Duration::from_secs(5), || !alive(&pid)).await;
         cycles.push(json!({ "midTurn": in_slow, "gone": gone, "reaped": reaped }));
@@ -384,7 +384,7 @@ async fn goal_server_restart() {
     let in_slow = wait_working(&client, &s6, 5).await;
     let pid = read_pid(&controls, &s6);
     let in_slow = in_slow && alive(&pid);
-    let gone = crash_server(server).await;
+    let gone = server.crash().await;
     (server, client) = boot(&mut j, &sandbox, None).await;
     let reaped = eventually(Duration::from_secs(5), || !alive(&pid)).await;
     let resent = wait_working(&client, &s6, 6).await;
@@ -443,22 +443,6 @@ async fn boot(
     .await
     .expect("set_env_overlay");
     (server, client)
-}
-
-/// SIGKILL through `kill_on_drop`, so the server writes nothing on its way out.
-async fn crash_server(server: Server) -> bool {
-    let socket = server.socket().to_path_buf();
-    drop(server);
-    let deadline = Instant::now() + IO;
-    loop {
-        if RpcClient::connect_socket(&socket).await.is_err() {
-            return true;
-        }
-        if Instant::now() > deadline {
-            return false;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
 }
 
 fn spec(condition: &str, command: &str) -> GoalSpec {

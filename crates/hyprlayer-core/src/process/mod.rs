@@ -171,8 +171,6 @@ impl Exec {
         self
     }
 
-    // WHY: the next sync waits for a sync a killed server left (`hyprlayer-sync.pid`), so the next
-    // server's sweep leaves it running instead of cutting it mid-rebase.
     // WHY: a run's output is read to EOF, and a helper the program leaves running can hold stderr
     // open long after it exits.
     pub fn discard_stderr(mut self) -> Self {
@@ -180,6 +178,8 @@ impl Exec {
         self
     }
 
+    // WHY: the next sync waits for a sync a killed server left (`hyprlayer-sync.pid`), so the next
+    // server's sweep leaves it running instead of cutting it mid-rebase.
     pub fn kept_past_server(mut self) -> Self {
         self.fate = Fate::Kept;
         self
