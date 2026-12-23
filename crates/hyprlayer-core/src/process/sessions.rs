@@ -193,9 +193,11 @@ fn sweep(profile: &Path) -> HashSet<Identity> {
 }
 
 pub fn recorded_runs(profile: &Path) -> Vec<(u32, String)> {
+    let boot = sys::boot();
     let leaders: Vec<Identity> = records(profile)
         .0
         .into_iter()
+        .filter(|record| boot.as_ref() == Some(&record.boot))
         .map(|record| record.leader)
         .filter(|&leader| sys::is(leader) == Some(true))
         .collect();
