@@ -1,0 +1,46 @@
+{
+  "scenario": "gpui_storage_paths",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "invalid": true,
+            "openedDefault": true,
+            "restartNeeded": false
+          },
+          "guard": "the server opened its default, and the page marks the stored path and offers no restart",
+          "ok": true
+        }
+      ],
+      "step": "a stored location the server cannot use opens its default and asks for no restart"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "invalid": true,
+            "stored": false,
+            "written": false
+          },
+          "guard": "the field is marked, nothing is sent, and the server keeps its default",
+          "ok": true
+        }
+      ],
+      "step": "typing a path the server cannot use is refused in the field, with no write"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "invalid": false,
+            "stored": "~/repos-moved"
+          },
+          "guard": "the server stores it and the field is not marked",
+          "ok": true
+        }
+      ],
+      "step": "a path the server can use is saved"
+    }
+  ]
+}

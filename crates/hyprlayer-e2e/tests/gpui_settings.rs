@@ -1116,3 +1116,108 @@ fn until(shell: &mut Shell, done: impl Fn(&Shell) -> bool) -> bool {
         shell.wait(Duration::from_millis(100), |_| false);
     }
 }
+
+/// WHY: `/wt` is full on Unix and not on Windows (`C:\wt` the reverse), so the page must judge a
+/// path by the server's platform, read off the root it reported, not by every platform at once.
+#[test]
+fn gpui_storage_paths() {
+    let io = Io::start();
+    let sandbox = Sandbox::new();
+    sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+    let mut j = Journey::new("gpui_storage_paths", &sandbox);
+    let foreign = |name: &str| {
+        if cfg!(windows) {
+            format!("/{name}")
+        } else {
+            format!(r"C:\{name}")
+        }
+    };
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let settings_path = sandbox.app_config.join("settings.json");
+    let mut seeded = sandbox.read_json(&settings_path);
+    seeded["worktreeRoot"] = json!(foreign("wt"));
+    std::fs::write(
+        &settings_path,
+        serde_json::to_vec_pretty(&seeded).expect("encode settings"),
+    )
+    .expect("seed a worktree location an older server accepted");
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    io.handle()
+        .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+    let mut shell = Shell::open(&io, &sandbox);
+    let idle = |d: &Value| {
+        d["shell"]["settings"]["store"]["pending"] == json!(0)
+            && d["shell"]["settings"]["store"]["sending"] == json!(false)
+    };
+    let writes = |d: &Value| {
+        d["shell"]["settings"]["store"]["writes"]
+            .as_u64()
+            .unwrap_or(0)
+    };
+
+    j.step("a stored location the server cannot use opens its default and asks for no restart");
+    let running = io
+        .handle()
+        .block_on(client.worktree_root())
+        .expect("worktree_root");
+    shell.resize(1280.0, 1200.0);
+    let opened = open_settings(&mut shell) && shell.click("settings-nav:storage");
+    let (shown, d) = shell.wait(SETTLE, |d| {
+        painted(d, "settings:storage:worktree-root")
+            && d["shell"]["settings"]["store"]["loaded"] == json!(true)
+            && idle(d)
+            && settings_page(d)["invalid"]["worktreeRoot"] == json!(true)
+    });
+    j.guard(
+        "the server opened its default, and the page marks the stored path and offers no restart",
+        opened
+            && shown
+            && running != foreign("wt")
+            && settings_page(&d)["restartNeeded"] == json!(false)
+            && !painted(&d, "settings:storage:restart"),
+        json!({
+            "openedDefault": running != foreign("wt"),
+            "invalid": settings_page(&d)["invalid"]["worktreeRoot"],
+            "restartNeeded": settings_page(&d)["restartNeeded"],
+        }),
+    );
+
+    j.step("typing a path the server cannot use is refused in the field, with no write");
+    let start = writes(&shell.dump());
+    let typed = replace_text(&mut shell, "settings:storage:repos-root", &foreign("repos"));
+    shell.key("enter");
+    let (refused, d) = shell.wait(SETTLE, |d| {
+        idle(d) && settings_page(d)["invalid"]["reposRoot"] == json!(true)
+    });
+    let read = io.handle().block_on(server_settings(&mut j, &client));
+    j.guard(
+        "the field is marked, nothing is sent, and the server keeps its default",
+        typed && refused && writes(&d) == start && read.repos_root.is_none(),
+        json!({
+            "invalid": settings_page(&d)["invalid"]["reposRoot"],
+            "written": writes(&d) != start,
+            "stored": read.repos_root.is_some(),
+        }),
+    );
+
+    j.step("a path the server can use is saved");
+    let typed = replace_text(&mut shell, "settings:storage:repos-root", "~/repos-moved");
+    shell.key("enter");
+    let (saved, d) = shell.wait(SETTLE, |d| {
+        idle(d)
+            && settings_page(d)["reposRoot"] == json!("~/repos-moved")
+            && settings_page(d)["invalid"]["reposRoot"] == json!(false)
+    });
+    let read = io.handle().block_on(server_settings(&mut j, &client));
+    j.guard(
+        "the server stores it and the field is not marked",
+        typed && saved && read.repos_root.as_deref() == Some("~/repos-moved"),
+        json!({
+            "invalid": settings_page(&d)["invalid"]["reposRoot"],
+            "stored": read.repos_root,
+        }),
+    );
+    shell.quit();
+    j.finish();
+}

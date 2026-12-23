@@ -40,27 +40,62 @@ pub fn check_changed(before: &AppSettings, next: &AppSettings, home: &Path) -> R
     .try_for_each(|raw| full_path(raw, home).map(|_| ()))
 }
 
-/// A storage path the server can use as typed: absolute, `~`, `~/…`, or a Windows drive or UNC
-/// path. Blank is the default and also valid. The client cannot see the server's platform, so
-/// every form is accepted on every client.
-pub fn is_full_path(raw: &str) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathStyle {
+    Unix,
+    Windows,
+}
+
+impl PathStyle {
+    pub fn of(full: &str) -> Option<Self> {
+        let full = full.trim();
+        // WHY: a Windows server reports its own paths with `\`, so `//` here is a Unix root.
+        if has_drive_root(full) || full.starts_with(r"\\") {
+            Some(Self::Windows)
+        } else {
+            full.starts_with('/').then_some(Self::Unix)
+        }
+    }
+
+    fn separates(self, c: char) -> bool {
+        c == '/' || (self == Self::Windows && c == '\\')
+    }
+
+    fn is_absolute(self, raw: &str) -> bool {
+        match self {
+            Self::Unix => raw.starts_with('/'),
+            Self::Windows => has_drive_root(raw) || raw.starts_with(r"\\") || raw.starts_with("//"),
+        }
+    }
+}
+
+/// WHY: mirrors `full_path` on a server of `style`, which the client reads off a path that server
+/// reported; with no style known, any server's form passes and the server's save check decides.
+pub fn is_full_path(raw: &str, style: Option<PathStyle>) -> bool {
     let raw = raw.trim();
-    let bytes = raw.as_bytes();
-    let drive = bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && is_separator(bytes[2] as char);
-    let home_parts = raw
-        .strip_prefix('~')
-        .is_none_or(|rest| !rest.split(is_separator).any(names_a_drive));
-    home_parts
-        && (raw.is_empty()
-            || raw == "~"
-            || raw.starts_with("~/")
-            || raw.starts_with("~\\")
-            || raw.starts_with('/')
-            || raw.starts_with("\\\\")
-            || drive)
+    match style {
+        None => [PathStyle::Unix, PathStyle::Windows]
+            .into_iter()
+            .any(|style| is_full_path(raw, Some(style))),
+        Some(style) => {
+            raw.is_empty()
+                || match raw.strip_prefix('~') {
+                    Some(rest) if rest.is_empty() || rest.starts_with(|c| style.separates(c)) => {
+                        // WHY: on Windows a part shaped `X:` is a drive, which replaces the home it follows.
+                        style == PathStyle::Unix
+                            || !rest.split(|c| style.separates(c)).any(names_a_drive)
+                    }
+                    _ => style.is_absolute(raw),
+                }
+        }
+    }
+}
+
+/// WHY: a saved location the server cannot use opens its default, as `worktree_root` does.
+pub fn in_effect(saved: Option<&str>, style: Option<PathStyle>) -> Option<&str> {
+    saved
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && is_full_path(s, style))
 }
 
 /// The saved path names the root a running server opened with.
@@ -72,18 +107,24 @@ pub fn names_root(saved: &str, running: &str) -> bool {
     let running = parts(running.trim());
     match saved.strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with(is_separator) => {
-            let tail = parts(rest);
-            running.len() > tail.len() && running.ends_with(&tail)
+            running.ends_with(&parts(rest))
         }
         _ => parts(saved) == running,
     }
+}
+
+fn has_drive_root(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && is_separator(bytes[2] as char)
 }
 
 fn is_separator(c: char) -> bool {
     c == '/' || c == '\\'
 }
 
-/// WHY: a part shaped `X:` is a Windows drive prefix, which would replace the home it follows.
 fn names_a_drive(part: &str) -> bool {
     let bytes = part.as_bytes();
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
