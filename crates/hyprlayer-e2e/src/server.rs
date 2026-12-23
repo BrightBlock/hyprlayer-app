@@ -123,6 +123,13 @@ impl Server {
         self.child.start_kill().is_ok() && self.exited(Duration::from_secs(10)).await.is_some()
     }
 
+    pub async fn crash(mut self) -> bool {
+        let _ = self.child.start_kill();
+        let exited = self.await_exit(Duration::from_secs(10));
+        hyprlayer_core::process::orphan::reap_now(&self.opencode_pid);
+        exited && RpcClient::connect_socket(&self.socket).await.is_err()
+    }
+
     /// How the server ended, if it exits on its own within `within`.
     pub async fn exited(&mut self, within: Duration) -> Option<ExitStatus> {
         tokio::time::timeout(within, self.child.wait())
@@ -158,11 +165,26 @@ impl Drop for Server {
             return;
         }
         let _ = self.child.start_kill();
+        let _ = self.await_exit(Duration::from_secs(10));
         hyprlayer_core::process::orphan::reap_now(&self.opencode_pid);
     }
 }
 
 impl Server {
+    // WHY: a killed Windows process frees its SQLite locks before its `-shm` view, so a connection opened
+    // before the exit lands fails SQLite's `-shm` truncate (SQLITE_IOERR_TRUNCATE).
+    fn await_exit(&mut self, within: Duration) -> bool {
+        let deadline = Instant::now() + within;
+        while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let exited = !matches!(self.child.try_wait(), Ok(None));
+        if !exited {
+            eprintln!("[e2e] hyprlayer-server did not exit within {within:?} of its kill");
+        }
+        exited
+    }
+
     // WHY: a server that crashed shows a scenario only `server_disconnected`; its exit lands a
     // moment after its socket closes.
     fn report_exit(&mut self) {
