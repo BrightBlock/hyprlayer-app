@@ -5,7 +5,6 @@
 //!
 //! The harnesses are `goal_stub`'s claude and `agent_stub`'s PTY claude; the `mcp` and `ctl` faces
 //! are the real server binary, run under each agent's env.
-#![cfg(unix)] // windows: compares `std::fs::canonicalize`'s `\\?\` verbatim paths with the plain ones the server hands agents
 
 use std::time::Duration;
 
@@ -53,7 +52,7 @@ async fn agent_control_read() {
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let other_repo = sandbox.fixture_repo("other", &[("README.md", "# other\n")]);
     let mut j = Journey::new("agent_control_read", &sandbox);
-    let ctl = std::fs::canonicalize(server_binary()).expect("the server binary");
+    let ctl = dunce::canonicalize(server_binary()).expect("the server binary");
     j.alias(ctl.display().to_string(), "$CTL");
     j.alias(server_binary().display().to_string(), "$CTL");
 
@@ -129,7 +128,7 @@ async fn agent_control_read() {
     let token = env_var(&s_env, "HYPRLAYER_AGENT_TOKEN").to_string();
 
     j.step("composer launches carry identity and MCP");
-    let ctl_env = std::fs::canonicalize(env_var(&s_env, "HYPRLAYER_CTL")).ok();
+    let ctl_env = dunce::canonicalize(env_var(&s_env, "HYPRLAYER_CTL")).ok();
     let env_ok = env_var(&s_env, "HYPRLAYER_SESSION_ID") == session
         && env_var(&s_env, "HYPRLAYER_WORKSTREAM_ID") == ws
         && env_var(&s_env, "HYPRLAYER_SOCKET") == sandbox.socket().display().to_string()

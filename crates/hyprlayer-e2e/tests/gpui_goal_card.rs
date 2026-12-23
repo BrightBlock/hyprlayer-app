@@ -1,7 +1,6 @@
 //! The ended goal's card (`GoalFinishedCard`) in a GPUI session tab, against `goal_stub`'s claude:
 //! paused needing you (Reply and resume, also through a requeued send, Resume, Stop), stopped, stopped at its limit and failed,
 //! each with its buttons acting. Needs `--features gpui`.
-#![cfg(unix)] // windows: the goal's checks are POSIX shell
 
 use std::time::{Duration, Instant};
 
@@ -15,12 +14,12 @@ use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{Shell, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub::{self, clear, control};
+use hyprlayer_e2e::shell::file_exists;
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
 use hyprlayer_server::client::RpcClient;
 
 const SETTLE: Duration = Duration::from_secs(30);
 const GOAL_WAIT: Duration = Duration::from_secs(120);
-const DONE: &str = "test -f goal-done.txt";
 
 fn tabs(dump: &Value) -> Vec<&Value> {
     dump["shell"]["tabs"]["panes"]
@@ -248,7 +247,11 @@ fn gpui_goal_card() {
         &io,
         &client,
         &ws,
-        spec("E2E_GOAL_ASK", command(DONE, 60), 5),
+        spec(
+            "E2E_GOAL_ASK",
+            command(&file_exists("goal-done.txt"), 60),
+            5,
+        ),
         "ASK",
     );
     let paused = wait_goal(&io, &client, &asking.id, |g| {
@@ -345,7 +348,11 @@ fn gpui_goal_card() {
         &io,
         &client,
         &ws,
-        spec("E2E_GOAL_REQUEUE", command(DONE, 60), 5),
+        spec(
+            "E2E_GOAL_REQUEUE",
+            command(&file_exists("goal-done.txt"), 60),
+            5,
+        ),
         "REQUEUE",
     );
     let paused = wait_goal(&io, &client, &requeue.id, |g| {
@@ -426,7 +433,11 @@ fn gpui_goal_card() {
         &io,
         &client,
         &ws,
-        spec("E2E_GOAL_STOP", command(DONE, 60), 5),
+        spec(
+            "E2E_GOAL_STOP",
+            command(&file_exists("goal-done.txt"), 60),
+            5,
+        ),
         "STOP",
     );
     let paused = wait_goal(&io, &client, &stopping.id, |g| {
@@ -472,7 +483,7 @@ fn gpui_goal_card() {
         &io,
         &client,
         &ws,
-        spec("E2E_GOAL_LIMIT", command("false", 60), 1),
+        spec("E2E_GOAL_LIMIT", command("exit 1", 60), 1),
         "LIMIT",
     );
     let exhausted = wait_goal(&io, &client, &limited.id, |g| {

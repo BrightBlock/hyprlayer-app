@@ -12,6 +12,14 @@ pub fn keystrokes(text: &str) -> String {
 }
 
 // WHY: the echo of the typed line never holds the joined word, so a wait for it sees only the output.
+// WHY: a shell terminal runs PowerShell on Windows, which has no `yes`.
+pub const FLOOD: &str = match cfg!(windows) {
+    true => {
+        "$l = '0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz'; while ($true) { [Console]::Out.WriteLine($l) }"
+    }
+    false => "yes 0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz",
+};
+
 pub fn shell_print(head: &str, tail: &str) -> String {
     match cfg!(windows) {
         true => format!("Write-Output ('{head}' + '{tail}')\r"),

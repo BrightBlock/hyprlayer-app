@@ -77,6 +77,7 @@ pub const PTY_CLAUDE: &str = r#"#!/bin/sh
 # Git's sh on Windows keeps $PWD as /c/...; claude, codex and Antigravity there name C:\...
 here() { w=$(pwd -W 2>/dev/null) && printf '%s\n' "$w" | tr / '\\' || pwd; }
 here_json() { here | sed 's/\\/\\\\/g'; }
+json_path() { printf '%s' "$1" | sed 's/\\/\\\\/g'; }
 # bash's cd reads C:\... as a relative path.
 posix_path() { if command -v cygpath >/dev/null 2>&1; then cygpath -u "$1"; else printf '%s\n' "$1"; fi; }
 base="$(dirname "$0")/../agent-control"
@@ -199,7 +200,7 @@ run_line() {
       path=${1#write }
       mkdir -p "$(dirname "$path")"
       printf '# Written by a PTY agent\n' > "$path"
-      hook PostToolUse "$(ev PostToolUse ",\"cwd\":\"$(here_json)\",\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$path\"},\"tool_response\":{}")" ;;
+      hook PostToolUse "$(ev PostToolUse ",\"cwd\":\"$(here_json)\",\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$(json_path "$path")\"},\"tool_response\":{}")" ;;
     shell\ *)
       set -- ${1#shell }
       mkdir -p "$(dirname "$1")"

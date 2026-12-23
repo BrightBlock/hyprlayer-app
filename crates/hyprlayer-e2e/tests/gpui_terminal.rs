@@ -2,7 +2,7 @@
 //! attached from the desktop in a `TestAppContext`. After every step the grid's painted text must
 //! equal the `FrameScreen` it paints. Then the scripts dock (`ScriptDock.tsx`). Needs
 //! `--features gpui`.
-#![cfg(unix)] // windows: types POSIX shell (`cat -v`, Ctrl+D) into its PowerShell terminal, checks its shells exited with `ps`, and in a Dec 22 port attempt its kitty-keys, bracketed-paste and file-drop probes read nothing back, cause undiagnosed
+#![cfg(unix)] // windows: PowerShell rejects its stub's POSIX-quoted command line (`Unexpected token`), its shell steps type POSIX sh (`cat -v`, Ctrl+D), it checks its shells exited with `ps`, and its key, paste and drop probes are typed as `sh '<script>'` into a tab whose PATH lacks Git's `usr/bin`, where sh, stty, dd and od live (a Dec 22 Windows probe running Git's sh.exe there: `stty: command not found`)
 
 use std::time::{Duration, Instant};
 

@@ -259,7 +259,6 @@
           "evidence": {
             "agents_link": "$SKILL_STORE/demo",
             "claude_link": "$SKILL_STORE/demo",
-            "run_sh_executable": true,
             "staging_left": [
               false,
               false

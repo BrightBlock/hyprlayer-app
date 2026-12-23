@@ -5,7 +5,6 @@
 //! scenario can't time. The tab must follow that turn as the server's own: attached, its composer
 //! busy only while the turn runs, and never another device's turns to pull. Against `goal_stub`'s
 //! claude. Needs `--features gpui`.
-#![cfg(unix)] // windows: goal_claude's controls are a Unix stub's
 
 use std::time::{Duration, Instant};
 

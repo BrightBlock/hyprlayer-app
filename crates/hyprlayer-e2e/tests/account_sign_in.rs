@@ -1,9 +1,9 @@
 //! Cloud sign-in end to end against stub Cognito and API servers. The test plays the
 //! desktop (core's real loopback) and the browser; the server keeps the PKCE verifier,
 //! the tokens and `account.json`, and only announced clients hear `AccountChanged`.
-#![cfg(unix)] // windows: asserts Unix file modes on account.json
 
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
@@ -318,18 +318,20 @@ async fn account_sign_in() {
     );
 
     j.step("account.json is private and names its pool");
-    let mode = std::fs::metadata(&account_file)
-        .map(|meta| meta.permissions().mode() & 0o777)
-        .unwrap_or_default();
+    // windows: a file has no Unix mode bits, and core writes account.json with no ACL of its own
+    #[cfg(unix)]
+    {
+        let mode = std::fs::metadata(&account_file)
+            .map(|meta| meta.permissions().mode() & 0o777)
+            .unwrap_or_default();
+        assert_eq!(mode, 0o600, "account.json is owner-only");
+    }
     let stored = sandbox.read_json(&account_file);
     let stored_keys = sorted_keys(&stored);
     j.guard(
-        "the file is owner-only and records the pool that issued it",
-        mode == 0o600
-            && text(&stored, "/clientId") == CLIENT_ID
-            && text(&stored, "/loginUrl") == stub.base,
+        "the file records the pool that issued it",
+        text(&stored, "/clientId") == CLIENT_ID && text(&stored, "/loginUrl") == stub.base,
         json!({
-            "mode": format!("{mode:o}"),
             "clientId": text(&stored, "/clientId"),
             "loginUrl": text(&stored, "/loginUrl"),
             "keys": stored_keys,

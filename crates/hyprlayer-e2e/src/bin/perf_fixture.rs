@@ -11,7 +11,7 @@ fn main() {
     fixture::run();
 }
 
-#[cfg(unix)]
+#[cfg(unix)] // windows: the perf harness that runs it is bash (`scripts/perf/*.sh`) driving a macOS or Linux desktop build
 mod fixture {
     use std::time::Duration;
 

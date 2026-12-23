@@ -2,7 +2,6 @@
 //! when implementing starts; a merge settles the PR record, built plans,
 //! research and handoffs; a close archives the record; archiving settles what
 //! the PR watcher never saw; and a sweep settles records no workstream tracks.
-#![cfg(unix)] // windows: undiagnosed failure in the Dec 20 audit; its stub claude prints Windows paths into JSON with unescaped backslashes
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -38,13 +37,13 @@ while IFS= read -r line; do
   turn=$((turn + 1))
   case "$line" in
     *WRITE_DOC*)
-      manifest=$(printf '%s\n' "$line" | sed -n 's/.*WRITE_DOC \([^" ]*\).*/\1/p')
+      manifest=$(printf '%s\n' "$line" | sed -n 's/.*WRITE_DOC \([^" ]*\).*/\1/p' | sed 's/\\\\/\\/g')
       n=0
       while read -r src dest; do
         n=$((n + 1))
         mkdir -p "$(dirname "$dest")"
         cp "$src" "$dest"
-        printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_%s_%s","name":"Write","input":{"file_path":"%s","content":"Written by the agent."}}]},"session_id":"%s"}\n' "$turn" "$n" "$dest" "$sid"
+        printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_%s_%s","name":"Write","input":{"file_path":"%s","content":"Written by the agent."}}]},"session_id":"%s"}\n' "$turn" "$n" "$(printf '%s' "$dest" | sed 's/\\/\\\\/g')" "$sid"
         printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_%s_%s","content":"File written.","is_error":false}]},"session_id":"%s"}\n' "$turn" "$n" "$sid"
       done < "$manifest"
       ;;
@@ -282,7 +281,7 @@ async fn doc_status_lifecycle() {
         shared.join("notes").is_dir(),
         json!({ "shared": shared.display().to_string() }),
     );
-    let doc = |rel: &str| shared.join(rel);
+    let doc = |rel: &str| shared.join(hyprlayer_e2e::native(rel));
     let (widget, partial, bare, replaced) = (
         doc("plans/widget.md"),
         doc("plans/partial.md"),

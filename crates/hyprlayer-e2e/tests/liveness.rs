@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{Journey, Request, Sandbox, Server, json, next_output, text};
+use hyprlayer_e2e::{FLOOD, Journey, Request, Sandbox, Server, json, next_output, text};
 use hyprlayer_proto::PROTOCOL_VERSION;
 use hyprlayer_proto::frame::{Decoder, Frame, encode_control};
 use hyprlayer_server::client::RpcClient;
@@ -30,7 +30,6 @@ const BUSY_BPS: u64 = 16 * KIB;
 const BUSY_GAP_LIMIT: Duration = Duration::from_secs(5);
 const SMALL_CALL_LIMIT: Duration = Duration::from_secs(10);
 const IO: Duration = Duration::from_secs(60);
-const FLOOD: &str = "yes 0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz";
 
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 sid=""
