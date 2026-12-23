@@ -1,0 +1,39 @@
+{
+  "scenario": "ship_reports_after_describe",
+  "steps": [
+    {
+      "guards": [],
+      "step": "the project's Lead starts"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "describeSent": true,
+            "earlyReport": false,
+            "spawned": "ok",
+            "waitState": "working"
+          },
+          "guard": "the server sends /describe_pr, and the Lead hears nothing while that turn runs",
+          "ok": true
+        }
+      ],
+      "step": "the Lead spawns a ship child, whose describe turn is held"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "carriesTheDescribeReply": true,
+            "describeDone": true,
+            "once": true,
+            "reported": true
+          },
+          "guard": "one notice reaches the Lead, carrying the describe turn's reply",
+          "ok": true
+        }
+      ],
+      "step": "the describe turn ends and its reply is the one report"
+    }
+  ]
+}

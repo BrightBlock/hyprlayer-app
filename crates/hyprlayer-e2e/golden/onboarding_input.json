@@ -76,7 +76,7 @@
           "evidence": {
             "refusedWhereItLeavesHome": true
           },
-          "guard": "saving one is refused with invalid_path where it would leave the home (Windows)",
+          "guard": "saving one is refused with invalid_path, naming the drive, where it would leave the home (Windows)",
           "ok": true
         }
       ],

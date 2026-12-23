@@ -40,6 +40,10 @@ const labels: Record<string, string> = {
   Lag: "the notice worker falls behind and resyncs",
   Deliver: "a notice reaches the spawner",
   Restart: "the server restarts",
+  FollowupSees: "the server sees the first turn end and decides on its follow-up",
+  FollowupSend: "the server hands the follow-up (ship's /describe_pr) to the harness",
+  FollowupOpen: "the follow-up's turn opens",
+  FollowupSettle: "the follow-up's send settles",
   Done: "everything settles",
 };
 

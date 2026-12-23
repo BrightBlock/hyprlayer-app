@@ -123,6 +123,24 @@ pub(crate) struct ChildNotices {
     watched: Mutex<HashMap<String, String>>,
     /// Each child's newest notice, which closes once it is sent or dropped.
     lines: Mutex<HashMap<String, oneshot::Receiver<()>>>,
+    continued: Mutex<HashMap<String, Continued>>,
+}
+
+type HeldEnd = (f64, f64);
+
+// WHY: ship's `/describe_pr` and codex's phase two are a second turn the server sends, so the
+// first turn's end is no report. Turns are told apart by order, never by their ms stamps.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Continued {
+    sent: bool,
+    first: FirstEnd,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum FirstEnd {
+    Unseen,
+    Seen(Option<HeldEnd>),
+    Passed(Option<HeldEnd>),
 }
 
 /// A notice's place in its child's line: each one waits for the notice raised before it, as
@@ -295,6 +313,81 @@ impl ChildNotices {
 
     fn drop_halt(&self, child: &str) {
         locked(&self.halted).remove(child);
+        // WHY: the follow-up task settles an unsent follow-up itself, even after the child exits.
+        locked(&self.continued).retain(|of, c| of != child || !c.sent);
+    }
+
+    pub(crate) fn owe_followup(&self, child: &str) {
+        locked(&self.continued).insert(
+            child.to_string(),
+            Continued {
+                sent: false,
+                first: FirstEnd::Unseen,
+            },
+        );
+    }
+
+    pub(crate) fn owes_followup(&self, child: &str) -> bool {
+        locked(&self.continued).contains_key(child)
+    }
+
+    fn hold_turn_end(&self, child: &str, end: Option<HeldEnd>) -> Option<HeldEnd> {
+        let mut continued = locked(&self.continued);
+        let Some(c) = continued.get_mut(child) else {
+            return end;
+        };
+        match c.first {
+            FirstEnd::Unseen => {
+                c.first = FirstEnd::Seen(end.filter(|_| !c.sent));
+                return None;
+            }
+            _ if c.sent => {
+                continued.remove(child);
+            }
+            FirstEnd::Seen(held) | FirstEnd::Passed(held) => {
+                c.first = FirstEnd::Passed(held.filter(|_| end.is_none()));
+            }
+        }
+        end
+    }
+
+    // WHY: a sent follow-up's turn opens only when the harness echoes it, so the child reads as
+    // working until a turn opens after the first close.
+    fn followup_opened(&self, child: &str) {
+        let mut continued = locked(&self.continued);
+        if continued
+            .get(child)
+            .is_some_and(|c| c.sent && c.first != FirstEnd::Unseen)
+        {
+            continued.remove(child);
+        }
+    }
+
+    // WHY: a lag may have lost the first close, so no later close is held in its place.
+    fn closes_lost(&self) {
+        locked(&self.continued)
+            .values_mut()
+            .filter(|c| c.first == FirstEnd::Unseen)
+            .for_each(|c| c.first = FirstEnd::Seen(None));
+    }
+
+    fn settle_followup(&self, child: &str, sent: bool) -> Option<HeldEnd> {
+        let mut continued = locked(&self.continued);
+        let first = continued.get(child).filter(|c| !c.sent)?.first;
+        let first = match (first, sent) {
+            (FirstEnd::Unseen, true) => FirstEnd::Unseen,
+            (FirstEnd::Seen(_), true) => FirstEnd::Seen(None),
+            (FirstEnd::Unseen, false) => {
+                continued.remove(child);
+                return None;
+            }
+            (FirstEnd::Seen(held) | FirstEnd::Passed(held), _) => {
+                continued.remove(child);
+                return held.filter(|_| !sent);
+            }
+        };
+        continued.insert(child.to_string(), Continued { sent, first });
+        None
     }
 
     fn unread_settle(&self, ask: &RelayedAsk) -> bool {
@@ -611,7 +704,10 @@ async fn on_event(
             session_id,
             working: true,
             ..
-        } => children.entry(session_id).or_default().working = true,
+        } => {
+            notices.followup_opened(&session_id);
+            children.entry(session_id).or_default().working = true;
+        }
         RuntimeEvent::PtyAgentChanged {
             terminal_id,
             state: PtyAgentState::Exited,
@@ -633,7 +729,11 @@ async fn on_event(
             // A revision that closed no turn after the worker lost the close (a lag) is no
             // turn end: resync lets a missed one go.
             let halted = rt.child_notices.take_halt(&session_id, closed_turn);
-            if let Some(turn) = closed_turn.filter(|_| ended && !halted) {
+            let told = closed_turn.map(|turn| {
+                let end = (ended && !halted).then_some((at, turn));
+                notices.hold_turn_end(&session_id, end)
+            });
+            if let Some((at, turn)) = told.flatten() {
                 notice_turn_end(rt, notices, &session_id, at, turn).await;
             }
         }
@@ -656,6 +756,7 @@ async fn resync(rt: &HyprlayerRuntime, children: &mut HashMap<String, Child>) {
     for child in rt.child_notices.relayed_children() {
         settle_relays(rt, &child).await;
     }
+    rt.child_notices.closes_lost();
     let Ok(active) = rt.sessions().list_active().await else {
         return;
     };
@@ -700,6 +801,13 @@ async fn notice_asks(rt: &HyprlayerRuntime, children: &mut HashMap<String, Child
             Some(guard),
             Some(rt.child_notices.line_up(id)),
         );
+    }
+}
+
+pub(crate) async fn followup_settled(rt: &HyprlayerRuntime, child: &str, sent: bool) {
+    let notices = &rt.child_notices;
+    if let Some((at, turn)) = notices.settle_followup(child, sent) {
+        notice_turn_end(rt, notices, child, at, turn).await;
     }
 }
 
