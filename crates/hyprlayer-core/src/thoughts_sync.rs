@@ -1,32 +1,28 @@
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
-
-use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::time::Duration;
 
 use crate::error::{CoreError, Result};
 use crate::process::Exec;
 
 pub const SYNC_TIMEOUT: Duration = Duration::from_secs(300);
-const MARKER: &str = "hyprlayer-sync.json";
 const GIT_TIMEOUT: Duration = Duration::from_secs(60);
-const CLOCK_SLACK: Duration = Duration::from_secs(5);
+// WHY: in the git dir, so every install and server syncing this repo takes the same lock.
+const LOCK: &str = "hyprlayer-sync.lock";
 
-// WHY: written before the CLI's sync and removed once it leaves no rebase, so a rebase found later
-// is ours to undo only when it started inside a sync this file records.
-#[derive(Serialize, Deserialize)]
-struct Marker {
-    branch: Option<String>,
-    head: Option<String>,
-}
-
+// WHY: a sync never undoes a rebase it finds, since nothing proves which run started it; it refuses
+// with what the user can run, and its lock keeps the next sync waiting while one still rebases.
 pub struct SyncGuard {
     git: PathBuf,
     root: PathBuf,
     git_dir: PathBuf,
+    lock: Arc<std::fs::File>,
 }
 
 enum Unsettled {
-    Rebase,
+    Rebase { stopped: bool },
+    CutApply { branch: Option<String> },
+    Am,
     Merge,
     CherryPick,
     Revert,
@@ -37,7 +33,14 @@ enum Unsettled {
 impl Unsettled {
     fn state(&self) -> &'static str {
         match self {
-            Unsettled::Rebase => "in the middle of a rebase",
+            Unsettled::Rebase { stopped: true } => "in the middle of a rebase",
+            Unsettled::Rebase { stopped: false } => {
+                "in the middle of a rebase that has not stopped at a commit"
+            }
+            Unsettled::CutApply { .. } => {
+                "in the middle of a rebase cut short before git recorded its branch"
+            }
+            Unsettled::Am => "in the middle of a `git am`",
             Unsettled::Merge => "in the middle of a merge",
             Unsettled::CherryPick => "in the middle of a cherry-pick",
             Unsettled::Revert => "in the middle of a revert",
@@ -46,22 +49,32 @@ impl Unsettled {
         }
     }
 
-    fn remedy(&self) -> &'static str {
+    fn remedy(&self) -> String {
         match self {
-            Unsettled::Rebase => {
-                "Finish it there (`git rebase --continue`) or abort it, then sync again."
+            Unsettled::Rebase { stopped: true } => {
+                "Finish it there (`git rebase --continue`) or abort it (`git rebase --abort`), then sync again.".into()
+            }
+            Unsettled::Rebase { stopped: false } => {
+                "If you paused it, finish it there (`git rebase --continue`). If a sync was cut short in it, save any edits (`git stash -u`) and commits (`git branch kept`) there, run `git rebase --abort`, restore them (`git stash pop`, `git merge kept`), then sync again.".into()
+            }
+            Unsettled::CutApply { branch } => format!(
+                "Save any edits (`git stash -u`) and commits (`git branch kept`) there, run `git am --abort` and `git checkout {}`, restore them (`git stash pop`, `git merge kept`), then sync again.",
+                branch.as_deref().unwrap_or("<your branch>")
+            ),
+            Unsettled::Am => {
+                "Finish it there (`git am --continue`) or abort it (`git am --abort`), then sync again.".into()
             }
             Unsettled::Merge => {
-                "Finish it there (`git commit`) or abort it (`git merge --abort`), then sync again."
+                "Finish it there (`git commit`) or abort it (`git merge --abort`), then sync again.".into()
             }
             Unsettled::CherryPick => {
-                "Finish it there (`git cherry-pick --continue`) or abort it, then sync again."
+                "Finish it there (`git cherry-pick --continue`) or abort it, then sync again.".into()
             }
             Unsettled::Revert => {
-                "Finish it there (`git revert --continue`) or abort it, then sync again."
+                "Finish it there (`git revert --continue`) or abort it, then sync again.".into()
             }
-            Unsettled::Bisect => "End it there (`git bisect reset`), then sync again.",
-            Unsettled::Conflicts => "Resolve them there and commit, then sync again.",
+            Unsettled::Bisect => "End it there (`git bisect reset`), then sync again.".into(),
+            Unsettled::Conflicts => "Resolve them there and commit, then sync again.".into(),
         }
     }
 }
@@ -71,136 +84,81 @@ impl SyncGuard {
         let Some(git_dir) = crate::gitops::git_dir(root) else {
             return Ok(None);
         };
+        let lock = crate::process::lock_exclusive(
+            &git_dir.join(LOCK),
+            SYNC_TIMEOUT + GIT_TIMEOUT,
+            "thoughts sync",
+        )
+        .await?;
         let guard = Self {
             git,
             root: root.to_path_buf(),
             git_dir,
+            lock: Arc::new(lock),
         };
         match guard.unsettled().await? {
-            None => {}
-            Some(Unsettled::Rebase) if guard.cut_by_us().await => guard.undo_cut().await?,
-            Some(found) => return Err(guard.refuse(found.state(), found.remedy())),
+            None => Ok(Some(guard)),
+            Some(found) => Err(CoreError::ThoughtsUnsettled {
+                path: guard.root.display().to_string(),
+                state: found.state().to_string(),
+                remedy: found.remedy(),
+            }),
         }
-        guard.write_marker().await?;
-        Ok(Some(guard))
     }
 
     pub fn git_dir(&self) -> &Path {
         &self.git_dir
     }
 
-    pub fn end(self) {
-        if !rebase_left(&self.git_dir) {
-            let _ = std::fs::remove_file(self.git_dir.join(MARKER));
-        }
+    // WHY: the CLI's run keeps this until its git ends, past a stop that drops the request.
+    pub fn lock(&self) -> Arc<std::fs::File> {
+        self.lock.clone()
     }
 
     async fn unsettled(&self) -> Result<Option<Unsettled>> {
-        let found = [
-            ("rebase-merge", Unsettled::Rebase),
-            ("rebase-apply", Unsettled::Rebase),
-            ("MERGE_HEAD", Unsettled::Merge),
-            ("CHERRY_PICK_HEAD", Unsettled::CherryPick),
-            ("REVERT_HEAD", Unsettled::Revert),
-            ("BISECT_LOG", Unsettled::Bisect),
-        ]
-        .into_iter()
-        .find(|(name, _)| self.git_dir.join(name).exists())
-        .map(|(_, found)| found);
-        match found {
-            Some(found) => Ok(Some(found)),
-            None => Ok((!self.git(&["ls-files", "-u"]).await?.trim().is_empty())
-                .then_some(Unsettled::Conflicts)),
-        }
+        let has = |name: &str| self.git_dir.join(name).exists();
+        let unmerged = !self.git(&["ls-files", "-u"]).await?.trim().is_empty();
+        let found = if has("rebase-merge") {
+            Some(Unsettled::Rebase {
+                stopped: has("rebase-merge/stopped-sha") || has("REBASE_HEAD") || unmerged,
+            })
+        } else if has("rebase-apply/applying") {
+            Some(Unsettled::Am)
+        } else if has("rebase-apply/head-name") {
+            Some(Unsettled::Rebase { stopped: true })
+        } else if has("rebase-apply") {
+            Some(Unsettled::CutApply {
+                branch: self.branch_at_orig_head().await,
+            })
+        } else {
+            [
+                ("MERGE_HEAD", Unsettled::Merge),
+                ("CHERRY_PICK_HEAD", Unsettled::CherryPick),
+                ("REVERT_HEAD", Unsettled::Revert),
+                ("BISECT_LOG", Unsettled::Bisect),
+            ]
+            .into_iter()
+            .find(|(name, _)| has(name))
+            .map(|(_, found)| found)
+            .or(unmerged.then_some(Unsettled::Conflicts))
+        };
+        Ok(found)
     }
 
-    // WHY: a rebase someone is resolving has stopped (`stopped-sha`, `REBASE_HEAD`, unmerged paths);
-    // one a cut run left has not, and began from our sync's branch and HEAD while that sync ran.
-    async fn cut_by_us(&self) -> bool {
-        let rebase = self.git_dir.join("rebase-merge");
-        let Some(marker) = std::fs::read_to_string(self.git_dir.join(MARKER))
-            .ok()
-            .and_then(|text| serde_json::from_str::<Marker>(&text).ok())
-        else {
-            return false;
-        };
-        let read = |name: &str| {
-            std::fs::read_to_string(rebase.join(name))
-                .ok()
-                .map(|text| text.trim().to_string())
-        };
-        let stopped =
-            rebase.join("stopped-sha").exists() || self.git_dir.join("REBASE_HEAD").exists();
-        let in_sync = started_within(
-            &self.git_dir.join(MARKER),
-            &rebase.join("onto"),
-            SYNC_TIMEOUT,
-        );
-        let (Some(head), Some(orig)) = (marker.head.as_deref(), read("orig-head")) else {
-            return false;
-        };
-        let unmerged = self.git(&["ls-files", "-u"]).await;
-        !stopped
-            && in_sync
-            && marker.branch.is_some()
-            && read("head-name") == marker.branch
-            && unmerged.is_ok_and(|paths| paths.trim().is_empty())
-            && self
-                .git(&["merge-base", "--is-ancestor", head, &orig])
-                .await
-                .is_ok()
-    }
-
-    // WHY: `rebase --abort` resets the tree hard and moves HEAD back, so edits or commits made since the
-    // cut must stop it; it already refuses to overwrite untracked files.
-    async fn undo_cut(&self) -> Result<()> {
-        let last = self.git(&["reflog", "-1", "--format=%gs", "HEAD"]).await?;
-        if !(last.starts_with("rebase") || last.starts_with("pull --rebase")) {
-            return Err(self.refuse(
-                "in the middle of a rebase a stopped sync left, with commits made on it since",
-                "Keep them on a branch there (`git branch kept`), run `git rebase --abort` and `git merge kept`, then sync again.",
-            ));
-        }
-        let edits = self
-            .git(&["status", "--porcelain", "--untracked-files=no"])
-            .await?;
-        if !edits.trim().is_empty() {
-            return Err(self.refuse(
-                "in the middle of a rebase a stopped sync left, with edits made since",
-                "Save those edits there (`git stash -u`), run `git rebase --abort` and `git stash pop`, then sync again.",
-            ));
-        }
-        self.git(&["rebase", "--abort"]).await.map_err(|e| {
-            self.refuse(
-                "in the middle of a rebase a stopped sync left, which could not be undone",
-                &format!("Move what git names out of the way, then sync again. ({e})"),
-            )
-        })?;
-        tracing::info!(
-            "aborted the rebase a cut sync left in {}",
-            self.root.display()
-        );
-        Ok(())
-    }
-
-    async fn write_marker(&self) -> Result<()> {
-        let marker = Marker {
-            branch: self.git_opt(&["symbolic-ref", "-q", "HEAD"]).await,
-            head: self.git_opt(&["rev-parse", "-q", "--verify", "HEAD"]).await,
-        };
-        let body = serde_json::to_vec(&marker).map_err(std::io::Error::other)?;
-        let staged = self.git_dir.join(format!("{MARKER}.tmp"));
-        std::fs::write(&staged, body)?;
-        std::fs::rename(&staged, self.git_dir.join(MARKER))?;
-        Ok(())
-    }
-
-    fn refuse(&self, state: &str, remedy: &str) -> CoreError {
-        CoreError::ThoughtsUnsettled {
-            path: self.root.display().to_string(),
-            state: state.to_string(),
-            remedy: remedy.to_string(),
-        }
+    // WHY: the apply backend writes `head-name` only once `am` stops, so a cut one names no branch;
+    // it moves the branch only at the end, which leaves the branch at ORIG_HEAD.
+    async fn branch_at_orig_head(&self) -> Option<String> {
+        self.git(&[
+            "for-each-ref",
+            "--points-at",
+            "ORIG_HEAD",
+            "--format=%(refname:short)",
+            "refs/heads/",
+        ])
+        .await
+        .ok()
+        .and_then(|out| out.lines().next().map(str::to_string))
+        .filter(|branch| !branch.is_empty())
     }
 
     async fn git(&self, args: &[&str]) -> Result<String> {
@@ -214,39 +172,12 @@ impl SyncGuard {
             .await?
             .stdout)
     }
-
-    async fn git_opt(&self, args: &[&str]) -> Option<String> {
-        self.git(args)
-            .await
-            .ok()
-            .map(|out| out.trim().to_string())
-            .filter(|out| !out.is_empty())
-    }
-}
-
-fn started_within(marker: &Path, onto: &Path, timeout: Duration) -> bool {
-    let modified = |path: &Path| {
-        std::fs::metadata(path)
-            .and_then(|meta| meta.modified())
-            .ok()
-    };
-    let (Some(sync), Some(rebase)) = (modified(marker), modified(onto)) else {
-        return false;
-    };
-    let earliest = sync
-        .checked_sub(CLOCK_SLACK)
-        .unwrap_or(SystemTime::UNIX_EPOCH);
-    rebase >= earliest && rebase <= sync + timeout + CLOCK_SLACK
-}
-
-fn rebase_left(git_dir: &Path) -> bool {
-    ["rebase-merge", "rebase-apply"]
-        .iter()
-        .any(|name| git_dir.join(name).exists())
 }
 
 // WHY: the sync's git holds `index.lock` while it writes the index and keeps a rebase dir through
 // the rebase; a cut in either leaves the thoughts repo wedged.
 pub fn writing(git_dir: &Path) -> bool {
-    git_dir.join("index.lock").exists() || rebase_left(git_dir)
+    ["index.lock", "rebase-merge", "rebase-apply"]
+        .iter()
+        .any(|name| git_dir.join(name).exists())
 }

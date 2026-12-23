@@ -1,5 +1,5 @@
 {
-  "scenario": "sync_undoes_cut_rebase",
+  "scenario": "sync_refuses_cut_rebase",
   "steps": [
     {
       "guards": [],
@@ -66,15 +66,33 @@
       "guards": [
         {
           "evidence": {
+            "aborted": true,
+            "allPushed": true,
             "cut": true,
-            "onBranch": true,
+            "leftAsItWas": true,
+            "refused": true,
             "synced": true
           },
-          "guard": "the next sync undoes the cut rebase and syncs every note",
+          "guard": "a sync refuses a rebase a cut sync left in a clean tree, and syncs every note once the user aborts it",
           "ok": true
         }
       ],
-      "step": "a sync is cut mid-rebase in a clean tree"
+      "step": "a sync is cut mid-rebase in a clean tree, and the user aborts it as the refusal says"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "allPushed": true,
+            "cut": true,
+            "remedyWorks": true,
+            "synced": true
+          },
+          "guard": "the refusal names `git am --abort` and the branch, and the sync then pushes every note",
+          "ok": true
+        }
+      ],
+      "step": "with git's apply backend, a sync is cut mid-rebase before git records its branch"
     }
   ]
 }

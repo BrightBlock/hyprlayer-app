@@ -37,6 +37,21 @@
       "guards": [
         {
           "evidence": {
+            "aborted": true,
+            "amStopped": true,
+            "remedyNamesAm": true,
+            "synced": true
+          },
+          "guard": "a sync refuses a stopped `git am` with its own remedy, and syncs once the user aborts it",
+          "ok": true
+        }
+      ],
+      "step": "the user's `git am` stops on a patch when the app syncs"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "merging": true,
             "refused": true,
             "untouched": true

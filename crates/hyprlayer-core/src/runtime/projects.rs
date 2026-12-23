@@ -1420,17 +1420,13 @@ impl ProjectService<'_> {
             }
             None => None,
         };
-        let synced = HyprCli::new(&self.runtime.binaries)
+        let output = HyprCli::new(&self.runtime.binaries)
             .thoughts_sync(
                 Path::new(&req.path),
-                thoughts.as_deref().zip(guard.as_ref().map(|g| g.git_dir())),
+                thoughts.as_deref().zip(guard.as_ref()),
                 req.message.as_deref(),
             )
-            .await;
-        if let Some(guard) = guard {
-            guard.end();
-        }
-        let output = synced?;
+            .await?;
         self.runtime.config.invalidate().await;
         Ok(SyncThoughtsResult { output })
     }

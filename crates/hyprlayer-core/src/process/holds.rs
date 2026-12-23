@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
@@ -36,22 +35,38 @@ pub fn repo_holds(dir: PathBuf) {
     let _ = SERVER.set(Server { dir, name });
 }
 
+// WHY: rewritten whole through a rename, and never below a seq a lock file names, so a torn or
+// emptied counter cannot hand out a seq older than a live server's.
 fn next_start(dir: &Path) -> std::io::Result<u64> {
     std::fs::create_dir_all(dir)?;
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(dir.join("starts"))?;
-    file.lock()?;
-    let mut text = String::new();
-    file.read_to_string(&mut text)?;
-    let next = text.trim().parse::<u64>().unwrap_or(0) + 1;
-    file.set_len(0)?;
-    file.rewind()?;
-    file.write_all(next.to_string().as_bytes())?;
+    let turn = open(&dir.join("starts.lock"))?;
+    turn.lock()?;
+    let counted = std::fs::read_to_string(dir.join("starts"))
+        .ok()
+        .and_then(|text| text.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    let next = counted.max(highest_held(dir)) + 1;
+    let staged = dir.join("starts.tmp");
+    std::fs::write(&staged, next.to_string())?;
+    std::fs::rename(&staged, dir.join("starts"))?;
     Ok(next)
+}
+
+fn highest_held(dir: &Path) -> u64 {
+    let entries = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten();
+    entries(dir)
+        .filter(|entry| entry.path().is_dir())
+        .flat_map(|repo| entries(&repo.path()))
+        .filter_map(|lock| {
+            lock.file_name()
+                .to_str()?
+                .split_once('-')?
+                .0
+                .parse::<u64>()
+                .ok()
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 // WHY: a project's worktrees share one git dir, so a run in any of them can trip over another's

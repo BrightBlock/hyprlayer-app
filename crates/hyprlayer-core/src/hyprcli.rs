@@ -181,7 +181,7 @@ impl<'a> HyprCli<'a> {
     pub async fn thoughts_sync(
         &self,
         repo_path: &Path,
-        thoughts: Option<(&Path, &Path)>,
+        thoughts: Option<(&Path, &crate::thoughts_sync::SyncGuard)>,
         message: Option<&str>,
     ) -> Result<String> {
         let mut args = vec!["thoughts", "sync"];
@@ -193,9 +193,10 @@ impl<'a> HyprCli<'a> {
             .command(repo_path, &args, crate::thoughts_sync::SYNC_TIMEOUT)
             .await?;
         let exec = match thoughts {
-            Some((root, git_dir)) => {
-                let git_dir = git_dir.to_path_buf();
+            Some((root, guard)) => {
+                let git_dir = guard.git_dir().to_path_buf();
                 exec.in_repo(root)
+                    .holding(guard.lock())
                     .writing_while(move || crate::thoughts_sync::writing(&git_dir))
             }
             None => exec,

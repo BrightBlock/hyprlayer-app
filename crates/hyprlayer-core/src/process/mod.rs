@@ -47,6 +47,7 @@ pub struct Exec {
     timeout: Duration,
     stop_window: Option<Duration>,
     exclusive: Option<PathBuf>,
+    holding: Option<Arc<std::fs::File>>,
     repo: Option<PathBuf>,
     writing: Option<Writing>,
 }
@@ -71,6 +72,7 @@ impl Exec {
             timeout: DEFAULT_TIMEOUT,
             stop_window: Some(finish::STOP_WINDOW),
             exclusive: None,
+            holding: None,
             repo: None,
             writing: None,
         }
@@ -134,6 +136,12 @@ impl Exec {
     // server's run of the same install waits for it instead of starting a second one.
     pub fn exclusive(mut self, lock: impl Into<PathBuf>) -> Self {
         self.exclusive = Some(lock.into());
+        self
+    }
+
+    // WHY: a lock the caller took keeps holding for the run's life, past a stop that drops the caller.
+    pub fn holding(mut self, lock: Arc<std::fs::File>) -> Self {
+        self.holding = Some(lock);
         self
     }
 
@@ -361,6 +369,7 @@ impl Exec {
             writing: self.writing.clone(),
             cancel: cancel.clone(),
             _held: held,
+            _holding: self.holding.clone(),
             _repo: repo,
             _live: finish::Live::new(),
         };
@@ -377,49 +386,56 @@ impl Exec {
     }
 
     async fn wait_for_lock(&self, lock: &std::path::Path) -> Result<std::fs::File> {
-        if let Some(parent) = lock.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(lock)?;
-        let holder = lock.with_extension("holder");
-        let read_holder = || std::fs::read_to_string(&holder).ok();
-        let mut seen = read_holder();
-        let mut deadline = Instant::now() + self.timeout;
-        loop {
-            match file.try_lock() {
-                Ok(()) => {
-                    let stamp =
-                        format!("{} {:?}", std::process::id(), std::time::SystemTime::now());
-                    let _ = std::fs::write(&holder, stamp);
-                    return Ok(file);
-                }
-                Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                    // WHY: each holder ahead runs under its own timeout, so the wait is bounded per holder,
-                    // not for the whole queue.
-                    let now = read_holder();
-                    if now != seen {
-                        seen = now;
-                        deadline = Instant::now() + self.timeout;
-                    }
-                    tokio::time::sleep(LOCK_POLL).await;
-                }
-                Err(std::fs::TryLockError::WouldBlock) => {
-                    return Err(CoreError::ExecTimeout {
-                        program: program_name(&self.program_display()),
-                        seconds: self.timeout.as_secs(),
-                    });
-                }
-                Err(std::fs::TryLockError::Error(e)) => return Err(CoreError::Io(e)),
-            }
-        }
+        lock_exclusive(lock, self.timeout, &program_name(&self.program_display())).await
     }
 
     fn program_display(&self) -> String {
         self.program.display().to_string()
+    }
+}
+
+pub async fn lock_exclusive(
+    lock: &std::path::Path,
+    timeout: Duration,
+    program: &str,
+) -> Result<std::fs::File> {
+    if let Some(parent) = lock.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock)?;
+    let holder = lock.with_extension("holder");
+    let read_holder = || std::fs::read_to_string(&holder).ok();
+    let mut seen = read_holder();
+    let mut deadline = Instant::now() + timeout;
+    loop {
+        match file.try_lock() {
+            Ok(()) => {
+                let stamp = format!("{} {:?}", std::process::id(), std::time::SystemTime::now());
+                let _ = std::fs::write(&holder, stamp);
+                return Ok(file);
+            }
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                // WHY: each holder ahead runs under its own timeout, so the wait is bounded per holder,
+                // not for the whole queue.
+                let now = read_holder();
+                if now != seen {
+                    seen = now;
+                    deadline = Instant::now() + timeout;
+                }
+                tokio::time::sleep(LOCK_POLL).await;
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(CoreError::ExecTimeout {
+                    program: program.to_string(),
+                    seconds: timeout.as_secs(),
+                });
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(CoreError::Io(e)),
+        }
     }
 }
 
@@ -468,6 +484,7 @@ struct Run {
     writing: Option<Writing>,
     cancel: Arc<Notify>,
     _held: Option<std::fs::File>,
+    _holding: Option<Arc<std::fs::File>>,
     _repo: Option<holds::RepoHold>,
     _live: finish::Live,
 }
@@ -486,6 +503,7 @@ impl Run {
             writing,
             cancel,
             _held,
+            _holding,
             _repo,
             _live,
         } = self;
