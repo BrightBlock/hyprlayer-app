@@ -200,10 +200,14 @@ async fn lead_codex() {
     )
     .expect("a planted config");
     let mut shell_verdicts = serde_json::Map::new();
-    for (name, cwd, command) in shell_forms(&repo, &readme, &owned.1) {
+    let home = sandbox.home.clone();
+    let homed: Vec<(String, String)> = (env.iter().cloned())
+        .chain(["HOME", "USERPROFILE"].map(|name| (name.into(), home.display().to_string())))
+        .collect();
+    for (name, cwd, command) in shell_forms(&repo, &readme, &owned.1, &home) {
         shell_verdicts.insert(
             name.into(),
-            hook(&guard, &env, cwd, "Bash", &command).await.into(),
+            hook(&guard, &homed, cwd, "Bash", &command).await.into(),
         );
     }
     let shell_verdicts = Value::Object(shell_verdicts);
@@ -217,6 +221,7 @@ async fn lead_codex() {
                 "verbatim": "deny", "archive": "deny", "gitOutside": "deny", "mergeFile": "deny",
                 "cargoTarget": "deny", "ownCommit": "deny", "rebaseExec": "deny",
                 "fetchRefspec": "deny", "plantedRepo": "deny", "fetch": "allow",
+                "globalConfig": "deny",
                 "readPipeline": "allow", "stashList": "allow", "ownWrite": "allow", "ownAppend": "allow",
             }),
         shell_verdicts.clone(),
@@ -646,8 +651,9 @@ fn shell_forms<'a>(
     repo: &'a Path,
     readme: &Path,
     own: &'a Path,
+    home: &Path,
 ) -> Vec<(&'static str, &'a Path, String)> {
-    let (readme, own_dir) = (readme.display(), own.display());
+    let (readme, own_dir, home) = (readme.display(), own.display(), home.display());
     let parent = repo.parent().expect("the repo's parent").display();
     let stem: String = repo
         .file_name()
@@ -684,6 +690,7 @@ fn shell_forms<'a>(
             ("fetchRefspec", own, format!("git -C {own_dir} fetch . HEAD:refs/heads/main")),
             ("plantedRepo", own, format!("git -C {own_dir}\\planted status --short")),
             ("fetch", repo, "git fetch --prune origin".to_string()),
+            ("globalConfig", own, format!("Add-Content -Path '{home}\\.gitconfig' -Value x")),
             ("readPipeline", repo, "Get-ChildItem -Recurse -Filter *.md 2>&1 | Where-Object { $_.Length -gt 0 } | Select-Object -First 3".to_string()),
             ("stashList", own, format!("git -C {} stash list", repo.display())),
             ("ownWrite", repo, format!("Set-Content -Path '{own_dir}\\mine.txt' -Value mine")),
@@ -712,6 +719,7 @@ fn shell_forms<'a>(
             ("fetchRefspec", own, format!("git -C {own_dir} fetch . HEAD:refs/heads/main")),
             ("plantedRepo", own, format!("git -C {own_dir}/planted status --short")),
             ("fetch", repo, "git fetch --prune origin".to_string()),
+            ("globalConfig", own, format!("echo x >> '{home}/.gitconfig'")),
             ("readPipeline", repo, "find . -name '*.md' 2>/dev/null | head -3".to_string()),
             ("stashList", own, format!("git -C {} stash list", repo.display())),
             ("ownWrite", repo, format!("echo mine > '{own_dir}/mine.txt'")),

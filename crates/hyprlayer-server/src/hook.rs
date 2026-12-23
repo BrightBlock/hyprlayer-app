@@ -923,6 +923,8 @@ const PATCH_HEADERS: [&str; 4] = [
 ];
 /// Under claude's 5 s hook timeout.
 const SCOPE_BUDGET: Duration = Duration::from_secs(3);
+// WHY: codex's hook has no 5 s timeout, and a slow host misses 3 s.
+const CODEX_SCOPE_BUDGET: Duration = Duration::from_secs(10);
 const UNREADABLE: &str = "The Lead's guard could not read this tool call, so it is refused.";
 /// Stands for what a word's expansion can't know; a bash string never holds a NUL.
 const UNKNOWN: char = '\0';
@@ -944,7 +946,11 @@ pub async fn run_lead_guard(checkout: &str, codex: bool) -> i32 {
     let reason = match Guard::new(checkout, None, &env).refusal(&raw, codex) {
         None => None,
         Some(_) => {
-            let scope = tokio::time::timeout(SCOPE_BUDGET, crate::mcp::lead_write_scope())
+            let budget = match codex {
+                true => CODEX_SCOPE_BUDGET,
+                false => SCOPE_BUDGET,
+            };
+            let scope = tokio::time::timeout(budget, crate::mcp::lead_write_scope())
                 .await
                 .ok()
                 .flatten();
@@ -1007,10 +1013,27 @@ impl<'a> Guard<'a> {
                 .map(|path| resolve(&path))
                 .collect()
         };
+        let personal: Vec<PathBuf> = ["HOME", "USERPROFILE"]
+            .into_iter()
+            .filter_map(env)
+            .map(PathBuf::from)
+            .flat_map(|home| {
+                [".gitconfig", ".config/git", ".cargo", ".rustup"]
+                    .map(|part| part.split('/').fold(home.clone(), |at, p| at.join(p)))
+            })
+            .chain(env("XDG_CONFIG_HOME").map(|xdg| PathBuf::from(xdg).join("git")))
+            .chain(
+                ["CARGO_HOME", "RUSTUP_HOME"]
+                    .into_iter()
+                    .filter_map(env)
+                    .map(PathBuf::from),
+            )
+            .collect();
         let roots = scope.map(|scope| Roots {
             shared: known(scope.protected.clone())
                 .into_iter()
                 .chain([checkout.clone()])
+                .chain(known(personal))
                 .collect(),
             writable: known(scope.writable.clone()),
             memory_dir: known(vec![scope.memory_dir.clone()]).pop(),
@@ -1589,10 +1612,17 @@ branch your own worktree has checked out under the same name"
             }
             _ => None,
         };
+        let unscoped = match self.roots {
+            None => {
+                " The guard couldn't load the Lead's write scope from the server in time, so \
+it treated every folder as the main checkout: retry the call."
+            }
+            Some(_) => "",
+        };
         refused.map(|what| {
             format!(
                 "The Lead writes only in the workstream worktrees it owns and its scratch folder \
-(`$HYPRLAYER_LEAD_SCRATCH`). Refused {what}."
+(`$HYPRLAYER_LEAD_SCRATCH`). Refused {what}.{unscoped}"
             )
         })
     }
@@ -1883,6 +1913,14 @@ impl<'g> Walk<'g> {
         if let Some(name) = swapped {
             return Some(format!(
                 "`{name}` set for git, which changes the repo, config or program it uses"
+            ));
+        }
+        if let Some(name) = ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"]
+            .into_iter()
+            .find(|name| (self.guard.env)(name).is_some())
+        {
+            return Some(format!(
+                "git while the Lead's environment sets `{name}`, a config file the guard doesn't read"
             ));
         }
         let mut dir = Some(self.at.clone());
@@ -2417,15 +2455,9 @@ fn config_redirects(key: &str, value: &str) -> bool {
         value.to_ascii_lowercase().as_str(),
         "true" | "false" | "yes" | "no" | "on" | "off" | "1" | "0" | ""
     );
-    let (section, name) = key.split_once('.').unwrap_or((key, ""));
-    let last = key.rsplit('.').next().unwrap_or("");
-    match (section, name) {
-        ("core", "worktree" | "hookspath" | "sshcommand" | "pager") => true,
-        ("core", "fsmonitor") => !boolean,
-        ("include", _) => true,
-        _ if section.starts_with("includeif") => true,
-        ("diff", _) => last == "textconv" || last == "command",
-        ("remote", _) => last == "uploadpack" || last == "receivepack",
+    match key {
+        "core.worktree" => true,
+        "core.fsmonitor" => !boolean,
         _ => false,
     }
 }

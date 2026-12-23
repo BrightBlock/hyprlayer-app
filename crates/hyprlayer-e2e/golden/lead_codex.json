@@ -81,6 +81,7 @@
             "fetch": "allow",
             "fetchRefspec": "deny",
             "gitOutside": "deny",
+            "globalConfig": "deny",
             "inBlock": "deny",
             "locatedThere": "deny",
             "mergeFile": "deny",
