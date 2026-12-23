@@ -31,7 +31,7 @@ pub(crate) enum Fate {
 pub(crate) struct RunRecord(Option<PathBuf>);
 
 impl RunRecord {
-    pub(crate) fn new(leader: Option<u32>, fate: Fate) -> Self {
+    pub(crate) fn new(leader: Option<u32>, fate: Fate, timeout: Duration) -> Self {
         let path = SERVER
             .get()
             .zip(leader)
@@ -39,7 +39,8 @@ impl RunRecord {
             .and_then(|(server, leader)| {
                 let path = server.dir.join(format!("{leader}.run"));
                 let start = started_at(leader).unwrap_or_else(now_secs);
-                let stamp = format!("{} {} {start}", server.pid, server.start);
+                let deadline = start + timeout.as_secs();
+                let stamp = format!("{} {} {start} {deadline}", server.pid, server.start);
                 std::fs::write(&path, stamp).ok().map(|()| path)
             });
         Self(path)
@@ -59,6 +60,7 @@ struct Record {
     leader: u32,
     server: (u32, u64),
     start: u64,
+    deadline: u64,
 }
 
 fn records(profile: &Path) -> Vec<Record> {
@@ -71,7 +73,8 @@ fn records(profile: &Path) -> Vec<Record> {
             let leader = path.file_stem()?.to_str()?.parse().ok()?;
             let stamp = std::fs::read_to_string(&path).ok()?;
             let mut fields = stamp.split_whitespace().map(str::parse::<u64>);
-            let (pid, server_start, start) = (
+            let (pid, server_start, start, deadline) = (
+                fields.next()?.ok()?,
                 fields.next()?.ok()?,
                 fields.next()?.ok()?,
                 fields.next()?.ok()?,
@@ -80,6 +83,7 @@ fn records(profile: &Path) -> Vec<Record> {
                 leader,
                 server: (u32::try_from(pid).ok()?, server_start),
                 start,
+                deadline,
                 path,
             })
         })
@@ -176,8 +180,9 @@ fn live(process: &sysinfo::Process) -> bool {
     )
 }
 
-// WHY: no pid is reused while a session it named lives, so a member of session `leader` that started
-// after the run did is the run's; a live leader that started at another time is someone else's.
+// WHY: no pid is reused while a session it named lives, so with the run's leader alive every member
+// that started after it is the run's. Once the leader is gone its pid may name a later session, so
+// only members started within the run's timeout count, and a record from before a boot names none.
 #[cfg(unix)]
 fn members(records: &[Record]) -> Vec<(u32, String)> {
     if records.is_empty() {
@@ -191,13 +196,18 @@ fn members(records: &[Record]) -> Vec<(u32, String)> {
         true,
         sysinfo::ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::Always),
     );
-    let runs: Vec<(sysinfo::Pid, u64)> = records
+    let booted = sysinfo::System::boot_time().unwrap_or(0);
+    let runs: Vec<(sysinfo::Pid, std::ops::RangeInclusive<u64>)> = records
         .iter()
-        .map(|record| (sysinfo::Pid::from_u32(record.leader), record.start))
-        .filter(|&(sid, start)| {
-            system
-                .process(sid)
-                .is_none_or(|leader| leader.start_time().abs_diff(start) <= START_SLACK)
+        .filter(|record| record.start + START_SLACK >= booted)
+        .filter_map(|record| {
+            let sid = sysinfo::Pid::from_u32(record.leader);
+            let from = record.start.saturating_sub(START_SLACK);
+            match system.process(sid) {
+                Some(leader) if leader.start_time().abs_diff(record.start) > START_SLACK => None,
+                Some(_) => Some((sid, from..=u64::MAX)),
+                None => Some((sid, from..=record.deadline + START_SLACK)),
+            }
         })
         .collect();
     let mut found: Vec<(u32, String)> = system
@@ -206,8 +216,8 @@ fn members(records: &[Record]) -> Vec<(u32, String)> {
         .filter(|process| {
             live(process)
                 && !daemon(process)
-                && runs.iter().any(|&(sid, start)| {
-                    process.session_id() == Some(sid) && process.start_time() + START_SLACK >= start
+                && runs.iter().any(|(sid, window)| {
+                    process.session_id() == Some(*sid) && window.contains(&process.start_time())
                 })
         })
         .map(|process| {

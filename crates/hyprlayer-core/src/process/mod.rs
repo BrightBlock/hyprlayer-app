@@ -180,7 +180,7 @@ impl Exec {
     // harness started, not the harness alone.
     pub fn spawn_interactive(&self) -> Result<Interactive> {
         let mut child = self.spawn_child(Mode::Interactive)?;
-        let group = GroupGuard::new(&child, self.fate)?;
+        let group = GroupGuard::new(&child, self.fate, self.timeout)?;
         Ok(Interactive {
             stdin: child.stdin.take(),
             stdout: child.stdout.take(),
@@ -245,7 +245,7 @@ impl Exec {
         }
 
         let mut child = self.spawn_child(Mode::Unfed)?;
-        let mut group = GroupGuard::new(&child, self.fate)?;
+        let mut group = GroupGuard::new(&child, self.fate, self.timeout)?;
         let mut pipes = Pipes::new(&mut child, ring_bytes);
         let deadline = tokio::time::sleep(self.timeout);
         tokio::pin!(deadline);
@@ -390,7 +390,7 @@ impl Exec {
             Some(_) => Mode::Fed,
             None => Mode::Unfed,
         })?;
-        let group = GroupGuard::new(&child, self.fate)?;
+        let group = GroupGuard::new(&child, self.fate, self.timeout)?;
         if let (Some(hold), Some(pid)) = (&self.holding, child.id()) {
             hold.spawned(pid);
         }
@@ -651,8 +651,8 @@ struct GroupGuard {
 }
 
 impl GroupGuard {
-    fn new(child: &tokio::process::Child, fate: Fate) -> Result<Self> {
-        let record = RunRecord::new(child.id(), fate);
+    fn new(child: &tokio::process::Child, fate: Fate, timeout: Duration) -> Result<Self> {
+        let record = RunRecord::new(child.id(), fate, timeout);
         #[cfg(unix)]
         {
             Ok(Self {
