@@ -1576,8 +1576,20 @@ or a program",
             .collect()
     }
 
-    fn push_refused(&self, rest: &[String]) -> Option<String> {
+    fn push_refused(&self, rest: &[String], tree: Option<&Path>) -> Option<String> {
         let own = self.own_branches();
+        // WHY: `push.default=upstream` or `remote.<name>.push` sends `git push <remote> <b>` elsewhere.
+        let remapped =
+            (tree.and_then(|tree| effective_config(tree, self.env))).is_none_or(|entries| {
+                entries.iter().any(|e| {
+                    (e.key == "push.default"
+                        && matches!(
+                            e.value.to_ascii_lowercase().as_str(),
+                            "upstream" | "tracking"
+                        ))
+                        || (e.key.starts_with("remote.") && e.key.ends_with(".push"))
+                })
+            });
         let branch = |r: &str| {
             let name = r.strip_prefix("refs/heads/").unwrap_or(r);
             own.iter().any(|b| b == name).then_some(name.to_string())
@@ -1603,13 +1615,18 @@ or a program",
             remote_name(remote)
                 && !specs.is_empty()
                 && specs.iter().all(|spec| {
-                    let (src, dst) = spec.split_once(':').unwrap_or((spec, spec));
+                    let (src, dst) = match spec.split_once(':') {
+                        Some(pair) => pair,
+                        None if remapped => return false,
+                        None => (*spec, *spec),
+                    };
                     branch(src).is_some() && branch(src) == branch(dst)
                 })
         });
         (!plain || !pushed).then(|| {
             "`git push`: the guard allows only `git push [-u] <remote> <your branch>`, pushing a \
-branch your own worktree has checked out under the same name"
+branch your own worktree has checked out under the same name (as `<branch>:<branch>` when git's \
+config maps a push elsewhere)"
                 .to_string()
         })
     }
@@ -2002,19 +2019,22 @@ impl<'g> Walk<'g> {
                 sub => break (sub, &args[i + 1..]),
             }
         };
-        if sub != "version" {
-            let refused = dir
-                .ok_or_else(|| "git in a folder the guard can't resolve".to_string())
-                .and_then(|dir| self.guard.git_repo(&resolve(&dir)))
-                .map_or_else(Some, |tree| self.guard.git_config_refused(&tree));
-            if refused.is_some() {
-                return refused;
+        let tree = match sub {
+            "version" => None,
+            _ => {
+                let tree = dir
+                    .ok_or_else(|| "git in a folder the guard can't resolve".to_string())
+                    .and_then(|dir| self.guard.git_repo(&resolve(&dir)));
+                match tree.map(|tree| (self.guard.git_config_refused(&tree), tree)) {
+                    Err(refused) | Ok((Some(refused), _)) => return Some(refused),
+                    Ok((None, tree)) => Some(tree),
+                }
             }
-        }
+        };
         match git_kind(sub, rest) {
             GitKind::Read => git_read_refused(sub, rest),
             GitKind::Fetch => fetch_refused(rest),
-            GitKind::Push => self.guard.push_refused(rest),
+            GitKind::Push => self.guard.push_refused(rest, tree.as_deref()),
             GitKind::Write => Some(format!(
                 "`git {sub}`: the Lead doesn't write with git. Commit your own worktree with \
 `commit_workstream`, and leave branches, stashes and checkouts to a workstream"

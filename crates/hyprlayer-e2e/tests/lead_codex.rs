@@ -223,14 +223,24 @@ async fn lead_codex() {
             }),
         shell_verdicts.clone(),
     );
-    let config_verdicts = config_forms(&mut j, &guard, &env, &repo, &owned.1, &sandbox.home).await;
+    let branch = sandbox.git(&owned.1, &["branch", "--show-current"]);
+    let config_verdicts = config_forms(
+        &mut j,
+        &guard,
+        &env,
+        (&repo, &owned.1, &sandbox.home),
+        branch.trim(),
+    )
+    .await;
     j.guard(
         "git is refused where config git would read, or a program it would run, is the Lead's to write; \
-those files, the shell's profiles, ssh, gh and the user's bin are refused as write targets; gh --version passes",
+those files, the shell's profiles, ssh, gh and the user's bin are refused as write targets; gh --version passes; \
+a push git would send to the upstream main is refused unless it names its destination",
         config_verdicts
             == json!({
                 "globalProgram": "deny", "includedConfig": "deny", "includeTarget": "deny",
                 "shellProfile": "deny", "localBin": "deny", "ghVersion": "allow",
+                "pushUpstream": "deny", "pushNamed": "allow",
             }),
         config_verdicts.clone(),
     );
@@ -686,9 +696,8 @@ async fn config_forms(
     j: &mut Journey,
     guard: &str,
     env: &[(String, String)],
-    repo: &Path,
-    own: &Path,
-    home: &Path,
+    (repo, own, home): (&Path, &Path, &Path),
+    branch: &str,
 ) -> Value {
     j.step("the user's and the repo's git config name files the Lead can write");
     let slashed = |path: &Path| path.display().to_string().replace('\\', "/");
@@ -760,6 +769,23 @@ async fn config_forms(
         );
     }
     std::fs::write(&global, &saved[0]).expect("restore the global config");
+    append(
+        &local,
+        format!(
+            "[push]\n\tdefault = upstream\n[branch \"{branch}\"]\n\tremote = origin\n\tmerge = refs/heads/main\n"
+        ),
+    );
+    for (name, spec) in [
+        ("pushUpstream", branch.to_string()),
+        ("pushNamed", format!("{branch}:{branch}")),
+    ] {
+        let push = format!("git push origin {spec}");
+        verdicts.insert(
+            name.into(),
+            hook(guard, env, own, "Bash", &push).await.into(),
+        );
+    }
+    std::fs::write(&local, &saved[1]).expect("restore the repo config");
     Value::Object(verdicts)
 }
 
