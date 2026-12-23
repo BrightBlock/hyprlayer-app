@@ -1,6 +1,8 @@
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use hyprlayer_models::SkillTarget;
+use uuid::Uuid;
 
 use super::layout::remove_any;
 
@@ -10,21 +12,67 @@ pub enum Kind {
     Copy,
 }
 
+impl Kind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Kind::Link => "link",
+            Kind::Copy => "copy",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Swap {
-    record: PathBuf,
+    record: Option<PathBuf>,
     kind: Kind,
     pub tmp: PathBuf,
     pub old: PathBuf,
 }
 
-fn beside(link: &Path, kind: &str, id: uuid::Uuid) -> PathBuf {
+fn beside(link: &Path, kind: &str, id: Uuid) -> PathBuf {
     let name = link.file_name().unwrap_or_default().to_string_lossy();
     link.with_file_name(format!(".{name}.{kind}-{id}"))
 }
 
+fn swap(record: Option<PathBuf>, kind: Kind, link: &Path, id: Uuid) -> Swap {
+    Swap {
+        record,
+        kind,
+        tmp: beside(link, "tmp", id),
+        old: beside(link, "old", id),
+    }
+}
+
+fn is(path: &Path, f: fn(&std::fs::Metadata) -> bool) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| f(&m))
+}
+
+fn is_symlink(m: &std::fs::Metadata) -> bool {
+    m.file_type().is_symlink()
+}
+
+fn write_synced(path: &Path, text: &str) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()
+}
+
+// windows: a directory can't be opened as a file to flush it.
+#[cfg(unix)]
+fn sync_dir(dir: &Path) {
+    let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+}
+
+#[cfg(windows)]
+fn sync_dir(_dir: &Path) {}
+
 // WHY: a swap is recorded before anything lands beside the link, and the sweep acts only on recorded
-// ids, so no file of the person's with a lookalike name is ever taken for a leftover.
+// ids, so no file of the person's with a lookalike name is ever taken for a leftover. The record is
+// written whole and renamed in, so a crash leaves no record or a complete one; a journal reached
+// through a symlink could be any folder, so only a real directory is used.
 pub fn begin(
     journal: &Path,
     kind: Kind,
@@ -32,48 +80,82 @@ pub fn begin(
     folder: &str,
     link: &Path,
 ) -> std::io::Result<Swap> {
-    let id = uuid::Uuid::new_v4();
-    std::fs::create_dir_all(journal)?;
+    match std::fs::symlink_metadata(journal) {
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("{} isn't a plain directory", journal.display()),
+            ));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::create_dir(journal)?,
+        Err(e) => return Err(e),
+    }
+    let id = Uuid::new_v4();
     let record = journal.join(id.to_string());
-    let text = match kind {
-        Kind::Link => format!("{} {folder}", side.as_str()),
-        Kind::Copy => format!("{} {folder} copy", side.as_str()),
-    };
-    std::fs::write(&record, text)?;
-    Ok(Swap {
-        record,
-        kind,
-        tmp: beside(link, "tmp", id),
-        old: beside(link, "old", id),
-    })
+    let part = journal.join(format!("{id}.part"));
+    let text = format!("{} {folder} {}\n", side.as_str(), kind.as_str());
+    write_synced(&part, &text)
+        .and_then(|()| std::fs::rename(&part, &record))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&part);
+        })?;
+    sync_dir(journal);
+    Ok(swap(Some(record), kind, link, id))
+}
+
+// WHY: an update still runs where the journal can't be written; a crash then leaves its leftovers
+// beside the link, where nothing removes them.
+pub fn begin_or_unrecorded(
+    journal: Option<&Path>,
+    kind: Kind,
+    side: SkillTarget,
+    folder: &str,
+    link: &Path,
+) -> Swap {
+    journal
+        .ok_or_else(|| std::io::Error::other("no journal for this checkout"))
+        .and_then(|j| begin(j, kind, side, folder, link))
+        .unwrap_or_else(|e| {
+            tracing::warn!(
+                "can't record a swap beside {}, so a crash would leave it: {e}",
+                link.display()
+            );
+            swap(None, kind, link, Uuid::new_v4())
+        })
 }
 
 fn parse(text: &str) -> Option<(SkillTarget, &str, Kind)> {
-    let mut words = text.split(' ');
+    let mut words = text.strip_suffix('\n')?.split(' ');
     let side = SkillTarget::parse(words.next()?)?;
     let folder = words
         .next()
         .filter(|f| crate::skills::is_valid_skill_name(f))?;
-    let kind = match words.next() {
-        None => Kind::Link,
-        Some("copy") => Kind::Copy,
-        Some(_) => return None,
+    let kind = match words.next()? {
+        "link" => Kind::Link,
+        "copy" => Kind::Copy,
+        _ => return None,
     };
     words.next().is_none().then_some((side, folder, kind))
-}
-
-fn is(path: &Path, f: fn(&std::fs::Metadata) -> bool) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|m| f(&m))
 }
 
 pub fn remove_symlink(path: &Path) -> std::io::Result<()> {
     std::fs::remove_file(path).or_else(|e| std::fs::remove_dir(path).map_err(|_| e))
 }
 
+fn remove_exact(path: &Path) {
+    match is(path, is_symlink) {
+        true => {
+            let _ = remove_symlink(path);
+        }
+        false => remove_any(path),
+    }
+}
+
 impl Swap {
     fn tmp_left(&self) -> bool {
         match self.kind {
-            Kind::Link => is(&self.tmp, |m| m.file_type().is_symlink()),
+            Kind::Link => is(&self.tmp, is_symlink),
             Kind::Copy => is(&self.tmp, |_| true),
         }
     }
@@ -85,10 +167,14 @@ impl Swap {
         }
     }
 
+    fn left(&self) -> bool {
+        self.tmp_left() || self.old_left()
+    }
+
     pub fn settle(&self) {
-        if !self.tmp_left() && !self.old_left() {
-            let _ = std::fs::remove_file(&self.record);
-            if let Some(journal) = self.record.parent() {
+        if let Some(record) = self.record.as_ref().filter(|_| !self.left()) {
+            let _ = std::fs::remove_file(record);
+            if let Some(journal) = record.parent() {
                 let _ = std::fs::remove_dir(journal);
             }
         }
@@ -116,48 +202,91 @@ impl Swap {
             }
             Kind::Copy => {
                 if self.old_left() {
-                    remove_any(&self.old);
+                    remove_exact(&self.old);
                 }
                 if self.tmp_left() {
-                    remove_any(&self.tmp);
+                    remove_exact(&self.tmp);
                 }
             }
         }
     }
 }
 
-pub fn sweep(journal: &Path, link_path: impl Fn(SkillTarget, &str) -> PathBuf) {
+// WHY: a record that doesn't parse still names its id, and only a swap of that id leaves
+// `.<folder>.tmp-<id>` or `.<folder>.old-<id>` beside a link.
+fn recover(id: Uuid, link_dirs: &[PathBuf]) -> Vec<(Swap, PathBuf)> {
+    let ends = [format!(".tmp-{id}"), format!(".old-{id}")];
+    link_dirs
+        .iter()
+        .filter_map(|dir| std::fs::read_dir(dir).ok().map(|entries| (dir, entries)))
+        .flat_map(|(dir, entries)| {
+            entries
+                .flatten()
+                .filter_map(|e| {
+                    let name = e.file_name().to_str()?.to_string();
+                    let folder = ends
+                        .iter()
+                        .find_map(|end| name.strip_suffix(end.as_str()))?
+                        .strip_prefix('.')?
+                        .to_string();
+                    crate::skills::is_valid_skill_name(&folder).then(|| dir.join(folder))
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .map(|link| {
+            let probe = swap(None, Kind::Link, &link, id);
+            let stub_swap = !is(&probe.tmp, std::fs::Metadata::is_dir)
+                && !is(&probe.old, std::fs::Metadata::is_dir)
+                && (is(&probe.old, std::fs::Metadata::is_file) || is(&probe.tmp, is_symlink));
+            let kind = if stub_swap { Kind::Link } else { Kind::Copy };
+            (swap(None, kind, &link, id), link)
+        })
+        .collect()
+}
+
+pub fn sweep(
+    journal: &Path,
+    link_path: impl Fn(SkillTarget, &str) -> PathBuf,
+    link_dirs: &[PathBuf],
+) {
+    if !is(journal, std::fs::Metadata::is_dir) {
+        return;
+    }
     let Ok(records) = std::fs::read_dir(journal) else {
         return;
     };
     for record in records.flatten() {
         let path = record.path();
-        let swap = record
-            .file_name()
-            .to_str()
-            .and_then(|name| uuid::Uuid::parse_str(name).ok())
-            .zip(std::fs::read_to_string(&path).ok())
-            .and_then(|(id, text)| {
-                let (side, folder, kind) = parse(text.trim())?;
-                let link = link_path(side, folder);
-                Some((
-                    Swap {
-                        record: path.clone(),
-                        kind,
-                        tmp: beside(&link, "tmp", id),
-                        old: beside(&link, "old", id),
-                    },
-                    link,
-                ))
+        let Some(name) = record.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let (stem, part) = name
+            .strip_suffix(".part")
+            .map_or((name.as_str(), false), |stem| (stem, true));
+        let Some(id) = Uuid::parse_str(stem)
+            .ok()
+            .filter(|id| id.to_string() == stem)
+        else {
+            continue;
+        };
+        if !is(&path, std::fs::Metadata::is_file) {
+            continue;
+        }
+        let parsed = (!part)
+            .then(|| std::fs::read_to_string(&path).ok())
+            .flatten()
+            .and_then(|text| {
+                parse(&text).map(|(side, folder, kind)| {
+                    let link = link_path(side, folder);
+                    vec![(swap(None, kind, &link, id), link)]
+                })
             });
-        match swap {
-            Some((swap, link)) => {
-                swap.clear(&link);
-                swap.settle();
-            }
-            None => {
-                let _ = std::fs::remove_file(&path);
-            }
+        let swaps = parsed.unwrap_or_else(|| recover(id, link_dirs));
+        swaps.iter().for_each(|(swap, link)| swap.clear(link));
+        if !swaps.iter().any(|(swap, _)| swap.left()) {
+            let _ = std::fs::remove_file(&path);
         }
     }
     let _ = std::fs::remove_dir(journal);

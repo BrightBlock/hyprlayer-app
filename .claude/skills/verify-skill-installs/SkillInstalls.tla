@@ -26,16 +26,18 @@ VARIABLES
   crashes, faults, damage,
   justDone,
   committed, aside, purged, edited, repairOf,
-  stuck, owed, lookalike
+  stuck, owed, lookalike, journal
 
 vars == <<store, link, lock, storeJunk, linkJunk, pc, ver, idx, made, states,
           oldStore, swapped, tmpLink, owned0, foreign, crashes, faults, damage,
-          justDone, committed, aside, purged, edited, repairOf, stuck, owed, lookalike>>
+          justDone, committed, aside, purged, edited, repairOf, stuck, owed, lookalike, journal>>
 (* committed: link paths the index tracks; aside: Windows stubs set aside by a swap recorded in the git dir;
    purged: committed links the person or Remove deleted; edited: committed stubs the person
    changed ("mine"); repairOf: whose repair is running; stuck: this operation's sweep met a held
    file and kept its records; owed: a launch skipped its repair while an operation held the mutex;
-   lookalike: a file of the person's beside the links named like a swap's leftover *)
+   lookalike: a file of the person's beside the links named like a swap's leftover; journal: the
+   scope's swaps can be recorded (FALSE where the git dir won't take a record). A record is written
+   whole and renamed in, so a crash leaves a complete one or none. *)
 gitVars == <<committed, aside, purged, edited, repairOf>>
 opVars == <<pc, ver, idx, made, states, oldStore, swapped, tmpLink, owned0>>
 fsVars == <<store, link, lock, storeJunk, linkJunk>>
@@ -57,15 +59,17 @@ Owned(t) == State(t) \notin {"absent", "foreign"}
    link path is free, and is dropped if not; every other recorded leftover beside the links goes. It
    acts only on recorded swaps, so the person's lookalike file is never taken for one. A held file
    (Windows) stops a put-back or a removal: that swap keeps its record and temp link, and the next
-   sweep tries again. j is the leftover count the sweep starts from. *)
+   sweep tries again. With no journal nothing is recorded, so nothing beside the links is touched.
+   j is the leftover count the sweep starts from. *)
 Unaside == [t \in Targets |-> IF t \in aside /\ link[t] = "none" THEN "text" ELSE link[t]]
 Unpurged == purged \ {t \in aside : link[t] = "none"}
 Sweep(j) ==
-  \/ /\ link' = Unaside /\ aside' = {} /\ purged' = Unpurged
+  \/ /\ journal /\ link' = Unaside /\ aside' = {} /\ purged' = Unpurged
      /\ linkJunk' = 0 /\ stuck' = FALSE /\ UNCHANGED faults
-  \/ /\ aside # {} /\ faults < MaxFaults /\ faults' = faults + 1 /\ stuck' = TRUE
+  \/ /\ journal /\ aside # {} /\ faults < MaxFaults /\ faults' = faults + 1 /\ stuck' = TRUE
      /\ \/ UNCHANGED <<link, aside, purged>> /\ linkJunk' = j
         \/ link' = Unaside /\ aside' = {} /\ purged' = Unpurged /\ linkJunk' = j
+  \/ /\ ~journal /\ linkJunk' = j /\ stuck' = FALSE /\ UNCHANGED <<link, aside, purged, faults>>
 
 (* layout::link_skill: a symlink; on Windows the symlink may be refused and a marked copy
    of the store made (tmp beside, mark, rename: one step here) *)
@@ -87,6 +91,7 @@ Init ==
   /\ committed = {t \in Targets : link[t] = "text"}
   /\ aside = {} /\ purged = {} /\ edited = {} /\ repairOf = "launch"
   /\ stuck = FALSE /\ owed = FALSE /\ lookalike = TRUE
+  /\ journal \in BOOLEAN
 
 Finish(op) == /\ pc' = "idle" /\ justDone' = op
 
@@ -448,9 +453,10 @@ RepairKeep == <<store, lock, storeJunk, ver, made, states, oldStore, swapped, tm
 RepairTmp ==
   /\ pc = "p_tmp"
   /\ IF link[Order[idx]] = "text" /\ store # "none"
-     THEN \/ linkJunk' = linkJunk + 1 /\ pc' = (IF Windows THEN "p_aside" ELSE "p_in")
+     THEN /\ journal
+          /\ \/ linkJunk' = linkJunk + 1 /\ pc' = (IF Windows THEN "p_aside" ELSE "p_in")
                 /\ UNCHANGED <<idx, justDone, owed>>
-          \/ Windows /\ RepairNext /\ UNCHANGED linkJunk
+             \/ Windows /\ RepairNext /\ UNCHANGED linkJunk
      ELSE RepairNext /\ UNCHANGED linkJunk
   /\ UNCHANGED <<link>> /\ UNCHANGED RepairKeep /\ UNCHANGED gitVars
 
@@ -497,13 +503,23 @@ RepairFails ==
   /\ UNCHANGED <<store, lock, storeJunk, ver, made, states, oldStore, swapped, tmpLink,
                  owned0, foreign, crashes, damage, justDone, committed, purged, edited>>
 
+(* A swap that can't be recorded isn't started: the stub stays, and the failure is reported, so
+   the operation the repair ends isn't counted settled *)
+RepairUnrecorded ==
+  /\ pc = "p_tmp" /\ ~journal
+  /\ link[Order[idx]] = "text" /\ store # "none"
+  /\ repairOf' = "launch"
+  /\ IF idx = 2 THEN pc' = "idle" /\ UNCHANGED idx ELSE pc' = "p_tmp" /\ idx' = idx + 1
+  /\ UNCHANGED <<fsVars, ver, made, states, oldStore, swapped, tmpLink, owned0, foreign,
+                 crashes, faults, damage, justDone, committed, aside, purged, edited>>
+
 (* A launch while an operation holds the scope mutex skips its repair (try_lock) *)
 LaunchSkipped ==
   /\ pc \notin {"idle", "p_tmp", "p_aside", "p_in", "p_drop"}
   /\ ~owed
   /\ owed' = TRUE
   /\ UNCHANGED <<fsVars, opVars, foreign, crashes, faults, damage, justDone, gitVars,
-                 stuck, lookalike>>
+                 stuck, lookalike, journal>>
 
 ----------------------------------------------------------------------------
 (* The server is killed mid-operation: no undo runs. A committed link path an update left
@@ -558,13 +574,13 @@ Next ==
            /\ UNCHANGED gitVars
         \/ InstallLock \/ RemoveLock \/ RemoveFails
         \/ InstallLink \/ InstallUndo \/ RemoveLinks \/ RestoreRelink
-        \/ RepairAside \/ RepairFails \/ Crash \/ Damage
-     /\ UNCHANGED <<stuck, owed, lookalike>>
+        \/ RepairAside \/ RepairFails \/ RepairUnrecorded \/ Crash \/ Damage
+     /\ UNCHANGED <<stuck, owed, lookalike, journal>>
   \/ /\ \/ \E v \in Versions : InstallStart(v)
         \/ ReplaceSweep \/ ReplaceClean \/ RemoveStart \/ RestoreStart \/ RepairStart
-     /\ UNCHANGED <<owed, lookalike>>
+     /\ UNCHANGED <<owed, lookalike, journal>>
   \/ /\ RepairTmp \/ RepairIn \/ RepairDrop
-     /\ UNCHANGED <<stuck, lookalike>>
+     /\ UNCHANGED <<stuck, lookalike, journal>>
   \/ LaunchSkipped
   \/ Done
 
@@ -577,7 +593,7 @@ TypeOK ==
   /\ store \in {"none"} \cup Versions
   /\ lock \in {"none"} \cup Versions
   /\ storeJunk \in Nat /\ linkJunk \in Nat
-  /\ stuck \in BOOLEAN /\ owed \in BOOLEAN /\ lookalike \in BOOLEAN
+  /\ stuck \in BOOLEAN /\ owed \in BOOLEAN /\ lookalike \in BOOLEAN /\ journal \in BOOLEAN
 
 (* An entry someone else put at a link path is never deleted or replaced. *)
 ForeignUntouched == \A t \in foreign : link[t] = "foreign"
@@ -613,9 +629,10 @@ FinishedOpsConsistent ==
   /\ justDone = "remove" => Clean
 
 (* A finished operation leaves no `.tmp-` or `.old-` dirs from earlier crashes, unless a held file
-   stopped its sweep, which keeps their records for the next one. *)
+   stopped its sweep, which keeps their records for the next one, or the journal couldn't record
+   them, which leaves them where they are rather than guess which are the app's. *)
 LeftoversSwept ==
-  /\ justDone # "none" => (storeJunk = 0 /\ (linkJunk = 0 \/ stuck))
+  /\ justDone # "none" => (storeJunk = 0 /\ (linkJunk = 0 \/ stuck \/ ~journal))
   /\ justDone \in {"replace", "restore"} => (aside = {} \/ stuck)
 
 (* A file of the person's beside the links, named like a swap's leftover, is never removed. *)

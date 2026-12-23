@@ -200,6 +200,12 @@ impl Layout {
         }
     }
 
+    // WHY: where one link dir is a symlink to the other, the link is made in the real one, the path a
+    // committed link is tracked at.
+    fn real_link_dir(&self, target: SkillTarget) -> bool {
+        std::fs::symlink_metadata(self.link_dir(target)).is_ok_and(|m| m.is_dir())
+    }
+
     pub fn link_path(&self, target: SkillTarget, folder: &str) -> PathBuf {
         self.link_dir(target).join(folder)
     }
@@ -230,25 +236,40 @@ impl Layout {
             std::fs::create_dir_all(parent)?;
             let physical = std::fs::canonicalize(parent)?;
             match out.iter_mut().find(|(_, _, seen)| *seen == physical) {
-                Some((carried, _, _)) => carried.push(target),
+                Some((carried, link, _)) => {
+                    carried.push(target);
+                    if self.real_link_dir(target) && !self.real_link_dir(carried[0]) {
+                        carried.rotate_right(1);
+                        *link = self.link_path(target, folder);
+                    }
+                }
                 None => out.push((vec![target], self.link_path(target, folder), physical)),
             }
         }
         Ok(out.into_iter().map(|(t, link, _)| (t, link)).collect())
     }
 
-    // WHY: a git checkout's swaps are recorded in its git dir, so they never show in `git status`.
-    pub fn swaps_dir(&self) -> PathBuf {
-        self.checkout()
-            .and_then(|c| git2::Repository::open(c).ok())
-            .map(|repo| repo.path().join(LINK_JOURNAL))
-            .unwrap_or_else(|| self.store.join(STORE_JOURNAL))
+    // WHY: a project's swaps are recorded only in its git dir, outside the working tree a repo could
+    // fill with a symlink; a checkout git2 can't open keeps no journal, as nothing there is swept.
+    pub fn swaps_dir(&self) -> Option<PathBuf> {
+        match self.checkout() {
+            Some(checkout) => git2::Repository::open(checkout)
+                .ok()
+                .map(|repo| repo.path().join(LINK_JOURNAL)),
+            None => Some(self.store.join(STORE_JOURNAL)),
+        }
     }
 
     pub fn sweep_swaps(&self) {
-        super::swaps::sweep(&self.swaps_dir(), |side, folder| {
-            self.link_path(side, folder)
-        });
+        if let Some(journal) = self.swaps_dir() {
+            let link_dirs =
+                [SkillTarget::Claude, SkillTarget::Agents].map(|t| self.link_dir(t).to_path_buf());
+            super::swaps::sweep(
+                &journal,
+                |side, folder| self.link_path(side, folder),
+                &link_dirs,
+            );
+        }
     }
 
     pub fn store_matches(&self, folder: &str, entry: &LockEntry) -> bool {
@@ -442,13 +463,13 @@ impl Layout {
         from: &Path,
         to: &Path,
     ) -> std::io::Result<()> {
-        let swap = super::swaps::begin(
-            &self.swaps_dir(),
+        let swap = super::swaps::begin_or_unrecorded(
+            self.swaps_dir().as_deref(),
             super::swaps::Kind::Copy,
             side,
             folder,
             to,
-        )?;
+        );
         let copied = std::fs::create_dir(&swap.tmp)
             .and_then(|()| copy_tree(from, &swap.tmp))
             .and_then(|()| mark_copy(&swap.tmp))

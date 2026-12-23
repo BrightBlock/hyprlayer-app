@@ -436,7 +436,9 @@ pub fn remove(layout: &Layout, folder: &str) -> Result<()> {
         });
     }
     for link in owned {
-        remove_link(link)?;
+        if std::fs::symlink_metadata(link).is_ok() {
+            remove_link(link)?;
+        }
     }
     if store_dir.exists() {
         std::fs::remove_dir_all(&store_dir)?;
@@ -491,13 +493,13 @@ impl ReplaceUndo {
 
 /// Swaps a copy-fallback link for a fresh copy of the new store, keeping the old until the end.
 fn refresh_copy(
-    journal: &Path,
+    journal: Option<&Path>,
     (side, folder): (SkillTarget, &str),
     link: &Path,
     store_dir: &Path,
     undo: &mut ReplaceUndo,
 ) -> Result<()> {
-    let swap = swaps::begin(journal, Kind::Copy, side, folder, link)?;
+    let swap = swaps::begin_or_unrecorded(journal, Kind::Copy, side, folder, link);
     let (tmp, old) = (swap.tmp.clone(), swap.old.clone());
     undo.swaps.push((link.to_path_buf(), swap));
     std::fs::create_dir(&tmp)?;
@@ -509,12 +511,12 @@ fn refresh_copy(
 }
 
 fn set_aside(
-    journal: &Path,
+    journal: Option<&Path>,
     (side, folder): (SkillTarget, &str),
     link: &Path,
     undo: &mut ReplaceUndo,
 ) -> Result<()> {
-    let swap = swaps::begin(journal, Kind::Copy, side, folder, link)?;
+    let swap = swaps::begin_or_unrecorded(journal, Kind::Copy, side, folder, link);
     let old = swap.old.clone();
     undo.swaps.push((link.to_path_buf(), swap));
     std::fs::rename(link, &old)?;
@@ -582,7 +584,7 @@ fn replace(
             let is_copy = std::fs::symlink_metadata(link).is_ok_and(|m| m.is_dir());
             let outcome = match state {
                 LinkState::Healthy | LinkState::Stale if is_copy => {
-                    refresh_copy(&journal, side, link, &store_dir, &mut undo)?;
+                    refresh_copy(journal.as_deref(), side, link, &store_dir, &mut undo)?;
                     (StepStatus::Done, Some("copied".to_string()))
                 }
                 state if committed.holds(link, *state) => {
@@ -590,7 +592,7 @@ fn replace(
                 }
                 LinkState::Absent | LinkState::TextFile => {
                     if *state == LinkState::TextFile {
-                        set_aside(&journal, side, link, &mut undo)?;
+                        set_aside(journal.as_deref(), side, link, &mut undo)?;
                     }
                     let made = layout.link_skill(carried[0], folder)?;
                     if *state == LinkState::Absent {

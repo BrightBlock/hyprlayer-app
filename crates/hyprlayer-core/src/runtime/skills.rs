@@ -786,6 +786,7 @@ impl SkillService<'_> {
         let staging_root = self.staging_root();
         let project = checkout.filter(|_| scope == SkillScope::Project);
         let end = EndRepair::new(self.runtime.skill_locks.lock(&key).await, project);
+        let settled = layout.clone();
         let report = blocking(move || {
             layout.sweep_swaps();
             layout.sweep_store();
@@ -794,7 +795,7 @@ impl SkillService<'_> {
         .await;
         let repaired = end.finish().await;
         report.map(|mut report| {
-            settle_link_steps(&mut report, &repaired);
+            settle_link_steps(&mut report, &repaired, &settled);
             report
         })
     }
@@ -842,7 +843,11 @@ impl SkillService<'_> {
 }
 
 // WHY: a link step an update left to the repair reports what the repair did with it.
-fn settle_link_steps(report: &mut SkillInstallReport, repaired: &repair::Repaired) {
+fn settle_link_steps(
+    report: &mut SkillInstallReport,
+    repaired: &repair::Repaired,
+    layout: &Layout,
+) {
     let name = report.name.clone();
     for step in report
         .steps
@@ -852,7 +857,12 @@ fn settle_link_steps(report: &mut SkillInstallReport, repaired: &repair::Repaire
         let Some(target) = step.target else {
             continue;
         };
-        let is = |stub: &repair::Stub| stub.folder == name && stub.side == target;
+        let dir = std::fs::canonicalize(layout.link_dir(target)).ok();
+        let is = |stub: &repair::Stub| {
+            stub.folder == name
+                && (stub.side == target
+                    || stub.link_dir().and_then(|d| std::fs::canonicalize(d).ok()) == dir)
+        };
         let settled = if repaired.linked.iter().any(is) {
             Some((StepStatus::Done, None))
         } else if let Some((stub, e)) = repaired.failed.iter().find(|(stub, _)| is(stub)) {

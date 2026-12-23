@@ -61,6 +61,7 @@ const labels: Record<string, string> = {
   RestoreClean: "the set-aside store is removed",
   RestoreRelink: "a link is repaired",
   RestoreFails: "a step of the restore fails",
+  RepairUnrecorded: "the repair can't record its swap, so the stub stays",
   LaunchSkipped: "an agent launches while the operation holds the lock, skipping its repair",
   Crash: "the server is killed",
   Damage: "someone else changes the files",

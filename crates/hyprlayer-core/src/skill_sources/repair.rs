@@ -1,7 +1,5 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::SystemTime;
 
 use hyprlayer_models::SkillTarget;
 
@@ -25,6 +23,12 @@ pub struct Stub {
     link: PathBuf,
     target: String,
     journal: PathBuf,
+}
+
+impl Stub {
+    pub fn link_dir(&self) -> Option<&Path> {
+        self.link.parent()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -95,6 +99,10 @@ pub const UNREADABLE_INDEX: &str = "git2 can't read this checkout's index (a spl
      index), so the app leaves its committed links as they are.";
 
 impl Tracked {
+    fn refusable(&self) -> bool {
+        self.flag.is_some() || self.mode != LINK_MODE
+    }
+
     fn target(&self, layout: &Layout) -> Option<String> {
         layout
             .link_target(self.side, &self.folder)
@@ -110,14 +118,14 @@ impl Tracked {
                 return format!(
                     "The index marks {rel} skip-worktree, so the app leaves it. \
                      `git update-index --no-skip-worktree -- {rel}`, then `git checkout -- {rel}`, \
-                     puts back the committed link."
+                     which drops any change to it, puts back the committed link."
                 );
             }
             Some(Flag::AssumeUnchanged) => {
                 return format!(
                     "The index marks {rel} assume-unchanged, so the app leaves it. \
                      `git update-index --no-assume-unchanged -- {rel}`, then `git checkout -- {rel}`, \
-                     puts back the committed link."
+                     which drops any change to it, puts back the committed link."
                 );
             }
             Some(Flag::Conflicted) => {
@@ -153,18 +161,24 @@ impl Tracked {
 struct Index {
     journal: PathBuf,
     entries: Vec<Tracked>,
+    refused: HashSet<String>,
 }
 
 pub fn committed(checkout: &Path) -> Committed {
     let layout = Layout::project(checkout);
     match index(checkout, &layout) {
-        Ok(Some(index)) => Committed::Paths(
-            index
-                .entries
-                .into_iter()
-                .map(|e| (e.link.clone(), e))
-                .collect(),
-        ),
+        Ok(Some(index)) => Committed::Paths(index.entries.into_iter().fold(
+            BTreeMap::new(),
+            |mut paths, e| {
+                if paths
+                    .get(&e.link)
+                    .is_none_or(|kept: &Tracked| !kept.refusable())
+                {
+                    paths.insert(e.link.clone(), e);
+                }
+                paths
+            },
+        )),
         Ok(None) => Committed::none(),
         Err(()) => Committed::Unreadable,
     }
@@ -175,7 +189,7 @@ pub fn committed(checkout: &Path) -> Committed {
 // symlink sits between the checkout and the link or its store dir.
 pub fn find(checkout: &Path) -> Vec<Stub> {
     let layout = Layout::project(checkout);
-    if !has_text_files(&layout) {
+    if !has_stubs(&layout) {
         return Vec::new();
     }
     let Ok(Some(index)) = index(checkout, &layout) else {
@@ -184,7 +198,7 @@ pub fn find(checkout: &Path) -> Vec<Stub> {
     index
         .entries
         .into_iter()
-        .filter(|e| e.mode == LINK_MODE && e.flag.is_none())
+        .filter(|e| !e.refusable() && !index.refused.contains(&e.rel.to_ascii_lowercase()))
         .filter_map(|e| {
             let target = e.target(&layout)?;
             let store_dir = layout.store_dir(&e.folder);
@@ -205,13 +219,20 @@ pub fn find(checkout: &Path) -> Vec<Stub> {
         .collect()
 }
 
-// WHY: a launch reads the index only when a link dir holds a file small enough to be a stub.
-fn has_text_files(layout: &Layout) -> bool {
+// WHY: a launch reads the index only when a link dir holds a file with the exact text of a link the
+// app would write, so a checkout without stubs costs a directory listing.
+fn has_stubs(layout: &Layout) -> bool {
     TARGETS.iter().any(|&t| {
         std::fs::read_dir(layout.link_dir(t)).is_ok_and(|entries| {
             entries.flatten().any(|e| {
                 e.file_type().is_ok_and(|ft| ft.is_file())
                     && e.metadata().is_ok_and(|m| m.len() <= MAX_LINK_TEXT)
+                    && e.file_name().to_str().is_some_and(|folder| {
+                        layout
+                            .link_target(t, folder)
+                            .to_str()
+                            .is_some_and(|target| is_stub(&e.path(), &target.replace('\\', "/")))
+                    })
             })
         })
     })
@@ -241,37 +262,6 @@ fn prefixes(checkout: &Path, layout: &Layout) -> Vec<(SkillTarget, String)> {
             Some((t, format!("{}/", rel.trim_end_matches('/'))))
         })
         .collect()
-}
-
-type Stamp = (PathBuf, u64, Option<SystemTime>);
-type RawCache = Mutex<HashMap<PathBuf, (Stamp, Arc<Vec<Raw>>)>>;
-
-// WHY: a launch on a large checkout would otherwise read the whole index each time; it is read again
-// only when the index file's size or mtime moves.
-fn cached_raw(
-    checkout: &Path,
-    repo: &git2::Repository,
-    prefixes: &[(SkillTarget, String)],
-) -> Result<Arc<Vec<Raw>>, ()> {
-    static CACHE: OnceLock<RawCache> = OnceLock::new();
-    let file = repo.path().join("index");
-    let stamp: Stamp = std::fs::metadata(&file).map_or((file.clone(), 0, None), |m| {
-        (file.clone(), m.len(), m.modified().ok())
-    });
-    let cache = CACHE.get_or_init(Mutex::default);
-    let hit = cache.lock().ok().and_then(|c| {
-        c.get(checkout)
-            .filter(|(s, _)| *s == stamp)
-            .map(|(_, r)| r.clone())
-    });
-    if let Some(raw) = hit {
-        return Ok(raw);
-    }
-    let raw = Arc::new(read_raw(checkout, repo, prefixes)?);
-    if let Ok(mut c) = cache.lock() {
-        c.insert(checkout.to_path_buf(), (stamp, raw.clone()));
-    }
-    Ok(raw)
 }
 
 fn under(rel: &str, prefix: &str) -> bool {
@@ -322,12 +312,12 @@ fn read_raw(
 }
 
 // WHY: on a case-insensitive volume `.claude/Skills/<f>` in the index is the file at `.claude/skills/<f>`;
-// a spelling counts only where both name one directory.
-fn same_dir(a: &Path, b: &Path) -> bool {
-    a == b
-        || std::fs::canonicalize(a)
+// a spelling counts only where both name one directory and no symlink is on the way to it.
+fn same_dir(checkout: &Path, spelled: &Path, dir: &Path) -> bool {
+    plain(checkout, spelled)
+        && std::fs::canonicalize(spelled)
             .ok()
-            .zip(std::fs::canonicalize(b).ok())
+            .zip(std::fs::canonicalize(dir).ok())
             .is_some_and(|(a, b)| a == b)
 }
 
@@ -339,7 +329,25 @@ fn index(checkout: &Path, layout: &Layout) -> Result<Option<Index>, ()> {
         return Ok(None);
     };
     let prefixes = prefixes(checkout, layout);
-    let raw = cached_raw(checkout, &repo, &prefixes)?;
+    let raw = read_raw(checkout, &repo, &prefixes)?;
+    let target = |r: &Raw| {
+        let (side, prefix) = prefixes.iter().find(|(_, p)| under(&r.rel, p))?;
+        layout
+            .link_target(*side, &r.rel[prefix.len()..])
+            .to_str()
+            .map(|t| t.replace('\\', "/"))
+    };
+    // WHY: on a case-insensitive volume every spelling of a link path in the index names one file, so
+    // a link is made only where none of them is flagged, tracked as a file or holds another target.
+    let refused = raw
+        .iter()
+        .filter(|r| {
+            r.flag.is_some()
+                || r.mode != LINK_MODE
+                || target(r).is_none_or(|t| r.blob.as_deref() != Some(t.as_bytes()))
+        })
+        .map(|r| r.rel.to_ascii_lowercase())
+        .collect();
     let entries = raw
         .iter()
         .filter_map(|r| {
@@ -347,7 +355,7 @@ fn index(checkout: &Path, layout: &Layout) -> Result<Option<Index>, ()> {
             let folder = &r.rel[prefix.len()..];
             let spelled = &r.rel[..prefix.len() - 1];
             (spelled == prefix.trim_end_matches('/')
-                || same_dir(&checkout.join(spelled), layout.link_dir(*side)))
+                || same_dir(checkout, &checkout.join(spelled), layout.link_dir(*side)))
             .then(|| Tracked {
                 rel: r.rel.clone(),
                 link: layout.link_path(*side, folder),
@@ -362,6 +370,7 @@ fn index(checkout: &Path, layout: &Layout) -> Result<Option<Index>, ()> {
     Ok(Some(Index {
         journal: repo.path().join(super::layout::LINK_JOURNAL),
         entries,
+        refused,
     }))
 }
 

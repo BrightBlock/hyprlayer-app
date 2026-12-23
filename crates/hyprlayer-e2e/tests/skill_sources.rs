@@ -2264,6 +2264,311 @@ async fn skill_sources() {
         json!({ "steps": reported, "mineLinked": linked(&moved_mine), "goneLeftDeleted": std::fs::symlink_metadata(&moved_gone).is_err() }),
     );
 
+    j.step("nothing of the person's beside a skill link is deleted or replaced");
+    let restore_project = async |j: &mut Journey, dir: &Path| {
+        let _ = j
+            .call(
+                &client,
+                Request::RestoreSkills {
+                    project_path: Some(dir.display().to_string()),
+                    scope: SkillScope::Project,
+                },
+            )
+            .await;
+    };
+    let unreadable = sandbox.fixture_repo(
+        "unreadable",
+        &[("README.md", "# app\n"), ("Makefile", "all:\n")],
+    );
+    write_skill(&unreadable.join(".agents/hyprlayer/skills/kept"), "kept");
+    write_project_lock(&unreadable, &[("kept", &["claude"])]);
+    symlink(
+        "../../..",
+        unreadable.join(".agents/hyprlayer/skills/.hyprlayer-swaps"),
+    )
+    .expect("commit a journal-named symlink to the checkout");
+    sandbox.git(&unreadable, &["add", "--all"]);
+    sandbox.git(
+        &unreadable,
+        &["commit", "--quiet", "--message", "Add a skill"],
+    );
+    std::fs::write(unreadable.join("notes.md"), "my notes\n").expect("untracked notes");
+    sandbox.git(
+        &unreadable,
+        &["config", "core.repositoryformatversion", "1"],
+    );
+    sandbox.git(
+        &unreadable,
+        &["config", "extensions.relativeWorktrees", "true"],
+    );
+    let git2_opens = git2::Repository::open(&unreadable).is_ok();
+    restore_project(&mut j, &unreadable).await;
+    let survivors: Vec<bool> = ["README.md", "Makefile", "notes.md", ".git"]
+        .iter()
+        .map(|f| std::fs::symlink_metadata(unreadable.join(f)).is_ok())
+        .collect();
+    j.guard(
+        "a checkout git2 can't open keeps no journal, so a committed journal symlink deletes nothing",
+        !git2_opens && survivors.iter().all(|kept| *kept),
+        json!({ "git2Opens": git2_opens, "kept": survivors }),
+    );
+
+    let cased = sandbox.fixture_repo("cased", &[("README.md", "# app\n")]);
+    for folder in ["flagged", "filed"] {
+        write_skill(&cased.join(".agents/hyprlayer/skills").join(folder), folder);
+    }
+    sandbox.git(&cased, &["add", "--all"]);
+    let cased_text = |folder: &str| format!("../../.agents/hyprlayer/skills/{folder}");
+    let add_entry = |mode: &str, rel: &str, body: &str| {
+        std::fs::write(&link_text, body).expect("write the entry text");
+        let blob = sandbox.git(
+            &cased,
+            &["hash-object", "-w", &link_text.display().to_string()],
+        );
+        sandbox.git(
+            &cased,
+            &[
+                "-c",
+                "core.ignorecase=false",
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("{mode},{},{rel}", blob.trim()),
+            ],
+        );
+    };
+    add_entry("120000", ".Claude/skills/flagged", &cased_text("flagged"));
+    add_entry("120000", ".claude/skills/flagged", &cased_text("flagged"));
+    add_entry("120000", ".Claude/skills/filed", &cased_text("filed"));
+    add_entry("100644", ".claude/skills/filed", &cased_text("filed"));
+    sandbox.git(&cased, &["commit", "--quiet", "--message", "Two spellings"]);
+    sandbox.git(&cased, &["config", "core.symlinks", "false"]);
+    sandbox.git(
+        &cased,
+        &[
+            "-c",
+            "core.ignorecase=false",
+            "checkout",
+            "--",
+            ".claude/skills",
+        ],
+    );
+    sandbox.git(
+        &cased,
+        &[
+            "-c",
+            "core.ignorecase=false",
+            "update-index",
+            "--skip-worktree",
+            "--",
+            ".claude/skills/flagged",
+        ],
+    );
+    let case_sensitive = !cased.join(".CLAUDE").exists();
+    if case_sensitive {
+        symlink(".claude", cased.join(".Claude")).expect("spell .claude twice");
+    }
+    restore_project(&mut j, &cased).await;
+    let untouched = |folder: &str| {
+        let link = cased.join(".claude/skills").join(folder);
+        std::fs::symlink_metadata(&link).is_ok_and(|m| m.is_file())
+            && std::fs::read_to_string(&link).ok() == Some(cased_text(folder))
+    };
+    let kept = json!({ "flagged": untouched("flagged"), "filed": untouched("filed") });
+    j.guard(
+        "a link path another index spelling flags or tracks as a file stays the person's file",
+        kept == json!({ "flagged": true, "filed": true }),
+        json!({ "kept": kept }),
+    );
+
+    let torn = sandbox.fixture_repo("torn", &[("README.md", "# app\n")]);
+    let torn_journal = torn.join(".git/hyprlayer-links");
+    std::fs::create_dir_all(&torn_journal).expect("create the journal");
+    std::fs::write(torn_journal.join("notes.txt"), "mine\n").expect("a non-record");
+    let torn_skills = torn.join(".claude/skills");
+    let torn_ids = [
+        ("", "11111111-2222-4333-8444-555555555555"),
+        ("claude x", "22222222-2222-4333-8444-555555555555"),
+    ];
+    for (body, id) in torn_ids {
+        std::fs::write(torn_journal.join(id), body).expect("a torn record");
+        for side in ["tmp", "old"] {
+            write_skill(&torn_skills.join(format!(".x.{side}-{id}")), "x");
+        }
+    }
+    std::fs::write(torn_skills.join(".x.old-notes"), "mine\n").expect("a lookalike");
+    restore_project(&mut j, &torn).await;
+    let mut torn_left: Vec<String> = std::fs::read_dir(&torn_skills)
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    torn_left.sort();
+    let journal_left: Vec<String> = std::fs::read_dir(&torn_journal)
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    j.guard(
+        "a torn record's swap is cleared by its id, and nothing else in the journal or beside links goes",
+        torn_left == [".x.old-notes"] && journal_left == ["notes.txt"],
+        json!({ "besideLinks": torn_left, "journal": journal_left }),
+    );
+
+    let aliased = sandbox.fixture_repo("aliased", &[("README.md", "# app\n")]);
+    let reversed = sandbox.fixture_repo("reversed", &[("README.md", "# app\n")]);
+    for (dir, rel, target, alias, alias_target) in [
+        (
+            &aliased,
+            ".claude/skills/shared",
+            "../../.agents/hyprlayer/skills/shared",
+            ".agents/skills",
+            "../.claude/skills",
+        ),
+        (
+            &reversed,
+            ".agents/skills/shared",
+            "../hyprlayer/skills/shared",
+            ".claude/skills",
+            "../.agents/skills",
+        ),
+    ] {
+        write_skill(&dir.join(".agents/hyprlayer/skills/shared"), "shared");
+        write_project_lock(dir, &[("shared", &["claude", "agents"])]);
+        sandbox.git(dir, &["add", ".agents/hyprlayer"]);
+        std::fs::write(&link_text, target).expect("write the link text");
+        let blob = sandbox.git(
+            dir,
+            &["hash-object", "-w", &link_text.display().to_string()],
+        );
+        sandbox.git(
+            dir,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("120000,{},{rel}", blob.trim()),
+            ],
+        );
+        sandbox.git(
+            dir,
+            &["commit", "--quiet", "--message", "A committed skill"],
+        );
+        sandbox.git(dir, &["config", "core.symlinks", "false"]);
+        sandbox.git(dir, &["checkout", "--", rel]);
+        let alias = dir.join(alias);
+        std::fs::create_dir_all(alias.parent().expect("alias parent")).expect("alias parent");
+        symlink(alias_target, &alias).expect("one skills dir for both agents");
+    }
+    let shared_update =
+        async |j: &mut Journey, dir: &Path, name: &str| -> Result<Vec<Value>, String> {
+            let project = dir.display().to_string();
+            let preview = j
+                .call(
+                    &client,
+                    Request::PreviewSkillUpdate {
+                        project_path: Some(project.clone()),
+                        scope: SkillScope::Project,
+                        name: name.into(),
+                    },
+                )
+                .await
+                .map_err(|e| e.code.clone())?;
+            j.call(
+                &client,
+                install_request(
+                    &project,
+                    &text(&preview, "/token"),
+                    SkillScope::Project,
+                    &[],
+                ),
+            )
+            .await
+            .map_err(|e| e.message.clone())
+            .map(|report| {
+                let mut steps: Vec<Value> = report
+                    .pointer("/steps")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|s| s.pointer("/kind") == Some(&json!("link")))
+                    .map(|s| json!([s.pointer("/target"), s.pointer("/status")]))
+                    .collect();
+                steps.sort_by_key(Value::to_string);
+                steps
+            })
+        };
+    let both_done = json!([["agents", "done"], ["claude", "done"]]);
+    let aliased_steps = shared_update(&mut j, &aliased, "shared").await;
+    let reversed_steps = shared_update(&mut j, &reversed, "shared").await;
+    let loads = |dir: &Path| {
+        [
+            ".claude/skills/shared/SKILL.md",
+            ".agents/skills/shared/SKILL.md",
+        ]
+        .iter()
+        .all(|f| std::fs::read_to_string(dir.join(f)).is_ok())
+    };
+    let changed = |dir: &Path, rel: &str| {
+        sandbox
+            .git(dir, &["status", "--porcelain", "--", rel])
+            .trim()
+            .to_string()
+    };
+    j.guard(
+        "an update in one skills dir shared by both agents reports both links done and leaves the committed link clean in git status",
+        aliased_steps.as_ref().ok() == both_done.as_array()
+            && reversed_steps.as_ref().ok() == both_done.as_array()
+            && loads(&aliased)
+            && loads(&reversed)
+            && changed(&aliased, ".claude/skills/shared").is_empty()
+            && changed(&reversed, ".agents/skills/shared").is_empty(),
+        json!({
+            "aliased": aliased_steps,
+            "reversed": reversed_steps,
+            "loads": [loads(&aliased), loads(&reversed)],
+            "changed": [changed(&aliased, ".claude/skills/shared"), changed(&reversed, ".agents/skills/shared")],
+        }),
+    );
+    let removed = j
+        .call(
+            &client,
+            Request::RemoveSkill {
+                project_path: Some(aliased.display().to_string()),
+                scope: SkillScope::Project,
+                name: "shared".into(),
+            },
+        )
+        .await;
+    j.guard(
+        "removing a skill from one skills dir shared by both agents succeeds",
+        removed.is_ok() && !aliased.join(".agents/hyprlayer/skills/shared").exists(),
+        json!({ "removed": removed.as_ref().err().map(|e| e.code.clone()) }),
+    );
+
+    let unjournaled = sandbox.fixture_repo("unjournaled", &[("README.md", "# app\n")]);
+    write_skill(&unjournaled.join(".agents/hyprlayer/skills/loose"), "loose");
+    write_project_lock(&unjournaled, &[("loose", &["claude"])]);
+    sandbox.git(&unjournaled, &["add", "--all"]);
+    sandbox.git(&unjournaled, &["commit", "--quiet", "--message", "A skill"]);
+    let loose = unjournaled.join(".claude/skills/loose");
+    std::fs::create_dir_all(loose.parent().expect("link dir")).expect("link dir");
+    std::fs::write(&loose, "../../.agents/hyprlayer/skills/loose").expect("an untracked text link");
+    std::fs::write(unjournaled.join(".git/hyprlayer-links"), "blocked\n")
+        .expect("block the journal");
+    let loose_steps = shared_update(&mut j, &unjournaled, "loose").await;
+    j.guard(
+        "an update links an untracked text-file link where the journal can't be written",
+        loose_steps.as_ref().ok() == json!([["claude", "done"]]).as_array()
+            && std::fs::read_to_string(loose.join("SKILL.md")).is_ok(),
+        json!({ "steps": loose_steps }),
+    );
+
     j.step("shutdown");
     let stopped = server.shutdown(&client).await;
     j.guard(
@@ -2499,4 +2804,30 @@ fn strings(row: &Value, pointer: &str) -> Vec<String> {
         .and_then(Value::as_array)
         .map(|items| items.iter().map(|i| text(i, "")).collect())
         .unwrap_or_default()
+}
+
+fn write_project_lock(checkout: &Path, entries: &[(&str, &[&str])]) {
+    let store = checkout.join(".agents/hyprlayer/skills");
+    let skills: serde_json::Map<String, Value> = entries
+        .iter()
+        .map(|(folder, targets)| {
+            let hash = hyprlayer_core::skill_sources::content_hash(&store.join(folder))
+                .expect("hash the store");
+            let entry = json!({
+                "commit": "0000000000000000000000000000000000000000",
+                "hash": hash,
+                "path": "skills/other",
+                "ref": "main",
+                "repo": "code/skill-src",
+                "source": "github",
+                "targets": targets,
+            });
+            (folder.to_string(), entry)
+        })
+        .collect();
+    std::fs::write(
+        checkout.join(".agents/hyprlayer/skills.lock"),
+        serde_json::to_string_pretty(&json!({ "skills": skills, "version": 1 })).expect("lock"),
+    )
+    .expect("write the lock");
 }

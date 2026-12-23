@@ -1,6 +1,6 @@
 # ADR 0010: Installed skills live in app-owned stores reached by per-skill links
 
-**Status:** proposed · 2026-10-05 · amended 2026-11-11 (the server's embedded orchestration plugin is per-launch, not an installed skill) · amended 2026-11-22 (copy-fallback links carry an ownership marker) · amended 2026-12-22 (committed links checked out as text files are repaired in place; Restore and updates leave them to that repair) · amended 2026-12-23 (every write beside a link is recorded and only recorded swaps are swept; Remove ends with the repair; per-case hints)
+**Status:** proposed · 2026-10-05 · amended 2026-11-11 (the server's embedded orchestration plugin is per-launch, not an installed skill) · amended 2026-11-22 (copy-fallback links carry an ownership marker) · amended 2026-12-22 (committed links checked out as text files are repaired in place; Restore and updates leave them to that repair) · amended 2026-12-23 (every write beside a link is recorded, atomically and only in the git dir or the global store, and only recorded swaps are swept; Remove ends with the repair; per-case hints; any flagged index spelling keeps a link path)
 
 ## Decision
 
@@ -109,15 +109,21 @@ changed link, `git update-index --no-skip-worktree` (or `--no-assume-unchanged`)
 for a flagged entry, and for a blob that isn't the app's exact target (a trailing newline), that the
 link must be committed again, since a checkout writes the same bytes back. An index path whose
 `.claude/skills` or `.agents/skills` differs only in case counts where both spellings name one
-directory (a case-insensitive volume). An index git2 can't read (a split or sparse index) leaves every link as it is, with a
+directory with no symlink on the way to it (a case-insensitive volume), and a link path is left
+when any index spelling of it, in any case, is flagged, tracked as a file, or holds other bytes.
+A launch reads the index only when a link dir holds a file with the exact text of a link the app
+writes; nothing about the index is cached. An index git2 can't read (a split or sparse index) leaves every link as it is, with a
 warning in the log naming the extension.
 
 Every write beside a link path is a recorded swap: the repair's, an update's copy refresh and the
-links it sets aside, and Windows' copy fallback. A swap's record (`<id>`, holding the link's side and
-folder) is written before anything lands beside the link, in the checkout's git dir
-(`<gitdir>/hyprlayer-links/`) for a git checkout and in `<store>/.hyprlayer-swaps/` otherwise (the
-global scope, or a project that isn't a git checkout), and is dropped only once nothing it names is
-left. The repair records its swap there,
+links it sets aside, and Windows' copy fallback. A swap's record (`<id>`, holding the link's side,
+folder and kind) is written whole to `<id>.part`, synced and renamed in before anything lands beside
+the link. A project's records live only in its git dir (`<gitdir>/hyprlayer-links/`), never in the
+working tree; a project git2 can't open (or that isn't a git checkout) keeps none and is never
+swept, and the global scope's live in `<store>/.hyprlayer-swaps/`. A journal that isn't a plain
+directory is neither read nor written. A record is dropped only once nothing it names is left; one
+that doesn't parse is recovered by its id, the only part of the `.<f>.tmp-<id>`/`.<f>.old-<id>`
+names it needs, and no other file in the journal is touched. The repair records its swap there,
 makes a symlink holding that target at `.<f>.tmp-<id>` beside the stub, reads the stub's bytes
 again, and renames the symlink over it (on Windows the stub is first set aside at
 `.<f>.old-<id>` and renamed back if the move fails). An edit landing in the microseconds between
@@ -128,7 +134,11 @@ are removed. A put-back or removal that fails (a file another process holds on W
 swap's tmp link and record, and the next sweep tries again. Only recorded paths are touched, so a
 file of the person's with a lookalike name is never taken for a leftover. A failing stub is
 logged, a project-scope Restore reports its skill as failed with the error, and the rest are
-still linked. Where the git dir can't be written, the stub stays. Git compares a symlink's target with the blob, so `git status` shows no change. The
+still linked. Where the git dir can't be written, the stub stays. An update whose journal can't be written still
+runs, unrecorded: a crash then leaves its leftovers beside the link, and nothing removes them.
+Where `.claude/skills` and `.agents/skills` are one directory, the link is made in the real one
+(the path a committed link is tracked at), and an update reports both targets by what the repair
+did there. Git compares a symlink's target with the blob, so `git status` shows no change. The
 repair runs no git and never writes the index, so it can't leave an `index.lock`, stage an
 edit, or wait on a hook; plumbing such as `git diff-index --quiet HEAD` reports the links as
 modified until a porcelain command (`git status`, `git diff`) refreshes their stat data. No

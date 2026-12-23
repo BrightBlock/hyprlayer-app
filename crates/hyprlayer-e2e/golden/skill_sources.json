@@ -1049,6 +1049,105 @@
       "guards": [
         {
           "evidence": {
+            "git2Opens": false,
+            "kept": [
+              true,
+              true,
+              true,
+              true
+            ]
+          },
+          "guard": "a checkout git2 can't open keeps no journal, so a committed journal symlink deletes nothing",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "kept": {
+              "filed": true,
+              "flagged": true
+            }
+          },
+          "guard": "a link path another index spelling flags or tracks as a file stays the person's file",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "besideLinks": [
+              ".x.old-notes"
+            ],
+            "journal": [
+              "notes.txt"
+            ]
+          },
+          "guard": "a torn record's swap is cleared by its id, and nothing else in the journal or beside links goes",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "aliased": {
+              "Ok": [
+                [
+                  "agents",
+                  "done"
+                ],
+                [
+                  "claude",
+                  "done"
+                ]
+              ]
+            },
+            "changed": [
+              "",
+              ""
+            ],
+            "loads": [
+              true,
+              true
+            ],
+            "reversed": {
+              "Ok": [
+                [
+                  "agents",
+                  "done"
+                ],
+                [
+                  "claude",
+                  "done"
+                ]
+              ]
+            }
+          },
+          "guard": "an update in one skills dir shared by both agents reports both links done and leaves the committed link clean in git status",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "removed": null
+          },
+          "guard": "removing a skill from one skills dir shared by both agents succeeds",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "steps": {
+              "Ok": [
+                [
+                  "claude",
+                  "done"
+                ]
+              ]
+            }
+          },
+          "guard": "an update links an untracked text-file link where the journal can't be written",
+          "ok": true
+        }
+      ],
+      "step": "nothing of the person's beside a skill link is deleted or replaced"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "exit": 0,
             "listening": false
           },
