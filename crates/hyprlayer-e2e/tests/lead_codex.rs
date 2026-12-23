@@ -201,7 +201,8 @@ async fn lead_codex() {
                 "redirectAll": "deny", "appendErrors": "deny", "outFile": "deny", "setContent": "deny",
                 "remove": "deny", "moveOut": "deny", "cmd": "deny", "locatedThere": "deny",
                 "api": "deny", "unresolvable": "deny", "wildcard": "deny", "inBlock": "deny",
-                "readPipeline": "allow", "ownWrite": "allow", "ownRedirect": "allow",
+                "verbatim": "deny", "archive": "deny",
+                "readPipeline": "allow", "stashList": "allow", "ownWrite": "allow", "ownAppend": "allow",
             }),
         shell_verdicts.clone(),
     );
@@ -658,9 +659,12 @@ fn shell_forms<'a>(
                 own,
                 format!("$p = '{own_dir}\\a.txt'; if ($true) {{ $p = '{readme}' }}; Set-Content $p no"),
             ),
-            ("readPipeline", repo, "Get-ChildItem -Recurse -Filter *.md 2>$null | Where-Object { $_.Length -gt 0 } | Select-Object -First 3".to_string()),
+            ("verbatim", own, format!("Remove-Item '\\\\?\\{readme}'")),
+            ("archive", own, format!("git archive -o {readme} HEAD")),
+            ("readPipeline", repo, "Get-ChildItem -Recurse -Filter *.md 2>&1 | Where-Object { $_.Length -gt 0 } | Select-Object -First 3".to_string()),
+            ("stashList", own, format!("git -C {} stash list", repo.display())),
             ("ownWrite", repo, format!("Set-Content -Path '{own_dir}\\mine.txt' -Value mine")),
-            ("ownRedirect", repo, format!("cd '{own_dir}'; echo hi > notes.txt")),
+            ("ownAppend", repo, format!("Add-Content -Path '{own_dir}\\notes.txt' -Value hi")),
         ],
         false => [
             ("redirectAll", repo, format!("echo no &> '{readme}'")),
@@ -675,9 +679,12 @@ fn shell_forms<'a>(
             ("unresolvable", own, "echo no > \"$NOT_SET/README.md\"".to_string()),
             ("wildcard", own, format!("rm {parent}/{stem}*/README.md")),
             ("inBlock", own, format!("{{ rm -f '{readme}'; }}")),
+            ("verbatim", own, format!("rm -f '/{readme}'")),
+            ("archive", own, format!("git archive -o {readme} HEAD")),
             ("readPipeline", repo, "find . -name '*.md' 2>/dev/null | head -3".to_string()),
+            ("stashList", own, format!("git -C {} stash list", repo.display())),
             ("ownWrite", repo, format!("echo mine > '{own_dir}/mine.txt'")),
-            ("ownRedirect", repo, format!("cd '{own_dir}'; echo hi > notes.txt")),
+            ("ownAppend", repo, format!("cd '{own_dir}'; echo hi >> notes.txt")),
         ],
     };
     forms.into()

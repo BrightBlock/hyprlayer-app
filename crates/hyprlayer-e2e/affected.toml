@@ -208,7 +208,6 @@
 "crates/hyprlayer-server/src/hook.rs" = ["lead_codex", "pty_hook_signals", "pty_status_bar", "pty_folder_trust", "gpui_board_lead"]
 "crates/hyprlayer-server/src/shell.rs" = ["lead_codex"]
 "crates/hyprlayer-server/src/powershell.rs" = ["lead_codex"]
-"crates/hyprlayer-server/src/cmd_exe.rs" = ["lead_codex"]
 "crates/hyprlayer-server/src/rpc.rs" = ["lead_codex", "gpui_board_lead", "gpui_session_images", "gpui_project_surfaces"]
 "crates/hyprlayer-proto/src/lib.rs" = ["lead_codex", "gpui_board_lead", "transcript_sync", "gpui_session_images", "gpui_project_surfaces"]
 "crates/hyprlayer-core/src/runtime/session_images.rs" = ["gpui_session_images", "gpui_project_surfaces"]

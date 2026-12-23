@@ -5,7 +5,6 @@ mod admission;
 mod agent_access;
 mod agent_plugin;
 pub mod client;
-mod cmd_exe;
 mod ctl;
 pub mod dispatch;
 pub mod events;

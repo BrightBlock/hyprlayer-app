@@ -1,2177 +1,675 @@
-//! WHY: codex runs its shell commands through PowerShell on Windows, where bash rules misread them.
+//! WHY: codex on Windows runs the Lead's commands in PowerShell, whose ways to write can't be
+//! listed, so this reads only an allowlist and refuses the rest. codex's `exec_command` may run
+//! the same text under cmd and the hook sees only the text, so it must mean the same there too.
 
-use crate::shell::{Command, Item, Part, Script, Simple, Word};
+const READS: [(&str, &[&str]); 18] = [
+    ("get-childitem", &["gci", "ls", "dir"]),
+    ("get-content", &["gc", "cat", "type"]),
+    ("get-item", &["gi"]),
+    ("select-string", &["sls"]),
+    ("test-path", &[]),
+    ("resolve-path", &[]),
+    ("measure-object", &["measure"]),
+    ("sort-object", &["sort"]),
+    ("select-object", &["select"]),
+    ("where-object", &["where", "?"]),
+    ("foreach-object", &["foreach"]),
+    ("format-table", &["ft"]),
+    ("format-list", &["fl"]),
+    ("format-wide", &["fw"]),
+    ("out-string", &[]),
+    ("out-null", &[]),
+    ("write-output", &["echo", "write"]),
+    ("write-host", &[]),
+];
+const NATIVES: [&str; 4] = ["git", "gh", "rg", "cargo"];
+const BLOCK_OPERATORS: [&str; 22] = [
+    "-eq",
+    "-ne",
+    "-gt",
+    "-ge",
+    "-lt",
+    "-le",
+    "-like",
+    "-notlike",
+    "-match",
+    "-notmatch",
+    "-contains",
+    "-notcontains",
+    "-in",
+    "-notin",
+    "-not",
+    "-and",
+    "-or",
+    "-ieq",
+    "-ceq",
+    "-ilike",
+    "-clike",
+    "-imatch",
+];
+const ALLOWED: &str = "the Lead's PowerShell runs only allowlisted read cmdlets, `git`, `gh`, \
+`rg`, `cargo` and the checkout's scripts with literal arguments, and Set-Content, Add-Content, \
+New-Item, Remove-Item, Copy-Item and Move-Item on literal paths in its own worktree or scratch";
 
-pub(crate) fn parse(text: &str) -> Script {
-    let chars: Vec<char> = text.chars().collect();
-    Ps {
-        chars: &chars,
-        pos: 0,
-    }
-    .script(None)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Verb {
+    SetContent,
+    AddContent,
+    NewItem,
+    Remove,
+    Copy,
+    Move,
 }
 
-const SINGLE_QUOTES: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}'];
-const DOUBLE_QUOTES: [char; 4] = ['"', '\u{201C}', '\u{201D}', '\u{201E}'];
-const DASHES: [char; 4] = ['-', '\u{2013}', '\u{2014}', '\u{2015}'];
-const CONTROL: [&str; 18] = [
-    "if", "elseif", "else", "while", "for", "foreach", "switch", "do", "until", "try", "catch",
-    "finally", "trap", "param", "begin", "process", "end", "clean",
-];
-const EXITS: [&str; 5] = ["return", "throw", "exit", "break", "continue"];
-const DEFINES: [&str; 3] = ["function", "filter", "workflow"];
-const UNREAD_KEYWORDS: [&str; 6] = [
-    "class",
-    "enum",
-    "using",
-    "configuration",
-    "data",
-    "dynamicparam",
-];
-
-const WRITE_METHODS: [&str; 21] = [
-    "delete",
-    "moveto",
-    "copyto",
-    "create",
-    "createtext",
-    "createsubdirectory",
-    "appendtext",
-    "open",
-    "openwrite",
-    "save",
-    "writealltext",
-    "writeallbytes",
-    "writealllines",
-    "appendalltext",
-    "appendalllines",
-    "downloadfile",
-    "extracttodirectory",
-    "createfromdirectory",
-    "encrypt",
-    "decrypt",
-    "setaccesscontrol",
-];
-const PURE_TYPES: [&str; 22] = [
-    "math",
-    "string",
-    "char",
-    "int",
-    "int32",
-    "int64",
-    "double",
-    "decimal",
-    "bool",
-    "datetime",
-    "timespan",
-    "guid",
-    "convert",
-    "regex",
-    "text.regularexpressions.regex",
-    "text.encoding",
-    "io.path",
-    "environment",
-    "uri",
-    "version",
-    "bitconverter",
-    "console",
-];
-const PURE_OBJECTS: [&str; 6] = [
-    "psobject",
-    "pscustomobject",
-    "collections.",
-    "text.stringbuilder",
-    "management.automation.psobject",
-    "datetime",
-];
-const READ_VERBS: [&str; 23] = [
-    "get",
-    "select",
-    "where",
-    "sort",
-    "measure",
-    "format",
-    "test",
-    "resolve",
-    "split",
-    "join",
-    "compare",
-    "convertto",
-    "convertfrom",
-    "convert",
-    "write",
-    "group",
-    "find",
-    "search",
-    "show",
-    "read",
-    "wait",
-    "trace",
-    "out",
-];
-const WRITE_VERBS: [&str; 75] = [
-    "add",
-    "approve",
-    "assert",
-    "backup",
-    "block",
-    "build",
-    "checkpoint",
-    "clear",
-    "close",
-    "complete",
-    "compress",
-    "confirm",
-    "connect",
-    "copy",
-    "debug",
-    "deny",
-    "deploy",
-    "disable",
-    "disconnect",
-    "dismount",
-    "edit",
-    "enable",
-    "enter",
-    "exit",
-    "expand",
-    "export",
-    "grant",
-    "hide",
-    "import",
-    "initialize",
-    "install",
-    "invoke",
-    "limit",
-    "lock",
-    "merge",
-    "mount",
-    "move",
-    "new",
-    "open",
-    "optimize",
-    "ping",
-    "pop",
-    "protect",
-    "publish",
-    "push",
-    "receive",
-    "redo",
-    "register",
-    "remove",
-    "rename",
-    "repair",
-    "request",
-    "reset",
-    "resize",
-    "restart",
-    "restore",
-    "resume",
-    "revoke",
-    "save",
-    "send",
-    "set",
-    "skip",
-    "start",
-    "step",
-    "stop",
-    "submit",
-    "suspend",
-    "switch",
-    "sync",
-    "unblock",
-    "undo",
-    "uninstall",
-    "unlock",
-    "update",
-    "use",
-];
-const READ_MEMBERS: [&str; 5] = ["read", "get", "exists", "openread", "enumerate"];
-const READS: [&str; 11] = [
-    "start-sleep",
-    "new-guid",
-    "new-timespan",
-    "new-temporaryfile",
-    "clear-host",
-    "add-member",
-    "set-strictmode",
-    "import-csv",
-    "import-clixml",
-    "import-powershelldatafile",
-    "set-variable",
-];
-const ALIASES: [(&str, &str); 83] = [
-    ("sc", "set-content"),
-    ("ac", "add-content"),
-    ("clc", "clear-content"),
-    ("ni", "new-item"),
-    ("mkdir", "new-item"),
-    ("md", "new-item"),
-    ("rm", "remove-item"),
-    ("ri", "remove-item"),
-    ("del", "remove-item"),
-    ("erase", "remove-item"),
-    ("rd", "remove-item"),
-    ("rmdir", "remove-item"),
-    ("cp", "copy-item"),
-    ("cpi", "copy-item"),
-    ("copy", "copy-item"),
-    ("mv", "move-item"),
-    ("mi", "move-item"),
-    ("move", "move-item"),
-    ("ren", "rename-item"),
-    ("rni", "rename-item"),
-    ("tee", "tee-object"),
-    ("epcsv", "export-csv"),
-    ("cd", "set-location"),
-    ("chdir", "set-location"),
-    ("sl", "set-location"),
-    ("pushd", "push-location"),
-    ("popd", "pop-location"),
-    ("iwr", "invoke-webrequest"),
-    ("irm", "invoke-restmethod"),
-    ("iex", "invoke-expression"),
-    ("icm", "invoke-command"),
-    ("saps", "start-process"),
-    ("start", "start-process"),
-    ("%", "foreach-object"),
-    ("foreach", "foreach-object"),
-    ("?", "where-object"),
-    ("where", "where-object"),
-    ("gc", "get-content"),
-    ("cat", "get-content"),
-    ("type", "get-content"),
-    ("echo", "write-output"),
-    ("write", "write-output"),
-    ("ls", "get-childitem"),
-    ("dir", "get-childitem"),
-    ("gci", "get-childitem"),
-    ("sls", "select-string"),
-    ("select", "select-object"),
-    ("sort", "sort-object"),
-    ("measure", "measure-object"),
-    ("pwd", "get-location"),
-    ("sal", "set-alias"),
-    ("nal", "new-alias"),
-    ("ndr", "new-psdrive"),
-    ("mount", "new-psdrive"),
-    ("si", "set-item"),
-    ("cli", "clear-item"),
-    ("sp", "set-itemproperty"),
-    ("clp", "clear-itemproperty"),
-    ("rp", "remove-itemproperty"),
-    ("rnp", "rename-itemproperty"),
-    ("cpp", "copy-itemproperty"),
-    ("mp", "move-itemproperty"),
-    ("ii", "invoke-item"),
-    ("ipmo", "import-module"),
-    ("sajb", "start-job"),
-    ("sv", "set-variable"),
-    ("set", "set-variable"),
-    ("nv", "new-variable"),
-    ("ihy", "invoke-history"),
-    ("r", "invoke-history"),
-    ("ipal", "import-alias"),
-    ("nmo", "new-module"),
-    ("nsn", "new-pssession"),
-    ("etsn", "enter-pssession"),
-    ("ipcsv", "import-csv"),
-    ("gi", "get-item"),
-    ("gl", "get-location"),
-    ("rvpa", "resolve-path"),
-    ("ft", "format-table"),
-    ("fl", "format-list"),
-    ("group", "group-object"),
-    ("diff", "compare-object"),
-    ("compare", "compare-object"),
-];
-
-const COMMON_VALUED: [&str; 10] = [
-    "erroraction",
-    "warningaction",
-    "informationaction",
-    "errorvariable",
-    "warningvariable",
-    "informationvariable",
-    "outvariable",
-    "outbuffer",
-    "pipelinevariable",
-    "progressaction",
-];
-const COMMON_SWITCHES: [&str; 5] = ["verbose", "debug", "whatif", "confirm", "usetransaction"];
-const COMMON_ALIASES: [(&str, &str); 15] = [
-    ("ea", "erroraction"),
-    ("wa", "warningaction"),
-    ("infa", "informationaction"),
-    ("ev", "errorvariable"),
-    ("wv", "warningvariable"),
-    ("iv", "informationvariable"),
-    ("ov", "outvariable"),
-    ("ob", "outbuffer"),
-    ("pv", "pipelinevariable"),
-    ("proga", "progressaction"),
-    ("vb", "verbose"),
-    ("db", "debug"),
-    ("wi", "whatif"),
-    ("cf", "confirm"),
-    ("usetx", "usetransaction"),
-];
-const LITERAL: [(&str, &str); 2] = [("pspath", "literalpath"), ("lp", "literalpath")];
-const FILE_LITERAL: [(&str, &str); 3] = [
-    ("path", "filepath"),
-    ("pspath", "literalpath"),
-    ("lp", "literalpath"),
-];
-
-#[derive(Clone, Copy, PartialEq)]
-enum Missing {
-    Refuse,
-    Here,
-    Nothing,
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Write {
+    pub(crate) verb: Verb,
+    pub(crate) path: String,
+    pub(crate) destination: Option<String>,
+    pub(crate) recurse: bool,
+    pub(crate) directory: bool,
 }
 
-struct Spec {
-    name: &'static str,
-    params: &'static [&'static str],
-    switches: &'static [&'static str],
-    aliases: &'static [(&'static str, &'static str)],
-    positional: &'static [&'static str],
-    writes: &'static [&'static str],
-    missing: Missing,
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Step {
+    Native(Vec<String>),
+    Script(String),
+    Write(Write),
 }
 
-const CONTENT: [&str; 9] = [
-    "path",
-    "literalpath",
-    "value",
-    "filter",
-    "include",
-    "exclude",
-    "credential",
-    "encoding",
-    "stream",
-];
-const ITEM: [&str; 7] = [
-    "path",
-    "literalpath",
-    "filter",
-    "include",
-    "exclude",
-    "credential",
-    "stream",
-];
-const PATHS: [&str; 2] = ["path", "literalpath"];
-
-const SPECS: [Spec; 17] = [
-    Spec {
-        name: "set-content",
-        params: &CONTENT,
-        switches: &["passthru", "force", "nonewline", "asbytestream"],
-        aliases: &LITERAL,
-        positional: &["path", "value"],
-        writes: &PATHS,
-        missing: Missing::Refuse,
-    },
-    Spec {
-        name: "add-content",
-        params: &CONTENT,
-        switches: &["passthru", "force", "nonewline", "asbytestream"],
-        aliases: &LITERAL,
-        positional: &["path", "value"],
-        writes: &PATHS,
-        missing: Missing::Refuse,
-    },
-    Spec {
-        name: "clear-content",
-        params: &ITEM,
-        switches: &["force"],
-        aliases: &LITERAL,
-        positional: &["path"],
-        writes: &PATHS,
-        missing: Missing::Refuse,
-    },
-    Spec {
-        name: "out-file",
-        params: &[
-            "filepath",
-            "literalpath",
-            "encoding",
-            "width",
-            "inputobject",
-        ],
-        switches: &["append", "force", "noclobber", "nonewline"],
-        aliases: &FILE_LITERAL,
-        positional: &["filepath", "encoding"],
-        writes: &["filepath", "literalpath"],
-        missing: Missing::Refuse,
-    },
-    Spec {
-        name: "tee-object",
-        params: &[
-            "filepath",
-            "literalpath",
-            "variable",
-            "inputobject",
-            "encoding",
-        ],
-        switches: &["append"],
-        aliases: &FILE_LITERAL,
-        positional: &["filepath"],
-        writes: &["filepath", "literalpath"],
-        missing: Missing::Nothing,
-    },
-    Spec {
-        name: "new-item",
-        params: &["path", "name", "itemtype", "value", "credential"],
-        switches: &["force"],
-        aliases: &[("type", "itemtype"), ("target", "value")],
-        positional: &["path"],
-        writes: &[],
-        missing: Missing::Refuse,
-    },
-    Spec {
-        name: "remove-item",
-        params: &ITEM,
-        switches: &["recurse", "force"],
-        aliases: &LITERAL,
-        positional: &["path", "filter"],
-        writes: &PATHS,
-        missing: Missing::Refuse,
-    },
-    Spec {
-        name: "copy-item",
-        params: &[
-            "path",
-            "literalpath",
-            "destination",
-            "filter",
-            "include",
-            "exclude",
-            "credential",
-            "tosession",
-            "fromsession",
-        ],
-        switches: &["container", "force", "recurse", "passthru"],
-        aliases: &LITERAL,
-        positional: &["path", "destination"],
-        writes: &["destination"],
-        missing: Missing::Here,
-    },
-    Spec {
-        name: "move-item",
-        params: &[
-            "path",
-            "literalpath",
-            "destination",
-            "filter",
-            "include",
-            "exclude",
-            "credential",
-        ],
-        switches: &["force", "passthru"],
-        aliases: &LITERAL,
-        positional: &["path", "destination"],
-        writes: &["path", "literalpath", "destination"],
-        missing: Missing::Refuse,
-    },
-    Spec {
-        name: "rename-item",
-        params: &["path", "literalpath", "newname", "credential"],
-        switches: &["force", "passthru"],
-        aliases: &LITERAL,
-        positional: &["path", "newname"],
-        writes: &PATHS,
-        missing: Missing::Refuse,
-    },
-    Spec {
-        name: "export-csv",
-        params: &[
-            "path",
-            "literalpath",
-            "inputobject",
-            "delimiter",
-            "encoding",
-            "usequotes",
-            "quotefields",
-        ],
-        switches: &[
-            "append",
-            "force",
-            "noclobber",
-            "notypeinformation",
-            "includetypeinformation",
-            "useculture",
-        ],
-        aliases: &[
-            ("pspath", "literalpath"),
-            ("lp", "literalpath"),
-            ("nti", "notypeinformation"),
-        ],
-        positional: &["path", "delimiter"],
-        writes: &PATHS,
-        missing: Missing::Refuse,
-    },
-    Spec {
-        name: "export-clixml",
-        params: &["path", "literalpath", "depth", "inputobject", "encoding"],
-        switches: &["force", "noclobber"],
-        aliases: &LITERAL,
-        positional: &["path"],
-        writes: &PATHS,
-        missing: Missing::Refuse,
-    },
-    Spec {
-        name: "expand-archive",
-        params: &["path", "literalpath", "destinationpath"],
-        switches: &["force", "passthru"],
-        aliases: &LITERAL,
-        positional: &["path", "destinationpath"],
-        writes: &["destinationpath"],
-        missing: Missing::Here,
-    },
-    Spec {
-        name: "compress-archive",
-        params: &["path", "literalpath", "destinationpath", "compressionlevel"],
-        switches: &["update", "force", "passthru"],
-        aliases: &LITERAL,
-        positional: &["path", "destinationpath"],
-        writes: &["destinationpath"],
-        missing: Missing::Refuse,
-    },
-    Spec {
-        name: "start-transcript",
-        params: &["path", "literalpath", "outputdirectory"],
-        switches: &[
-            "append",
-            "force",
-            "noclobber",
-            "includeinvocationheader",
-            "useminimalheader",
-        ],
-        aliases: &LITERAL,
-        positional: &["path"],
-        writes: &["path", "literalpath", "outputdirectory"],
-        missing: Missing::Nothing,
-    },
-    Spec {
-        name: "set-location",
-        params: &["path", "literalpath", "stackname"],
-        switches: &["passthru"],
-        aliases: &LITERAL,
-        positional: &["path"],
-        writes: &[],
-        missing: Missing::Nothing,
-    },
-    Spec {
-        name: "push-location",
-        params: &["path", "literalpath", "stackname"],
-        switches: &["passthru"],
-        aliases: &LITERAL,
-        positional: &["path"],
-        writes: &[],
-        missing: Missing::Nothing,
-    },
-];
+#[derive(Debug, Clone)]
+struct Word {
+    text: String,
+    quoted: bool,
+    single: bool,
+}
 
 #[derive(Debug, Clone)]
 enum Tok {
     Word(Word),
-    Param {
-        name: String,
-        raw: String,
-        value: Option<Word>,
-    },
-    Redirect(Option<Word>),
-    Comma,
-    Splat,
-    Block(Script),
-    Group {
-        script: Script,
-        adjacent: bool,
-    },
-    Call,
-    Stop(Vec<Word>),
-    Bad(String),
-}
-
-fn lit(text: &str) -> Word {
-    Word {
-        parts: vec![Part::Lit {
-            text: text.into(),
-            quoted: false,
-        }],
-        text: text.into(),
-    }
-}
-
-fn unknown(text: &str) -> Word {
-    Word {
-        parts: vec![Part::Opaque(Script::default())],
-        text: text.into(),
-    }
-}
-
-fn nested(script: Script) -> Word {
-    Word {
-        parts: vec![Part::Sub(script)],
-        text: String::new(),
-    }
-}
-
-fn simple(simple: Simple) -> Command {
-    Command::Simple(simple)
-}
-
-fn unreadable(what: String) -> Command {
-    Command::Unreadable(what)
-}
-
-fn moved_somewhere() -> Command {
-    simple(Simple {
-        words: vec![lit("cd"), unknown("…")],
-        ..Simple::default()
-    })
-}
-
-fn after_blocks<'s>(scripts: impl IntoIterator<Item = &'s Script>) -> Vec<Command> {
-    let scripts: Vec<&Script> = scripts.into_iter().collect();
-    let assigned: Vec<Word> = scripts
-        .iter()
-        .flat_map(|script| &script.0)
-        .filter_map(|item| match &item.command {
-            Command::Simple(simple) => match simple.words.as_slice() {
-                [word] => match word.parts.first() {
-                    Some(Part::Lit {
-                        text,
-                        quoted: false,
-                    }) if text.ends_with('=') && crate::shell::is_name(&text[..text.len() - 1]) => {
-                        Some(Word {
-                            parts: vec![
-                                Part::Lit {
-                                    text: text.clone(),
-                                    quoted: false,
-                                },
-                                Part::Opaque(Script::default()),
-                            ],
-                            text: text.clone(),
-                        })
-                    }
-                    _ => None,
-                },
-                _ => None,
-            },
-            _ => None,
-        })
-        .collect();
-    let moved = scripts.iter().any(|script| moves(script));
-    (moved.then(moved_somewhere).into_iter())
-        .chain(assigned.into_iter().map(|word| {
-            simple(Simple {
-                words: vec![word],
-                ..Simple::default()
-            })
-        }))
-        .collect()
-}
-
-fn moves(script: &Script) -> bool {
-    script.0.iter().any(|item| match &item.command {
-        Command::Simple(simple) => simple
-            .words
-            .first()
-            .and_then(Word::literal)
-            .is_some_and(|w| matches!(w.as_str(), "cd" | "pushd" | "popd")),
-        _ => false,
-    })
-}
-
-fn deferred(script: Script) -> Script {
-    Script(
-        std::iter::once(Item {
-            command: moved_somewhere(),
-            pipeline: usize::MAX,
-            forked: false,
-        })
-        .chain(script.0)
-        .collect(),
-    )
-}
-
-fn home() -> Part {
-    Part::Var(
-        match cfg!(windows) {
-            true => "USERPROFILE",
-            false => "HOME",
-        }
-        .into(),
-    )
-}
-
-fn env_name(name: &str) -> String {
-    match cfg!(windows) {
-        true => name.to_ascii_uppercase(),
-        false => name.to_string(),
-    }
-}
-
-fn ps_var(name: &str) -> Part {
-    match name.to_ascii_lowercase().as_str() {
-        "home" => home(),
-        lower if lower.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => {
-            Part::Var(format!("__ps_{lower}"))
-        }
-        _ => Part::Opaque(Script::default()),
-    }
-}
-
-fn is_ident(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
-struct Ps<'a> {
-    chars: &'a [char],
-    pos: usize,
-}
-
-impl Ps<'_> {
-    fn peek(&self) -> Option<char> {
-        self.chars.get(self.pos).copied()
-    }
-
-    fn at(&self, ahead: usize) -> Option<char> {
-        self.chars.get(self.pos + ahead).copied()
-    }
-
-    fn text(&self, from: usize) -> String {
-        self.chars[from..self.pos.min(self.chars.len())]
-            .iter()
-            .collect()
-    }
-
-    fn skip_space(&mut self, lines: bool) -> bool {
-        let start = self.pos;
-        loop {
-            match (self.peek(), self.at(1)) {
-                (Some(' ' | '\t' | '\r' | '\u{a0}'), _) => self.pos += 1,
-                (Some('\n'), _) if lines => self.pos += 1,
-                (Some('`'), Some('\n')) => self.pos += 2,
-                (Some('`'), Some('\r')) if self.at(2) == Some('\n') => self.pos += 3,
-                (Some('<'), Some('#')) => {
-                    self.pos += 2;
-                    while self.pos < self.chars.len()
-                        && !(self.peek() == Some('#') && self.at(1) == Some('>'))
-                    {
-                        self.pos += 1;
-                    }
-                    self.pos = (self.pos + 2).min(self.chars.len());
-                }
-                (Some('#'), _) => {
-                    while self.peek().is_some_and(|c| c != '\n') {
-                        self.pos += 1;
-                    }
-                }
-                _ => return self.pos != start,
-            }
-        }
-    }
-
-    fn at_end(&self, close: Option<char>) -> bool {
-        match self.peek() {
-            None | Some('\n' | ';' | ')' | '}') => true,
-            Some(c) => Some(c) == close,
-        }
-    }
-
-    fn script(&mut self, close: Option<char>) -> Script {
-        let mut items = Vec::new();
-        let mut pipeline = 0;
-        loop {
-            self.skip_space(true);
-            match (self.peek(), self.at(1)) {
-                (None, _) => break,
-                (Some(c), _) if Some(c) == close => {
-                    self.pos += 1;
-                    break;
-                }
-                (Some(';'), _) => self.pos += 1,
-                (Some('&'), Some('&')) | (Some('|'), Some('|')) => self.pos += 2,
-                (Some(')' | '}'), _) => {
-                    self.pos += 1;
-                    items.push(Item {
-                        command: unreadable("an unmatched bracket".into()),
-                        pipeline,
-                        forked: false,
-                    });
-                }
-                _ => {
-                    let start = self.pos;
-                    let commands = self.statement(close);
-                    items.extend(commands.into_iter().map(|command| Item {
-                        command,
-                        pipeline,
-                        forked: false,
-                    }));
-                    pipeline += 1;
-                    if self.pos == start {
-                        self.pos += 1;
-                    }
-                }
-            }
-        }
-        Script(items)
-    }
-
-    fn keyword(&self) -> Option<String> {
-        let word: String = self.chars[self.pos..]
-            .iter()
-            .take_while(|c| c.is_ascii_alphabetic())
-            .collect();
-        let next = self.chars.get(self.pos + word.len()).copied();
-        let ends = next.is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '{' | ';'));
-        (!word.is_empty() && ends).then(|| word.to_ascii_lowercase())
-    }
-
-    fn statement(&mut self, close: Option<char>) -> Vec<Command> {
-        let keyword = self.keyword();
-        let kw = keyword.as_deref().unwrap_or_default();
-        if DEFINES.contains(&kw) {
-            self.pos += kw.len();
-            return vec![Command::Subshell(deferred(self.body(close)))];
-        }
-        if UNREAD_KEYWORDS.contains(&kw) {
-            self.skip_statement(close);
-            return vec![unreadable(format!("`{kw}`"))];
-        }
-        if CONTROL.contains(&kw) {
-            self.pos += kw.len();
-            return self.control(close);
-        }
-        if EXITS.contains(&kw) {
-            self.pos += kw.len();
-        }
-        self.pipeline(close)
-    }
-
-    fn body(&mut self, close: Option<char>) -> Script {
-        loop {
-            self.skip_space(true);
-            match self.peek() {
-                Some('{') => {
-                    self.pos += 1;
-                    return self.script(Some('}'));
-                }
-                Some('(') => {
-                    self.pos += 1;
-                    let _ = self.script(Some(')'));
-                }
-                Some(c) if Some(c) != close => self.pos += 1,
-                _ => {
-                    return Script(vec![Item {
-                        command: unreadable("a `function` without a body".into()),
-                        pipeline: 0,
-                        forked: false,
-                    }]);
-                }
-            }
-        }
-    }
-
-    fn skip_statement(&mut self, close: Option<char>) {
-        while !self.at_end(close) {
-            match self.peek() {
-                Some('(') => {
-                    self.pos += 1;
-                    let _ = self.script(Some(')'));
-                }
-                Some('{') => {
-                    self.pos += 1;
-                    let _ = self.script(Some('}'));
-                }
-                _ => {
-                    let _ = self.tokens(close);
-                    if !self.at_end(close) {
-                        self.pos += 1;
-                    }
-                }
-            }
-        }
-    }
-
-    fn control(&mut self, close: Option<char>) -> Vec<Command> {
-        let mut parts = Vec::new();
-        loop {
-            self.skip_space(false);
-            if self.at_end(close) {
-                break;
-            }
-            match self.peek() {
-                Some('(') => {
-                    self.pos += 1;
-                    parts.push(self.script(Some(')')));
-                }
-                Some('{') => {
-                    self.pos += 1;
-                    parts.push(self.script(Some('}')));
-                }
-                Some('|' | '&') => break,
-                _ => {
-                    let start = self.pos;
-                    let tokens = self.tokens(close);
-                    parts.extend(tokens.into_iter().filter_map(|tok| match tok {
-                        Tok::Word(word) => Some(Script(vec![Item {
-                            command: simple(Simple {
-                                other: vec![word],
-                                ..Simple::default()
-                            }),
-                            pipeline: 0,
-                            forked: false,
-                        }])),
-                        Tok::Group { script, .. } | Tok::Block(script) => Some(script),
-                        Tok::Redirect(Some(word)) => Some(Script(vec![Item {
-                            command: simple(Simple {
-                                writes: vec![word],
-                                ..Simple::default()
-                            }),
-                            pipeline: 0,
-                            forked: false,
-                        }])),
-                        Tok::Bad(what) => Some(Script(vec![Item {
-                            command: unreadable(what),
-                            pipeline: 0,
-                            forked: false,
-                        }])),
-                        _ => None,
-                    }));
-                    if self.pos == start {
-                        self.pos += 1;
-                    }
-                }
-            }
-        }
-        let after = after_blocks(&parts);
-        let body = simple(Simple {
-            other: parts.into_iter().map(nested).collect(),
-            ..Simple::default()
-        });
-        std::iter::once(body).chain(after).collect()
-    }
-
-    fn pipeline(&mut self, close: Option<char>) -> Vec<Command> {
-        let mut commands = Vec::new();
-        let mut index = 0;
-        loop {
-            self.skip_space(false);
-            let assigned = match index {
-                0 => self.assignment(close),
-                _ => None,
-            };
-            match assigned {
-                Some(assigned) => commands.extend(assigned),
-                None => {
-                    let tokens = self.tokens(close);
-                    commands.extend(lower(tokens, index > 0));
-                }
-            }
-            self.skip_space(false);
-            match (self.peek(), self.at(1)) {
-                (Some('|'), next) if next != Some('|') => {
-                    self.pos += 1;
-                    self.skip_space(true);
-                    index += 1;
-                }
-                (Some('&'), next) if next != Some('&') => {
-                    self.pos += 1;
-                    return commands;
-                }
-                _ => return commands,
-            }
-        }
-    }
-
-    fn assignment(&mut self, close: Option<char>) -> Option<Vec<Command>> {
-        let start = self.pos;
-        while self.peek() == Some('[') {
-            self.brackets();
-            self.skip_space(false);
-        }
-        if self.peek() != Some('$') {
-            self.pos = start;
-            return None;
-        }
-        let target = self.assigned();
-        self.skip_space(false);
-        let op: String = self.chars[self.pos..].iter().take(3).collect();
-        let len = ["??=", "+=", "-=", "*=", "/=", "%=", "="]
-            .iter()
-            .find(|op_| op.starts_with(**op_) && !op.starts_with("=="))
-            .map(|op_| op_.chars().count());
-        let Some(len) = len else {
-            self.pos = start;
-            return None;
-        };
-        self.pos += len;
-        self.skip_space(false);
-        let (mut commands, value) = match self.lone_value(close) {
-            Some(value) => (Vec::new(), value),
-            None => {
-                let commands = self.pipeline(close);
-                let value = match temp_file(&commands) {
-                    true => Word {
-                        parts: vec![
-                            Part::Var("TEMP".into()),
-                            Part::Lit {
-                                text: std::path::MAIN_SEPARATOR.to_string(),
-                                quoted: false,
-                            },
-                            Part::Opaque(Script::default()),
-                        ],
-                        text: "New-TemporaryFile".into(),
-                    },
-                    false => unknown("…"),
-                };
-                (commands, value)
-            }
-        };
-        commands.push(match target {
-            Assigned::Var(name) => simple(Simple {
-                words: vec![Word {
-                    parts: std::iter::once(Part::Lit {
-                        text: format!("{name}="),
-                        quoted: false,
-                    })
-                    .chain(value.parts)
-                    .collect(),
-                    text: value.text,
-                }],
-                ..Simple::default()
-            }),
-            Assigned::File(path) => simple(Simple {
-                words: vec![lit("${…}")],
-                targets: vec![path],
-                ..Simple::default()
-            }),
-            Assigned::Code(drive) => unreadable(format!("an assignment to `{drive}:`")),
-            Assigned::Other => simple(Simple::default()),
-        });
-        Some(commands)
-    }
-
-    fn brackets(&mut self) {
-        let mut depth = 0usize;
-        while let Some(c) = self.peek() {
-            self.pos += 1;
-            match c {
-                '[' => depth += 1,
-                ']' => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        return;
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    fn assigned(&mut self) -> Assigned {
-        self.pos += 1;
-        let target = match self.peek() {
-            Some('{') => {
-                self.pos += 1;
-                let name: String = self.chars[self.pos..]
-                    .iter()
-                    .take_while(|c| **c != '}')
-                    .collect();
-                self.pos = (self.pos + name.chars().count() + 1).min(self.chars.len());
-                braced_target(&name)
-            }
-            _ => {
-                let from = self.pos;
-                while self.peek().is_some_and(|c| is_ident(c) || c == ':') {
-                    self.pos += 1;
-                }
-                let name = self.text(from);
-                match name.split_once(':') {
-                    Some((scope, var)) if scope.eq_ignore_ascii_case("env") => {
-                        Assigned::Var(env_name(var))
-                    }
-                    Some((scope, var)) if SCOPES.contains(&scope.to_ascii_lowercase().as_str()) => {
-                        var_target(var)
-                    }
-                    Some((drive, _)) => Assigned::Code(drive.to_string()),
-                    None => var_target(&name),
-                }
-            }
-        };
-        match self.peek() {
-            Some('.' | '[' | ',') => {
-                while !self.at_end(None)
-                    && !matches!(self.peek(), Some('=' | '+' | '-' | '*' | '/' | '%' | '?'))
-                {
-                    self.pos += 1;
-                }
-                Assigned::Other
-            }
-            _ => target,
-        }
-    }
-
-    fn lone_value(&mut self, close: Option<char>) -> Option<Word> {
-        let start = self.pos;
-        let first = self.peek()?;
-        let value = (SINGLE_QUOTES.contains(&first)
-            || DOUBLE_QUOTES.contains(&first)
-            || first == '$'
-            || (first == '@'
-                && self
-                    .at(1)
-                    .is_some_and(|c| SINGLE_QUOTES.contains(&c) || DOUBLE_QUOTES.contains(&c))))
-        .then(|| self.word());
-        self.skip_space(false);
-        match value {
-            Some(word) if self.at_end(close) && !word.parts.is_empty() => Some(word),
-            _ => {
-                self.pos = start;
-                None
-            }
-        }
-    }
-
-    fn tokens(&mut self, close: Option<char>) -> Vec<Tok> {
-        let mut tokens = Vec::new();
-        loop {
-            let spaced = self.skip_space(false);
-            let adjacent = !spaced && !tokens.is_empty();
-            let (Some(c), next) = (self.peek(), self.at(1)) else {
-                break;
-            };
-            if Some(c) == close {
-                break;
-            }
-            match (c, next) {
-                ('\n' | ';' | ')' | '}' | '|', _) => break,
-                ('&', Some('&')) => break,
-                ('&', _) if tokens.is_empty() => {
-                    self.pos += 1;
-                    tokens.push(Tok::Call);
-                }
-                ('&', _) => break,
-                ('.', Some(' ' | '\t' | '{' | '\'' | '"' | '$')) if tokens.is_empty() => {
-                    self.pos += 1;
-                    tokens.push(Tok::Call);
-                }
-                ('>', _) => tokens.push(self.redirect()),
-                ('*' | '1'..='6', Some('>')) if !adjacent => tokens.push(self.redirect()),
-                ('<', _) => {
-                    self.pos += 1;
-                    tokens.push(Tok::Bad("`<`".into()));
-                }
-                (',', _) => {
-                    self.pos += 1;
-                    tokens.push(Tok::Comma);
-                }
-                ('@', Some('(')) => {
-                    self.pos += 2;
-                    let script = self.script(Some(')'));
-                    tokens.push(Tok::Group { script, adjacent });
-                }
-                ('@', Some('{')) => {
-                    self.pos += 2;
-                    tokens.push(Tok::Block(self.script(Some('}'))));
-                }
-                ('@', Some(n)) if is_ident(n) => {
-                    self.pos += 1;
-                    while self.peek().is_some_and(is_ident) {
-                        self.pos += 1;
-                    }
-                    tokens.push(Tok::Splat);
-                }
-                ('(', _) => {
-                    self.pos += 1;
-                    let script = self.script(Some(')'));
-                    tokens.push(Tok::Group { script, adjacent });
-                }
-                ('{', _) => {
-                    self.pos += 1;
-                    tokens.push(Tok::Block(self.script(Some('}'))));
-                }
-                ('-', Some('-')) if self.at(2) == Some('%') => {
-                    self.pos += 3;
-                    tokens.push(Tok::Stop(self.raw_rest()));
-                    break;
-                }
-                (d, Some(n))
-                    if DASHES.contains(&d) && (n.is_alphabetic() || n == '_' || n == '?') =>
-                {
-                    tokens.push(self.param());
-                }
-                _ => {
-                    let start = self.pos;
-                    let word = self.word();
-                    if self.pos == start {
-                        self.pos += 1;
-                        continue;
-                    }
-                    tokens.push(Tok::Word(word));
-                }
-            }
-        }
-        tokens
-    }
-
-    fn raw_rest(&mut self) -> Vec<Word> {
-        let from = self.pos;
-        while self.peek().is_some_and(|c| !matches!(c, '\n' | '|')) {
-            self.pos += 1;
-        }
-        self.text(from).split_whitespace().map(lit).collect()
-    }
-
-    fn redirect(&mut self) -> Tok {
-        if self.peek() != Some('>') {
-            self.pos += 1;
-        }
-        self.pos += 1;
-        if self.peek() == Some('>') {
-            self.pos += 1;
-        }
-        if self.peek() == Some('&') {
-            self.pos += 1;
-            while self.peek().is_some_and(|c| c.is_ascii_digit()) {
-                self.pos += 1;
-            }
-            return Tok::Redirect(None);
-        }
-        self.skip_space(false);
-        let from = self.pos;
-        let word = self.word();
-        let raw = self.text(from);
-        match raw.to_ascii_lowercase().as_str() {
-            "" => Tok::Bad("a redirect without a file".into()),
-            "$null" | "nul" => Tok::Redirect(None),
-            _ => Tok::Redirect(Some(word)),
-        }
-    }
-
-    fn param(&mut self) -> Tok {
-        let from = self.pos;
-        self.pos += 1;
-        while self
-            .peek()
-            .is_some_and(|c| is_ident(c) || c == '-' || c == '?')
-        {
-            self.pos += 1;
-        }
-        let raw = self.text(from);
-        let name: String = raw.chars().skip(1).collect::<String>().to_lowercase();
-        let value = match self.peek() {
-            Some(':') => {
-                self.pos += 1;
-                self.skip_space(false);
-                Some(self.value_word())
-            }
-            _ => None,
-        };
-        Tok::Param { name, raw, value }
-    }
-
-    fn value_word(&mut self) -> Word {
-        match self.peek() {
-            Some('(') => {
-                self.pos += 1;
-                nested(self.script(Some(')')))
-            }
-            Some('{') => {
-                self.pos += 1;
-                nested(self.script(Some('}')))
-            }
-            _ => self.word(),
-        }
-    }
-
-    fn word(&mut self) -> Word {
-        let from = self.pos;
-        let mut parts = Vec::new();
-        while let Some(c) = self.peek() {
-            match c {
-                ' ' | '\t' | '\r' | '\n' | ';' | '|' | '&' | '(' | ')' | '{' | '}' | ',' | '>'
-                | '<' => break,
-                '`' => {
-                    if matches!(self.at(1), Some('\n' | '\r') | None) {
-                        break;
-                    }
-                    self.pos += 1;
-                    let escaped = self.escape();
-                    parts.push(escaped);
-                }
-                '@' if self.pos == from
-                    && self.at(1).is_some_and(|q| {
-                        SINGLE_QUOTES.contains(&q) || DOUBLE_QUOTES.contains(&q)
-                    }) =>
-                {
-                    self.pos += 1;
-                    parts.extend(self.here_string());
-                }
-                q if SINGLE_QUOTES.contains(&q) => {
-                    self.pos += 1;
-                    let text = self.single_quoted();
-                    push_lit(&mut parts, &text);
-                }
-                q if DOUBLE_QUOTES.contains(&q) => {
-                    self.pos += 1;
-                    parts.extend(self.double_quoted(None));
-                }
-                '$' => parts.push(self.variable(true)),
-                '~' if self.pos == from
-                    && self
-                        .at(1)
-                        .is_none_or(|n| matches!(n, '\\' | '/' | ' ' | '\t' | ';' | ')')) =>
-                {
-                    self.pos += 1;
-                    parts.push(home());
-                }
-                c => {
-                    self.pos += 1;
-                    push_lit(&mut parts, &c.to_string());
-                }
-            }
-        }
-        Word {
-            parts,
-            text: self.text(from),
-        }
-    }
-
-    fn escape(&mut self) -> Part {
-        let c = self.peek().unwrap_or('`');
-        self.pos += 1;
-        let text = match c {
-            'n' => "\n".to_string(),
-            't' => "\t".to_string(),
-            'r' => "\r".to_string(),
-            '0' | 'u' => return Part::Opaque(Script::default()),
-            c => c.to_string(),
-        };
-        Part::Lit {
-            text,
-            quoted: false,
-        }
-    }
-
-    fn single_quoted(&mut self) -> String {
-        let mut text = String::new();
-        while let Some(c) = self.peek() {
-            self.pos += 1;
-            if SINGLE_QUOTES.contains(&c) {
-                match self.peek() {
-                    Some(n) if SINGLE_QUOTES.contains(&n) => {
-                        self.pos += 1;
-                        text.push(n);
-                    }
-                    _ => return text,
-                }
-            } else {
-                text.push(c);
-            }
-        }
-        text
-    }
-
-    fn double_quoted(&mut self, here: Option<()>) -> Vec<Part> {
-        let mut parts = Vec::new();
-        while let Some(c) = self.peek() {
-            match c {
-                q if DOUBLE_QUOTES.contains(&q) && here.is_some() => {
-                    if self.at(1) == Some('@') && self.line_start() {
-                        self.pos += 2;
-                        return parts;
-                    }
-                    self.pos += 1;
-                    push_lit(&mut parts, &q.to_string());
-                }
-                q if DOUBLE_QUOTES.contains(&q) => {
-                    self.pos += 1;
-                    match self.peek() {
-                        Some(n) if DOUBLE_QUOTES.contains(&n) => {
-                            self.pos += 1;
-                            push_lit(&mut parts, &n.to_string());
-                        }
-                        _ => return parts,
-                    }
-                }
-                '`' => {
-                    self.pos += 1;
-                    parts.push(self.escape());
-                }
-                '$' => parts.push(self.variable(false)),
-                c => {
-                    self.pos += 1;
-                    push_lit(&mut parts, &c.to_string());
-                }
-            }
-        }
-        parts
-    }
-
-    fn line_start(&self) -> bool {
-        self.chars[..self.pos]
-            .iter()
-            .rev()
-            .take_while(|c| **c != '\n')
-            .all(|c| *c == ' ' || *c == '\t')
-    }
-
-    fn here_string(&mut self) -> Vec<Part> {
-        let quote = self.peek().unwrap_or('"');
-        self.pos += 1;
-        while self.peek().is_some_and(|c| c != '\n') {
-            self.pos += 1;
-        }
-        self.pos += 1;
-        match SINGLE_QUOTES.contains(&quote) {
-            true => {
-                let from = self.pos;
-                while self.pos < self.chars.len()
-                    && !(SINGLE_QUOTES.contains(&self.chars[self.pos])
-                        && self.at(1) == Some('@')
-                        && self.line_start())
-                {
-                    self.pos += 1;
-                }
-                let text = self.text(from);
-                self.pos = (self.pos + 2).min(self.chars.len());
-                vec![Part::Lit {
-                    text,
-                    quoted: false,
-                }]
-            }
-            false => self.double_quoted(Some(())),
-        }
-    }
-
-    fn variable(&mut self, argument: bool) -> Part {
-        self.pos += 1;
-        let part = match self.peek() {
-            Some('(') => {
-                self.pos += 1;
-                return Part::Sub(self.script(Some(')')));
-            }
-            Some('{') => {
-                self.pos += 1;
-                let name: String = self.chars[self.pos..]
-                    .iter()
-                    .take_while(|c| **c != '}')
-                    .collect();
-                self.pos = (self.pos + name.chars().count() + 1).min(self.chars.len());
-                match name.split_once(':') {
-                    Some((scope, var)) if scope.eq_ignore_ascii_case("env") => {
-                        Part::Var(env_name(var))
-                    }
-                    Some((scope, var)) if SCOPES.contains(&scope.to_ascii_lowercase().as_str()) => {
-                        ps_var(var)
-                    }
-                    Some(_) => Part::Opaque(Script::default()),
-                    None => ps_var(&name),
-                }
-            }
-            Some(c) if is_ident(c) => {
-                let from = self.pos;
-                while self.peek().is_some_and(is_ident) {
-                    self.pos += 1;
-                }
-                if self.peek() == Some(':') && self.at(1).is_some_and(is_ident) {
-                    self.pos += 1;
-                    while self.peek().is_some_and(is_ident) {
-                        self.pos += 1;
-                    }
-                }
-                let name = self.text(from);
-                match name.split_once(':') {
-                    Some((scope, var)) if scope.eq_ignore_ascii_case("env") => {
-                        Part::Var(env_name(var))
-                    }
-                    Some((scope, var)) if SCOPES.contains(&scope.to_ascii_lowercase().as_str()) => {
-                        ps_var(var)
-                    }
-                    Some(_) => Part::Opaque(Script::default()),
-                    None => ps_var(&name),
-                }
-            }
-            Some('_' | '?' | '^' | '$') => {
-                self.pos += 1;
-                Part::Opaque(Script::default())
-            }
-            _ => {
-                return Part::Lit {
-                    text: "$".into(),
-                    quoted: false,
-                };
-            }
-        };
-        match (argument, self.peek(), self.at(1)) {
-            (true, Some('.'), Some(n)) if is_ident(n) || n == '$' || SINGLE_QUOTES.contains(&n) => {
-                Part::Opaque(Script::default())
-            }
-            (true, Some('['), _) => Part::Opaque(Script::default()),
-            _ => part,
-        }
-    }
-}
-
-const SCOPES: [&str; 6] = ["global", "script", "local", "private", "using", "variable"];
-
-enum Assigned {
     Var(String),
-    File(Word),
-    Code(String),
-    Other,
+    Block(Vec<Tok>),
+    Comma,
+    Pipe,
+    End,
+    Merge,
 }
 
-fn var_target(name: &str) -> Assigned {
-    match ps_var(name) {
-        Part::Var(var) => Assigned::Var(var),
-        _ => Assigned::Other,
+pub(crate) fn read(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Step>, String> {
+    plain(text)?;
+    let (toks, ops) = lex(text)?;
+    cmd_agrees(text, &ops, env)?;
+    toks.split(|tok| matches!(tok, Tok::End))
+        .filter(|statement| !statement.is_empty())
+        .map(statement)
+        .collect::<Result<Vec<_>, _>>()
+        .map(|steps| steps.into_iter().flatten().collect())
+}
+
+fn refuse<T>(what: &str, instead: &str) -> Result<T, String> {
+    Err(format!("{what}: {ALLOWED}, so {instead}"))
+}
+
+fn plain(text: &str) -> Result<(), String> {
+    let bytes = text.as_bytes();
+    let odd = bytes.iter().enumerate().any(|(i, &b)| match b {
+        b' ' | b'\t' | b'\n' | 0x21..=0x7e => false,
+        b'\r' => bytes.get(i + 1) != Some(&b'\n'),
+        _ => true,
+    });
+    if odd {
+        return refuse(
+            "a non-ASCII character, lone carriage return or control character",
+            "write the command in plain ASCII",
+        );
     }
-}
-
-fn braced_target(name: &str) -> Assigned {
-    match name.split_once(':') {
-        Some((scope, var)) if scope.eq_ignore_ascii_case("env") => Assigned::Var(env_name(var)),
-        Some((scope, var)) if SCOPES.contains(&scope.to_ascii_lowercase().as_str()) => {
-            var_target(var)
-        }
-        Some((drive, _)) if drive.chars().count() == 1 => Assigned::File(Word {
-            parts: vec![Part::Lit {
-                text: name.into(),
-                quoted: true,
-            }],
-            text: name.into(),
-        }),
-        Some((drive, _)) => Assigned::Code(drive.into()),
-        None => var_target(name),
-    }
-}
-
-fn push_lit(parts: &mut Vec<Part>, add: &str) {
-    match parts.last_mut() {
-        Some(Part::Lit {
-            text,
-            quoted: false,
-        }) => text.push_str(add),
-        _ => parts.push(Part::Lit {
-            text: add.into(),
-            quoted: false,
-        }),
-    }
-}
-
-fn temp_file(commands: &[Command]) -> bool {
-    matches!(commands, [Command::Simple(simple)]
-        if simple.words.first().and_then(Word::literal).as_deref() == Some("new-temporaryfile"))
-}
-
-fn method_refusal(tokens: &[Tok]) -> Option<String> {
-    tokens.windows(2).find_map(|pair| {
-        let [Tok::Word(word), Tok::Group { adjacent: true, .. }] = pair else {
-            return None;
-        };
-        let text = word.text.as_str();
-        let (head, member) = match (text.rfind("::"), text.rfind('.')) {
-            (Some(at), dot) if dot.is_none_or(|dot| dot < at) => (&text[..at], &text[at + 2..]),
-            (_, Some(dot)) => (&text[..dot], &text[dot + 1..]),
-            _ => return None,
-        };
-        let member = member
-            .trim_matches(|c| SINGLE_QUOTES.contains(&c) || DOUBLE_QUOTES.contains(&c))
-            .to_ascii_lowercase();
-        if !member.chars().all(is_ident) || member.is_empty() {
-            return Some(format!("`{text}(…)`, a method the guard can't name"));
-        }
-        if WRITE_METHODS.contains(&member.as_str()) {
-            return Some(format!("`{text}(…)`"));
-        }
-        let reads = READ_MEMBERS.iter().any(|m| member.starts_with(m));
-        let static_type = text.contains("::").then(|| type_name(head));
-        static_type
-            .filter(|ty| !PURE_TYPES.contains(&ty.as_str()) && !reads)
-            .map(|_| format!("`{text}(…)`"))
-    })
-}
-
-fn type_name(text: &str) -> String {
-    let inner = text.trim().trim_start_matches('[').trim_end_matches(']');
-    let lower = inner.to_ascii_lowercase();
-    lower.strip_prefix("system.").unwrap_or(&lower).to_string()
-}
-
-fn lower(tokens: Vec<Tok>, piped: bool) -> Vec<Command> {
-    if let Some(what) = method_refusal(&tokens) {
-        return vec![unreadable(what)];
-    }
-    if let Some(what) = tokens.iter().find_map(|tok| match tok {
-        Tok::Bad(what) => Some(what.clone()),
-        _ => None,
-    }) {
-        return vec![unreadable(what)];
-    }
-    let (redirects, tokens): (Vec<Tok>, Vec<Tok>) = tokens
-        .into_iter()
-        .partition(|tok| matches!(tok, Tok::Redirect(_)));
-    let writes: Vec<Word> = redirects
-        .into_iter()
-        .filter_map(|tok| match tok {
-            Tok::Redirect(word) => word,
-            _ => None,
-        })
-        .collect();
-    let blocks: Vec<&Script> = tokens
+    let slashed = text.replace('/', "\\");
+    match ["\\\\?\\", "\\??\\", "\\\\.\\"]
         .iter()
-        .filter_map(|tok| match tok {
-            Tok::Group { script, .. } | Tok::Block(script) => Some(script),
-            _ => None,
-        })
-        .collect();
-    let after = after_blocks(blocks);
-    let lowered = match tokens.first() {
-        Some(Tok::Call) => call(&tokens[1..], writes, piped),
-        Some(Tok::Word(word)) if is_command_name(word) => {
-            command(word, &tokens[1..], writes, piped)
-        }
-        _ => expression(&tokens, writes),
-    };
-    lowered.into_iter().chain(after).collect()
-}
-
-fn is_command_name(word: &Word) -> bool {
-    let first = word.text.chars().next();
-    match first {
-        None => false,
-        Some(c) if c.is_ascii_digit() => false,
-        Some('$' | '@' | '[' | '!' | '+') => false,
-        Some(c) if SINGLE_QUOTES.contains(&c) || DOUBLE_QUOTES.contains(&c) => false,
-        Some(_) => true,
+        .any(|prefix| slashed.contains(prefix))
+    {
+        true => refuse(
+            "a `\\\\?\\`, `\\??\\` or `\\\\.\\` path",
+            "name the file by its plain drive path",
+        ),
+        false => Ok(()),
     }
 }
 
-fn expression(tokens: &[Tok], writes: Vec<Word>) -> Vec<Command> {
-    let other = tokens
-        .iter()
-        .filter_map(|tok| match tok {
-            Tok::Word(word) => Some(word.clone()),
-            Tok::Param { value, .. } => value.clone(),
-            Tok::Group { script, .. } => Some(nested(script.clone())),
-            Tok::Block(script) => Some(nested(deferred(script.clone()))),
-            _ => None,
-        })
-        .collect();
-    vec![simple(Simple {
-        writes,
-        other,
-        ..Simple::default()
-    })]
-}
-
-fn call(tokens: &[Tok], writes: Vec<Word>, piped: bool) -> Vec<Command> {
-    match tokens.first() {
-        Some(Tok::Word(word)) if word.literal().or_else(|| known_tail(word)).is_some() => {
-            command(word, &tokens[1..], writes, piped)
-        }
-        Some(Tok::Block(script)) => vec![
-            Command::Simple(Simple {
-                writes,
-                other: args_words(&tokens[1..]),
-                ..Simple::default()
-            }),
-            Command::Subshell(script.clone()),
-        ]
-        .into_iter()
-        .chain(after_blocks([script]))
-        .collect(),
-        _ => vec![unreadable("`&` on a command the guard can't name".into())],
-    }
-}
-
-fn known_tail(word: &Word) -> Option<String> {
-    match word.parts.last()? {
-        Part::Lit { text, .. } => text.rfind(['\\', '/']).map(|at| text[at..].to_string()),
-        _ => None,
-    }
-}
-
-fn args_words(tokens: &[Tok]) -> Vec<Word> {
-    tokens
-        .iter()
-        .filter_map(|tok| match tok {
-            Tok::Word(word) => Some(word.clone()),
-            Tok::Param { value, .. } => value.clone(),
-            Tok::Group { script, .. } | Tok::Block(script) => Some(nested(script.clone())),
-            _ => None,
-        })
-        .collect()
-}
-
-fn command_name(raw: &str) -> (String, bool) {
-    let last = raw.rsplit(['\\', '/']).next().unwrap_or(raw).to_lowercase();
-    let stripped = [".exe", ".com", ".cmd", ".bat"]
-        .iter()
-        .find_map(|ext| last.strip_suffix(ext))
-        .map(str::to_string);
-    let qualified_cmdlet = raw.contains('\\') && last.contains('-') && !raw.contains(':');
-    let explicit = stripped.is_some() || (raw.contains(['\\', '/']) && !qualified_cmdlet);
-    (stripped.unwrap_or(last), explicit)
-}
-
-fn canonical(name: &str, explicit: bool) -> String {
-    match explicit {
-        true => name.to_string(),
-        false => ALIASES
-            .iter()
-            .find(|(alias, _)| *alias == name)
-            .map_or_else(|| name.to_string(), |(_, cmdlet)| cmdlet.to_string()),
-    }
-}
-
-fn command(name_word: &Word, args: &[Tok], writes: Vec<Word>, piped: bool) -> Vec<Command> {
-    let Some(raw) = name_word.literal().or_else(|| known_tail(name_word)) else {
-        return vec![unreadable(format!(
-            "`{}`, a command the guard can't name",
-            name_word.text
-        ))];
-    };
-    let (name, explicit) = command_name(&raw);
-    let cmdlet = canonical(&name, explicit);
-    let mkdir = !explicit && matches!(name.as_str(), "mkdir" | "md");
-    let other = args_words(args);
-    let plain = |targets: Vec<Word>| {
-        vec![simple(Simple {
-            words: vec![Word {
-                text: raw.clone(),
-                ..lit(&cmdlet)
-            }],
-            writes: writes.clone(),
-            other: other.clone(),
-            targets,
-            ..Simple::default()
-        })]
-    };
-    let refused = |what: String| vec![unreadable(what)];
-    if let Some(spec) = SPECS.iter().find(|spec| spec.name == cmdlet) {
-        let bound = match bind(spec, &raw, args) {
-            Ok(bound) => bound,
-            Err(what) => return refused(what),
-        };
-        return match spec.name {
-            "set-location" | "push-location" => {
-                let to = match piped {
-                    true => Some(unknown("…")),
-                    false => bound
-                        .get("path")
-                        .or_else(|| bound.get("literalpath"))
-                        .map(|words| words.first().cloned().unwrap_or_else(|| unknown("…"))),
-                };
-                let verb = match spec.name {
-                    "set-location" => "cd",
-                    _ => "pushd",
-                };
-                vec![simple(Simple {
-                    words: std::iter::once(lit(verb))
-                        .chain(Some(to.unwrap_or_else(|| unknown("…"))))
-                        .collect(),
-                    writes,
-                    other,
-                    ..Simple::default()
-                })]
+// WHY: `"` is cmd's only quote; each `|`, `>` or `&` cmd reads must be one PowerShell reads.
+fn cmd_agrees(
+    text: &str,
+    ops: &[usize],
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<(), String> {
+    let mut quoted = false;
+    for (i, b) in text.bytes().enumerate() {
+        match b {
+            b'"' => quoted = !quoted,
+            b'!' => return refuse("`!`, which cmd may expand", "leave it out"),
+            b'^' if !quoted => return refuse("`^`, cmd's escape", "leave it out"),
+            b'%' if !quoted => {
+                return refuse(
+                    "an unquoted `%`, which cmd expands",
+                    "put it in double quotes, as in `--format=\"%H\"`",
+                );
             }
-            "new-item" => new_item(&bound, mkdir, piped).map_or_else(refused, |(targets, link)| {
-                let mut commands = plain(targets);
-                commands.extend(link);
-                commands
-            }),
-            "copy-item" if bound.has("tosession") || bound.has("fromsession") => {
-                refused(format!("`{raw}` to or from another computer"))
+            b'%' => {
+                let name = text[i + 1..].split(['%', '"']).next().unwrap_or("");
+                let closed = text[i + 1 + name.len()..].starts_with('%');
+                if closed && !name.is_empty() && env(name).is_some() {
+                    return refuse(
+                        &format!("`%{name}%`, which cmd expands"),
+                        "write its value in place",
+                    );
+                }
+            }
+            b'|' | b'&' | b'<' | b'>' if !quoted && !ops.contains(&i) => {
+                return refuse(
+                    &format!("a `{}` that cmd reads as an operator", b as char),
+                    "put it in double quotes",
+                );
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn lex(text: &str) -> Result<(Vec<Tok>, Vec<usize>), String> {
+    let b = text.as_bytes();
+    let mut frames: Vec<Vec<Tok>> = vec![Vec::new()];
+    let mut ops = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let tok = match b[i] {
+            b' ' | b'\t' => {
+                i += 1;
+                continue;
+            }
+            b'\r' | b'\n' | b';' => {
+                i += 1;
+                Tok::End
+            }
+            b'|' if b.get(i + 1) == Some(&b'|') => {
+                return refuse("`||`", "run one command per line");
+            }
+            b'|' => {
+                ops.push(i);
+                i += 1;
+                Tok::Pipe
+            }
+            b',' => {
+                i += 1;
+                Tok::Comma
+            }
+            b'{' => {
+                frames.push(Vec::new());
+                i += 1;
+                continue;
+            }
+            b'}' => {
+                let block = frames.pop().filter(|_| !frames.is_empty());
+                let Some(block) = block else {
+                    return refuse("an unmatched `}`", "close each block it opens");
+                };
+                i += 1;
+                Tok::Block(block)
+            }
+            b'2' if text[i..].starts_with("2>&1") => {
+                ops.extend([i + 1, i + 2]);
+                i += 4;
+                Tok::Merge
+            }
+            c if c == b'>' || (b.get(i + 1) == Some(&b'>') && matches!(c, b'1'..=b'6' | b'*')) => {
+                return refuse(
+                    "a redirect",
+                    "drop output with `| Out-Null`, merge errors with `2>&1`, and write files \
+with Set-Content -Path <file> -Value <text>",
+                );
+            }
+            b'<' => return refuse("`<`", "pass the file as an argument"),
+            b'&' => return refuse("`&`", "run each program by name, one command per line"),
+            b'#' => return refuse("a comment", "leave it out"),
+            b'`' => return refuse("a backtick escape", "quote the argument instead"),
+            b'@' => {
+                return refuse(
+                    "`@` (a splat, array, hashtable or here-string)",
+                    "write each argument in place",
+                );
+            }
+            b'(' | b')' => {
+                return refuse(
+                    "parentheses (a subexpression, grouping or method call)",
+                    "pipe the output into an allowlisted cmdlet instead",
+                );
+            }
+            b'[' => return refuse("a type literal", "use an allowlisted cmdlet instead"),
+            b'$' => {
+                let (var, end) = variable(text, i)?;
+                i = end;
+                Tok::Var(var)
             }
             _ => {
-                let mut targets: Vec<Word> = spec
-                    .writes
-                    .iter()
-                    .flat_map(|param| {
-                        bound
-                            .get(param)
-                            .into_iter()
-                            .flatten()
-                            .cloned()
-                            .map(|word| match *param {
-                                "literalpath" => literal(word),
-                                "outputdirectory" => in_dir(word),
-                                _ => word,
-                            })
-                    })
-                    .collect();
-                let sources = PATHS.iter().any(|param| bound.has(param));
-                if spec.name == "move-item" && !bound.has("destination") {
-                    targets.push(lit("."));
+                let (word, end) = word(text, i)?;
+                i = end;
+                if word.text == "--%" && !word.quoted {
+                    return refuse("`--%`", "write the arguments plainly");
                 }
-                match (
-                    spec.missing,
-                    targets.is_empty() || (spec.name == "move-item" && !sources),
-                ) {
-                    (Missing::Refuse, true) => {
-                        refused(format!("`{raw}` with its path from the pipeline"))
-                    }
-                    (Missing::Here, true) => plain(vec![lit(".")]),
-                    _ => plain(targets),
-                }
+                Tok::Word(word)
             }
         };
+        frames.last_mut().expect("the outer frame").push(tok);
     }
-    match cmdlet.as_str() {
-        "pop-location" => vec![simple(Simple {
-            words: vec![lit("popd")],
-            writes,
-            other,
-            ..Simple::default()
-        })],
-        "invoke-expression" => match args {
-            [Tok::Word(word)] => match word.literal() {
-                Some(text) => std::iter::once(simple(Simple {
-                    writes,
-                    ..Simple::default()
-                }))
-                .chain(parse(&text).0.into_iter().map(|item| item.command))
-                .collect(),
-                None => refused(format!("`{raw}` on a string the guard can't know")),
-            },
-            _ => refused(format!("`{raw}` on a string the guard can't know")),
-        },
-        "invoke-command" | "measure-command" => {
-            let remote = args.iter().any(|tok| {
-                matches!(tok, Tok::Param { name, .. }
-                    if ["computername", "session", "cn", "vmname", "vmid", "containerid", "hostname", "filepath"]
-                        .iter()
-                        .any(|p| p.starts_with(name.as_str()) && name.len() >= 2))
-            });
-            match remote {
-                true => refused(format!("`{raw}` elsewhere")),
-                false => plain(Vec::new()),
-            }
-        }
-        "foreach-object" => {
-            let member = args.iter().enumerate().find_map(|(i, tok)| match tok {
-                Tok::Word(word) => {
-                    let named = matches!(args.get(i.wrapping_sub(1)), Some(Tok::Param { name, .. }) if name != "membername" && !"membername".starts_with(name.as_str()));
-                    (!named).then(|| word.literal().unwrap_or_else(|| "$".into()))
-                }
-                _ => None,
-            });
-            match member {
-                Some(member)
-                    if member.starts_with('$')
-                        || WRITE_METHODS.contains(&member.to_ascii_lowercase().as_str()) =>
-                {
-                    refused(format!("`{raw} {member}`"))
-                }
-                _ => plain(Vec::new()),
-            }
-        }
-        "new-object" => {
-            let comobject = args.iter().any(|tok| matches!(tok, Tok::Param { name, .. } if "comobject".starts_with(name.as_str()) && name.len() >= 2));
-            let ty = args.iter().find_map(|tok| match tok {
-                Tok::Word(word) => word.literal(),
-                _ => None,
-            });
-            let pure = ty.is_some_and(|ty| {
-                let ty = type_name(&ty);
-                PURE_OBJECTS.iter().any(|p| ty.starts_with(p))
-            });
-            match pure && !comobject {
-                true => plain(Vec::new()),
-                false => refused(format!("`{raw}`")),
-            }
-        }
-        "invoke-webrequest" | "invoke-restmethod" | "curl" | "wget" => plain(downloads(args)),
-        "powershell" | "pwsh" | "cmd" | "bash" | "sh" | "wsl" if piped && !runs_argument(args) => {
-            refused(format!("`{raw}` reading its commands from the pipeline"))
-        }
-        _ if READS.contains(&cmdlet.as_str()) => plain(Vec::new()),
-        _ if explicit => native(name_word, &name, args, writes),
-        _ => match cmdlet.split_once('-').map(|(verb, _)| verb) {
-            Some(verb) if READ_VERBS.contains(&verb) => plain(Vec::new()),
-            Some(verb) if WRITE_VERBS.contains(&verb) => refused(format!("`{raw}`")),
-            _ => native(name_word, &name, args, writes),
-        },
+    match frames.pop() {
+        Some(toks) if frames.is_empty() => Ok((toks, ops)),
+        _ => refuse("an unclosed `{`", "close each block it opens"),
     }
 }
 
-fn runs_argument(args: &[Tok]) -> bool {
-    args.iter().any(|tok| match tok {
-        Tok::Param { name, .. } => ["c", "command", "file", "f"].contains(&name.as_str()),
-        Tok::Word(word) => word
-            .literal()
-            .is_some_and(|w| matches!(w.to_ascii_lowercase().as_str(), "/c" | "/k" | "-c")),
-        _ => false,
-    })
+fn variable(text: &str, start: usize) -> Result<(String, usize), String> {
+    let b = text.as_bytes();
+    let name_char = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let member = |at: usize| b[at] == b'.' && b.get(at + 1).is_some_and(u8::is_ascii_alphabetic);
+    let mut end = start + 1;
+    while end < b.len() && (name_char(b[end]) || member(end)) {
+        end += 1;
+    }
+    let var = &text[start + 1..end];
+    let opens = b.get(end).is_some_and(|c| b":{[(".contains(c));
+    match var.is_empty() || opens {
+        true => refuse("a variable", "write the value in place"),
+        false => Ok((var.to_string(), end)),
+    }
 }
 
-fn native(name_word: &Word, name: &str, args: &[Tok], writes: Vec<Word>) -> Vec<Command> {
-    let mut blocks = Vec::new();
-    let words = std::iter::once(Word {
-        parts: vec![Part::Lit {
-            text: name.into(),
-            quoted: true,
-        }],
-        text: name_word.text.clone(),
-    })
-    .chain(args.iter().flat_map(|tok| match tok {
-        Tok::Word(word) => vec![word.clone()],
-        Tok::Param { raw, value, .. } => match value {
-            Some(value) => vec![Word {
-                parts: std::iter::once(Part::Lit {
-                    text: format!("{raw}:"),
-                    quoted: false,
-                })
-                .chain(value.parts.clone())
-                .collect(),
-                text: format!("{raw}:{}", value.text),
-            }],
-            None => vec![lit(raw)],
-        },
-        Tok::Group { script, .. } => vec![nested(script.clone())],
-        Tok::Block(script) => {
-            blocks.push(nested(deferred(script.clone())));
-            vec![unknown("{…}")]
-        }
-        Tok::Stop(words) => words.clone(),
-        Tok::Splat => vec![unknown("@…")],
-        _ => Vec::new(),
-    }))
-    .collect();
-    vec![simple(Simple {
-        words,
-        writes,
-        other: blocks,
-        ..Simple::default()
-    })]
-}
-
-fn downloads(args: &[Tok]) -> Vec<Word> {
-    let next = |i: usize| match args.get(i + 1) {
-        Some(Tok::Word(word)) => word.clone(),
-        _ => unknown("…"),
+fn word(text: &str, start: usize) -> Result<(Word, usize), String> {
+    let b = text.as_bytes();
+    let mut out = Word {
+        text: String::new(),
+        quoted: false,
+        single: false,
     };
-    args.iter()
-        .enumerate()
-        .filter_map(|(i, tok)| match tok {
-            Tok::Param { name, raw, value } => {
-                let out = (name.len() >= 2 && "outfile".starts_with(name.as_str())) || raw == "-o";
-                match (out, raw.as_str()) {
-                    (true, _) => Some(value.clone().unwrap_or_else(|| next(i))),
-                    (false, "-O") => Some(lit(".")),
-                    _ => None,
+    let mut i = start;
+    while i < b.len() {
+        match b[i] {
+            b' ' | b'\t' | b'\r' | b'\n' | b';' | b'|' | b',' | b'&' | b'<' | b'>' | b'}' => break,
+            b'\'' => {
+                out.quoted = true;
+                out.single = true;
+                i += 1;
+                loop {
+                    match b.get(i) {
+                        None => return refuse("an unclosed `'`", "close the quote"),
+                        Some(b'\'') if b.get(i + 1) == Some(&b'\'') => {
+                            out.text.push('\'');
+                            i += 2;
+                        }
+                        Some(b'\'') => {
+                            i += 1;
+                            break;
+                        }
+                        Some(b'"') => {
+                            return refuse(
+                                "a `\"` inside single quotes",
+                                "quote that argument with double quotes",
+                            );
+                        }
+                        Some(&c) => {
+                            out.text.push(c as char);
+                            i += 1;
+                        }
+                    }
                 }
             }
-            Tok::Word(word) => match word.literal().as_deref() {
-                Some("--output") => Some(next(i)),
-                Some(w) if w.starts_with("--output=") => Some(lit(&w["--output=".len()..])),
-                Some("--remote-name" | "--remote-name-all") => Some(lit(".")),
-                _ => None,
-            },
-            _ => None,
-        })
+            b'"' => {
+                out.quoted = true;
+                i += 1;
+                loop {
+                    match b.get(i) {
+                        None => return refuse("an unclosed `\"`", "close the quote"),
+                        Some(b'"') if b.get(i + 1) == Some(&b'"') => {
+                            return refuse("a doubled `\"\"`", "leave the inner quotes out");
+                        }
+                        Some(b'"') => {
+                            i += 1;
+                            break;
+                        }
+                        Some(b'$') => {
+                            return refuse("a variable in a string", "write the value in place");
+                        }
+                        Some(b'`') => {
+                            return refuse("a backtick escape", "write the text plainly");
+                        }
+                        Some(&c) => {
+                            out.text.push(c as char);
+                            i += 1;
+                        }
+                    }
+                }
+            }
+            b'$' => return refuse("a variable", "write the value in place"),
+            b'`' => return refuse("a backtick escape", "quote the argument instead"),
+            b'#' => return refuse("a `#` in a word", "quote the argument"),
+            b'(' | b')' | b'{' => {
+                return refuse("a parenthesis or brace in a word", "quote the argument");
+            }
+            c => {
+                out.text.push(c as char);
+                i += 1;
+            }
+        }
+    }
+    Ok((out, i))
+}
+
+fn statement(toks: &[Tok]) -> Result<Vec<Step>, String> {
+    toks.split(|tok| matches!(tok, Tok::Pipe))
+        .enumerate()
+        .map(|(at, element)| command(element, at))
+        .filter_map(Result::transpose)
         .collect()
 }
 
-fn literal(word: Word) -> Word {
-    Word {
-        parts: word
-            .parts
-            .into_iter()
-            .map(|part| match part {
-                Part::Lit { text, .. } => Part::Lit { text, quoted: true },
-                other => other,
-            })
-            .collect(),
-        text: word.text,
-    }
-}
-
-fn in_dir(dir: Word) -> Word {
-    Word {
-        parts: dir
-            .parts
-            .into_iter()
-            .chain([
-                Part::Lit {
-                    text: std::path::MAIN_SEPARATOR.to_string(),
-                    quoted: false,
-                },
-                Part::Opaque(Script::default()),
-            ])
-            .collect(),
-        text: dir.text,
-    }
-}
-
-fn joined(dir: &Word, name: &Word) -> Word {
-    Word {
-        parts: dir
-            .parts
-            .iter()
-            .cloned()
-            .chain([Part::Lit {
-                text: std::path::MAIN_SEPARATOR.to_string(),
-                quoted: false,
-            }])
-            .chain(name.parts.iter().cloned())
-            .collect(),
-        text: format!("{}\\{}", dir.text, name.text),
-    }
-}
-
-fn new_item(
-    bound: &Bound,
-    mkdir: bool,
-    piped: bool,
-) -> Result<(Vec<Word>, Option<Command>), String> {
-    let name = bound.get("name").and_then(|n| n.first());
-    let paths = match (bound.get("path"), name) {
-        (Some(paths), _) => paths.clone(),
-        (None, Some(_)) if !piped => vec![lit(".")],
-        _ => return Err("`New-Item` with its path from the pipeline".into()),
-    };
-    let targets: Vec<Word> = paths
-        .iter()
-        .map(|path| name.map_or_else(|| path.clone(), |name| joined(path, name)))
-        .collect();
-    let kind = bound.get("itemtype").and_then(|k| k.first()).map(|k| {
-        k.literal()
-            .unwrap_or_else(|| "?".into())
-            .to_ascii_lowercase()
-    });
-    let link = match (kind.as_deref(), mkdir) {
-        (Some("hardlink"), _) => {
-            let target = bound
-                .get("value")
-                .and_then(|v| v.first())
-                .cloned()
-                .unwrap_or_else(|| unknown("…"));
-            Some(simple(Simple {
-                words: vec![lit("ln"), target, targets[0].clone()],
-                ..Simple::default()
-            }))
-        }
-        (Some(k), _) if !k.chars().all(|c| c.is_ascii_alphabetic()) => {
-            return Err("`New-Item` of a type the guard can't know".into());
-        }
-        _ => None,
-    };
-    Ok((targets, link))
-}
-
-struct Bound(Vec<(&'static str, Vec<Word>)>);
-
-impl Bound {
-    fn get(&self, param: &str) -> Option<&Vec<Word>> {
-        self.0.iter().find(|(p, _)| *p == param).map(|(_, v)| v)
-    }
-
-    fn has(&self, param: &str) -> bool {
-        self.get(param).is_some()
-    }
-}
-
-fn resolve_param(spec: &Spec, flag: &str) -> Option<(&'static str, bool)> {
-    let valued = spec
-        .params
-        .iter()
-        .chain(&COMMON_VALUED)
-        .map(|p| (*p, false));
-    let switches = spec
-        .switches
-        .iter()
-        .chain(&COMMON_SWITCHES)
-        .map(|p| (*p, true));
-    let all: Vec<(&'static str, bool)> = valued.chain(switches).collect();
-    let by_name = |name: &str| all.iter().find(|(p, _)| *p == name).copied();
-    if let Some(found) = by_name(flag) {
-        return Some(found);
-    }
-    if let Some((_, target)) = spec
-        .aliases
-        .iter()
-        .chain(&COMMON_ALIASES)
-        .find(|(a, _)| *a == flag)
-    {
-        return by_name(target);
-    }
-    let mut prefixed = all.iter().filter(|(p, _)| p.starts_with(flag));
-    match (prefixed.next(), prefixed.next()) {
-        (Some(found), None) => Some(*found),
-        _ => None,
-    }
-}
-
-fn bind(spec: &Spec, raw: &str, args: &[Tok]) -> Result<Bound, String> {
-    let mut bound = Vec::new();
-    let mut unnamed = Vec::new();
-    let mut args = args.iter().peekable();
-    while let Some(arg) = args.next() {
-        match arg {
-            Tok::Param {
-                name,
-                raw: flag,
-                value,
-            } => {
-                let (param, switch) = resolve_param(spec, name)
-                    .ok_or_else(|| format!("`{raw} {flag}`, a parameter the guard can't place"))?;
-                if switch {
-                    continue;
-                }
-                let values = match value {
-                    Some(value) => vec![value.clone()],
-                    None => values(None, &mut args)
-                        .ok_or_else(|| format!("`{raw} {flag}` without its value"))?,
-                };
-                bound.push((param, values));
-            }
-            Tok::Splat => return Err(format!("`{raw}` with splatted parameters")),
-            Tok::Stop(_) => return Err(format!("`{raw} --%`")),
-            first => {
-                let values = values(Some(first), &mut args)
-                    .ok_or_else(|| format!("`{raw}` with an argument the guard can't place"))?;
-                unnamed.push(values);
-            }
-        }
-    }
-    let mut free = (spec.positional.iter()).filter(|p| !bound.iter().any(|(b, _)| b == *p));
-    let positional: Vec<(&'static str, Vec<Word>)> = unnamed
-        .into_iter()
-        .map(|values| {
-            free.next()
-                .map(|param| (*param, values))
-                .ok_or_else(|| format!("`{raw}` with more arguments than it takes"))
-        })
-        .collect::<Result<_, _>>()?;
-    bound.extend(positional);
-    Ok(Bound(bound))
-}
-
-fn values<'t>(
-    first: Option<&'t Tok>,
-    args: &mut std::iter::Peekable<std::slice::Iter<'t, Tok>>,
-) -> Option<Vec<Word>> {
-    let as_value = |tok: &Tok| match tok {
-        Tok::Word(word) => Some(word.clone()),
-        Tok::Group { .. } | Tok::Block(_) => Some(unknown("(…)")),
-        _ => None,
+fn command(toks: &[Tok], at: usize) -> Result<Option<Step>, String> {
+    let Some((first, args)) = toks.split_first() else {
+        return refuse("an empty pipeline element", "remove the extra `|`");
     };
     let first = match first {
-        Some(tok) => tok,
-        None => args.next()?,
+        Tok::Word(word) if !word.quoted => word,
+        Tok::Word(_) => {
+            return refuse(
+                "a quoted command or literal value",
+                "print text with Write-Output",
+            );
+        }
+        Tok::Var(_) => return refuse("a variable", "write the value in place"),
+        Tok::Block(_) => {
+            return refuse(
+                "a script block outside Where-Object or ForEach-Object",
+                "run the command directly",
+            );
+        }
+        _ => {
+            return refuse(
+                "an operator where a command belongs",
+                "start with a command",
+            );
+        }
     };
-    let mut out = vec![as_value(first)?];
-    while matches!(args.peek(), Some(Tok::Comma)) {
-        args.next();
-        out.push(as_value(args.next()?)?);
+    let name = first.text.to_ascii_lowercase();
+    if let Some(cmdlet) = read_cmdlet(&name) {
+        if at == 0 && name == "foreach" {
+            return refuse("a `foreach` loop", "pipe into ForEach-Object");
+        }
+        return read_args(cmdlet, args).map(|()| None);
     }
-    Some(out)
+    if let Some(verb) = write_verb(&name) {
+        if at > 0 {
+            return refuse(
+                &format!("`{name}` reading the pipeline"),
+                "pass -Path and -Value instead",
+            );
+        }
+        return write(verb, args).map(|w| Some(Step::Write(w)));
+    }
+    let native = NATIVES.contains(&name.as_str());
+    let script = name.contains(['\\', '/']) && name.ends_with(".ps1");
+    if !native && !script {
+        return refuse(
+            &format!(
+                "`{name}`, which isn't on the allowlist (full cmdlet names, no other aliases, \
+programs or shells)"
+            ),
+            "use an allowlisted cmdlet or `git`, `gh`, `rg` or `cargo`",
+        );
+    }
+    if at > 0 {
+        return refuse(
+            &format!("`{name}` reading the pipeline"),
+            "pass its input as arguments",
+        );
+    }
+    let words = native_args(&name, args)?;
+    Ok(Some(match native {
+        true => Step::Native(std::iter::once(name).chain(words).collect()),
+        false => Step::Script(first.text.clone()),
+    }))
+}
+
+fn read_cmdlet(name: &str) -> Option<&'static str> {
+    READS
+        .iter()
+        .find(|(full, aliases)| *full == name || aliases.contains(&name))
+        .map(|(full, _)| *full)
+}
+
+fn write_verb(name: &str) -> Option<Verb> {
+    match name {
+        "set-content" => Some(Verb::SetContent),
+        "add-content" => Some(Verb::AddContent),
+        "new-item" => Some(Verb::NewItem),
+        "remove-item" => Some(Verb::Remove),
+        "copy-item" => Some(Verb::Copy),
+        "move-item" => Some(Verb::Move),
+        _ => None,
+    }
+}
+
+fn is_flag(tok: &Tok, name: &str) -> bool {
+    matches!(tok, Tok::Word(w) if !w.quoted && w.text.eq_ignore_ascii_case(name))
+}
+
+fn read_args(cmdlet: &str, args: &[Tok]) -> Result<(), String> {
+    if args.iter().any(|tok| matches!(tok, Tok::Var(_))) {
+        return refuse("a variable", "write the value in place");
+    }
+    let blocks: Vec<&Vec<Tok>> = args
+        .iter()
+        .filter_map(|tok| match tok {
+            Tok::Block(block) => Some(block),
+            _ => None,
+        })
+        .collect();
+    let rest = |flag: &str| {
+        args.iter()
+            .filter(|tok| !matches!(tok, Tok::Block(_) | Tok::Merge) && !is_flag(tok, flag))
+            .count()
+    };
+    match (cmdlet, blocks.as_slice()) {
+        ("foreach-object", [block]) if rest("-process") == 0 => block_reads(block),
+        ("foreach-object", _) => refuse(
+            "ForEach-Object without exactly one script block (a member name calls methods)",
+            "write `ForEach-Object { $_.Name }`",
+        ),
+        ("where-object", []) => Ok(()),
+        ("where-object", [block]) if rest("-filterscript") == 0 => block_reads(block),
+        ("where-object", _) => refuse(
+            "Where-Object with a script block and other arguments",
+            "write `Where-Object { $_.Length -gt 0 }`",
+        ),
+        (_, []) => Ok(()),
+        _ => refuse(
+            &format!("a script block passed to {cmdlet}"),
+            "pass property names instead",
+        ),
+    }
+}
+
+fn block_reads(block: &[Tok]) -> Result<(), String> {
+    block.iter().try_for_each(|tok| match tok {
+        Tok::Var(var) => {
+            let name = var.split('.').next().unwrap_or("").to_ascii_lowercase();
+            match name.as_str() {
+                "_" | "psitem" => Ok(()),
+                "true" | "false" | "null" if !var.contains('.') => Ok(()),
+                _ => refuse(
+                    &format!("`${var}` in a script block"),
+                    "use only `$_` and its properties there",
+                ),
+            }
+        }
+        Tok::Word(word)
+            if word.quoted
+                || word.text.chars().all(|c| c.is_ascii_digit())
+                || BLOCK_OPERATORS.contains(&word.text.to_ascii_lowercase().as_str()) =>
+        {
+            Ok(())
+        }
+        Tok::Comma => Ok(()),
+        _ => refuse(
+            "a command, statement or nested block inside a script block",
+            "filter with `$_` properties and comparison operators only",
+        ),
+    })
+}
+
+fn native_args(name: &str, args: &[Tok]) -> Result<Vec<String>, String> {
+    args.iter()
+        .filter(|tok| !matches!(tok, Tok::Merge))
+        .map(|tok| match tok {
+            Tok::Word(word) if word.single => refuse(
+                &format!("a single-quoted argument to `{name}`, which cmd reads differently"),
+                "use double quotes",
+            ),
+            Tok::Word(word) => Ok(word.text.clone()),
+            Tok::Comma => refuse(
+                &format!("a comma in `{name}`'s arguments"),
+                "quote the argument",
+            ),
+            Tok::Var(_) => refuse("a variable", "write the value in place"),
+            _ => refuse(
+                &format!("a script block passed to `{name}`"),
+                "pass literal arguments",
+            ),
+        })
+        .collect()
+}
+
+struct Spec {
+    valued: &'static [&'static str],
+    switches: &'static [&'static str],
+    positional: &'static [&'static str],
+}
+
+fn spec(verb: Verb) -> Spec {
+    match verb {
+        Verb::SetContent | Verb::AddContent => Spec {
+            valued: &["-path", "-literalpath", "-value", "-encoding"],
+            switches: &["-force", "-nonewline"],
+            positional: &["-path", "-value"],
+        },
+        Verb::NewItem => Spec {
+            valued: &["-path", "-name", "-itemtype", "-value"],
+            switches: &["-force"],
+            positional: &["-path"],
+        },
+        Verb::Remove => Spec {
+            valued: &["-path", "-literalpath"],
+            switches: &["-recurse", "-force"],
+            positional: &["-path"],
+        },
+        Verb::Copy => Spec {
+            valued: &["-path", "-literalpath", "-destination"],
+            switches: &["-recurse", "-force", "-container"],
+            positional: &["-path", "-destination"],
+        },
+        Verb::Move => Spec {
+            valued: &["-path", "-literalpath", "-destination"],
+            switches: &["-force"],
+            positional: &["-path", "-destination"],
+        },
+    }
+}
+
+fn write(verb: Verb, args: &[Tok]) -> Result<Write, String> {
+    let spec = spec(verb);
+    let form = "pass -Path <file> and -Value <text> (or -Destination), with full parameter names";
+    let mut slots: Vec<(&'static str, String)> = Vec::new();
+    let mut switches: Vec<&'static str> = Vec::new();
+    let mut loose: Vec<String> = Vec::new();
+    let mut toks = args.iter().filter(|tok| !matches!(tok, Tok::Merge));
+    while let Some(tok) = toks.next() {
+        let word = match tok {
+            Tok::Word(word) => word,
+            Tok::Comma => return refuse("a list of paths", "write one path per command"),
+            Tok::Var(_) => return refuse("a variable", "write the value in place"),
+            _ => return refuse("a script block in a write", "pass literal arguments"),
+        };
+        if word.quoted || !word.text.starts_with('-') {
+            loose.push(word.text.clone());
+            continue;
+        }
+        let param = word.text.to_ascii_lowercase();
+        if let Some(name) = spec.valued.iter().find(|p| **p == param) {
+            let Some(Tok::Word(value)) = toks.next() else {
+                return refuse(&format!("`{param}` without a literal value"), form);
+            };
+            let slot = match *name {
+                "-literalpath" => "-path",
+                other => other,
+            };
+            slots.push((slot, value.text.clone()));
+        } else if let Some(name) = spec.switches.iter().find(|p| **p == param) {
+            switches.push(name);
+        } else {
+            return refuse(
+                &format!("`{}`, a parameter the guard doesn't allow here", word.text),
+                form,
+            );
+        }
+    }
+    let named: Vec<&str> = slots.iter().map(|(name, _)| *name).collect();
+    let free: Vec<&'static str> = (spec.positional.iter())
+        .filter(|slot| !named.contains(slot))
+        .copied()
+        .collect();
+    if loose.len() > free.len() {
+        return refuse(&format!("the extra argument `{}`", loose[free.len()]), form);
+    }
+    slots.extend(free.into_iter().zip(loose));
+    let get = |name: &str| -> Result<Option<String>, String> {
+        let mut found = slots.iter().filter(|(n, _)| *n == name);
+        match (found.next(), found.next()) {
+            (_, Some(_)) => refuse(&format!("`{name}` given twice"), form),
+            (found, None) => Ok(found.map(|(_, v)| v.clone())),
+        }
+    };
+    let Some(path) = get("-path")? else {
+        return refuse("a write without -Path", form);
+    };
+    let path = match get("-name")? {
+        Some(name) => format!("{}\\{name}", path.trim_end_matches(['\\', '/'])),
+        None => path,
+    };
+    let directory = match get("-itemtype")?.map(|t| t.to_ascii_lowercase()).as_deref() {
+        None | Some("file") => false,
+        Some("directory") => true,
+        Some(kind) => {
+            return refuse(
+                &format!("`-ItemType {kind}`"),
+                "create only `-ItemType File` or `-ItemType Directory`",
+            );
+        }
+    };
+    let destination = get("-destination")?;
+    if matches!(verb, Verb::Copy | Verb::Move) && destination.is_none() {
+        return refuse(
+            "a copy or move without -Destination",
+            "name the destination",
+        );
+    }
+    if std::iter::once(&path)
+        .chain(&destination)
+        .any(|p| p.contains(['*', '?', '[', ']']))
+    {
+        return refuse("a wildcard in a write's path", "name each file literally");
+    }
+    Ok(Write {
+        verb,
+        path,
+        destination,
+        recurse: switches.contains(&"-recurse"),
+        directory,
+    })
 }

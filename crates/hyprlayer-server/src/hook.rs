@@ -14,8 +14,8 @@ use hyprlayer_models::{
 use serde_json::Value;
 
 use crate::client::RpcClient;
+use crate::powershell::{self, Step, Verb};
 use crate::shell::{self, Command, Item, KEYWORDS, Part, Script, Simple, Word, is_name};
-use crate::{cmd_exe, powershell};
 
 /// A slow or hung server must never stall the agent's turn.
 const REPORT_BUDGET: Duration = Duration::from_millis(500);
@@ -1012,6 +1012,7 @@ struct Guard<'a> {
     roots: Option<Roots>,
     /// Folders where a write may name a file the guard can't know: scratch and the temp dirs.
     temp: Vec<PathBuf>,
+    scratch: Vec<PathBuf>,
     env: &'a Env,
 }
 
@@ -1033,6 +1034,11 @@ impl<'a> Guard<'a> {
             writable: known(scope.writable.clone()),
             memory_dir: known(vec![scope.memory_dir.clone()]).pop(),
         });
+        let scratch = scope
+            .map(|scope| scope.scratch.clone())
+            .into_iter()
+            .chain(env(LEAD_SCRATCH_ENV).map(PathBuf::from))
+            .collect();
         let temp = scope
             .map(|scope| scope.scratch.clone())
             .into_iter()
@@ -1048,6 +1054,7 @@ impl<'a> Guard<'a> {
             checkout,
             roots,
             temp: known(temp),
+            scratch: known(scratch),
             env,
         }
     }
@@ -1137,6 +1144,7 @@ impl<'a> Guard<'a> {
             .chain(roots.writable.iter().map(|root| root.join(".git")));
         parts.contains(&"..")
             || self.place(dir) <= Place::OwnedGit
+            || self.matches_refused(dir, &parts)
             || guarded
                 .filter_map(|root| root.strip_prefix(dir).ok().map(Path::to_path_buf))
                 .any(|inside| {
@@ -1145,6 +1153,179 @@ impl<'a> Guard<'a> {
                         .zip(&parts)
                         .all(|(name, part)| glob_matches(part, &name.as_os_str().to_string_lossy()))
                 })
+    }
+
+    fn matches_refused(&self, dir: &Path, parts: &[&str]) -> bool {
+        let mut seen = 0;
+        let mut current = vec![dir.to_path_buf()];
+        for (i, part) in parts.iter().enumerate() {
+            let last = i + 1 == parts.len();
+            let mut next = Vec::new();
+            for entry in current
+                .iter()
+                .filter_map(|d| std::fs::read_dir(d).ok())
+                .flatten()
+                .flatten()
+            {
+                seen += 1;
+                if seen > TREE_LIMIT {
+                    return true;
+                }
+                if !glob_matches(part, &entry.file_name().to_string_lossy()) {
+                    continue;
+                }
+                let path = entry.path();
+                let link = std::fs::symlink_metadata(&path).is_ok_and(|m| is_link(&m));
+                if (link && !last)
+                    || (last
+                        && (self.place(&path) <= Place::OwnedGit
+                            || self.hard_linked_into_shared(&path)))
+                {
+                    return true;
+                }
+                if path.is_dir() {
+                    next.push(path);
+                }
+            }
+            current = next;
+        }
+        false
+    }
+
+    fn steps_refused(&self, dir: &Path, steps: &[Step]) -> Option<String> {
+        steps.iter().find_map(|step| match step {
+            Step::Native(words) => self.native_refused(dir, words),
+            Step::Script(path) => self.script_refused(dir, path),
+            Step::Write(write) => self.ps_write_refused(dir, write),
+        })
+    }
+
+    fn native_refused(&self, dir: &Path, words: &[String]) -> Option<String> {
+        let (program, args) = words.split_first()?;
+        let extra = match program.as_str() {
+            "git" => git_interactive(args),
+            "gh" => gh_refused(args),
+            "rg" => args
+                .iter()
+                .find(|a| a.starts_with("--pre") || a.starts_with("--hostname-bin"))
+                .map(|a| format!("`rg {a}`, which runs another program")),
+            "cargo" => self.cargo_refused(dir, args),
+            _ => None,
+        };
+        extra.or_else(|| {
+            let simple = Simple {
+                words: words.iter().map(|w| literal(w)).collect(),
+                ..Simple::default()
+            };
+            Walk::new(self, dir).simple(&simple, false)
+        })
+    }
+
+    fn cargo_refused(&self, dir: &Path, args: &[String]) -> Option<String> {
+        if args.iter().any(|a| a.starts_with("--config") || a == "-Z") {
+            return Some("`cargo --config`, which can name a program to run".into());
+        }
+        let sub = args.iter().find(|a| !a.starts_with(['-', '+']))?;
+        let edits = ["fmt", "fix", "add", "remove", "rm", "new", "init", "update"]
+            .contains(&sub.as_str())
+            || (sub == "clippy" && args.iter().any(|a| a == "--fix"));
+        (edits && self.place(dir) <= Place::OwnedGit)
+            .then(|| format!("`cargo {sub}` in the main checkout: run it in your own worktree"))
+    }
+
+    fn script_refused(&self, dir: &Path, path: &str) -> Option<String> {
+        let scripts = resolve(&self.checkout.join("scripts"));
+        under(dir, path)
+            .map(|p| resolve(&p))
+            .filter(|p| p.starts_with(&scripts) && p.is_file())
+            .is_none()
+            .then(|| format!("`{path}`: only the main checkout's own `scripts` run, by full path"))
+    }
+
+    fn ps_write_refused(&self, dir: &Path, write: &powershell::Write) -> Option<String> {
+        let created = |target: &str, source: Option<&str>| {
+            let name = match (Path::new(target).is_dir(), source) {
+                (true, Some(source)) => source,
+                _ => target,
+            };
+            runnable(name, self.env).then(|| {
+                format!(
+                    "`{target}`, a program cmd could run from its folder: use another extension"
+                )
+            })
+        };
+        let path = write.path.as_str();
+        let destination = write.destination.as_deref().unwrap_or("");
+        match write.verb {
+            Verb::SetContent | Verb::AddContent => self
+                .ps_target_refused(dir, path)
+                .or_else(|| created(path, None)),
+            Verb::NewItem => self
+                .ps_target_refused(dir, path)
+                .or_else(|| (!write.directory).then(|| created(path, None)).flatten()),
+            Verb::Remove => self
+                .ps_target_refused(dir, path)
+                .or_else(|| tree_refused(path, |_| false)),
+            Verb::Copy => self
+                .ps_target_refused(dir, destination)
+                .or_else(|| created(destination, Some(path)))
+                .or_else(|| {
+                    tree_refused(path, |name| runnable(name, self.env)).or_else(|| {
+                        write
+                            .recurse
+                            .then(|| tree_refused(destination, |_| false))
+                            .flatten()
+                    })
+                }),
+            Verb::Move => self
+                .ps_target_refused(dir, path)
+                .or_else(|| self.ps_target_refused(dir, destination))
+                .or_else(|| created(destination, Some(path)))
+                .or_else(|| tree_refused(path, |name| runnable(name, self.env))),
+        }
+    }
+
+    fn ps_target_refused(&self, _dir: &Path, raw: &str) -> Option<String> {
+        let path = raw.replace('/', "\\");
+        let b = path.as_bytes();
+        if !(b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\') {
+            return Some(format!(
+                "a write to `{raw}`, which isn't a full drive path: write `C:\\...` in full"
+            ));
+        }
+        if path[2..].contains(':') {
+            return Some(format!(
+                "a write to `{raw}`, which names a stream or provider"
+            ));
+        }
+        let odd = path[3..]
+            .split('\\')
+            .any(|part| part == "." || part == ".." || part.ends_with(['.', ' ']));
+        if odd {
+            return Some(format!(
+                "a write to `{raw}`: name each folder plainly, without `.`, `..` or a trailing dot \
+or space"
+            ));
+        }
+        let literal = PathBuf::from(&path);
+        let resolved = resolve(&literal);
+        let inside = self.place(&resolved) == Place::Owned
+            || self.scratch.iter().any(|root| resolved.starts_with(root));
+        if !inside {
+            return Some(format!(
+                "a write to `{raw}`, outside the Lead's own worktrees and scratch"
+            ));
+        }
+        let linked = literal
+            .ancestors()
+            .filter_map(|a| std::fs::symlink_metadata(a).ok())
+            .any(|m| is_link(&m));
+        if linked || self.hard_linked_into_shared(&resolved) {
+            return Some(format!(
+                "a write to `{raw}`, which passes through a link, junction or hard link"
+            ));
+        }
+        None
     }
 
     fn refusal(&self, raw: &[u8], codex: bool) -> Option<String> {
@@ -1176,14 +1357,22 @@ impl<'a> Guard<'a> {
                 (!under(&cwd, path).is_some_and(|path| self.may_edit(&path, true)))
                     .then(|| "a file edit".to_string())
             }
+            "Bash" if codex && cfg!(windows) => {
+                let Some(command) = text("command") else {
+                    return Some(UNREADABLE.into());
+                };
+                match powershell::read(command, self.env) {
+                    Err(why) => Some(why),
+                    Ok(steps) => [&cwd, &self.checkout]
+                        .into_iter()
+                        .find_map(|dir| self.steps_refused(dir, &steps)),
+                }
+            }
             "Bash" => {
                 let Some(command) = text("command") else {
                     return Some(UNREADABLE.into());
                 };
-                let script = match codex && cfg!(windows) {
-                    true => powershell::parse(command),
-                    false => shell::parse(command),
-                };
+                let script = shell::parse(command);
                 // codex may report a cwd other than the command's workdir.
                 [Some(&cwd), codex.then_some(&self.checkout)]
                     .into_iter()
@@ -1240,9 +1429,20 @@ impl<'a> Guard<'a> {
         })
     }
 
-    #[cfg(not(unix))]
-    fn hard_linked_into_shared(&self, _path: &Path) -> bool {
-        false
+    #[cfg(windows)]
+    fn hard_linked_into_shared(&self, path: &Path) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        };
+
+        let Ok(file) = std::fs::File::open(resolve(path)) else {
+            return false;
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: the handle stays open for the call and `info` is a valid out pointer.
+        let read = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+        read != 0 && info.nNumberOfLinks > 1
     }
 }
 
@@ -1293,10 +1493,6 @@ impl<'g> Walk<'g> {
                 Command::Subshell(inner) => self.clone().script(inner),
                 Command::Simple(simple) if item.forked => self.clone().simple(simple, fed),
                 Command::Simple(simple) => self.simple(simple, fed),
-                Command::Unreadable(what) => Some(format!(
-                    "{what}: the guard can't tell where that writes, so run plain commands with \
-literal paths"
-                )),
             }
         })
     }
@@ -1306,8 +1502,7 @@ literal paths"
         let all = (simple.words.iter())
             .chain(&simple.writes)
             .chain(&simple.stdin)
-            .chain(&simple.other)
-            .chain(&simple.targets);
+            .chain(&simple.other);
         if let Some(refused) = all
             .flat_map(Word::subs)
             .find_map(|sub| self.clone().script(sub))
@@ -1325,20 +1520,6 @@ literal paths"
                     target.text
                 ),
                 false => "a shell redirect".into(),
-            });
-        }
-        if let Some(target) = simple
-            .targets
-            .iter()
-            .find(|target| self.guard.write_refused(&self.at, &self.expand(target)))
-        {
-            let name = simple.words.first().map_or("a write", |w| w.text.as_str());
-            return Some(match self.expand(target).contains(UNKNOWN) {
-                true => format!(
-                    "`{name}` on `{}`, which the guard cannot resolve,",
-                    target.text
-                ),
-                false => format!("`{name}`"),
             });
         }
         if let Some(refused) = simple
@@ -1381,20 +1562,10 @@ literal paths"
                 self.clone()
                     .script(&shell::parse(&command.replace(WILD, "")))
             }),
-            "cmd" => match cmd_line(args) {
-                Some(line) => self
-                    .clone()
-                    .script(&cmd_exe::parse(&line.replace(WILD, ""))),
-                None => Some("`cmd` without `/c`, which reads its commands elsewhere,".into()),
-            },
-            "powershell" | "pwsh" => match powershell_command(args) {
-                Ok(Some(command)) => self
-                    .clone()
-                    .script(&powershell::parse(&command.replace(WILD, ""))),
-                Ok(None) => None,
-                Err(what) => Some(what),
-            },
-            "wsl" | "fsutil" | "subst" | "mountvol" | "diskpart" => Some(format!("`{program}`")),
+            "cmd" | "powershell" | "pwsh" | "wsl" | "fsutil" | "subst" | "mountvol"
+            | "diskpart" => Some(format!(
+                "`{program}`, whose commands the guard doesn't read (run them directly)"
+            )),
             "net" if args.first().is_some_and(|a| a.eq_ignore_ascii_case("use")) => {
                 Some("`net use`".into())
             }
@@ -1528,7 +1699,11 @@ literal paths"
             Place::Owned => changes_shared_git(sub, rest),
             Place::Outside => false,
         };
-        refused.then(|| format!("`git {sub}`"))
+        let base = dir.unwrap_or_else(|| self.guard.checkout.clone());
+        let writes = git_writes(sub, rest)
+            .into_iter()
+            .any(|target| self.guard.write_refused(&base, target));
+        (refused || writes).then(|| format!("`git {sub}`"))
     }
 
     /// A word as bash would expand it, with `UNKNOWN` for each part the guard can't know.
@@ -1716,55 +1891,245 @@ fn glob_matches(pattern: &str, name: &str) -> bool {
     matches(&toks, &name)
 }
 
-fn cmd_line(args: &[String]) -> Option<String> {
-    let at = args.iter().position(|arg| {
-        let flag = arg.to_ascii_lowercase();
-        matches!(flag.trim_start_matches('/'), "c" | "k" | "r") && flag.starts_with('/')
-    })?;
-    Some(args[at + 1..].join(" "))
+const TREE_LIMIT: usize = 20_000;
+const PATHEXT: &str = ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC;.PS1";
+
+fn literal(text: &str) -> Word {
+    Word {
+        parts: vec![Part::Lit {
+            text: text.to_string(),
+            quoted: true,
+        }],
+        text: text.to_string(),
+    }
 }
 
-fn powershell_command(args: &[String]) -> Result<Option<String>, String> {
-    const VALUED: [&str; 14] = [
-        "executionpolicy",
-        "ep",
-        "ex",
-        "windowstyle",
-        "w",
-        "inputformat",
-        "if",
-        "outputformat",
-        "of",
-        "version",
-        "v",
-        "configurationname",
-        "settingsfile",
-        "custompipename",
-    ];
-    let mut i = 0;
-    while let Some(arg) = args.get(i) {
-        let lower = arg.to_ascii_lowercase();
-        let Some(flag) = lower.strip_prefix(['-', '/']) else {
-            return Ok(Some(args[i..].join(" ")));
+#[cfg(windows)]
+fn is_link(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_link(meta: &std::fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
+}
+
+// WHY: cmd runs a program from its working folder before PATH.
+fn runnable(name: &str, env: &Env) -> bool {
+    let name = name.to_ascii_uppercase();
+    env("PATHEXT")
+        .unwrap_or_default()
+        .split(';')
+        .chain(PATHEXT.split(';'))
+        .any(|ext| !ext.is_empty() && name.ends_with(&ext.to_ascii_uppercase()))
+}
+
+fn tree_refused(raw: &str, bad: impl Fn(&str) -> bool) -> Option<String> {
+    let mut pending = vec![PathBuf::from(raw)];
+    let mut seen = 0;
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
         };
-        match flag {
-            "c" | "com" | "comm" | "comma" | "comman" | "command" => {
-                let command = args[i + 1..].join(" ");
-                return match command.trim() {
-                    "-" | "" => Err(format!("`{arg} -`, which reads its commands from stdin,")),
-                    _ => Ok(Some(command)),
-                };
+        for entry in entries.flatten() {
+            seen += 1;
+            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
+            if seen > TREE_LIMIT || is_link(&meta) || bad(&entry.file_name().to_string_lossy()) {
+                return Some(format!(
+                    "`{raw}`, a folder holding a link, a junction, a program or too much to check"
+                ));
             }
-            "e" | "ec" | "en" | "enc" | "encodedcommand" | "encodedarguments" | "ea" => {
-                return Err(format!("`{arg}`"));
+            if meta.is_dir() {
+                pending.push(entry.path());
             }
-            "f" | "fi" | "fil" | "file" => return Ok(None),
-            "wd" | "workingdirectory" => return Err(format!("`{arg}`")),
-            flag if VALUED.contains(&flag) => i += 2,
-            _ => i += 1,
         }
     }
-    Err("`powershell` reading its commands from stdin".into())
+    None
+}
+
+fn flag_names(args: &[String], valued: &str) -> Vec<String> {
+    args.iter()
+        .filter(|a| a.starts_with('-') && a.len() > 1)
+        .flat_map(|a| match a.strip_prefix("--") {
+            Some(long) => vec![format!("--{}", long.split('=').next().unwrap_or(long))],
+            None => {
+                let letters: Vec<char> = a[1..].chars().collect();
+                let end = letters
+                    .iter()
+                    .position(|c| valued.contains(*c))
+                    .map_or(letters.len(), |i| i + 1);
+                letters[..end].iter().map(|c| format!("-{c}")).collect()
+            }
+        })
+        .collect()
+}
+
+fn flag_given(args: &[String], flags: &[&str]) -> bool {
+    args.iter().any(|a| {
+        flags
+            .iter()
+            .any(|f| a == f || a.strip_prefix(f).is_some_and(|rest| rest.starts_with('=')))
+    })
+}
+
+fn flag_values<'a>(args: &'a [String], short: &[char], long: &[&str]) -> Vec<&'a str> {
+    args.iter()
+        .enumerate()
+        .filter_map(|(i, arg)| {
+            let next = || args.get(i + 1).map(String::as_str);
+            if let Some(rest) = arg.strip_prefix("--") {
+                let (name, value) = rest
+                    .split_once('=')
+                    .map_or((rest, None), |(n, v)| (n, Some(v)));
+                return long
+                    .iter()
+                    .any(|l| l.trim_start_matches('-') == name)
+                    .then(|| value.or_else(next))
+                    .flatten();
+            }
+            let cluster = arg.strip_prefix('-')?;
+            let at = cluster.find(|c| short.contains(&c))?;
+            let value = &cluster[at + 1..];
+            match value.is_empty() {
+                true => next(),
+                false => Some(value),
+            }
+        })
+        .collect()
+}
+
+fn tar_modes(args: &[String]) -> String {
+    args.iter()
+        .enumerate()
+        .filter(|(i, a)| {
+            (*i == 0 && !a.starts_with('-')) || (a.starts_with('-') && !a.starts_with("--"))
+        })
+        .map(|(_, a)| a.trim_start_matches('-').to_string())
+        .collect()
+}
+
+fn git_writes<'a>(sub: &str, rest: &'a [String]) -> Vec<&'a str> {
+    const CLONE_VALUED: [&str; 16] = [
+        "-o",
+        "--origin",
+        "-b",
+        "--branch",
+        "-u",
+        "--upload-pack",
+        "--reference",
+        "--depth",
+        "-c",
+        "--config",
+        "-j",
+        "--jobs",
+        "--filter",
+        "--template",
+        "--separate-git-dir",
+        "--server-option",
+    ];
+    match sub {
+        "archive" => flag_values(rest, &['o'], &["--output"]),
+        "format-patch" => flag_values(rest, &['o'], &["--output-directory", "--output"]),
+        "bundle" if rest.first().is_some_and(|verb| verb == "create") => {
+            positionals(&rest[1..], &[]).into_iter().take(1).collect()
+        }
+        "clone" | "init" => {
+            let paths = positionals(rest, &CLONE_VALUED);
+            let dir = match (sub, paths.as_slice()) {
+                ("clone", [_, .., dir]) | ("init", [dir, ..]) => *dir,
+                _ => ".",
+            };
+            std::iter::once(dir)
+                .chain(flag_values(rest, &[], &["--separate-git-dir"]))
+                .collect()
+        }
+        _ => flag_values(rest, &[], &["--output"]),
+    }
+}
+
+// WHY: codex's `write_stdin` sends no hook event, so nothing may be left reading stdin.
+fn git_interactive(args: &[String]) -> Option<String> {
+    let mut i = 0;
+    let (sub, rest) = loop {
+        let arg = args.get(i)?;
+        match arg.as_str() {
+            "-C" | "--git-dir" | "--work-tree" | "--namespace" => i += 2,
+            "-c" | "-p" | "--paginate" => return Some(format!("`git {arg}`")),
+            flag if flag.starts_with("--config-env") || flag.starts_with("--exec-path") => {
+                return Some(format!("`git {flag}`"));
+            }
+            flag if flag.starts_with('-') => i += 1,
+            sub => break (sub, &args[i + 1..]),
+        }
+    };
+    let flags = flag_names(rest, "mFCcStuOo");
+    let has = |names: &[&str]| names.iter().any(|n| flags.iter().any(|f| f == n));
+    let message = has(&[
+        "-m",
+        "--message",
+        "-F",
+        "--file",
+        "-C",
+        "--reuse-message",
+        "--no-edit",
+    ]);
+    let prompts = has(&[
+        "-i",
+        "--interactive",
+        "-p",
+        "--patch",
+        "-e",
+        "--edit",
+        "--edit-todo",
+    ]);
+    let verb = positionals(rest, &[]).first().copied().unwrap_or("");
+    let opens = match sub {
+        "difftool" | "mergetool" | "help" | "gui" | "citool" | "instaweb" | "send-email"
+        | "daemon" | "shell" => true,
+        "commit" => !message || prompts,
+        "tag" => {
+            has(&["-a", "--annotate", "-s", "--sign", "-u"]) && !message || has(&["-e", "--edit"])
+        }
+        "merge" | "pull" => !message && !has(&["--ff-only"]),
+        "revert" => !has(&["--no-edit"]),
+        "notes" => verb == "edit" || (matches!(verb, "add" | "append") && !message),
+        "grep" => has(&["-O", "--open-files-in-pager"]),
+        _ => prompts,
+    };
+    opens.then(|| {
+        format!("`git {sub}` as written, which can open an editor, pager or prompt: pass -m or --no-edit")
+    })
+}
+
+fn gh_refused(args: &[String]) -> Option<String> {
+    let words = positionals(args, &["-R", "--repo"]);
+    let pair = (
+        words.first().copied().unwrap_or(""),
+        words.get(1).copied().unwrap_or(""),
+    );
+    let flags = flag_names(args, "bFRtsmrB");
+    let has = |names: &[&str]| names.iter().any(|n| flags.iter().any(|f| f == n));
+    let allowed = match pair {
+        ("api" | "search", _) | ("auth", "status") => true,
+        ("pr", "view" | "list" | "status" | "diff" | "checks") => true,
+        ("issue", "view" | "list" | "status") => true,
+        ("run", "view" | "list" | "watch") | ("repo", "view") => true,
+        ("release" | "workflow", "view" | "list") => true,
+        ("pr", "merge") => has(&["--squash", "-s", "--merge", "-m", "--rebase", "-r"]),
+        ("pr" | "issue", "comment") => has(&["-b", "--body", "-F", "--body-file"]),
+        _ => false,
+    };
+    (!allowed).then(|| {
+        format!(
+            "`gh {} {}`, which may prompt or write files: the guard allows gh reads, `pr merge` \
+with a method flag and comments with --body",
+            pair.0, pair.1
+        )
+    })
 }
 
 fn base_name(program: &str) -> String {
@@ -1886,7 +2251,9 @@ fn changes_shared_git(sub: &str, rest: &[String]) -> bool {
             .first()
             .is_some_and(|verb| REMOTE_WRITES.contains(verb)),
         "tag" => tag_writes(rest),
-        "stash" => true,
+        "stash" => positionals(rest, &[])
+            .first()
+            .is_none_or(|verb| !matches!(*verb, "list" | "show")),
         "notes" | "replace" => true,
         _ => false,
     }
@@ -1908,6 +2275,7 @@ fn changes_checkout(sub: &str, rest: &[String]) -> bool {
     changes_shared_git(sub, rest)
         || match sub {
             "branch" => branch_writes(rest, false),
+            "stash" => changes_shared_git(sub, rest),
             _ => MUTATING_GIT.contains(&sub),
         }
 }
@@ -1998,6 +2366,45 @@ fn shell_writes<'a>(program: &str, args: &'a [String]) -> Vec<&'a str> {
             files
         }
         "dd" => args.iter().filter_map(|a| a.strip_prefix("of=")).collect(),
+        "tar" | "bsdtar" => {
+            let modes = tar_modes(args);
+            let extract = modes.contains('x') || flag_given(args, &["--extract", "--get"]);
+            let create = modes.contains(['c', 'r', 'u'])
+                || flag_given(args, &["--create", "--append", "--update"]);
+            let dirs = flag_values(args, &['C'], &["--directory"]);
+            match (extract, create) {
+                (true, _) if dirs.is_empty() => vec!["."],
+                (true, _) => dirs,
+                (_, true) => flag_values(args, &['f'], &["--file"]),
+                _ => Vec::new(),
+            }
+        }
+        "curl" => {
+            let named = args.iter().any(|a| {
+                a == "--remote-name"
+                    || a == "--remote-name-all"
+                    || (a.starts_with('-') && !a.starts_with("--") && a.contains('O'))
+            });
+            let mut out = flag_values(
+                args,
+                &['o', 'D', 'c'],
+                &[
+                    "--output",
+                    "--output-dir",
+                    "--dump-header",
+                    "--cookie-jar",
+                    "--trace",
+                    "--trace-ascii",
+                    "--stderr",
+                    "--libcurl",
+                    "--etag-save",
+                ],
+            );
+            if named {
+                out.push(".");
+            }
+            out
+        }
         "xcopy" | "robocopy" => {
             let paths: Vec<&str> = (args.iter())
                 .filter(|a| !a.starts_with('/'))
@@ -2023,6 +2430,10 @@ fn resolve(path: &Path) -> PathBuf {
     for part in path.components() {
         match part {
             std::path::Component::ParentDir => {
+                // WHY: unix takes `..` from where a symlink leads; Windows drops it by name first.
+                if let Some(real) = cfg!(unix).then(|| normal.canonicalize().ok()).flatten() {
+                    normal = real;
+                }
                 normal.pop();
             }
             std::path::Component::CurDir => {}
