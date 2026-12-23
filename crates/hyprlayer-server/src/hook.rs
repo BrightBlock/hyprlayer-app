@@ -1238,12 +1238,28 @@ and `cargo fmt --check`, without --config, -Z or a toolchain, so {instead}",
             .chain(manifests.iter().filter_map(|m| m.parent().map(Path::to_path_buf)))
             .flat_map(|base| base.ancestors().map(Path::to_path_buf).collect::<Vec<_>>())
             .filter(|anc| {
-                let writable = matches!(self.place(anc), Place::Owned | Place::OwnedGit)
-                    || self.scratch.iter().any(|root| anc.starts_with(root));
+                // WHY: before the scope is known any folder outside the checkout may be the Lead's.
+                let writable = match self.roots {
+                    None => !anc.starts_with(&checkout),
+                    Some(_) => {
+                        matches!(self.place(anc), Place::Owned | Place::OwnedGit)
+                            || self.scratch.iter().any(|root| anc.starts_with(root))
+                    }
+                };
                 writable
-                    && [".cargo/config", ".cargo/config.toml", "rust-toolchain", "rust-toolchain.toml"]
-                        .iter()
-                        .any(|file| anc.join(file).exists() && !self.as_in_checkout(&anc.join(file)))
+                    && [
+                        [".cargo", "config"],
+                        [".cargo", "config.toml"],
+                        ["rust-toolchain", ""],
+                        ["rust-toolchain.toml", ""],
+                    ]
+                    .iter()
+                    .map(|parts| {
+                        (parts.iter())
+                            .filter(|part| !part.is_empty())
+                            .fold(anc.clone(), |at, part| at.join(part))
+                    })
+                    .any(|file| file.exists() && !self.as_in_checkout(&file))
             })
             .map(|anc| {
                 format!(
