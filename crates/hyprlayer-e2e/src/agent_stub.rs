@@ -389,63 +389,65 @@ fi
 
 cr=$(printf '\r'); tab=$(printf '\t'); ctrlu=$(printf '\025'); del=$(printf '\177')
 state=input; buf=""; said=""; note=""; hl=0; eidx=0; target=""
+# Each helper sets a variable rather than echoing: on Git's sh every `$(…)` is a fork, slow
+# enough under load that the server's echo and repaint waits miss a keystroke.
 label_of() {
   case $1 in
-    claude-opus-5-5) echo "Opus 5.5" ;;
-    claude-fable-5-2) echo "Fable 5.2" ;;
-    claude-sonnet-5-5) echo "Sonnet 5.5" ;;
-    *) echo "Haiku 5.5" ;;
+    claude-opus-5-5) label="Opus 5.5" ;;
+    claude-fable-5-2) label="Fable 5.2" ;;
+    claude-sonnet-5-5) label="Sonnet 5.5" ;;
+    *) label="Haiku 5.5" ;;
   esac
 }
 row_label() {
   case $1 in
-    0) echo "Default (recommended)" ;;
-    1) echo "Opus 5.5" ;;
-    2) echo "Fable 5.2" ;;
-    3) echo "Sonnet 5.5" ;;
-    4) echo "Haiku 5.5" ;;
+    0) rlabel="Default (recommended)" ;;
+    1) rlabel="Opus 5.5" ;;
+    2) rlabel="Fable 5.2" ;;
+    3) rlabel="Sonnet 5.5" ;;
+    4) rlabel="Haiku 5.5" ;;
   esac
 }
 row_id() {
   case $1 in
-    1) echo claude-opus-5-5 ;;
-    2) echo claude-fable-5-2 ;;
-    4) echo claude-haiku-5-5 ;;
-    *) echo claude-sonnet-5-5 ;;
+    1) rid=claude-opus-5-5 ;;
+    2) rid=claude-fable-5-2 ;;
+    4) rid=claude-haiku-5-5 ;;
+    *) rid=claude-sonnet-5-5 ;;
   esac
 }
 row_hint() {
   case $1 in
-    0) echo "Sonnet 5.5 · Efficient for routine tasks" ;;
-    1) echo "For complex work and everyday tasks" ;;
-    2) echo "For your toughest challenges" ;;
-    3) echo "Most efficient for simpler tasks" ;;
-    4) echo "Fastest for quick answers" ;;
+    0) rhint="Sonnet 5.5 · Efficient for routine tasks" ;;
+    1) rhint="For complex work and everyday tasks" ;;
+    2) rhint="For your toughest challenges" ;;
+    3) rhint="Most efficient for simpler tasks" ;;
+    4) rhint="Fastest for quick answers" ;;
   esac
 }
 row_family() {
-  case $1 in 0) echo "Default (recommended)" ;; *) row_label $1 | cut -d' ' -f1 ;; esac
+  case $1 in 0) rfam="Default (recommended)" ;; *) row_label $1; rfam=${rlabel%% *} ;; esac
 }
 row_hint330() {
   case $1 in
-    0) echo "Use the default model (currently Sonnet 5.5) · \$2/\$10 per Mtok" ;;
-    1) echo "Opus 5.5 · Best for everyday, complex tasks · \$4/\$20 per Mtok" ;;
-    2) echo "Fable 5.2 · Most capable for your hardest and longest-running tasks · \$8/\$40 per Mtok" ;;
-    3) echo "Sonnet 5.5 · Efficient for routine tasks · \$2/\$10 per Mtok" ;;
-    4) echo "Haiku 5.5 · Fastest for quick answers · \$0.10/\$0.50 per Mtok" ;;
+    0) rhint="Use the default model (currently Sonnet 5.5) · \$2/\$10 per Mtok" ;;
+    1) rhint="Opus 5.5 · Best for everyday, complex tasks · \$4/\$20 per Mtok" ;;
+    2) rhint="Fable 5.2 · Most capable for your hardest and longest-running tasks · \$8/\$40 per Mtok" ;;
+    3) rhint="Sonnet 5.5 · Efficient for routine tasks · \$2/\$10 per Mtok" ;;
+    4) rhint="Haiku 5.5 · Fastest for quick answers · \$0.10/\$0.50 per Mtok" ;;
   esac
 }
 eff_level() {
-  case $1 in 0) echo low ;; 1) echo medium ;; 2) echo high ;; 3) echo xhigh ;; *) echo max ;; esac
+  case $1 in 0) elevel=low ;; 1) elevel=medium ;; 2) elevel=high ;; 3) elevel=xhigh ;; *) elevel=max ;; esac
 }
 # The centre column of each level on the labels row below.
 eff_col() {
-  case $1 in 0) echo 11 ;; 1) echo 21 ;; 2) echo 31 ;; 3) echo 40 ;; *) echo 50 ;; esac
+  case $1 in 0) ecol=11 ;; 1) ecol=21 ;; 2) ecol=31 ;; 3) ecol=40 ;; *) ecol=50 ;; esac
 }
 cls() { printf '\033[2J\033[H'; }
 paint_input() {
   cls
-  printf ' stub claude · %s\n\n' "$(label_of "$model")"
+  label_of "$model"; printf ' stub claude · %s\n\n' "$label"
   [ -n "$said" ] && printf '❯ %s\n' "$said"
   [ -n "$note" ] && printf '  ⎿  %s\n' "$note"
   if [ -n "$buf" ]; then
@@ -469,13 +471,15 @@ paint_model() {
   i=0
   while [ $i -le 4 ]; do
     mark="  "; [ $i -eq $hl ] && mark="❯ "
-    tick=""; [ $i -ge 1 ] && [ "$(row_id $i)" = "$model" ] && tick=" ✔"
+    tick=""; row_id $i; [ $i -ge 1 ] && [ "$rid" = "$model" ] && tick=" ✔"
     if [ -z "$v330" ]; then
-      printf '   %s%s.  %s%s   %s\n' "$mark" "$((i + 1))" "$(row_label $i)" "$tick" "$(row_hint $i)"
+      row_label $i; row_hint $i
+      printf '   %s%s.  %s%s   %s\n' "$mark" "$((i + 1))" "$rlabel" "$tick" "$rhint"
     else
-      hint=$(row_hint330 $i); lead=$hint
+      row_hint330 $i; hint=$rhint; lead=$hint
       [ -n "$narrow" ] && lead=${hint% · \$*}
-      printf '  %s%s. %-26s %s\n' "$mark" "$((i + 1))" "$(row_family $i)$tick" "$lead"
+      row_family $i
+      printf '  %s%s. %-26s %s\n' "$mark" "$((i + 1))" "$rfam$tick" "$lead"
       [ "$lead" = "$hint" ] || printf '%32s%s\n' '' "${hint#"$lead"}"
     fi
     i=$((i + 1))
@@ -497,7 +501,7 @@ paint_model() {
 paint_dialog() {
   cls
   printf '   Switch model?\n   Your next response will be slower and use more tokens\n\n'
-  printf '   ❯ 1. Yes, switch to %s\n     2. No, go back\n' "$(label_of "$target")"
+  label_of "$target"; printf '   ❯ 1. Yes, switch to %s\n     2. No, go back\n' "$label"
 }
 paint_effort() {
   cls
@@ -506,10 +510,10 @@ paint_effort() {
     l=""; r=""
     [ $eidx -gt 0 ] && l="‹ "
     [ $eidx -lt 4 ] && r=" ›"
-    printf '            %s%s%s\n\n' "$l" "$(eff_level $eidx)" "$r"
+    eff_level $eidx; printf '            %s%s%s\n\n' "$l" "$elevel" "$r"
     printf '  ←/→ to adjust · s to use this\n  session only · enter to save ·\n  esc to cancel\n'
   else
-    printf "%$(eff_col $eidx)s▲\n" ''
+    eff_col $eidx; printf "%${ecol}s▲\n" ''
     printf '          low     medium     high     xhigh      max      Tab to toggle\n\n'
     if [ -n "$v330" ]; then
       wrap '  ←/→ to adjust · s to use this session only · Enter to save · Esc' 'to cancel'
@@ -530,7 +534,7 @@ switch_to() {
     note=""; paint_input; return 0
   fi
   hook PostModelSwitch "$(ev PostModelSwitch ",\"from_model\":\"$model\",\"to_model\":\"$1\",\"source\":\"picker\"")"
-  model="$1"; said="/model"; note="Set model to $(label_of "$1") for this session only"
+  label_of "$1"; model="$1"; said="/model"; note="Set model to $label for this session only"
   # Plan mode runs Haiku's turns on Sonnet: claude switches on its own right after.
   if [ $mode -eq 2 ] && [ "$1" = claude-haiku-5-5 ]; then
     hook PostModelSwitch "$(ev PostModelSwitch ',"from_model":"claude-haiku-5-5","to_model":"claude-sonnet-5-5","source":"auto"')"
@@ -540,7 +544,7 @@ switch_to() {
 }
 pick_model() {
   [ $hl -eq 5 ] && return 0
-  target=$(row_id $hl)
+  row_id $hl; target=$rid
   cmd=$(hook_command PreModelSwitch); out=""
   [ -n "$cmd" ] && out=$(ev PreModelSwitch ",\"from_model\":\"$model\",\"to_model\":\"$target\",\"source\":\"picker\"" | sh -c "$cmd" 2>/dev/null)
   case $out in
@@ -562,11 +566,12 @@ on_key() {
           case $line in
             /model)
               hl=4; i=1
-              while [ $i -le 4 ]; do [ "$(row_id $i)" = "$model" ] && hl=$i; i=$((i + 1)); done
+              while [ $i -le 4 ]; do row_id $i; [ "$rid" = "$model" ] && hl=$i; i=$((i + 1)); done
               state=model; paint_model ;;
             /effort)
               eidx=0
-              while [ "$(eff_level $eidx)" != "$effort" ] && [ $eidx -lt 4 ]; do eidx=$((eidx + 1)); done
+              eff_level $eidx
+              while [ "$elevel" != "$effort" ] && [ $eidx -lt 4 ]; do eidx=$((eidx + 1)); eff_level $eidx; done
               state=effort; paint_effort ;;
             /plan) mode=2; note="Enabled plan mode"; paint_input; sleep 0.3; statusline ;;
             *) paint_input; run_line "$line"; paint_input ;;
@@ -583,7 +588,7 @@ on_key() {
         "esc[A") hl=$(( (hl + 5) % 6 )); paint_model ;;
         "esc[B") hl=$(( (hl + 1) % 6 )); paint_model ;;
         s) pick_model ;;
-        esc) note="Kept model as $(label_of "$model")"; state=input; paint_input ;;
+        esc) label_of "$model"; note="Kept model as $label"; state=input; paint_input ;;
         "$cr"|[0-9]|"esc[C"|"esc[D") trapped "$1" ;;
       esac ;;
     dialog)
@@ -597,7 +602,7 @@ on_key() {
         "esc[D") [ $eidx -gt 0 ] && eidx=$((eidx - 1)); paint_effort ;;
         "esc[C") [ $eidx -lt 4 ] && eidx=$((eidx + 1)); paint_effort ;;
         s)
-          effort=$(eff_level $eidx); note="Set effort level to $effort (this session only)"
+          eff_level $eidx; effort=$elevel; note="Set effort level to $effort (this session only)"
           state=input; paint_input; statusline ;;
         esc) state=input; paint_input ;;
         "$cr"|"$tab"|[0-9]) trapped "$1" ;;
@@ -605,7 +610,10 @@ on_key() {
   esac
 }
 readkey() { k=$(dd bs=1 count=1 2>/dev/null; echo .); k=${k%.}; }
-logkey() { printf '%s %s\n' "$state" "$(hex "$1")" >> "$dir/keys.log"; }
+# One byte, so `'c` gives its code without forking `hex`.
+logkey() {
+  if [ -n "$1" ]; then printf "%s %02x\n" "$state" "'$1"; else printf '%s \n' "$state"; fi >> "$dir/keys.log"
+}
 # Raw and painted before SessionStart: once the agent reads idle, keys arrive one by one onto an
 # input box. Byte at a time with a 0.2 s read timeout, so a lone ESC reads as Esc.
 stty -icanon -echo -icrnl min 0 time 2
