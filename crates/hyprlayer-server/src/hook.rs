@@ -989,7 +989,8 @@ enum Place {
 struct Roots {
     /// The main checkout and the protected worktrees.
     shared: Vec<PathBuf>,
-    named: Vec<PathBuf>,
+    // WHY: `None` when git's config couldn't be read, so no write is safe.
+    named: Option<Vec<PathBuf>>,
     writable: Vec<PathBuf>,
     memory_dir: Option<PathBuf>,
 }
@@ -1037,14 +1038,19 @@ impl<'a> Guard<'a> {
             let writable = known(scope.writable.clone());
             let lead_dirs: Vec<&PathBuf> = writable.iter().chain(&scratch).chain(&temp).collect();
             // WHY: a program run from PATH is one the Lead could replace, unless PATH holds its own folders.
+            let home = env("HOME").or_else(|| env("USERPROFILE"));
             let path_dirs = env("PATH")
                 .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|dir| dir.is_absolute())
-                .map(|dir| resolve(&dir))
+                .map(|dir| {
+                    resolve(&checkout.join(home_path(&dir.to_string_lossy(), home.as_deref())))
+                })
                 .filter(|dir| {
-                    !lead_dirs.iter().any(|own| own.starts_with(dir)) && !checkout.starts_with(dir)
+                    !lead_dirs
+                        .iter()
+                        .any(|own| own.starts_with(dir) || dir.starts_with(own))
+                        && !checkout.starts_with(dir)
                 });
             Roots {
                 shared: known(scope.protected.clone())
@@ -1053,7 +1059,7 @@ impl<'a> Guard<'a> {
                     .chain(personal.iter().cloned())
                     .chain(path_dirs)
                     .collect(),
-                named: known(config_named_files(&checkout, env)),
+                named: config_named_files(&checkout, env).map(known),
                 writable,
                 memory_dir: known(vec![scope.memory_dir.clone()]).pop(),
             }
@@ -1099,16 +1105,12 @@ impl<'a> Guard<'a> {
                     )
                 });
             origin.or_else(|| {
-                let programs = match runs_program(&entry.key, &entry.value) {
-                    true => named_programs(&entry.value, tree, self.env),
-                    false => Vec::new(),
-                };
-                programs
+                config_paths(entry, tree, self.env)
                     .into_iter()
                     .find(|program| self.authored(program))
                     .map(|program| {
                         format!(
-                            "git, whose `{}` runs `{}`, a file you can write",
+                            "git, whose `{}` names `{}`, a file you can write",
                             entry.key,
                             program.display()
                         )
@@ -1122,8 +1124,11 @@ impl<'a> Guard<'a> {
             return Place::Shared;
         };
         let path = resolve(path);
+        let Some(named) = &roots.named else {
+            return Place::Shared;
+        };
         if (roots.shared.iter())
-            .chain(&roots.named)
+            .chain(named)
             .any(|root| path.starts_with(root))
         {
             return Place::Shared;
@@ -1611,18 +1616,25 @@ or a program",
 
     fn push_refused(&self, rest: &[String], tree: Option<&Path>) -> Option<String> {
         let own = self.own_branches();
-        // WHY: `push.default=upstream` or `remote.<name>.push` sends `git push <remote> <b>` elsewhere.
-        let remapped =
-            (tree.and_then(|tree| effective_config(tree, self.env))).is_none_or(|entries| {
-                entries.iter().any(|e| {
-                    (e.key == "push.default"
-                        && matches!(
-                            e.value.to_ascii_lowercase().as_str(),
-                            "upstream" | "tracking"
-                        ))
-                        || (e.key.starts_with("remote.") && e.key.ends_with(".push"))
-                })
-            });
+        let entries = tree.and_then(|tree| effective_config(tree, self.env));
+        let value = |key: &str| {
+            (entries.iter().flatten())
+                .rev()
+                .find(|e| e.key == key)
+                .map(|e| e.value.clone())
+        };
+        let to_upstream = value("push.default").is_some_and(|mode| {
+            matches!(mode.to_ascii_lowercase().as_str(), "upstream" | "tracking")
+        });
+        // WHY: `remote.<remote>.push`, or `push.default=upstream` with an upstream of another name, sends `git push <remote> <b>` elsewhere.
+        let remapped = |remote: &str, src: &str| {
+            let name = src.strip_prefix("refs/heads/").unwrap_or(src);
+            entries.is_none()
+                || value(&format!("remote.{remote}.push")).is_some()
+                || (to_upstream
+                    && value(&format!("branch.{name}.merge"))
+                        .is_some_and(|merge| merge != format!("refs/heads/{name}")))
+        };
         let branch = |r: &str| {
             let name = r.strip_prefix("refs/heads/").unwrap_or(r);
             own.iter().any(|b| b == name).then_some(name.to_string())
@@ -1650,7 +1662,7 @@ or a program",
                 && specs.iter().all(|spec| {
                     let (src, dst) = match spec.split_once(':') {
                         Some(pair) => pair,
-                        None if remapped => return false,
+                        None if remapped(remote, spec) => return false,
                         None => (*spec, *spec),
                     };
                     branch(src).is_some() && branch(src) == branch(dst)
@@ -1717,10 +1729,14 @@ config maps a push elsewhere)"
             }
             _ => None,
         };
-        let unscoped = match self.roots {
+        let unscoped = match &self.roots {
             None => {
                 " The guard couldn't load the Lead's write scope from the server in time, so \
 it treated every folder as the main checkout: retry the call."
+            }
+            Some(Roots { named: None, .. }) => {
+                " The guard couldn't read git's config, which can name files git runs, so it \
+treated every folder as the main checkout."
             }
             Some(_) => "",
         };
@@ -1887,6 +1903,20 @@ impl<'g> Walk<'g> {
         let start = program_start(&plain);
         let (prefix, words) = words.split_at(start);
         let (_, args) = words.split_first()?;
+        // WHY: a Lead file earlier on PATH would stand in for a program the guard trusts.
+        let found = match plain[start].contains(['/', '\\']) {
+            true => Vec::new(),
+            false => path_matches(&plain[start], &self.at, self.guard.env),
+        };
+        if let [first, _, ..] = found.as_slice()
+            && self.guard.authored(first)
+        {
+            return Some(format!(
+                "`{}`, which PATH finds first at `{}`, a file you can write",
+                plain[start],
+                resolve(first).display()
+            ));
+        }
         let program = base_name(&plain[start]);
         let program = program.as_str();
         let text = |args: &[String]| args.join(" ").replace(WILD, "");
@@ -2603,6 +2633,14 @@ fn personal_files(env: &Env) -> Vec<PathBuf> {
             "Documents/PowerShell",
             "Documents/WindowsPowerShell",
             "AppData/Roaming/GitHub CLI",
+            ".claude/settings.json",
+            ".claude/settings.local.json",
+            ".claude/hooks",
+            ".codex/config.toml",
+            "Library/LaunchAgents",
+            ".netrc",
+            "_netrc",
+            ".git-credentials",
         ]
         .map(|part| part.split('/').fold(home.clone(), |at, p| at.join(p)))
     });
@@ -2614,6 +2652,10 @@ fn personal_files(env: &Env) -> Vec<PathBuf> {
         ("RUSTUP_HOME", ""),
         ("GH_CONFIG_DIR", ""),
         ("ZDOTDIR", ""),
+        ("CLAUDE_CONFIG_DIR", "settings.json"),
+        ("CLAUDE_CONFIG_DIR", "settings.local.json"),
+        ("CLAUDE_CONFIG_DIR", "hooks"),
+        ("CODEX_HOME", "config.toml"),
     ]
     .into_iter()
     .filter_map(|(name, part)| env(name).map(|dir| PathBuf::from(dir).join(part)));
@@ -2669,12 +2711,25 @@ fn read_config(tree: &Path, env: &Env) -> Option<Vec<ConfigEntry>> {
                     origin: origin
                         .strip_prefix("file:")
                         .map(|file| tree.join(home_path(file, home.as_deref()))),
-                    key: key.to_ascii_lowercase(),
+                    key: config_key(key),
                     value: value.to_string(),
                 }
             })
             .collect(),
     )
+}
+
+// WHY: git's section and key names ignore case, but a subsection (a branch or remote name) keeps it.
+fn config_key(key: &str) -> String {
+    match (key.split_once('.'), key.rsplit_once('.')) {
+        (Some((section, _)), Some((middle, name))) if middle.len() > section.len() => format!(
+            "{}{}.{}",
+            section.to_ascii_lowercase(),
+            &middle[section.len()..],
+            name.to_ascii_lowercase()
+        ),
+        _ => key.to_ascii_lowercase(),
+    }
 }
 
 fn home_path(path: &str, home: Option<&str>) -> PathBuf {
@@ -2685,28 +2740,34 @@ fn home_path(path: &str, home: Option<&str>) -> PathBuf {
 }
 
 // WHY: an include git hasn't found yet is one the Lead could create.
-fn config_named_files(checkout: &Path, env: &Env) -> Vec<PathBuf> {
+fn config_named_files(checkout: &Path, env: &Env) -> Option<Vec<PathBuf>> {
+    let entries = effective_config(checkout, env)?;
+    Some(
+        entries
+            .iter()
+            .flat_map(|entry| config_paths(entry, checkout, env))
+            .collect(),
+    )
+}
+
+// WHY: git takes these as paths, relative ones against the work tree, never from PATH.
+fn config_paths(entry: &ConfigEntry, tree: &Path, env: &Env) -> Vec<PathBuf> {
     let home = env("HOME").or_else(|| env("USERPROFILE"));
-    effective_config(checkout, env)
-        .unwrap_or_default()
-        .into_iter()
-        .flat_map(|entry| {
-            let include = entry.key.starts_with("include") && entry.key.ends_with(".path");
-            match include {
-                true => (entry.origin.as_ref())
-                    .map(|origin| {
-                        let base = origin.parent().unwrap_or(checkout);
-                        base.join(home_path(&entry.value, home.as_deref()))
-                    })
-                    .into_iter()
-                    .collect(),
-                false => match runs_program(&entry.key, &entry.value) {
-                    true => named_programs(&entry.value, checkout, env),
-                    false => Vec::new(),
-                },
-            }
-        })
-        .collect()
+    let section = entry.key.split('.').next().unwrap_or("");
+    let name = entry.key.rsplit('.').next().unwrap_or("");
+    let as_path = |base: &Path| vec![base.join(home_path(&entry.value, home.as_deref()))];
+    match (section, name) {
+        ("include" | "includeif", "path") => as_path(
+            entry
+                .origin
+                .as_ref()
+                .and_then(|o| o.parent())
+                .unwrap_or(tree),
+        ),
+        ("core", "hookspath" | "excludesfile" | "attributesfile") => as_path(tree),
+        _ if runs_program(&entry.key, &entry.value) => named_programs(&entry.value, tree, env),
+        _ => Vec::new(),
+    }
 }
 
 fn runs_program(key: &str, value: &str) -> bool {
@@ -2718,7 +2779,7 @@ fn runs_program(key: &str, value: &str) -> bool {
     );
     match (section, name) {
         ("core", "fsmonitor") | ("pager", _) => !boolean,
-        ("core", "pager" | "sshcommand" | "editor" | "askpass" | "hookspath" | "gitproxy")
+        ("core", "pager" | "sshcommand" | "editor" | "askpass" | "gitproxy")
         | ("core", "alternaterefscommand")
         | ("sequence", "editor")
         | ("diff", "external" | "textconv" | "command")
@@ -2731,6 +2792,38 @@ fn runs_program(key: &str, value: &str) -> bool {
         | ("remote", "uploadpack" | "receivepack") => true,
         _ => false,
     }
+}
+
+// WHY: a relative or empty PATH entry is searched from wherever the program starts.
+fn path_lookup(name: &str, at: &Path, env: &Env) -> Option<PathBuf> {
+    path_matches(name, at, env).into_iter().next()
+}
+
+fn path_matches(name: &str, at: &Path, env: &Env) -> Vec<PathBuf> {
+    let home = env("HOME").or_else(|| env("USERPROFILE"));
+    let extensions: Vec<String> = match cfg!(windows) {
+        true => std::iter::once(String::new())
+            .chain(
+                env("PATHEXT")
+                    .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".into())
+                    .split(';')
+                    .map(str::to_ascii_lowercase),
+            )
+            .collect(),
+        false => vec![String::new()],
+    };
+    let Some(path) = env("PATH") else {
+        return Vec::new();
+    };
+    std::env::split_paths(&path)
+        .map(|dir| at.join(home_path(&dir.to_string_lossy(), home.as_deref())))
+        .flat_map(|dir| {
+            (extensions.iter())
+                .map(|ext| dir.join(format!("{name}{ext}")))
+                .collect::<Vec<_>>()
+        })
+        .filter(|file| file.is_file())
+        .collect()
 }
 
 fn config_words(command: &str) -> Vec<String> {
@@ -2757,13 +2850,7 @@ fn named_programs(value: &str, tree: &Path, env: &Env) -> Vec<PathBuf> {
     let on_path = words
         .first()
         .filter(|word| !word.contains(['/', '\\']))
-        .and_then(|word| {
-            env("PATH").and_then(|dirs| {
-                std::env::split_paths(&dirs)
-                    .flat_map(|dir| [dir.join(word), dir.join(format!("{word}.exe"))])
-                    .find(|file| file.is_file())
-            })
-        });
+        .and_then(|word| path_lookup(word, tree, env));
     words
         .iter()
         .filter(|word| word.contains(['/', '\\']))

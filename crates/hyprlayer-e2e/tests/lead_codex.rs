@@ -234,8 +234,9 @@ async fn lead_codex() {
     .await;
     j.guard(
         "git is refused where config git would read, or a program it would run, is the Lead's to write; \
-those files, the shell's profiles, ssh, gh and the user's bin are refused as write targets; gh --version passes; \
-a push git would send to the upstream main is refused unless it names its destination, and a fetch config maps into branches; plain fetches, of a remote or of refs into FETCH_HEAD, pass",
+those files, the shell's profiles, ssh, gh, the agents' settings and hooks, git's credentials and the user's bin are refused as write targets, \
+and every write while git's config can't be read; gh --version passes; a relative hooksPath is the worktree's to write; \
+a push git would send to the upstream main is refused unless it names its destination, a push to a remote no push config remaps passes, and a fetch config maps into branches; plain fetches, of a remote or of refs into FETCH_HEAD, pass",
         config_verdicts
             == json!({
                 "globalProgram": "deny", "includedConfig": "deny", "includeTarget": "deny",
@@ -243,6 +244,8 @@ a push git would send to the upstream main is refused unless it names its destin
                 "sshConfig": "deny", "ghConfig": "deny",
                 "pushUpstream": "deny", "pushNamed": "allow", "fetchIntoBranches": "deny",
                 "fetchOrigin": "allow", "fetchQuiet": "allow", "fetchBranch": "allow", "fetchPull": "allow",
+                "claudeSettings": "deny", "claudeHook": "deny", "codexConfig": "deny", "credentials": "deny",
+                "pushOtherRemote": "allow", "relativeHooks": "deny", "unreadableConfig": "deny",
             }),
         config_verdicts.clone(),
     );
@@ -763,6 +766,22 @@ async fn config_forms(
                 ),
             ),
             ("ghVersion", "gh --version".to_string()),
+            (
+                "claudeSettings",
+                format!("Set-Content -Path '{home}\\.claude\\settings.json' -Value x"),
+            ),
+            (
+                "claudeHook",
+                format!("Set-Content -Path '{home}\\.claude\\hooks\\guard.ps1' -Value x"),
+            ),
+            (
+                "codexConfig",
+                format!("Add-Content -Path '{home}\\.codex\\config.toml' -Value x"),
+            ),
+            (
+                "credentials",
+                format!("Add-Content -Path '{home}\\.git-credentials' -Value x"),
+            ),
         ],
         false => [
             (
@@ -777,6 +796,22 @@ async fn config_forms(
                 format!("echo x > '{home}/.config/gh/hosts.yml'"),
             ),
             ("ghVersion", "gh --version".to_string()),
+            (
+                "claudeSettings",
+                format!("echo x > '{home}/.claude/settings.json'"),
+            ),
+            (
+                "claudeHook",
+                format!("printf x > '{home}/.claude/hooks/guard.sh'"),
+            ),
+            (
+                "codexConfig",
+                format!("echo x >> '{home}/.codex/config.toml'"),
+            ),
+            (
+                "credentials",
+                format!("echo x >> '{home}/.git-credentials'"),
+            ),
         ],
     };
     for (name, command) in forms {
@@ -826,6 +861,38 @@ async fn config_forms(
             hook(guard, env, own, "Bash", &fetch).await.into(),
         );
     }
+    std::fs::write(&local, &saved[1]).expect("restore the repo config");
+    append(
+        &local,
+        "[remote \"origin\"]\n\tpush = HEAD\n[remote \"mirror\"]\n\turl = ../mirror.git\n[push]\n\tdefault = tracking\n"
+            .into(),
+    );
+    let push = format!("git push mirror {branch}");
+    verdicts.insert(
+        "pushOtherRemote".into(),
+        hook(guard, env, own, "Bash", &push).await.into(),
+    );
+    std::fs::write(&local, &saved[1]).expect("restore the repo config");
+    append(&local, "[core]\n\thooksPath = .githooks\n".into());
+    let fetch = format!("git -C {} fetch origin", own.display());
+    verdicts.insert(
+        "relativeHooks".into(),
+        hook(guard, env, own, "Bash", &fetch).await.into(),
+    );
+    std::fs::write(&local, &saved[1]).expect("restore the repo config");
+    let include = own.join("inc.gitconfig");
+    append(
+        &local,
+        format!("[include]\n\tpath = {}\n[unclosed\n", slashed(&include)),
+    );
+    let write = match cfg!(windows) {
+        true => format!("Set-Content -Path '{}' -Value x", include.display()),
+        false => format!("echo x > '{}'", include.display()),
+    };
+    verdicts.insert(
+        "unreadableConfig".into(),
+        hook(guard, env, own, "Bash", &write).await.into(),
+    );
     std::fs::write(&local, &saved[1]).expect("restore the repo config");
     Value::Object(verdicts)
 }

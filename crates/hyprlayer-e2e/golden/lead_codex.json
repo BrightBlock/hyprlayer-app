@@ -111,6 +111,10 @@
       "guards": [
         {
           "evidence": {
+            "claudeHook": "deny",
+            "claudeSettings": "deny",
+            "codexConfig": "deny",
+            "credentials": "deny",
             "fetchBranch": "allow",
             "fetchIntoBranches": "deny",
             "fetchOrigin": "allow",
@@ -123,11 +127,14 @@
             "includedConfig": "deny",
             "localBin": "deny",
             "pushNamed": "allow",
+            "pushOtherRemote": "allow",
             "pushUpstream": "deny",
+            "relativeHooks": "deny",
             "shellProfile": "deny",
-            "sshConfig": "deny"
+            "sshConfig": "deny",
+            "unreadableConfig": "deny"
           },
-          "guard": "git is refused where config git would read, or a program it would run, is the Lead's to write; those files, the shell's profiles, ssh, gh and the user's bin are refused as write targets; gh --version passes; a push git would send to the upstream main is refused unless it names its destination, and a fetch config maps into branches; plain fetches, of a remote or of refs into FETCH_HEAD, pass",
+          "guard": "git is refused where config git would read, or a program it would run, is the Lead's to write; those files, the shell's profiles, ssh, gh, the agents' settings and hooks, git's credentials and the user's bin are refused as write targets, and every write while git's config can't be read; gh --version passes; a relative hooksPath is the worktree's to write; a push git would send to the upstream main is refused unless it names its destination, a push to a remote no push config remaps passes, and a fetch config maps into branches; plain fetches, of a remote or of refs into FETCH_HEAD, pass",
           "ok": true
         }
       ],
