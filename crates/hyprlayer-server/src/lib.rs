@@ -13,6 +13,7 @@ mod link;
 pub mod logging;
 mod mcp;
 pub mod outbound;
+mod powershell;
 mod relay;
 pub mod rpc;
 mod running;

@@ -1,6 +1,6 @@
 ---
 name: verify-skill-installs
-description: Model-check skill install, update (replace), remove and restore against crashes, failed steps and other people's files with TLA+ (ADR-0010). Use before merging any change to skill_sources/install.rs (commit, replace, remove, adopt_into_store, the undo structs), skill_sources/layout.rs (link_state, owned, link_skill, relink, sweep_leftovers, sweep_store, lock_state), skill_sources/lock.rs's write, or SkillService::restore_entry, and whenever a skill is reported stuck installed, impossible to remove, or out of step with its lock.
+description: Model-check skill install, update (replace), remove, restore and the text-file link repair against crashes, failed steps and other people's files with TLA+ (ADR-0010). Use before merging any change to skill_sources/install.rs (commit, replace, remove, adopt_into_store, the undo structs), skill_sources/layout.rs (link_state, owned, link_skill, relink, sweep_leftovers, sweep_store, lock_state), skill_sources/lock.rs's write, skill_sources/repair.rs (find, link_stubs, sweep, symlink_over, Committed), or SkillService::restore, restore_locked, restore_entry, install, repair_links, EndRepair or repair_now, and whenever a skill is reported stuck installed, impossible to remove, or out of step with its lock.
 ---
 
 # Verify skill installs
@@ -22,8 +22,11 @@ TLC checks every order of those steps up to the bounds in the two configs:
 |---|---|---|
 | `ForeignUntouched` | An entry someone else put at a link path is never deleted or replaced. | The app deletes a person's own skill. |
 | `AppEntriesOwned` | Between operations, every entry the app made at a link path is one the ownership predicate still claims. | A skill the harness still loads that the app can no longer remove, update or restore. |
-| `FinishedOpsConsistent` | A finished install, update or restore leaves the store's content equal to the lock's and every link resolving to it; a finished remove leaves only other people's entries. | The lock (committed, in project scope) says one version while the checkout runs another, or a remove leaves the skill behind. |
-| `LeftoversSwept` | A finished operation leaves no `.tmp-` or `.old-` dirs from earlier crashes. | Disk leak; in project scope, untracked dirs inside the checkout that can get committed. |
+| `FinishedOpsConsistent` | A finished install, update or restore leaves the store's content equal to the lock's and every link resolving to it (a committed link may stay as the person left it, or a text file where Windows refused the symlink); a finished remove leaves only other people's entries. | The lock (committed, in project scope) says one version while the checkout runs another, or a remove leaves the skill behind. |
+| `LeftoversSwept` | A finished operation leaves no `.tmp-` or `.old-` dirs from earlier crashes, and a finished update or restore no stub set aside. | Disk leak; in project scope, untracked dirs inside the checkout that can get committed. |
+| `StubKept` | Between operations, a committed link path is empty only because the person or Remove deleted it, or while a crash's set-aside stub waits for the next sweep. | A committed skill vanishes from a checkout and `git status` shows it deleted. |
+| `EditsKept` | A committed stub the person edited is never replaced. | The app overwrites the person's change to a tracked file. |
+| `DeletionsKept` | A committed link the person or Remove deleted, or replaced with their own entry, is made again only by the person's own install. | A link the person deleted comes back, and `git status` changes under them. |
 | `TypeOK` | The variables stay in their domains. | None, it only guards the model. |
 
 ## Run it
@@ -101,6 +104,7 @@ git diff --stat f3de2861d23e1671af4b5c23021049bd8b4fe085 -- \
   crates/hyprlayer-core/src/skill_sources/install.rs \
   crates/hyprlayer-core/src/skill_sources/layout.rs \
   crates/hyprlayer-core/src/skill_sources/lock.rs \
+  crates/hyprlayer-core/src/skill_sources/repair.rs \
   crates/hyprlayer-core/src/runtime/skills.rs
 ```
 
@@ -120,9 +124,14 @@ gets swept, and which calls hold the scope mutex.
 | `ReplaceStart` … `ReplaceClean` | `install::replace`, install.rs:500: `sweep_leftovers`, set the store aside, tmp copy and rename, per-link `refresh_copy` (tmp copy, `mark_copy`, set aside, rename)/`set_aside`/`link_skill` (480/491), `lock::write`, `remove_any` |
 | `ReplaceUndo` (each set-aside link comes back as it was, recorded in `swapped`) | `ReplaceUndo::run`, install.rs:455 |
 | `RemoveStart` … `RemoveLock` | `install::remove`, install.rs:415 (links, store, lock; no undo) |
-| `RestoreStart` … `RestoreRelink` | `SkillService::restore_entry`, runtime/skills.rs:539: `Layout::store_matches` (layout.rs:238) → `adopt_into_store` (install.rs:615: tmp copy, set a stale store aside, rename, `remove_any`) → `Layout::relink` (layout.rs:287) |
+| `Init`'s `text` links, `committed` | a committed skill checked out with `core.symlinks=false`: its store and lock arrive with it, each link a text file the index tracks (`repair::committed`) |
+| `Damage`'s `mine`, `purged` | the person edits a committed stub, deletes a committed link, or puts their own entry there |
+| `Unaside` / `Unpurged` (every sweep) | `repair::sweep`: for each swap recorded in `<gitdir>/hyprlayer-links/`, its `.<f>.old-<id>` stub goes back only while its `.<f>.tmp-<id>` link is there and the link path is free, else is removed; then the tmp link and the record go. Called by every repair and at the start of install, update, remove and restore; nothing unrecorded is touched |
+| `RepairStart` … `RepairFails` | `repair_now` (runtime/skills.rs): `repair::sweep`, `repair::find` (an untouched committed stub of the app's exact target, no symlink on any component on the way to it or its store), then `repair::link_stubs`: per stub `symlink_over` (the swap recorded in the git dir, a tmp link beside the stub, the stub's bytes read again; Unix renames it over the stub, Windows sets the stub aside beside it, renames, removes the old one, and on a failed move renames it back, keeping the tmp link and record until it is back), Windows' refusal leaving the text file, any other error recorded and the next stub tried; never a junction, copy, index write or git child. A launch takes the mutex with `try_lock` and skips when it is held; `EndRepair` runs one when an install, update or restore ends, however it ends |
+| `RestoreStart` … `RestoreRelink`, then the repair (`repairOf = "restore"`) | `SkillService::restore`: `repair::sweep`, `sweep_store`, `sweep_leftovers`, then per entry `restore_entry`: `Layout::store_matches` → `adopt_into_store` (install.rs: tmp copy, set a stale store aside, rename, `remove_any`) → `Layout::relink`, which leaves a tracked link path that is absent or a text file (`Committed::holds`); then `repair_locked`, whose refused folders are reported `Skipped` |
+| `ReplaceLink`'s committed guard, `ReplaceClean` then the repair (`repairOf = "replace"`) | `install::replace` leaves a tracked absent or text-file link (`Committed::holds`); `SkillService::install` runs `repair_locked` after a project-scope commit |
 | atomic lock write | `lock::write`, lock.rs:83 (tmp + rename) |
-| one operation at a time | `skill_locks.lock(&key)` in `restore`/`install`/`remove`, runtime/skills.rs:518/698/719 |
+| one operation at a time | `skill_locks.lock(&key)` in `restore`/`install`/`remove`, and `skill_locks.try_lock(&key)` in `repair_links` (runtime/skills.rs) |
 
 Granularity: each action is one filesystem call (a rename, a symlink, a copy into
 a fresh tmp, a `remove_dir_all`, the lock's tmp-and-rename) or a read-only check.
@@ -134,7 +143,10 @@ separate `let _ =` call; see the next section.
 - One folder, two versions (`A`, `B`), both link targets, at most 1 crash, 1 failed
   step and 2 outside changes per behavior.
 - Left out: two link targets that share one physical dir (`link_paths` dedup);
-  text-file links in the initial state (only restore and update handle them);
+  which text files repair takes (`find`'s index, blob and path checks: here every `text` link
+  is an untouched committed stub, and every `mine` one is rejected); a text file that isn't
+  committed; an edit racing the repair's last read (a window of microseconds); a split index
+  (repair and Restore then leave every text link, with a warning);
   the junction step (it behaves like a symlink here); the copy fallback's tmp,
   marker write and rename (one step here, so no leftover of its own); a copy
   someone edited (its marker stops matching and it reads as foreign); an undo that

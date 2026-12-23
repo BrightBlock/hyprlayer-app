@@ -186,6 +186,60 @@ async fn rename_dir(from: &Path, to: &Path) {
     assert!(renamed, "could not rename {}", from.display());
 }
 
+fn on_disk(dir: &Path) -> HashMap<PathBuf, u64> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|entry| listed(entry.path()))
+        .collect()
+}
+
+fn listed(path: PathBuf) -> HashMap<PathBuf, u64> {
+    match std::fs::metadata(&path) {
+        Ok(meta) if meta.is_dir() => on_disk(&path),
+        Ok(meta) if path.extension().is_some_and(|ext| ext == "md") => {
+            HashMap::from([(path, meta.len())])
+        }
+        _ => HashMap::new(),
+    }
+}
+
+fn on_disk_as(parent: &Path, name: &str) -> HashMap<PathBuf, u64> {
+    std::fs::read_dir(parent)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().to_lowercase() == name.to_lowercase())
+        .flat_map(|entry| listed(entry.path()))
+        .collect()
+}
+
+async fn lists_as_on_disk(client: &RpcClient, parent: &Path, name: &str) -> bool {
+    let prefix = parent.join(name).to_string_lossy().to_lowercase();
+    let indexed: HashMap<PathBuf, u64> = indexed_sizes(client)
+        .await
+        .into_iter()
+        .filter(|(path, _)| {
+            let path = path.to_string_lossy().to_lowercase();
+            path == prefix || path.starts_with(&format!("{prefix}{}", std::path::MAIN_SEPARATOR))
+        })
+        .collect();
+    indexed == on_disk_as(parent, name)
+}
+
+fn link(target: &Path, at: &Path) -> bool {
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(target, at);
+    #[cfg(windows)]
+    let linked = if target.is_dir() {
+        std::os::windows::fs::symlink_dir(target, at)
+    } else {
+        std::os::windows::fs::symlink_file(target, at)
+    };
+    linked.is_ok()
+}
+
 fn is_current(sizes: &HashMap<PathBuf, u64>, path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| sizes.get(path) == Some(&m.len()))
 }
@@ -1424,6 +1478,114 @@ async fn doc_round_trip() {
         "a folder renamed to another case has its docs under the new name only",
         under_new_name && old_name_gone,
         json!({ "newName": under_new_name, "oldNameGone": old_name_gone }),
+    );
+
+    j.step("a case-only rename however it lands lists each doc once, as on disk");
+    let case_dir = race_dir.join("case");
+    let shared_dir = notes_dir
+        .parent()
+        .expect("notes has a parent")
+        .to_path_buf();
+    let targets = sandbox.root.join("link-targets");
+    let plan = |title: &str| CreateDocumentRequest {
+        project_repo_path: Some(project.clone()),
+        scope: "shared".into(),
+        doc_type: "plan".into(),
+        title: title.into(),
+        date: "2026-01-01".into(),
+        ticket: None,
+        tags: vec![],
+    };
+    write_docs_in(&case_dir.join("Pulled"));
+    std::fs::write(case_dir.join("Written.md"), note("Written", "before\n")).unwrap();
+    std::fs::write(case_dir.join("Removed.md"), note("Removed", "body\n")).unwrap();
+    write_docs_in(&targets.join("folder"));
+    std::fs::write(targets.join("doc.md"), note("Linked", "body\n")).unwrap();
+    let linked = link(&targets.join("folder"), &case_dir.join("LinkedDir"))
+        && link(&targets.join("doc.md"), &case_dir.join("Linked.md"));
+    assert!(linked || cfg!(windows), "could not make the symlinks");
+    client
+        .create_doc(plan("Planned"))
+        .await
+        .expect("create_doc planned");
+    let listed = eventually(Duration::from_secs(5), || async {
+        lists_as_on_disk(&client, &race_dir, "case").await
+            && lists_as_on_disk(&client, &shared_dir, "plans").await
+    })
+    .await;
+    assert!(listed, "the case fixtures did not get indexed");
+
+    for path in docs_in(&case_dir.join("Pulled")) {
+        std::fs::remove_file(path).unwrap();
+    }
+    let removed = eventually(Duration::from_secs(5), || async {
+        std::fs::remove_dir(case_dir.join("Pulled")).is_ok()
+    })
+    .await;
+    assert!(removed, "could not remove the folder");
+    write_docs_in(&case_dir.join("pulled"));
+    let staged = case_dir.join(".written.md.tmp");
+    std::fs::write(&staged, note("Written", "after, and longer\n")).unwrap();
+    rename_dir(&staged, &case_dir.join("written.md")).await;
+    if linked {
+        rename_dir(&case_dir.join("LinkedDir"), &case_dir.join("linkeddir")).await;
+        rename_dir(&case_dir.join("Linked.md"), &case_dir.join("linked.md")).await;
+    }
+    rename_dir(&shared_dir.join("plans"), &shared_dir.join("Plans")).await;
+    let created = client
+        .create_doc(plan("Created"))
+        .await
+        .expect("create_doc created");
+
+    let as_on_disk = |name: &'static str| {
+        let (client, case_dir) = (&client, &case_dir);
+        async move {
+            lists_as_on_disk(client, case_dir, name).await && !on_disk_as(case_dir, name).is_empty()
+        }
+    };
+    let settled = eventually(Duration::from_secs(5), || async {
+        lists_as_on_disk(&client, &race_dir, "case").await
+            && lists_as_on_disk(&client, &shared_dir, "plans").await
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let pulled = as_on_disk("pulled").await;
+    let written = as_on_disk("written.md").await;
+    let links_ok = !linked || (as_on_disk("linkeddir").await && as_on_disk("linked.md").await);
+    let plans_ok = lists_as_on_disk(&client, &shared_dir, "plans").await
+        && on_disk_as(&shared_dir, "plans").contains_key(Path::new(&created.id));
+    j.guard(
+        "a folder deleted and created again in another case, as git applies it, is listed once",
+        pulled,
+        json!({ "settled": settled, "listedOnce": pulled }),
+    );
+    j.guard(
+        "a doc saved over through another case of its name shows its new content",
+        written,
+        json!({ "current": written }),
+    );
+    j.guard(
+        "a symlinked doc or folder renamed only by case is listed once",
+        links_ok,
+        json!({ "listedOnce": links_ok }),
+    );
+    j.guard(
+        "a doc the app creates in a folder whose case changed is listed once, as on disk",
+        plans_ok,
+        json!({ "listedOnce": plans_ok }),
+    );
+    // WHY: a create in the same watcher batch would sweep missing docs and hide this one.
+    std::fs::remove_file(case_dir.join("removed.md"))
+        .or_else(|_| std::fs::remove_file(case_dir.join("Removed.md")))
+        .unwrap();
+    let deleted = eventually(Duration::from_secs(5), || async {
+        lists_as_on_disk(&client, &case_dir, "removed.md").await
+    })
+    .await;
+    j.guard(
+        "a doc deleted through another case of its name is gone",
+        deleted,
+        json!({ "gone": deleted }),
     );
 
     j.step("shutdown");

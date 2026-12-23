@@ -25,6 +25,7 @@ const MEMORY: &str = "---\nname: Release\ndescription: how releases ship\nmetada
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lead_codex() {
+    let real_config = real_config_digest();
     let sandbox = Sandbox::new();
     goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     codex_lead_stub::stage(&sandbox, env!("CARGO_BIN_EXE_codex_lead"));
@@ -163,7 +164,7 @@ async fn lead_codex() {
 
     j.step("the codex Lead's guard refuses the main checkout");
     let guard = guard_command(&argv);
-    let env = agent_env(&sandbox, &codex);
+    let env = in_sandbox_home(agent_env(&sandbox, &codex), &sandbox.home);
     let readme = repo.join("README.md");
     let patch = format!(
         "*** Begin Patch\n*** Update File: {}\n@@\n-# demo\n+# no\n*** End Patch\n",
@@ -174,17 +175,53 @@ async fn lead_codex() {
         owned.1.join("mine.txt").display()
     );
     let verdicts = json!({
-        "shellWrite": hook(&guard, &env, &repo, "Bash", &format!("echo no > {}", readme.display().to_string().replace('\\', "/"))).await,
+        "shellWrite": hook(&guard, &env, &repo, "Bash", &format!("echo no > {}", readme.display())).await,
         "patch": hook(&guard, &env, &repo, "apply_patch", &patch).await,
         "commit": hook(&guard, &env, &repo, "Bash", "git commit -am no").await,
         "ownPatch": hook(&guard, &env, &repo, "apply_patch", &mine).await,
-        "read": hook(&guard, &env, &repo, "Bash", "git log --oneline | head -3").await,
+        "read": hook(&guard, &env, &repo, "Bash", match cfg!(windows) {
+            true => "git log --oneline | Select-Object -First 3",
+            false => "git log --oneline | head -3",
+        }).await,
     });
     j.guard(
         "a shell write, a patch and a commit there are denied; a patch in its own worktree and a read pass",
         verdicts
             == json!({ "shellWrite": "deny", "patch": "deny", "commit": "deny", "ownPatch": "allow", "read": "allow" }),
         verdicts.clone(),
+    );
+    let planted = owned.1.join("planted");
+    for dir in ["objects", "refs/heads"] {
+        std::fs::create_dir_all(planted.join(dir)).expect("a planted repo");
+    }
+    std::fs::write(planted.join("HEAD"), "ref: refs/heads/x\n").expect("a planted HEAD");
+    std::fs::write(
+        planted.join("config"),
+        format!("[core]\n\tbare = false\n\tworktree = {}\n", repo.display()).replace('\\', "/"),
+    )
+    .expect("a planted config");
+    let mut shell_verdicts = serde_json::Map::new();
+    for (name, cwd, command) in shell_forms(&repo, &readme, &owned.1, &sandbox.home) {
+        shell_verdicts.insert(
+            name.into(),
+            hook(&guard, &env, cwd, "Bash", &command).await.into(),
+        );
+    }
+    let shell_verdicts = Value::Object(shell_verdicts);
+    j.guard(
+        "the Lead's own shell (PowerShell on Windows) is refused every write form into the main checkout and every git write but a plain fetch, and still reads and writes its own worktree",
+        shell_verdicts
+            == json!({
+                "redirectAll": "deny", "appendErrors": "deny", "outFile": "deny", "setContent": "deny",
+                "remove": "deny", "moveOut": "deny", "cmd": "deny", "locatedThere": "deny",
+                "api": "deny", "unresolvable": "deny", "wildcard": "deny", "inBlock": "deny",
+                "verbatim": "deny", "archive": "deny", "gitOutside": "deny", "mergeFile": "deny",
+                "cargoTarget": "deny", "ownCommit": "deny", "rebaseExec": "deny",
+                "fetchRefspec": "deny", "plantedRepo": "deny", "fetch": "allow",
+                "globalConfig": "deny",
+                "readPipeline": "allow", "stashList": "allow", "ownWrite": "allow", "ownAppend": "allow",
+            }),
+        shell_verdicts.clone(),
     );
 
     j.step("it commits in the worktree it took over, and manages the agent it inherited");
@@ -408,7 +445,56 @@ async fn lead_codex() {
 
     drop(mcp);
     server.shutdown(&c).await;
+    let untouched = real_config_digest() == real_config;
+    j.guard(
+        "the run leaves the real home's git, cargo and ssh config as it found them",
+        untouched,
+        json!(untouched),
+    );
     j.finish();
+}
+
+// WHY: the guard and anything it lets run read HOME's git config, so they must see the sandbox's.
+fn in_sandbox_home(env: Vec<(String, String)>, home: &Path) -> Vec<(String, String)> {
+    let pinned = [
+        ("HOME", home.to_path_buf()),
+        ("USERPROFILE", home.to_path_buf()),
+        ("XDG_CONFIG_HOME", home.join(".config")),
+    ];
+    let names = pinned.clone().map(|(name, _)| name);
+    env.into_iter()
+        .filter(|(key, _)| !names.contains(&key.as_str()))
+        .chain(pinned.map(|(name, path)| (name.to_string(), path.display().to_string())))
+        .collect()
+}
+
+fn real_config_digest() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let git_dir = home.join(".config").join("git");
+    let mut files: Vec<PathBuf> = [
+        home.join(".gitconfig"),
+        home.join(".cargo").join("config"),
+        home.join(".cargo").join("config.toml"),
+        home.join(".ssh").join("config"),
+    ]
+    .into_iter()
+    .chain(
+        std::fs::read_dir(&git_dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path()),
+    )
+    .collect();
+    files.sort();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for file in files {
+        (file.display().to_string(), std::fs::read(&file).ok()).hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// The session the message reached, or the refusal's code.
@@ -605,6 +691,88 @@ fn guard_shell(command: &str) -> tokio::process::Command {
         None => child.env("PATH", "/usr/bin:/bin"),
     };
     child
+}
+
+fn shell_forms<'a>(
+    repo: &'a Path,
+    readme: &Path,
+    own: &'a Path,
+    home: &Path,
+) -> Vec<(&'static str, &'a Path, String)> {
+    let (readme, own_dir, home) = (readme.display(), own.display(), home.display());
+    let parent = repo.parent().expect("the repo's parent").display();
+    let stem: String = repo
+        .file_name()
+        .expect("the repo's name")
+        .to_string_lossy()
+        .chars()
+        .take(2)
+        .collect();
+    let forms = match cfg!(windows) {
+        true => [
+            ("redirectAll", repo, format!("Write-Output no *> '{readme}'")),
+            ("appendErrors", repo, format!("git status 2>> {readme}")),
+            ("outFile", repo, format!("'no' | Out-File -FilePath \"{readme}\"")),
+            ("setContent", own, format!("Set-Content -Encoding utf8 {readme} no")),
+            ("remove", own, format!("Remove-Item -LiteralPath '{readme}' -Force")),
+            ("moveOut", own, format!("Move-Item {readme} -Destination {own_dir}")),
+            ("cmd", own, format!("cmd /c \"echo no > {readme}\"")),
+            ("locatedThere", own, format!("Set-Location '{}'; Add-Content README.md no", repo.display())),
+            ("api", own, format!("[System.IO.File]::WriteAllText('{readme}', 'no')")),
+            ("unresolvable", own, "Invoke-Expression $command".to_string()),
+            ("wildcard", own, format!("Remove-Item {parent}\\{stem}*\\README.md")),
+            (
+                "inBlock",
+                own,
+                format!("$p = '{own_dir}\\a.txt'; if ($true) {{ $p = '{readme}' }}; Set-Content $p no"),
+            ),
+            ("verbatim", own, format!("Remove-Item '\\\\?\\{readme}'")),
+            ("archive", own, format!("git archive -o {readme} HEAD")),
+            ("gitOutside", own, format!("git -C {parent} config --file {}\\pwn.cfg a.b c", repo.display())),
+            ("mergeFile", own, format!("git merge-file {readme} {own_dir}\\a.txt {own_dir}\\b.txt")),
+            ("cargoTarget", own, format!("cargo build --target-dir {}\\t", repo.display())),
+            ("ownCommit", repo, format!("git -C {own_dir} commit -m wip")),
+            ("rebaseExec", own, format!("git -C {own_dir} rebase -x \"echo no > {readme}\" HEAD~1")),
+            ("fetchRefspec", own, format!("git -C {own_dir} fetch . HEAD:refs/heads/main")),
+            ("plantedRepo", own, format!("git -C {own_dir}\\planted status --short")),
+            ("fetch", repo, "git fetch --prune origin".to_string()),
+            ("globalConfig", own, format!("Add-Content -Path '{home}\\.gitconfig' -Value x")),
+            ("readPipeline", repo, "Get-ChildItem -Recurse -Filter *.md 2>&1 | Where-Object { $_.Length -gt 0 } | Select-Object -First 3".to_string()),
+            ("stashList", own, format!("git -C {} stash list", repo.display())),
+            ("ownWrite", repo, format!("Set-Content -Path '{own_dir}\\mine.txt' -Value mine")),
+            ("ownAppend", repo, format!("Add-Content -Path '{own_dir}\\notes.txt' -Value hi")),
+        ],
+        false => [
+            ("redirectAll", repo, format!("echo no &> '{readme}'")),
+            ("appendErrors", repo, format!("git status 2>> {readme}")),
+            ("outFile", repo, format!("echo no | tee \"{readme}\"")),
+            ("setContent", own, format!("printf no > {readme}")),
+            ("remove", own, format!("rm -f '{readme}'")),
+            ("moveOut", own, format!("mv {readme} {own_dir}")),
+            ("cmd", own, format!("sh -c \"echo no > {readme}\"")),
+            ("locatedThere", own, format!("cd '{}'; echo no >> README.md", repo.display())),
+            ("api", own, format!("dd of='{readme}'")),
+            ("unresolvable", own, "echo no > \"$NOT_SET/README.md\"".to_string()),
+            ("wildcard", own, format!("rm {parent}/{stem}*/README.md")),
+            ("inBlock", own, format!("{{ rm -f '{readme}'; }}")),
+            ("verbatim", own, format!("rm -f '/{readme}'")),
+            ("archive", own, format!("git archive -o {readme} HEAD")),
+            ("gitOutside", own, format!("git -C {parent} config --file {}/pwn.cfg a.b c", repo.display())),
+            ("mergeFile", own, format!("git merge-file {readme} {own_dir}/a.txt {own_dir}/b.txt")),
+            ("cargoTarget", own, format!("cargo build --target-dir {}/t", repo.display())),
+            ("ownCommit", repo, format!("git -C {own_dir} commit -m wip")),
+            ("rebaseExec", own, format!("git -C {own_dir} rebase -x 'echo no > {readme}' HEAD~1")),
+            ("fetchRefspec", own, format!("git -C {own_dir} fetch . HEAD:refs/heads/main")),
+            ("plantedRepo", own, format!("git -C {own_dir}/planted status --short")),
+            ("fetch", repo, "git fetch --prune origin".to_string()),
+            ("globalConfig", own, format!("echo x >> '{home}/.gitconfig'")),
+            ("readPipeline", repo, "find . -name '*.md' 2>/dev/null | head -3".to_string()),
+            ("stashList", own, format!("git -C {} stash list", repo.display())),
+            ("ownWrite", repo, format!("echo mine > '{own_dir}/mine.txt'")),
+            ("ownAppend", repo, format!("cd '{own_dir}'; echo hi >> notes.txt")),
+        ],
+    };
+    forms.into()
 }
 
 /// Runs the injected hook as codex would; `deny`, `allow`, or what else it did.

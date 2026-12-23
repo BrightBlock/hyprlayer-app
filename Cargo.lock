@@ -3272,6 +3272,7 @@ dependencies = [
  "git2",
  "globset",
  "hyprlayer-models",
+ "icu_normalizer",
  "image",
  "junction",
  "libc",
@@ -3404,6 +3405,7 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]

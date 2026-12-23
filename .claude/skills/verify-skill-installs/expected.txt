@@ -3,8 +3,14 @@ PASS unix ForeignUntouched
 PASS unix AppEntriesOwned
 PASS unix FinishedOpsConsistent
 PASS unix LeftoversSwept
+PASS unix StubKept
+PASS unix EditsKept
+PASS unix DeletionsKept
 PASS windows TypeOK
 PASS windows ForeignUntouched
 PASS windows AppEntriesOwned
 PASS windows FinishedOpsConsistent
 PASS windows LeftoversSwept
+PASS windows StubKept
+PASS windows EditsKept
+PASS windows DeletionsKept

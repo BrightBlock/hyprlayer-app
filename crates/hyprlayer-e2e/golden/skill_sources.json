@@ -888,6 +888,84 @@
       "guards": [
         {
           "evidence": {
+            "appStatus": [],
+            "gitStatus": [],
+            "indexAsExpected": true,
+            "loadable": true,
+            "slashCommand": true,
+            "symlinksOff": true
+          },
+          "guard": "a new worktree's committed links are links its agents load, and git status stays clean",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "appStatus": [],
+            "gitStatus": [],
+            "loadable": true,
+            "stubs": true
+          },
+          "guard": "a stub checked out again in a live worktree is linked by Restore, and git status stays clean",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "committedLoadable": true,
+            "editedStub": true,
+            "explained": true,
+            "gitStatus": [
+              "?? .claude/skills/.committed.old-11111111-2222-4333-8444-555555555555",
+              "?? .claude/skills/.notes.old-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              "?? .claude/skills/.notes.tmp-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              "D .claude/skills/gone",
+              "M .claude/skills/edited"
+            ],
+            "goneAbsent": true,
+            "indexLocked": false,
+            "lookalikesKept": true,
+            "mineFlag": "S",
+            "mineStub": true,
+            "newlineStub": true,
+            "outcomes": {
+              "edited": "skipped",
+              "gone": "skipped",
+              "mine": "skipped",
+              "newline": "skipped"
+            },
+            "ranGit": false
+          },
+          "guard": "Restore leaves a locked skill's stray-byte blob, skip-worktree entry, deleted link, edited stub and the person's lookalike files alone, says why, and runs no git",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "appStatus": [],
+            "gitStatus": [],
+            "loadable": true,
+            "moved": true
+          },
+          "guard": "a worktree restored to another path still loads its committed links, and git status stays clean",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "gitStatus": [
+              " D .agents/skills/committed",
+              " D .claude/skills/committed",
+              "D .agents/hyprlayer/skills/committed/SKILL.md"
+            ],
+            "unlinked": true
+          },
+          "guard": "removing a relinked committed skill shows its links as deleted in git status",
+          "ok": true
+        }
+      ],
+      "step": "a committed skill link checked out without symlinks is loadable in the worktree"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "exit": 0,
             "listening": false
           },
