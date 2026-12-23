@@ -1,6 +1,6 @@
 ---
 name: verify-child-notices
-description: Model-check, with TLA+, how a spawned session child's notices come into existence for its spawner. A child's "finished its turn" notice must reach the spawner once, never for a turn the spawner cut short. A question the spawner relayed to the user (source `relay:<child>`) must close when the child's ask ends, and an ask its child exits or is cut with costs the spawner one notice. Use before merging a change to notices.rs (ChildNotices and its halt/take_halt/drop_halt, watch/unwatch, awaiting/awaited/returned/tell_turn/ChildTurn/child_gone/keep_children/line_up and Place, NoticeGuard::claim/heard_by, relay/take_relay/settle_relay/claim_ends/put_back/end_told/forget and its ends, owe_followup/owes_followup/hold_turn_end/followup_sending/settle_followup/followup_settled and its continued; spawn_worker, on_child_event, on_event, resync, notice_asks, notice_turn_end, cut_asks, ask_end, settle_relays, settled, tell_settled, withdraw_relayed_questions, relay_questions, asks_over, withdraw_dead_relays, halting, session_spawner, hearer, cut, withdraw_relays, answering), leads.rs's lead_heir, wake.rs's notify_spawner_guarded, caller_ready, deliver, claimed, forward_to, relaying or relayed, spawn.rs's send_message interrupt path, wait_session, observe or the PTY kill and interrupt, dispatch.rs's interrupt_session, kill_session or withdraw_session_relays, sessions' interrupt_marking/kill_marking/SessionActors::cut, service.rs's send_first_turn/continue_first_turn or followup.rs, or the forwarder's Control::Cut, ActorState::cut, close_turn or announce_revision (closed_turn). Also use whenever a spawner never hears a child's turn end, hears one twice, hears one it already got from wait_agent or prompt_and_wait, hears both "exited before its ask was answered" and "finished its turn" for one kill, or a relayed question stays open after the child's ask is gone.
+description: Model-check, with TLA+, how a spawned session child's notices come into existence for its spawner. A child's "finished its turn" notice must reach the spawner once, never for a turn the spawner cut short. A question the spawner relayed to the user (source `relay:<child>`) must close when the child's ask ends, and an ask its child exits or is cut with costs the spawner one notice. Use before merging a change to notices.rs (ChildNotices and its halt/take_halt/drop_halt, watch/unwatch, awaiting/awaited/returned/tell_turn/ChildTurn/child_gone/keep_children/line_up and Place, NoticeGuard::claim/heard_by, relay/take_relay/settle_relay/claim_ends/put_back/end_told/forget and its ends, owe_followup/owes_followup/hold_turn_end/followup_opened/closes_lost/settle_followup/followup_settled and its continued; spawn_worker, on_child_event, on_event, resync, notice_asks, notice_turn_end, cut_asks, ask_end, settle_relays, settled, tell_settled, withdraw_relayed_questions, relay_questions, asks_over, withdraw_dead_relays, halting, session_spawner, hearer, cut, withdraw_relays, answering), leads.rs's lead_heir, wake.rs's notify_spawner_guarded, caller_ready, deliver, claimed, forward_to, relaying or relayed, spawn.rs's send_message interrupt path, wait_session, observe or the PTY kill and interrupt, dispatch.rs's interrupt_session, kill_session or withdraw_session_relays, sessions' interrupt_marking/kill_marking/SessionActors::cut, service.rs's send_first_turn/continue_first_turn or followup.rs, or the forwarder's Control::Cut, ActorState::cut, close_turn or announce_revision (closed_turn). Also use whenever a spawner never hears a child's turn end, hears one twice, hears one it already got from wait_agent or prompt_and_wait, hears both "exited before its ask was answered" and "finished its turn" for one kill, or a relayed question stays open after the child's ask is gone.
 ---
 
 # Verify child notices
@@ -286,21 +286,32 @@ live run (`NoWaitedNotice` was added for it). All are fixed in the code. Finding
     `ship_reports_after_describe` shows on the code before the fix.
     Fixed: `send_first_turn` marks the child (`owe_followup`), the worker
     holds the first turn's end (`hold_turn_end`), and
-    `continue_first_turn` stamps the send (`followup_sending`) and settles
-    it (`followup_settled`): a sent follow-up spends the held end, and its
-    own turn's end is the one report; an unsent one tells the held end.
-    `observe` reads a child with a follow-up owed as working, and a sent
-    follow-up stays owed until a revision announced after the stamp shows
-    a turn open (`followup_opened`): the harness echoes the follow-up, and
-    so opens its turn, only after `send_app_turn` returns (`FollowupSend`,
-    then `FollowupOpen`). The model assumes what the code does with no
-    await in between: the follow-up task sees the first turn's end before
-    another turn opens, and stamps (or settles an unsent follow-up) at
-    once; its settle after a send lands before the follow-up's turn ends.
-    `Open` also keeps a turn free for the follow-up, a bound of the model.
-    A failed send that lets a newer turn's report reach the spawner first
-    leaves the held end covered by it (`superseded`), and a restart before
-    the follow-up's turn opens cuts the first turn's end (`byRestart`).
+    `continue_first_turn` settles the follow-up (`followup_settled`): a sent
+    one spends the held end, and its own turn's end is the one report; an
+    unsent one tells the held end. The first turn is told apart by order:
+    the first close the worker reads after the debt is the first turn's,
+    and a later one is told. A first fix compared the turn's opening time
+    with a `now_ms()` stamp of the send; on a fast host both fell in one
+    millisecond, so the first turn's end went out early. The model's
+    stamps were strictly ordered, so it could not show that; the model now
+    has no stamp. `observe` reads a child with a follow-up owed as working,
+    and a sent follow-up stays owed until a turn opens after the first
+    close (`followup_opened`): the harness echoes the follow-up, and so
+    opens its turn, only after `send_app_turn` returns (`FollowupSend`,
+    then `FollowupOpen`). A close before the send (a message from the
+    spawner, or the follow-up's own turn ending before the settle) passes
+    the hold: it is told and covers the held end (`superseded`), and if it
+    is cut the held end stays held. After a lag, `closes_lost` stops
+    holding, since the first close may be among the lost events: the first
+    turn's end may then come early (`blind` exempts it from
+    `NoEarlyReport`), but it is never lost. The model assumes what the code
+    does with no await in between: the follow-up task sees the first
+    turn's end before another turn opens, and settles an unsent follow-up
+    at once. `Open` also keeps a turn free for the follow-up, a bound of
+    the model. A failed send that lets a newer turn's report reach the
+    spawner first leaves the held end covered (`superseded`), and a restart
+    before the follow-up's turn opens cuts the first turn's end
+    (`byRestart`).
 
 ## Does a change touch the verified code?
 

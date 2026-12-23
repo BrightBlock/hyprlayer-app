@@ -1869,11 +1869,7 @@ impl SessionService<'_> {
         author: Option<ClientRef>,
     ) {
         let sent = match turn {
-            Some(turn) => {
-                let notices = &self.runtime.child_notices;
-                notices.followup_sending(session_id, crate::store::now_ms());
-                self.send_followup(session_id, turn, author).await
-            }
+            Some(turn) => self.send_followup(session_id, turn, author).await,
             None => false,
         };
         notices::followup_settled(self.runtime, session_id, sent).await;

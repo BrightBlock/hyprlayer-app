@@ -129,18 +129,18 @@ pub(crate) struct ChildNotices {
 type HeldEnd = (f64, f64);
 
 // WHY: ship's `/describe_pr` and codex's phase two are a second turn the server sends, so the
-// first turn's end is no report; a turn that opened before the send's stamp is the first.
+// first turn's end is no report. Turns are told apart by order, never by their ms stamps.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Continued {
-    Pending(Option<HeldEnd>),
-    Sending { at: f64, held: Option<HeldEnd> },
-    Sent(f64),
+struct Continued {
+    sent: bool,
+    first: FirstEnd,
 }
 
-#[derive(Debug, PartialEq)]
-enum Hold {
-    Tell,
-    Skip,
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum FirstEnd {
+    Unseen,
+    Seen(Option<HeldEnd>),
+    Passed(Option<HeldEnd>),
 }
 
 /// A notice's place in its child's line: each one waits for the notice raised before it, as
@@ -314,74 +314,80 @@ impl ChildNotices {
     fn drop_halt(&self, child: &str) {
         locked(&self.halted).remove(child);
         // WHY: the follow-up task settles an unsent follow-up itself, even after the child exits.
-        locked(&self.continued).retain(|of, c| of != child || !matches!(c, Continued::Sent(_)));
+        locked(&self.continued).retain(|of, c| of != child || !c.sent);
     }
 
     pub(crate) fn owe_followup(&self, child: &str) {
-        locked(&self.continued).insert(child.to_string(), Continued::Pending(None));
+        locked(&self.continued).insert(
+            child.to_string(),
+            Continued {
+                sent: false,
+                first: FirstEnd::Unseen,
+            },
+        );
     }
 
     pub(crate) fn owes_followup(&self, child: &str) -> bool {
         locked(&self.continued).contains_key(child)
     }
 
-    fn hold_turn_end(&self, child: &str, at: f64, turn: f64) -> Hold {
+    fn hold_turn_end(&self, child: &str, end: Option<HeldEnd>) -> Option<HeldEnd> {
         let mut continued = locked(&self.continued);
-        let (next, hold) = match continued.get(child).copied() {
-            None => return Hold::Tell,
-            Some(Continued::Pending(None)) => {
-                (Some(Continued::Pending(Some((at, turn)))), Hold::Skip)
+        let Some(c) = continued.get_mut(child) else {
+            return end;
+        };
+        match c.first {
+            FirstEnd::Unseen => {
+                c.first = FirstEnd::Seen(end.filter(|_| !c.sent));
+                return None;
             }
-            Some(Continued::Sending {
-                at: sent,
-                held: None,
-            }) if turn < sent => (
-                Some(Continued::Sending {
-                    at: sent,
-                    held: Some((at, turn)),
-                }),
-                Hold::Skip,
-            ),
-            Some(Continued::Sent(sent)) if turn < sent => (Some(Continued::Sent(sent)), Hold::Skip),
-            Some(Continued::Sent(_)) => (None, Hold::Tell),
-            Some(kept) => (Some(kept), Hold::Tell),
-        };
-        match next {
-            Some(next) => continued.insert(child.to_string(), next),
-            None => continued.remove(child),
-        };
-        hold
+            _ if c.sent => {
+                continued.remove(child);
+            }
+            FirstEnd::Seen(held) | FirstEnd::Passed(held) => {
+                c.first = FirstEnd::Passed(held.filter(|_| end.is_none()));
+            }
+        }
+        end
     }
 
     // WHY: a sent follow-up's turn opens only when the harness echoes it, so the child reads as
-    // working until a revision announced after the send's stamp shows a turn open.
-    fn followup_opened(&self, child: &str, announced: f64) {
+    // working until a turn opens after the first close.
+    fn followup_opened(&self, child: &str) {
         let mut continued = locked(&self.continued);
-        if matches!(continued.get(child), Some(Continued::Sent(sent)) if announced > *sent) {
+        if continued
+            .get(child)
+            .is_some_and(|c| c.sent && c.first != FirstEnd::Unseen)
+        {
             continued.remove(child);
         }
     }
 
-    pub(crate) fn followup_sending(&self, child: &str, at: f64) {
-        let mut continued = locked(&self.continued);
-        if let Some(Continued::Pending(held)) = continued.get(child).copied() {
-            continued.insert(child.to_string(), Continued::Sending { at, held });
-        }
+    // WHY: a lag may have lost the first close, so no later close is held in its place.
+    fn closes_lost(&self) {
+        locked(&self.continued)
+            .values_mut()
+            .filter(|c| c.first == FirstEnd::Unseen)
+            .for_each(|c| c.first = FirstEnd::Seen(None));
     }
 
     fn settle_followup(&self, child: &str, sent: bool) -> Option<HeldEnd> {
         let mut continued = locked(&self.continued);
-        match (continued.get(child).copied(), sent) {
-            (Some(Continued::Sending { at, .. }), true) => {
-                continued.insert(child.to_string(), Continued::Sent(at));
-                None
-            }
-            (Some(Continued::Pending(held) | Continued::Sending { held, .. }), _) => {
+        let first = continued.get(child).filter(|c| !c.sent)?.first;
+        let first = match (first, sent) {
+            (FirstEnd::Unseen, true) => FirstEnd::Unseen,
+            (FirstEnd::Seen(_), true) => FirstEnd::Seen(None),
+            (FirstEnd::Unseen, false) => {
                 continued.remove(child);
-                held
+                return None;
             }
-            _ => None,
-        }
+            (FirstEnd::Seen(held) | FirstEnd::Passed(held), _) => {
+                continued.remove(child);
+                return held.filter(|_| !sent);
+            }
+        };
+        continued.insert(child.to_string(), Continued { sent, first });
+        None
     }
 
     fn unread_settle(&self, ask: &RelayedAsk) -> bool {
@@ -697,10 +703,9 @@ async fn on_event(
         RuntimeEvent::SessionRevised {
             session_id,
             working: true,
-            at,
             ..
         } => {
-            notices.followup_opened(&session_id, at);
+            notices.followup_opened(&session_id);
             children.entry(session_id).or_default().working = true;
         }
         RuntimeEvent::PtyAgentChanged {
@@ -724,9 +729,11 @@ async fn on_event(
             // A revision that closed no turn after the worker lost the close (a lag) is no
             // turn end: resync lets a missed one go.
             let halted = rt.child_notices.take_halt(&session_id, closed_turn);
-            if let Some(turn) = closed_turn.filter(|_| ended && !halted)
-                && notices.hold_turn_end(&session_id, at, turn) == Hold::Tell
-            {
+            let told = closed_turn.map(|turn| {
+                let end = (ended && !halted).then_some((at, turn));
+                notices.hold_turn_end(&session_id, end)
+            });
+            if let Some((at, turn)) = told.flatten() {
                 notice_turn_end(rt, notices, &session_id, at, turn).await;
             }
         }
@@ -749,6 +756,7 @@ async fn resync(rt: &HyprlayerRuntime, children: &mut HashMap<String, Child>) {
     for child in rt.child_notices.relayed_children() {
         settle_relays(rt, &child).await;
     }
+    rt.child_notices.closes_lost();
     let Ok(active) = rt.sessions().list_active().await else {
         return;
     };
