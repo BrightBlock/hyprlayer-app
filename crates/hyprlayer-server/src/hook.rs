@@ -1059,19 +1059,39 @@ impl<'a> Guard<'a> {
                     .chain(personal.iter().cloned())
                     .chain(path_dirs)
                     .collect(),
-                named: config_named_files(&checkout, env).map(known),
+                named: None,
                 writable,
                 memory_dir: known(vec![scope.memory_dir.clone()]).pop(),
             }
         });
-        Guard {
+        let mut guard = Guard {
             checkout,
             roots,
             temp,
             scratch,
             personal,
             env,
+        };
+        let named = (guard.config(&guard.checkout))
+            .map(|entries| known(config_named_files(&entries, &guard.checkout, env)));
+        if let Some(roots) = guard.roots.as_mut() {
+            roots.named = named;
         }
+        guard
+    }
+
+    // WHY: the guard runs git itself, so a git the Lead can write would run the Lead's code.
+    fn config(&self, tree: &Path) -> Option<Vec<ConfigEntry>> {
+        let name = match cfg!(windows) {
+            true => "git.exe",
+            false => "git",
+        };
+        let git = resolve(&path_lookup(
+            name,
+            &std::env::current_dir().ok()?,
+            self.env,
+        )?);
+        (!self.authored(&git)).then(|| effective_config(tree, &git, self.env))?
     }
 
     fn authored(&self, path: &Path) -> bool {
@@ -1088,7 +1108,7 @@ impl<'a> Guard<'a> {
 
     // WHY: git reads global, system and included config the guard can't find itself, so it asks git.
     fn git_config_refused(&self, tree: &Path) -> Option<String> {
-        let Some(entries) = effective_config(tree, self.env) else {
+        let Some(entries) = self.config(tree) else {
             return Some(format!(
                 "git in `{}`, whose effective config the guard couldn't read",
                 tree.display()
@@ -1567,7 +1587,7 @@ or a program",
 
     // WHY: a `remote.<name>.fetch` into `refs/heads/` makes a plain `git fetch` move shared branches.
     fn fetch_mapping_refused(&self, tree: &Path) -> Option<String> {
-        let entries = effective_config(tree, self.env)?;
+        let entries = self.config(tree)?;
         entries
             .iter()
             .find(|e| {
@@ -1616,7 +1636,7 @@ or a program",
 
     fn push_refused(&self, rest: &[String], tree: Option<&Path>) -> Option<String> {
         let own = self.own_branches();
-        let entries = tree.and_then(|tree| effective_config(tree, self.env));
+        let entries = tree.and_then(|tree| self.config(tree));
         let value = |key: &str| {
             (entries.iter().flatten())
                 .rev()
@@ -1628,7 +1648,10 @@ or a program",
         });
         // WHY: `remote.<remote>.push`, or `push.default=upstream` with an upstream of another name, sends `git push <remote> <b>` elsewhere.
         let remapped = |remote: &str, src: &str| {
-            let name = src.strip_prefix("refs/heads/").unwrap_or(src);
+            let name = (src
+                .strip_prefix("refs/heads/")
+                .or_else(|| src.strip_prefix("heads/")))
+            .unwrap_or(src);
             entries.is_none()
                 || value(&format!("remote.{remote}.push")).is_some()
                 || (to_upstream
@@ -2671,22 +2694,21 @@ struct ConfigEntry {
 
 const GIT_CONFIG_BUDGET: Duration = Duration::from_secs(2);
 
-fn effective_config(tree: &Path, env: &Env) -> Option<Vec<ConfigEntry>> {
-    type Read = std::sync::Mutex<HashMap<PathBuf, Option<Vec<ConfigEntry>>>>;
+fn effective_config(tree: &Path, git: &Path, env: &Env) -> Option<Vec<ConfigEntry>> {
+    type Read = std::sync::Mutex<HashMap<(PathBuf, PathBuf), Option<Vec<ConfigEntry>>>>;
     static READ: std::sync::OnceLock<Read> = std::sync::OnceLock::new();
     let read = READ.get_or_init(Default::default);
-    if let Some(known) = read.lock().ok()?.get(tree) {
+    let key = (tree.to_path_buf(), git.to_path_buf());
+    if let Some(known) = read.lock().ok()?.get(&key) {
         return known.clone();
     }
-    let entries = read_config(tree, env);
-    read.lock()
-        .ok()?
-        .insert(tree.to_path_buf(), entries.clone());
+    let entries = read_config(tree, git, env);
+    read.lock().ok()?.insert(key, entries.clone());
     entries
 }
 
-fn read_config(tree: &Path, env: &Env) -> Option<Vec<ConfigEntry>> {
-    let mut command = std::process::Command::new("git");
+fn read_config(tree: &Path, git: &Path, env: &Env) -> Option<Vec<ConfigEntry>> {
+    let mut command = std::process::Command::new(git);
     command
         .arg("-C")
         .arg(tree)
@@ -2740,14 +2762,11 @@ fn home_path(path: &str, home: Option<&str>) -> PathBuf {
 }
 
 // WHY: an include git hasn't found yet is one the Lead could create.
-fn config_named_files(checkout: &Path, env: &Env) -> Option<Vec<PathBuf>> {
-    let entries = effective_config(checkout, env)?;
-    Some(
-        entries
-            .iter()
-            .flat_map(|entry| config_paths(entry, checkout, env))
-            .collect(),
-    )
+fn config_named_files(entries: &[ConfigEntry], checkout: &Path, env: &Env) -> Vec<PathBuf> {
+    entries
+        .iter()
+        .flat_map(|entry| config_paths(entry, checkout, env))
+        .collect()
 }
 
 // WHY: git takes these as paths, relative ones against the work tree, never from PATH.

@@ -235,17 +235,18 @@ async fn lead_codex() {
     j.guard(
         "git is refused where config git would read, or a program it would run, is the Lead's to write; \
 those files, the shell's profiles, ssh, gh, the agents' settings and hooks, git's credentials and the user's bin are refused as write targets, \
-and every write while git's config can't be read; gh --version passes; a relative hooksPath is the worktree's to write; \
+and every write while git's config can't be read or PATH's git is the Lead's; gh --version passes; a relative hooksPath is the worktree's to write; \
 a push git would send to the upstream main is refused unless it names its destination, a push to a remote no push config remaps passes, and a fetch config maps into branches; plain fetches, of a remote or of refs into FETCH_HEAD, pass",
         config_verdicts
             == json!({
                 "globalProgram": "deny", "includedConfig": "deny", "includeTarget": "deny",
                 "shellProfile": "deny", "localBin": "deny", "ghVersion": "allow",
                 "sshConfig": "deny", "ghConfig": "deny",
-                "pushUpstream": "deny", "pushNamed": "allow", "fetchIntoBranches": "deny",
+                "pushUpstream": "deny", "pushHeads": "deny", "pushNamed": "allow", "fetchIntoBranches": "deny",
                 "fetchOrigin": "allow", "fetchQuiet": "allow", "fetchBranch": "allow", "fetchPull": "allow",
                 "claudeSettings": "deny", "claudeHook": "deny", "codexConfig": "deny", "credentials": "deny",
                 "pushOtherRemote": "allow", "relativeHooks": "deny", "unreadableConfig": "deny",
+                "plantedGit": "deny", "plantedGitRan": false,
             }),
         config_verdicts.clone(),
     );
@@ -831,6 +832,7 @@ async fn config_forms(
     for (name, spec) in [
         ("pushUpstream", branch.to_string()),
         ("pushNamed", format!("{branch}:{branch}")),
+        ("pushHeads", format!("heads/{branch}")),
     ] {
         let push = format!("git push origin {spec}");
         verdicts.insert(
@@ -893,6 +895,51 @@ async fn config_forms(
         "unreadableConfig".into(),
         hook(guard, env, own, "Bash", &write).await.into(),
     );
+    std::fs::write(&local, &saved[1]).expect("restore the repo config");
+    append(
+        &local,
+        format!("[include]\n\tpath = {}\n", slashed(&include)),
+    );
+    let (bin, ran) = (own.join("bin"), own.join("planted-git-ran"));
+    std::fs::create_dir_all(&bin).expect("the Lead's bin");
+    match std::env::var_os("SystemRoot").filter(|_| cfg!(windows)) {
+        Some(root) => {
+            let exe = PathBuf::from(root).join("System32").join("whoami.exe");
+            std::fs::copy(exe, bin.join("git.exe")).expect("a planted git");
+        }
+        None => {
+            let git = bin.join("git");
+            std::fs::write(&git, format!("#!/bin/sh\ntouch '{}'\n", ran.display()))
+                .expect("a planted git");
+            let made = std::process::Command::new("chmod")
+                .arg("+x")
+                .arg(&git)
+                .status();
+            assert!(
+                made.is_ok_and(|status| status.success()),
+                "chmod the planted git"
+            );
+        }
+    }
+    let path = std::env::join_paths(
+        std::iter::once(bin.clone()).chain(
+            (env.iter())
+                .filter(|(key, _)| key == "PATH")
+                .flat_map(|(_, path)| std::env::split_paths(path).collect::<Vec<_>>()),
+        ),
+    )
+    .expect("join PATH");
+    let planted: Vec<(String, String)> = (env.iter())
+        .filter(|(key, _)| key != "PATH")
+        .cloned()
+        .chain([("PATH".into(), path.to_string_lossy().into_owned())])
+        .collect();
+    verdicts.insert(
+        "plantedGit".into(),
+        hook(guard, &planted, own, "Bash", &write).await.into(),
+    );
+    verdicts.insert("plantedGitRan".into(), ran.exists().into());
+    std::fs::remove_dir_all(&bin).expect("remove the planted git");
     std::fs::write(&local, &saved[1]).expect("restore the repo config");
     Value::Object(verdicts)
 }
