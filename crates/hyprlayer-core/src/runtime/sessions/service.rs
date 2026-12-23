@@ -26,7 +26,7 @@ use crate::pipeline::{self, Stage};
 use crate::process::binaries::{BinaryKind, parse_semver};
 use crate::review::sidecar;
 use crate::runtime::HyprlayerRuntime;
-use crate::runtime::agent_control::{AgentIdentity, TokenGuard, inject};
+use crate::runtime::agent_control::{AgentIdentity, TokenGuard, inject, notices};
 use crate::runtime::doc_status;
 use crate::runtime::lead_dirs;
 use crate::skills;
@@ -1857,12 +1857,26 @@ impl SessionService<'_> {
         else {
             return Ok(());
         };
-        if let Some(turn) =
-            followup::await_followup(&session_id, driver.as_ref(), &mut rx, followup).await
-        {
-            self.send_followup(&session_id, turn, author).await;
-        }
+        let turn = followup::await_followup(&session_id, driver.as_ref(), &mut rx, followup).await;
+        self.continue_first_turn(&session_id, turn, author).await;
         Ok(())
+    }
+
+    async fn continue_first_turn(
+        &self,
+        session_id: &str,
+        turn: Option<FollowupTurn>,
+        author: Option<ClientRef>,
+    ) {
+        let sent = match turn {
+            Some(turn) => {
+                let notices = &self.runtime.child_notices;
+                notices.followup_sending(session_id, crate::store::now_ms());
+                self.send_followup(session_id, turn, author).await
+            }
+            None => false,
+        };
+        notices::followup_settled(self.runtime, session_id, sent).await;
     }
 
     /// A prepared start whose client left before asking for the launch.
@@ -1897,15 +1911,12 @@ impl SessionService<'_> {
         };
         let runtime = self.runtime.handle.clone();
         tokio::spawn(async move {
-            let Some(turn) =
-                followup::await_followup(&session.id, driver.as_ref(), &mut rx, followup).await
-            else {
-                return;
-            };
+            let turn =
+                followup::await_followup(&session.id, driver.as_ref(), &mut rx, followup).await;
             if let Some(runtime) = runtime.upgrade() {
                 runtime
                     .sessions()
-                    .send_followup(&session.id, turn, author)
+                    .continue_first_turn(&session.id, turn, author)
                     .await;
             }
         });
@@ -1941,6 +1952,9 @@ impl SessionService<'_> {
             let nonce = self
                 .reserve_turn(&session_id, Some(&client_message_id), &ctx, replay)
                 .await?;
+            if followup.is_some() {
+                self.runtime.child_notices.owe_followup(&session_id);
+            }
             if matches!(followup, Some(Followup::CodexExecute(_))) {
                 driver.set_collab_mode(Some(CollabMode::Plan));
             }
@@ -1957,7 +1971,10 @@ impl SessionService<'_> {
                 nonce.as_deref().or(Some(&client_message_id)),
             )
         };
-        first_send?;
+        if let Err(e) = first_send {
+            notices::followup_settled(self.runtime, &session_id, false).await;
+            return Err(e);
+        }
         Ok(turns.zip(followup))
     }
 
@@ -2013,7 +2030,12 @@ impl SessionService<'_> {
         }
     }
 
-    async fn send_followup(&self, session_id: &str, turn: FollowupTurn, author: Option<ClientRef>) {
+    async fn send_followup(
+        &self,
+        session_id: &str,
+        turn: FollowupTurn,
+        author: Option<ClientRef>,
+    ) -> bool {
         let sent = self
             .send_app_turn(
                 session_id,
@@ -2026,9 +2048,10 @@ impl SessionService<'_> {
                 },
             )
             .await;
-        if let Err(e) = sent {
+        if let Err(e) = &sent {
             tracing::warn!("session {session_id}: the follow-up was not sent: {e}");
         }
+        sent.is_ok()
     }
 
     /// A client's relaunch; only it records the mode asked for, so a server-started one never rewrites it.

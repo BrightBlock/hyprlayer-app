@@ -123,6 +123,24 @@ pub(crate) struct ChildNotices {
     watched: Mutex<HashMap<String, String>>,
     /// Each child's newest notice, which closes once it is sent or dropped.
     lines: Mutex<HashMap<String, oneshot::Receiver<()>>>,
+    continued: Mutex<HashMap<String, Continued>>,
+}
+
+type HeldEnd = (f64, f64);
+
+// WHY: ship's `/describe_pr` and codex's phase two are a second turn the server sends, so the
+// first turn's end is no report; a turn that opened before the send's stamp is the first.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Continued {
+    Pending(Option<HeldEnd>),
+    Sending { at: f64, held: Option<HeldEnd> },
+    Sent(f64),
+}
+
+#[derive(Debug, PartialEq)]
+enum Hold {
+    Tell,
+    Skip,
 }
 
 /// A notice's place in its child's line: each one waits for the notice raised before it, as
@@ -295,6 +313,75 @@ impl ChildNotices {
 
     fn drop_halt(&self, child: &str) {
         locked(&self.halted).remove(child);
+        // WHY: the follow-up task settles an unsent follow-up itself, even after the child exits.
+        locked(&self.continued).retain(|of, c| of != child || !matches!(c, Continued::Sent(_)));
+    }
+
+    pub(crate) fn owe_followup(&self, child: &str) {
+        locked(&self.continued).insert(child.to_string(), Continued::Pending(None));
+    }
+
+    pub(crate) fn owes_followup(&self, child: &str) -> bool {
+        locked(&self.continued).contains_key(child)
+    }
+
+    fn hold_turn_end(&self, child: &str, at: f64, turn: f64) -> Hold {
+        let mut continued = locked(&self.continued);
+        let (next, hold) = match continued.get(child).copied() {
+            None => return Hold::Tell,
+            Some(Continued::Pending(None)) => {
+                (Some(Continued::Pending(Some((at, turn)))), Hold::Skip)
+            }
+            Some(Continued::Sending {
+                at: sent,
+                held: None,
+            }) if turn < sent => (
+                Some(Continued::Sending {
+                    at: sent,
+                    held: Some((at, turn)),
+                }),
+                Hold::Skip,
+            ),
+            Some(Continued::Sent(sent)) if turn < sent => (Some(Continued::Sent(sent)), Hold::Skip),
+            Some(Continued::Sent(_)) => (None, Hold::Tell),
+            Some(kept) => (Some(kept), Hold::Tell),
+        };
+        match next {
+            Some(next) => continued.insert(child.to_string(), next),
+            None => continued.remove(child),
+        };
+        hold
+    }
+
+    // WHY: a sent follow-up's turn opens only when the harness echoes it, so the child reads as
+    // working until a revision announced after the send's stamp shows a turn open.
+    fn followup_opened(&self, child: &str, announced: f64) {
+        let mut continued = locked(&self.continued);
+        if matches!(continued.get(child), Some(Continued::Sent(sent)) if announced > *sent) {
+            continued.remove(child);
+        }
+    }
+
+    pub(crate) fn followup_sending(&self, child: &str, at: f64) {
+        let mut continued = locked(&self.continued);
+        if let Some(Continued::Pending(held)) = continued.get(child).copied() {
+            continued.insert(child.to_string(), Continued::Sending { at, held });
+        }
+    }
+
+    fn settle_followup(&self, child: &str, sent: bool) -> Option<HeldEnd> {
+        let mut continued = locked(&self.continued);
+        match (continued.get(child).copied(), sent) {
+            (Some(Continued::Sending { at, .. }), true) => {
+                continued.insert(child.to_string(), Continued::Sent(at));
+                None
+            }
+            (Some(Continued::Pending(held) | Continued::Sending { held, .. }), _) => {
+                continued.remove(child);
+                held
+            }
+            _ => None,
+        }
     }
 
     fn unread_settle(&self, ask: &RelayedAsk) -> bool {
@@ -610,8 +697,12 @@ async fn on_event(
         RuntimeEvent::SessionRevised {
             session_id,
             working: true,
+            at,
             ..
-        } => children.entry(session_id).or_default().working = true,
+        } => {
+            notices.followup_opened(&session_id, at);
+            children.entry(session_id).or_default().working = true;
+        }
         RuntimeEvent::PtyAgentChanged {
             terminal_id,
             state: PtyAgentState::Exited,
@@ -633,7 +724,9 @@ async fn on_event(
             // A revision that closed no turn after the worker lost the close (a lag) is no
             // turn end: resync lets a missed one go.
             let halted = rt.child_notices.take_halt(&session_id, closed_turn);
-            if let Some(turn) = closed_turn.filter(|_| ended && !halted) {
+            if let Some(turn) = closed_turn.filter(|_| ended && !halted)
+                && notices.hold_turn_end(&session_id, at, turn) == Hold::Tell
+            {
                 notice_turn_end(rt, notices, &session_id, at, turn).await;
             }
         }
@@ -700,6 +793,13 @@ async fn notice_asks(rt: &HyprlayerRuntime, children: &mut HashMap<String, Child
             Some(guard),
             Some(rt.child_notices.line_up(id)),
         );
+    }
+}
+
+pub(crate) async fn followup_settled(rt: &HyprlayerRuntime, child: &str, sent: bool) {
+    let notices = &rt.child_notices;
+    if let Some((at, turn)) = notices.settle_followup(child, sent) {
+        notice_turn_end(rt, notices, child, at, turn).await;
     }
 }
 

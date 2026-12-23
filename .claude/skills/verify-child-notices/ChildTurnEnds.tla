@@ -5,7 +5,9 @@
 (* take_halt, the halt mark the actor sets as it cuts the spawner's kill or        *)
 (* interrupt (forwarder.rs ActorState::cut, through AgentControlService::cut), the *)
 (* spawner's waits (awaiting / awaited), a broadcast lag and its resync, and a     *)
-(* server restart. Delivery stops at the guard check (`SessionIdle`);              *)
+(* server restart, and the follow-up the server sends after a stage's first turn  *)
+(* (ship's /describe_pr: service.rs continue_first_turn, ChildNotices.continued).  *)
+(* Delivery stops at the guard check (`SessionIdle`);              *)
 (* LeadNotices.tla in verify-native-chat covers what happens to a held row after *)
 (* that.                                                                           *)
 (* One child, one spawner, and an ancestor of the spawner (the Lead) that may      *)
@@ -24,8 +26,11 @@ CONSTANTS
                 \* after is_idle, for any caller; take_halt matched by time)
   OldGrace,     \* TRUE: the code before finding 4's fix, a broken variant (a wait's grace
                 \* covered any turn end, not just the ones it handed)
-  OldExpiry     \* TRUE: the code before finding 14's fix, a broken variant (what a wait handed
+  OldExpiry,    \* TRUE: the code before finding 14's fix, a broken variant (what a wait handed
                 \* was forgotten after WAIT_GRACE, before a queued notice was delivered)
+  Followup,     \* TRUE: the child's stage owes a follow-up after its first turn (ship)
+  OldFollowup   \* TRUE: the code before finding 15's fix, a broken variant (the first turn's
+                \* end was told, and a wait returned, before the follow-up ran)
 
 Turns == 1..MaxTurns
 Max(a, b) == IF a >= b THEN a ELSE b
@@ -56,13 +61,25 @@ VARIABLES
   handed,      \* turns ended before a wait returned the child idle (it handed the spawner its state)
   lagged,      \* turns with an event the worker lost to a lag
   byRestart,   \* turns a restart ended, or whose event or notice a restart lost
+  cont,        \* ChildNotices.continued for the child: k "none", "pending", "sending" or
+               \* "sent"; at, the next turn when the send was stamped; held, a held turn end
+  fpc,         \* the follow-up task: "wait", "send", "settle", "fail", "done"
+  continued,   \* turns the follow-up continued: their report is the follow-up turn's
+  fturn,       \* the follow-up's turn, or 0
+  fq,          \* the follow-up is handed to the harness, its turn not yet open (no echo yet)
+  earlyWait,   \* a wait returned the child idle with its first turn's reply as its latest
+  superseded,  \* held first turn ends of a failed follow-up told after a newer turn end reached
+               \* the spawner, whose guard then drops them as covered
   halts, waits, idles, lags, restarts
 
 vars == <<clock, working, live, turn, interrupt, q, halted, wch, hpc, hkind, hwho,
           wlive, grace, pending, heard, late, ended, cut, claimed, handed, lagged,
-          byRestart, halts, waits, idles, lags, restarts>>
+          byRestart, cont, fpc, continued, fturn, earlyWait, fq, superseded, halts, waits, idles, lags, restarts>>
 
-ghosts == <<heard, late, ended, cut, claimed, handed, lagged, byRestart>>
+ghosts == <<heard, late, ended, cut, claimed, handed, lagged, byRestart, cont, fpc, continued,
+            fturn, earlyWait, fq, superseded>>
+
+NoCont == [k |-> "none", at |-> 0, stamp |-> 0, held |-> 0]
 
 \* SessionRevised: `c` is closed_turn, the turn this revision closed (handle_event_inner reads
 \* turn_started_at before close_turn), or None.
@@ -81,12 +98,19 @@ Init ==
   /\ wlive = FALSE /\ grace = 0 /\ pending = {}
   /\ heard = [t \in Turns |-> 0] /\ late = {} /\ ended = {} /\ cut = {} /\ claimed = {}
   /\ handed = {} /\ lagged = {} /\ byRestart = {}
+  \* send_first_turn's owe_followup runs before the first turn is sent.
+  /\ cont = IF Followup THEN [NoCont EXCEPT !.k = "pending"] ELSE NoCont
+  /\ fpc = IF Followup THEN "wait" ELSE "done"
+  /\ continued = {} /\ fturn = 0 /\ earlyWait = FALSE /\ superseded = {} /\ fq = FALSE
   /\ halts = 0 /\ waits = 0 /\ idles = 0 /\ lags = 0 /\ restarts = 0
 
 \* The actor opens a turn for a message (the person's, the spawner's, a queued one) and
 \* announce_revision broadcasts SessionRevised { working: true, at: now_ms() }.
+\* await_followup reads the first turn's TurnDone before another turn opens (FollowupSees).
 Open ==
-  /\ live /\ ~working /\ turn < MaxTurns
+  /\ live /\ ~working /\ turn < MaxTurns /\ ~(fpc = "wait" /\ 1 \in ended)
+  \* A bound of the model, not the code: the follow-up keeps a turn for itself.
+  /\ (fpc /= "send" /\ ~fq) \/ turn + 1 < MaxTurns
   /\ working' = TRUE /\ turn' = turn + 1
   /\ q' = Append(q, Rev(TRUE, turn + 1, None)) /\ clock' = clock + 1
 
@@ -100,12 +124,15 @@ StartTurn ==
 \* The actor answers rev_state only between events, so this is one step to is_idle.
 EndTurn ==
   /\ live /\ working
+  \* followup_settled runs as send_followup returns, long before the follow-up's turn ends.
+  /\ ~(fpc = "settle" /\ turn = fturn /\ fturn /= 0)
   /\ working' = FALSE /\ interrupt' = "none"
   /\ q' = Append(q, Rev(FALSE, turn, turn)) /\ clock' = clock + 1
   /\ ended' = ended \cup {turn}
   /\ cut' = IF interrupt = "spawner" THEN cut \cup {turn} ELSE cut
   /\ UNCHANGED <<live, turn, halted, wch, hpc, hkind, hwho, wlive, grace, pending,
-                 heard, late, claimed, handed, lagged, byRestart, halts, waits, idles, lags, restarts>>
+                 heard, late, claimed, handed, lagged, byRestart, cont, fpc, continued, fturn, earlyWait, fq, superseded, halts, waits,
+                 idles, lags, restarts>>
 
 \* A commit while idle still announces a revision, with working: false.
 IdleCommit ==
@@ -126,8 +153,8 @@ HaltBegin(who, kind) ==
   /\ hpc' = IF working /\ Old THEN "stamp" ELSE "act"
   /\ claimed' = IF working /\ who = "spawner" THEN claimed \cup {turn} ELSE claimed
   /\ UNCHANGED <<clock, working, live, turn, interrupt, q, halted, wch, wlive, grace,
-                 pending, heard, late, ended, cut, handed, lagged, byRestart, waits, idles, lags,
-                 restarts>>
+                 pending, heard, late, ended, cut, handed, lagged, byRestart, cont, fpc, continued, fturn, earlyWait, fq, superseded,
+                 waits, idles, lags, restarts>>
 
 \* Old: ChildNotices::halt stamped now_ms() after is_idle returned.
 HaltStamp ==
@@ -162,7 +189,7 @@ HaltAct ==
             /\ ended' = IF working THEN ended \cup {turn} ELSE ended
             /\ cut' = IF working /\ hwho = "spawner" THEN cut \cup {turn} ELSE cut
   /\ UNCHANGED <<turn, wch, hkind, hwho, wlive, grace, pending, heard, late,
-                 handed, lagged, byRestart, halts, waits, idles, lags, restarts>>
+                 handed, lagged, byRestart, cont, fpc, continued, fturn, earlyWait, fq, superseded, halts, waits, idles, lags, restarts>>
 
 \* message_session polls is_idle until the interrupted turn settles.
 HaltSettle ==
@@ -190,13 +217,17 @@ WaitStart ==
 
 \* Only a wait that saw the child idle hands its caller the turn's end (Awaiting::returned);
 \* it returns the latest reply, so it stands for every turn end before it.
+\* observe reads a child whose follow-up is owed (owes_followup) as working. OldFollowup: idle.
 WaitReturn ==
-  /\ wlive /\ ~working
+  /\ wlive /\ ~working /\ (OldFollowup \/ cont.k = "none")
   /\ wlive' = FALSE /\ grace' = Max(grace, turn)
   /\ handed' = handed \cup ended
+  \* It returns the latest turn's reply: early when that is the first turn's. A wait on a dead
+  \* child returns it exited.
+  /\ earlyWait' = (earlyWait \/ (Followup /\ live /\ turn = 1 /\ 1 \in ended))
   /\ UNCHANGED <<clock, working, live, turn, interrupt, q, halted, wch, hpc, hkind, hwho,
-                  pending, heard, late, ended, cut, claimed, lagged, byRestart, halts, waits,
-                 idles, lags, restarts>>
+                  pending, heard, late, ended, cut, claimed, lagged, byRestart, cont, fpc,
+                 continued, fturn, superseded, fq, halts, waits, idles, lags, restarts>>
 
 \* OldExpiry: WAIT_GRACE passes and awaited() prunes the entry. The code keeps it.
 GraceEnds ==
@@ -213,26 +244,102 @@ TakeHalt(e) ==
   THEN IF Cuts(e) THEN None ELSE halted
   ELSE IF e.c /= None /\ halted /= None /\ halted <= e.c THEN None ELSE halted
 
-\* spawn_worker's loop: one event through on_event. A turn end it does not cut goes to
-\* notice_turn_end, which skips it while the spawner awaits the child. A turn end is a
-\* working: false revision of a child it saw working that closed a turn (Old: any).
+\* ChildNotices::hold_turn_end for the end of turn t: the first turn's end waits for the
+\* follow-up (held), or is skipped once the follow-up is sent. A turn is told apart from the
+\* follow-up's by opening before the send's stamp. OldFollowup: every end is told.
+Hold(t) ==
+  CASE OldFollowup \/ cont.k = "none" -> [tell |-> TRUE, c |-> cont]
+    [] cont.k = "pending" /\ cont.held = 0 -> [tell |-> FALSE, c |-> [cont EXCEPT !.held = t]]
+    [] cont.k = "sending" /\ cont.held = 0 /\ t < cont.at ->
+         [tell |-> FALSE, c |-> [cont EXCEPT !.held = t]]
+    [] cont.k = "sent" /\ t < cont.at -> [tell |-> FALSE, c |-> cont]
+    [] cont.k = "sent" -> [tell |-> TRUE, c |-> NoCont]
+    [] OTHER -> [tell |-> TRUE, c |-> cont]
+
+\* spawn_worker's loop: one event through on_event. A turn end it does not cut goes through
+\* hold_turn_end to notice_turn_end, which skips it while the spawner awaits the child. A turn
+\* end is a working: false revision of a child it saw working that closed a turn (Old: any).
 WorkerStep ==
   /\ q /= <<>>
   /\ LET e == Head(q) IN
      /\ q' = Tail(q)
      /\ CASE e.k = "exit" ->
-               \* SessionLifecycle Killed: drop_halt, children.remove
+               \* SessionLifecycle Killed: drop_halt (which keeps an unsettled follow-up),
+               \* children.remove
                /\ halted' = None /\ wch' = "none" /\ UNCHANGED pending
+               /\ cont' = IF cont.k = "sent" THEN NoCont ELSE cont
           [] e.w ->
+               \* followup_opened: a turn open announced after the send's stamp.
                /\ wch' = "working" /\ UNCHANGED <<halted, pending>>
+               /\ cont' = IF ~OldFollowup /\ cont.k = "sent" /\ e.at > cont.stamp
+                          THEN NoCont ELSE cont
           [] OTHER ->
-               LET was == wch = "working" IN
+               LET was == wch = "working"
+                   ends == was /\ (Old \/ e.c /= None) /\ ~Cuts(e) /\ e.t > 0
+                   h == Hold(e.t) IN
                /\ wch' = IF wch = "none" THEN "none" ELSE "idle"
                /\ halted' = TakeHalt(e)
-               /\ pending' = IF was /\ (Old \/ e.c /= None) /\ ~Cuts(e) /\ ~Awaited(e.t) /\ e.t > 0
+               /\ cont' = IF ends THEN h.c ELSE cont
+               /\ pending' = IF ends /\ h.tell /\ ~Awaited(e.t)
                              THEN pending \cup {e.t} ELSE pending
   /\ UNCHANGED <<clock, working, live, turn, interrupt, hpc, hkind, hwho, wlive,
-                 grace, ghosts, halts, waits, idles, lags, restarts>>
+                 grace, heard, late, ended, cut, claimed, handed, lagged, byRestart, fpc,
+                 continued, fturn, earlyWait, fq, superseded, halts, waits, idles, lags, restarts>>
+
+\* await_followup reads the first turn's TurnDone (or the exit) on its own receiver, and
+\* continue_first_turn stamps followup_sending at once: no other turn has opened yet. A first
+\* turn that did not complete (a cut, an error) or a lagged receiver sends nothing.
+FollowupSees ==
+  /\ fpc = "wait"
+  /\ \/ /\ 1 \in ended /\ turn = 1 /\ live /\ 1 \notin cut
+        /\ fpc' = "send" /\ clock' = clock + 1
+        /\ cont' = IF cont.k = "pending"
+                   THEN [cont EXCEPT !.k = "sending", !.at = 2, !.stamp = clock + 1] ELSE cont
+        /\ UNCHANGED pending
+     \/ /\ (1 \in ended /\ turn = 1) \/ ~live
+        \* No send: followup_settled(false) runs at once, telling the first turn's end if held.
+        /\ fpc' = "done" /\ cont' = NoCont /\ UNCHANGED clock
+        /\ pending' = IF cont.held /= 0 /\ ~Awaited(cont.held)
+                      THEN pending \cup {cont.held} ELSE pending
+  /\ UNCHANGED <<working, live, turn, interrupt, q, halted, wch, hpc, hkind, hwho,
+                 wlive, grace, heard, late, ended, cut, claimed, handed, lagged,
+                 byRestart, continued, fturn, earlyWait, fq, superseded, halts, waits, idles, lags, restarts>>
+
+\* send_followup hands the follow-up to a live harness, or fails on a dead one.
+FollowupSend ==
+  /\ fpc = "send"
+  /\ \/ /\ live /\ fpc' = "settle" /\ fq' = TRUE /\ continued' = {1}
+     \/ /\ ~live /\ fpc' = "fail" /\ UNCHANGED <<fq, continued>>
+  /\ UNCHANGED <<clock, working, live, turn, interrupt, q, halted, wch, hpc, hkind, hwho, wlive,
+                 grace, pending, heard, late, ended, cut, claimed, handed, lagged, byRestart, cont,
+                 fturn, earlyWait, superseded, halts, waits, idles, lags, restarts>>
+
+\* The harness echoes it (or a queued turn opens first): the actor opens the follow-up's turn.
+FollowupOpen ==
+  /\ fq /\ live /\ ~working /\ turn < MaxTurns /\ hpc /= "send"
+  /\ working' = TRUE /\ turn' = turn + 1
+  /\ q' = Append(q, Rev(TRUE, turn + 1, None)) /\ clock' = clock + 1
+  /\ fq' = FALSE /\ fturn' = turn + 1
+  /\ UNCHANGED <<live, interrupt, halted, wch, hpc, hkind, hwho, wlive, grace, pending, heard,
+                 late, ended, cut, claimed, handed, lagged, byRestart, cont, fpc, continued,
+                 earlyWait, superseded, halts, waits, idles, lags, restarts>>
+
+\* followup_settled(sent): a sent follow-up's first turn end is spent, or skipped when it comes;
+\* an unsent one's held end goes to notice_turn_end.
+FollowupSettle ==
+  /\ fpc \in {"settle", "fail"}
+  /\ LET sent == fpc = "settle"
+         held == IF cont.k \in {"pending", "sending"} THEN cont.held ELSE 0 IN
+     /\ cont' = IF sent /\ cont.k = "sending"
+                THEN [cont EXCEPT !.k = "sent", !.held = 0]
+                ELSE IF cont.k \in {"pending", "sending"} THEN NoCont ELSE cont
+     /\ pending' = IF ~sent /\ held /= 0 /\ ~Awaited(held) THEN pending \cup {held} ELSE pending
+     /\ superseded' = IF ~sent /\ held /= 0 /\ ~wlive /\ Awaited(held)
+                      THEN superseded \cup {held} ELSE superseded
+  /\ fpc' = "done"
+  /\ UNCHANGED <<clock, working, live, turn, interrupt, q, halted, wch, hpc, hkind, hwho,
+                 wlive, grace, heard, late, ended, cut, claimed, handed, lagged, byRestart,
+                 continued, fturn, earlyWait, fq, halts, waits, idles, lags, restarts>>
 
 \* RecvError::Lagged: the oldest events are gone, then resync. resync keeps the entries of
 \* live sessions as they were and lets the missed turn ends go; halt marks stay.
@@ -244,8 +351,8 @@ Lag ==
   /\ lags' = lags + 1
   /\ wch' = IF live THEN wch ELSE "none"
   /\ UNCHANGED <<clock, working, live, turn, interrupt, halted, hpc, hkind, hwho, wlive,
-                 grace, pending, heard, late, ended, cut, claimed, handed, byRestart, halts, waits,
-                 idles, restarts>>
+                 grace, pending, heard, late, ended, cut, claimed, handed, byRestart, cont, fpc,
+                 continued, fturn, earlyWait, fq, superseded, halts, waits, idles, restarts>>
 
 \* The waiter delivers the notice once the spawner is idle, often at the end of the very turn
 \* whose wait returned the child: NoticeGuard::SessionIdle drops it when a wait or an earlier
@@ -258,7 +365,7 @@ Deliver(t) ==
   /\ late' = IF ~Awaited(t) /\ t \in handed THEN late \cup {t} ELSE late
   /\ grace' = IF Awaited(t) \/ OldExpiry THEN grace ELSE Max(grace, t)
   /\ UNCHANGED <<clock, working, live, turn, interrupt, q, halted, wch, hpc, hkind, hwho,
-                 wlive, ended, cut, claimed, handed, lagged, byRestart, halts,
+                 wlive, ended, cut, claimed, handed, lagged, byRestart, cont, fpc, continued, fturn, earlyWait, fq, superseded, halts,
                  waits, idles, lags, restarts>>
 
 \* ChildNotices::lock's prune: once the worker read the child's end (child_gone, or a lag's
@@ -278,13 +385,18 @@ Restart ==
   /\ byRestart' = byRestart \cup {q[i].t : i \in DOMAIN q} \cup pending
                   \cup (IF working THEN {turn} ELSE {})
                   \cup (IF wlive THEN ended ELSE {})   \* the wait it killed would have handed them
+                  \cup (IF cont.held /= 0 THEN {cont.held} ELSE {})
+                  \cup (IF (fpc /= "done" \/ fq) /\ 1 \in ended THEN {1} ELSE {})
   /\ ended' = IF working THEN ended \cup {turn} ELSE ended
   /\ working' = FALSE /\ interrupt' = "none" /\ q' = <<>> /\ halted' = None /\ wch' = "none"
   /\ hpc' = "none" /\ wlive' = FALSE /\ grace' = 0 /\ pending' = {}
+  \* A follow-up handed over but not yet opened dies with the harness: it continued nothing.
+  /\ cont' = NoCont /\ fpc' = "done" /\ fq' = FALSE
+  /\ continued' = IF fq THEN {} ELSE continued
   /\ UNCHANGED <<clock, live, turn, hkind, hwho, heard, late, cut, claimed, handed, lagged,
-                 halts, waits, idles, lags>>
+                 fturn, earlyWait, superseded, halts, waits, idles, lags>>
 
-Quiet == q = <<>> /\ pending = {} /\ hpc = "none" /\ ~wlive
+Quiet == q = <<>> /\ pending = {} /\ hpc = "none" /\ ~wlive /\ fpc = "done"
 
 Done == Quiet /\ UNCHANGED vars
 
@@ -294,6 +406,7 @@ Next ==
   \/ HaltStamp \/ HaltAct \/ HaltSettle \/ HaltSend
   \/ WaitStart \/ WaitReturn \/ GraceEnds \/ Prune
   \/ WorkerStep \/ Lag \/ Restart
+  \/ FollowupSees \/ FollowupSend \/ FollowupOpen \/ FollowupSettle
   \/ \E t \in Turns : Deliver(t)
   \/ Done
 
@@ -306,6 +419,9 @@ TypeOK ==
   /\ hpc \in {"none", "stamp", "act", "settle", "send"}
   /\ pending \subseteq Turns /\ ended \subseteq Turns /\ cut \subseteq ended
   /\ heard \in [Turns -> Nat]
+  /\ cont.k \in {"none", "pending", "sending", "sent"} /\ cont.held \in 0..MaxTurns
+  /\ fpc \in {"wait", "send", "settle", "fail", "done"} /\ continued \subseteq {1}
+  /\ fturn \in 0..MaxTurns /\ earlyWait \in BOOLEAN /\ superseded \subseteq {1} /\ fq \in BOOLEAN
 
 \* The spawner reads each turn end of its child at most once.
 NoticeOnce == \A t \in Turns : heard[t] <= 1
@@ -314,11 +430,17 @@ NoticeOnce == \A t \in Turns : heard[t] <= 1
 NoCutNotice == \A t \in cut : heard[t] = 0
 
 \* Once everything settles, every turn end the spawner did not set out to cut has reached it
-\* exactly once, unless a wait returned it, a lag lost it (resync lets those go), or a
-\* restart cut it.
+\* exactly once, unless a wait returned it, a lag lost it (resync lets those go), a restart
+\* cut it, the follow-up continued it (the follow-up turn's end reports it), or a failed
+\* follow-up let a newer turn's report reach the spawner first.
 NoStaleHalt ==
   Quiet =>
-    \A t \in ended \ (claimed \cup handed \cup lagged \cup byRestart) : heard[t] = 1
+    \A t \in ended \ (claimed \cup handed \cup lagged \cup byRestart \cup continued \cup superseded) :
+      heard[t] = 1
+
+\* The spawner never reads the end of a first turn the server's follow-up continued, and no
+\* wait returns that turn's reply as the child's latest: its one report is the follow-up's.
+NoEarlyReport == continued /= {} => ~earlyWait /\ \A t \in continued : heard[t] = 0
 
 \* A turn end a wait handed the spawner is never noticed to it afterwards, however late its
 \* queued notice comes due. (A notice read before a later wait returns the same turn is fine:

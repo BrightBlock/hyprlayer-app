@@ -1291,7 +1291,9 @@ impl AgentControlService<'_> {
             Observed::Exited
         } else if asking {
             Observed::NeedsYou
-        } else if is_idle(&self.runtime.session_actors, session_id).await {
+        } else if is_idle(&self.runtime.session_actors, session_id).await
+            && !self.runtime.child_notices.owes_followup(session_id)
+        {
             Observed::Idle
         } else {
             Observed::Working
