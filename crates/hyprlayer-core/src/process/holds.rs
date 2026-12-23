@@ -45,7 +45,7 @@ fn next_start(dir: &Path) -> std::io::Result<u64> {
         .ok()
         .and_then(|text| text.trim().parse::<u64>().ok())
         .unwrap_or(0);
-    let next = counted.max(highest_held(dir)) + 1;
+    let next = counted.max(highest_held(dir)).saturating_add(1);
     let staged = dir.join("starts.tmp");
     std::fs::write(&staged, next.to_string())?;
     std::fs::rename(&staged, dir.join("starts"))?;
@@ -228,7 +228,7 @@ pub struct RepoTurn {
     _hold: Option<RepoHold>,
 }
 
-// WHY: work that reads a repo's state before its runs (a sync's rebase recovery) must see it only
+// WHY: work that reads a repo's state before its runs (a sync's unsettled check) must see it only
 // once no older server writes there.
 pub async fn repo_turn(repo: &Path, what: &str) -> RepoTurn {
     let hold = hold(repo);

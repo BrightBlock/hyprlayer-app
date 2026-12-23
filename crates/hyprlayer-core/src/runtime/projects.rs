@@ -41,8 +41,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
 }
 
 /// A relative path would resolve against the daemon's working directory.
-// WHY: two syncs of one thoughts repo at once collide on its index, and a sync's rebase recovery must
-// never abort the other's live rebase.
+// WHY: two syncs of one thoughts repo at once collide on its index.
 static THOUGHTS_SYNC: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn thoughts_location(raw: &str, home: &Path) -> Result<PathBuf> {

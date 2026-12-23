@@ -20,7 +20,8 @@ pub struct SyncGuard {
 }
 
 enum Unsettled {
-    Rebase { stopped: bool },
+    Rebase,
+    CutPull,
     CutApply { branch: Option<String> },
     Am,
     Merge,
@@ -33,9 +34,9 @@ enum Unsettled {
 impl Unsettled {
     fn state(&self) -> &'static str {
         match self {
-            Unsettled::Rebase { stopped: true } => "in the middle of a rebase",
-            Unsettled::Rebase { stopped: false } => {
-                "in the middle of a rebase that has not stopped at a commit"
+            Unsettled::Rebase => "in the middle of a rebase",
+            Unsettled::CutPull => {
+                "in the middle of a `git pull --rebase` that has not stopped at a commit"
             }
             Unsettled::CutApply { .. } => {
                 "in the middle of a rebase cut short before git recorded its branch"
@@ -51,11 +52,11 @@ impl Unsettled {
 
     fn remedy(&self) -> String {
         match self {
-            Unsettled::Rebase { stopped: true } => {
+            Unsettled::Rebase => {
                 "Finish it there (`git rebase --continue`) or abort it (`git rebase --abort`), then sync again.".into()
             }
-            Unsettled::Rebase { stopped: false } => {
-                "If you paused it, finish it there (`git rebase --continue`). If a sync was cut short in it, save any edits (`git stash -u`) and commits (`git branch kept`) there, run `git rebase --abort`, restore them (`git stash pop`, `git merge kept`), then sync again.".into()
+            Unsettled::CutPull => {
+                "If a sync may still be running there, wait and sync again. Otherwise save any edits (`git stash -u`) and commits (`git branch kept`) there, run `git rebase --abort`, restore them (`git stash pop`, `git merge kept`), then sync again; `git rebase --continue` can drop the commit it was cut in.".into()
             }
             Unsettled::CutApply { branch } => format!(
                 "Save any edits (`git stash -u`) and commits (`git branch kept`) there, run `git am --abort` and `git checkout {}`, restore them (`git stash pop`, `git merge kept`), then sync again.",
@@ -119,13 +120,15 @@ impl SyncGuard {
         let has = |name: &str| self.git_dir.join(name).exists();
         let unmerged = !self.git(&["ls-files", "-u"]).await?.trim().is_empty();
         let found = if has("rebase-merge") {
-            Some(Unsettled::Rebase {
-                stopped: has("rebase-merge/stopped-sha") || has("REBASE_HEAD") || unmerged,
+            let stopped = has("rebase-merge/stopped-sha") || has("REBASE_HEAD") || unmerged;
+            Some(match !stopped && self.started_by_pull().await {
+                true => Unsettled::CutPull,
+                false => Unsettled::Rebase,
             })
         } else if has("rebase-apply/applying") {
             Some(Unsettled::Am)
         } else if has("rebase-apply/head-name") {
-            Some(Unsettled::Rebase { stopped: true })
+            Some(Unsettled::Rebase)
         } else if has("rebase-apply") {
             Some(Unsettled::CutApply {
                 branch: self.branch_at_orig_head().await,
@@ -143,6 +146,19 @@ impl SyncGuard {
             .or(unmerged.then_some(Unsettled::Conflicts))
         };
         Ok(found)
+    }
+
+    // WHY: picks the remedy only; a pull's rebase cut between picks loses the cut one to `--continue`.
+    async fn started_by_pull(&self) -> bool {
+        self.git(&["reflog", "-50", "--format=%gs", "HEAD"])
+            .await
+            .ok()
+            .and_then(|log| {
+                log.lines()
+                    .find(|subject| subject.contains(" (start): "))
+                    .map(|start| start.starts_with("pull "))
+            })
+            .unwrap_or(false)
     }
 
     // WHY: the apply backend writes `head-name` only once `am` stops, so a cut one names no branch;
