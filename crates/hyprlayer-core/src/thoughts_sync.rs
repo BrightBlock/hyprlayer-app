@@ -33,6 +33,13 @@ enum Unsettled {
 }
 
 impl Unsettled {
+    fn resets_tree(&self) -> bool {
+        matches!(
+            self,
+            Unsettled::CutPull | Unsettled::CutApply { .. } | Unsettled::Detached { .. }
+        )
+    }
+
     fn state(&self) -> &'static str {
         match self {
             Unsettled::Rebase => "in the middle of a rebase",
@@ -58,10 +65,10 @@ impl Unsettled {
                 "Finish it there (`git rebase --continue`) or abort it (`git rebase --abort`), then sync again.".into()
             }
             Unsettled::CutPull => {
-                "If a sync may still be running there, wait and sync again. Otherwise save any edits (`git stash -u`) and commits (`git branch kept`) there, run `git rebase --abort`, restore them (`git stash pop`, `git merge kept`), then sync again; `git rebase --continue` can drop the commit it was cut in.".into()
+                "If a sync may still be running there, wait and sync again. Otherwise save any edits (`git stash -u`) and commits (`git branch kept`) there, run `git rebase --abort`, restore them (`git stash pop`, `git merge kept`, `git branch -d kept`), then sync again; `git rebase --continue` can drop the commit it was cut in.".into()
             }
             Unsettled::CutApply { branch } => format!(
-                "Save any edits (`git stash -u`) and commits (`git branch kept`) there, run `git am --abort` and `git checkout {}`, restore them (`git stash pop`, `git merge kept`), then sync again.",
+                "Save any edits (`git stash -u`) and commits (`git branch kept`) there, run `git am --abort` and `git checkout {}`, restore them (`git stash pop`, `git merge kept`, `git branch -d kept`), then sync again.",
                 branch.as_deref().unwrap_or("<your branch>")
             ),
             Unsettled::Am => {
@@ -79,7 +86,7 @@ impl Unsettled {
             Unsettled::Bisect => "End it there (`git bisect reset`), then sync again.".into(),
             Unsettled::Conflicts => "Resolve them there and commit, then sync again.".into(),
             Unsettled::Detached { branch } => format!(
-                "Keep any commits there (`git branch kept`), check out your branch (`git checkout {}`) and merge them (`git merge kept`), then sync again.",
+                "Keep any commits there (`git branch kept`), check out your branch (`git checkout {}`) and merge them (`git merge kept`, `git branch -d kept`), then sync again.",
                 branch.as_deref().unwrap_or("<your branch>")
             ),
         }
@@ -105,11 +112,17 @@ impl SyncGuard {
         };
         match guard.unsettled().await? {
             None => Ok(Some(guard)),
-            Some(found) => Err(CoreError::ThoughtsUnsettled {
-                path: guard.root.display().to_string(),
-                state: found.state().to_string(),
-                remedy: found.remedy(),
-            }),
+            Some(found) => {
+                let hidden = match found.resets_tree() {
+                    true => guard.hidden_edits().await,
+                    false => Vec::new(),
+                };
+                Err(CoreError::ThoughtsUnsettled {
+                    path: guard.root.display().to_string(),
+                    state: found.state().to_string(),
+                    remedy: unflag_first(&hidden) + &found.remedy(),
+                })
+            }
         }
     }
 
@@ -213,6 +226,18 @@ impl SyncGuard {
         .filter(|branch| !branch.is_empty())
     }
 
+    // WHY: `git stash` skips an edit git is told to ignore, and the abort or checkout then resets it.
+    async fn hidden_edits(&self) -> Vec<String> {
+        self.git(&["ls-files", "-v"])
+            .await
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .filter(|(tag, _)| tag == &"S" || tag.chars().all(|c| c.is_ascii_lowercase()))
+            .map(|(_, path)| path.to_string())
+            .collect()
+    }
+
     async fn git(&self, args: &[&str]) -> Result<String> {
         Ok(Exec::new(&self.git)
             .arg("-C")
@@ -223,6 +248,22 @@ impl SyncGuard {
             .run()
             .await?
             .stdout)
+    }
+}
+
+fn unflag_first(hidden: &[String]) -> String {
+    match hidden {
+        [] => String::new(),
+        paths => format!(
+            "First unflag {} there (`git update-index --no-assume-unchanged --no-skip-worktree <path>`), or the stash skips their edits. ",
+            paths
+                .iter()
+                .take(3)
+                .map(|path| format!("`{path}`"))
+                .chain((paths.len() > 3).then(|| format!("{} more", paths.len() - 3)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
     }
 }
 

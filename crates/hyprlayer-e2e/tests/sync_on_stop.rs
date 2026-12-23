@@ -771,25 +771,35 @@ async fn sync_refuses_cut_rebase() {
             .all(|name| tree.lines().any(|path| path.ends_with(name.as_str())))
     };
 
-    j.step("a sync is cut mid-rebase, and the user edits a note before the next one");
+    j.step("a sync is cut mid-rebase, and the user edits a note git is told to ignore before the next one");
     let mate_note = cut("cut one");
     let first = sync(client, project).await;
     let left = rebase.exists();
     let plan = shared.join("plan.md");
+    let plan_path = sandbox.git(thoughts, &["ls-files", "--full-name", "*plan.md"]);
+    sandbox.git(
+        thoughts,
+        &["update-index", "--assume-unchanged", &plan_path],
+    );
     std::fs::write(&plan, "# plan\nmy reply\n").expect("edit the plan");
     std::fs::write(thoughts.join("fresh.md"), "a new note\n").expect("write a new note");
-    let refused = sync(client, project).await;
+    let said = remedy(client, project).await;
+    let named = said
+        .as_deref()
+        .is_some_and(|said| said.contains(&plan_path));
     let kept = std::fs::read_to_string(&plan).is_ok_and(|body| body.contains("my reply"))
         && thoughts.join("fresh.md").exists()
         && rebase.exists();
     j.guard(
-        "a sync refuses a rebase a cut sync left while the tree has edits made since, and keeps them",
-        first.is_err() && left && unsettled(&refused) && kept,
-        json!({ "cut": first.is_err() && left, "refused": unsettled(&refused), "editsKept": kept }),
+        "a sync refuses a rebase a cut sync left while the tree has edits made since, keeps them, and names the hidden one",
+        first.is_err() && left && named && kept,
+        json!({ "cut": first.is_err() && left, "refused": said.is_some(), "hiddenNamed": named, "editsKept": kept }),
     );
 
-    j.step("the user stashes the edits, aborts the rebase and pops them, as the refusal says");
+    j.step("the user unflags the note, stashes the edits, aborts the rebase and pops them, as the refusal says");
+    let unflag = format!("update-index --no-assume-unchanged {plan_path}");
     let undone = [
+        unflag.as_str(),
         "stash push --quiet -u",
         "rebase --abort",
         "stash pop --quiet",
@@ -797,7 +807,6 @@ async fn sync_refuses_cut_rebase() {
     .iter()
     .all(|step| git_may_fail(sandbox, thoughts, &step.split(' ').collect::<Vec<_>>()));
     let synced = sync(client, project).await;
-    let plan_path = sandbox.git(thoughts, &["ls-files", "--full-name", "*plan.md"]);
     let reply = sandbox
         .git(remote, &["show", &format!("main:{plan_path}")])
         .contains("my reply");
@@ -831,6 +840,7 @@ async fn sync_refuses_cut_rebase() {
         "branch kept",
         "rebase --abort",
         "merge --quiet --no-edit kept",
+        "branch -d kept",
     ]
     .iter()
     .all(|step| git_may_fail(sandbox, thoughts, &step.split(' ').collect::<Vec<_>>()));

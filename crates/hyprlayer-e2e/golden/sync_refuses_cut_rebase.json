@@ -11,13 +11,14 @@
           "evidence": {
             "cut": true,
             "editsKept": true,
+            "hiddenNamed": true,
             "refused": true
           },
-          "guard": "a sync refuses a rebase a cut sync left while the tree has edits made since, and keeps them",
+          "guard": "a sync refuses a rebase a cut sync left while the tree has edits made since, keeps them, and names the hidden one",
           "ok": true
         }
       ],
-      "step": "a sync is cut mid-rebase, and the user edits a note before the next one"
+      "step": "a sync is cut mid-rebase, and the user edits a note git is told to ignore before the next one"
     },
     {
       "guards": [
@@ -32,7 +33,7 @@
           "ok": true
         }
       ],
-      "step": "the user stashes the edits, aborts the rebase and pops them, as the refusal says"
+      "step": "the user unflags the note, stashes the edits, aborts the rebase and pops them, as the refusal says"
     },
     {
       "guards": [
