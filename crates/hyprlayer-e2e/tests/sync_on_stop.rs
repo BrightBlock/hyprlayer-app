@@ -757,8 +757,42 @@ async fn sync_undoes_cut_rebase() {
         json!({ "undone": undone, "synced": synced.is_ok(), "replyPushed": reply, "allPushed": all_pushed(&notes) }),
     );
 
-    j.step("a sync is cut mid-rebase in a clean tree");
+    j.step("a sync is cut mid-rebase, and a note is committed on its detached HEAD");
     let mate_note = cut("cut two");
+    let first = sync(client, project).await;
+    let left = rebase.exists();
+    let kept_note = thoughts.join("kept.md");
+    std::fs::write(&kept_note, "a note committed after the cut\n").expect("write a note");
+    commit(sandbox, thoughts, "a note after the cut");
+    let refused = sync(client, project).await;
+    let kept = kept_note.exists() && rebase.exists();
+    j.guard(
+        "a sync refuses a rebase a cut sync left once a commit was made on it, and keeps the commit",
+        first.is_err() && left && unsettled(&refused) && kept,
+        json!({ "cut": first.is_err() && left, "refused": unsettled(&refused), "commitKept": kept }),
+    );
+
+    j.step("the user keeps the commit on a branch, aborts the rebase and merges it, as the refusal says");
+    let undone = [
+        "branch kept",
+        "rebase --abort",
+        "merge --quiet --no-edit kept",
+    ]
+    .iter()
+    .all(|step| git_may_fail(sandbox, thoughts, &step.split(' ').collect::<Vec<_>>()));
+    let synced = sync(client, project).await;
+    let notes: Vec<String> = [mate_note, "kept.md".to_string()]
+        .into_iter()
+        .chain((0..5).map(|i| format!("r2-{i}.md")))
+        .collect();
+    j.guard(
+        "the sync then pushes the commit with every note",
+        undone && synced.is_ok() && all_pushed(&notes),
+        json!({ "undone": undone, "synced": synced.is_ok(), "allPushed": all_pushed(&notes) }),
+    );
+
+    j.step("a sync is cut mid-rebase in a clean tree");
+    let mate_note = cut("cut three");
     let first = sync(client, project).await;
     let left = rebase.exists();
     let again = sync(client, project).await;
@@ -773,7 +807,7 @@ async fn sync_undoes_cut_rebase() {
             && !rebase.exists()
             && all_pushed(
                 &std::iter::once(mate_note)
-                    .chain((0..5).map(|i| format!("r2-{i}.md")))
+                    .chain((0..5).map(|i| format!("r3-{i}.md")))
                     .collect::<Vec<_>>(),
             ),
         json!({ "cut": first.is_err() && left, "synced": again.is_ok(), "onBranch": on_branch }),

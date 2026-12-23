@@ -38,6 +38,34 @@
       "guards": [
         {
           "evidence": {
+            "commitKept": true,
+            "cut": true,
+            "refused": true
+          },
+          "guard": "a sync refuses a rebase a cut sync left once a commit was made on it, and keeps the commit",
+          "ok": true
+        }
+      ],
+      "step": "a sync is cut mid-rebase, and a note is committed on its detached HEAD"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "allPushed": true,
+            "synced": true,
+            "undone": true
+          },
+          "guard": "the sync then pushes the commit with every note",
+          "ok": true
+        }
+      ],
+      "step": "the user keeps the commit on a branch, aborts the rebase and merges it, as the refusal says"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "cut": true,
             "onBranch": true,
             "synced": true

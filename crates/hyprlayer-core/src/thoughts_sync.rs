@@ -151,9 +151,16 @@ impl SyncGuard {
                 .is_ok()
     }
 
-    // WHY: `rebase --abort` resets the tree hard, so edits made since the cut must stop it; it already
-    // refuses to overwrite untracked files.
+    // WHY: `rebase --abort` resets the tree hard and moves HEAD back, so edits or commits made since the
+    // cut must stop it; it already refuses to overwrite untracked files.
     async fn undo_cut(&self) -> Result<()> {
+        let last = self.git(&["reflog", "-1", "--format=%gs", "HEAD"]).await?;
+        if !(last.starts_with("rebase") || last.starts_with("pull --rebase")) {
+            return Err(self.refuse(
+                "in the middle of a rebase a stopped sync left, with commits made on it since",
+                "Keep them on a branch there (`git branch kept`), run `git rebase --abort` and `git merge kept`, then sync again.",
+            ));
+        }
         let edits = self
             .git(&["status", "--porcelain", "--untracked-files=no"])
             .await?;
