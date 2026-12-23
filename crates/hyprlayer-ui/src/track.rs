@@ -9,12 +9,12 @@ use std::collections::HashSet;
 #[cfg(any(debug_assertions, feature = "drive-bridge"))]
 use std::rc::Rc;
 
-#[cfg(any(debug_assertions, feature = "drive-bridge"))]
-use gpui::EntityId;
 use gpui::{
     AnyElement, AnyView, App, Bounds, Global, InteractiveElement, IntoElement, ParentElement,
-    Pixels, SharedString, StyleRefinement, Styled, Window, canvas, div,
+    Pixels, Point, SharedString, StyleRefinement, Styled, Window, canvas, div,
 };
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+use gpui::{EntityId, Hitbox, HitboxBehavior};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
 
@@ -84,7 +84,7 @@ pub fn anchor<E: ParentElement + Styled>(id: impl Into<SharedString>, el: E, cx:
 #[cfg(any(debug_assertions, feature = "drive-bridge"))]
 #[derive(Default)]
 pub struct Tracker {
-    bounds: BTreeMap<SharedString, Bounds<Pixels>>,
+    bounds: BTreeMap<SharedString, Recorded>,
     order: Vec<Recorded>,
     last: Vec<Recorded>,
 }
@@ -95,6 +95,23 @@ struct Recorded {
     id: SharedString,
     view: EntityId,
     bounds: Bounds<Pixels>,
+    hitbox: Option<Hitbox>,
+}
+
+pub enum Aim {
+    Open(Point<Pixels>),
+    Covered {
+        at: Point<Pixels>,
+        by: Vec<SharedString>,
+    },
+}
+
+impl Aim {
+    pub fn at(&self) -> Point<Pixels> {
+        match self {
+            Self::Open(at) | Self::Covered { at, .. } => *at,
+        }
+    }
 }
 
 #[cfg(any(debug_assertions, feature = "drive-bridge"))]
@@ -110,17 +127,47 @@ impl Tracker {
     }
 
     pub fn find(cx: &App, id: &str) -> Option<Bounds<Pixels>> {
-        cx.try_global::<Self>()?.bounds.get(id).copied()
+        cx.try_global::<Self>()?.bounds.get(id).map(|r| r.bounds)
+    }
+
+    pub fn aim(cx: &App, window: &Window, id: &str) -> Option<Aim> {
+        let t = cx.try_global::<Self>()?;
+        let target = t.bounds.get(id)?;
+        let at = target.bounds.center();
+        let hit = |r: &Recorded| {
+            r.hitbox
+                .as_ref()
+                .is_some_and(|h| h.is_hovered_at(at, window))
+        };
+        // WHY: a `record`ed id has no hitbox to test, so it reads as open.
+        Some(match target.hitbox.is_none() || hit(target) {
+            true => Aim::Open(at),
+            false => Aim::Covered {
+                at,
+                by: t
+                    .order
+                    .iter()
+                    .rev()
+                    .filter(|r| r.id != id && hit(r))
+                    .map(|r| r.id.clone())
+                    .collect(),
+            },
+        })
     }
 
     fn push(&mut self, recorded: Recorded) {
-        self.bounds.insert(recorded.id.clone(), recorded.bounds);
+        self.bounds.insert(recorded.id.clone(), recorded.clone());
         self.order.push(recorded);
     }
 
     pub fn ids(cx: &App) -> Vec<(SharedString, Bounds<Pixels>)> {
         cx.try_global::<Self>()
-            .map(|t| t.bounds.iter().map(|(k, v)| (k.clone(), *v)).collect())
+            .map(|t| {
+                t.bounds
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.bounds))
+                    .collect()
+            })
             .unwrap_or_default()
     }
 }
@@ -144,17 +191,34 @@ impl Tracker {
     pub fn ids(_: &App) -> Vec<(SharedString, Bounds<Pixels>)> {
         Vec::new()
     }
+
+    #[inline(always)]
+    pub fn aim(_: &App, _: &Window, _: &str) -> Option<Aim> {
+        None
+    }
 }
 
 /// Records what a canvas paints without an element of its own; clipped-out parts are not recorded.
 #[cfg(any(debug_assertions, feature = "drive-bridge"))]
 pub fn record(id: impl Into<SharedString>, bounds: Bounds<Pixels>, window: &Window, cx: &mut App) {
+    push_visible(id.into(), bounds, None, window, cx);
+}
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+fn push_visible(
+    id: SharedString,
+    bounds: Bounds<Pixels>,
+    hitbox: Option<Hitbox>,
+    window: &Window,
+    cx: &mut App,
+) {
     let visible = bounds.intersect(&window.content_mask().bounds);
     if !visible.is_empty() {
         cx.default_global::<Tracker>().push(Recorded {
-            id: id.into(),
+            id,
             view: window.current_view(),
             bounds: visible,
+            hitbox,
         });
     }
 }
@@ -258,7 +322,11 @@ pub fn tracked<E: ParentElement + Styled>(id: impl Into<SharedString>, el: E) ->
     let id = id.into();
     el.child(
         canvas(
-            move |bounds, window, cx| record(id, bounds, window, cx),
+            move |bounds, window, cx| {
+                // WHY: a Normal hitbox blocks nothing, and lets `aim` see what lies over `el`.
+                let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                push_visible(id, bounds, Some(hitbox), window, cx);
+            },
             |_, _, _, _| {},
         )
         .absolute()

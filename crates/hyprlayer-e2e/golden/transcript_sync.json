@@ -169,9 +169,10 @@
         },
         {
           "evidence": {
+            "harnessSawA": true,
             "harnessSawIt": false
           },
-          "guard": "B's text never reached the harness",
+          "guard": "B's text never reached the harness, which logged A's turn before it",
           "ok": true
         },
         {
@@ -228,9 +229,10 @@
         },
         {
           "evidence": {
+            "harnessSawA": true,
             "harnessSawIt": false
           },
-          "guard": "B's text never reached the harness",
+          "guard": "B's text never reached the harness, which logged A's asking turn",
           "ok": true
         },
         {
@@ -251,9 +253,10 @@
           "evidence": {
             "device": "device-b",
             "error": null,
+            "harnessSawIt": true,
             "rev": 11
           },
-          "guard": "the resend after pulling is accepted and attributed to B",
+          "guard": "the resend after pulling is accepted, reaches the harness and is attributed to B",
           "ok": true
         }
       ],
@@ -303,6 +306,15 @@
             "author": null
           },
           "guard": "no author is inferred for a nonce-less message",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "early": 0,
+            "legacy": 1,
+            "promptB": 1
+          },
+          "guard": "once later turns are logged, the harness still has neither refused send, and B's resend once",
           "ok": true
         },
         {

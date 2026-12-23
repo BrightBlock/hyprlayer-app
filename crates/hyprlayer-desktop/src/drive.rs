@@ -13,7 +13,7 @@ use gpui::{
     MouseUpEvent, OperatingSystem, PlatformInput, Window,
 };
 use hyprlayer_ui::theme::Tokens;
-use hyprlayer_ui::track::Tracker;
+use hyprlayer_ui::track::{Aim, Tracker};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -159,20 +159,27 @@ fn answer(
             Some(b) => json!({ "ok": true, "id": id, "bounds": bounds(b) }),
             None => failed(&format!("{id} is not painted")),
         },
-        "click" | "right_click" => match Tracker::find(cx, id) {
-            Some(b) => {
-                let at = b.center();
-                let button = match op {
-                    "click" => MouseButton::Left,
-                    _ => MouseButton::Right,
-                };
-                let clicked = window
-                    .update(cx, |_, window, cx| press(window, at, button, cx))
-                    .is_ok();
-                json!({ "ok": clicked, "id": id, "at": [f32::from(at.x), f32::from(at.y)] })
+        "click" | "right_click" => {
+            let button = match op {
+                "click" => MouseButton::Left,
+                _ => MouseButton::Right,
+            };
+            match window
+                .update(cx, |_, window, cx| press_id(window, id, button, cx))
+                .ok()
+                .flatten()
+            {
+                Some(Aim::Open(at)) => json!({ "ok": true, "id": id, "at": xy(at) }),
+                Some(Aim::Covered { at, by }) => json!({
+                    "ok": false,
+                    "id": id,
+                    "at": xy(at),
+                    "coveredBy": by,
+                    "error": covered(id, &by),
+                }),
+                None => failed(&format!("{id} is not painted")),
             }
-            None => failed(&format!("{id} is not painted")),
-        },
+        }
         "hover" => match Tracker::find(cx, id) {
             Some(b) => {
                 let at = b.center();
@@ -596,6 +603,24 @@ pub fn hover(window: &mut Window, position: gpui::Point<gpui::Pixels>, cx: &mut 
         }),
         cx,
     );
+}
+
+// WHY: pressed even when covered, as a real press lands on whatever covers `id`.
+pub fn press_id(window: &mut Window, id: &str, button: MouseButton, cx: &mut App) -> Option<Aim> {
+    let aim = Tracker::aim(cx, window, id)?;
+    press(window, aim.at(), button, cx);
+    Some(aim)
+}
+
+pub fn covered(id: &str, by: &[gpui::SharedString]) -> String {
+    match by.first() {
+        Some(top) => format!("{id} is covered by {top}"),
+        None => format!("{id} is covered by an untracked element"),
+    }
+}
+
+fn xy(at: gpui::Point<gpui::Pixels>) -> Value {
+    json!([f32::from(at.x), f32::from(at.y)])
 }
 
 /// The `click` op's events, public so the E2E tier clicks the same way.

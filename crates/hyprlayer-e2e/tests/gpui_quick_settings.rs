@@ -231,11 +231,11 @@ fn gpui_quick_settings() {
     );
     let (again, _) = open_popover(&mut shell);
     // The status bar's server item sits under the backdrop, which takes the press.
-    shell.click("status");
+    let reached = shell.click("status");
     let (outside, d) = shell.wait(PAINT, closed);
     j.guard(
         "a press outside closes it without reaching what is under it",
-        again && outside && !painted(&d, "status-popover"),
+        again && outside && !reached && !painted(&d, "status-popover"),
         json!({ "statusPopover": painted(&d, "status-popover") }),
     );
 

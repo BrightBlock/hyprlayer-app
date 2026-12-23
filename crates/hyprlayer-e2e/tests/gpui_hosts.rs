@@ -299,13 +299,14 @@ fn gpui_hosts() {
             && hosts_model(&d)["link"]["code"] == json!("remote_unreachable"),
         json!({ "link": hosts_model(&d)["link"], "blocking": hosts_model(&d)["blocking"] }),
     );
-    blocked.click("status");
+    let reached = blocked.click("status");
     blocked.key("escape");
     let (_, chord) = blocked.chord("nav.settings");
     let d = blocked.dump();
     j.guard(
         "the shell behind it takes no clicks or chords, and Escape cannot close it",
-        !painted(&d, "status-popover")
+        !reached
+            && !painted(&d, "status-popover")
             && painted(&d, "hosts-dialog")
             && !chord
             && page(&d) != "settings",
