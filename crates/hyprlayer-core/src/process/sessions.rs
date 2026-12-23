@@ -52,6 +52,8 @@ impl RunRecord {
     }
 }
 
+// windows: no run is recorded there, so a record's session is never read
+#[cfg_attr(not(unix), allow(dead_code))]
 struct Record {
     path: PathBuf,
     leader: u32,
