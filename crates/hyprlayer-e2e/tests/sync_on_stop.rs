@@ -11,6 +11,9 @@ use hyprlayer_server::client::RpcClient;
 
 const REACHED: Duration = Duration::from_secs(60);
 const ENDED: Duration = Duration::from_secs(20);
+// WHY: the stopped server exits only once the sync's slowed rebase ends, which takes about a minute
+// on a loaded Windows host; it stays under the sync's 300 s timeout.
+const REBASED: Duration = Duration::from_secs(240);
 // WHY: a released desktop's `wait_for_socket_gone` and `spawn_server` budgets (supervisor.rs at
 // v0.10.0), which a server must fit whatever desktop restarts it.
 const RELEASED_GONE_POLLS: u32 = 10;
@@ -385,7 +388,7 @@ async fn sync_cut_mid_rebase() {
     let rebasing = rebase.exists();
     client.request_shutdown().await.expect("request a shutdown");
     let exited = server
-        .exited(REACHED)
+        .exited(REBASED)
         .await
         .is_some_and(|status| status.success());
     let left = rebase.exists() || git_dir.join("index.lock").exists();
