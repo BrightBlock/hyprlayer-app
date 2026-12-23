@@ -1254,7 +1254,6 @@ and `cargo fmt --check`, without --config, -Z or a toolchain, so {instead}",
             .next()
     }
 
-    /// A file in the Lead's worktree byte for byte the same as the checkout's at that path.
     fn as_in_checkout(&self, file: &Path) -> bool {
         let file = resolve(file);
         let twin = (self.roots.iter())
@@ -1400,7 +1399,7 @@ or space"
         }
     }
 
-    /// The repo git would find from `dir`, found the way git does, must be the project's own.
+    // WHY: git finds its repo at the first `.git` or bare layout above `dir`, so a planted one wins.
     fn git_repo_refused(&self, dir: &Path) -> Option<String> {
         let unknown = |what: String| {
             Some(format!(
@@ -2290,7 +2289,6 @@ fn git_kind(sub: &str, rest: &[String]) -> GitKind {
     }
 }
 
-/// A read's options: none may write a file, name a program or reach an unnamed remote.
 fn git_read_refused(sub: &str, rest: &[String]) -> Option<String> {
     let long = rest
         .iter()
@@ -2361,7 +2359,6 @@ fn fetch_refused(rest: &[String]) -> Option<String> {
     })
 }
 
-/// A configured remote's name, not a path or URL.
 fn remote_name(word: &str) -> bool {
     !word.is_empty()
         && !word.starts_with(['.', '-'])
@@ -2385,7 +2382,7 @@ fn config_entries(text: &str) -> Vec<(String, String)> {
                 };
                 let inline = line.split_once(']').map_or("", |(_, rest)| rest.trim());
                 (!inline.is_empty())
-                    .then(|| inline)
+                    .then_some(inline)
                     .and_then(|kv| entry(&section, kv))
             }
             None => entry(&section, line),
@@ -2399,7 +2396,6 @@ fn entry(section: &str, line: &str) -> Option<(String, String)> {
     (!key.is_empty()).then(|| (format!("{section}.{key}"), value.trim().to_string()))
 }
 
-/// A config key that points git at another tree or names a program to run.
 fn config_redirects(key: &str, value: &str) -> bool {
     let boolean = matches!(
         value.to_ascii_lowercase().as_str(),
