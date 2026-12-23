@@ -136,10 +136,11 @@ impl Journey {
         }
         assert!(
             failed.is_empty(),
-            "{} guard(s) failed; artifact at {}\n{}",
+            "{} guard(s) failed; artifact at {}\n{}\n{}",
             failed.len(),
             dir.display(),
-            failed.join("\n")
+            failed.join("\n"),
+            server_warn_tail(&dir.join("logs"))
         );
 
         let report = self.report_text(true);
@@ -159,9 +160,10 @@ impl Journey {
         if let Some((line, want, got)) = report_difference(&expected, &report) {
             panic!(
                 "the report differs from its golden at canonical JSON line {line}\n  golden: {want}\n  actual: {got}\n\
-                 artifact: {}\ngolden:   {}\nrerun with {BLESS}=1 if the change is intended",
+                 artifact: {}\ngolden:   {}\nrerun with {BLESS}=1 if the change is intended\n{}",
                 dir.join("report.json").display(),
-                golden.display()
+                golden.display(),
+                server_warn_tail(&dir.join("logs"))
             );
         }
     }
@@ -309,6 +311,9 @@ impl Drop for Journey {
             && let Ok(dir) = self.write(false)
         {
             eprintln!("incomplete E2E run; partial artifact at {}", dir.display());
+            if std::thread::panicking() {
+                eprintln!("{}", server_warn_tail(&dir.join("logs")));
+            }
         }
     }
 }
@@ -336,6 +341,40 @@ fn forward_slashes_under(text: &str, placeholders: &[&str]) -> String {
     }
     out.push_str(rest);
     out
+}
+
+fn server_warn_tail(logs: &Path) -> String {
+    const LINES: usize = 30;
+    let mut files: Vec<PathBuf> = std::fs::read_dir(logs)
+        .map(|entries| entries.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
+    files.retain(|f| {
+        f.file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("hyprlayer-server."))
+    });
+    files.sort();
+    let flagged: Vec<String> = files
+        .iter()
+        .filter_map(|f| std::fs::read_to_string(f).ok())
+        .flat_map(|text| {
+            text.lines()
+                .filter(|line| matches!(line.split_whitespace().nth(1), Some("WARN" | "ERROR")))
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let shown = &flagged[flagged.len().saturating_sub(LINES)..];
+    let full = files
+        .last()
+        .map_or_else(|| logs.display().to_string(), |f| f.display().to_string());
+    match shown {
+        [] => format!("the server logged no WARN or ERROR; full log: {full}"),
+        _ => format!(
+            "the server's last {} WARN/ERROR line(s); full log: {full}\n{}",
+            shown.len(),
+            shown.join("\n")
+        ),
+    }
 }
 
 fn tagged(value: serde_json::Result<Value>, command: &str) -> Value {
