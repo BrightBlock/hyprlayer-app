@@ -66,6 +66,8 @@ const LOGS_TAIL_BYTES: u64 = 64 * 1024;
 const SLOW_REQUEST: Duration = Duration::from_secs(5);
 const STOP_DRAIN: Duration = Duration::from_millis(250);
 const STOP_END: Duration = Duration::from_millis(250);
+// WHY: a released desktop gives a stopped server's profile lock five spawns 1 s apart once its socket goes.
+const RESTART_WINDOW: Duration = Duration::from_secs(4);
 
 static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
 static REQUEST_FAILURES: RepeatGate = RepeatGate::new(Duration::from_secs(60));
@@ -361,12 +363,17 @@ async fn serve() -> i32 {
         server.clients(),
         server.stop_handle(),
     ));
-    if let Err(e) = server.run().await {
-        tracing::error!("server loop failed: {e}");
-    }
+    let unbound = server.run().await;
     restart_watch.abort();
     let report = runtime.shutdown().await;
     runtime.release_profile();
+    match unbound.elapsed() {
+        took if took > RESTART_WINDOW => tracing::warn!(
+            "released the profile {took:?} after unbinding, past the {RESTART_WINDOW:?} a released \
+             desktop's restart waits for it"
+        ),
+        took => tracing::info!("released the profile {took:?} after unbinding"),
+    }
     let finishing = Instant::now();
     let runs = hyprlayer_core::process::finish_runs();
     tokio::pin!(runs);
@@ -391,8 +398,9 @@ async fn serve() -> i32 {
         format!("; task failures: {}", report.task_failures.join("; "))
     };
     tracing::info!(
-        "stopped after {:?} up; shutdown took {:?} and forced {} task(s){failures}",
+        "stopped after {:?} up, {:?} after unbinding; shutdown took {:?} and forced {} task(s){failures}",
         started.elapsed(),
+        unbound.elapsed(),
         report.elapsed,
         report.forced_process_count,
     );
@@ -660,7 +668,7 @@ impl SocketServer {
 
     /// Accepts until stopped, then aborts every connection. Each connection
     /// gets a reader and a writer task; each request its own task.
-    pub async fn run(mut self) -> io::Result<()> {
+    pub async fn run(mut self) -> Instant {
         let mut connections = JoinSet::new();
         loop {
             tokio::select! {
@@ -694,10 +702,11 @@ impl SocketServer {
         }
         self.server.running().end(STOP_END).await;
         drop(self.listener);
+        let unbound = Instant::now();
         tracing::info!("closing {} connection(s)", connections.len());
         connections.shutdown().await;
         self.forwarder.abort();
-        Ok(())
+        unbound
     }
 }
 

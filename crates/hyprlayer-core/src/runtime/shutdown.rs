@@ -4,8 +4,9 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::Notify;
 
-pub const PER_TASK_TIMEOUT: Duration = Duration::from_secs(2);
-pub const OVERALL_TIMEOUT: Duration = Duration::from_secs(10);
+// WHY: the profile lock frees only after the teardown, and a released desktop's spawns give up about
+// 4 s after the socket goes; a relay older than this server gives up at once.
+pub const TEARDOWN_BUDGET: Duration = Duration::from_secs(2);
 
 const OPEN: u8 = 0;
 const RUNNING: u8 = 1;
@@ -39,9 +40,14 @@ impl TrackedTask {
         Self { stop, handle }
     }
 
-    /// Returns `true` if the task had to be aborted rather than exiting on its own.
-    pub async fn stop(mut self, budget: Duration) -> bool {
+    // WHY: `notify_waiters` keeps no permit, so a task busy between its selects would miss the stop
+    // and run out its budget; the permit reaches its next wait.
+    fn signal(&self) {
         self.stop.notify_waiters();
+        self.stop.notify_one();
+    }
+
+    async fn join(mut self, budget: Duration) -> bool {
         tokio::select! {
             _ = &mut self.handle => false,
             _ = tokio::time::sleep(budget) => {
@@ -129,18 +135,15 @@ impl ShutdownCoordinator {
     }
 }
 
-/// Stops every tracked task within the overall deadline, aborting whatever is
-/// left once it's spent; the caller adds any forced-process count from
-/// registered child processes (sessions, terminals, …) on top of this.
-pub async fn stop_tasks(tasks: Vec<TrackedTask>) -> usize {
-    let start = Instant::now();
-    let mut forced = 0usize;
-    for task in tasks {
-        let remaining = OVERALL_TIMEOUT.saturating_sub(start.elapsed());
-        let budget = PER_TASK_TIMEOUT.min(remaining);
-        if task.stop(budget).await {
-            forced += 1;
-        }
-    }
-    forced
+pub async fn stop_tasks(tasks: Vec<TrackedTask>, deadline: Instant) -> usize {
+    tasks.iter().for_each(TrackedTask::signal);
+    let budget = deadline.saturating_duration_since(Instant::now());
+    let stopping: tokio::task::JoinSet<bool> =
+        tasks.into_iter().map(|task| task.join(budget)).collect();
+    stopping
+        .join_all()
+        .await
+        .into_iter()
+        .filter(|forced| *forced)
+        .count()
 }

@@ -15,12 +15,12 @@ const ENDED: Duration = Duration::from_secs(20);
 // on a loaded Windows host; it stays under the sync's 300 s timeout.
 const REBASED: Duration = Duration::from_secs(240);
 // WHY: a released desktop's `wait_for_socket_gone` and `spawn_server` budgets (supervisor.rs at
-// v0.10.0), which a server must fit whatever desktop restarts it.
+// v0.10.0 and v0.11.0-rc.2.1), which a server must fit whatever desktop restarts it.
 const RELEASED_GONE_POLLS: u32 = 10;
 const RELEASED_GONE_DELAY: Duration = Duration::from_millis(100);
 const RELEASED_SPAWNS: u32 = 5;
 const RELEASED_SPAWN_DELAY: Duration = Duration::from_secs(1);
-const RELEASED_LOCK_BUDGET: Duration = Duration::from_secs(4);
+pub(crate) const RELEASED_LOCK_BUDGET: Duration = Duration::from_secs(4);
 
 // WHY: a remote that accepts and never answers keeps the sync's `git` waiting, and its connection
 // closes only when that process ends, so the remote sees whether a stop ended it.
@@ -146,7 +146,7 @@ async fn sync_to_hung_remote(
     first.expect("the sync reached the remote")
 }
 
-async fn socket_gone(socket: &Path) -> bool {
+pub(crate) async fn socket_gone(socket: &Path) -> bool {
     for _ in 0..RELEASED_GONE_POLLS {
         if hyprlayer_server::socket::connect(socket).await.is_err() {
             return true;
@@ -158,7 +158,7 @@ async fn socket_gone(socket: &Path) -> bool {
 
 // WHY: the stopped server outlives its lock while it finishes the sync, so the lock, not its exit, is
 // what a desktop's spawn waits on.
-async fn lock_freed(lock: &Path) -> Option<Duration> {
+pub(crate) async fn lock_freed(lock: &Path) -> Option<Duration> {
     let started = Instant::now();
     while started.elapsed() < RELEASED_LOCK_BUDGET {
         let free = std::fs::OpenOptions::new()
@@ -173,7 +173,7 @@ async fn lock_freed(lock: &Path) -> Option<Duration> {
     None
 }
 
-async fn respawn(sandbox: &Sandbox) -> (Option<Server>, Vec<String>) {
+pub(crate) async fn respawn(sandbox: &Sandbox) -> (Option<Server>, Vec<String>) {
     let mut outcomes = Vec::new();
     for attempt in 0..RELEASED_SPAWNS {
         if attempt > 0 {
