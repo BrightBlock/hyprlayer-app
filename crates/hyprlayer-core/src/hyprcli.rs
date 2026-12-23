@@ -178,13 +178,30 @@ impl<'a> HyprCli<'a> {
         })
     }
 
-    pub async fn thoughts_sync(&self, repo_path: &Path, message: Option<&str>) -> Result<String> {
+    pub async fn thoughts_sync(
+        &self,
+        repo_path: &Path,
+        thoughts: Option<(&Path, &crate::thoughts_sync::SyncGuard)>,
+        message: Option<&str>,
+    ) -> Result<String> {
         let mut args = vec!["thoughts", "sync"];
         if let Some(m) = message {
             args.push("-m");
             args.push(m);
         }
-        self.exec(repo_path, &args, Duration::from_secs(300)).await
+        let exec = self
+            .command(repo_path, &args, crate::thoughts_sync::SYNC_TIMEOUT)
+            .await?;
+        let exec = match thoughts {
+            Some((root, guard)) => {
+                let git_dir = guard.git_dir().to_path_buf();
+                exec.in_repo(root)
+                    .holding(guard.lock())
+                    .writing_while(move || crate::thoughts_sync::writing(&git_dir))
+            }
+            None => exec,
+        };
+        Ok(exec.run().await?.stdout)
     }
 
     pub async fn thoughts_init(
@@ -295,9 +312,11 @@ impl<'a> HyprCli<'a> {
         Ok(parse_self_update_check(&output.stdout))
     }
 
-    pub async fn self_update(&self, cwd: &Path) -> Result<ExecOutput> {
+    pub async fn self_update(&self, cwd: &Path, install_lock: &Path) -> Result<ExecOutput> {
         self.command(cwd, &["self-update"], Duration::from_secs(300))
             .await?
+            .finishes_on_stop()
+            .exclusive(install_lock)
             .run_unchecked()
             .await
     }

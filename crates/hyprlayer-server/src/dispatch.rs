@@ -116,6 +116,7 @@ use crate::rpc::{
     Request, ResolvedBranchPrefixes, Response, ScriptRefusal, SessionImage, WatchedSession,
     WorkstreamView, WorktreeFile,
 };
+use crate::running::RunningRequests;
 use crate::streams::StreamState;
 
 /// What a response frame is encoded from.
@@ -135,6 +136,7 @@ pub struct Server {
     /// Requests run concurrently; without this a stale union of watches could land last.
     worktree_watch: tokio::sync::Mutex<()>,
     admission: Admission,
+    running: Arc<RunningRequests>,
 }
 
 /// How long `shutdown_when_idle` waits for admitted requests to finish before it answers busy.
@@ -148,11 +150,16 @@ impl Server {
             clients,
             worktree_watch: tokio::sync::Mutex::new(()),
             admission: Admission::default(),
+            running: Arc::default(),
         }
     }
 
     pub(crate) fn admission(&self) -> &Admission {
         &self.admission
+    }
+
+    pub(crate) fn running(&self) -> &Arc<RunningRequests> {
+        &self.running
     }
 
     /// `idle_for_swap` on what this runtime holds now.
@@ -472,7 +479,9 @@ impl Server {
     /// claude waits on its hook, and a setup script can take minutes.
     fn setup_detached(&self, workstream: Workstream, by: StartedBy) {
         let runtime = self.runtime.clone();
-        tokio::spawn(async move {
+        // WHY: tracked as a request, so a stop ends it as it does a request's Setup; the script
+        // itself still finishes (`Exec::finishes_on_stop`).
+        self.running.spawn(async move {
             let id = workstream.id.clone();
             let request = RunLifecycleRequest {
                 workstream,
@@ -501,7 +510,7 @@ impl Server {
         };
         let path = workstream.worktree_path.clone();
         let runtime = self.runtime.clone();
-        tokio::spawn(async move {
+        self.running.spawn(async move {
             let request = ArchiveWorkstreamRequest {
                 id: workstream.id.clone(),
                 skip_scripts: false,

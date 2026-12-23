@@ -56,6 +56,13 @@ pub enum CoreError {
     #[error("Thoughts are not configured yet.")]
     ThoughtsNotConfigured,
 
+    #[error("The thoughts repo at {path} is {state}, so it was not synced.")]
+    ThoughtsUnsettled {
+        path: String,
+        state: String,
+        remedy: String,
+    },
+
     #[error("GitHub Copilot models are no longer supported")]
     OpencodeProviderUnsupported,
 
@@ -546,7 +553,19 @@ fn thoughts_sync_remedy(stderr: &str) -> Option<String> {
     let behind = ["[rejected]", "non-fast-forward", "fetch first"]
         .iter()
         .any(|m| stderr.contains(m));
+    let locked = ["index is locked", "index.lock"]
+        .iter()
+        .any(|m| stderr.contains(m));
     match () {
+        _ if locked => Some(format!(
+            "Git's index lock{} in the thoughts repo is held, by a git still running there or one \
+             that stopped early. If no git is running there, delete that file, then sync again.",
+            stderr
+                .split('\'')
+                .find(|part| part.ends_with("index.lock"))
+                .map(|lock| format!(" at {lock}"))
+                .unwrap_or_default()
+        )),
         _ if stderr.contains("git pull --rebase") => Some(
             "Pull in the thoughts repo and resolve the conflict there, then sync again.".into(),
         ),
@@ -708,6 +727,7 @@ impl CoreError {
             CoreError::ThoughtsNotConfigured => {
                 Some("Add the repository as a project first.".into())
             }
+            CoreError::ThoughtsUnsettled { remedy, .. } => Some(remedy.clone()),
             CoreError::OpencodeProviderUnsupported => {
                 Some("Choose a model from a supported OpenCode provider.".into())
             }
@@ -998,6 +1018,7 @@ impl CoreError {
             CoreError::SessionSequenceConflict { .. } => "session_sequence_conflict",
             CoreError::SessionEpochAdvanced { .. } => "session_epoch_advanced",
             CoreError::ThoughtsNotConfigured => "config_missing",
+            CoreError::ThoughtsUnsettled { .. } => "thoughts_unsettled",
             CoreError::OpencodeProviderUnsupported => "opencode_provider_unsupported",
             CoreError::OpencodeProviderKeyUnsupported { .. } => "opencode_provider_unsupported",
             CoreError::OpencodeModelUnavailable { .. } => "opencode_model_unavailable",

@@ -27,7 +27,7 @@ use rusqlite::Connection;
 use crate::error::Result;
 
 pub struct Db {
-    conn: Mutex<Connection>,
+    conn: Mutex<Option<Connection>>,
 }
 
 impl Db {
@@ -52,18 +52,25 @@ impl Db {
         // sqlite_stat1 for ad-hoc joins on DB copies; the app's own PK lookups don't need it.
         conn.execute_batch("PRAGMA optimize;")?;
         Ok(Self {
-            conn: Mutex::new(conn),
+            conn: Mutex::new(Some(conn)),
         })
     }
 
     pub(crate) fn with<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
-        let conn = self.conn.lock().expect("db mutex poisoned");
-        Ok(f(&conn)?)
+        self.with_core(|conn| Ok(f(conn)?))
     }
 
     pub(crate) fn with_core<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let conn = self.conn.lock().expect("db mutex poisoned");
-        f(&conn)
+        conn.as_ref()
+            .ok_or(crate::error::CoreError::RuntimeStopped)
+            .and_then(f)
+    }
+
+    // WHY: closed before the profile lock goes, so no task this process still runs can write beside
+    // the next server.
+    pub(crate) fn close(&self) {
+        drop(self.conn.lock().expect("db mutex poisoned").take());
     }
 }
 

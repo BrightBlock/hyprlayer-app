@@ -1,0 +1,58 @@
+{
+  "scenario": "sync_spares_user_rebase",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "connected": true
+          },
+          "guard": "the sync's git connects to the remote",
+          "ok": true
+        }
+      ],
+      "step": "a thoughts sync reaches a remote that never answers"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "connectionsClosed": true,
+            "exited": true
+          },
+          "guard": "the server exits and ends the sync",
+          "ok": true
+        }
+      ],
+      "step": "the server stops while that sync waits on the remote"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "amendKept": true,
+            "paused": true,
+            "refused": true
+          },
+          "guard": "a sync refuses the user's paused rebase and keeps their amended note",
+          "ok": true
+        }
+      ],
+      "step": "the user amends a note in their own rebase and pauses it, and the next server syncs"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "amendPushed": true,
+            "continued": true,
+            "synced": true
+          },
+          "guard": "the sync pushes the amended note",
+          "ok": true
+        }
+      ],
+      "step": "the user finishes their rebase, and the app syncs it"
+    }
+  ]
+}

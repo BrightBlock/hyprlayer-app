@@ -168,7 +168,7 @@ pub struct HyprlayerRuntime {
     remote_control_urls: std::sync::Mutex<HashMap<String, String>>,
     /// `None` where sysinfo cannot read this OS.
     host: Option<Arc<HostSampler>>,
-    _profile_lock: ProfileLock,
+    profile_lock: std::sync::Mutex<Option<ProfileLock>>,
 }
 
 impl HyprlayerRuntime {
@@ -188,6 +188,7 @@ impl HyprlayerRuntime {
         } = options;
 
         let profile_lock = ProfileLock::acquire(&paths.app_data_dir)?;
+        crate::process::repo_holds(paths.app_data_dir.join(".runs"));
 
         migrations::apply_pending(&paths)?;
 
@@ -376,7 +377,7 @@ impl HyprlayerRuntime {
             cut_off: std::sync::Mutex::new(cut_off),
             host: HostSampler::new().ok().map(Arc::new),
             remote_control_urls: std::sync::Mutex::default(),
-            _profile_lock: profile_lock,
+            profile_lock: std::sync::Mutex::new(Some(profile_lock)),
         }))
     }
 
@@ -816,6 +817,18 @@ impl HyprlayerRuntime {
                 }
             })
             .await
+    }
+
+    // WHY: after `shutdown` nothing here writes the profile, so the next server may take it while this
+    // process finishes the runs its stop let go on (`process::finish_runs`).
+    pub fn release_profile(&self) {
+        self.db.close();
+        drop(
+            self.profile_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take(),
+        );
     }
 
     pub fn shutdown_now(&self) {

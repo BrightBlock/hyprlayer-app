@@ -2,8 +2,10 @@ pub mod appimage;
 pub mod binaries;
 mod executable;
 pub mod exit;
+mod finish;
+mod holds;
 #[cfg(windows)]
-pub(crate) mod job;
+pub mod job;
 pub mod login_shell;
 pub mod orphan;
 
@@ -11,6 +13,7 @@ use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -19,11 +22,17 @@ use tokio::sync::Notify;
 use crate::error::{CoreError, Result};
 
 pub use executable::{copy_executable, write_executable};
+pub use finish::{begin_stop, end_runs, finish_runs};
+pub use holds::{RepoTurn, repo_holds, repo_turn};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 const BOUNDED_READ_CHUNK: usize = 8 * 1024;
 const BOUNDED_DRAIN: Duration = Duration::from_millis(500);
 const BOUNDED_REAP: Duration = Duration::from_secs(2);
+#[cfg(unix)]
+const TERM_GRACE: Duration = Duration::from_secs(2);
+const LOCK_POLL: Duration = Duration::from_millis(250);
+const WRITE_RECHECK: Duration = Duration::from_millis(250);
 const STDERR_TAIL_CHARS: usize = 2000;
 /// Longer arguments are prompts or file bodies; the log gets their length.
 const LOGGED_ARG_CHARS: usize = 200;
@@ -35,8 +44,19 @@ pub struct Exec {
     cwd: Option<PathBuf>,
     env: Vec<(OsString, OsString)>,
     stdin: Option<Vec<u8>>,
-    own_process_group: bool,
     timeout: Duration,
+    stop_window: Option<Duration>,
+    exclusive: Option<PathBuf>,
+    holding: Option<Arc<dyn RunHold>>,
+    repo: Option<PathBuf>,
+    writing: Option<Writing>,
+}
+
+type Writing = Arc<dyn Fn() -> bool + Send + Sync>;
+
+// WHY: a hold the caller took outlives its request with the run, and learns the child it guards.
+pub trait RunHold: Send + Sync {
+    fn spawned(&self, _pid: u32) {}
 }
 
 #[derive(Debug)]
@@ -54,8 +74,12 @@ impl Exec {
             cwd: None,
             env: Vec::new(),
             stdin: None,
-            own_process_group: false,
             timeout: DEFAULT_TIMEOUT,
+            stop_window: Some(finish::STOP_WINDOW),
+            exclusive: None,
+            holding: None,
+            repo: None,
+            writing: None,
         }
     }
 
@@ -101,13 +125,42 @@ impl Exec {
         self
     }
 
-    pub fn own_process_group(mut self) -> Self {
-        self.own_process_group = true;
+    pub fn stdin(mut self, data: impl Into<Vec<u8>>) -> Self {
+        self.stdin = Some(data.into());
         self
     }
 
-    pub fn stdin(mut self, data: impl Into<Vec<u8>>) -> Self {
-        self.stdin = Some(data.into());
+    // WHY: an install or a Setup script a stop cut short leaves its work half done, so it keeps its
+    // whole timeout past a stop instead of the window other runs get.
+    pub fn finishes_on_stop(mut self) -> Self {
+        self.stop_window = None;
+        self
+    }
+
+    // WHY: a run a stopped server is still finishing holds `lock` from its process, so the next
+    // server's run of the same install waits for it instead of starting a second one.
+    pub fn exclusive(mut self, lock: impl Into<PathBuf>) -> Self {
+        self.exclusive = Some(lock.into());
+        self
+    }
+
+    // WHY: a lock the caller took keeps holding for the run's life, past a stop that drops the caller.
+    pub fn holding(mut self, lock: Arc<dyn RunHold>) -> Self {
+        self.holding = Some(lock);
+        self
+    }
+
+    // WHY: the next server may serve while a stopped one still writes `repo`, so a run here waits for
+    // every older server's runs in it before it starts.
+    pub fn in_repo(mut self, repo: impl Into<PathBuf>) -> Self {
+        self.repo = Some(repo.into());
+        self
+    }
+
+    // WHY: a stop's window cuts a run that is only waiting on a network, but not while `writing` says
+    // it is mid-write: it is cut once that ends, or at its own timeout.
+    pub fn writing_while(mut self, writing: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.writing = Some(Arc::new(writing));
         self
     }
 
@@ -153,7 +206,6 @@ impl Exec {
     }
 
     /// stdout and stderr share one ring of `ring_bytes`; a timeout or cancel keeps what was read.
-    /// The child leads its own process group, which dies with the run if its future is dropped.
     pub async fn run_bounded(&self, ring_bytes: usize, cancel: &Notify) -> Result<BoundedOutput> {
         // Enabled before the spawn, so a cancel signalled earlier starts nothing and a later one is never missed.
         let cancelled = cancel.notified();
@@ -246,7 +298,9 @@ impl Exec {
         out
     }
 
-    /// A bounded run takes no stdin and always leads its own process group, which is what it kills.
+    // WHY: every run leads its own session (a job on Windows), which dies with it on a timeout or a
+    // dropped future: `kill_on_drop` reaches the child alone, so a `git` under `hyprlayer` outlived it.
+    // A session, not a group: an interactive login shell in a background group stops on SIGTTIN.
     fn spawn_child(&self, bounded: bool) -> Result<tokio::process::Child> {
         let mut cmd = tokio::process::Command::new(&self.program);
         cmd.args(&self.args)
@@ -271,13 +325,17 @@ impl Exec {
         {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             const CREATE_SUSPENDED: u32 = 0x0000_0004;
-            // WHY: a bounded child is held until `GroupGuard` has put it in its job, so nothing it starts escapes.
-            cmd.creation_flags(CREATE_NO_WINDOW | if bounded { CREATE_SUSPENDED } else { 0 });
+            // WHY: held until `GroupGuard` has put it in its job, so nothing it starts escapes.
+            cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
         }
 
         #[cfg(unix)]
-        if self.own_process_group || bounded {
-            cmd.process_group(0);
+        // SAFETY: setsid is async-signal-safe and touches no parent state.
+        unsafe {
+            cmd.pre_exec(|| match libc::setsid() {
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            });
         }
 
         cmd.spawn().map_err(|e| {
@@ -292,64 +350,100 @@ impl Exec {
     }
 
     async fn spawn_and_wait(&self) -> Result<ExecOutput> {
-        let mut child = self.spawn_child(false)?;
-
-        let mut stdout_pipe = child.stdout.take().expect("stdout piped");
-        let mut stderr_pipe = child.stderr.take().expect("stderr piped");
-        let mut stdin_pipe = child.stdin.take();
-        let stdin_data = self.stdin.clone();
-        #[cfg(unix)]
-        let child_pid = child.id();
-
-        let work = async {
-            let mut stdout = Vec::new();
-            let mut stderr = Vec::new();
-            let write_stdin = async {
-                if let Some(mut pipe) = stdin_pipe.take()
-                    && let Some(data) = &stdin_data
-                {
-                    pipe.write_all(data).await?;
-                }
-                Ok::<(), std::io::Error>(())
-            };
-            let (out_res, err_res, in_res, status) = tokio::join!(
-                stdout_pipe.read_to_end(&mut stdout),
-                stderr_pipe.read_to_end(&mut stderr),
-                write_stdin,
-                child.wait(),
-            );
-            out_res?;
-            err_res?;
-            in_res?;
-            let status = status?;
-            Ok::<ExecOutput, std::io::Error>(ExecOutput {
-                stdout: String::from_utf8_lossy(&stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&stderr).into_owned(),
-                exit_code: status.code(),
-            })
+        let held = match &self.exclusive {
+            Some(lock) => Some(self.wait_for_lock(lock).await?),
+            None => None,
         };
-
-        match tokio::time::timeout(self.timeout, work).await {
-            Ok(result) => Ok(result?),
-            Err(_) => {
-                #[cfg(unix)]
-                if self.own_process_group
-                    && let Some(pid) = child_pid
-                {
-                    // SAFETY: killpg takes two integers and touches no memory; `pid` leads the group
-                    // this command was spawned into.
-                    unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
-                }
-                Err(CoreError::ExecTimeout {
-                    program: program_name(&self.program_display()),
-                    seconds: self.timeout.as_secs(),
-                })
-            }
+        let repo = self.repo.as_deref().and_then(holds::hold);
+        if let Some(repo) = &repo {
+            holds::outwait_older(repo, &self.describe()).await;
         }
+        let started = Instant::now();
+        let mut child = self.spawn_child(false)?;
+        let group = GroupGuard::new(&child)?;
+        if let (Some(hold), Some(pid)) = (&self.holding, child.id()) {
+            hold.spawned(pid);
+        }
+        let cancel = Arc::new(Notify::new());
+        let run = Run {
+            program: program_name(&self.program_display()),
+            stdout: child.stdout.take().expect("stdout piped"),
+            stderr: child.stderr.take().expect("stderr piped"),
+            stdin: child.stdin.take().zip(self.stdin.clone()),
+            child,
+            group,
+            deadline: tokio::time::Instant::from_std(started + self.timeout),
+            window: self.stop_window,
+            writing: self.writing.clone(),
+            cancel: cancel.clone(),
+            _held: held,
+            _holding: self.holding.clone(),
+            _repo: repo,
+            _live: finish::Live::new(),
+        };
+        let mut caller = CancelOnDrop(Some(cancel));
+        let ended = tokio::spawn(run.drive()).await;
+        caller.0 = None;
+        match ended.map_err(|e| CoreError::Io(std::io::Error::other(e)))? {
+            RunEnded::Exited(output) => Ok(output?),
+            RunEnded::Ended => Err(CoreError::ExecTimeout {
+                program: program_name(&self.program_display()),
+                seconds: self.timeout.as_secs(),
+            }),
+        }
+    }
+
+    async fn wait_for_lock(&self, lock: &std::path::Path) -> Result<std::fs::File> {
+        lock_exclusive(lock, self.timeout, &program_name(&self.program_display())).await
     }
 
     fn program_display(&self) -> String {
         self.program.display().to_string()
+    }
+}
+
+pub async fn lock_exclusive(
+    lock: &std::path::Path,
+    timeout: Duration,
+    program: &str,
+) -> Result<std::fs::File> {
+    if let Some(parent) = lock.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock)?;
+    let holder = lock.with_extension("holder");
+    let read_holder = || std::fs::read_to_string(&holder).ok();
+    let mut seen = read_holder();
+    let mut deadline = Instant::now() + timeout;
+    loop {
+        match file.try_lock() {
+            Ok(()) => {
+                let stamp = format!("{} {:?}", std::process::id(), std::time::SystemTime::now());
+                let _ = std::fs::write(&holder, stamp);
+                return Ok(file);
+            }
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                // WHY: each holder ahead runs under its own timeout, so the wait is bounded per holder,
+                // not for the whole queue.
+                let now = read_holder();
+                if now != seen {
+                    seen = now;
+                    deadline = Instant::now() + timeout;
+                }
+                tokio::time::sleep(LOCK_POLL).await;
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(CoreError::ExecTimeout {
+                    program: program.to_string(),
+                    seconds: timeout.as_secs(),
+                });
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(CoreError::Io(e)),
+        }
     }
 }
 
@@ -365,6 +459,124 @@ enum Ended {
     Exited(std::io::Result<std::process::ExitStatus>),
     TimedOut,
     Cancelled,
+}
+
+enum RunEnded {
+    Exited(std::io::Result<ExecOutput>),
+    Ended,
+}
+
+struct CancelOnDrop(Option<Arc<Notify>>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.0.take()
+            && !finish::stopping()
+        {
+            cancel.notify_one();
+        }
+    }
+}
+
+// WHY: owned by its own task, so a caller a stop drops leaves the run reading its pipes and keeping
+// its deadline, where an orphan would die on its next write or never end.
+struct Run {
+    program: String,
+    child: tokio::process::Child,
+    group: GroupGuard,
+    stdout: tokio::process::ChildStdout,
+    stderr: tokio::process::ChildStderr,
+    stdin: Option<(tokio::process::ChildStdin, Vec<u8>)>,
+    deadline: tokio::time::Instant,
+    window: Option<Duration>,
+    writing: Option<Writing>,
+    cancel: Arc<Notify>,
+    _held: Option<std::fs::File>,
+    _holding: Option<Arc<dyn RunHold>>,
+    _repo: Option<holds::RepoHold>,
+    _live: finish::Live,
+}
+
+impl Run {
+    async fn drive(self) -> RunEnded {
+        let Run {
+            program,
+            mut child,
+            mut group,
+            mut stdout,
+            mut stderr,
+            stdin,
+            deadline,
+            mut window,
+            writing,
+            cancel,
+            _held,
+            _holding,
+            _repo,
+            _live,
+        } = self;
+        let mut stop = finish::stop_watch();
+        let finished = {
+            let work = async {
+                let (mut out, mut err) = (Vec::new(), Vec::new());
+                let write_stdin = async {
+                    if let Some((mut pipe, data)) = stdin {
+                        pipe.write_all(&data).await?;
+                    }
+                    Ok::<(), std::io::Error>(())
+                };
+                let (out_res, err_res, in_res, status) = tokio::join!(
+                    stdout.read_to_end(&mut out),
+                    stderr.read_to_end(&mut err),
+                    write_stdin,
+                    child.wait(),
+                );
+                let status = status?;
+                out_res?;
+                err_res?;
+                in_res?;
+                Ok(ExecOutput {
+                    stdout: String::from_utf8_lossy(&out).into_owned(),
+                    stderr: String::from_utf8_lossy(&err).into_owned(),
+                    exit_code: status.code(),
+                })
+            };
+            tokio::pin!(work);
+            let mut held = false;
+            loop {
+                let until = finish::deadline(deadline, window, *stop.borrow_and_update());
+                tokio::select! {
+                    output = &mut work => break Some(output),
+                    _ = tokio::time::sleep_until(until) => {
+                        if until < deadline && writing.as_ref().is_some_and(|writing| writing()) {
+                            if !held {
+                                tracing::info!("`{program}` is mid-write at its stop's window; it runs until the write ends");
+                                held = true;
+                            }
+                            window = window.map(|window| window + WRITE_RECHECK);
+                        } else {
+                            break None;
+                        }
+                    }
+                    _ = cancel.notified() => break None,
+                    () = finish::ended() => break None,
+                    Ok(()) = stop.changed() => {}
+                }
+            }
+        };
+        match finished {
+            Some(output) => {
+                // WHY: the child has been reaped here, so the guard must not fire on its pid.
+                group.disarm();
+                RunEnded::Exited(output)
+            }
+            None => {
+                tracing::warn!("`{program}` ran past its timeout or a stop's window; ending it");
+                group.terminate(&mut child, writing.is_some()).await;
+                RunEnded::Ended
+            }
+        }
+    }
 }
 
 // WHY: `kill_on_drop` reaches only the child. On Windows the tree is a job object that is terminated,
@@ -386,9 +598,7 @@ impl GroupGuard {
         {
             let job = job::JobObject::without_limits()
                 .and_then(|job| job.adopt(child).map(|()| job))
-                .inspect_err(|e| {
-                    tracing::warn!("a timed-out check's descendants may outlive it: {e}")
-                })
+                .inspect_err(|e| tracing::warn!("a stopped run's descendants may outlive it: {e}"))
                 .ok();
             let resumed = child
                 .id()
@@ -422,6 +632,25 @@ impl GroupGuard {
         }
     }
 
+    // WHY: SIGTERM first, so a `git` removes its `index.lock` on its way out. A writing run's git
+    // gets the whole grace, since its parent exits at once and the unreaped leader hides the rest of
+    // the group. Windows has no such signal for a windowless child, so its tree is ended at once.
+    async fn terminate(&mut self, child: &mut tokio::process::Child, writes: bool) {
+        #[cfg(not(unix))]
+        let _ = writes;
+        #[cfg(unix)]
+        if let Some(pgid) = self.pgid {
+            unsafe { libc::killpg(pgid as libc::pid_t, libc::SIGTERM) };
+            let started = Instant::now();
+            while (writes || !exited_unreaped(pgid)) && started.elapsed() < TERM_GRACE {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+        self.kill();
+        let _ = tokio::time::timeout(BOUNDED_REAP, child.wait()).await;
+        self.disarm();
+    }
+
     fn disarm(&mut self) {
         #[cfg(unix)]
         {
@@ -432,6 +661,22 @@ impl GroupGuard {
             self.job = None;
         }
     }
+}
+
+// WHY: left unreaped, the leader keeps its group id from reuse while the group's stragglers are killed.
+#[cfg(unix)]
+fn exited_unreaped(pid: u32) -> bool {
+    // SAFETY: an all-zero siginfo_t is a valid out-parameter, and WNOWAIT leaves the child to `wait`.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let found = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
+        )
+    };
+    found == 0 && unsafe { info.si_pid() } != 0
 }
 
 impl Drop for GroupGuard {

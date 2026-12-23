@@ -36,8 +36,13 @@ CONSTANTS
                         \* what server_to_start would; FALSE: only when a desktop keeps the server it runs
     SvcOffStops,        \* TRUE: switching "Start servers at login" off stops the server the service
                         \* started (systemctl disable --now, launchctl bootout); FALSE: it keeps running
-    OffStopsIfIdle      \* TRUE: that stop goes through the server's idle check (shutdown_when_idle)
+    OffStopsIfIdle,     \* TRUE: that stop goes through the server's idle check (shutdown_when_idle)
                         \* and is refused while an agent is in progress
+    \* A stopped server's runs (process/finish.rs). Shipped: FALSE for both.
+    FreesLockFirst,     \* TRUE: a stopped server frees the profile lock (release_profile) while a run it
+                        \* started in a repo still goes on; FALSE: that run ends before the lock frees
+    WaitsForOlderRuns   \* TRUE: a run in a repo waits, before it starts, while an older server still
+                        \* holds a run there (process/holds.rs, Exec::in_repo)
 
 AppVer(c) == IF c = A THEN VerA ELSE VerB
 Max(x, y) == IF x > y THEN x ELSE y
@@ -69,7 +74,10 @@ VARIABLES
     svcStart,    \* the service is about to start its server: at boot, or after a crash it restarts
     boots,       \* reboots of the host
     crashes,     \* crashes of its server
-    svcOff       \* the person switched the service off: it is removed and starts nothing again
+    svcOff,      \* the person switched the service off: it is removed and starts nothing again
+    git,         \* the running server's run in one repo (a local git write, a fetch, a Setup or
+                 \* Archive script, a thoughts sync): "none", "running", or "waiting" for older ones
+    lingering    \* stopped servers that freed the profile lock and still run something in that repo
 
 srvVars   == <<srv, srvVer, stopping, newest, replaced, failed, kept>>
 envVars   == <<work, shell>>
@@ -77,7 +85,8 @@ cliVars   == <<conn, ver, phase, held, announce>>
 cntVars   == <<updates, restarts>>
 ghostVars == <<killedWork, killedShell, badToast, deadEnd, reverted>>
 svcVars   == <<unit, svcRan, svcStart, boots, crashes, svcOff>>
-vars      == <<srvVars, envVars, cliVars, cntVars, ghostVars, svcVars>>
+gitVars   == <<git, lingering>>
+vars      == <<srvVars, envVars, cliVars, cntVars, ghostVars, svcVars, gitVars>>
 
 Versions == {0, InitVer, VerA, VerB}
 
@@ -97,6 +106,7 @@ Init ==
     /\ badToast = FALSE /\ deadEnd = FALSE /\ reverted = FALSE
     /\ unit = InitVer /\ svcRan = FALSE /\ svcStart = FALSE /\ boots = 0 /\ crashes = 0
     /\ svcOff = FALSE
+    /\ git = "none" /\ lingering = 0
 
 (* is_idle, update.rs:75: no session working, starting or asking, no terminal *)
 (* agent at work, no running goal. Scripts and plain shells do not count.    *)
@@ -105,19 +115,28 @@ Idle == ~work /\ (~IdleCountsShells \/ ~shell)
 (* Agents start and finish on their own: another desktop's message, a goal's *)
 (* next turn, a hook.                                                        *)
 StartWork == srv = "up" /\ ~work /\ work' = TRUE
-             /\ UNCHANGED <<srvVars, shell, cliVars, cntVars, ghostVars, svcVars>>
+             /\ UNCHANGED <<srvVars, shell, cliVars, cntVars, ghostVars, svcVars, gitVars>>
 EndWork   == work /\ work' = FALSE
-             /\ UNCHANGED <<srvVars, shell, cliVars, cntVars, ghostVars, svcVars>>
+             /\ UNCHANGED <<srvVars, shell, cliVars, cntVars, ghostVars, svcVars, gitVars>>
 StartShell == srv = "up" /\ ~shell /\ shell' = TRUE
-              /\ UNCHANGED <<srvVars, work, cliVars, cntVars, ghostVars, svcVars>>
+              /\ UNCHANGED <<srvVars, work, cliVars, cntVars, ghostVars, svcVars, gitVars>>
 EndShell   == shell /\ shell' = FALSE
-              /\ UNCHANGED <<srvVars, work, cliVars, cntVars, ghostVars, svcVars>>
+              /\ UNCHANGED <<srvVars, work, cliVars, cntVars, ghostVars, svcVars, gitVars>>
+
+(* A stop's run in the repo: with FreesLockFirst a started one runs on in the        *)
+(* stopped process after the lock frees; otherwise it ends before the lock does. A   *)
+(* run still waiting belongs to a request the stop ends, so it never starts.         *)
+StopGit ==
+    /\ lingering' = IF FreesLockFirst /\ git = "running" THEN lingering + 1 ELSE lingering
+    /\ git' = "none"
 
 (* Control::Shutdown (server lib.rs:1026) or stop_script's `stop` (provision.rs:151): *)
 (* the accept loop ends and every connection is dropped (SocketServer::run); the    *)
-(* runtime then shuts down, holding the profile lock until the process exits.        *)
+(* runtime shuts down and frees the profile lock (ServerExits). With FreesLockFirst  *)
+(* the process goes on until the runs its stop let go on end (LingerEnds).          *)
 StopServer(confirmed) ==
     /\ srv' = "down"
+    /\ StopGit
     /\ stopping' = stopping + 1
     /\ replaced' = srvVer
     /\ killedWork' = (killedWork \/ (work /\ ~confirmed))
@@ -132,7 +151,27 @@ StopServer(confirmed) ==
 
 ServerExits == stopping > 0 /\ stopping' = stopping - 1
                /\ UNCHANGED <<srv, srvVer, newest, replaced, failed, kept, envVars, cliVars, cntVars,
-                              ghostVars, svcVars>>
+                              ghostVars, svcVars, gitVars>>
+
+(* A stopped server's run ends: it finished, or met its own timeout. A thoughts sync *)
+(* that is only waiting on its remote ends at the stop's window, one mid-write runs  *)
+(* to its timeout (Exec::writing_while).                                             *)
+LingerEnds == lingering > 0 /\ lingering' = lingering - 1
+              /\ UNCHANGED <<srvVars, envVars, cliVars, cntVars, ghostVars, svcVars, git>>
+
+(* The running server starts a run in the repo. With WaitsForOlderRuns it waits     *)
+(* first while an older server holds one there; the wait (30 min) outlasts any of     *)
+(* their timeouts, so it ends only once they have.                                   *)
+StartGit ==
+    /\ srv = "up" /\ git = "none"
+    /\ git' = IF lingering > 0 /\ WaitsForOlderRuns THEN "waiting" ELSE "running"
+    /\ UNCHANGED <<srvVars, envVars, cliVars, cntVars, ghostVars, svcVars, lingering>>
+
+GitResumes == git = "waiting" /\ lingering = 0 /\ git' = "running"
+              /\ UNCHANGED <<srvVars, envVars, cliVars, cntVars, ghostVars, svcVars, lingering>>
+
+EndGit == git = "running" /\ git' = "none"
+          /\ UNCHANGED <<srvVars, envVars, cliVars, cntVars, ghostVars, svcVars, lingering>>
 
 (* The auto-update poll's tick and update_when_idle's probe (update.rs:188, 222, *)
 (* connected_idle 106): an outdated release server, read as idle. With Rollback *)
@@ -145,7 +184,7 @@ Check(c) ==
     /\ ~(Rollback /\ newest = AppVer(c) /\ replaced = ver[c])
     /\ Idle
     /\ phase' = [phase EXCEPT ![c] = "checked"]
-    /\ UNCHANGED <<srvVars, envVars, conn, ver, held, announce, cntVars, ghostVars, svcVars>>
+    /\ UNCHANGED <<srvVars, envVars, conn, ver, held, announce, cntVars, ghostVars, svcVars, gitVars>>
 
 (* On this machine, with Rollback, an update first runs its own server with      *)
 (* --version (preflight_local_swap) and stops nothing when it can't, recording   *)
@@ -170,7 +209,7 @@ Swap(c) ==
        ELSE /\ announce' = [announce EXCEPT ![c] = announce[c] \/ (Remote /\ srv = "down")]
             /\ failed' = IF CannotRun(c) THEN AppVer(c) ELSE failed
             /\ UNCHANGED <<srv, srvVer, stopping, newest, replaced, kept, envVars, conn, ver, cntVars,
-                           ghostVars, svcVars>>
+                           ghostVars, svcVars, gitVars>>
 
 (* The dialog's or the bar's update after its confirm, or Settings' Restart     *)
 (* server under its warning (layer.rs:540, storage.rs:375): the person agreed.  *)
@@ -187,13 +226,13 @@ Confirmed(c) ==
 Ended(c) ==
     /\ conn[c] = "closed"
     /\ conn' = [conn EXCEPT ![c] = "none"]
-    /\ UNCHANGED <<srvVars, envVars, ver, phase, held, announce, cntVars, ghostVars, svcVars>>
+    /\ UNCHANGED <<srvVars, envVars, ver, phase, held, announce, cntVars, ghostVars, svcVars, gitVars>>
 
 (* update::RETRY passes. *)
 RetryElapses(c) ==
     /\ held[c]
     /\ held' = [held EXCEPT ![c] = FALSE]
-    /\ UNCHANGED <<srvVars, envVars, conn, ver, phase, announce, cntVars, ghostVars, svcVars>>
+    /\ UNCHANGED <<srvVars, envVars, conn, ver, phase, announce, cntVars, ghostVars, svcVars, gitVars>>
 
 (* supervisor::connect onto a listening server (connection.rs:259 attempt).   *)
 (* reconnected (mod.rs:327) toasts `announce` whatever version answered.       *)
@@ -210,7 +249,7 @@ Attach(c) ==
     /\ announce' = [announce EXCEPT ![c] = FALSE]
     /\ UNCHANGED <<srv, srvVer, stopping, newest, replaced, failed, envVars, phase, held, cntVars,
                    killedWork, killedShell, deadEnd, reverted, svcRan, svcStart, boots, crashes,
-                   svcOff>>
+                   svcOff, gitVars>>
 
 (* connect for Target::Own on a server below MIN_SERVER_VERSION (connect_own):     *)
 (* replace_own_server stops it with no look at what runs. A host's relay refuses it *)
@@ -257,7 +296,7 @@ Spawn(c) ==
                /\ deadEnd' = (deadEnd \/ (replaced # 0 /\ ~\E d \in Clients : CanRollBack(d)))
                /\ UNCHANGED <<srv, srvVer, newest, reverted>>
     /\ UNCHANGED <<stopping, replaced, kept, envVars, cliVars, cntVars, killedWork, killedShell, badToast,
-                   svcVars>>
+                   svcVars, gitVars>>
 
 (* What the service starts: its launcher's target. With SvcFollowsSwap the       *)
 (* desktop re-points it with each swap record write, rollback and keep            *)
@@ -273,6 +312,7 @@ UnitVer == IF ~SvcFollowsSwap THEN unit
 Reboot ==
     /\ Service
     /\ srv' = "down" /\ stopping' = 0
+    /\ git' = "none" /\ lingering' = 0
     /\ work' = FALSE /\ shell' = FALSE
     /\ conn' = [d \in Clients |-> IF conn[d] = "attached" THEN "closed" ELSE conn[d]]
     /\ svcRan' = FALSE /\ svcStart' = ~svcOff
@@ -289,6 +329,7 @@ Crash ==
     /\ conn' = [d \in Clients |-> IF conn[d] = "attached" THEN "closed" ELSE conn[d]]
     /\ svcStart' = (svcStart \/ svcRan) /\ svcRan' = FALSE
     /\ crashes' = crashes + 1
+    /\ StopGit
     /\ UNCHANGED <<srvVer, stopping, newest, replaced, failed, kept, ver, phase, held, announce,
                    cntVars, ghostVars, unit, boots, svcOff>>
 
@@ -305,7 +346,7 @@ ServiceStart ==
             /\ reverted' = (reverted \/ Reverts(UnitVer))
        ELSE UNCHANGED <<srv, srvVer, newest, svcRan, reverted>>
     /\ UNCHANGED <<stopping, replaced, failed, kept, envVars, cliVars, cntVars,
-                   killedWork, killedShell, badToast, deadEnd, unit, boots, crashes, svcOff>>
+                   killedWork, killedShell, badToast, deadEnd, unit, boots, crashes, svcOff, gitVars>>
 
 (* Settings' "Start servers at login" switched off (Hosts::set_autostart, then   *)
 (* apply_autostart on every connect after): Autostart::remove on this machine,   *)
@@ -328,13 +369,15 @@ ServiceOff ==
             /\ conn' = [d \in Clients |->
                           IF conn[d] = "attached" /\ ConnClosesOnStop THEN "closed" ELSE conn[d]]
             /\ svcRan' = FALSE
-       ELSE UNCHANGED <<srv, stopping, killedWork, killedShell, envVars, conn, svcRan>>
+            /\ StopGit
+       ELSE UNCHANGED <<srv, stopping, killedWork, killedShell, envVars, conn, svcRan, gitVars>>
     /\ UNCHANGED <<srvVer, newest, replaced, failed, kept, ver, phase, held, announce, cntVars,
                    badToast, deadEnd, reverted, unit, boots, crashes>>
 
 Next ==
     \/ StartWork \/ EndWork \/ StartShell \/ EndShell \/ ServerExits
     \/ Reboot \/ Crash \/ ServiceStart \/ ServiceOff
+    \/ LingerEnds \/ StartGit \/ GitResumes \/ EndGit
     \/ \E c \in Clients :
         \/ Check(c) \/ Swap(c) \/ Confirmed(c) \/ Ended(c) \/ RetryElapses(c)
         \/ Attach(c) \/ ReplaceTooOld(c) \/ Spawn(c)
@@ -343,6 +386,7 @@ Spec == Init /\ [][Next]_vars
 
 (* Bounds the counters; every rule is a state invariant inside it. *)
 Bound == updates <= 2 /\ restarts <= 1 /\ stopping <= 2 /\ boots <= 1 /\ crashes <= 1
+         /\ lingering <= 2
 
 ------------------------------------------------------------------------------
 TypeOK ==
@@ -355,6 +399,7 @@ TypeOK ==
     /\ held \in [Clients -> BOOLEAN] /\ announce \in [Clients -> BOOLEAN]
     /\ unit \in Versions /\ svcRan \in BOOLEAN /\ svcStart \in BOOLEAN
     /\ boots \in 0..2 /\ crashes \in 0..2 /\ svcOff \in BOOLEAN
+    /\ git \in {"none", "running", "waiting"} /\ lingering \in 0..3
 
 (* A server is never stopped under an agent in progress unless the person confirmed. *)
 NoSwapUnderWork == ~killedWork
@@ -378,6 +423,10 @@ AttachedIsLive ==
 
 (* "Server updated" is said only over a server at least as new as this desktop's. *)
 HonestToast == ~badToast
+
+(* The running server's run in a repo never overlaps a stopped server's there:      *)
+(* neither trips over the other's index.lock.                                        *)
+NoGitClash == ~(git = "running" /\ lingering > 0)
 
 (* No start, by a desktop or a service, brings back a version older than the    *)
 (* update's target unless that target failed: an update stays done.              *)

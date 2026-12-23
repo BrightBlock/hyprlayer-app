@@ -41,6 +41,9 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
 }
 
 /// A relative path would resolve against the daemon's working directory.
+// WHY: two syncs of one thoughts repo at once collide on its index.
+static THOUGHTS_SYNC: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn thoughts_location(raw: &str, home: &Path) -> Result<PathBuf> {
     let path = repos::expand_user_path(raw.trim(), Some(home))?;
     if path.is_absolute() {
@@ -1400,8 +1403,28 @@ impl ProjectService<'_> {
 
     pub async fn sync_thoughts(&self, req: SyncThoughtsRequest) -> Result<SyncThoughtsResult> {
         ensure_running(self.runtime)?;
+        let _one = THOUGHTS_SYNC.lock().await;
+        let thoughts = self
+            .effective_thoughts_root(&req.path)
+            .await
+            .map(PathBuf::from);
+        let _turn = match &thoughts {
+            Some(thoughts) => Some(crate::process::repo_turn(thoughts, "thoughts sync").await),
+            None => None,
+        };
+        let guard = match &thoughts {
+            Some(thoughts) => {
+                let git = self.runtime.binaries.require(BinaryKind::Git).await?;
+                crate::thoughts_sync::SyncGuard::begin(git, thoughts).await?
+            }
+            None => None,
+        };
         let output = HyprCli::new(&self.runtime.binaries)
-            .thoughts_sync(Path::new(&req.path), req.message.as_deref())
+            .thoughts_sync(
+                Path::new(&req.path),
+                thoughts.as_deref().zip(guard.as_ref()),
+                req.message.as_deref(),
+            )
             .await?;
         self.runtime.config.invalidate().await;
         Ok(SyncThoughtsResult { output })

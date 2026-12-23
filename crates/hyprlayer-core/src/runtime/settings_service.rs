@@ -238,6 +238,8 @@ impl SettingsService<'_> {
             .args(args)
             .env("PATH", path)
             .timeout(Duration::from_secs(300))
+            .finishes_on_stop()
+            .exclusive(self.runtime.paths.app_data_dir.join("install.lock"))
             .run()
             .await?;
 
@@ -254,7 +256,10 @@ impl SettingsService<'_> {
 
     pub async fn update_hyprlayer_cli(&self) -> Result<CliUpdateResult> {
         let output = HyprCli::new(&self.runtime.binaries)
-            .self_update(&self.runtime.environment.home_dir)
+            .self_update(
+                &self.runtime.environment.home_dir,
+                &self.runtime.paths.app_data_dir.join("install.lock"),
+            )
             .await?;
 
         self.runtime.binaries.redetect().await;
@@ -299,6 +304,8 @@ impl SettingsService<'_> {
             .args(args)
             .env("PATH", path)
             .timeout(Duration::from_secs(300))
+            .finishes_on_stop()
+            .exclusive(self.runtime.paths.app_data_dir.join("install.lock"))
             .run()
             .await;
 

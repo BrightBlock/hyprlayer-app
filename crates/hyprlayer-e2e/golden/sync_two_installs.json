@@ -1,0 +1,29 @@
+{
+  "scenario": "sync_two_installs",
+  "steps": [
+    {
+      "guards": [],
+      "step": "the thoughts repo syncs a plan to a remote a teammate shares"
+    },
+    {
+      "guards": [],
+      "step": "install A's sync must rebase local notes onto a teammate's"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "allPushed": true,
+            "firstSynced": true,
+            "onBranch": true,
+            "overlapped": true,
+            "secondSynced": true
+          },
+          "guard": "B's sync waits for A's rebase, both succeed, and every note is on the branch and the remote",
+          "ok": true
+        }
+      ],
+      "step": "install B, with its own data dirs and the same thoughts repo, syncs while A rebases"
+    }
+  ]
+}
