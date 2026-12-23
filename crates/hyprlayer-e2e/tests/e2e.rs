@@ -48,6 +48,7 @@ mod reload_mid_turn;
 mod remote_host;
 mod remote_login_shell;
 mod remote_slow_start;
+mod restart_window;
 mod resume_keeps_model;
 mod review_lifecycle;
 mod script_lifecycle;

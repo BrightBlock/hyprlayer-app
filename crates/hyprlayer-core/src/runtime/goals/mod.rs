@@ -32,7 +32,7 @@ use crate::settings::GoalSettings;
 use crate::store::{ControlRequest, FieldOp, GoalRow, GoalStateUpdate, NewGoal, now_ms};
 
 use super::HyprlayerRuntime;
-use super::shutdown::{self, TrackedTask};
+use super::shutdown::TrackedTask;
 
 const MAX_ITERATIONS: u32 = 200;
 const MIN_ACTIVE_SECS: u32 = 60;
@@ -456,13 +456,8 @@ impl GoalRunners {
     }
 
     /// Rows are left as they are: the next open resumes or pauses them.
-    pub(crate) async fn stop_all(&self) {
-        let runners: Vec<Runner> = lock(&self.live).drain().map(|(_, r)| r).collect();
-        let mut stopping = tokio::task::JoinSet::new();
-        for Runner { task, .. } in runners {
-            stopping.spawn(task.stop(shutdown::PER_TASK_TIMEOUT));
-        }
-        while stopping.join_next().await.is_some() {}
+    pub(crate) fn take_all(&self) -> Vec<TrackedTask> {
+        lock(&self.live).drain().map(|(_, r)| r.task).collect()
     }
 }
 

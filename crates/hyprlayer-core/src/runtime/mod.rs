@@ -789,16 +789,30 @@ impl HyprlayerRuntime {
         self.coordinator
             .shutdown(async move {
                 let start = std::time::Instant::now();
-                let tasks = std::mem::take(&mut *self.tasks.lock().await);
-                let forced_tasks = shutdown::stop_tasks(tasks).await;
-                self.goal_runners.stop_all().await;
+                let deadline = start + shutdown::TEARDOWN_BUDGET;
+                let mut tasks = std::mem::take(&mut *self.tasks.lock().await);
+                tasks.extend(self.goal_runners.take_all());
+                let forced_tasks = shutdown::stop_tasks(tasks, deadline).await
+                    + shutdown::stop_tasks(self.goal_runners.take_all(), deadline).await;
 
                 self.pty_agents.server_stopping();
-                self.pty_agents.stop_app_servers();
+                self.pty_agents.stop_app_servers(Some(
+                    deadline.max(std::time::Instant::now() + shutdown::APP_SERVER_FLOOR),
+                ));
                 let terminals = self.terminals.kill_all_blocking();
                 self.session_actors.server_stopping();
                 let sessions = self.session_registry.kill_all_blocking();
-                self.opencode.shutdown().await;
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                if tokio::time::timeout(left, self.opencode.shutdown())
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!(
+                        "the opencode manager was still busy at shutdown; the next server reaps \
+                         an opencode serve it left"
+                    );
+                    self.opencode.kill_blocking();
+                }
                 let count = |killed: Option<usize>| {
                     killed.map_or("an unknown number of (registry busy)".to_string(), |n| {
                         n.to_string()
@@ -834,7 +848,7 @@ impl HyprlayerRuntime {
     pub fn shutdown_now(&self) {
         self.coordinator.shutdown_now(|| {
             self.pty_agents.server_stopping();
-            self.pty_agents.stop_app_servers();
+            self.pty_agents.stop_app_servers(None);
             self.terminals.kill_all_blocking();
             self.session_actors.server_stopping();
             self.session_registry.kill_all_blocking();
