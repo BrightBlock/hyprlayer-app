@@ -426,6 +426,87 @@ fn verdict(ok: bool, got: Value) -> Value {
     if ok { json!("as registered") } else { got }
 }
 
+fn saved_browser(state_file: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(state_file).ok()?;
+    let value: Value = serde_json::from_str(&raw).ok()?;
+    value["browser"].as_str().map(str::to_string)
+}
+
+fn wait_saved_browser(state_file: &Path, want: &str) -> Option<String> {
+    let deadline = Instant::now() + SETTLE;
+    loop {
+        let got = saved_browser(state_file);
+        if got.as_deref() == Some(want) || Instant::now() >= deadline {
+            return got;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn open_general_settings(shell: &mut Shell) -> bool {
+    let (connected, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == json!("connected"));
+    let (_, chorded) = shell.chord("nav.settings");
+    let link = "quick-settings:link:all-settings";
+    shell.wait(SETTLE, |d| painted(d, link));
+    connected && chorded && shell.click(link)
+}
+
+fn open_url_effect(shell: &mut Shell) -> Value {
+    let before = effects_len(&shell.dump());
+    shell.cx.update(|cx| {
+        hyprlayer_desktop::effects::open_link(URL.into(), cx);
+    });
+    let (_, d) = shell.wait(SETTLE, |d| effects_len(d) > before);
+    d["effects"]
+        .as_array()
+        .and_then(|e| e.get(before).cloned())
+        .unwrap_or(Value::Null)
+}
+
+fn legacy_firefox_value() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Firefox"
+    } else {
+        "firefox"
+    }
+}
+
+fn legacy_second_browser_value() -> (&'static str, &'static str) {
+    if cfg!(target_os = "macos") {
+        ("org.mozilla.firefox", "firefox")
+    } else if cfg!(windows) {
+        ("firefox.exe", "firefox")
+    } else {
+        ("chromium-browser", "chromium")
+    }
+}
+
+fn legacy_unmatched_chrome() -> (&'static str, EditorTarget) {
+    let (saved, open_with) = if cfg!(target_os = "macos") {
+        ("Google Chrome", "/Applications/Google Chrome Beta.app")
+    } else if cfg!(windows) {
+        (
+            "google-chrome",
+            r"C:\Program Files\Google\Chrome Beta\Application\chrome.exe",
+        )
+    } else {
+        (
+            "google-chrome",
+            "/usr/share/applications/google-chrome-beta.desktop",
+        )
+    };
+    (
+        saved,
+        EditorTarget {
+            id: "chrome-beta".into(),
+            name: "Google Chrome Beta".into(),
+            kind: EditorKind::Browser,
+            open_with: Some(open_with.into()),
+            icon_data_url: None,
+        },
+    )
+}
+
 #[test]
 fn gpui_open_in() {
     let io = hyprlayer_desktop::io::Io::start();
@@ -436,6 +517,7 @@ fn gpui_open_in() {
         j.alias(target.clone(), format!("${}", id.to_uppercase()));
     }
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
     let server = io.handle().block_on(Server::start(&sandbox));
     let client = server.client();
     let project = io
@@ -586,6 +668,160 @@ fn gpui_open_in() {
     );
 
     shell.quit();
+
+    j.step("a saved legacy browser choice maps to its registered target for display and links");
+    let legacy_firefox = legacy_firefox_value();
+    let legacy_state = sandbox.root.join("lb/config/native-client-state.json");
+    write(
+        &legacy_state,
+        &json!({ "browser": legacy_firefox }).to_string(),
+    );
+    let registry = fixture.registry.clone();
+    let mut legacy = Shell::open_as(&io, &sandbox, "lb", |c| Config {
+        browsers: Editors::Detect(registry),
+        ..c
+    });
+    legacy.resize(1400.0, 860.0);
+    let opened = open_general_settings(&mut legacy);
+    let (offered, d) = legacy.wait(SETTLE, |d| {
+        d["shell"]["settings"]["page"]["browsers"]
+            .as_array()
+            .is_some_and(|b| offers(b))
+    });
+    let selected = d["shell"]["settings"]["page"]["browser"]
+        .as_str()
+        .map(str::to_string);
+    let matched_label = d["shell"]["settings"]["page"]["browsers"]
+        .as_array()
+        .and_then(|choices| {
+            choices
+                .iter()
+                .find(|c| c["value"].as_str() == selected.as_deref())
+                .and_then(|c| c["label"].as_str())
+                .map(str::to_string)
+        });
+    let kept_on_disk = saved_browser(&legacy_state).as_deref() == Some(legacy_firefox);
+    let display_ok = opened
+        && offered
+        && selected.as_deref() == Some(firefox.as_str())
+        && matched_label.as_deref() == Some("Firefox");
+    j.guard(
+        "Settings displays and selects Firefox for the legacy saved value without rewriting it on disk",
+        display_ok && kept_on_disk,
+        json!({
+            "selected": verdict(selected.as_deref() == Some(firefox.as_str()), json!(selected)),
+            "label": matched_label,
+            "keptOnDisk": kept_on_disk,
+        }),
+    );
+    let link_effect = open_url_effect(&mut legacy);
+    let link_ok = link_effect == json!({ "op": "openUrl", "url": URL, "browser": firefox });
+    j.guard(
+        "opening a link uses the detected Firefox target",
+        link_ok,
+        verdict(link_ok, link_effect),
+    );
+    let option_id = format!("settings:general:browser:{chromium}");
+    let picked = legacy.click("settings:general:browser")
+        && legacy.wait(SETTLE, |d| painted(d, &option_id)).0
+        && legacy.click(&option_id);
+    let (updated, d) = legacy.wait(SETTLE, |d| {
+        d["shell"]["settings"]["page"]["browser"] == json!(chromium)
+    });
+    let rewritten = wait_saved_browser(&legacy_state, &chromium);
+    j.guard(
+        "picking Chromium updates the selection and rewrites the saved value to the registered target",
+        picked && updated && rewritten.as_deref() == Some(chromium.as_str()),
+        json!({
+            "selected": d["shell"]["settings"]["page"]["browser"],
+            "saved": rewritten,
+        }),
+    );
+    legacy.quit();
+
+    let (second_saved, second_id) = legacy_second_browser_value();
+    let second_target = target(&fixture, second_id).to_string();
+    let second_state = sandbox.root.join("ln/config/native-client-state.json");
+    write(
+        &second_state,
+        &json!({ "browser": second_saved }).to_string(),
+    );
+    let detected_fixed = vec![
+        EditorTarget {
+            id: "firefox".into(),
+            name: "Firefox".into(),
+            kind: EditorKind::Browser,
+            open_with: Some(firefox.clone()),
+            icon_data_url: None,
+        },
+        EditorTarget {
+            id: "chromium".into(),
+            name: "Chromium".into(),
+            kind: EditorKind::Browser,
+            open_with: Some(chromium.clone()),
+            icon_data_url: None,
+        },
+    ];
+    let mut no_settings = Shell::open_as(&io, &sandbox, "ln", |c| Config {
+        browsers: Editors::Fixed(detected_fixed),
+        ..c
+    });
+    let second_effect = open_url_effect(&mut no_settings);
+    let second_kept = saved_browser(&second_state).as_deref() == Some(second_saved);
+    let second_ok = second_effect
+        == json!({ "op": "openUrl", "url": URL, "browser": second_target })
+        && second_kept;
+    j.guard(
+        "a bundle id or program file name resolves for links without opening Settings or rewriting disk",
+        second_ok,
+        verdict(
+            second_ok,
+            json!({ "effect": second_effect, "keptOnDisk": second_kept }),
+        ),
+    );
+    no_settings.quit();
+
+    let (unmatched_saved, beta_target) = legacy_unmatched_chrome();
+    let unmatched_state = sandbox.root.join("lu/config/native-client-state.json");
+    write(
+        &unmatched_state,
+        &json!({ "browser": unmatched_saved }).to_string(),
+    );
+    let mut unmatched = Shell::open_as(&io, &sandbox, "lu", |c| Config {
+        browsers: Editors::Fixed(vec![beta_target]),
+        ..c
+    });
+    unmatched.resize(1400.0, 860.0);
+    let unmatched_effect = open_url_effect(&mut unmatched);
+    let opened = open_general_settings(&mut unmatched);
+    let (shown, d) = unmatched.wait(SETTLE, |d| {
+        d["shell"]["settings"]["page"]["browsers"]
+            .as_array()
+            .is_some_and(|b| b.len() == 2)
+    });
+    let unmatched_selected = d["shell"]["settings"]["page"]["browser"]
+        .as_str()
+        .map(str::to_string);
+    let unmatched_kept = saved_browser(&unmatched_state).as_deref() == Some(unmatched_saved);
+    let unmatched_ok = opened
+        && shown
+        && unmatched_selected.as_deref() == Some(unmatched_saved)
+        && unmatched_kept
+        && unmatched_effect == json!({ "op": "openUrl", "url": URL, "browser": unmatched_saved });
+    j.guard(
+        "an unmatched legacy value never guesses Google Chrome Beta, stays on disk, and still opens links as before",
+        unmatched_ok,
+        verdict(
+            unmatched_ok,
+            json!({
+                "selected": unmatched_selected,
+                "keptOnDisk": unmatched_kept,
+                "effect": unmatched_effect,
+            }),
+        ),
+    );
+    unmatched.quit();
+
     drop(server);
     j.finish();
 }

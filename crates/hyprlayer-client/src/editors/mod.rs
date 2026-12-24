@@ -5,7 +5,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::ssh::Ssh;
 
+mod legacy;
 mod remote_ssh;
+
+pub use legacy::resolve_saved;
 
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]

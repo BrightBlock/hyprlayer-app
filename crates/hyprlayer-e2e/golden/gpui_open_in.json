@@ -87,6 +87,43 @@
         }
       ],
       "step": "Settings' Browser card offers the registered browsers"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "keptOnDisk": true,
+            "label": "Firefox",
+            "selected": "as registered"
+          },
+          "guard": "Settings displays and selects Firefox for the legacy saved value without rewriting it on disk",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "opening a link uses the detected Firefox target",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "saved": "$CHROMIUM",
+            "selected": "$CHROMIUM"
+          },
+          "guard": "picking Chromium updates the selection and rewrites the saved value to the registered target",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "a bundle id or program file name resolves for links without opening Settings or rewriting disk",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "an unmatched legacy value never guesses Google Chrome Beta, stays on disk, and still opens links as before",
+          "ok": true
+        }
+      ],
+      "step": "a saved legacy browser choice maps to its registered target for display and links"
     }
   ]
 }
