@@ -60,6 +60,13 @@
     {
       "guards": [
         {
+          "evidence": {
+            "detected": 0
+          },
+          "guard": "starting with no saved browser runs no browser detection before Settings opens",
+          "ok": true
+        },
+        {
           "evidence": [
             {
               "label": "System default",
@@ -83,6 +90,28 @@
             "firefox": "as registered"
           },
           "guard": "a link opens in each with the URL as its argument",
+          "ok": true
+        },
+        {
+          "evidence": [
+            {
+              "label": "System default",
+              "value": ""
+            },
+            {
+              "label": "Firefox",
+              "value": "$FIREFOX"
+            },
+            {
+              "label": "Brave",
+              "value": "$BRAVE"
+            },
+            {
+              "label": "Chromium",
+              "value": "$CHROMIUM"
+            }
+          ],
+          "guard": "a browser registered while the app runs appears after Settings is reopened",
           "ok": true
         }
       ],

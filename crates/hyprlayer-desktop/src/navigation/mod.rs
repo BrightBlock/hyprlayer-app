@@ -473,6 +473,7 @@ pub struct Navigation {
     /// The key going down is the OS repeating a held one; keystroke observers can't see that.
     pub(crate) key_held: bool,
     browsers: Result<Vec<EditorTarget>, UiError>,
+    browsers_gen: u64,
     _detect_browsers: Option<Task<()>>,
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -499,6 +500,10 @@ fn list<T: Send + 'static>(
     cx.new(|cx| Query::new((), topics, read, connection, io, cx))
 }
 
+fn needs_legacy_browser_lookup(saved: Option<&str>) -> bool {
+    saved.is_some_and(|s| !s.is_empty() && !s.contains(['/', '\\']))
+}
+
 fn resolve_browser(saved: Option<String>, detected: &[EditorTarget]) -> Option<String> {
     saved.map(|saved| {
         editors::resolve_saved(detected, &saved)
@@ -521,33 +526,7 @@ impl Navigation {
         let hosts = crate::features::hosts::new(&connection, &io, cx);
         let state = store.get();
         let appearance = store.appearance();
-        let (browsers, detect_browsers) = match &connection.read(cx).config().browsers {
-            Editors::Fixed(list) => (Ok(list.clone()), None),
-            Editors::Detect(registry) => {
-                let registry = registry.clone();
-                let found = io.spawn(async move {
-                    tokio::task::spawn_blocking(move || editors::detect_browsers(&registry)).await
-                });
-                let task = cx.spawn(async move |this, cx| {
-                    let found = match found.await {
-                        Ok(Ok(found)) => Ok(found),
-                        failed => Err(UiError::from(AppError::internal(format!(
-                            "browser detection failed: {failed:?}"
-                        )))),
-                    };
-                    let _ = this.update(cx, |this, cx| {
-                        this.browsers = found;
-                        this.sync_link_browser(cx);
-                        cx.notify();
-                    });
-                });
-                (Ok(Vec::new()), Some(task))
-            }
-        };
-        cx.set_global(effects::LinkBrowser(resolve_browser(
-            store.browser(),
-            browsers.as_deref().unwrap_or_default(),
-        )));
+        cx.set_global(effects::LinkBrowser(store.browser()));
         let settings_store = services.settings.clone();
         let quick_settings = {
             let (nav, connection, store, io) = (
@@ -874,12 +853,16 @@ impl Navigation {
             shown: None,
             refocus: false,
             key_held: false,
-            browsers,
-            _detect_browsers: detect_browsers,
+            browsers: Ok(Vec::new()),
+            browsers_gen: 0,
+            _detect_browsers: None,
             _tick: None,
             _subscriptions: subscriptions,
         };
         this.init_library(window, cx);
+        if needs_legacy_browser_lookup(this.store.browser().as_deref()) {
+            this.refresh_browsers(cx);
+        }
         this
     }
 
@@ -1025,6 +1008,41 @@ impl Navigation {
         self.browsers.as_deref()
     }
 
+    pub fn refresh_browsers(&mut self, cx: &mut Context<Self>) {
+        self.browsers_gen = self.browsers_gen.wrapping_add(1);
+        let generation = self.browsers_gen;
+        match &self.connection.read(cx).config().browsers {
+            Editors::Fixed(list) => {
+                self.browsers = Ok(list.clone());
+                self._detect_browsers = None;
+                self.sync_link_browser(cx);
+                cx.notify();
+            }
+            Editors::Detect(registry) => {
+                let registry = registry.clone();
+                let found = self.io.spawn(async move {
+                    tokio::task::spawn_blocking(move || editors::detect_browsers(&registry)).await
+                });
+                self._detect_browsers = Some(cx.spawn(async move |this, cx| {
+                    let found = match found.await {
+                        Ok(Ok(found)) => Ok(found),
+                        failed => Err(UiError::from(AppError::internal(format!(
+                            "browser detection failed: {failed:?}"
+                        )))),
+                    };
+                    let _ = this.update(cx, |this, cx| {
+                        if this.browsers_gen != generation {
+                            return;
+                        }
+                        this.browsers = found;
+                        this.sync_link_browser(cx);
+                        cx.notify();
+                    });
+                }));
+            }
+        }
+    }
+
     pub fn browser(&self) -> Option<String> {
         resolve_browser(
             self.store.browser(),
@@ -1167,6 +1185,15 @@ impl Navigation {
         self.sync_sessions_follow(cx);
         if self.route == Route::Library {
             self.poke_library(cx);
+        }
+        if self.route == Route::Settings
+            && previous != Route::Settings
+            && self
+                .settings_view
+                .as_ref()
+                .is_none_or(|p| p.read(cx).section == Section::General)
+        {
+            self.refresh_browsers(cx);
         }
         previous
     }

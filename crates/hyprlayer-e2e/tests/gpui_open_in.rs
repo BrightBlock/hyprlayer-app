@@ -312,6 +312,7 @@ fn windows(sandbox: &Sandbox, launched: PathBuf) -> Fixture {
         registry: Registry {
             hive: Some(hive),
             software_keys: vec![r"HIVE\Software".into()],
+            install_roots: vec![apps],
             ..Registry::default()
         },
         targets: vec![
@@ -420,6 +421,32 @@ fn opens(fixture: &Fixture, open_with: &str, target: &str, as_cwd: bool) -> (boo
         json!({ "ran": true, "cwd": cwd, "args": [target] })
     };
     (got == want, got)
+}
+
+fn register_brave(fixture: &Fixture) -> String {
+    if cfg!(target_os = "macos") {
+        bundle(
+            &fixture.registry.app_dirs[0],
+            "Brave Browser",
+            Some("com.brave.Browser"),
+        )
+    } else if cfg!(windows) {
+        exe(fixture.registry.install_roots[0]
+            .join(r"BraveSoftware\Brave-Browser\Application\brave.exe"))
+    } else {
+        let bin = stub(
+            &fixture.registry.path[0],
+            "brave-browser",
+            &fixture.launched,
+        );
+        desktop_entry(
+            &fixture.registry.data_dirs[1],
+            "brave-browser",
+            &format!("Name=Brave\nExec={} %U\n", bin.display()),
+        )
+        .display()
+        .to_string()
+    }
 }
 
 fn verdict(ok: bool, got: Value) -> Value {
@@ -636,6 +663,12 @@ fn gpui_open_in() {
     );
 
     j.step("Settings' Browser card offers the registered browsers");
+    let before_settings = shell.nav(|n, _, _| n.browsers().ok().map(<[_]>::len));
+    j.guard(
+        "starting with no saved browser runs no browser detection before Settings opens",
+        before_settings == Some(0),
+        json!({ "detected": before_settings }),
+    );
     let (_, chorded) = shell.chord("nav.settings");
     let link = "quick-settings:link:all-settings";
     shell.wait(SETTLE, |d| painted(d, link));
@@ -667,6 +700,26 @@ fn gpui_open_in() {
         json!({ "firefox": verdict(url_ok, url_got), "chromium": verdict(bare_ok, bare_got) }),
     );
 
+    let (_, left) = shell.chord("nav.back");
+    let (away, _) = shell.wait(SETTLE, |d| d["shell"]["route"]["page"] != json!("settings"));
+    let brave = register_brave(&fixture);
+    j.alias(brave.clone(), "$BRAVE");
+    let reopened = open_general_settings(&mut shell);
+    let (refreshed, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["settings"]["page"]["browsers"]
+            .as_array()
+            .is_some_and(|b| {
+                b.len() == 4
+                    && b.iter()
+                        .any(|c| c["value"] == json!(brave) && c["label"] == json!("Brave"))
+            })
+    });
+    j.guard(
+        "a browser registered while the app runs appears after Settings is reopened",
+        left && away && reopened && refreshed,
+        d["shell"]["settings"]["page"]["browsers"].clone(),
+    );
+
     shell.quit();
 
     j.step("a saved legacy browser choice maps to its registered target for display and links");
@@ -686,7 +739,11 @@ fn gpui_open_in() {
     let (offered, d) = legacy.wait(SETTLE, |d| {
         d["shell"]["settings"]["page"]["browsers"]
             .as_array()
-            .is_some_and(|b| offers(b))
+            .is_some_and(|b| {
+                [&firefox, &chromium]
+                    .iter()
+                    .all(|t| b.iter().any(|c| c["value"] == json!(t)))
+            })
     });
     let selected = d["shell"]["settings"]["page"]["browser"]
         .as_str()
