@@ -3,6 +3,8 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use hyprlayer_client::editors::{Registry, launch};
+use hyprlayer_client::hosts::{Host, Target};
+use hyprlayer_client::ssh::{Ssh, SshSetup};
 use hyprlayer_desktop::config::{Config, Editors};
 use hyprlayer_e2e::desktop::{Shell, painted};
 use hyprlayer_e2e::flows::onboard_and_import;
@@ -563,6 +565,348 @@ fn gpui_open_in() {
     );
 
     shell.quit();
+    drop(server);
+    j.finish();
+}
+
+const HOST: &str = "dev@buildbox.test";
+const PORTED: &str = "ssh://dev@buildbox.test:2222";
+
+struct Remote {
+    registry: Registry,
+    home: PathBuf,
+    targets: Vec<(&'static str, String)>,
+    programs: Vec<(&'static str, String)>,
+}
+
+fn remote_xdg(root: &Path, launched: &Path) -> Remote {
+    let (share, bin) = (root.join("share"), root.join("bin"));
+    let zeditor = stub(&bin, "zeditor", launched);
+    let code = stub(&bin, "code", launched);
+    let cursor = stub(&bin, "cursor", launched);
+    let subl = stub(&bin, "subl", launched);
+    let entry = |id: &str, name: &str, exec: &Path, code: &str| {
+        desktop_entry(
+            &share,
+            id,
+            &format!("Name={name}\nExec={} {code}\n", exec.display()),
+        )
+        .display()
+        .to_string()
+    };
+    let zed = entry("dev.zed.Zed", "Zed", &zeditor, "%U");
+    let vscode = entry("com.microsoft.VSCode", "Visual Studio Code", &code, "%F");
+    entry("cursor", "Cursor", &cursor, "%F");
+    entry("sublime_text", "Sublime Text", &subl, "%F");
+    Remote {
+        registry: Registry {
+            data_dirs: vec![share],
+            path: vec![bin],
+            ..Registry::default()
+        },
+        home: root.join("home"),
+        targets: vec![("zed", zed), ("vscode", vscode)],
+        programs: vec![
+            ("zed", zeditor.display().to_string()),
+            ("vscode", code.display().to_string()),
+        ],
+    }
+}
+
+fn remote_macos(root: &Path) -> Remote {
+    let apps = root.join("Applications");
+    let zed = bundle(&apps, "Zed", Some("dev.zed.Zed"));
+    let vscode = bundle(&apps, "Visual Studio Code", Some("com.microsoft.VSCode"));
+    bundle(&apps, "Cursor", Some("com.todesktop.230313mzl4w4u92"));
+    bundle(&apps, "Sublime Text", Some("com.sublimetext.4"));
+    Remote {
+        registry: Registry {
+            launch_services: false,
+            app_dirs: vec![apps],
+            ..Registry::default()
+        },
+        home: root.join("home"),
+        programs: vec![
+            ("zed", format!("{zed}/Contents/MacOS/cli")),
+            (
+                "vscode",
+                format!("{vscode}/Contents/Resources/app/bin/code"),
+            ),
+        ],
+        targets: vec![("zed", zed), ("vscode", vscode)],
+    }
+}
+
+fn remote_windows(root: &Path) -> Remote {
+    let apps = root.join("apps");
+    let hive = root.join("registry").join("fixture.hiv");
+    std::fs::create_dir_all(hive.parent().expect("a parent dir")).expect("make the hive dir");
+    let app_paths = r"Software\Microsoft\Windows\CurrentVersion\App Paths";
+    let uninstall = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+    let code = exe(apps.join(r"Microsoft VS Code\Code.exe"));
+    let zed = exe(apps.join(r"Zed\Zed.exe"));
+    exe(apps.join(r"cursor\Cursor.exe"));
+    let subl = exe(apps.join(r"Sublime Text\sublime_text.exe"));
+    let at = |dir: &str| apps.join(dir).display().to_string();
+    write_hive(
+        &hive,
+        &[
+            (format!(r"{app_paths}\Code.exe"), "", code.clone()),
+            (format!(r"{app_paths}\sublime_text.exe"), "", subl),
+            (
+                format!(r"{uninstall}\ZedFixture"),
+                "DisplayName",
+                "Zed".into(),
+            ),
+            (
+                format!(r"{uninstall}\ZedFixture"),
+                "InstallLocation",
+                at("Zed"),
+            ),
+            (
+                format!(r"{uninstall}\CursorFixture"),
+                "DisplayName",
+                "Cursor (User)".into(),
+            ),
+            (
+                format!(r"{uninstall}\CursorFixture"),
+                "InstallLocation",
+                at("cursor"),
+            ),
+        ],
+    );
+    Remote {
+        registry: Registry {
+            hive: Some(hive),
+            software_keys: vec![r"HIVE\Software".into()],
+            ..Registry::default()
+        },
+        home: root.join("home"),
+        programs: vec![("zed", zed.clone()), ("vscode", code.clone())],
+        targets: vec![("zed", zed), ("vscode", code)],
+    }
+}
+
+fn remote_fixture(sandbox: &Sandbox) -> Remote {
+    let root = sandbox.root.join("remote-apps");
+    let launched = root.join("launched");
+    std::fs::create_dir_all(&launched).expect("make the launch log dir");
+    let remote = if cfg!(target_os = "macos") {
+        remote_macos(&root)
+    } else if cfg!(windows) {
+        remote_windows(&root)
+    } else {
+        remote_xdg(&root, &launched)
+    };
+    std::fs::create_dir_all(
+        remote
+            .home
+            .join(".vscode/extensions/ms-vscode-remote.remote-ssh-0.120.0"),
+    )
+    .expect("install VS Code's Remote-SSH");
+    std::fs::create_dir_all(
+        remote
+            .home
+            .join(".cursor/extensions/ms-python.python-2026.1.0"),
+    )
+    .expect("give Cursor an extension that isn't Remote-SSH");
+    remote
+}
+
+fn lookup<'a>(pairs: &'a [(&'static str, String)], id: &str) -> &'a str {
+    pairs
+        .iter()
+        .find(|(i, _)| *i == id)
+        .map(|(_, v)| v.as_str())
+        .expect("a fixture entry")
+}
+
+fn relay_ssh(sandbox: &Sandbox) -> SshSetup {
+    let dir = sandbox.root.join("relay-ssh");
+    std::fs::create_dir_all(&dir).expect("make the relay dir");
+    let source = PathBuf::from(env!("CARGO_BIN_EXE_relay-ssh"));
+    let program = dir.join(source.file_name().expect("a binary name"));
+    std::fs::copy(&source, &program).expect("copy relay-ssh");
+    write(
+        &dir.join("relay-socket"),
+        &sandbox.socket().display().to_string(),
+    );
+    SshSetup {
+        program,
+        askpass: None,
+        socket_dir: dir,
+        control_dir: None,
+        prompt_timeout: Duration::from_secs(95),
+    }
+}
+
+fn percent_path(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    let path = if path.starts_with('/') {
+        path
+    } else {
+        format!("/{path}")
+    };
+    path.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+                char::from(b).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+fn effects_len(d: &Value) -> usize {
+    d["effects"].as_array().map_or(0, Vec::len)
+}
+
+fn choose(shell: &mut Shell, key: &str) -> Value {
+    let before = effects_len(&shell.dump());
+    let row = format!("open-in:item:{key}");
+    let clicked = shell.click("open-in") && {
+        shell.wait(SETTLE, |d| painted(d, &row));
+        shell.click(&row)
+    };
+    let (_, d) = shell.wait(SETTLE, |d| effects_len(d) > before);
+    match clicked {
+        true => d["effects"]
+            .as_array()
+            .and_then(|e| e.get(before).cloned())
+            .unwrap_or(Value::Null),
+        false => Value::Null,
+    }
+}
+
+fn remote_shell(
+    io: &hyprlayer_desktop::io::Io,
+    sandbox: &Sandbox,
+    remote: &Remote,
+    name: &str,
+    destination: &str,
+) -> Shell {
+    let registry = remote.registry.clone();
+    let ssh = relay_ssh(sandbox);
+    Shell::open_as(io, sandbox, name, |c| Config {
+        target: Target::Remote(Host {
+            destination: destination.into(),
+            label: "Build box".into(),
+        }),
+        ssh: Ssh::new(ssh),
+        editors: Editors::Detect(registry),
+        ..c
+    })
+}
+
+fn wait_for_project(shell: &mut Shell, project: &str) -> bool {
+    shell.resize(1400.0, 860.0);
+    let row = format!("projects:{project}");
+    shell.wait(SETTLE, |d| painted(d, &row)).0
+        && shell.click(&row)
+        && shell.wait(SETTLE, |d| painted(d, "open-in")).0
+}
+
+#[test]
+fn gpui_open_in_remote() {
+    let io = hyprlayer_desktop::io::Io::start();
+    let sandbox = Sandbox::new();
+    let mut j = Journey::new("gpui_open_in_remote", &sandbox);
+    let remote = remote_fixture(&sandbox);
+    for (id, target) in remote.targets.iter().chain(&remote.programs) {
+        j.alias(target.clone(), format!("${}", id.to_uppercase()));
+    }
+    let repo = sandbox.fixture_repo("remote demo", &[("README.md", "# demo\n")]);
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    let project = io
+        .handle()
+        .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+    let url = |dest: &str| format!("ssh://{dest}{}", percent_path(&project));
+
+    j.step("on a remote host, Open in lists only the detected editors that open SSH remotes");
+    let mut shell = remote_shell(&io, &sandbox, &remote, "remote", HOST);
+    let shown = wait_for_project(&mut shell, &project);
+    let (_, d) = shell.wait(SETTLE, |d| opener(&items(d), "vscode").is_some());
+    let listed = items(&d);
+    j.guard(
+        "Zed and VS Code are listed with their registered targets",
+        shown
+            && ["zed", "vscode"]
+                .iter()
+                .all(|id| opener(&listed, id) == Some(lookup(&remote.targets, id))),
+        json!({ "keys": keys(&listed) }),
+    );
+    j.guard(
+        "Sublime, Cursor without Remote-SSH, and the file manager are not, and Copy path stays",
+        keys(&listed) == ["zed", "vscode", "copy-path"],
+        json!({ "keys": keys(&listed) }),
+    );
+    j.guard(
+        "the remote note is gone while an editor is listed",
+        d["shell"]["openIn"]["note"].is_null(),
+        d["shell"]["openIn"]["note"].clone(),
+    );
+
+    j.step("choosing an editor launches it on the host over ssh");
+    let zed = choose(&mut shell, "zed");
+    j.guard(
+        "Zed gets the ssh:// URL of the worktree, and nothing opens a local path",
+        zed == json!({
+            "op": "openRemote",
+            "program": lookup(&remote.programs, "zed"),
+            "args": [url(HOST)],
+        }),
+        zed,
+    );
+    let vscode = choose(&mut shell, "vscode");
+    j.guard(
+        "VS Code gets --remote ssh-remote+<destination> and the worktree path",
+        vscode
+            == json!({
+                "op": "openRemote",
+                "program": lookup(&remote.programs, "vscode"),
+                "args": ["--remote", format!("ssh-remote+{HOST}"), project],
+            }),
+        vscode,
+    );
+    let copied = choose(&mut shell, "copy-path");
+    j.guard(
+        "Copy path copies the remote path",
+        copied == json!({ "op": "copy", "text": project }),
+        copied,
+    );
+    shell.quit();
+
+    j.step("a destination with a port");
+    let mut shell = remote_shell(&io, &sandbox, &remote, "ported", PORTED);
+    let shown = wait_for_project(&mut shell, &project);
+    let (_, d) = shell.wait(SETTLE, |d| opener(&items(d), "zed").is_some());
+    let listed = items(&d);
+    j.guard(
+        "only Zed, which takes a port in its URL, is listed",
+        shown && keys(&listed) == ["zed", "copy-path"],
+        json!({ "keys": keys(&listed) }),
+    );
+    let zed = choose(&mut shell, "zed");
+    j.guard(
+        "Zed's URL carries the user, host and port",
+        zed["args"] == json!([url("dev@buildbox.test:2222")]),
+        zed,
+    );
+    shell.quit();
+
+    j.step("a destination ssh would read as an option");
+    let mut shell = remote_shell(&io, &sandbox, &remote, "option", "-oProxyCommand=true");
+    let (_, d) = shell.wait(SETTLE, |d| d["shell"]["openIn"]["note"].is_string());
+    let listed = items(&d);
+    j.guard(
+        "nothing but Copy path is listed, and the note says why",
+        keys(&listed) == ["copy-path"] && d["shell"]["openIn"]["note"].is_string(),
+        json!({ "keys": keys(&listed), "note": d["shell"]["openIn"]["note"] }),
+    );
+    shell.quit();
+
     drop(server);
     j.finish();
 }
