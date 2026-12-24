@@ -1186,7 +1186,7 @@ fn gpui_open_in_remote() {
         (
             "include-deep",
             PORTED,
-            &include("**/box.conf"),
+            &include("config.d/**/box.conf"),
             left_out,
             "a port, and an Include has **, which only Remote-SSH expands: left out",
         ),
