@@ -1,6 +1,6 @@
 # ADR 0010: Installed skills live in app-owned stores reached by per-skill links
 
-**Status:** proposed · 2026-10-05 · amended 2026-11-11 (the server's embedded orchestration plugin is per-launch, not an installed skill) · amended 2026-11-22 (copy-fallback links carry an ownership marker) · amended 2026-12-22 (committed links checked out as text files are repaired in place; Restore and updates leave them to that repair) · amended 2026-12-23 (every write beside a link is recorded, atomically and only in the git dir or the global store, and only recorded swaps are swept; Remove ends with the repair; per-case hints; any flagged index spelling keeps a link path)
+**Status:** proposed · 2026-10-05 · amended 2026-11-11 (the server's embedded orchestration plugin is per-launch, not an installed skill) · amended 2026-11-22 (copy-fallback links carry an ownership marker) · amended 2026-12-22 (committed links checked out as text files are repaired in place; Restore and updates leave them to that repair) · amended 2026-12-23 (every write beside a link is recorded, atomically and only in the git dir or the global store, and only recorded swaps are swept; Remove ends with the repair; per-case hints; any flagged index spelling keeps a link path) · amended 2026-12-24 (one manifest per repair; a live server's records are locked; entries behind a linked folder don't hold back the real one)
 
 ## Decision
 
@@ -92,9 +92,7 @@ under the project scope's mutex, when it creates a workstream worktree, restores
 archive, launches an agent (native, PTY or the legacy `agent_open`) in one, and at the end of a
 project-scope install, update, remove or Restore, which runs it however the operation ends, a
 failure included. A launch never waits for the mutex: while another skill operation holds it, the
-launch skips the repair and logs that it did, and that operation's own repair covers it. A launch
-reads the index only when a link dir holds a regular file of at most 1 KiB, and reads it again only
-when the index file's size or mtime moves.
+launch skips the repair and logs that it did, and that operation's own repair covers it.
 
 It repairs only a stub git itself wrote for an untouched committed link: an index entry under
 `.claude/skills/` or `.agents/skills/` of mode `120000`, with neither skip-worktree nor
@@ -102,28 +100,40 @@ assume-unchanged set, whose blob is byte for byte the target the app writes
 (`../../.agents/hyprlayer/skills/<f>` or `../hyprlayer/skills/<f>`), whose worktree file holds
 exactly the blob's bytes, and where no symlink stands on any path component between the
 checkout and the link or its store dir (checked per component, so a case-only spelling on a
-case-insensitive volume still matches). A deleted link, a link the user replaced or edited, an
+case-insensitive volume still matches). A deleted link (its whole link dir included), a link the user replaced or edited, an
 entry the user flagged, or a blob with any other bytes is left alone, and a project-scope Restore
 reports that skill as skipped with a hint for its case: `git checkout -- <path>` for a deleted or
 changed link, `git update-index --no-skip-worktree` (or `--no-assume-unchanged`) then that checkout
 for a flagged entry, and for a blob that isn't the app's exact target (a trailing newline), that the
-link must be committed again, since a checkout writes the same bytes back. An index path whose
-`.claude/skills` or `.agents/skills` differs only in case counts where both spellings name one
-directory with no symlink on the way to it (a case-insensitive volume), and a link path is left
-when any index spelling of it, in any case, is flagged, tracked as a file, or holds other bytes.
-A launch reads the index only when a link dir holds a file with the exact text of a link the app
-writes; nothing about the index is cached. An index git2 can't read (a split or sparse index) leaves every link as it is, with a
+link must be committed again, since a checkout writes the same bytes back. Spellings of a link path that
+differ only in case are one path where the volume ignores case (`.GIT` finds the checkout's `.git`),
+whether or not the file or its folder is still there; on a case-sensitive volume they are separate
+files, judged separately. Repair leaves a file when any index spelling of it is flagged, tracked as
+a file, or holds other bytes. An entry under a folder that is itself a symlink or junction names no
+file in the checkout, so it never holds back the file in the real folder, and its hint says the
+folder isn't a plain one instead of naming a checkout, which would replace the person's link.
+Restore and an update also leave a flagged entry, a tracked file or a deleted link that a
+`.claude/skills` or `.agents/skills` link leads to elsewhere in the checkout (`shared/skills/<f>`).
+Where several entries hold a skill back, Restore gives each one's reason. A launch reads the index only when a
+link dir holds a file with the exact text of a link the app writes and the target's folder name
+resolves to that file. The index is read fresh each time. An index git2 can't read (a split or sparse index) leaves every link as it is, with a
 warning in the log naming the extension.
 
 Every write beside a link path is a recorded swap: the repair's, an update's copy refresh and the
 links it sets aside, and Windows' copy fallback. A swap's record (`<id>`, holding the link's side,
 folder and kind) is written whole to `<id>.part`, synced and renamed in before anything lands beside
-the link. A project's records live only in its git dir (`<gitdir>/hyprlayer-links/`), never in the
+the link. Text-file repair publishes one `<id>.links` manifest with a separate swap ID per link
+through the same write, sync and rename sequence. The manifest precedes every swap in the batch,
+and the sweep retains it while any of its temporary links or set-aside stubs remain. The server
+holds a file lock on each record until its swap settles, and a sweep skips a record another process
+has locked, so two servers on one checkout never drop each other's; the OS releases the lock when
+the server dies. Where the filesystem has no file locks, the sweep goes ahead. A project's records live only in its git dir (`<gitdir>/hyprlayer-links/`), never in the
 working tree; a project git2 can't open (or that isn't a git checkout) keeps none and is never
 swept, and the global scope's live in `<store>/.hyprlayer-swaps/`. A journal that isn't a plain
 directory is neither read nor written. A record is dropped only once nothing it names is left; one
 that doesn't parse is recovered by its id, the only part of the `.<f>.tmp-<id>`/`.<f>.old-<id>`
-names it needs, and no other file in the journal is touched. The repair records its swap there,
+names it needs. A partially written manifest has no associated leftovers. The sweep removes the
+partial file and leaves unrelated files alone. The repair records its swap there,
 makes a symlink holding that target at `.<f>.tmp-<id>` beside the stub, reads the stub's bytes
 again, and renames the symlink over it (on Windows the stub is first set aside at
 `.<f>.old-<id>` and renamed back if the move fails). An edit landing in the microseconds between
