@@ -1010,6 +1010,8 @@ struct Guard<'a> {
     own_gits: std::cell::OnceCell<Vec<OwnGit>>,
     planted_git: std::cell::OnceCell<Option<PathBuf>>,
     programs: std::cell::RefCell<HashMap<(String, PathBuf), Option<String>>>,
+    children: std::cell::RefCell<HashMap<(String, PathBuf), Option<PathBuf>>>,
+    trees: std::cell::RefCell<HashMap<PathBuf, Option<String>>>,
     env: &'a Env,
 }
 
@@ -1108,6 +1110,8 @@ impl<'a> Guard<'a> {
             own_gits: Default::default(),
             planted_git: Default::default(),
             programs: Default::default(),
+            children: Default::default(),
+            trees: Default::default(),
             env,
         };
         let named = guard
@@ -1282,8 +1286,17 @@ impl<'a> Guard<'a> {
             .cloned()
     }
 
-    // WHY: git reads global, system and included config the guard can't find itself, so it asks git.
     fn git_config_refused(&self, tree: &Path) -> Option<String> {
+        let known = self.trees.borrow().get(tree).cloned();
+        known.unwrap_or_else(|| {
+            let refused = self.read_git_config_refused(tree);
+            (self.trees.borrow_mut()).insert(tree.to_path_buf(), refused.clone());
+            refused
+        })
+    }
+
+    // WHY: git reads global, system and included config the guard can't find itself, so it asks git.
+    fn read_git_config_refused(&self, tree: &Path) -> Option<String> {
         if let Some(git) = self.planted_git.get_or_init(|| self.planted_git()) {
             return Some(match self.roots {
                 Some(_) => format!(
@@ -1340,11 +1353,19 @@ impl<'a> Guard<'a> {
                 if program.contains(['/', '\\']) {
                     return planted(vec![tree.join(home_path(&program, home.as_deref()))]);
                 }
-                let on_path = planted(
-                    (shell_matches(&program, tree, false, self.env).1.into_iter())
-                        .filter_map(|shell| shell.into_iter().next())
-                        .collect(),
-                );
+                let look = || {
+                    let shells = shell_matches(&program, tree, false, self.env).1;
+                    planted(
+                        shells
+                            .into_iter()
+                            .filter_map(|s| s.into_iter().next())
+                            .collect(),
+                    )
+                };
+                let on_path = (self.children.borrow_mut())
+                    .entry((program.clone(), tree.to_path_buf()))
+                    .or_insert_with(look)
+                    .clone();
                 if on_path.is_none() && (self.env)("GIT_EXEC_PATH").is_none() {
                     return None;
                 }
