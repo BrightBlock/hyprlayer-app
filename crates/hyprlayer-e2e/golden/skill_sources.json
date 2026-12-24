@@ -1290,6 +1290,43 @@
           },
           "guard": "an update links an untracked text-file link where the journal can't be written",
           "ok": true
+        },
+        {
+          "evidence": {
+            "followsVolume": true
+          },
+          "guard": "a committed link differing only in case from its target is linked on a case-insensitive volume and left on a case-sensitive one",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "cleared": true
+          },
+          "guard": "a damaged swap manifest recovers every swap by its id and leaves unrelated files alone",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "hintSafe": true,
+            "sharedRestored": true,
+            "sharedUpdated": true
+          },
+          "guard": "when .claude itself is a symlink, Restore never suggests a checkout that replaces it and links the real folder when shared",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "followsVolume": true
+          },
+          "guard": "a flagged entry indexed under a Windows short name keeps the stub where the volume resolves it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "followsVolume": true
+          },
+          "guard": "a flagged non-ASCII alias keeps the stub where the volume folds it",
+          "ok": true
         }
       ],
       "step": "nothing of the person's beside a skill link is deleted or replaced"

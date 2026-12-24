@@ -122,8 +122,9 @@ warning in the log naming the extension.
 Every write beside a link path is a recorded swap: the repair's, an update's copy refresh and the
 links it sets aside, and Windows' copy fallback. A swap's record (`<id>`, holding the link's side,
 folder and kind) is written whole to `<id>.part`, synced and renamed in before anything lands beside
-the link. Text-file repair publishes one `<id>.links` manifest with a separate swap ID per link
-through the same write, sync and rename sequence. The manifest precedes every swap in the batch,
+the link. Text-file repair publishes one `<id>.links` manifest whose links share the manifest's swap ID
+through the same write, sync and rename sequence, retrying publication if a concurrent sweep clears
+the `.part` before its lock lands. The manifest precedes every swap in the batch,
 and the sweep retains it while any of its temporary links or set-aside stubs remain. The server
 holds a file lock on each record until its swap settles, and a sweep skips a record another process
 has locked, so two servers on one checkout never drop each other's; the OS releases the lock when

@@ -3090,6 +3090,182 @@ async fn skill_sources() {
         json!({ "steps": loose_steps }),
     );
 
+    let casefoo = tracked(
+        "casefoo",
+        &["claude"],
+        &[("120000", ".claude/skills/CaseFoo", &cased_text("casefoo"))],
+    );
+    let casefoo_dir = casefoo.join(".claude/skills");
+    std::fs::create_dir_all(&casefoo_dir).expect("create casefoo link dir");
+    std::fs::write(casefoo_dir.join("CaseFoo"), cased_text("casefoo"))
+        .expect("write the case-spelled stub");
+    restore_project(&mut j, &casefoo).await;
+    let casefoo_follows = if ascii_alias {
+        linked(&casefoo_dir.join("CaseFoo"))
+            && changed(&casefoo, ".claude/skills/CaseFoo").is_empty()
+            && std::fs::read_to_string(casefoo_dir.join("CaseFoo/SKILL.md")).is_ok()
+    } else {
+        is_file(&casefoo_dir.join("CaseFoo")) && linked(&casefoo_dir.join("casefoo"))
+    };
+    j.guard(
+        "a committed link differing only in case from its target is linked on a case-insensitive volume and left on a case-sensitive one",
+        casefoo_follows,
+        json!({ "followsVolume": casefoo_follows }),
+    );
+
+    let damaged = sandbox.fixture_repo("damaged", &[("README.md", "# app\n")]);
+    let damaged_journal = damaged.join(".git/hyprlayer-links");
+    let damaged_skills = damaged.join(".claude/skills");
+    std::fs::create_dir_all(&damaged_journal).expect("create the journal");
+    std::fs::create_dir_all(&damaged_skills).expect("create the link dir");
+    let wiped = damaged_journal.join("aaaaaaaa-2222-4333-8444-555555555555.links");
+    let partial = damaged_journal.join("bbbbbbbb-2222-4333-8444-555555555555.links");
+    std::fs::write(&wiped, "corrupted by hand\n").expect("write a damaged manifest");
+    std::fs::write(
+        &partial,
+        "cccccccc-2222-4333-8444-555555555555 claude second link\ndddddddd-2222-4333-8444-555555555555 claude\n",
+    )
+    .expect("write a partially damaged manifest");
+    let damaged_ids = [
+        ("first", "aaaaaaaa-2222-4333-8444-555555555555"),
+        ("second", "cccccccc-2222-4333-8444-555555555555"),
+        ("third", "dddddddd-2222-4333-8444-555555555555"),
+    ];
+    for (folder, id) in damaged_ids {
+        std::fs::write(
+            damaged_skills.join(format!(".{folder}.old-{id}")),
+            cased_text(folder),
+        )
+        .expect("set the stub aside");
+        symlink(
+            cased_text(folder),
+            damaged_skills.join(format!(".{folder}.tmp-{id}")),
+        )
+        .expect("make the temp link");
+    }
+    let damaged_bystander = damaged_skills.join(".mine.old-eeeeeeee-2222-4333-8444-555555555555");
+    std::fs::write(&damaged_bystander, "mine").expect("write a lookalike");
+    restore_project(&mut j, &damaged).await;
+    let damaged_cleared = !wiped.exists()
+        && !partial.exists()
+        && std::fs::read_dir(&damaged_skills)
+            .expect("read link dir")
+            .count()
+            == 4
+        && damaged_ids.iter().all(|(folder, _)| {
+            std::fs::read_to_string(damaged_skills.join(folder)).ok() == Some(cased_text(folder))
+        })
+        && std::fs::read_to_string(&damaged_bystander).as_deref().ok() == Some("mine");
+    j.guard(
+        "a damaged swap manifest recovers every swap by its id and leaves unrelated files alone",
+        damaged_cleared,
+        json!({ "cleared": damaged_cleared }),
+    );
+
+    let dotclaude = tracked(
+        "dotclaude",
+        &["claude"],
+        &[(
+            "120000",
+            ".claude/skills/dotclaude",
+            &cased_text("dotclaude"),
+        )],
+    );
+    std::fs::create_dir_all(dotclaude.join("real-claude/skills")).expect("create real-claude");
+    symlink("real-claude", dotclaude.join(".claude")).expect("link .claude");
+    let dotclaude_detail = details(&mut j, &dotclaude).await;
+    let dotclaude_safe = dotclaude_detail.contains(".claude/skills isn't a plain folder")
+        && !dotclaude_detail.contains("git checkout -- .claude/skills/dotclaude")
+        && linked(&dotclaude.join(".claude"));
+    let dotshared = tracked(
+        "dotshared",
+        &["claude", "agents"],
+        &[(
+            "120000",
+            ".claude/skills/dotshared",
+            &cased_text("dotshared"),
+        )],
+    );
+    std::fs::create_dir_all(dotshared.join(".agents/skills")).expect("create .agents/skills");
+    symlink(".agents", dotshared.join(".claude")).expect("link .claude to .agents");
+    restore_project(&mut j, &dotshared).await;
+    let dotshared_link = dotshared.join(".agents/skills/dotshared");
+    let dotshared_restored = linked(&dotshared_link) && linked(&dotshared.join(".claude"));
+    remove_symlink(&dotshared_link).unwrap_or_default();
+    let dotshared_steps = shared_update(&mut j, &dotshared, "dotshared").await;
+    let dotshared_updated = linked(&dotshared_link)
+        && dotshared_steps.as_ref().ok() == both_done.as_array()
+        && linked(&dotshared.join(".claude"));
+    j.guard(
+        "when .claude itself is a symlink, Restore never suggests a checkout that replaces it and links the real folder when shared",
+        dotclaude_safe && dotshared_restored && dotshared_updated,
+        json!({
+            "hintSafe": dotclaude_safe,
+            "sharedRestored": dotshared_restored,
+            "sharedUpdated": dotshared_updated,
+        }),
+    );
+
+    let shorty = tracked(
+        "shorty",
+        &["claude"],
+        &[
+            ("120000", ".claude/skills/shorty", &cased_text("shorty")),
+            ("120000", "CLAUDE~1/skills/shorty", &cased_text("shorty")),
+        ],
+    );
+    skip_worktree(&shorty, "CLAUDE~1/skills/shorty");
+    let shorty_dir = shorty.join(".claude/skills");
+    std::fs::create_dir_all(&shorty_dir).expect("create shorty link dir");
+    std::fs::write(shorty_dir.join("shorty"), cased_text("shorty")).expect("write shorty stub");
+    let has_short = shorty.join("CLAUDE~1/skills/shorty").is_file();
+    let shorty_detail = details(&mut j, &shorty).await;
+    let shorty_follows = if has_short {
+        is_file(&shorty_dir.join("shorty"))
+            && std::fs::read_to_string(shorty_dir.join("shorty")).ok() == Some(cased_text("shorty"))
+            && shorty_detail.contains("marks CLAUDE~1/skills/shorty skip-worktree")
+    } else {
+        linked(&shorty_dir.join("shorty"))
+    };
+    j.guard(
+        "a flagged entry indexed under a Windows short name keeps the stub where the volume resolves it",
+        shorty_follows,
+        json!({ "followsVolume": shorty_follows }),
+    );
+
+    let mut nonascii_ok = true;
+    for (name, alias) in [("s", "\u{017f}"), ("k9", "\u{212a}9"), ("ss", "\u{00df}")] {
+        let rel = format!(".claude/skills/{name}");
+        let alias_rel = format!(".claude/skills/{alias}");
+        let dir = tracked(
+            name,
+            &["claude"],
+            &[
+                ("120000", &rel, &cased_text(name)),
+                ("120000", &alias_rel, &cased_text(name)),
+            ],
+        );
+        skip_worktree(&dir, &alias_rel);
+        let sdir = dir.join(".claude/skills");
+        std::fs::create_dir_all(&sdir).expect("create non-ascii alias link dir");
+        std::fs::write(sdir.join(name), cased_text(name)).expect("write non-ascii alias stub");
+        let folds_alias = dir.join(&alias_rel).is_file();
+        let detail = details(&mut j, &dir).await;
+        let ok = if folds_alias {
+            is_file(&sdir.join(name))
+                && std::fs::read_to_string(sdir.join(name)).ok() == Some(cased_text(name))
+                && detail.contains(&format!("marks {alias_rel} skip-worktree"))
+        } else {
+            linked(&sdir.join(name))
+        };
+        nonascii_ok = nonascii_ok && ok;
+    }
+    j.guard(
+        "a flagged non-ASCII alias keeps the stub where the volume folds it",
+        nonascii_ok,
+        json!({ "followsVolume": nonascii_ok }),
+    );
+
     j.step("shutdown");
     let stopped = server.shutdown(&client).await;
     j.guard(

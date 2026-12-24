@@ -108,7 +108,7 @@ impl Committed {
             Self::Unreadable => vec![UNREADABLE_INDEX.to_string()],
             Self::Paths(index) => index
                 .at(link)
-                .map(|entries| entry_reasons(layout, entries))
+                .map(|entries| entry_reasons(layout, index.folds, entries))
                 .into_iter()
                 .flatten()
                 .chain(index.cut_off.get(&index.spelled(link)).cloned())
@@ -117,12 +117,12 @@ impl Committed {
     }
 }
 
-fn entry_reasons(layout: &Layout, entries: &[Tracked]) -> Vec<String> {
+fn entry_reasons(layout: &Layout, folds: bool, entries: &[Tracked]) -> Vec<String> {
     let first = &entries[0];
     let refusing: Vec<String> = entries
         .iter()
-        .filter(|e| e.refuses(layout))
-        .map(|e| e.hint(layout))
+        .filter(|e| e.refuses(layout, folds))
+        .map(|e| e.hint(layout, folds))
         .collect();
     if !refusing.is_empty() {
         return refusing;
@@ -132,7 +132,7 @@ fn entry_reasons(layout: &Layout, entries: &[Tracked]) -> Vec<String> {
             "The index paths {} and {} name the same file with different targets, so the app leaves it.",
             first.rel, other.rel
         ),
-        None => first.hint(layout),
+        None => first.hint(layout, folds),
     }]
 }
 
@@ -144,12 +144,26 @@ impl Tracked {
         self.flag.is_some() || self.mode != LINK_MODE
     }
 
-    fn refuses(&self, layout: &Layout) -> bool {
+    // WHY: on a volume that folds case, `.claude/skills/Foo` and `.claude/skills/foo` are one
+    // path, so a link spelled `Foo` whose blob is the exact target for `foo` is the app's link.
+    fn matched_target(&self, layout: &Layout, folds: bool) -> Option<(String, String)> {
+        let blob = std::str::from_utf8(self.blob.as_deref()?).ok()?;
+        let base = layout
+            .link_target(self.side, "")
+            .to_str()?
+            .replace('\\', "/");
+        let prefix = format!("{}/", base.trim_end_matches('/'));
+        let target_folder = blob.strip_prefix(&prefix)?;
+        let matches = target_folder == self.folder
+            || (folds
+                && crate::skills::is_valid_skill_name(target_folder)
+                && self.folder.eq_ignore_ascii_case(target_folder));
+        matches.then(|| (target_folder.to_string(), blob.to_string()))
+    }
+
+    fn refuses(&self, layout: &Layout, folds: bool) -> bool {
         self.is_kept()
-            || self.within == Folder::Skills
-                && self
-                    .target(layout)
-                    .is_none_or(|t| self.blob.as_deref() != Some(t.as_bytes()))
+            || (self.within == Folder::Skills && self.matched_target(layout, folds).is_none())
     }
 
     fn target(&self, layout: &Layout) -> Option<String> {
@@ -159,9 +173,8 @@ impl Tracked {
             .map(|s| s.replace('\\', "/"))
     }
 
-    fn hint(&self, layout: &Layout) -> String {
+    fn hint(&self, layout: &Layout, folds: bool) -> String {
         let rel = &self.rel;
-        let target = self.target(layout).unwrap_or_default();
         match self.flag {
             Some(Flag::SkipWorktree) => {
                 return format!(
@@ -185,12 +198,16 @@ impl Tracked {
         if self.mode != LINK_MODE {
             return format!("git tracks {rel} as a file, not a link, so the app leaves it.");
         }
-        if self.within == Folder::Skills && self.blob.as_deref() != Some(target.as_bytes()) {
+        if self.within == Folder::Skills && self.matched_target(layout, folds).is_none() {
+            let target = self.target(layout).unwrap_or_default();
             return format!(
                 "The link committed at {rel} doesn't hold exactly `{target}`, the target the app \
                  writes, so the app leaves it. Committing that link again fixes it."
             );
         }
+        let (folder, target) = self
+            .matched_target(layout, folds)
+            .unwrap_or_else(|| (self.folder.clone(), self.target(layout).unwrap_or_default()));
         match std::fs::symlink_metadata(&self.link) {
             Err(_) => format!(
                 "{rel} is deleted in this checkout, so the app leaves it. `git checkout -- {rel}` \
@@ -203,7 +220,7 @@ impl Tracked {
             Ok(_)
                 if layout
                     .checkout()
-                    .is_some_and(|checkout| !plain(checkout, &layout.store_dir(&self.folder))) =>
+                    .is_some_and(|checkout| !plain(checkout, &layout.store_dir(&folder))) =>
             {
                 format!(
                     "The path to the skill {rel} links has a missing or non-directory component, so the app leaves it."
@@ -214,11 +231,23 @@ impl Tracked {
     }
 }
 
+#[cfg(unix)]
+type FileId = (u64, u64);
+
+#[cfg(windows)]
+type FileId = (u32, u64);
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum PathKey {
+    File(FileId),
+    Absent(PathBuf),
+}
+
 #[derive(Debug, Clone)]
 pub struct Index {
     journal: PathBuf,
     folds: bool,
-    paths: BTreeMap<PathBuf, Vec<Tracked>>,
+    paths: BTreeMap<PathKey, Vec<Tracked>>,
     cut_off: BTreeMap<PathBuf, String>,
 }
 
@@ -257,22 +286,24 @@ pub fn find(checkout: &Path) -> Vec<Stub> {
     let Ok(Some(index)) = index(checkout, &layout) else {
         return Vec::new();
     };
+    let folds = index.folds;
     index
         .paths
         .into_values()
         .filter_map(|entries| {
             let e = &entries[0];
-            let target = e.target(&layout)?;
+            let (folder, target) = e.matched_target(&layout, folds)?;
             (crate::skills::is_valid_skill_name(&e.folder)
+                && crate::skills::is_valid_skill_name(&folder)
                 && entries.iter().all(|entry| {
                     entry.within == Folder::Skills
-                        && !entry.refuses(&layout)
+                        && !entry.refuses(&layout, folds)
                         && entry.blob == e.blob
                 })
                 && is_stub(&e.link, &target)
-                && plain(checkout, &layout.store_dir(&e.folder)))
+                && plain(checkout, &layout.store_dir(&folder)))
             .then(|| Stub {
-                folder: e.folder.clone(),
+                folder,
                 rel: e.rel.clone(),
                 side: e.side,
                 link: e.link.clone(),
@@ -306,8 +337,8 @@ fn has_stubs(layout: &Layout) -> bool {
                     crate::skills::is_valid_skill_name(folder)
                         && (e.file_name() == folder || {
                             let link = layout.link_path(side, folder);
-                            let folds = layout.checkout().is_some_and(folds_case);
-                            link.exists() && path_key(&path, folds) == path_key(&link, folds)
+                            file_id(&path, false)
+                                .is_some_and(|id| file_id(&link, false) == Some(id))
                         })
                 })
             })
@@ -315,7 +346,7 @@ fn has_stubs(layout: &Layout) -> bool {
     })
 }
 
-fn plain(checkout: &Path, dir: &Path) -> bool {
+pub(super) fn plain(checkout: &Path, dir: &Path) -> bool {
     dir.strip_prefix(checkout).is_ok_and(|rel| {
         rel.components()
             .scan(checkout.to_path_buf(), |at, c| {
@@ -345,13 +376,51 @@ fn lowercase(path: &Path) -> PathBuf {
     path.to_string_lossy().to_lowercase().into()
 }
 
-// WHY: Restore makes a deleted link dir again between two lookups, so a key can't depend on the dir
-// existing. Only Linux's realpath keeps the caller's spelling of a name on a volume that folds case.
-fn path_key(path: &Path, folds: bool) -> PathBuf {
-    let is_file = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
+#[cfg(unix)]
+fn file_id(path: &Path, follow: bool) -> Option<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = if follow {
+        std::fs::metadata(path).ok()?
+    } else {
+        std::fs::symlink_metadata(path).ok()?
+    };
+    Some((meta.dev(), meta.ino()))
+}
+
+#[cfg(windows)]
+fn file_id(path: &Path, follow: bool) -> Option<FileId> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        GetFileInformationByHandle,
+    };
+
+    let flags = FILE_FLAG_BACKUP_SEMANTICS
+        | if follow {
+            0
+        } else {
+            FILE_FLAG_OPEN_REPARSE_POINT
+        };
+    let file = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .share_mode(0x7)
+        .custom_flags(flags)
+        .open(path)
+        .ok()?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle stays open for the call and `info` is a valid out pointer.
+    let read = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+    (read != 0).then_some((
+        info.dwVolumeSerialNumber,
+        ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64,
+    ))
+}
+
+fn absent_key(path: &Path, folds: bool) -> PathBuf {
     let Some((real, rest)) = path
         .ancestors()
-        .skip(usize::from(!is_file))
+        .skip(1)
         .find_map(|at| Some((std::fs::canonicalize(at).ok()?, path.strip_prefix(at).ok()?)))
     else {
         return path.to_path_buf();
@@ -363,10 +432,27 @@ fn path_key(path: &Path, folds: bool) -> PathBuf {
     }
 }
 
+// WHY: Restore makes a deleted link dir again between two lookups, so an absent link's key can't
+// depend on the dir existing; existing entries ask the volume directly so any alias shares one key.
+fn path_key(path: &Path, folds: bool) -> PathKey {
+    match file_id(path, false) {
+        Some(id) => PathKey::File(id),
+        None => PathKey::Absent(absent_key(path, folds)),
+    }
+}
+
+struct FolderTarget {
+    side: SkillTarget,
+    within: Folder,
+    path: String,
+    plain: bool,
+    dir_id: Option<FileId>,
+    absent: PathBuf,
+}
+
 struct SkillFolders {
     folds: bool,
-    behind: Vec<(SkillTarget, String)>,
-    keys: [PathBuf; 2],
+    targets: Vec<FolderTarget>,
 }
 
 const FOLDERS: [(SkillTarget, &str); 2] = [
@@ -374,50 +460,121 @@ const FOLDERS: [(SkillTarget, &str); 2] = [
     (SkillTarget::Agents, ".agents/skills"),
 ];
 
+fn component_maybe_alias(p: &str, t: &str, folds: bool) -> bool {
+    if p == t || (folds && p.eq_ignore_ascii_case(t)) {
+        return true;
+    }
+    if cfg!(windows) && p.contains('~') && p.len() <= 12 {
+        return true;
+    }
+    if p.is_ascii() && t.is_ascii() {
+        return false;
+    }
+    if t.starts_with('.') && !p.starts_with('.') {
+        return false;
+    }
+    if !folds && (cfg!(target_os = "linux") || t.is_ascii()) {
+        return false;
+    }
+    true
+}
+
+fn maybe_alias(parent: &str, target: &str, folds: bool) -> bool {
+    let mut p_parts = parent.split('/');
+    let mut t_parts = target.split('/');
+    loop {
+        match (p_parts.next(), t_parts.next()) {
+            (None, None) => return true,
+            (Some(p), Some(t)) if component_maybe_alias(p, t, folds) => {}
+            _ => return false,
+        }
+    }
+}
+
 impl SkillFolders {
     fn new(checkout: &Path, layout: &Layout, folds: bool) -> Self {
         let root = std::fs::canonicalize(checkout).ok();
-        let behind = FOLDERS
+        let mut targets: Vec<FolderTarget> = FOLDERS
             .into_iter()
-            .filter_map(|(side, _)| {
-                let real = std::fs::canonicalize(layout.link_dir(side)).ok()?;
-                let rel = real.strip_prefix(root.as_ref()?).ok()?;
-                Some((side, rel.to_str()?.replace('\\', "/")))
+            .map(|(side, folder)| {
+                let dir = layout.link_dir(side);
+                FolderTarget {
+                    side,
+                    within: Folder::Skills,
+                    path: folder.to_string(),
+                    plain: is_reachable(checkout, folder),
+                    dir_id: file_id(dir, false),
+                    absent: absent_key(dir, folds),
+                }
             })
             .collect();
-        Self {
-            folds,
-            behind,
-            keys: TARGETS.map(|side| path_key(layout.link_dir(side), folds)),
-        }
-    }
-
-    fn is(&self, parent: &str, folder: &str) -> bool {
-        parent == folder
-            || self.folds
-                && (parent.eq_ignore_ascii_case(folder)
-                    || !parent.is_ascii() && parent.to_lowercase() == folder.to_lowercase())
-    }
-
-    fn find(&self, checkout: &Path, parent: &str) -> Option<(SkillTarget, Folder)> {
-        let own = FOLDERS
-            .into_iter()
-            .find(|(_, folder)| self.is(parent, folder))
-            .map(|(side, _)| (side, Folder::Skills));
-        own.or_else(|| {
-            self.behind
+        for (side, _) in FOLDERS {
+            let Some((real, rel)) =
+                std::fs::canonicalize(layout.link_dir(side))
+                    .ok()
+                    .and_then(|real| {
+                        let rel = real
+                            .strip_prefix(root.as_ref()?)
+                            .ok()?
+                            .to_str()?
+                            .replace('\\', "/");
+                        Some((real, rel))
+                    })
+            else {
+                continue;
+            };
+            if FOLDERS
                 .iter()
-                .find(|(_, folder)| self.is(parent, folder))
-                .map(|(side, _)| (*side, Folder::BehindLink))
-        })
-        .or_else(|| {
-            let spelled = (!parent.is_ascii()).then(|| checkout.join(parent))?;
-            let key = path_key(&spelled, self.folds);
-            TARGETS
-                .into_iter()
-                .zip(&self.keys)
-                .find_map(|(side, k)| (*k == key).then_some((side, Folder::BehindLink)))
-        })
+                .any(|(_, folder)| rel == *folder || (folds && rel.eq_ignore_ascii_case(folder)))
+            {
+                continue;
+            }
+            targets.push(FolderTarget {
+                side,
+                within: Folder::BehindLink,
+                plain: true,
+                dir_id: file_id(&real, false),
+                absent: absent_key(&checkout.join(&rel), folds),
+                path: rel,
+            });
+        }
+        Self { folds, targets }
+    }
+
+    fn find(&self, checkout: &Path, parent: &str) -> (Option<(SkillTarget, Folder, &str)>, bool) {
+        if let Some(t) = self
+            .targets
+            .iter()
+            .find(|t| parent == t.path || (self.folds && parent.eq_ignore_ascii_case(&t.path)))
+        {
+            return (Some((t.side, t.within, t.path.as_str())), false);
+        }
+        if !self
+            .targets
+            .iter()
+            .any(|t| maybe_alias(parent, &t.path, self.folds))
+        {
+            return (None, false);
+        }
+        let spelled = checkout.join(parent);
+        let spelled_id = file_id(&spelled, false);
+        let found = self.targets.iter().find_map(|t| {
+            if !maybe_alias(parent, &t.path, self.folds) {
+                return None;
+            }
+            let same = match (spelled_id, t.dir_id) {
+                (Some(a), Some(b)) => a == b,
+                (None, None) => absent_key(&spelled, self.folds) == t.absent,
+                _ => false,
+            };
+            // WHY: when `.claude` itself is a symlink to `shared`, lstat on both `.claude/skills`
+            // and `SHARED~1/skills` follows `.claude` to the same dir; the reachable one is BehindLink.
+            if !same || (t.within == Folder::Skills && !t.plain && is_reachable(checkout, parent)) {
+                return None;
+            }
+            Some((t.side, t.within, t.path.as_str()))
+        });
+        (found, true)
     }
 }
 
@@ -433,7 +590,7 @@ fn index(checkout: &Path, layout: &Layout) -> Result<Option<Index>, ()> {
     })?;
     let folds = folds_case(checkout);
     let folders = SkillFolders::new(checkout, layout, folds);
-    let mut parents: HashMap<String, Option<(SkillTarget, Folder, bool)>> = HashMap::new();
+    let mut parents: HashMap<String, Option<(SkillTarget, Folder, String, bool)>> = HashMap::new();
     let mut found = Index {
         journal: repo.path().join(super::layout::LINK_JOURNAL),
         folds,
@@ -448,20 +605,29 @@ fn index(checkout: &Path, layout: &Layout) -> Result<Option<Index>, ()> {
             continue;
         };
         let known = match parents.get(parent) {
-            Some(known) => *known,
+            Some(known) => known.as_ref(),
             None => {
-                let known = folders
-                    .find(checkout, parent)
-                    .map(|(side, within)| (side, within, is_reachable(checkout, parent)));
-                if known.is_some() || !parent.is_ascii() {
-                    parents.insert(parent.to_string(), known);
+                let (matched, probed) = folders.find(checkout, parent);
+                let entry = matched.map(|(side, within, canonical_parent)| {
+                    (
+                        side,
+                        within,
+                        canonical_parent.to_string(),
+                        is_reachable(checkout, parent),
+                    )
+                });
+                if entry.is_some() || probed {
+                    parents.insert(parent.to_string(), entry);
+                    parents.get(parent).and_then(Option::as_ref)
+                } else {
+                    None
                 }
-                known
             }
         };
-        let Some((side, within, reachable)) = known else {
+        let Some((side, within, canonical_parent, reachable)) = known else {
             continue;
         };
+        let (side, within, reachable) = (*side, *within, *reachable);
         let link = layout.link_path(side, folder);
         if !reachable {
             if within == Folder::Skills {
@@ -492,7 +658,10 @@ fn index(checkout: &Path, layout: &Layout) -> Result<Option<Index>, ()> {
             .map(|b| b.content().to_vec());
         found
             .paths
-            .entry(path_key(&checkout.join(rel), folds))
+            .entry(path_key(
+                &checkout.join(canonical_parent).join(folder),
+                folds,
+            ))
             .or_default()
             .push(Tracked {
                 rel: rel.to_string(),
@@ -519,9 +688,14 @@ pub fn link_stubs(stubs: Vec<Stub>) -> Repaired {
     };
     let batch = match swaps::begin_links(
         &first.journal,
-        stubs
-            .iter()
-            .map(|stub| (stub.side, stub.folder.as_str(), stub.link.as_path())),
+        stubs.iter().map(|stub| {
+            let name = stub
+                .link
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&stub.folder);
+            (stub.side, name, stub.link.as_path())
+        }),
     ) {
         Ok(batch) => batch,
         Err(error) => {

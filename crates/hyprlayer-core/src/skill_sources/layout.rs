@@ -203,7 +203,10 @@ impl Layout {
     // WHY: where one link dir is a symlink to the other, the link is made in the real one, the path a
     // committed link is tracked at.
     fn real_link_dir(&self, target: SkillTarget) -> bool {
-        std::fs::symlink_metadata(self.link_dir(target)).is_ok_and(|m| m.is_dir())
+        match self.checkout() {
+            Some(checkout) => super::repair::plain(checkout, self.link_dir(target)),
+            None => std::fs::symlink_metadata(self.link_dir(target)).is_ok_and(|m| m.is_dir()),
+        }
     }
 
     pub fn link_path(&self, target: SkillTarget, folder: &str) -> PathBuf {
