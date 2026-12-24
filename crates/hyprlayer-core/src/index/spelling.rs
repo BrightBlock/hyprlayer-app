@@ -434,17 +434,23 @@ pub(super) fn walk_form(path: &Path) -> std::borrow::Cow<'_, Path> {
         false => format!("{given}\\"),
     };
     let verbatim = std::path::absolute(folder).ok().and_then(|full| {
-        let full = full.to_str()?.trim_end_matches('\\').to_string();
-        let rest = full
+        let full = full.to_str()?;
+        let rest = if let Some(rest) = full
             .strip_prefix(r"\\?\")
             .or_else(|| full.strip_prefix(r"\\.\"))
-            .map(str::to_string)
-            .or_else(|| full.strip_prefix(r"\\").map(|unc| format!(r"UNC\{unc}")))
-            .unwrap_or_else(|| full.clone());
-        let drive = rest.len() >= 2 && rest.as_bytes()[1] == b':';
-        (drive || rest.starts_with(r"UNC\")).then(|| match rest.len() {
-            2 => format!(r"\\?\{rest}\"),
-            _ => format!(r"\\?\{rest}"),
+        {
+            let rest = rest.trim_end_matches('\\');
+            (!rest.is_empty()).then(|| rest.to_string())?
+        } else if let Some(unc) = full.strip_prefix(r"\\") {
+            let unc = unc.trim_end_matches('\\');
+            (!unc.is_empty()).then(|| format!(r"UNC\{unc}"))?
+        } else {
+            let rest = full.trim_end_matches('\\');
+            (rest.as_bytes().get(1) == Some(&b':')).then(|| rest.to_string())?
+        };
+        Some(match rest.contains('\\') {
+            true => format!(r"\\?\{rest}"),
+            false => format!(r"\\?\{rest}\"),
         })
     });
     verbatim.map_or(path.into(), |verbatim| PathBuf::from(verbatim).into())
