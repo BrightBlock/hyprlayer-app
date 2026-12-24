@@ -1072,6 +1072,23 @@
         },
         {
           "evidence": {
+            "distinctLinked": true,
+            "flaggedLockKept": true,
+            "refusalExplained": true,
+            "unicodeKept": true
+          },
+          "guard": "Restore respects the volume's path spelling and explains why it kept a tracked file",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "followsVolume": true
+          },
+          "guard": "a case-renamed stub is repaired where both spellings resolve to it",
+          "ok": true
+        },
+        {
+          "evidence": {
             "besideLinks": [
               ".x.old-notes"
             ],

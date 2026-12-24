@@ -92,9 +92,7 @@ under the project scope's mutex, when it creates a workstream worktree, restores
 archive, launches an agent (native, PTY or the legacy `agent_open`) in one, and at the end of a
 project-scope install, update, remove or Restore, which runs it however the operation ends, a
 failure included. A launch never waits for the mutex: while another skill operation holds it, the
-launch skips the repair and logs that it did, and that operation's own repair covers it. A launch
-reads the index only when a link dir holds a regular file of at most 1 KiB, and reads it again only
-when the index file's size or mtime moves.
+launch skips the repair and logs that it did, and that operation's own repair covers it.
 
 It repairs only a stub git itself wrote for an untouched committed link: an index entry under
 `.claude/skills/` or `.agents/skills/` of mode `120000`, with neither skip-worktree nor
@@ -109,10 +107,12 @@ changed link, `git update-index --no-skip-worktree` (or `--no-assume-unchanged`)
 for a flagged entry, and for a blob that isn't the app's exact target (a trailing newline), that the
 link must be committed again, since a checkout writes the same bytes back. An index path whose
 `.claude/skills` or `.agents/skills` differs only in case counts where both spellings name one
-directory with no symlink on the way to it (a case-insensitive volume), and a link path is left
-when any index spelling of it, in any case, is flagged, tracked as a file, or holds other bytes.
-A launch reads the index only when a link dir holds a file with the exact text of a link the app
-writes; nothing about the index is cached. An index git2 can't read (a split or sparse index) leaves every link as it is, with a
+directory. Repair and Restore use the filesystem's resolved path to group spellings of the same
+file, including aliases involving non-ASCII characters. Distinct files on case-sensitive volumes
+are judged separately. Repair leaves a file when an index spelling of it is flagged, tracked as
+a file, reached through a symlink, or holds other bytes. A launch reads the index only when a
+link dir holds a file with the exact text of a link the app writes and the target's folder name
+resolves to that file. The index is read fresh each time. An index git2 can't read (a split or sparse index) leaves every link as it is, with a
 warning in the log naming the extension.
 
 Every write beside a link path is a recorded swap: the repair's, an update's copy refresh and the

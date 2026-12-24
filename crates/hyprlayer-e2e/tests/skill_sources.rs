@@ -2319,14 +2319,14 @@ async fn skill_sources() {
     }
     sandbox.git(&cased, &["add", "--all"]);
     let cased_text = |folder: &str| format!("../../.agents/hyprlayer/skills/{folder}");
-    let add_entry = |mode: &str, rel: &str, body: &str| {
+    let add_entry = |dir: &Path, mode: &str, rel: &str, body: &str| {
         std::fs::write(&link_text, body).expect("write the entry text");
         let blob = sandbox.git(
-            &cased,
+            dir,
             &["hash-object", "-w", &link_text.display().to_string()],
         );
         sandbox.git(
-            &cased,
+            dir,
             &[
                 "-c",
                 "core.ignorecase=false",
@@ -2337,10 +2337,30 @@ async fn skill_sources() {
             ],
         );
     };
-    add_entry("120000", ".Claude/skills/flagged", &cased_text("flagged"));
-    add_entry("120000", ".claude/skills/flagged", &cased_text("flagged"));
-    add_entry("120000", ".Claude/skills/filed", &cased_text("filed"));
-    add_entry("100644", ".claude/skills/filed", &cased_text("filed"));
+    add_entry(
+        &cased,
+        "120000",
+        ".Claude/skills/flagged",
+        &cased_text("flagged"),
+    );
+    add_entry(
+        &cased,
+        "120000",
+        ".claude/skills/flagged",
+        &cased_text("flagged"),
+    );
+    add_entry(
+        &cased,
+        "120000",
+        ".Claude/skills/filed",
+        &cased_text("filed"),
+    );
+    add_entry(
+        &cased,
+        "100644",
+        ".claude/skills/filed",
+        &cased_text("filed"),
+    );
     sandbox.git(&cased, &["commit", "--quiet", "--message", "Two spellings"]);
     sandbox.git(&cased, &["config", "core.symlinks", "false"]);
     sandbox.git(
@@ -2379,6 +2399,149 @@ async fn skill_sources() {
         "a link path another index spelling flags or tracks as a file stays the person's file",
         kept == json!({ "flagged": true, "filed": true }),
         json!({ "kept": kept }),
+    );
+
+    let variants = sandbox.fixture_repo("variants", &[("README.md", "# app\n")]);
+    let dir = variants.join(".claude/skills");
+    std::fs::create_dir_all(&dir).expect("create the link dir");
+    for folder in ["locked", "hint", "distinct", "Kelvin"] {
+        write_skill(
+            &variants.join(".agents/hyprlayer/skills").join(folder),
+            folder,
+        );
+        std::fs::write(dir.join(folder), cased_text(folder)).expect("write the stub");
+    }
+    write_project_lock(&variants, &[("locked", &["claude"]), ("hint", &["claude"])]);
+    sandbox.git(&variants, &["add", "--all"]);
+    add_entry(
+        &variants,
+        "120000",
+        ".claude/skills/LOCKED",
+        &cased_text("LOCKED"),
+    );
+    sandbox.git(
+        &variants,
+        &[
+            "update-index",
+            "--force-remove",
+            "--",
+            ".claude/skills/locked",
+        ],
+    );
+    sandbox.git(
+        &variants,
+        &[
+            "update-index",
+            "--skip-worktree",
+            "--",
+            ".claude/skills/LOCKED",
+        ],
+    );
+    add_entry(
+        &variants,
+        "120000",
+        ".claude/skills/hint",
+        &cased_text("hint"),
+    );
+    add_entry(&variants, "100644", ".claude/skills/HINT", "tracked file");
+    add_entry(
+        &variants,
+        "120000",
+        ".claude/skills/distinct",
+        &cased_text("distinct"),
+    );
+    add_entry(
+        &variants,
+        "100644",
+        ".CLAUDE/skills/distinct",
+        "tracked file",
+    );
+    add_entry(
+        &variants,
+        "120000",
+        ".claude/skills/Kelvin",
+        &cased_text("Kelvin"),
+    );
+    add_entry(&variants, "100644", ".claude/skills/Kelvin", "tracked file");
+    sandbox.git(&variants, &["config", "core.symlinks", "false"]);
+    let ascii_alias = dir.join("LOCKED").is_file();
+    let unicode_alias = dir.join("Kelvin").is_file();
+    if !ascii_alias {
+        let separate = variants.join(".CLAUDE/skills");
+        std::fs::create_dir_all(&separate).expect("create a distinct link dir");
+        std::fs::write(separate.join("distinct"), "tracked file").expect("write the distinct file");
+    }
+    let variants_report = j
+        .call(
+            &client,
+            Request::RestoreSkills {
+                project_path: Some(variants.display().to_string()),
+                scope: SkillScope::Project,
+            },
+        )
+        .await
+        .expect("restore case variants");
+    let hint = |folder: &str, fragment: &str| {
+        variants_report["entries"]
+            .as_array()
+            .is_some_and(|entries| {
+                entries.iter().any(|e| {
+                    e["name"] == folder
+                        && e["detail"].as_str().is_some_and(|d| d.contains(fragment))
+                })
+            })
+    };
+    let locked_kept = !ascii_alias
+        || (is_file(&dir.join("locked"))
+            && std::fs::read_to_string(dir.join("locked")).ok() == Some(cased_text("locked"))
+            && hint("locked", "skip-worktree"));
+    let refusal_explained = !ascii_alias
+        || (hint("hint", "tracks .claude/skills/HINT as a file")
+            && !hint("hint", "symlink on the way"));
+    let distinct_linked = ascii_alias
+        || (linked(&dir.join("distinct"))
+            && std::fs::read_to_string(variants.join(".CLAUDE/skills/distinct"))
+                .as_deref()
+                .ok()
+                == Some("tracked file"));
+    let unicode_kept = !unicode_alias
+        || (is_file(&dir.join("Kelvin"))
+            && std::fs::read_to_string(dir.join("Kelvin")).ok() == Some(cased_text("Kelvin")));
+    j.guard(
+        "Restore respects the volume's path spelling and explains why it kept a tracked file",
+        locked_kept && refusal_explained && distinct_linked && unicode_kept,
+        json!({
+            "flaggedLockKept": locked_kept,
+            "refusalExplained": refusal_explained,
+            "distinctLinked": distinct_linked,
+            "unicodeKept": unicode_kept,
+        }),
+    );
+
+    let renamed = sandbox.fixture_repo("renamed", &[("README.md", "# app\n")]);
+    write_skill(&renamed.join(".agents/hyprlayer/skills/renamed"), "renamed");
+    add_entry(
+        &renamed,
+        "120000",
+        ".claude/skills/renamed",
+        &cased_text("renamed"),
+    );
+    sandbox.git(&renamed, &["config", "core.symlinks", "false"]);
+    let renamed_dir = renamed.join(".claude/skills");
+    std::fs::create_dir_all(&renamed_dir).expect("create the link dir");
+    let renamed_link = renamed_dir.join("Renamed");
+    std::fs::write(&renamed_link, cased_text("renamed")).expect("write the case-renamed stub");
+    let resolves = renamed_dir.join("renamed").exists();
+    restore_project(&mut j, &renamed).await;
+    let follows_volume = if resolves {
+        linked(&renamed_link)
+    } else {
+        is_file(&renamed_link) && !renamed_dir.join("renamed").exists()
+    };
+    j.guard(
+        "a case-renamed stub is repaired where both spellings resolve to it",
+        follows_volume,
+        json!({ "followsVolume": follows_volume }),
     );
 
     let torn = sandbox.fixture_repo("torn", &[("README.md", "# app\n")]);
