@@ -89,7 +89,7 @@ enum Remote {
     Url,
     Flag {
         #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-        cli: &'static str,
+        clis: &'static [&'static str],
         extensions: Option<(&'static str, &'static [&'static str])>,
     },
 }
@@ -108,7 +108,7 @@ const APPS: &[App] = &[
         windows_paths: &["cursor\\Cursor.exe"],
         bins: &["cursor"],
         remote: Remote::Flag {
-            cli: "cursor",
+            clis: &["cursor", "code"],
             extensions: Some((
                 ".cursor/extensions",
                 &["anysphere.remote-ssh", "ms-vscode-remote.remote-ssh"],
@@ -132,7 +132,7 @@ const APPS: &[App] = &[
         windows_paths: &["Microsoft VS Code\\Code.exe"],
         bins: &["code"],
         remote: Remote::Flag {
-            cli: "code",
+            clis: &["code"],
             extensions: Some((".vscode/extensions", &["ms-vscode-remote.remote-ssh"])),
         },
     },
@@ -187,7 +187,7 @@ const APPS: &[App] = &[
         windows_paths: &["Windsurf\\Windsurf.exe"],
         bins: &["windsurf"],
         remote: Remote::Flag {
-            cli: "windsurf",
+            clis: &["windsurf", "code"],
             extensions: None,
         },
     },
