@@ -41,6 +41,70 @@
         }
       ],
       "step": "a path the server can use is saved"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "foreignRefused": true,
+            "foreignWritten": false,
+            "validSaved": true
+          },
+          "guard": "without a reported platform, the page falls back to the root's shape",
+          "ok": true
+        }
+      ],
+      "step": "an older server that sends no platform still validates by its root's shape"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "invalid": true,
+            "written": false
+          },
+          "guard": "a path valid for the root's shape is refused when the server reports the other platform",
+          "ok": true
+        }
+      ],
+      "step": "the page follows the server's reported platform even when the root looks like another"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "foreignRefused": true,
+            "foreignWritten": false,
+            "nativeSaved": true,
+            "runningIsUncSlash": true
+          },
+          "guard": "a //srv/share worktree root still accepts this platform's paths and refuses foreign ones",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "distinctNeedsRestart": true,
+            "equivalentNoRestart": true,
+            "otherFolderNeedsRestart": true
+          },
+          "guard": "equivalent spellings of the running root ask for no restart, while different folders do",
+          "ok": true
+        }
+      ],
+      "step": "a server opened on //srv/share validates by its real platform and matches UNC spellings"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "differentFolderRestart": true,
+            "sameFolderNoRestart": true
+          },
+          "guard": "same-folder spellings ask for no restart, while a different folder asks for one",
+          "ok": true
+        }
+      ],
+      "step": "equivalent spellings of the worktree root clear the restart prompt without equating different folders"
     }
   ]
 }

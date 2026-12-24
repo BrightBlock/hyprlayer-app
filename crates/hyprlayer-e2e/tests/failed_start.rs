@@ -934,6 +934,7 @@ async fn start_and_disconnect(socket: &std::path::Path, ws: &str, input: &str) -
             version: None,
             features: Vec::new(),
             stream_window: None,
+            os: None,
         })
         .await
         .expect("hello");
@@ -992,6 +993,7 @@ async fn raw_client(
             version: None,
             features: Vec::new(),
             stream_window: None,
+            os: None,
         })
         .await
         .expect("hello");

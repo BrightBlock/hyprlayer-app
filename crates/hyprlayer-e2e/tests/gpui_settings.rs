@@ -1218,6 +1218,274 @@ fn gpui_storage_paths() {
             "stored": read.repos_root,
         }),
     );
+
+    let open_storage = |shell: &mut Shell| {
+        shell.resize(1280.0, 1200.0);
+        let (connected, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == json!("connected"));
+        let opened = connected && open_settings(shell) && shell.click("settings-nav:storage");
+        let (shown, d) = shell.wait(SETTLE, |d| {
+            painted(d, "settings:storage:worktree-root")
+                && d["shell"]["settings"]["store"]["loaded"] == json!(true)
+                && !settings_page(d)["runningRoot"].is_null()
+                && idle(d)
+        });
+        (opened && shown, d)
+    };
+    let save_worktree = |shell: &mut Shell, path: &str| {
+        let typed = replace_text(shell, "settings:storage:worktree-root", path);
+        shell.key("enter");
+        let (saved, d) = shell.wait(SETTLE, |d| {
+            idle(d) && settings_page(d)["worktreeRoot"] == json!(path)
+        });
+        (typed && saved, d)
+    };
+    let write_settings = |worktree_root: &str, repos_root: Option<&str>| {
+        let mut s = sandbox.read_json(&settings_path);
+        s["worktreeRoot"] = json!(worktree_root);
+        s["reposRoot"] = match repos_root {
+            Some(r) => json!(r),
+            None => Value::Null,
+        };
+        std::fs::write(
+            &settings_path,
+            serde_json::to_vec_pretty(&s).expect("encode settings"),
+        )
+        .expect("write storage settings");
+    };
+
+    j.step("an older server that sends no platform still validates by its root's shape");
+    shell.link().hide_os();
+    shell = shell.reopen(&io, &sandbox);
+    let (opened, _) = open_storage(&mut shell);
+    let start = writes(&shell.dump());
+    let typed = replace_text(
+        &mut shell,
+        "settings:storage:repos-root",
+        &foreign("legacy-foreign"),
+    );
+    shell.key("enter");
+    let (refused, d_bad) = shell.wait(SETTLE, |d| {
+        idle(d) && settings_page(d)["invalid"]["reposRoot"] == json!(true)
+    });
+    let foreign_written = writes(&d_bad) != start;
+    let typed_ok = replace_text(&mut shell, "settings:storage:repos-root", "~/repos-legacy");
+    shell.key("enter");
+    let (saved, d_ok) = shell.wait(SETTLE, |d| {
+        idle(d)
+            && settings_page(d)["reposRoot"] == json!("~/repos-legacy")
+            && settings_page(d)["invalid"]["reposRoot"] == json!(false)
+    });
+    let read = io.handle().block_on(server_settings(&mut j, &client));
+    j.guard(
+        "without a reported platform, the page falls back to the root's shape",
+        opened
+            && typed
+            && refused
+            && !foreign_written
+            && typed_ok
+            && saved
+            && read.repos_root.as_deref() == Some("~/repos-legacy"),
+        json!({
+            "foreignRefused": refused,
+            "foreignWritten": foreign_written,
+            "validSaved": saved && settings_page(&d_ok)["invalid"]["reposRoot"] == json!(false),
+        }),
+    );
+
+    j.step("the page follows the server's reported platform even when the root looks like another");
+    let other_os = if cfg!(windows) { "linux" } else { "windows" };
+    shell.link().spoof_os(other_os);
+    shell = shell.reopen(&io, &sandbox);
+    let (opened, _) = open_storage(&mut shell);
+    let native_other = sandbox.home.join("repos-other").display().to_string();
+    let start = writes(&shell.dump());
+    let typed = replace_text(&mut shell, "settings:storage:repos-root", &native_other);
+    shell.key("enter");
+    let (refused, d) = shell.wait(Duration::from_secs(3), |d| {
+        idle(d) && settings_page(d)["invalid"]["reposRoot"] == json!(true)
+    });
+    j.guard(
+        "a path valid for the root's shape is refused when the server reports the other platform",
+        opened && typed && refused && writes(&d) == start,
+        json!({
+            "invalid": settings_page(&d)["invalid"]["reposRoot"],
+            "written": writes(&d) != start,
+        }),
+    );
+
+    j.step(
+        "a server opened on //srv/share validates by its real platform and matches UNC spellings",
+    );
+    shell.link().restore_os();
+    io.handle().block_on(server.shutdown(&client));
+    write_settings("//srv/share", None);
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    let running_unc = io
+        .handle()
+        .block_on(client.worktree_root())
+        .expect("worktree_root");
+    shell = shell.reopen(&io, &sandbox);
+    let (opened, _) = open_storage(&mut shell);
+    let start = writes(&shell.dump());
+    let typed_bad = replace_text(
+        &mut shell,
+        "settings:storage:repos-root",
+        &foreign("unc-foreign"),
+    );
+    shell.key("enter");
+    let (refused, d_bad) = shell.wait(Duration::from_secs(3), |d| {
+        idle(d) && settings_page(d)["invalid"]["reposRoot"] == json!(true)
+    });
+    let foreign_written = writes(&d_bad) != start;
+    let native_unc = sandbox.home.join("repos-unc").display().to_string();
+    let typed_ok = replace_text(&mut shell, "settings:storage:repos-root", &native_unc);
+    shell.key("enter");
+    let (saved, d_ok) = shell.wait(Duration::from_secs(5), |d| {
+        idle(d)
+            && settings_page(d)["reposRoot"] == json!(native_unc)
+            && settings_page(d)["invalid"]["reposRoot"] == json!(false)
+    });
+    let read = io.handle().block_on(server_settings(&mut j, &client));
+    let native_saved = saved && read.repos_root.as_deref() == Some(native_unc.as_str());
+    j.guard(
+        "a //srv/share worktree root still accepts this platform's paths and refuses foreign ones",
+        opened
+            && running_unc == "//srv/share"
+            && typed_bad
+            && refused
+            && !foreign_written
+            && typed_ok
+            && native_saved
+            && settings_page(&d_ok)["invalid"]["reposRoot"] == json!(false),
+        json!({
+            "runningIsUncSlash": running_unc == "//srv/share",
+            "foreignRefused": refused,
+            "foreignWritten": foreign_written,
+            "nativeSaved": native_saved,
+        }),
+    );
+
+    let (equiv_unc, distinct_unc, other_unc) = if cfg!(windows) {
+        (r"\\?\UNC\SRV\Share", r"C:\srv\share", r"\\srv\other")
+    } else {
+        ("/srv//share/.", "/SRV/share", "/srv/other")
+    };
+    let (ok_eq, d_eq) = save_worktree(&mut shell, equiv_unc);
+    let eq_no_restart = ok_eq
+        && settings_page(&d_eq)["restartNeeded"] == json!(false)
+        && !painted(&d_eq, "settings:storage:restart");
+    let (ok_dist, d_dist) = save_worktree(&mut shell, distinct_unc);
+    let dist_restart = ok_dist
+        && settings_page(&d_dist)["restartNeeded"] == json!(true)
+        && painted(&d_dist, "settings:storage:restart");
+    let (ok_other, d_other) = save_worktree(&mut shell, other_unc);
+    let other_restart = ok_other
+        && settings_page(&d_other)["restartNeeded"] == json!(true)
+        && painted(&d_other, "settings:storage:restart");
+    j.guard(
+        "equivalent spellings of the running root ask for no restart, while different folders do",
+        eq_no_restart && dist_restart && other_restart,
+        json!({
+            "equivalentNoRestart": eq_no_restart,
+            "distinctNeedsRestart": dist_restart,
+            "otherFolderNeedsRestart": other_restart,
+        }),
+    );
+
+    j.step("equivalent spellings of the worktree root clear the restart prompt without equating different folders");
+    io.handle().block_on(server.shutdown(&client));
+    let wt_dir = sandbox.home.join("wt-case").display().to_string();
+    write_settings(&wt_dir, None);
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    let running_case = io
+        .handle()
+        .block_on(client.worktree_root())
+        .expect("worktree_root");
+    shell = shell.reopen(&io, &sandbox);
+    let (opened, _) = open_storage(&mut shell);
+    let (same_no_restart, diff_restart) = if cfg!(windows) {
+        let flipped_drive = flip_windows_drive(&running_case);
+        let verbatim = format!(r"\\?\{}", running_case.replace("wt-case", "WT-CASE"));
+        let (ok_flip, d_flip) = save_worktree(&mut shell, &flipped_drive);
+        let flip_ok = ok_flip
+            && settings_page(&d_flip)["restartNeeded"] == json!(false)
+            && !painted(&d_flip, "settings:storage:restart");
+        let (ok_verb, d_verb) = save_worktree(&mut shell, &verbatim);
+        let verb_ok = ok_verb
+            && settings_page(&d_verb)["restartNeeded"] == json!(false)
+            && !painted(&d_verb, "settings:storage:restart");
+        io.handle().block_on(server.shutdown(&client));
+        let server_v = io.handle().block_on(Server::start(&sandbox));
+        let client_v = server_v.client();
+        let running_v = io
+            .handle()
+            .block_on(client_v.worktree_root())
+            .expect("worktree_root");
+        shell = shell.reopen(&io, &sandbox);
+        let (opened_v, _) = open_storage(&mut shell);
+        let (ok_plain, d_plain) = save_worktree(&mut shell, &flipped_drive);
+        let plain_ok = opened_v
+            && running_v.starts_with(r"\\?\")
+            && ok_plain
+            && settings_page(&d_plain)["restartNeeded"] == json!(false)
+            && !painted(&d_plain, "settings:storage:restart");
+        let forward_verbatim = format!("//?/{}", wt_dir.replace('\\', "/"));
+        let (ok_fwd, d_fwd) = save_worktree(&mut shell, &forward_verbatim);
+        let fwd_restart = ok_fwd
+            && settings_page(&d_fwd)["restartNeeded"] == json!(true)
+            && painted(&d_fwd, "settings:storage:restart");
+        let wt_other = sandbox.home.join("wt-other").display().to_string();
+        let (ok_other, d_other) = save_worktree(&mut shell, &wt_other);
+        let other_ok = ok_other
+            && settings_page(&d_other)["restartNeeded"] == json!(true)
+            && painted(&d_other, "settings:storage:restart");
+        io.handle().block_on(server_v.shutdown(&client_v));
+        (
+            opened && flip_ok && verb_ok && plain_ok,
+            fwd_restart && other_ok,
+        )
+    } else {
+        let redundant = format!("{running_case}//.");
+        let (ok_same, d_same) = save_worktree(&mut shell, &redundant);
+        let same_ok = ok_same
+            && settings_page(&d_same)["restartNeeded"] == json!(false)
+            && !painted(&d_same, "settings:storage:restart");
+        let upper = running_case.replace("wt-case", "WT-CASE");
+        let (ok_upper, d_upper) = save_worktree(&mut shell, &upper);
+        let upper_restart = ok_upper
+            && settings_page(&d_upper)["restartNeeded"] == json!(true)
+            && painted(&d_upper, "settings:storage:restart");
+        let wt_other = sandbox.home.join("wt-other").display().to_string();
+        let (ok_other, d_other) = save_worktree(&mut shell, &wt_other);
+        let other_ok = ok_other
+            && settings_page(&d_other)["restartNeeded"] == json!(true)
+            && painted(&d_other, "settings:storage:restart");
+        io.handle().block_on(server.shutdown(&client));
+        (opened && same_ok, upper_restart && other_ok)
+    };
+    j.guard(
+        "same-folder spellings ask for no restart, while a different folder asks for one",
+        same_no_restart && diff_restart,
+        json!({
+            "sameFolderNoRestart": same_no_restart,
+            "differentFolderRestart": diff_restart,
+        }),
+    );
     shell.quit();
     j.finish();
+}
+
+fn flip_windows_drive(path: &str) -> String {
+    let mut chars = path.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_uppercase() => {
+            format!("{}{}", c.to_ascii_lowercase(), chars.as_str())
+        }
+        Some(c) if c.is_ascii_lowercase() => {
+            format!("{}{}", c.to_ascii_uppercase(), chars.as_str())
+        }
+        _ => path.to_string(),
+    }
 }
