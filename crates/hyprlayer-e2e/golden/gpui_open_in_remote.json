@@ -26,8 +26,8 @@
           "ok": true
         },
         {
-          "evidence": null,
-          "guard": "the remote note is gone while an editor is listed",
+          "evidence": "Open remote demo in…",
+          "guard": "the control's tooltip names the worktree while an editor is listed",
           "ok": true
         }
       ],
@@ -108,16 +108,26 @@
         {
           "evidence": {
             "keys": [
+              "vscode",
               "zed",
               "copy-path"
             ]
           },
-          "guard": "only Zed, which takes a port in its URL, is listed",
+          "guard": "Zed and VS Code are listed for a destination with a port",
           "ok": true
         },
         {
           "evidence": "as registered",
           "guard": "Zed's URL carries the user, host and port",
+          "ok": true
+        },
+        {
+          "evidence": [
+            "--remote",
+            "ssh-remote+dev@buildbox.test:2222",
+            "$SANDBOX/home/code/remote demo"
+          ],
+          "guard": "VS Code's authority carries the user, host and port",
           "ok": true
         }
       ],
@@ -129,10 +139,18 @@
           "evidence": {
             "keys": [
               "copy-path"
-            ],
-            "note": "No editor here can open a remote host"
+            ]
           },
-          "guard": "nothing but Copy path is listed, and the note says why",
+          "guard": "nothing but Copy path is listed, with no note line in the menu",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "tooltips": [
+              "tooltip:No editors with remote support were detected"
+            ]
+          },
+          "guard": "hovering Open in says no editor with remote support was detected",
           "ok": true
         }
       ],

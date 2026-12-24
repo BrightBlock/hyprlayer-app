@@ -782,6 +782,17 @@ fn percent_path(path: &str) -> String {
         .collect()
 }
 
+fn painted_like(dump: &Value, prefix: &str) -> Vec<String> {
+    dump["painted"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.as_str())
+        .filter(|id| id.starts_with(prefix))
+        .map(str::to_string)
+        .collect()
+}
+
 fn effects_len(d: &Value) -> usize {
     d["effects"].as_array().map_or(0, Vec::len)
 }
@@ -867,9 +878,9 @@ fn gpui_open_in_remote() {
         json!({ "keys": keys(&listed) }),
     );
     j.guard(
-        "the remote note is gone while an editor is listed",
-        d["shell"]["openIn"]["note"].is_null(),
-        d["shell"]["openIn"]["note"].clone(),
+        "the control's tooltip names the worktree while an editor is listed",
+        d["shell"]["openIn"]["tooltip"] == json!("Open remote demo in…"),
+        d["shell"]["openIn"]["tooltip"].clone(),
     );
 
     j.step("choosing an editor launches it on the host over ssh");
@@ -952,11 +963,11 @@ fn gpui_open_in_remote() {
     j.step("a destination with a port");
     let mut shell = remote_shell(&io, &sandbox, &remote, "ported", PORTED);
     let shown = wait_for_project(&mut shell, &project);
-    let (_, d) = shell.wait(SETTLE, |d| opener(&items(d), "zed").is_some());
+    let (_, d) = shell.wait(SETTLE, |d| opener(&items(d), "vscode").is_some());
     let listed = items(&d);
     j.guard(
-        "only Zed, which takes a port in its URL, is listed",
-        shown && keys(&listed) == ["zed", "copy-path"],
+        "Zed and VS Code are listed for a destination with a port",
+        shown && keys(&listed) == ["vscode", "zed", "copy-path"],
         json!({ "keys": keys(&listed) }),
     );
     let zed = choose(&mut shell, "zed");
@@ -968,16 +979,34 @@ fn gpui_open_in_remote() {
             zed.clone(),
         ),
     );
+    let vscode = choose(&mut shell, "vscode");
+    j.guard(
+        "VS Code's authority carries the user, host and port",
+        vscode["args"] == json!(["--remote", "ssh-remote+dev@buildbox.test:2222", project]),
+        vscode["args"].clone(),
+    );
     shell.quit();
 
     j.step("a destination ssh would read as an option");
     let mut shell = remote_shell(&io, &sandbox, &remote, "option", "-oProxyCommand=true");
-    let (_, d) = shell.wait(SETTLE, |d| d["shell"]["openIn"]["note"].is_string());
+    let shown = wait_for_project(&mut shell, &project);
+    let (_, d) = shell.wait(SETTLE, |d| d["shell"]["openIn"]["tooltip"].is_string());
     let listed = items(&d);
+    shell.hover("open-in");
+    shell.advance_clock(Duration::from_millis(700));
+    let tooltips = painted_like(&shell.dump(), "tooltip:");
     j.guard(
-        "nothing but Copy path is listed, and the note says why",
-        keys(&listed) == ["copy-path"] && d["shell"]["openIn"]["note"].is_string(),
-        json!({ "keys": keys(&listed), "note": d["shell"]["openIn"]["note"] }),
+        "nothing but Copy path is listed, with no note line in the menu",
+        shown
+            && keys(&listed) == ["copy-path"]
+            && d["shell"]["openIn"].get("note").is_none()
+            && !painted(&d, "open-in:note"),
+        json!({ "keys": keys(&listed) }),
+    );
+    j.guard(
+        "hovering Open in says no editor with remote support was detected",
+        tooltips == ["tooltip:No editors with remote support were detected"],
+        json!({ "tooltips": tooltips }),
     );
     shell.quit();
 

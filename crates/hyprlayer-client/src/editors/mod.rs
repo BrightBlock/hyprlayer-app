@@ -187,7 +187,7 @@ const APPS: &[App] = &[
         windows_paths: &["Windsurf\\Windsurf.exe"],
         bins: &["windsurf"],
         remote: Remote::Flag {
-            clis: &["windsurf", "code"],
+            clis: &["windsurf", "devin-desktop", "code"],
             extensions: None,
         },
     },
@@ -475,12 +475,8 @@ pub fn detect_remote(registry: &Registry) -> Vec<EditorTarget> {
     )
 }
 
-pub fn opens_on(id: &str, destination: &SshDestination) -> bool {
-    app(id).is_some_and(|app| match app.remote {
-        Remote::None => false,
-        Remote::Url => true,
-        Remote::Flag { .. } => destination.authority().is_some(),
-    })
+pub fn opens_ssh(id: &str) -> bool {
+    app(id).is_some_and(|app| !matches!(app.remote, Remote::None))
 }
 
 pub fn launch_remote(
@@ -502,10 +498,7 @@ pub fn launch_remote(
         Remote::Url => vec![destination.url(path)],
         Remote::Flag { .. } => vec![
             "--remote".to_string(),
-            format!(
-                "ssh-remote+{}",
-                destination.authority().ok_or_else(unsupported)?
-            ),
+            format!("ssh-remote+{}", destination.authority()),
             path.to_string(),
         ],
     };
@@ -577,14 +570,18 @@ impl SshDestination {
         format!("ssh://{user}{host}{port}{slash}{}", percent(path, b"/"))
     }
 
-    // WHY: Remote-SSH's plain authority is an alias or `user@host`; the form it takes a port in
-    // is undocumented, so a port leaves the VS Code family out rather than reach the wrong port.
-    fn authority(&self) -> Option<String> {
-        (self.port.is_none() && !self.host.contains(':')).then(|| {
-            self.user
-                .as_ref()
-                .map_or_else(|| self.host.clone(), |u| format!("{u}@{}", self.host))
-        })
+    // WHY: Remote-SSH parses `[user@]host[:port]`, with an IPv6 host bracketed before a port.
+    fn authority(&self) -> String {
+        let user = self
+            .user
+            .as_ref()
+            .map(|u| format!("{u}@"))
+            .unwrap_or_default();
+        match (self.port, self.host.contains(':')) {
+            (Some(port), true) => format!("{user}[{}]:{port}", self.host),
+            (Some(port), false) => format!("{user}{}:{port}", self.host),
+            (None, _) => format!("{user}{}", self.host),
+        }
     }
 }
 

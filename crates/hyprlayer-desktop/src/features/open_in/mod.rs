@@ -12,7 +12,6 @@ use gpui::{
     Window, div,
 };
 use gpui_component::FocusTrapElement as _;
-use gpui_component::tooltip::Tooltip;
 use hyprlayer_client::editors::{self, EditorKind, EditorTarget, SshDestination};
 use hyprlayer_client::hosts::Target;
 use hyprlayer_ui::icon::{Key, Size, icon};
@@ -20,7 +19,7 @@ use hyprlayer_ui::picture::picture;
 use hyprlayer_ui::popover::{end_aligned, panel};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::{tracked, tracked_with};
+use hyprlayer_ui::track::{tip, tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
@@ -35,7 +34,7 @@ use crate::plan_doc::basename;
 const ID: &str = "open-in";
 const PANEL: &str = "open-in:panel";
 const COPY_PATH: &str = "copy-path";
-const REMOTE_NOTE: &str = "No editor here can open a remote host";
+const NO_REMOTE_EDITORS: &str = "No editors with remote support were detected";
 /// `HEADER_APP_IMAGE`, and `appIcon`'s default for a row.
 const TRIGGER_IMAGE: f32 = 20.0;
 const ROW_IMAGE: f32 = 22.0;
@@ -232,11 +231,7 @@ impl OpenIn {
             _ => None,
         };
         let on_host = host.clone();
-        let reaches = move |t: &EditorTarget| {
-            on_host
-                .as_ref()
-                .is_some_and(|h| editors::opens_on(&t.id, h))
-        };
+        let reaches = move |t: &EditorTarget| on_host.is_some() && editors::opens_ssh(&t.id);
         let source = &connection.config().editors;
         let (apps, detect) = match (source, remote) {
             (Editors::Fixed(list), false) => (list.clone(), None),
@@ -339,8 +334,15 @@ impl OpenIn {
             .collect()
     }
 
-    fn note(&self) -> bool {
+    fn none_remote(&self) -> bool {
         self.remote && self.apps.is_empty()
+    }
+
+    fn tooltip(&self, dir: &str) -> String {
+        match self.none_remote() {
+            true => NO_REMOTE_EDITORS.to_string(),
+            false => title(dir),
+        }
     }
 
     fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -470,7 +472,7 @@ impl OpenIn {
             "default": self.default_app().map(|a| &a.target.id),
             "face": Face::of(self.default_app()).name(),
             "items": items,
-            "note": self.note().then_some(REMOTE_NOTE),
+            "tooltip": dir.as_deref().map(|dir| self.tooltip(dir)),
             "failed": self.failed,
         })
     }
@@ -563,18 +565,6 @@ impl OpenIn {
                         .child(dir.to_string()),
                 )),
         );
-        let note = self.note().then(|| {
-            tracked(
-                "open-in:note",
-                div()
-                    .relative()
-                    .px(zpx(10.0))
-                    .py(zpx(6.0))
-                    .typed(Type::Body)
-                    .text_color(t.ink_dim)
-                    .child(REMOTE_NOTE),
-            )
-        });
         let rows: Vec<AnyElement> = self
             .items()
             .into_iter()
@@ -590,7 +580,6 @@ impl OpenIn {
                 .min_w(zpx(240.0))
                 .max_w(zpx(320.0))
                 .child(header)
-                .children(note)
                 .children(rows),
         )
         .focus_trap("open-in:trap", &self.focus)
@@ -599,7 +588,7 @@ impl OpenIn {
     fn render_trigger(&self, dir: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = tokens(cx);
         let open = self.open;
-        let title: SharedString = title(dir).into();
+        let tooltip = self.tooltip(dir);
         tracked(
             ID,
             div()
@@ -636,9 +625,7 @@ impl OpenIn {
                         .child(icon(Key::ChevronDown, Size::Xs)),
                 )
                 // A pending tooltip would otherwise open over the menu.
-                .when(!open, |el| {
-                    el.tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
-                })
+                .when(!open, |el| el.tooltip(tip(tooltip)))
                 // The title bar would turn a press that moves into a window drag.
                 .on_mouse_down(MouseButton::Left, |_, window, cx| {
                     window.prevent_default();
