@@ -3,7 +3,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use hyprlayer_client::editors::{
-    EditorKind, EditorTarget, Registry, SshDestination, launch, launch_remote,
+    EditorKind, EditorTarget, Registry, SshDestination, detect_remote, launch, launch_remote,
 };
 use hyprlayer_client::hosts::{Host, Target};
 use hyprlayer_client::ssh::{Ssh, SshSetup};
@@ -737,6 +737,59 @@ fn remote_fixture(sandbox: &Sandbox) -> Remote {
     remote
 }
 
+fn fork_fixture(sandbox: &Sandbox) -> Remote {
+    let root = sandbox.root.join("fork-apps");
+    let launched = root.join("launched");
+    std::fs::create_dir_all(&launched).expect("make the launch log dir");
+    let (mut forks, windsurf, cursor) = if cfg!(target_os = "macos") {
+        let forks = remote_macos(&root);
+        let apps = root.join("Applications");
+        let windsurf = bundle(&apps, "Windsurf", Some("com.exafunction.windsurf"));
+        let cli = |app: &str, name: &str| format!("{app}/Contents/Resources/app/bin/{name}");
+        let cursor = apps.join("Cursor.app").display().to_string();
+        (forks, cli(&windsurf, "windsurf"), cli(&cursor, "cursor"))
+    } else if cfg!(windows) {
+        let mut forks = remote_windows(&root);
+        let bin = root.join(r"portable\Windsurf\bin");
+        exe(bin.join("windsurf.cmd"));
+        let windsurf = exe(root.join(r"portable\Windsurf\Windsurf.exe"));
+        forks.registry.path = vec![bin];
+        let cursor = root.join(r"apps\cursor\Cursor.exe");
+        (forks, windsurf, cursor.display().to_string())
+    } else {
+        let forks = remote_xdg(&root, &launched);
+        let (share, bin) = (root.join("share"), root.join("bin"));
+        let windsurf = stub(&bin, "windsurf", &launched);
+        desktop_entry(
+            &share,
+            "windsurf",
+            &format!("Name=Windsurf\nExec={} %F\n", windsurf.display()),
+        );
+        std::fs::remove_file(share.join("applications/com.microsoft.VSCode.desktop"))
+            .expect("remove the plain VS Code");
+        desktop_entry(
+            &share,
+            "com.visualstudio.code",
+            &format!(
+                "Name=VS Code\nExec={} %F\nX-Flatpak=com.visualstudio.code\n",
+                bin.join("code").display()
+            ),
+        );
+        let cursor = bin.join("cursor").display().to_string();
+        (forks, windsurf.display().to_string(), cursor)
+    };
+    forks.programs = vec![("windsurf", windsurf), ("cursor", cursor)];
+    for extension in [
+        ".cursor/extensions/anysphere.remote-ssh-1.1.21",
+        ".vscode/extensions/ms-python.python-2026.1.0",
+        ".var/app/com.visualstudio.code/data/vscode/extensions/ms-vscode-remote.remote-ssh-0.120.0",
+    ] {
+        std::fs::create_dir_all(forks.home.join(extension)).expect("install an extension");
+    }
+    forks.registry.home = Some(forks.home.clone());
+    forks
+}
+
 fn argv(command: Result<Command, String>) -> Value {
     match command {
         Ok(c) => json!({
@@ -1209,6 +1262,41 @@ fn gpui_open_in_remote() {
             "a port, and an Include has **, which only Remote-SSH expands: left out",
         ),
         (
+            "include-missing-folder",
+            PORTED,
+            &include("missing/../config.d/box.conf"),
+            left_out,
+            "a port, and an Include through a missing folder holds a HostName: left out",
+        ),
+        (
+            "canonical",
+            BARE,
+            "CanonicalizeHostname yes\nCanonicalDomains localhost\n",
+            listed_ids,
+            "a bare name, and ssh completes it from CanonicalDomains: listed",
+        ),
+        (
+            "quoted",
+            HOST,
+            "\"Host\" buildbox.test\n  HostName real.test\n  User x\n",
+            left_out,
+            "no port, and the host's own block has a quoted Host, which Remote-SSH skips: left out",
+        ),
+        (
+            "carriage-return",
+            HOST,
+            "# was \"a\rIdentityFile \"b\nHost buildbox.test\n  User x\n",
+            left_out,
+            "a comment holds a lone carriage return, where Remote-SSH ends the line: left out",
+        ),
+        (
+            "backslash",
+            HOST,
+            "Host buildbox.test\n  IdentityFile C:\\keys\\\n",
+            left_out,
+            "a value ends in a backslash, which Remote-SSH can't read: left out",
+        ),
+        (
             "silent",
             HOST,
             "# loses the log\n",
@@ -1257,6 +1345,126 @@ fn gpui_open_in_remote() {
         json!({ "keys": keys(&listed) }),
     );
     shell.quit();
+
+    j.step("a user name with an @, or one a URL encodes");
+    for (name, destination, sent, ids, guard) in [
+        (
+            "at",
+            "a@b@buildbox.test",
+            "a%40b@buildbox.test",
+            listed_ids,
+            "Zed and VS Code are listed for a plain destination",
+        ),
+        (
+            "at-url",
+            "ssh://a%40b@buildbox.test",
+            "a%40b@buildbox.test",
+            listed_ids,
+            "and for a URL that encodes it",
+        ),
+        (
+            "space-url",
+            "ssh://a+b@buildbox.test",
+            "a%20b@buildbox.test",
+            left_out,
+            "only Zed is listed for a URL's +, which ssh reads as a space",
+        ),
+    ] {
+        let mut shell = remote_shell(&io, &sandbox, &remote, name, destination, ANY_HOST);
+        let shown = wait_for_project(&mut shell, &project);
+        let (_, d) = shell.wait(SETTLE, detected);
+        let listed = items(&d);
+        j.guard(
+            guard,
+            shown && keys(&listed) == ids,
+            json!({ "keys": keys(&listed) }),
+        );
+        let zed = match opener(&listed, "zed") {
+            Some(_) => choose(&mut shell, "zed"),
+            None => Value::Null,
+        };
+        let zed_ok = zed["args"] == json!([url(sent)]);
+        j.guard(
+            &format!("Zed gets the user ssh logs in as ({name})"),
+            zed_ok,
+            verdict(zed_ok, zed["args"].clone()),
+        );
+        shell.quit();
+    }
+
+    j.step("Cursor and Windsurf with their own Remote-SSH, and a Flatpak VS Code");
+    let forks = fork_fixture(&sandbox);
+    let relay = sandbox.root.join("relay-ssh/forks");
+    let (ours, notes) = (
+        relay.join(format!("ssh-config-{}.log", "0a".repeat(16))),
+        relay.join("ssh-config-notes.txt"),
+    );
+    for file in [&ours, &notes] {
+        write(file, "");
+        std::fs::File::options()
+            .write(true)
+            .open(file)
+            .and_then(|f| f.set_modified(std::time::SystemTime::now() - Duration::from_secs(120)))
+            .expect("age the file");
+    }
+    let mut shell = remote_shell(
+        &io,
+        &sandbox,
+        &forks,
+        "forks",
+        PORTED,
+        "Host buildbox.test\n  HostName real.test\n",
+    );
+    let shown = wait_for_project(&mut shell, &project);
+    let (_, d) = shell.wait(SETTLE, detected);
+    let listed = items(&d);
+    j.guard(
+        "a port, and the host's own block sets a HostName: both are listed, VS Code isn't",
+        shown && keys(&listed) == ["cursor", "windsurf", "zed", "copy-path"],
+        json!({ "keys": keys(&listed) }),
+    );
+    let sent = json!([
+        "--remote",
+        "ssh-remote+dev@buildbox.test:2222",
+        format!("{project}/")
+    ]);
+    for id in ["cursor", "windsurf"] {
+        let chosen = match opener(&listed, id) {
+            Some(_) => choose(&mut shell, id),
+            None => Value::Null,
+        };
+        let ok = chosen["args"] == sent && chosen["program"] == json!(lookup(&forks.programs, id));
+        j.guard(
+            &format!("{id} runs its own program with the user, host and port"),
+            ok,
+            verdict(ok, chosen),
+        );
+    }
+    j.guard(
+        "resolving the host removes an old log of ours and no other old file",
+        !ours.exists() && notes.exists(),
+        json!({ "log": ours.exists(), "notes": notes.exists() }),
+    );
+    shell.quit();
+    let detected_forks = detect_remote(&forks.registry);
+    let vscode = detected_forks.iter().any(|t| t.id == "vscode");
+    let flatpak = !forks.registry.data_dirs.is_empty();
+    j.guard(
+        "VS Code without Remote-SSH isn't detected, unless it is a Flatpak that has it in its own folder",
+        vscode == flatpak,
+        verdict(vscode == flatpak, json!({ "vscode": vscode })),
+    );
+    let windsurf = detected_forks
+        .iter()
+        .find(|t| t.id == "windsurf")
+        .map_or(Value::Null, |t| argv(launch_remote(t, &host, "/srv/a\nb")));
+    let windsurf_ok = windsurf["program"] == json!(lookup(&forks.programs, "windsurf"))
+        && windsurf["args"][2] == json!("/srv/a\nb/");
+    j.guard(
+        "a Windsurf found by its script on PATH runs its program, which takes a path with a newline",
+        windsurf_ok,
+        verdict(windsurf_ok, windsurf),
+    );
 
     j.step("while ssh hasn't answered");
     let hold = |name: &str| {
