@@ -911,6 +911,9 @@ const GIT_PROGRAM_OPTIONS: [&str; 14] = [
     "--server-option",
     "--paginate",
 ];
+// WHY: man starts the pagers, and `help.format` or `man.viewer` can pick each of the others.
+const HELP_PROGRAMS: [&str; 6] = ["man", "info", "emacsclient", "kfmclient", "less", "pager"];
+const SIGNATURE_PROGRAMS: [&str; 3] = ["gpg", "gpgsm", "ssh-keygen"];
 const GIT_CONFIG_PATHS: [&str; 2] = ["--file", "--blob"];
 const PREFIXES: [&str; 6] = ["env", "command", "exec", "nohup", "time", "builtin"];
 const DECLARES: [&str; 5] = ["export", "local", "declare", "readonly", "typeset"];
@@ -1137,31 +1140,39 @@ impl<'a> Guard<'a> {
 
     fn find_own_gits(&self) -> Vec<OwnGit> {
         let at = self.working_dir();
-        let dirs: Vec<PathBuf> = path_dirs(&at, self.env)
-            .into_iter()
-            .filter(|dir| dir.is_absolute() && *dir != at)
-            // WHY: a wrapper's next git may be the one a Lead link leads to.
-            .filter_map(|dir| match self.authored(&dir) {
-                false => Some(dir),
-                true => Some(self.installed(&dir.join(GIT))?.parent()?.to_path_buf()),
+        let written = (self.env)("PATH").unwrap_or_default();
+        let entries = std::env::split_paths(&written)
+            .zip(path_dirs(&at, self.env))
+            .filter(|(_, dir)| dir.is_absolute())
+            .filter_map(|(entry, dir)| match self.authored(&dir) {
+                // WHY: only some shells expand `~`, so a wrapper must see it as written.
+                false if entry.starts_with("~") => Some((entry, dir)),
+                false => Some((dir.clone(), dir)),
+                // WHY: a wrapper's next git may be the one a Lead link leads to.
+                true => {
+                    let dir = self.installed(&dir.join(GIT))?.parent()?.to_path_buf();
+                    Some((dir.clone(), dir))
+                }
             })
-            .filter(|dir| !git_files(std::slice::from_ref(dir)).any(|git| self.authored(&git)))
-            .collect();
-        let Ok(path) = std::env::join_paths(&dirs) else {
+            .filter(|(_, dir)| {
+                !git_files(std::slice::from_ref(dir)).any(|git| self.authored(&git))
+            });
+        let Ok(path) = std::env::join_paths(entries.map(|(entry, _)| entry)) else {
             return Vec::new();
         };
-        let batch: &[&str] = match cfg!(windows) {
-            true => &[".cmd", ".bat"],
-            false => &[],
+        // WHY: Git Bash finds only `git.exe`; cmd and PowerShell stop at a `git.cmd` in an earlier folder.
+        let by_shell: &[&[&str]] = match cfg!(windows) {
+            true => &[&[".exe"], &[".com", ".exe", ".bat", ".cmd"]],
+            false => &[&[""]],
         };
         let mut programs: Vec<PathBuf> = path_readings(&at, self.env)
             .iter()
-            .filter_map(|dirs| files_in(dirs, GIT, &[""]).find_map(|git| self.installed(&git)))
+            .flat_map(|dirs| by_shell.iter().map(move |extensions| (dirs, extensions)))
+            .filter_map(|(dirs, extensions)| {
+                files_in(dirs, "git", extensions).find_map(|git| self.installed(&git))
+            })
             .collect();
         programs.dedup();
-        if programs.is_empty() {
-            programs.extend(files_in(&dirs, "git", batch).next());
-        }
         programs
             .into_iter()
             .map(|program| OwnGit {
@@ -1235,8 +1246,10 @@ impl<'a> Guard<'a> {
         if let Some(known) = self.programs.borrow().get(&key) {
             return known.clone();
         }
-        let refused = self.shadowed(name, at).or_else(|| {
-            self.planted_program(name, at).map(|file| {
+        let vital = matches!(base_name(name).as_str(), "git" | "gh" | "ssh");
+        let (on_path, by_shell) = shell_matches(name, at, vital, self.env);
+        let refused = self.shadowed(name, &on_path).or_else(|| {
+            self.planted_program(vital, &by_shell).map(|file| {
                 format!(
                     "`{name}`, which a shell can find at `{}`, a file you can write",
                     file.display()
@@ -1248,8 +1261,8 @@ impl<'a> Guard<'a> {
     }
 
     // WHY: a Lead file earlier on PATH would stand in for a program the guard trusts.
-    fn shadowed(&self, name: &str, at: &Path) -> Option<String> {
-        match path_matches(name, at, self.env).as_slice() {
+    fn shadowed(&self, name: &str, on_path: &[PathBuf]) -> Option<String> {
+        match on_path {
             [first, _, ..] if self.authored(first) => Some(format!(
                 "`{name}`, which PATH finds first at `{}`, a file you can write",
                 resolve(first).display()
@@ -1258,9 +1271,7 @@ impl<'a> Guard<'a> {
         }
     }
 
-    fn planted_program(&self, name: &str, at: &Path) -> Option<PathBuf> {
-        let vital = matches!(base_name(name).as_str(), "git" | "gh" | "ssh");
-        let found = shell_matches(name, at, vital, self.env);
+    fn planted_program(&self, vital: bool, found: &[Vec<PathBuf>]) -> Option<PathBuf> {
         let firsts = found.iter().filter_map(|shell| shell.first());
         firsts
             .filter(|first| vital || found.iter().flatten().any(|other| other != *first))
@@ -1317,15 +1328,12 @@ impl<'a> Guard<'a> {
     }
 
     fn git_child_refused(&self, tree: &Path, sub: &str, args: &[String]) -> Option<String> {
-        if !matches!(sub, "fetch" | "push" | "ls-remote" | "remote") {
-            return None;
-        }
         let home = (self.env)("HOME").or_else(|| (self.env)("USERPROFILE"));
         let planted = |files: Vec<PathBuf>| files.into_iter().find(|f| self.planted_or_linked(f));
         (self.own_gits().iter())
             .filter_map(|git| Some((git, git.config(tree, self.env)?)))
             .flat_map(|(git, entries)| {
-                (git_child_commands(tree, sub, args, &entries, self.env).into_iter())
+                (git_child_commands(self, tree, sub, args, &entries).into_iter())
                     .map(move |program| (git, program))
             })
             .find_map(|(git, program)| {
@@ -1333,7 +1341,7 @@ impl<'a> Guard<'a> {
                     return planted(vec![tree.join(home_path(&program, home.as_deref()))]);
                 }
                 let on_path = planted(
-                    (shell_matches(&program, tree, false, self.env).into_iter())
+                    (shell_matches(&program, tree, false, self.env).1.into_iter())
                         .filter_map(|shell| shell.into_iter().next())
                         .collect(),
                 );
@@ -1355,6 +1363,48 @@ impl<'a> Guard<'a> {
                     file.display()
                 )
             })
+    }
+
+    // WHY: a push runs the hooks of the repo it lands in, and a name that is no remote is a folder.
+    fn push_target_refused(&self, tree: &Path, remote: &str) -> Option<String> {
+        let home = (self.env)("HOME").or_else(|| (self.env)("USERPROFILE"));
+        (self.configs(tree)?.iter())
+            .flat_map(|entries| git_transports(remote, true, entries))
+            .filter_map(|transport| match transport {
+                GitTransport::Local(repo) => Some(tree.join(home_path(&repo, home.as_deref()))),
+                _ => None,
+            })
+            .find(|repo| {
+                let suffixed = PathBuf::from(format!("{}.git", repo.display()));
+                [repo.join(".git"), suffixed]
+                    .iter()
+                    .any(|repo| self.authored(repo))
+            })
+            .map(|repo| {
+                format!(
+                    "`git push {remote}`, which runs the hooks of the repo at `{}`, a folder you can write",
+                    repo.display()
+                )
+            })
+    }
+
+    // WHY: git hands these to a shell, which expands them and may run more than the first word.
+    fn shell_programs(&self, command: &str, at: &Path) -> Vec<String> {
+        let own = (self.env)("USER").map(|user| format!("~{user}/"));
+        let command = own.map_or_else(|| command.into(), |own| command.replace(&own, "~/"));
+        let walk = Walk::new(self, at);
+        (shell::parse(&command).0.iter())
+            .filter_map(|item| match &item.command {
+                Command::Simple(simple) => Some(simple),
+                Command::Subshell(_) => None,
+            })
+            .filter_map(|simple| {
+                let words: Vec<String> = simple.words.iter().map(|w| walk.expand(w)).collect();
+                words.get(program_start(&words)).cloned()
+            })
+            .filter(|program| !program.contains(UNKNOWN))
+            .map(|program| program.replace(WILD, ""))
+            .collect()
     }
 
     fn place(&self, path: &Path) -> Place {
@@ -2144,11 +2194,19 @@ impl<'g> Walk<'g> {
         let start = program_start(&plain);
         let (prefix, words) = words.split_at(start);
         let (_, args) = words.split_first()?;
-        if let Some(refused) = self.guard.program_refused(&plain[start], &self.at) {
+        let started: Vec<&String> = (plain[..start].iter())
+            .filter(|word| starts_program(word))
+            .collect();
+        if let Some(refused) = (started.iter().copied())
+            .chain([&plain[start]])
+            .find_map(|program| self.guard.program_refused(program, &self.at))
+        {
             return Some(refused);
         }
         let program = base_name(&plain[start]);
         let program = program.as_str();
+        // WHY: `CD` or `env cd` starts a program, which can't move the shell.
+        let builtin = plain[start] == program && started.is_empty();
         let text = |args: &[String]| args.join(" ").replace(WILD, "");
         if self.linked.get() {
             return Some(format!(
@@ -2164,11 +2222,11 @@ impl<'g> Walk<'g> {
             self.linked.set(true);
         }
         match program {
-            "cd" | "pushd" => {
+            "cd" | "pushd" if builtin => {
                 self.cd(program, args);
                 None
             }
-            "popd" => {
+            "popd" if builtin => {
                 if let Some(to) = self.pushed.pop() {
                     self.previous = Some(std::mem::replace(&mut self.at, to));
                 }
@@ -2313,7 +2371,7 @@ impl<'g> Walk<'g> {
             }
         };
         let tree = match sub {
-            "version" => None,
+            "version" if !asks_help(rest) => None,
             _ => {
                 let tree = dir
                     .ok_or_else(|| "git in a folder the guard can't resolve".to_string())
@@ -2340,7 +2398,11 @@ impl<'g> Walk<'g> {
 [<remote>]` or `git push <remote> <your branch>`"
             )),
         };
-        refused.or_else(|| self.guard.git_child_refused(tree.as_deref()?, sub, rest))
+        let tree = tree.as_deref();
+        let remote = (sub == "push").then(|| positionals(rest, &[]).first().copied());
+        refused
+            .or_else(|| self.guard.push_target_refused(tree?, remote??))
+            .or_else(|| self.guard.git_child_refused(tree?, sub, rest))
     }
 
     /// A word as bash would expand it, with `UNKNOWN` for each part the guard can't know.
@@ -2957,7 +3019,9 @@ fn config_key(key: &str) -> String {
 }
 
 fn home_path(path: &str, home: Option<&str>) -> PathBuf {
-    match (path.strip_prefix("~/"), home) {
+    let rest =
+        (path.strip_prefix("~/")).or_else(|| path.strip_prefix("~\\").filter(|_| cfg!(windows)));
+    match (rest, home) {
         (Some(rest), Some(home)) => Path::new(home).join(rest),
         _ => PathBuf::from(path),
     }
@@ -3010,7 +3074,8 @@ fn runs_program(key: &str, value: &str) -> bool {
         | ("gpg", "program")
         | ("interactive", "difffilter")
         | ("uploadpack", "packobjectshook")
-        | ("remote", "uploadpack" | "receivepack") => true,
+        | ("remote", "uploadpack" | "receivepack")
+        | ("man" | "browser", "cmd" | "path") => true,
         _ => false,
     }
 }
@@ -3079,58 +3144,59 @@ fn git_files(dirs: &[PathBuf]) -> impl Iterator<Item = PathBuf> {
     files_in(dirs, "git", extensions)
 }
 
-fn shell_matches(name: &str, at: &Path, in_cwd: bool, env: &Env) -> Vec<Vec<PathBuf>> {
+fn shell_matches(
+    name: &str,
+    at: &Path,
+    in_cwd: bool,
+    env: &Env,
+) -> (Vec<PathBuf>, Vec<Vec<PathBuf>>) {
     let dirs = path_dirs(at, env);
     if cfg!(not(windows)) {
-        return vec![files_in(&dirs, name, &[""]).collect()];
+        let found: Vec<PathBuf> = files_in(&dirs, name, &[""]).collect();
+        return (found.clone(), vec![found]);
     }
-    let typed = Path::new(name).extension().map(|_| String::new());
-    let listed: Vec<String> = typed
-        .clone()
-        .into_iter()
-        .chain(path_extensions(env))
-        .collect();
+    let bare = [String::new()];
+    let typed = &bare[..usize::from(Path::new(name).extension().is_some())];
+    let extensions = path_extensions(env);
+    let script = [".ps1".to_string()];
+    // WHY: Windows answers each lookup slowly, so every shell picks from one pass over PATH.
+    let every = [&bare[..], &script, &extensions, &[".exe".to_string()]].concat();
+    let present: Vec<PathBuf> = files_in(&dirs, name, &every).collect();
+    let pick = |extensions: &[String]| -> Vec<PathBuf> {
+        dirs.iter()
+            .flat_map(|dir| (extensions.iter()).map(move |ext| dir.join(format!("{name}{ext}"))))
+            .filter(|file| present.contains(file))
+            .collect()
+    };
     // WHY: cmd looks in its working folder before PATH.
     let cwd: Vec<PathBuf> = (in_cwd && env("NoDefaultCurrentDirectoryInExePath").is_none())
         .then(|| at.to_path_buf())
         .into_iter()
         .collect();
     let batch = [".com", ".exe", ".bat", ".cmd"].map(String::from);
-    let cwd_extensions: Vec<String> = typed.into_iter().chain(batch).collect();
-    let cmd = files_in(&cwd, name, &cwd_extensions).chain(files_in(&dirs, name, &listed));
-    // WHY: PowerShell runs a `.ps1`, which PATHEXT needn't list, ahead of the same folder's `.exe`.
-    let scripts = [vec![".ps1".to_string()], listed.clone()].concat();
-    vec![
-        cmd.collect(),
-        files_in(&dirs, name, &scripts).collect(),
-        files_in(&dirs, name, &["", ".exe"]).collect(),
-    ]
+    let cmd = files_in(&cwd, name, &[typed, &batch].concat())
+        .chain(pick(&[typed, &extensions].concat()))
+        .collect();
+    let by_shell = vec![
+        cmd,
+        // WHY: PowerShell runs a `.ps1`, which PATHEXT needn't list, ahead of the same folder's `.exe`.
+        pick(&[&script[..], typed, &extensions].concat()),
+        pick(&["", ".exe"].map(String::from)),
+    ];
+    (pick(&[&bare[..], &extensions].concat()), by_shell)
 }
 
 fn git_child_commands(
+    guard: &Guard,
     tree: &Path,
     sub: &str,
     args: &[String],
     entries: &[ConfigEntry],
-    env: &Env,
 ) -> Vec<String> {
-    let value = |key: &str| {
-        entries
-            .iter()
-            .rfind(|e| e.key == key)
-            .map(|e| e.value.as_str())
-    };
+    let env = guard.env;
+    let value = |key: &str| config_value(entries, key);
     let words = positionals(args, &["--sort"]);
-    let default = || {
-        let dir = gitfile_target(tree).unwrap_or_else(|| tree.join(".git"));
-        std::fs::read_to_string(dir.join("HEAD"))
-            .ok()
-            .and_then(|head| {
-                let branch = head.trim().strip_prefix("ref: refs/heads/")?;
-                value(&format!("branch.{branch}.remote"))
-            })
-            .unwrap_or("origin")
-    };
+    let default = || default_remote(tree, entries);
     let remotes = match sub {
         "fetch" | "push" => vec![words.first().copied().unwrap_or_else(default)],
         "ls-remote" if !flag_given(args, &["--get-url"]) => {
@@ -3141,26 +3207,26 @@ fn git_child_commands(
         {
             words[1..].to_vec()
         }
-        _ => return Vec::new(),
+        _ => Vec::new(),
     };
     let transports: Vec<_> = remotes
         .iter()
         .flat_map(|remote| git_transports(remote, sub == "push", entries))
         .collect();
     let recursive_fetch = sub == "fetch" && tree.join(".gitmodules").is_file();
-    let ssh = env("GIT_SSH_COMMAND")
-        .or_else(|| value("core.sshcommand").map(str::to_string))
-        .map_or_else(
-            || Some(env("GIT_SSH").unwrap_or_else(|| "ssh".into())),
-            |command| {
-                // WHY: git hands this to a shell, which expands variables; the guard knows only HOME.
-                let command = command.replace("${HOME}/", "~/").replace("$HOME/", "~/");
-                config_words(&command)
-                    .into_iter()
-                    .next()
-                    .filter(|program| !program.contains('$'))
-            },
-        );
+    let ssh = || {
+        env("GIT_SSH_COMMAND")
+            .or_else(|| value("core.sshcommand").map(str::to_string))
+            .map_or_else(
+                || vec![env("GIT_SSH").unwrap_or_else(|| "ssh".into())],
+                |command| guard.shell_programs(&command, tree),
+            )
+    };
+    // WHY: man starts the pager these name.
+    let pagers = || {
+        let named = ["MANPAGER", "PAGER"].into_iter().filter_map(env);
+        named.flat_map(|pager| guard.shell_programs(&pager, tree))
+    };
     let authenticated = recursive_fetch
         || transports.iter().any(|transport| {
             matches!(transport, GitTransport::Helper(helper) if matches!(helper.as_str(), "http" | "https" | "ftp" | "ftps"))
@@ -3180,16 +3246,26 @@ fn git_child_commands(
             (!command.contains(['/', '\\'])).then(|| format!("git-credential-{command}"))
         });
     let connects_ssh = recursive_fetch || transports.contains(&GitTransport::Ssh);
-    let local = recursive_fetch || transports.contains(&GitTransport::Local);
+    let local = recursive_fetch
+        || transports
+            .iter()
+            .any(|transport| matches!(transport, GitTransport::Local(_)));
     let proxy = recursive_fetch || transports.contains(&GitTransport::Git);
     let pack = if sub == "push" {
         "git-receive-pack"
     } else {
         "git-upload-pack"
     };
-    std::iter::once("git".to_string())
+    let fixed: &[&str] = match (asks_help(args), shows_signatures(sub, args, entries)) {
+        (true, _) => &HELP_PROGRAMS,
+        (_, true) => &SIGNATURE_PROGRAMS,
+        _ => &[],
+    };
+    (!transports.is_empty())
+        .then(|| "git".to_string())
+        .into_iter()
         .chain(local.then(|| pack.to_string()))
-        .chain(connects_ssh.then_some(ssh).flatten())
+        .chain(connects_ssh.then(ssh).into_iter().flatten())
         .chain(connects_ssh.then(|| env("SSH_ASKPASS")).flatten())
         .chain(authenticated.then(|| env("GIT_ASKPASS")).flatten())
         .chain(proxy.then(|| env("GIT_PROXY_COMMAND")).flatten())
@@ -3202,12 +3278,47 @@ fn git_child_commands(
                 }),
         )
         .chain(credential_helpers)
+        .chain(fixed.iter().map(|program| program.to_string()))
+        .chain(asks_help(args).then(pagers).into_iter().flatten())
         .collect()
+}
+
+// WHY: `git <sub> --help` is `git help <sub>`, which starts a manual viewer, and that a pager.
+fn asks_help(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == "--help")
+}
+
+fn config_value<'a>(entries: &'a [ConfigEntry], key: &str) -> Option<&'a str> {
+    (entries.iter().rfind(|e| e.key == key)).map(|e| e.value.as_str())
+}
+
+fn shows_signatures(sub: &str, args: &[String], entries: &[ConfigEntry]) -> bool {
+    let logs = matches!(sub, "log" | "show" | "whatchanged" | "reflog" | "stash");
+    let asked = |text: &str| text.contains("%G") || text.contains("%(signature");
+    (args.iter()).any(|arg| arg == "--show-signature" || asked(arg))
+        || (logs
+            && entries.iter().any(|e| match e.key.as_str() {
+                "log.showsignature" => !matches!(e.value.as_str(), "false" | "no" | "off" | "0"),
+                key => (key == "format.pretty" || key.starts_with("pretty.")) && asked(&e.value),
+            }))
+}
+
+fn default_remote<'a>(tree: &Path, entries: &'a [ConfigEntry]) -> &'a str {
+    let dir = gitfile_target(tree).unwrap_or_else(|| tree.join(".git"));
+    let head = std::fs::read_to_string(dir.join("HEAD")).unwrap_or_default();
+    let upstream = (head.trim().strip_prefix("ref: refs/heads/"))
+        .and_then(|branch| config_value(entries, &format!("branch.{branch}.remote")));
+    let mut names =
+        (entries.iter()).filter_map(|e| Some(e.key.strip_prefix("remote.")?.rsplit_once('.')?.0));
+    let first = names.next();
+    upstream
+        .or_else(|| first.filter(|first| names.all(|name| name == *first)))
+        .unwrap_or("origin")
 }
 
 #[derive(PartialEq)]
 enum GitTransport {
-    Local,
+    Local(String),
     Git,
     Ssh,
     Helper(String),
@@ -3285,7 +3396,11 @@ fn git_transport(url: &str) -> GitTransport {
             ("::", _) => GitTransport::Helper(protocol.to_string()),
             (_, "ssh" | "git+ssh" | "ssh+git") => GitTransport::Ssh,
             (_, "git") => GitTransport::Git,
-            (_, "file") => GitTransport::Local,
+            (_, "file") => {
+                let path = &url[end + 3..];
+                let drive = path.strip_prefix('/').filter(|path| full_drive_path(path));
+                GitTransport::Local(drive.unwrap_or(path).to_string())
+            }
             _ => GitTransport::Helper(protocol.to_string()),
         };
     }
@@ -3296,7 +3411,7 @@ fn git_transport(url: &str) -> GitTransport {
             .is_some_and(|first| first.contains(':'));
     match scp {
         true => GitTransport::Ssh,
-        false => GitTransport::Local,
+        false => GitTransport::Local(msys_path(url).into_owned()),
     }
 }
 
@@ -3364,11 +3479,13 @@ with a method flag and comments with --body",
 
 fn base_name(program: &str) -> String {
     let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
-    let name = match cfg!(windows) {
-        true => name.to_ascii_lowercase(),
-        false => name.to_string(),
+    // WHY: macOS finds `git` for `GIT` and `sh` for `ſh`; upper then lower case covers every such spelling.
+    let name = name.to_uppercase().to_lowercase();
+    let extensions: &[&str] = match cfg!(windows) {
+        true => &[".exe", ".com", ".bat", ".cmd"],
+        false => &[".exe", ".com"],
     };
-    [".exe", ".com"]
+    extensions
         .iter()
         .find_map(|ext| name.strip_suffix(ext))
         .map_or_else(|| name.clone(), str::to_string)
@@ -3380,18 +3497,30 @@ fn program_start(words: &[String]) -> usize {
     let mut i = 0;
     while let Some(word) = words.get(i) {
         let assignment = word.split_once('=').is_some_and(|(name, _)| is_name(name));
-        let after_prefix = i > 0 && PREFIXES.contains(&words[i - 1].as_str());
-        if assignment || PREFIXES.contains(&word.as_str()) || KEYWORDS.contains(&word.as_str()) {
+        let after = i.checked_sub(1).and_then(|i| prefix_name(&words[i]));
+        if assignment || prefix_name(word).is_some() || KEYWORDS.contains(&word.as_str()) {
             i += 1;
-        } else if word == "-u" && i > 0 && words[i - 1] == "env" {
+        } else if matches!(
+            (after, word.as_str()),
+            (Some("env"), "-u") | (Some("exec"), "-a")
+        ) {
             i += 2;
-        } else if word.starts_with('-') && after_prefix {
+        } else if word.starts_with('-') && after.is_some() {
             i += 1;
         } else {
             break;
         }
     }
     i.min(words.len())
+}
+
+fn prefix_name(word: &str) -> Option<&'static str> {
+    let name = Some(base_name(word)).filter(|_| !word.contains('='))?;
+    PREFIXES.into_iter().find(|prefix| *prefix == name)
+}
+
+fn starts_program(word: &str) -> bool {
+    prefix_name(word).is_some() && !matches!(word, "command" | "exec" | "time" | "builtin")
 }
 
 fn is_command_flag(arg: &str) -> bool {
