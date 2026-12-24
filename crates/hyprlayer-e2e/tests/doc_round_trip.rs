@@ -240,6 +240,117 @@ fn link(target: &Path, at: &Path) -> bool {
     linked.is_ok()
 }
 
+// WHY: Windows drops a trailing space from a path's last name unless the path is verbatim.
+fn verbatim(path: &Path) -> PathBuf {
+    match cfg!(windows) {
+        true => PathBuf::from(format!(
+            r"\\?\{}",
+            path.display().to_string().replace('/', "\\")
+        )),
+        false => path.to_path_buf(),
+    }
+}
+
+#[cfg(windows)]
+fn windows_prefix_parts(root: &Path) -> Option<(String, String, String, String)> {
+    use std::os::windows::ffi::OsStringExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetVolumeNameForVolumeMountPointW(
+            mount_point: *const u16,
+            volume_name: *mut u16,
+            len: u32,
+        ) -> i32;
+        fn QueryDosDeviceW(device: *const u16, target: *mut u16, max: u32) -> u32;
+    }
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let from_wide = |buf: &[u16]| {
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        std::ffi::OsString::from_wide(&buf[..len])
+            .to_string_lossy()
+            .into_owned()
+    };
+    let shown = root.display().to_string();
+    let (drive, rel) = shown.split_once('\\')?;
+    let mut vol_buf = [0u16; 260];
+    let mount = wide(&format!("{drive}\\"));
+    // SAFETY: `mount` is NUL-terminated and `vol_buf` holds its stated length.
+    let ok = unsafe {
+        GetVolumeNameForVolumeMountPointW(
+            mount.as_ptr(),
+            vol_buf.as_mut_ptr(),
+            vol_buf.len() as u32,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    let vol = from_wide(&vol_buf)
+        .trim_start_matches(r"\\?\")
+        .trim_end_matches('\\')
+        .to_string();
+    let mut dev_buf = [0u16; 260];
+    let dev = wide(drive);
+    // SAFETY: `dev` is NUL-terminated and `dev_buf` holds its stated length.
+    let n = unsafe { QueryDosDeviceW(dev.as_ptr(), dev_buf.as_mut_ptr(), dev_buf.len() as u32) };
+    if n == 0 {
+        return None;
+    }
+    let nt_dev = from_wide(&dev_buf).trim_start_matches('\\').to_string();
+    let unc = format!(r"127.0.0.1\{}$", drive.trim_end_matches(':'));
+    Some((vol, nt_dev, unc, rel.to_string()))
+}
+
+#[cfg(not(windows))]
+fn windows_prefix_parts(_root: &Path) -> Option<(String, String, String, String)> {
+    None
+}
+
+const DRIVE_CWDS: [(&str, char); 8] = [
+    ("=M:", 'M'),
+    ("=N:", 'N'),
+    ("=O:", 'O'),
+    ("=P:", 'P'),
+    ("=V:", 'V'),
+    ("=W:", 'W'),
+    ("=Y:", 'Y'),
+    ("=Z:", 'Z'),
+];
+
+// WHY: a bare `X:` names the process's current folder on X:, which Windows keeps in a `=X:` variable.
+struct SubstDrive(Option<char>);
+
+impl SubstDrive {
+    fn map(sandbox: &mut Sandbox) -> Self {
+        Self(cfg!(windows).then(|| {
+            std::fs::create_dir_all(sandbox.root.join("drive-cwd")).unwrap();
+            let (key, letter) = DRIVE_CWDS
+                .into_iter()
+                .find(|(_, letter)| {
+                    !Path::new(&format!("{letter}:\\")).exists()
+                        && std::process::Command::new("subst")
+                            .arg(format!("{letter}:"))
+                            .arg(&sandbox.root)
+                            .status()
+                            .is_ok_and(|status| status.success())
+                })
+                .expect("a free drive letter to subst");
+            sandbox.set_env(key, format!(r"{letter}:\drive-cwd"));
+            letter
+        }))
+    }
+}
+
+impl Drop for SubstDrive {
+    fn drop(&mut self) {
+        if let Some(letter) = self.0 {
+            let _ = std::process::Command::new("subst")
+                .args([format!("{letter}:"), "/D".into()])
+                .status();
+        }
+    }
+}
+
 fn is_current(sizes: &HashMap<PathBuf, u64>, path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| sizes.get(path) == Some(&m.len()))
 }
@@ -301,7 +412,8 @@ impl<'a> Rescan<'a> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn doc_round_trip() {
-    let sandbox = Sandbox::new();
+    let mut sandbox = Sandbox::new();
+    let drive = SubstDrive::map(&mut sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let mut j = Journey::new("doc_round_trip", &sandbox);
     let server = Server::start(&sandbox).await;
@@ -1586,6 +1698,351 @@ async fn doc_round_trip() {
         "a doc deleted through another case of its name is gone",
         deleted,
         json!({ "gone": deleted }),
+    );
+
+    j.step(
+        "a hard link to a symlinked doc, and a folder whose name ends in a space, list their docs",
+    );
+    let hard_linked_dir = race_dir.join("hard-linked");
+    std::fs::create_dir_all(&hard_linked_dir).unwrap();
+    let hard_linked = link(&targets.join("doc.md"), &hard_linked_dir.join("sym.md"))
+        && std::fs::hard_link(
+            hard_linked_dir.join("sym.md"),
+            hard_linked_dir.join("twin.md"),
+        )
+        .is_ok()
+        && std::fs::symlink_metadata(hard_linked_dir.join("twin.md"))
+            .is_ok_and(|meta| meta.file_type().is_symlink());
+    assert!(
+        hard_linked || cfg!(windows),
+        "could not hard link a symlink"
+    );
+    let spaced = race_dir.join("spaced ");
+    let staged = sandbox.root.join("spaced-outside");
+    write_docs_in(&staged);
+    rename_dir(&staged, &verbatim(&spaced)).await;
+    let spaced_docs = docs_in(&spaced);
+    std::fs::write(&spaced_docs[0], note("Moved", "saved in place, longer\n")).unwrap();
+    let both_links = !hard_linked
+        || eventually(Duration::from_secs(5), || async {
+            lists_as_on_disk(&client, &race_dir, "hard-linked").await
+        })
+        .await;
+    let spaced_listed = is_indexed(spaced_docs.clone()).await;
+    // WHY: a create sweeps every doc the index holds against the disk.
+    std::fs::write(race_dir.join("sweep.png"), "x").unwrap();
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let swept = indexed_sizes(&client).await;
+    let kept = spaced_docs.iter().all(|path| is_current(&swept, path))
+        && (!hard_linked || lists_as_on_disk(&client, &race_dir, "hard-linked").await);
+    j.guard(
+        "a hard link to a symlinked doc is listed beside the symlink",
+        both_links,
+        json!({ "listed": both_links }),
+    );
+    j.guard(
+        "a folder renamed into place with a trailing space lists its docs, saved ones as saved",
+        spaced_listed,
+        json!({ "listed": spaced_listed }),
+    );
+    j.guard("a sweep keeps both", kept, json!({ "kept": kept }));
+
+    j.step("roots spelled with a trailing dot or a verbatim prefix list their docs");
+    let spelled_roots: Vec<(&str, PathBuf, PathBuf)> = [
+        ("twins", "{}"),
+        ("dotted", "{}."),
+        ("dotted-parent", r"{}.\{}"),
+        ("slash-verbatim", "//?/{}"),
+        ("mixed-verbatim", r"\\?/{}"),
+        ("under-dots", "{}"),
+        ("dots", "{}"),
+        ("verbatim", "{}"),
+        ("nt-prefix", r"\??\{}"),
+        ("drive-relative", "{}"),
+        ("slash-volume", ""),
+        ("mixed-volume", ""),
+        ("slash-unc-lower", ""),
+        ("mixed-unc-lower", ""),
+        ("slash-globalroot", ""),
+        ("mixed-globalroot", ""),
+    ]
+    .into_iter()
+    .map(|(name, form)| {
+        let root = match name {
+            "under-dots" => sandbox.root.join("par..").join("under-dots-thoughts"),
+            "dots" => sandbox.root.join("dots-thoughts.."),
+            "drive-relative" if drive.0.is_some() => sandbox.root.join("drive-cwd"),
+            _ => sandbox.root.join(format!("{name}-thoughts")),
+        };
+        for dir in ["repos", "global/shared"] {
+            std::fs::create_dir_all(verbatim(&root.join(dir))).unwrap();
+        }
+        std::fs::write(
+            verbatim(&root.join("doc.md")),
+            note(name, "in a spelled root\n"),
+        )
+        .unwrap();
+        let spaced = verbatim(&root.join("spaced "));
+        std::fs::create_dir_all(&spaced).unwrap();
+        std::fs::write(spaced.join("doc.md"), note(name, "in a spaced folder\n")).unwrap();
+        let shown = root.display().to_string();
+        let spelled = match (cfg!(windows), name) {
+            (false, _) => shown,
+            (true, "slash-verbatim") => form.replace("{}", &shown.replace('\\', "/")),
+            (true, "dotted-parent") => form
+                .replacen("{}", &root.parent().unwrap().display().to_string(), 1)
+                .replacen("{}", &root.file_name().unwrap().to_string_lossy(), 1),
+            (true, "verbatim") => verbatim(&root).display().to_string(),
+            (true, "drive-relative") => format!("{}:", drive.0.expect("a subst drive")),
+            (
+                true,
+                "slash-volume" | "mixed-volume" | "slash-unc-lower" | "mixed-unc-lower"
+                | "slash-globalroot" | "mixed-globalroot",
+            ) => {
+                let (vol, nt_dev, unc, rel) =
+                    windows_prefix_parts(&root).expect("Windows volume and device names");
+                let rel_fwd = rel.replace('\\', "/");
+                let candidate = match name {
+                    "slash-volume" => format!("//?/{vol}/{rel_fwd}"),
+                    "mixed-volume" => format!(r"\\?/{vol}\{rel}"),
+                    "slash-unc-lower" => {
+                        format!("//?/unc/{}/{rel_fwd}", unc.replace('\\', "/"))
+                    }
+                    "mixed-unc-lower" => format!(r"\\?/unc\{unc}\{rel}"),
+                    "slash-globalroot" => {
+                        format!("//?/GLOBALROOT/{}/{rel_fwd}", nt_dev.replace('\\', "/"))
+                    }
+                    "mixed-globalroot" => format!(r"\\?/GLOBALROOT\{nt_dev}\{rel}"),
+                    _ => unreachable!(),
+                };
+                match Path::new(&candidate).is_dir() {
+                    true => candidate,
+                    false => shown,
+                }
+            }
+            (true, _) => form.replace("{}", &shown),
+        };
+        (name, root, PathBuf::from(spelled))
+    })
+    .collect();
+    let undotted = sandbox.root.join("dots-thoughts");
+    std::fs::create_dir_all(&undotted).unwrap();
+    std::fs::write(undotted.join("beside.md"), note("Beside", "not a root\n")).unwrap();
+    let (_, twins, spelled_twins) = &spelled_roots[0];
+    let (_, verbatim_root, spelled_verbatim) = &spelled_roots[7];
+    for (root, dotted) in [(twins, cfg!(windows)), (verbatim_root, true)] {
+        std::fs::create_dir_all(root.join("dtwin")).unwrap();
+        std::fs::write(root.join("dtwin/same.md"), note("Plain", "plain twin\n")).unwrap();
+        if dotted {
+            let dotted_twin = verbatim(&root.join("dtwin."));
+            std::fs::create_dir_all(&dotted_twin).unwrap();
+            for name in ["same.md", "only-dotted.md"] {
+                std::fs::write(
+                    dotted_twin.join(name),
+                    note("Dotted", "dotted twin, longer\n"),
+                )
+                .unwrap();
+            }
+        }
+    }
+    let dot_dot_roots = [
+        &spelled_roots[0],
+        &spelled_roots[3],
+        &spelled_roots[4],
+        &spelled_roots[10],
+        &spelled_roots[11],
+        &spelled_roots[12],
+        &spelled_roots[13],
+        &spelled_roots[14],
+        &spelled_roots[15],
+    ];
+    for (_, root, _) in dot_dot_roots {
+        for (rel, body) in [
+            ("tw2/same.md", "plain sibling\n"),
+            ("tw2../same.md", "two dots, a longer body\n"),
+            ("tw2../only-dd.md", "two dots\n"),
+        ] {
+            let path = verbatim(
+                &rel.split('/')
+                    .fold(root.clone(), |path, name| path.join(name)),
+            );
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, note("DotDot", body)).unwrap();
+        }
+    }
+    let mut with_spelled = sandbox.read_json(&config);
+    let profiles = with_spelled
+        .pointer_mut("/thoughts/profiles")
+        .and_then(Value::as_object_mut)
+        .expect("the config has profiles");
+    let as_json = |path: &Path| serde_json::to_string(&path.display().to_string()).unwrap();
+    let template = serde_json::to_string(&profiles["renamed"]).unwrap();
+    for (name, _, spelled) in &spelled_roots {
+        let profile = template.replace(&as_json(&bulk_root), &as_json(spelled));
+        assert_ne!(profile, template, "the renamed profile names the bulk root");
+        profiles.insert(
+            format!("spelled-{name}"),
+            serde_json::from_str(&profile).unwrap(),
+        );
+    }
+    let logged = sandbox.server_log().len();
+    std::fs::write(
+        &config,
+        serde_json::to_string_pretty(&with_spelled).unwrap(),
+    )
+    .unwrap();
+    let expected_roots = format!("across {} roots", 2 + spelled_roots.len());
+    let rescanned = eventually(Duration::from_secs(20), || async {
+        sandbox.server_log()[logged..].contains(&expected_roots)
+    })
+    .await;
+    assert!(rescanned, "the spelled roots were not scanned");
+    let mut listed_and_saved = serde_json::Map::new();
+    for (name, _, spelled) in &spelled_roots {
+        let mut saved = true;
+        for doc in [
+            spelled.join("doc.md"),
+            spelled.join("spaced ").join("doc.md"),
+        ] {
+            let id = doc.display().to_string();
+            saved &= match client.get_doc(id.clone()).await {
+                Ok(doc) => client
+                    .save_doc_parts(id, "saved\n".into(), no_op_patch(), doc.mtime_ms)
+                    .await
+                    .is_ok(),
+                Err(_) => false,
+            };
+        }
+        listed_and_saved.insert(name.to_string(), saved.into());
+    }
+    let all_saved = listed_and_saved.values().all(|saved| saved == true);
+    j.guard(
+        "docs in a root spelled with a trailing dot or a verbatim prefix, a folder ending in a space included, are listed and save",
+        all_saved,
+        Value::Object(listed_and_saved),
+    );
+    if cfg!(windows) {
+        let dotted_twin = verbatim(&twins.join("dtwin."));
+        for name in ["same.md", "late.md"] {
+            std::fs::write(
+                dotted_twin.join(name),
+                note("Dotted", "dotted, written late\n"),
+            )
+            .unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
+    let sizes = indexed_sizes(&client).await;
+    let under_dot = sizes
+        .keys()
+        .any(|path| path.starts_with(spelled_twins.join("dtwin.")));
+    let plain_kept = client
+        .get_doc(
+            spelled_twins
+                .join("dtwin")
+                .join("same.md")
+                .display()
+                .to_string(),
+        )
+        .await
+        .is_ok_and(|doc| doc.body.contains("plain twin"));
+    j.guard(
+        "a folder whose name ends in a dot is left out, written to or not, and its plain twin keeps its own content",
+        !under_dot && plain_kept,
+        json!({ "leftOut": !under_dot, "plainKept": plain_kept }),
+    );
+    let mut own_content = serde_json::Map::new();
+    let indexed = indexed_sizes(&client).await;
+    for (rel, body) in [
+        ("dtwin./same.md", "dotted twin"),
+        ("dtwin./only-dotted.md", "dotted twin"),
+        ("dtwin/same.md", "plain twin"),
+    ] {
+        let id = rel
+            .split('/')
+            .fold(spelled_verbatim.clone(), |path, name| path.join(name));
+        let read = indexed.contains_key(&id)
+            && client
+                .get_doc(id.display().to_string())
+                .await
+                .is_ok_and(|doc| doc.body.contains(body));
+        own_content.insert(rel.to_string(), read.into());
+    }
+    let all_own = own_content.values().all(|read| read == true);
+    j.guard(
+        "under a root spelled verbatim, a folder whose name ends in a dot lists its docs with their own content",
+        all_own,
+        Value::Object(own_content),
+    );
+
+    let mut dot_dots = serde_json::Map::new();
+    for (name, root, spelled) in dot_dot_roots {
+        let id = |rel: &str| {
+            rel.split('/')
+                .fold(spelled.clone(), |path, name| path.join(name))
+        };
+        let indexed = indexed_sizes(&client).await;
+        let mut own = true;
+        for (rel, body) in [
+            ("tw2/same.md", "plain sibling"),
+            ("tw2../same.md", "two dots, a longer body"),
+            ("tw2../only-dd.md", "two dots"),
+        ] {
+            own &= indexed.contains_key(&id(rel))
+                && client
+                    .get_doc(id(rel).display().to_string())
+                    .await
+                    .is_ok_and(|doc| doc.body.contains(body));
+        }
+        let saved_id = id("tw2../same.md").display().to_string();
+        let saved = match client.get_doc(saved_id.clone()).await {
+            Ok(doc) => client
+                .save_doc_parts(
+                    saved_id,
+                    "saved through two dots\n".into(),
+                    no_op_patch(),
+                    doc.mtime_ms,
+                )
+                .await
+                .is_ok(),
+            Err(_) => false,
+        };
+        let on_disk_size = |rel: &str| {
+            std::fs::metadata(verbatim(
+                &rel.split('/')
+                    .fold(root.clone(), |path, name| path.join(name)),
+            ))
+            .map(|meta| meta.len())
+            .ok()
+        };
+        let disk_body = |rel: &str| {
+            std::fs::read_to_string(verbatim(
+                &rel.split('/')
+                    .fold(root.clone(), |path, name| path.join(name)),
+            ))
+            .unwrap_or_default()
+        };
+        let sibling_kept = disk_body("tw2/same.md").contains("plain sibling");
+        let saved_to_own = disk_body("tw2../same.md").contains("saved through two dots");
+        let saved_in_own = eventually(Duration::from_secs(5), || async {
+            let indexed = indexed_sizes(&client).await;
+            indexed.get(&id("tw2../same.md")).copied() == on_disk_size("tw2../same.md")
+                && indexed.get(&id("tw2/same.md")).copied() == on_disk_size("tw2/same.md")
+        })
+        .await;
+        dot_dots.insert(
+            name.to_string(),
+            json!({ "ownContent": own, "saved": saved, "siblingKept": sibling_kept, "savedToOwnFile": saved_to_own, "savedInOwnRecord": saved_in_own }),
+        );
+    }
+    let dot_dots_own = dot_dots.values().all(|root| {
+        root.as_object()
+            .is_some_and(|checks| checks.values().all(|check| check == true))
+    });
+    j.guard(
+        "a folder ending in two dots beside its plain sibling lists its docs with their own content, and a save through it updates its own doc",
+        dot_dots_own,
+        Value::Object(dot_dots),
     );
 
     j.step("shutdown");

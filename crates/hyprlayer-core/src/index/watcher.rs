@@ -11,7 +11,7 @@ use notify_debouncer_full::{
 
 use super::indexer::{ThoughtsIndex, is_ignored_component};
 use super::roots::{RootCanon, ThoughtsRoot, canon_roots, rebase_onto_roots};
-use super::spelling::{NAMES_IGNORE_CASE, Spellings};
+use super::spelling::{self, NAMES_IGNORE_CASE};
 use crate::error::{CoreError, Result};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -449,16 +449,18 @@ fn handle_batch(
 
     let mut updated: Vec<String> = Vec::new();
     let mut removed: Vec<String> = Vec::new();
-    let mut spellings = Spellings::default();
+    let mut spellings = index.spellings();
     let mut walked: HashSet<PathBuf> = HashSet::new();
     let mut unmatched: HashSet<PathBuf> = HashSet::new();
     for path in paths {
         let Some((root, local)) = rebase_onto_roots(watched, &path) else {
             continue;
         };
-        let on_disk = spellings
-            .on_disk(&root.root, &local)
-            .and_then(|spelled| std::fs::metadata(&spelled).ok().map(|meta| (spelled, meta)));
+        let on_disk = spellings.on_disk(&root.root, &local).and_then(|spelled| {
+            std::fs::metadata(spelling::lookup_form(&spelled))
+                .ok()
+                .map(|meta| (spelled, meta))
+        });
         if on_disk
             .as_ref()
             .is_none_or(|(spelled, _)| *spelled != local)
