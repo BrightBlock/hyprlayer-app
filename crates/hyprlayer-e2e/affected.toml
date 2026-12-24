@@ -205,8 +205,8 @@
 # an agent's child, its asks and cuts, its wakes, and a Ship session's owed follow-up
 "crates/hyprlayer-core/src/runtime/agent_control/notices.rs" = ["@child_notices"]
 "crates/hyprlayer-core/src/runtime/agent_control/wake.rs" = ["@child_notices"]
-"crates/hyprlayer-core/src/runtime/agent_control/leads.rs" = ["lead_codex", "lead_old_claude", "lead_stage_spawn", "agent_spawn_and_message", "gpui_board_lead", "gpui_lead_ask"]
-"crates/hyprlayer-core/src/settings.rs" = ["gpui_settings", "lead_codex", "gpui_board_lead"]
+"crates/hyprlayer-core/src/runtime/agent_control/leads.rs" = ["lead_codex", "lead_old_claude", "lead_stage_spawn", "agent_child_notices", "agent_spawn_and_message", "gpui_board_lead", "gpui_lead_ask"]
+"crates/hyprlayer-core/src/settings.rs" = ["gpui_settings", "lead_codex", "agent_child_notices", "gpui_board_lead"]
 "crates/hyprlayer-core/src/scripts.rs" = ["script_lifecycle", "workstream_lifecycle", "goal_met", "goal_server_restart", "goal_check_processes", "agent_breadth", "agent_spawn_and_message", "gpui_goal_card", "gpui_goal_start", "gpui_action_starts", "gpui_archive_on_merge", "gpui_archive", "gpui_plan", "gpui_ready_validate", "gpui_workspace_extras"]
 "crates/hyprlayer-core/src/store/sessions.rs" = ["lead_codex", "gpui_board_lead", "gpui_session", "gpui_transcript", "gpui_session_images"]
 "crates/hyprlayer-models/src/agent_control.rs" = ["lead_codex", "agent_control_read", "gpui_board_lead", "gpui_settings"]
