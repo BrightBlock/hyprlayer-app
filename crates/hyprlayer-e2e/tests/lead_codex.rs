@@ -945,6 +945,16 @@ async fn config_forms(
     Value::Object(verdicts)
 }
 
+fn program_file(file: &Path, body: &str) {
+    std::fs::write(file, body).expect("a program file");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755))
+            .expect("an executable file");
+    }
+}
+
 async fn executable_forms(
     j: &mut Journey,
     guard: &str,
@@ -960,24 +970,39 @@ async fn executable_forms(
         false => program.to_string(),
     };
     for program in ["gh", "ssh", "git-remote-test-transport"] {
-        let file = bin.join(name(program));
-        std::fs::write(&file, "").expect("a program file");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))
-                .expect("an executable file");
-        }
+        program_file(&bin.join(name(program)), "");
     }
     let path = env.iter().find(|(key, _)| key == "PATH").expect("PATH");
-    let with_bin =
-        std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&path.1)))
-            .expect("join PATH");
-    let mut planted = env.to_vec();
-    planted.iter_mut().find(|(key, _)| key == "PATH").unwrap().1 =
-        with_bin.to_string_lossy().into_owned();
-    let mut gh_only = env.to_vec();
-    gh_only.iter_mut().find(|(key, _)| key == "PATH").unwrap().1 = bin.display().to_string();
+    let with_path = |env: &[(String, String)], dirs: Vec<PathBuf>| -> Vec<(String, String)> {
+        let joined = std::env::join_paths(dirs).expect("join PATH");
+        (env.iter().filter(|(key, _)| key != "PATH").cloned())
+            .chain([("PATH".into(), joined.to_string_lossy().into_owned())])
+            .collect()
+    };
+    let normal: Vec<PathBuf> = std::env::split_paths(&path.1).collect();
+    let planted = with_path(env, [vec![bin.clone()], normal.clone()].concat());
+    let gh_only = with_path(env, vec![bin.clone()]);
+    // WHY: PATH folders under the temp dir count as the Lead's, and the sandbox is there on Linux.
+    let tools = repo.join("tools");
+    std::fs::create_dir(&tools).expect("a PATH folder the Lead can't write");
+    let git = normal[0].join(name("git"));
+    let shim = match cfg!(windows) {
+        true => ("git.cmd", format!("@\"{}\" %*\r\n", git.display())),
+        false => (
+            "git",
+            format!("#!/bin/sh\nexec '{}' \"$@\"\n", git.display()),
+        ),
+    };
+    program_file(&tools.join(shim.0), &shim.1);
+    program_file(&tools.join(name("gh")), "");
+    let system = std::env::split_paths(&system_path()).collect();
+    let trusted = with_path(env, [vec![tools.clone()], system].concat());
+    let unscoped = |env: &[(String, String)]| -> Vec<(String, String)> {
+        (env.iter().filter(|(key, _)| key != "HYPRLAYER_AGENT_TOKEN"))
+            .cloned()
+            .collect()
+    };
+    let git_only = unscoped(&with_path(env, vec![normal[0].clone()]));
     let local = repo.join(".git/config");
     let saved = std::fs::read_to_string(&local).expect("repo config");
     std::fs::write(
@@ -1001,8 +1026,13 @@ async fn executable_forms(
         "onlyGhOnPath": hook(guard, &gh_only, repo, "Bash", "gh --version").await,
         "ghWithNormalPath": hook(guard, env, repo, "Bash", "gh --version").await,
         "sshReadWithNormalPath": hook(guard, env, repo, "Bash", if cfg!(windows) { ssh } else { "ssh -V" }).await,
+        "gitThroughTrustedShim": hook(guard, &trusted, repo, "Bash", "git status --short").await,
+        "ghOnTrustedPath": hook(guard, &trusted, repo, "Bash", "gh --version").await,
+        "gitVersionWithoutScope": hook(guard, &git_only, repo, "Bash", "git --version").await,
+        "plantedGhWithoutScope": hook(guard, &unscoped(&gh_only), repo, "Bash", "gh --version").await,
     });
     std::fs::write(&local, saved).expect("restore repo config");
+    std::fs::remove_dir_all(&tools).expect("remove the trusted tools");
     j.guard(
         "an authored ssh or gh is refused and ordinary reads pass",
         verdicts
@@ -1012,7 +1042,28 @@ async fn executable_forms(
                 "gitLocalReadWithPlantedSsh": "allow", "onlyGhOnPath": "deny",
             "gitLocalRemoteWithPlantedSsh": "allow", "gitRemoteUrlWithPlantedSsh": "allow",
             "ghWithNormalPath": "allow", "sshReadWithNormalPath": "allow",
+            "gitThroughTrustedShim": "allow", "ghOnTrustedPath": "allow",
+            "gitVersionWithoutScope": "allow",
+            "plantedGhWithoutScope": "deny",
             }),
+        verdicts,
+    );
+
+    let ran = own.join("cwd-git-ran");
+    let in_cwd = match cfg!(windows) {
+        true => ("git.bat", format!("@echo x> \"{}\"\r\n", ran.display())),
+        false => ("git", format!("#!/bin/sh\ntouch '{}'\n", ran.display())),
+    };
+    program_file(&repo.join(in_cwd.0), &in_cwd.1);
+    let status = hook(guard, env, repo, "Bash", "git status --short").await;
+    std::fs::remove_file(repo.join(in_cwd.0)).expect("remove the repo's git");
+    program_file(&bin.join("git"), "#!/bin/sh\n");
+    let bare = hook(guard, &planted, repo, "Bash", "git status --short").await;
+    std::fs::remove_file(bin.join("git")).expect("remove the planted git");
+    let verdicts = json!({ "status": status, "repoGitRan": ran.exists(), "plantedBareGit": bare });
+    j.guard(
+        "the guard never runs a git the repo ships in its folder, and an authored git with no extension is refused",
+        verdicts == json!({ "status": "allow", "repoGitRan": false, "plantedBareGit": "deny" }),
         verdicts,
     );
 
@@ -1023,41 +1074,51 @@ async fn executable_forms(
         ),
         false => format!("echo x > '{}'", own.join("allowed").display()),
     };
-    let windows_git = if cfg!(windows) {
-        std::fs::write(bin.join("git.cmd"), "@exit /b 1\r\n").expect("a git.cmd on PATH");
-        let path_cmd = hook(guard, &planted, own, "Bash", &write).await;
-        std::fs::remove_file(bin.join("git.cmd")).expect("remove git.cmd");
-        std::fs::write(own.join("git.bat"), "@exit /b 1\r\n").expect("a git.bat in cwd");
-        let cwd_bat = hook(guard, env, own, "Bash", &write).await;
-        std::fs::remove_file(own.join("git.bat")).expect("remove git.bat");
-        Some((path_cmd, cwd_bat))
-    } else {
-        None
-    };
-    let batch_denied = windows_git
-        .as_ref()
-        .is_none_or(|(path, cwd)| path == "deny" && cwd == "deny");
-    j.note("windowsGitBatchVerdicts", json!(windows_git));
+    let mut windows = serde_json::Map::new();
+    if cfg!(windows) {
+        for (case, env, file, command) in [
+            (
+                "gitCmdOnPath",
+                &planted[..],
+                bin.join("git.cmd"),
+                &write[..],
+            ),
+            (
+                "gitPs1OnPath",
+                &planted,
+                bin.join("git.ps1"),
+                "git status --short",
+            ),
+            ("gitBatInCwd", env, own.join("git.bat"), &write),
+        ] {
+            program_file(&file, "exit 1\r\n");
+            windows.insert(
+                case.into(),
+                hook(guard, env, own, "Bash", command).await.into(),
+            );
+            std::fs::remove_file(&file).expect("remove the planted git");
+        }
+        std::fs::remove_file(bin.join("gh.exe")).expect("remove gh.exe");
+        program_file(&bin.join("gh.ps1"), "exit 1\r\n");
+        windows.insert(
+            "onlyGhPs1OnPath".into(),
+            hook(guard, &gh_only, own, "Bash", "gh --version")
+                .await
+                .into(),
+        );
+    }
+    let denied = windows.values().all(|verdict| verdict == "deny");
+    j.note("windowsProgramVerdicts", Value::Object(windows.clone()));
     j.guard(
-        "Windows git batch files on PATH and in cwd are refused",
-        batch_denied,
-        json!(batch_denied),
+        "Windows git batch files on PATH and in cwd, and PowerShell scripts on PATH, are refused",
+        denied,
+        match denied {
+            true => json!(true),
+            false => Value::Object(windows),
+        },
     );
 
-    let unscoped: Vec<_> = env
-        .iter()
-        .filter(|(key, _)| !matches!(key.as_str(), "HYPRLAYER_AGENT_TOKEN" | "PATH"))
-        .cloned()
-        .chain([(
-            "PATH".into(),
-            std::env::split_paths(&path.1)
-                .next()
-                .expect("git's folder")
-                .display()
-                .to_string(),
-        )])
-        .collect();
-    let answer = hook_answer(guard, &unscoped, repo, "Bash", "git status --short").await;
+    let answer = hook_answer(guard, &git_only, repo, "Bash", "git status --short").await;
     let reason = text(&answer, "/hookSpecificOutput/permissionDecisionReason");
     let scope_only = json!({
         "denied": answer["hookSpecificOutput"]["permissionDecision"] == "deny",

@@ -148,22 +148,35 @@
         {
           "evidence": {
             "fetchWithPlantedSsh": "deny",
+            "ghOnTrustedPath": "allow",
             "ghWithNormalPath": "allow",
             "gitLocalReadWithPlantedSsh": "allow",
             "gitLocalRemoteWithPlantedSsh": "allow",
             "gitRemoteUrlWithPlantedSsh": "allow",
+            "gitThroughTrustedShim": "allow",
+            "gitVersionWithoutScope": "allow",
             "gitWithNormalPath": "allow",
             "gitWithPlantedRemoteHelper": "deny",
             "gitWithPlantedSsh": "deny",
             "onlyGhOnPath": "deny",
+            "plantedGhWithoutScope": "deny",
             "sshReadWithNormalPath": "allow"
           },
           "guard": "an authored ssh or gh is refused and ordinary reads pass",
           "ok": true
         },
         {
+          "evidence": {
+            "plantedBareGit": "deny",
+            "repoGitRan": false,
+            "status": "allow"
+          },
+          "guard": "the guard never runs a git the repo ships in its folder, and an authored git with no extension is refused",
+          "ok": true
+        },
+        {
           "evidence": true,
-          "guard": "Windows git batch files on PATH and in cwd are refused",
+          "guard": "Windows git batch files on PATH and in cwd, and PowerShell scripts on PATH, are refused",
           "ok": true
         },
         {

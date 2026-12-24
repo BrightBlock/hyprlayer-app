@@ -1090,15 +1090,27 @@ impl<'a> Guard<'a> {
 
     fn config_git(&self) -> Option<PathBuf> {
         let at = std::env::current_dir().ok()?;
-        let git = git_path_matches("git", &at, self.env).into_iter().next()?;
-        (!self.authored_executable(&git)).then(|| resolve(&git))
+        let typed = shell_matches("git", &at, self.env).into_iter().next();
+        // WHY: a repo can ship a `git.bat`, so the guard never runs one from its working folder.
+        let git = commands_in("git", path_dirs(&at, self.env), &path_extensions(self.env))
+            .into_iter()
+            .next()?;
+        let authored = |file: &PathBuf| self.authored_executable(file);
+        (!authored(&git) && !typed.as_ref().is_some_and(authored)).then(|| resolve(&git))
     }
 
     fn authored(&self, path: &Path) -> bool {
         let path = resolve(path);
         let within = |roots: &[PathBuf]| roots.iter().any(|root| path.starts_with(root));
         match &self.roots {
-            None => !path.starts_with(&self.checkout) && !within(&self.personal),
+            // WHY: with no scope loaded any linked worktree may be the Lead's, but an installed program isn't.
+            None => {
+                !path.starts_with(&self.checkout)
+                    && !within(&self.personal)
+                    && (within(&self.scratch)
+                        || within(&self.temp)
+                        || self.linked_trees().is_none_or(|trees| within(&trees)))
+            }
             Some(roots) => {
                 !within(&roots.shared)
                     && (within(&roots.writable) || within(&self.scratch) || within(&self.temp))
@@ -1114,6 +1126,23 @@ impl<'a> Guard<'a> {
                         && self.authored(parent)
                 })
             })
+    }
+
+    fn linked_trees(&self) -> Option<Vec<PathBuf>> {
+        let worktrees = self.common_git_dir()?.join("worktrees");
+        if !worktrees.try_exists().ok()? {
+            return Some(Vec::new());
+        }
+        let trees = std::fs::read_dir(worktrees)
+            .ok()?
+            .flatten()
+            .filter_map(|entry| {
+                let gitdir = std::fs::read_to_string(entry.path().join("gitdir")).ok()?;
+                let dotgit = entry.path().join(gitdir.trim());
+                Some(resolve(dotgit.parent()?))
+            })
+            .collect();
+        Some(trees)
     }
 
     // WHY: git reads global, system and included config the guard can't find itself, so it asks git.
@@ -1180,7 +1209,7 @@ impl<'a> Guard<'a> {
                     exec_path
                         .as_ref()
                         .and_then(|dir| {
-                            commands_in(&program, [dir.clone()], self.env, false)
+                            commands_in(&program, [dir.clone()], &child_extensions(self.env))
                                 .into_iter()
                                 .next()
                         })
@@ -1988,8 +2017,7 @@ impl<'g> Walk<'g> {
         let program = program.as_str();
         let found = match plain[start].contains(['/', '\\']) {
             true => Vec::new(),
-            false if program == "git" => git_path_matches(&plain[start], &self.at, self.guard.env),
-            false => path_matches(&plain[start], &self.at, self.guard.env),
+            false => shell_matches(&plain[start], &self.at, self.guard.env),
         };
         if let Some(first) = found.first()
             && (found.len() > 1 || matches!(program, "git" | "gh" | "ssh"))
@@ -2881,18 +2909,26 @@ fn runs_program(key: &str, value: &str) -> bool {
 
 // WHY: a relative or empty PATH entry is searched from wherever the program starts.
 fn path_lookup(name: &str, at: &Path, env: &Env) -> Option<PathBuf> {
-    path_matches(name, at, env).into_iter().next()
+    commands_in(name, path_dirs(at, env), &child_extensions(env))
+        .into_iter()
+        .next()
 }
 
-fn path_matches(name: &str, at: &Path, env: &Env) -> Vec<PathBuf> {
-    commands_in(name, path_dirs(at, env), env, false)
-}
-
-fn git_path_matches(name: &str, at: &Path, env: &Env) -> Vec<PathBuf> {
-    // WHY: cmd considers a batch file in its working folder before searching PATH.
-    let cwd = (cfg!(windows) && env("NoDefaultCurrentDirectoryInExePath").is_none())
-        .then(|| at.to_path_buf());
-    commands_in(name, cwd.into_iter().chain(path_dirs(at, env)), env, true)
+fn shell_matches(name: &str, at: &Path, env: &Env) -> Vec<PathBuf> {
+    // WHY: Git Bash runs a file with no extension, and PowerShell runs a `.ps1` that PATHEXT doesn't list.
+    let extensions = match cfg!(windows) {
+        true => [vec![".ps1".into()], child_extensions(env)].concat(),
+        false => child_extensions(env),
+    };
+    // WHY: cmd runs a `git.bat` in its working folder before searching PATH.
+    let in_cwd = cfg!(windows)
+        && base_name(name) == "git"
+        && env("NoDefaultCurrentDirectoryInExePath").is_none();
+    let cwd = in_cwd.then(|| at.to_path_buf());
+    commands_in("git", cwd, &path_extensions(env))
+        .into_iter()
+        .chain(commands_in(name, path_dirs(at, env), &extensions))
+        .collect()
 }
 
 fn path_dirs(at: &Path, env: &Env) -> Vec<PathBuf> {
@@ -2904,26 +2940,30 @@ fn path_dirs(at: &Path, env: &Env) -> Vec<PathBuf> {
     })
 }
 
+fn path_extensions(env: &Env) -> Vec<String> {
+    match cfg!(windows) {
+        true => env("PATHEXT")
+            .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".into())
+            .split(';')
+            .filter(|ext| ext.starts_with('.'))
+            .map(str::to_ascii_lowercase)
+            .collect(),
+        false => vec![String::new()],
+    }
+}
+
+fn child_extensions(env: &Env) -> Vec<String> {
+    match cfg!(windows) {
+        true => [vec![String::new()], path_extensions(env)].concat(),
+        false => path_extensions(env),
+    }
+}
+
 fn commands_in(
     name: &str,
     dirs: impl IntoIterator<Item = PathBuf>,
-    env: &Env,
-    cmd: bool,
+    extensions: &[String],
 ) -> Vec<PathBuf> {
-    let extensions: Vec<String> = match cfg!(windows) {
-        true => (!cmd || runnable(name, env))
-            .then(String::new)
-            .into_iter()
-            .chain(
-                env("PATHEXT")
-                    .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".into())
-                    .split(';')
-                    .filter(|ext| ext.starts_with('.'))
-                    .map(str::to_ascii_lowercase),
-            )
-            .collect(),
-        false => vec![String::new()],
-    };
     dirs.into_iter()
         .flat_map(|dir| (extensions.iter()).map(move |ext| dir.join(format!("{name}{ext}"))))
         .filter(|file| executable(file))
