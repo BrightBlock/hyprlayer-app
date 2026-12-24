@@ -180,7 +180,7 @@ separate `let _ =` call; see the next section.
   unknown `source` entries; a lock key that is not a valid skill folder name
   (`lock::read` drops it and `SkillService::remove` refuses it before any
   filesystem step, so it never reaches the modeled folder); two processes on one checkout (the mutex is
-  in-process); and git switching branches under the files.
+  in-process; `swaps::sweep` skips a record another live process has locked); and git switching branches under the files.
 - A PASS covers these bounds only.
 
 ## Real bug or modeling error?

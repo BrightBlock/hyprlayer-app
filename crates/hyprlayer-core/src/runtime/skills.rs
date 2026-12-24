@@ -534,14 +534,9 @@ impl SkillService<'_> {
                 .filter_map(|(folder, entry)| {
                     let links = layout.kept_links(folder, entry, &lock, &committed);
                     (!links.is_empty()).then(|| {
-                        let mut hints: Vec<String> = links
-                            .iter()
-                            .map(|link| committed.hint(&layout, link))
-                            .collect();
-                        hints.dedup();
                         (
                             folder.clone(),
-                            (SkillRestoreOutcome::Skipped, hints.join(" ")),
+                            (SkillRestoreOutcome::Skipped, committed.hint(&layout, links)),
                         )
                     })
                 })

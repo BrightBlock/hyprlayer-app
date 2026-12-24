@@ -186,7 +186,7 @@ impl Layout {
 
     pub fn committed(&self) -> super::repair::Committed {
         self.checkout()
-            .map_or_else(super::repair::Committed::none, super::repair::committed)
+            .map_or(super::repair::Committed::None, super::repair::committed)
     }
 
     pub fn store_dir(&self, folder: &str) -> PathBuf {

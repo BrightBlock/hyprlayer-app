@@ -45,73 +45,111 @@ enum Flag {
     Conflicted,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Folder {
+    Skills,
+    BehindLink,
+}
+
 #[derive(Debug, Clone)]
 pub struct Tracked {
     rel: String,
     link: PathBuf,
     folder: String,
     side: SkillTarget,
+    within: Folder,
     mode: u32,
     flag: Option<Flag>,
     blob: Option<Vec<u8>>,
-    plain_parent: bool,
 }
 
 #[derive(Debug, Clone)]
 pub enum Committed {
-    Paths(BTreeMap<PathBuf, Vec<Tracked>>),
+    None,
+    Paths(Index),
     Unreadable,
 }
 
 impl Committed {
-    pub fn none() -> Self {
-        Self::Paths(BTreeMap::new())
-    }
-
     pub fn holds(&self, link: &Path, state: LinkState) -> bool {
-        match self {
-            Self::Paths(paths) => {
-                matches!(state, LinkState::Absent | LinkState::TextFile)
-                    && paths.contains_key(&path_key(link))
+        match (self, state) {
+            (Self::Paths(index), LinkState::Absent) => {
+                index.is_cut_off(link) || index.at(link).is_some()
             }
-            Self::Unreadable => state == LinkState::TextFile,
+            (Self::Paths(index), LinkState::TextFile) => {
+                index.is_cut_off(link)
+                    || index.at(link).is_some_and(|entries| {
+                        entries
+                            .iter()
+                            .any(|e| e.within == Folder::Skills || e.is_kept())
+                    })
+            }
+            (Self::Unreadable, LinkState::TextFile) => true,
+            _ => false,
         }
     }
 
-    pub fn hint(&self, layout: &Layout, link: &Path) -> String {
+    pub fn hint(&self, layout: &Layout, links: impl IntoIterator<Item = PathBuf>) -> String {
+        let mut hints: Vec<String> = Vec::new();
+        for hint in links
+            .into_iter()
+            .flat_map(|link| self.reasons(layout, &link))
+        {
+            if !hints.contains(&hint) {
+                hints.push(hint);
+            }
+        }
+        hints.join(" ")
+    }
+
+    fn reasons(&self, layout: &Layout, link: &Path) -> Vec<String> {
         match self {
-            Self::Unreadable => UNREADABLE_INDEX.to_string(),
-            Self::Paths(paths) => paths.get(&path_key(link)).map_or_else(
-                || format!("git tracks {}, so the app leaves it.", link.display()),
-                |entries| {
-                    let first = &entries[0];
-                    if let Some(entry) = entries.iter().find(|e| e.refuses(layout)) {
-                        entry.hint(layout)
-                    } else if let Some(other) = entries.iter().find(|e| e.blob != first.blob) {
-                        format!(
-                            "The index paths {} and {} name the same file with different targets, so the app leaves it.",
-                            first.rel, other.rel
-                        )
-                    } else {
-                        first.hint(layout)
-                    }
-                },
-            ),
+            Self::None => Vec::new(),
+            Self::Unreadable => vec![UNREADABLE_INDEX.to_string()],
+            Self::Paths(index) => index
+                .at(link)
+                .map(|entries| entry_reasons(layout, entries))
+                .into_iter()
+                .flatten()
+                .chain(index.cut_off.get(&index.spelled(link)).cloned())
+                .collect(),
         }
     }
+}
+
+fn entry_reasons(layout: &Layout, entries: &[Tracked]) -> Vec<String> {
+    let first = &entries[0];
+    let refusing: Vec<String> = entries
+        .iter()
+        .filter(|e| e.refuses(layout))
+        .map(|e| e.hint(layout))
+        .collect();
+    if !refusing.is_empty() {
+        return refusing;
+    }
+    vec![match entries.iter().find(|e| e.blob != first.blob) {
+        Some(other) => format!(
+            "The index paths {} and {} name the same file with different targets, so the app leaves it.",
+            first.rel, other.rel
+        ),
+        None => first.hint(layout),
+    }]
 }
 
 pub const UNREADABLE_INDEX: &str = "git2 can't read this checkout's index (a split or sparse \
      index), so the app leaves its committed links as they are.";
 
 impl Tracked {
+    fn is_kept(&self) -> bool {
+        self.flag.is_some() || self.mode != LINK_MODE
+    }
+
     fn refuses(&self, layout: &Layout) -> bool {
-        self.flag.is_some()
-            || self.mode != LINK_MODE
-            || !self.plain_parent
-            || self
-                .target(layout)
-                .is_none_or(|t| self.blob.as_deref() != Some(t.as_bytes()))
+        self.is_kept()
+            || self.within == Folder::Skills
+                && self
+                    .target(layout)
+                    .is_none_or(|t| self.blob.as_deref() != Some(t.as_bytes()))
     }
 
     fn target(&self, layout: &Layout) -> Option<String> {
@@ -147,7 +185,7 @@ impl Tracked {
         if self.mode != LINK_MODE {
             return format!("git tracks {rel} as a file, not a link, so the app leaves it.");
         }
-        if self.blob.as_deref() != Some(target.as_bytes()) {
+        if self.within == Folder::Skills && self.blob.as_deref() != Some(target.as_bytes()) {
             return format!(
                 "The link committed at {rel} doesn't hold exactly `{target}`, the target the app \
                  writes, so the app leaves it. Committing that link again fixes it."
@@ -163,13 +201,12 @@ impl Tracked {
                  drops the change and puts back the committed link."
             ),
             Ok(_)
-                if !self.plain_parent
-                    || layout.checkout().is_some_and(|checkout| {
-                        !plain(checkout, &layout.store_dir(&self.folder))
-                    }) =>
+                if layout
+                    .checkout()
+                    .is_some_and(|checkout| !plain(checkout, &layout.store_dir(&self.folder))) =>
             {
                 format!(
-                    "The path to {rel} or its skill has a missing or non-directory component, so the app leaves it."
+                    "The path to the skill {rel} links has a missing or non-directory component, so the app leaves it."
                 )
             }
             Ok(_) => format!("The app left the committed file at {rel}."),
@@ -177,15 +214,36 @@ impl Tracked {
     }
 }
 
-struct Index {
+#[derive(Debug, Clone)]
+pub struct Index {
     journal: PathBuf,
+    folds: bool,
     paths: BTreeMap<PathBuf, Vec<Tracked>>,
+    cut_off: BTreeMap<PathBuf, String>,
+}
+
+impl Index {
+    fn at(&self, link: &Path) -> Option<&Vec<Tracked>> {
+        self.paths.get(&path_key(link, self.folds))
+    }
+
+    fn spelled(&self, link: &Path) -> PathBuf {
+        if self.folds {
+            lowercase(link)
+        } else {
+            link.to_path_buf()
+        }
+    }
+
+    fn is_cut_off(&self, link: &Path) -> bool {
+        self.cut_off.contains_key(&self.spelled(link))
+    }
 }
 
 pub fn committed(checkout: &Path) -> Committed {
     match index(checkout, &Layout::project(checkout)) {
-        Ok(Some(index)) => Committed::Paths(index.paths),
-        Ok(None) => Committed::none(),
+        Ok(Some(index)) => Committed::Paths(index),
+        Ok(None) => Committed::None,
         Err(()) => Committed::Unreadable,
     }
 }
@@ -206,9 +264,11 @@ pub fn find(checkout: &Path) -> Vec<Stub> {
             let e = &entries[0];
             let target = e.target(&layout)?;
             (crate::skills::is_valid_skill_name(&e.folder)
-                && entries
-                    .iter()
-                    .all(|entry| !entry.refuses(&layout) && entry.blob == e.blob)
+                && entries.iter().all(|entry| {
+                    entry.within == Folder::Skills
+                        && !entry.refuses(&layout)
+                        && entry.blob == e.blob
+                })
                 && is_stub(&e.link, &target)
                 && plain(checkout, &layout.store_dir(&e.folder)))
             .then(|| Stub {
@@ -244,10 +304,11 @@ fn has_stubs(layout: &Layout) -> bool {
                 };
                 text.strip_prefix(&prefix).is_some_and(|folder| {
                     crate::skills::is_valid_skill_name(folder)
-                        && (e.file_name() == folder
-                            || real_path(&path).is_some_and(|key| {
-                                real_path(&layout.link_path(side, folder)) == Some(key)
-                            }))
+                        && (e.file_name() == folder || {
+                            let link = layout.link_path(side, folder);
+                            let folds = layout.checkout().is_some_and(folds_case);
+                            link.exists() && path_key(&path, folds) == path_key(&link, folds)
+                        })
                 })
             })
         })
@@ -265,59 +326,99 @@ fn plain(checkout: &Path, dir: &Path) -> bool {
     })
 }
 
-fn real_path(path: &Path) -> Option<PathBuf> {
-    std::fs::canonicalize(path).ok().map(as_listed)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn as_listed(real: PathBuf) -> PathBuf {
-    real
-}
-
-// WHY: on a Linux volume that folds case, realpath keeps the caller's spelling of each name.
-#[cfg(target_os = "linux")]
-fn as_listed(real: PathBuf) -> PathBuf {
-    real.components()
-        .fold(PathBuf::new(), |at, part| match part.as_os_str().to_str() {
-            Some(name) => {
-                let name = listed_name(&at, name).unwrap_or_else(|| name.into());
-                at.join(name)
-            }
-            None => at.join(part),
+fn is_reachable(checkout: &Path, parent: &str) -> bool {
+    Path::new(parent)
+        .components()
+        .scan(checkout.to_path_buf(), |at, c| {
+            at.push(c);
+            Some(at.clone())
         })
+        .map_while(|at| std::fs::symlink_metadata(at).ok())
+        .all(|m| m.is_dir())
 }
 
-#[cfg(target_os = "linux")]
-fn listed_name(dir: &Path, name: &str) -> Option<std::ffi::OsString> {
-    use std::os::unix::fs::MetadataExt;
-    let id = |m: std::fs::Metadata| (m.dev(), m.ino());
-    let at = |name: &str| std::fs::symlink_metadata(dir.join(name)).ok().map(id);
-    let (upper, lower) = (name.to_ascii_uppercase(), name.to_ascii_lowercase());
-    let other = if upper == name { lower } else { upper };
-    let found = at(name)?;
-    if other == name || at(&other) != Some(found) {
-        return None;
-    }
-    let names: Vec<_> = std::fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .filter(|e| e.metadata().is_ok_and(|m| id(m) == found))
-        .map(|e| e.file_name())
-        .collect();
-    names
-        .iter()
-        .find(|listed| *listed == name)
-        .or(names.first())
-        .cloned()
+fn folds_case(checkout: &Path) -> bool {
+    std::fs::symlink_metadata(checkout.join(".GIT")).is_ok()
 }
 
-// WHY: Restore makes a deleted link dir again between two lookups, so a key can't depend on the dir existing.
-fn path_key(path: &Path) -> PathBuf {
+fn lowercase(path: &Path) -> PathBuf {
+    path.to_string_lossy().to_lowercase().into()
+}
+
+// WHY: Restore makes a deleted link dir again between two lookups, so a key can't depend on the dir
+// existing. Only Linux's realpath keeps the caller's spelling of a name on a volume that folds case.
+fn path_key(path: &Path, folds: bool) -> PathBuf {
     let is_file = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
-    path.ancestors()
+    let Some((real, rest)) = path
+        .ancestors()
         .skip(usize::from(!is_file))
-        .find_map(|at| Some(real_path(at)?.join(path.strip_prefix(at).ok()?)))
-        .unwrap_or_else(|| path.to_path_buf())
+        .find_map(|at| Some((std::fs::canonicalize(at).ok()?, path.strip_prefix(at).ok()?)))
+    else {
+        return path.to_path_buf();
+    };
+    match folds {
+        false => real.join(rest),
+        true if cfg!(target_os = "linux") => lowercase(&real.join(rest)),
+        true => PathBuf::from(real.to_string_lossy().to_ascii_lowercase()).join(lowercase(rest)),
+    }
+}
+
+struct SkillFolders {
+    folds: bool,
+    behind: Vec<(SkillTarget, String)>,
+    keys: [PathBuf; 2],
+}
+
+const FOLDERS: [(SkillTarget, &str); 2] = [
+    (SkillTarget::Claude, ".claude/skills"),
+    (SkillTarget::Agents, ".agents/skills"),
+];
+
+impl SkillFolders {
+    fn new(checkout: &Path, layout: &Layout, folds: bool) -> Self {
+        let root = std::fs::canonicalize(checkout).ok();
+        let behind = FOLDERS
+            .into_iter()
+            .filter_map(|(side, _)| {
+                let real = std::fs::canonicalize(layout.link_dir(side)).ok()?;
+                let rel = real.strip_prefix(root.as_ref()?).ok()?;
+                Some((side, rel.to_str()?.replace('\\', "/")))
+            })
+            .collect();
+        Self {
+            folds,
+            behind,
+            keys: TARGETS.map(|side| path_key(layout.link_dir(side), folds)),
+        }
+    }
+
+    fn is(&self, parent: &str, folder: &str) -> bool {
+        parent == folder
+            || self.folds
+                && (parent.eq_ignore_ascii_case(folder)
+                    || !parent.is_ascii() && parent.to_lowercase() == folder.to_lowercase())
+    }
+
+    fn find(&self, checkout: &Path, parent: &str) -> Option<(SkillTarget, Folder)> {
+        let own = FOLDERS
+            .into_iter()
+            .find(|(_, folder)| self.is(parent, folder))
+            .map(|(side, _)| (side, Folder::Skills));
+        own.or_else(|| {
+            self.behind
+                .iter()
+                .find(|(_, folder)| self.is(parent, folder))
+                .map(|(side, _)| (*side, Folder::BehindLink))
+        })
+        .or_else(|| {
+            let spelled = (!parent.is_ascii()).then(|| checkout.join(parent))?;
+            let key = path_key(&spelled, self.folds);
+            TARGETS
+                .into_iter()
+                .zip(&self.keys)
+                .find_map(|(side, k)| (*k == key).then_some((side, Folder::BehindLink)))
+        })
+    }
 }
 
 fn index(checkout: &Path, layout: &Layout) -> Result<Option<Index>, ()> {
@@ -330,9 +431,15 @@ fn index(checkout: &Path, layout: &Layout) -> Result<Option<Index>, ()> {
             checkout.display()
         );
     })?;
-    let dirs = TARGETS.map(|side| real_path(layout.link_dir(side)));
-    let mut parents = HashMap::new();
-    let mut paths: BTreeMap<PathBuf, Vec<Tracked>> = BTreeMap::new();
+    let folds = folds_case(checkout);
+    let folders = SkillFolders::new(checkout, layout, folds);
+    let mut parents: HashMap<String, Option<(SkillTarget, Folder, bool)>> = HashMap::new();
+    let mut found = Index {
+        journal: repo.path().join(super::layout::LINK_JOURNAL),
+        folds,
+        paths: BTreeMap::new(),
+        cut_off: BTreeMap::new(),
+    };
     for e in git_index.iter() {
         let Ok(rel) = std::str::from_utf8(&e.path) else {
             continue;
@@ -340,28 +447,33 @@ fn index(checkout: &Path, layout: &Layout) -> Result<Option<Index>, ()> {
         let Some((parent, folder)) = rel.rsplit_once('/') else {
             continue;
         };
-        let side = match parent {
-            ".claude/skills" => SkillTarget::Claude,
-            ".agents/skills" => SkillTarget::Agents,
-            _ => {
-                if parent.is_ascii()
-                    && !parent.eq_ignore_ascii_case(".claude/skills")
-                    && !parent.eq_ignore_ascii_case(".agents/skills")
-                {
-                    continue;
+        let known = match parents.get(parent) {
+            Some(known) => *known,
+            None => {
+                let known = folders
+                    .find(checkout, parent)
+                    .map(|(side, within)| (side, within, is_reachable(checkout, parent)));
+                if known.is_some() || !parent.is_ascii() {
+                    parents.insert(parent.to_string(), known);
                 }
-                let Some(side) = *parents.entry(parent.to_string()).or_insert_with(|| {
-                    let real = real_path(&checkout.join(parent))?;
-                    TARGETS
-                        .into_iter()
-                        .zip(&dirs)
-                        .find_map(|(side, dir)| (dir.as_ref() == Some(&real)).then_some(side))
-                }) else {
-                    continue;
-                };
-                side
+                known
             }
         };
+        let Some((side, within, reachable)) = known else {
+            continue;
+        };
+        let link = layout.link_path(side, folder);
+        if !reachable {
+            if within == Folder::Skills {
+                found.cut_off.insert(
+                    found.spelled(&link),
+                    format!(
+                        "git tracks {rel}, but {parent} isn't a plain folder in this checkout, so the app leaves that entry."
+                    ),
+                );
+            }
+            continue;
+        }
         let flag = if e.flags & STAGE_MASK != 0 {
             Some(Flag::Conflicted)
         } else if git2::IndexEntryExtendedFlag::from_bits_truncate(e.flags_extended)
@@ -378,24 +490,22 @@ fn index(checkout: &Path, layout: &Layout) -> Result<Option<Index>, ()> {
             .flatten()
             .filter(|b| b.size() as u64 <= MAX_LINK_TEXT)
             .map(|b| b.content().to_vec());
-        let link = layout.link_path(side, folder);
-        let spelled = checkout.join(parent);
-        let plain_parent = plain(checkout, &spelled) && plain(checkout, layout.link_dir(side));
-        paths.entry(path_key(&link)).or_default().push(Tracked {
-            rel: rel.to_string(),
-            link,
-            folder: folder.to_string(),
-            side,
-            mode: e.mode,
-            flag,
-            blob,
-            plain_parent,
-        });
+        found
+            .paths
+            .entry(path_key(&checkout.join(rel), folds))
+            .or_default()
+            .push(Tracked {
+                rel: rel.to_string(),
+                link,
+                folder: folder.to_string(),
+                side,
+                within,
+                mode: e.mode,
+                flag,
+                blob,
+            });
     }
-    Ok(Some(Index {
-        journal: repo.path().join(super::layout::LINK_JOURNAL),
-        paths,
-    }))
+    Ok(Some(found))
 }
 
 fn is_stub(link: &Path, target: &str) -> bool {

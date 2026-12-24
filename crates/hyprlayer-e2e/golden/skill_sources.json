@@ -1168,6 +1168,117 @@
         },
         {
           "evidence": {
+            "bothagents": {
+              "restored": true,
+              "steps": {
+                "Ok": [
+                  [
+                    "agents",
+                    "done"
+                  ],
+                  [
+                    "claude",
+                    "done"
+                  ]
+                ]
+              },
+              "updated": true
+            },
+            "bothclaude": {
+              "restored": true,
+              "steps": {
+                "Ok": [
+                  [
+                    "agents",
+                    "done"
+                  ],
+                  [
+                    "claude",
+                    "done"
+                  ]
+                ]
+              },
+              "updated": true
+            },
+            "onlyagents": {
+              "restored": true,
+              "steps": {
+                "Ok": [
+                  [
+                    "agents",
+                    "done"
+                  ],
+                  [
+                    "claude",
+                    "done"
+                  ]
+                ]
+              },
+              "updated": true
+            },
+            "onlyclaude": {
+              "restored": true,
+              "steps": {
+                "Ok": [
+                  [
+                    "agents",
+                    "done"
+                  ],
+                  [
+                    "claude",
+                    "done"
+                  ]
+                ]
+              },
+              "updated": true
+            }
+          },
+          "guard": "a skill committed under one folder or both is linked in the real folder where the other is the person's link to it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "bothReasons": true,
+            "folderSafe": true
+          },
+          "guard": "Restore gives each folder's own reason, and never a checkout that would replace the person's folder link",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "followsVolume": true
+          },
+          "guard": "a deleted link indexed in another case stays deleted where the volume ignores case",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "behindfile": {
+              "explained": true,
+              "linked": false
+            },
+            "behindflag": {
+              "explained": true,
+              "linked": false
+            },
+            "behindlink": {
+              "explained": false,
+              "linked": true
+            }
+          },
+          "guard": "Restore keeps a flagged entry or a tracked file behind the person's folder link, and links a plain stub there",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "deadSwept": true,
+            "liveKept": true
+          },
+          "guard": "a sweep leaves the manifest another live server holds, and clears it once that server is gone",
+          "ok": true
+        },
+        {
+          "evidence": {
             "steps": {
               "Ok": [
                 [

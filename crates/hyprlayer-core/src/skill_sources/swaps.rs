@@ -1,4 +1,5 @@
-use std::io::Write;
+use std::fs::{File, TryLockError};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use hyprlayer_models::SkillTarget;
@@ -23,10 +24,26 @@ impl Kind {
 
 #[derive(Debug)]
 pub struct Swap {
-    record: Option<PathBuf>,
+    record: Option<Record>,
     kind: Kind,
     pub tmp: PathBuf,
     pub old: PathBuf,
+}
+
+// WHY: the lock tells another server's sweep that this one is alive; the OS drops it when the server dies.
+#[derive(Debug)]
+struct Record {
+    path: PathBuf,
+    _lock: File,
+}
+
+impl Record {
+    fn remove(&self) {
+        let _ = std::fs::remove_file(&self.path);
+        if let Some(journal) = self.path.parent() {
+            let _ = std::fs::remove_dir(journal);
+        }
+    }
 }
 
 fn beside(link: &Path, kind: &str, id: Uuid) -> PathBuf {
@@ -34,7 +51,7 @@ fn beside(link: &Path, kind: &str, id: Uuid) -> PathBuf {
     link.with_file_name(format!(".{name}.{kind}-{id}"))
 }
 
-fn swap(record: Option<PathBuf>, kind: Kind, link: &Path, id: Uuid) -> Swap {
+fn swap(record: Option<Record>, kind: Kind, link: &Path, id: Uuid) -> Swap {
     Swap {
         record,
         kind,
@@ -51,13 +68,16 @@ fn is_symlink(m: &std::fs::Metadata) -> bool {
     m.file_type().is_symlink()
 }
 
-fn write_synced(path: &Path, text: &str) -> std::io::Result<()> {
-    let mut file = std::fs::OpenOptions::new()
+fn write_synced(path: &Path, text: &str) -> std::io::Result<File> {
+    let mut file = File::options()
+        .read(true)
         .write(true)
         .create_new(true)
         .open(path)?;
+    let _ = file.try_lock();
     file.write_all(text.as_bytes())?;
-    file.sync_all()
+    file.sync_all()?;
+    Ok(file)
 }
 
 // windows: a directory can't be opened as a file to flush it.
@@ -84,9 +104,12 @@ fn prepare_journal(journal: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn publish(record: &Path, part: &Path, text: &str) -> std::io::Result<()> {
+fn publish(path: PathBuf, part: &Path, text: &str) -> std::io::Result<Record> {
     write_synced(part, text)
-        .and_then(|()| std::fs::rename(part, record))
+        .and_then(|lock| {
+            std::fs::rename(part, &path)?;
+            Ok(Record { path, _lock: lock })
+        })
         .inspect_err(|_| {
             let _ = std::fs::remove_file(part);
         })
@@ -102,16 +125,15 @@ pub fn begin(
 ) -> std::io::Result<Swap> {
     prepare_journal(journal)?;
     let id = Uuid::new_v4();
-    let record = journal.join(id.to_string());
     let part = journal.join(format!("{id}.part"));
     let text = format!("{} {folder} {}\n", side.as_str(), kind.as_str());
-    publish(&record, &part, &text)?;
+    let record = publish(journal.join(id.to_string()), &part, &text)?;
     sync_dir(journal);
     Ok(swap(Some(record), kind, link, id))
 }
 
 pub struct LinkBatch {
-    record: PathBuf,
+    record: Record,
     swaps: Vec<Swap>,
 }
 
@@ -122,10 +144,7 @@ impl LinkBatch {
 
     pub fn settle(self) {
         if !self.swaps.iter().any(Swap::left) {
-            let _ = std::fs::remove_file(&self.record);
-            if let Some(journal) = self.record.parent() {
-                let _ = std::fs::remove_dir(journal);
-            }
+            self.record.remove();
         }
     }
 }
@@ -137,7 +156,6 @@ pub fn begin_links<'a>(
 ) -> std::io::Result<LinkBatch> {
     prepare_journal(journal)?;
     let id = Uuid::new_v4();
-    let record = journal.join(format!("{id}.links"));
     let part = journal.join(format!("{id}.links.part"));
     let mut text = String::new();
     let swaps = links
@@ -149,7 +167,7 @@ pub fn begin_links<'a>(
             swap(None, Kind::Link, link, id)
         })
         .collect();
-    publish(&record, &part, &text)?;
+    let record = publish(journal.join(format!("{id}.links")), &part, &text)?;
     sync_dir(journal);
     if let Some(parent) = journal.parent() {
         sync_dir(parent);
@@ -226,10 +244,7 @@ impl Swap {
 
     pub fn settle(&self) {
         if let Some(record) = self.record.as_ref().filter(|_| !self.left()) {
-            let _ = std::fs::remove_file(record);
-            if let Some(journal) = record.parent() {
-                let _ = std::fs::remove_dir(journal);
-            }
+            record.remove();
         }
     }
 
@@ -299,10 +314,7 @@ fn recover(id: Uuid, link_dirs: &[PathBuf]) -> Vec<(Swap, PathBuf)> {
         .collect()
 }
 
-fn clear_links(record: &Path, link_path: &impl Fn(SkillTarget, &str) -> PathBuf) {
-    let Ok(text) = std::fs::read_to_string(record) else {
-        return;
-    };
+fn clear_links(record: &Path, text: &str, link_path: &impl Fn(SkillTarget, &str) -> PathBuf) {
     let swaps: Option<Vec<_>> = text
         .split_inclusive('\n')
         .map(|line| {
@@ -354,23 +366,35 @@ pub fn sweep(
         if !is(&path, std::fs::Metadata::is_file) {
             continue;
         }
+        let opened = File::options().read(true).write(true).open(&path);
+        if matches!(&opened, Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            continue;
+        }
+        let mut file = opened.ok();
+        if file
+            .as_ref()
+            .is_some_and(|f| matches!(f.try_lock(), Err(TryLockError::WouldBlock)))
+        {
+            continue;
+        }
+        let text = file.as_mut().filter(|_| !part).and_then(|f| {
+            let mut text = String::new();
+            f.read_to_string(&mut text).ok().map(|_| text)
+        });
         if batch {
             if part {
                 let _ = std::fs::remove_file(&path);
-            } else {
-                clear_links(&path, &link_path);
+            } else if let Some(text) = text {
+                clear_links(&path, &text, &link_path);
             }
             continue;
         }
-        let parsed = (!part)
-            .then(|| std::fs::read_to_string(&path).ok())
-            .flatten()
-            .and_then(|text| {
-                parse(&text).map(|(side, folder, kind)| {
-                    let link = link_path(side, folder);
-                    vec![(swap(None, kind, &link, id), link)]
-                })
-            });
+        let parsed = text.and_then(|text| {
+            parse(&text).map(|(side, folder, kind)| {
+                let link = link_path(side, folder);
+                vec![(swap(None, kind, &link, id), link)]
+            })
+        });
         let swaps = parsed.unwrap_or_else(|| recover(id, link_dirs));
         swaps.iter().for_each(|(swap, link)| swap.clear(link));
         if !swaps.iter().any(|(swap, _)| swap.left()) {

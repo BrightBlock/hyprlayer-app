@@ -2831,6 +2831,225 @@ async fn skill_sources() {
         json!({ "removed": removed.as_ref().err().map(|e| e.code.clone()) }),
     );
 
+    let agents_text = |folder: &str| format!("../hyprlayer/skills/{folder}");
+    let tracked = |name: &str, targets: &[&str], entries: &[(&str, &str, &str)]| {
+        let dir = sandbox.fixture_repo(name, &[("README.md", "# app\n")]);
+        write_skill(&dir.join(".agents/hyprlayer/skills").join(name), name);
+        write_project_lock(&dir, &[(name, targets)]);
+        sandbox.git(&dir, &["add", ".agents/hyprlayer"]);
+        entries
+            .iter()
+            .for_each(|(mode, rel, body)| add_entry(&dir, mode, rel, body));
+        sandbox.git(
+            &dir,
+            &["commit", "--quiet", "--message", "A committed skill"],
+        );
+        sandbox.git(&dir, &["config", "core.symlinks", "false"]);
+        dir
+    };
+    let skip_worktree = |dir: &Path, rel: &str| {
+        sandbox.git(dir, &["update-index", "--skip-worktree", "--", rel]);
+    };
+    let skills_link = |dir: &Path, alias: &str, target: &str| {
+        let alias = dir.join(alias);
+        std::fs::create_dir_all(alias.parent().expect("alias parent")).expect("alias parent");
+        std::fs::create_dir_all(alias.parent().expect("alias parent").join(target))
+            .expect("create the real folder");
+        symlink(target, &alias).expect("link the skills folder");
+    };
+    let mut shared_links = BTreeMap::new();
+    for (name, alias, target, real, body) in [
+        (
+            "bothclaude",
+            ".agents/skills",
+            "../.claude/skills",
+            ".claude/skills",
+            cased_text("bothclaude"),
+        ),
+        (
+            "bothagents",
+            ".claude/skills",
+            "../.agents/skills",
+            ".agents/skills",
+            agents_text("bothagents"),
+        ),
+        (
+            "onlyagents",
+            ".agents/skills",
+            "../.claude/skills",
+            ".claude/skills",
+            cased_text("onlyagents"),
+        ),
+        (
+            "onlyclaude",
+            ".claude/skills",
+            "../.agents/skills",
+            ".agents/skills",
+            agents_text("onlyclaude"),
+        ),
+    ] {
+        let rels = [
+            format!(".claude/skills/{name}"),
+            format!(".agents/skills/{name}"),
+        ];
+        let texts = [cased_text(name), agents_text(name)];
+        let both = name.starts_with("both");
+        let entries: Vec<(&str, &str, &str)> = rels
+            .iter()
+            .zip(&texts)
+            .filter(|(rel, _)| both || rel.starts_with(alias))
+            .map(|(rel, text)| ("120000", rel.as_str(), text.as_str()))
+            .collect();
+        let dir = tracked(name, &["claude", "agents"], &entries);
+        skills_link(&dir, alias, target);
+        let link = dir.join(real).join(name);
+        if both {
+            std::fs::write(&link, &body).expect("write the stub");
+        }
+        restore_project(&mut j, &dir).await;
+        let restored = linked(&link) && linked(&dir.join(alias));
+        remove_symlink(&link).unwrap_or_default();
+        if both {
+            std::fs::write(&link, &body).expect("write the stub again");
+        }
+        let steps = shared_update(&mut j, &dir, name).await;
+        shared_links.insert(
+            name,
+            json!({ "restored": restored, "updated": linked(&link), "steps": steps }),
+        );
+    }
+    j.guard(
+        "a skill committed under one folder or both is linked in the real folder where the other is the person's link to it",
+        shared_links.values().all(|v| {
+            v["restored"] == true && v["updated"] == true && v.pointer("/steps/Ok") == Some(&both_done)
+        }),
+        json!(shared_links),
+    );
+
+    let details = async |j: &mut Journey, dir: &Path| {
+        let report = j
+            .call(
+                &client,
+                Request::RestoreSkills {
+                    project_path: Some(dir.display().to_string()),
+                    scope: SkillScope::Project,
+                },
+            )
+            .await
+            .expect("restore a project's skills");
+        text(&report, "/entries/0/detail")
+    };
+    let reasons = tracked(
+        "reasons",
+        &["claude", "agents"],
+        &[
+            ("120000", ".claude/skills/reasons", &cased_text("reasons")),
+            ("120000", ".agents/skills/reasons", &agents_text("reasons")),
+        ],
+    );
+    skills_link(&reasons, ".agents/skills", "../.claude/skills");
+    skip_worktree(&reasons, ".claude/skills/reasons");
+    let reasons_detail = details(&mut j, &reasons).await;
+    let both_reasons = reasons_detail.contains("marks .claude/skills/reasons skip-worktree")
+        && reasons_detail.contains(".agents/skills isn't a plain folder");
+    let folder_safe = !reasons_detail.contains("git checkout -- .agents/skills/reasons");
+    j.guard(
+        "Restore gives each folder's own reason, and never a checkout that would replace the person's folder link",
+        both_reasons && folder_safe && linked(&reasons.join(".agents/skills")),
+        json!({ "bothReasons": both_reasons, "folderSafe": folder_safe }),
+    );
+
+    let recased = tracked(
+        "recased",
+        &["claude"],
+        &[("120000", ".Claude/skills/recased", &cased_text("recased"))],
+    );
+    skip_worktree(&recased, ".Claude/skills/recased");
+    let recased_leaf = tracked(
+        "recasedleaf",
+        &["claude"],
+        &[(
+            "120000",
+            ".claude/skills/RecasedLeaf",
+            &cased_text("RecasedLeaf"),
+        )],
+    );
+    let recased_detail = details(&mut j, &recased).await;
+    let leaf_detail = details(&mut j, &recased_leaf).await;
+    let recased_follows = if ascii_alias {
+        std::fs::symlink_metadata(recased.join(".claude/skills/recased")).is_err()
+            && recased_detail.contains("marks .Claude/skills/recased skip-worktree")
+            && std::fs::symlink_metadata(recased_leaf.join(".claude/skills/recasedleaf")).is_err()
+            && leaf_detail.contains("`git checkout -- .claude/skills/RecasedLeaf`")
+    } else {
+        linked(&recased.join(".claude/skills/recased"))
+            && linked(&recased_leaf.join(".claude/skills/recasedleaf"))
+    };
+    j.guard(
+        "a deleted link indexed in another case stays deleted where the volume ignores case",
+        recased_follows,
+        json!({ "followsVolume": recased_follows }),
+    );
+
+    let mut behind = BTreeMap::new();
+    for (name, mode, flagged) in [
+        ("behindflag", "120000", true),
+        ("behindfile", "100644", false),
+        ("behindlink", "120000", false),
+    ] {
+        let rel = format!("shared/skills/{name}");
+        let dir = tracked(name, &["claude"], &[(mode, &rel, &cased_text(name))]);
+        skills_link(&dir, ".claude/skills", "../shared/skills");
+        std::fs::write(dir.join(&rel), cased_text(name)).expect("write the tracked file");
+        if flagged {
+            skip_worktree(&dir, &rel);
+        }
+        let detail = details(&mut j, &dir).await;
+        behind.insert(
+            name,
+            json!({ "linked": linked(&dir.join(&rel)), "explained": detail.contains(&rel) }),
+        );
+    }
+    j.guard(
+        "Restore keeps a flagged entry or a tracked file behind the person's folder link, and links a plain stub there",
+        behind["behindflag"] == json!({ "linked": false, "explained": true })
+            && behind["behindfile"] == json!({ "linked": false, "explained": true })
+            && behind["behindlink"]["linked"] == true,
+        json!(behind),
+    );
+
+    let live = tracked("live", &["claude"], &[]);
+    let (live_journal, live_skills) = (
+        live.join(".git/hyprlayer-links"),
+        live.join(".claude/skills"),
+    );
+    std::fs::create_dir_all(&live_journal).expect("create the journal");
+    std::fs::create_dir_all(&live_skills).expect("create the link dir");
+    let live_manifest = live_journal.join("88888888-2222-4333-8444-555555555555.links");
+    std::fs::write(
+        &live_manifest,
+        "99999999-2222-4333-8444-555555555555 claude live link\n",
+    )
+    .expect("write a manifest");
+    let owner = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&live_manifest)
+        .expect("open the manifest");
+    owner
+        .lock()
+        .expect("hold the manifest as a live server does");
+    restore_project(&mut j, &live).await;
+    let live_kept = live_manifest.exists();
+    drop(owner);
+    restore_project(&mut j, &live).await;
+    let dead_swept = !live_manifest.exists();
+    j.guard(
+        "a sweep leaves the manifest another live server holds, and clears it once that server is gone",
+        live_kept && dead_swept,
+        json!({ "liveKept": live_kept, "deadSwept": dead_swept }),
+    );
+
     let unjournaled = sandbox.fixture_repo("unjournaled", &[("README.md", "# app\n")]);
     write_skill(&unjournaled.join(".agents/hyprlayer/skills/loose"), "loose");
     write_project_lock(&unjournaled, &[("loose", &["claude"])]);
