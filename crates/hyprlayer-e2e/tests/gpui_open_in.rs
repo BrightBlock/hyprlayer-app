@@ -1167,7 +1167,7 @@ fn gpui_open_in_remote() {
         hold
     };
     let held = hold("slow");
-    let mut shell = remote_shell(&io, &sandbox, &remote, "slow", HOST, ANY_HOST);
+    let mut shell = remote_shell(&io, &sandbox, &remote, "slow", PORTED, ANY_HOST);
     let shown = wait_for_project(&mut shell, &project);
     let (_, d) = shell.wait(SETTLE, |d| opener(&items(d), "zed").is_some());
     let early = items(&d);
@@ -1191,7 +1191,7 @@ fn gpui_open_in_remote() {
         &sandbox,
         alone,
         "slow-none",
-        HOST,
+        PORTED,
         "Host *\n  HostName %h\n",
     );
     let shown = wait_for_project(&mut shell, &project);
