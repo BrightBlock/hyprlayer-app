@@ -139,6 +139,38 @@
         }
       ],
       "step": "a turn end whose send fails, as the Lead can't relaunch for its new rules, waits for its next launch"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "dueWhileDownTold": true,
+            "failedSendTold": true,
+            "held": true,
+            "relaunchFailed": true,
+            "sameLead": true,
+            "secondCameDueWhileDown": true
+          },
+          "guard": "the Lead that takes the next message reads both wakes, once each",
+          "ok": true
+        }
+      ],
+      "step": "a wake whose send fails the same way, and one that comes due while that Lead is down, wait for its next launch"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "holderBusy": true,
+            "relaunchFailed": true,
+            "sameLead": true,
+            "told": true
+          },
+          "guard": "the Lead that takes the next message reads the report, once",
+          "ok": true
+        }
+      ],
+      "step": "a report that the Lead's message was not delivered, whose send fails the same way, waits for its next launch"
     }
   ]
 }
