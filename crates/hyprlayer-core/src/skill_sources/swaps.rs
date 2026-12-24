@@ -352,31 +352,42 @@ impl Swap {
 }
 
 // WHY: a record that doesn't parse still names its id, and only a swap of that id leaves
-// `.<folder>.tmp-<id>` or `.<folder>.old-<id>` beside a link.
-fn recover_paths(id: Uuid, link_dirs: &[PathBuf]) -> BTreeSet<PathBuf> {
+// `.<folder>.tmp-<id>` or `.<folder>.old-<id>` beside a link; if an existing link dir can't be
+// listed, recovery is incomplete and the record stays for the next sweep.
+fn recover_paths(id: Uuid, link_dirs: &[PathBuf]) -> (BTreeSet<PathBuf>, bool) {
     let ends = [format!(".tmp-{id}"), format!(".old-{id}")];
-    link_dirs
-        .iter()
-        .filter_map(|dir| std::fs::read_dir(dir).ok().map(|entries| (dir, entries)))
-        .flat_map(|(dir, entries)| {
-            entries
-                .flatten()
-                .filter_map(|e| {
-                    let name = e.file_name().to_str()?.to_string();
-                    let folder = ends
+    let mut paths = BTreeSet::new();
+    let mut incomplete = false;
+    for dir in link_dirs {
+        match std::fs::read_dir(dir) {
+            Ok(entries) => {
+                for e in entries.flatten() {
+                    let Some(name) = e.file_name().to_str().map(str::to_string) else {
+                        continue;
+                    };
+                    let Some(folder) = ends
                         .iter()
-                        .find_map(|end| name.strip_suffix(end.as_str()))?
-                        .strip_prefix('.')?
-                        .to_string();
-                    crate::skills::is_valid_skill_name(&folder).then(|| dir.join(folder))
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect()
+                        .find_map(|end| name.strip_suffix(end.as_str()))
+                        .and_then(|stem| stem.strip_prefix('.'))
+                    else {
+                        continue;
+                    };
+                    if crate::skills::is_valid_skill_name(folder) {
+                        paths.insert(dir.join(folder));
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) if std::fs::metadata(dir).is_ok_and(|m| !m.is_dir()) => {}
+            Err(_) => incomplete = true,
+        }
+    }
+    (paths, incomplete)
 }
 
-fn recover(id: Uuid, link_dirs: &[PathBuf]) -> Vec<(Swap, PathBuf)> {
-    recover_paths(id, link_dirs)
+fn recover(id: Uuid, link_dirs: &[PathBuf]) -> (Vec<(Swap, PathBuf)>, bool) {
+    let (paths, incomplete) = recover_paths(id, link_dirs);
+    let swaps = paths
         .into_iter()
         .map(|link| {
             let probe = swap(None, Kind::Link, &link, id);
@@ -386,14 +397,17 @@ fn recover(id: Uuid, link_dirs: &[PathBuf]) -> Vec<(Swap, PathBuf)> {
             let kind = if stub_swap { Kind::Link } else { Kind::Copy };
             (swap(None, kind, &link, id), link)
         })
-        .collect()
+        .collect();
+    (swaps, incomplete)
 }
 
-fn recover_links(id: Uuid, link_dirs: &[PathBuf]) -> Vec<(Swap, PathBuf)> {
-    recover_paths(id, link_dirs)
+fn recover_links(id: Uuid, link_dirs: &[PathBuf]) -> (Vec<(Swap, PathBuf)>, bool) {
+    let (paths, incomplete) = recover_paths(id, link_dirs);
+    let swaps = paths
         .into_iter()
         .map(|link| (swap(None, Kind::Link, &link, id), link))
-        .collect()
+        .collect();
+    (swaps, incomplete)
 }
 
 fn parse_link_line(
@@ -424,14 +438,14 @@ fn parse_link_line(
 fn clear_links(
     record: &Path,
     id: Uuid,
-    text: Option<&str>,
+    text: &str,
     link_path: &impl Fn(SkillTarget, &str) -> PathBuf,
     link_dirs: &[PathBuf],
 ) {
     let mut swaps = Vec::new();
     let mut recover_ids = BTreeSet::new();
-    let mut damaged = text.is_none();
-    for line in text.unwrap_or_default().lines().filter(|l| !l.is_empty()) {
+    let mut damaged = false;
+    for line in text.lines().filter(|l| !l.is_empty()) {
         match parse_link_line(line, link_path) {
             Ok(entry) => swaps.push(entry),
             Err(line_id) => {
@@ -445,11 +459,14 @@ fn clear_links(
     if damaged || swaps.is_empty() {
         recover_ids.insert(id);
     }
+    let mut incomplete = false;
     for rid in recover_ids {
-        swaps.extend(recover_links(rid, link_dirs));
+        let (found, partial) = recover_links(rid, link_dirs);
+        incomplete |= partial;
+        swaps.extend(found);
     }
     swaps.iter().for_each(|(swap, link)| swap.clear(link));
-    if !swaps.iter().any(|(swap, _)| swap.left()) {
+    if !incomplete && !swaps.iter().any(|(swap, _)| swap.left()) {
         let _ = std::fs::remove_file(record);
     }
 }
@@ -485,44 +502,44 @@ pub fn sweep(
         if !is(&path, std::fs::Metadata::is_file) {
             continue;
         }
-        let opened = File::options().read(true).write(true).open(&path);
-        if matches!(&opened, Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        let Ok(mut file) = File::options().read(true).write(true).open(&path) else {
+            continue;
+        };
+        if matches!(file.try_lock(), Err(TryLockError::WouldBlock)) {
             continue;
         }
-        #[cfg(windows)]
-        if matches!(&opened, Err(e) if matches!(e.raw_os_error(), Some(32 | 33))) {
-            continue;
-        }
-        let mut file = opened.ok();
-        if file
-            .as_ref()
-            .is_some_and(|f| matches!(f.try_lock(), Err(TryLockError::WouldBlock)))
-        {
-            continue;
-        }
-        let text = file.as_mut().filter(|_| !part).and_then(|f| {
-            let mut bytes = Vec::new();
-            f.read_to_end(&mut bytes)
-                .ok()
-                .map(|_| String::from_utf8_lossy(&bytes).into_owned())
-        });
         if batch {
             if part {
                 let _ = std::fs::remove_file(&path);
             } else {
-                clear_links(&path, id, text.as_deref(), &link_path, link_dirs);
+                let mut bytes = Vec::new();
+                if file.read_to_end(&mut bytes).is_ok() {
+                    let text = String::from_utf8_lossy(&bytes);
+                    clear_links(&path, id, &text, &link_path, link_dirs);
+                }
             }
             continue;
         }
-        let parsed = text.and_then(|text| {
+        let text = if part {
+            None
+        } else {
+            let mut bytes = Vec::new();
+            match file.read_to_end(&mut bytes) {
+                Ok(_) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+                Err(_) => continue,
+            }
+        };
+        let (swaps, incomplete) = match text.and_then(|text| {
             parse(&text).map(|(side, folder, kind)| {
                 let link = link_path(side, folder);
                 vec![(swap(None, kind, &link, id), link)]
             })
-        });
-        let swaps = parsed.unwrap_or_else(|| recover(id, link_dirs));
+        }) {
+            Some(swaps) => (swaps, false),
+            None => recover(id, link_dirs),
+        };
         swaps.iter().for_each(|(swap, link)| swap.clear(link));
-        if !swaps.iter().any(|(swap, _)| swap.left()) {
+        if !incomplete && !swaps.iter().any(|(swap, _)| swap.left()) {
             let _ = std::fs::remove_file(&path);
         }
     }

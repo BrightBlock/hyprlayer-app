@@ -237,23 +237,66 @@ type FileId = (u64, u64);
 #[cfg(windows)]
 type FileId = (u32, u64);
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum PathKey {
-    File(FileId),
-    Absent(PathBuf),
-}
-
 #[derive(Debug, Clone)]
 pub struct Index {
     journal: PathBuf,
     folds: bool,
-    paths: BTreeMap<PathKey, Vec<Tracked>>,
+    groups: Vec<Vec<Tracked>>,
+    by_id: BTreeMap<FileId, usize>,
+    by_absent: BTreeMap<PathBuf, usize>,
+    by_path: BTreeMap<PathBuf, usize>,
     cut_off: BTreeMap<PathBuf, String>,
 }
 
 impl Index {
+    // WHY: an existing entry groups only by its volume file id so an absent spelling whose
+    // Unicode lowercase happens to match (e.g. `K9` vs `k9` on NTFS) stays separate; recording
+    // its path in `by_path` still lets a saved index match after deletion or inode replacement.
+    fn insert(&mut self, path: &Path, tracked: Tracked) {
+        let id = file_id(path, false);
+        let absent = absent_key(path, self.folds);
+        let group = match id {
+            Some(id) => {
+                let group = *self.by_id.entry(id).or_insert_with(|| {
+                    let next = self.groups.len();
+                    self.groups.push(Vec::new());
+                    next
+                });
+                self.by_path.insert(absent, group);
+                if let Some(key) = canonical_file_key(path, self.folds) {
+                    self.by_path.insert(key, group);
+                }
+                group
+            }
+            None => *self.by_absent.entry(absent).or_insert_with(|| {
+                let next = self.groups.len();
+                self.groups.push(Vec::new());
+                next
+            }),
+        };
+        self.groups[group].push(tracked);
+    }
+
     fn at(&self, link: &Path) -> Option<&Vec<Tracked>> {
-        self.paths.get(&path_key(link, self.folds))
+        let group = match file_id(link, false) {
+            Some(id) => self
+                .by_id
+                .get(&id)
+                .copied()
+                .or_else(|| self.by_path.get(&absent_key(link, self.folds)).copied())
+                .or_else(|| {
+                    canonical_file_key(link, self.folds)
+                        .and_then(|key| self.by_path.get(&key).copied())
+                }),
+            None => {
+                let key = absent_key(link, self.folds);
+                self.by_path
+                    .get(&key)
+                    .or_else(|| self.by_absent.get(&key))
+                    .copied()
+            }
+        }?;
+        self.groups.get(group)
     }
 
     fn spelled(&self, link: &Path) -> PathBuf {
@@ -288,10 +331,10 @@ pub fn find(checkout: &Path) -> Vec<Stub> {
     };
     let folds = index.folds;
     index
-        .paths
-        .into_values()
+        .groups
+        .into_iter()
         .filter_map(|entries| {
-            let e = &entries[0];
+            let e = entries.first()?;
             let (folder, target) = e.matched_target(&layout, folds)?;
             (crate::skills::is_valid_skill_name(&e.folder)
                 && crate::skills::is_valid_skill_name(&folder)
@@ -337,8 +380,15 @@ fn has_stubs(layout: &Layout) -> bool {
                     crate::skills::is_valid_skill_name(folder)
                         && (e.file_name() == folder || {
                             let link = layout.link_path(side, folder);
-                            file_id(&path, false)
-                                .is_some_and(|id| file_id(&link, false) == Some(id))
+                            match (file_id(&path, false), file_id(&link, false)) {
+                                (Some(a), Some(b)) => a == b,
+                                (None, None) => {
+                                    let folds = layout.checkout().is_some_and(folds_case);
+                                    link.exists()
+                                        && absent_key(&path, folds) == absent_key(&link, folds)
+                                }
+                                _ => false,
+                            }
                         })
                 })
             })
@@ -376,6 +426,7 @@ fn lowercase(path: &Path) -> PathBuf {
     path.to_string_lossy().to_lowercase().into()
 }
 
+// WHY: some network volumes report inode 0 for every entry, which would alias unrelated files.
 #[cfg(unix)]
 fn file_id(path: &Path, follow: bool) -> Option<FileId> {
     use std::os::unix::fs::MetadataExt;
@@ -384,9 +435,10 @@ fn file_id(path: &Path, follow: bool) -> Option<FileId> {
     } else {
         std::fs::symlink_metadata(path).ok()?
     };
-    Some((meta.dev(), meta.ino()))
+    (meta.ino() != 0).then_some((meta.dev(), meta.ino()))
 }
 
+// WHY: some network volumes report file index 0 for every entry, which would alias unrelated files.
 #[cfg(windows)]
 fn file_id(path: &Path, follow: bool) -> Option<FileId> {
     use std::os::windows::fs::OpenOptionsExt;
@@ -411,12 +463,20 @@ fn file_id(path: &Path, follow: bool) -> Option<FileId> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the handle stays open for the call and `info` is a valid out pointer.
     let read = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
-    (read != 0).then_some((
-        info.dwVolumeSerialNumber,
-        ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64,
-    ))
+    let index = ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64;
+    (read != 0 && index != 0).then_some((info.dwVolumeSerialNumber, index))
 }
 
+fn folded(real: &Path, rest: &Path, folds: bool) -> PathBuf {
+    match folds {
+        false => real.join(rest),
+        true if cfg!(target_os = "linux") => lowercase(&real.join(rest)),
+        true => PathBuf::from(real.to_string_lossy().to_ascii_lowercase()).join(lowercase(rest)),
+    }
+}
+
+// WHY: Restore makes a deleted link dir again between two lookups, so the path key resolves from
+// the nearest existing ancestor rather than depending on the link dir existing.
 fn absent_key(path: &Path, folds: bool) -> PathBuf {
     let Some((real, rest)) = path
         .ancestors()
@@ -425,20 +485,16 @@ fn absent_key(path: &Path, folds: bool) -> PathBuf {
     else {
         return path.to_path_buf();
     };
-    match folds {
-        false => real.join(rest),
-        true if cfg!(target_os = "linux") => lowercase(&real.join(rest)),
-        true => PathBuf::from(real.to_string_lossy().to_ascii_lowercase()).join(lowercase(rest)),
-    }
+    folded(&real, rest, folds)
 }
 
-// WHY: Restore makes a deleted link dir again between two lookups, so an absent link's key can't
-// depend on the dir existing; existing entries ask the volume directly so any alias shares one key.
-fn path_key(path: &Path, folds: bool) -> PathKey {
-    match file_id(path, false) {
-        Some(id) => PathKey::File(id),
-        None => PathKey::Absent(absent_key(path, folds)),
+fn canonical_file_key(path: &Path, folds: bool) -> Option<PathBuf> {
+    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+        return None;
     }
+    let real = std::fs::canonicalize(path).ok()?;
+    let (parent, name) = (real.parent()?, real.file_name()?);
+    Some(folded(parent, Path::new(name), folds))
 }
 
 struct FolderTarget {
@@ -594,7 +650,10 @@ fn index(checkout: &Path, layout: &Layout) -> Result<Option<Index>, ()> {
     let mut found = Index {
         journal: repo.path().join(super::layout::LINK_JOURNAL),
         folds,
-        paths: BTreeMap::new(),
+        groups: Vec::new(),
+        by_id: BTreeMap::new(),
+        by_absent: BTreeMap::new(),
+        by_path: BTreeMap::new(),
         cut_off: BTreeMap::new(),
     };
     for e in git_index.iter() {
@@ -656,14 +715,9 @@ fn index(checkout: &Path, layout: &Layout) -> Result<Option<Index>, ()> {
             .flatten()
             .filter(|b| b.size() as u64 <= MAX_LINK_TEXT)
             .map(|b| b.content().to_vec());
-        found
-            .paths
-            .entry(path_key(
-                &checkout.join(canonical_parent).join(folder),
-                folds,
-            ))
-            .or_default()
-            .push(Tracked {
+        found.insert(
+            &checkout.join(canonical_parent).join(folder),
+            Tracked {
                 rel: rel.to_string(),
                 link,
                 folder: folder.to_string(),
@@ -672,7 +726,8 @@ fn index(checkout: &Path, layout: &Layout) -> Result<Option<Index>, ()> {
                 mode: e.mode,
                 flag,
                 blob,
-            });
+            },
+        );
     }
     Ok(Some(found))
 }
