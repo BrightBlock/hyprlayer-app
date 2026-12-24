@@ -30,6 +30,25 @@ fn write(path: &Path, text: &str) {
     std::fs::write(path, text).expect("write the fixture");
 }
 
+// WHY: ssh refuses an included file that another account may write, as a host's folders can allow.
+fn only_ours(file: &Path) {
+    let mut command = if cfg!(windows) {
+        let user = std::env::var("USERNAME").expect("USERNAME");
+        let mut icacls = Command::new("icacls");
+        icacls
+            .arg(file)
+            .args(["/inheritance:r", "/grant:r", &format!("{user}:F")])
+            .args(["*S-1-5-18:F", "*S-1-5-32-544:F"]);
+        icacls
+    } else {
+        let mut chmod = Command::new("chmod");
+        chmod.arg("600").arg(file);
+        chmod
+    };
+    let output = command.output().expect("change the file's permissions");
+    assert!(output.status.success(), "{command:?}: {output:?}");
+}
+
 fn stub(bin: &Path, name: &str, launched: &Path) -> PathBuf {
     let path = bin.join(name);
     write(
@@ -1034,10 +1053,9 @@ fn gpui_open_in_remote() {
         &["zed", "copy-path"][..],
     );
     let included = sandbox.root.join("ssh-include");
-    write(
-        &included.join("config.d/box.conf"),
-        "Host buildbox.test\n  HostName real.test\n",
-    );
+    let own_block = included.join("config.d/box.conf");
+    write(&own_block, "Host buildbox.test\n  HostName real.test\n");
+    only_ours(&own_block);
     let include = |pattern: &str| format!("Include \"{}/{pattern}\"\n", included.display());
     for (name, destination, config, ids, guard) in [
         (
