@@ -899,7 +899,7 @@ fn pty_readiness(rt: &HyprlayerRuntime, terminal_id: &str) -> Readiness {
 
 /// A Lead that could not take a child's notice gets it at its next relaunch, or the Lead that
 /// takes over from it does, even when a person stopped or archived it. Any other spawner loses it.
-async fn keep_notice(rt: &HyprlayerRuntime, session_id: &str, text: &str, why: &CoreError) {
+async fn keep_notice(rt: &HyprlayerRuntime, session_id: &str, text: &str, why: &CoreError) -> bool {
     let (db, id) = (rt.db.clone(), session_id.to_string());
     let kept = blocking(move || Ok(db.get_session(&id)?.is_some_and(|s| s.lead)))
         .await
@@ -907,11 +907,13 @@ async fn keep_notice(rt: &HyprlayerRuntime, session_id: &str, text: &str, why: &
             tracing::warn!("session {session_id}: its row is unreadable: {e}");
             false
         });
-    if !kept {
-        return tracing::warn!("a child's notice was dropped: session {session_id}: {why}");
+    if kept {
+        tracing::warn!("a child's notice waits for session {session_id} to relaunch: {why}");
+        held::keep_for_relaunch(rt, session_id, text, author()).await;
+    } else {
+        tracing::warn!("a child's notice was dropped: session {session_id}: {why}");
     }
-    tracing::warn!("a child's notice waits for session {session_id} to relaunch: {why}");
-    held::keep_for_relaunch(rt, session_id, text, author()).await;
+    kept
 }
 
 pub(crate) fn author() -> ClientRef {
@@ -1245,9 +1247,6 @@ impl Waiter {
                         self.dropped(STALE);
                         return true;
                     }
-                    if !self.claimed(&rt) {
-                        return true;
-                    }
                     let ctx = SendContext {
                         base_rev: None,
                         author: Some(author()),
@@ -1258,8 +1257,9 @@ impl Waiter {
                         .sessions()
                         .send(session_id, text, &[], None, None, ctx)
                         .await;
-                    if let Err(e) = &sent {
-                        self.keep_or_drop(&rt, session_id, text, e).await;
+                    match &sent {
+                        Ok(()) => self.told(&rt),
+                        Err(e) => self.keep_or_drop(&rt, session_id, text, e).await,
                     }
                     self.relayed(&rt, relayed, sent.is_ok()).await;
                     return true;
@@ -1360,6 +1360,13 @@ impl Waiter {
         claimed
     }
 
+    // WHY: told only once sent or kept, or a failed send would find the notice already heard.
+    fn told(&self, rt: &HyprlayerRuntime) {
+        if let Some(guard) = &self.notice_guard {
+            guard.told(rt);
+        }
+    }
+
     /// Records the ask this notice relays before it is sent, so an answer racing the send is seen.
     fn relaying(&self, rt: &HyprlayerRuntime) -> Option<RelayedAsk> {
         let ask = self.notice_guard.as_ref()?.relayed_ask(rt)?;
@@ -1398,9 +1405,9 @@ impl Waiter {
     }
 
     async fn keep_or_drop(&self, rt: &HyprlayerRuntime, to: &str, text: &str, why: &CoreError) {
-        match self.is_stale().await {
-            true => self.dropped(format_args!("not sent: {why}")),
-            false => keep_notice(rt, to, text, why).await,
+        match !self.is_stale().await && keep_notice(rt, to, text, why).await {
+            true => self.told(rt),
+            false => self.dropped(format_args!("not sent: {why}")),
         }
     }
 
