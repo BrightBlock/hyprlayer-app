@@ -517,7 +517,7 @@ Relay ==
      IN
      /\ bus' = Tail(bus)
      /\ inTurn' = CASE ev[1] = "echo" -> TRUE
-                   [] ev[1] = "text" /\ nextTurn -> TRUE
+                   [] ev[1] = "text" -> TRUE   \* open_unprompted_turn
                    [] ev[1] = "turnDone" -> FALSE
                    [] OTHER -> inTurn
      /\ nextTurn' = CASE ev[1] = "echo" /\ inTurn -> TRUE

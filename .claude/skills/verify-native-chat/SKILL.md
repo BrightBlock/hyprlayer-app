@@ -824,7 +824,7 @@ ask, or what reports the server's death.
 | `SseDrop` | `spawn_sse` (reconnects after a gap; OpenCode starts the new stream with `server.connected`), or the filter task's receiver lagging (`RecvError::Lagged`) |
 | `DriverRead` | the filter task → `Core::take`: a session's own events and, of the subagent sessions under it (`session.created` with a `parentID` in the family), only their asks and run ends; `inbox.delivered` → `delivered` (the held echo; opens a turn), `inbox.cancelled` → `cancelled` (a held one handed back; the last echoed one of a turn nothing of ran ends it), `execution.started` → `started` (a stop asked mid-start is sent again), `execution.succeeded/failed/interrupted` → `execution_end` (drops the run's asks; steers parked messages again once, withdraws them the second time; ends the turn, or owes its end until the withdrawals come back); an ask id once closed never opens again (`closed` in the model, the asks map plus the read-back's listing in the code) |
 | `Resync` | the filter task on `server.connected` or `Lagged` → `read_back` (`GET /session/:id/inbox`, `/session/active`, `/session/:id/message?limit=50&order=desc`, and each family session's `/permission` and `/form`) → `Core::resync`: a message gone from the inbox was delivered if its user message is stored, else cancelled; stored assistant content not yet shown is replayed (`Translator::replay`); a run no longer active ends as the newest `idle` message says; asks listed and held are reconciled. The model reads OpenCode's state in one step after the reconnect; the ends queued behind a busy read-back are skipped (`older`) |
-| `Relay` | as `SessionTurns`, plus `author_for`'s `next_turn`; OpenCode's permission actions (`read`, `shell`) never equal a normalized tool name (`normalize_tool`, translate.rs), so no tool result decides a card |
+| `Relay` | as `SessionTurns`, plus `author_for`'s `next_turn` and `opens_turn` (text opens a turn whether or not a message was parked); OpenCode's permission actions (`read`, `shell`) never equal a normalized tool name (`normalize_tool`, translate.rs), so no tool result decides a card |
 | `RelayResend` | as `SessionTurns` (OpenCode's `send_user_turn` never fails) |
 
 `RestartWake.tla`:
@@ -901,7 +901,8 @@ attachment together).
   the untold ones; `toldSet` picks at Init which agent messages have a sender
   to tell. Left out: a second resend (bounded by two processes), and the
   restart sweep.
-- Left out of `SessionTurns`: relay lag (since #521 `spawn_relay` drains the
+- Left out of `SessionTurns`: turns claude starts itself when a background task lands
+  (`ChildTurnEnds.tla` in verify-child-notices has them), relay lag (since #521 `spawn_relay` drains the
   broadcast into an unbounded buffer, so it lags only if that reader falls
   `EVENT_CHANNEL_CAP` behind; the model's relay never lags), subagent asks,
   another desktop and its holds, questions as their own kind,
