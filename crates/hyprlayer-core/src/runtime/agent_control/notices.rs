@@ -2,9 +2,10 @@
 //! is no agent hop, and a grandchild reaches the Lead only through its own parent.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use hyprlayer_models::session::{Question, QuestionAnswers};
+use hyprlayer_models::session::{Question, QuestionAnswers, Session};
 use hyprlayer_models::{
     AgentCaller, AgentSignal, GoalStatus, PendingPrompt, PtyAgentState, RuntimeEvent, SessionState,
 };
@@ -38,8 +39,12 @@ struct Told {
 }
 
 impl Told {
-    fn reached(&self, turn: ChildTurn) -> bool {
-        self.live_waits > 0 || self.newest.is_some_and(|told| told.covers(turn))
+    fn reached(&self, turn: ChildTurn) -> Option<Unsent> {
+        match self.newest.is_some_and(|told| told.covers(turn)) {
+            _ if self.live_waits > 0 => Some(Unsent::SpawnerWaits),
+            true => Some(Unsent::SpawnerKnows),
+            false => None,
+        }
     }
 
     fn tell(&mut self, turn: ChildTurn) {
@@ -48,6 +53,39 @@ impl Told {
 
     fn spent(&self, line_open: bool) -> bool {
         self.live_waits == 0 && (self.newest.is_none() || (self.gone && !line_open))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Unsent {
+    StartUnseen,
+    CutBySpawner,
+    FollowupDue,
+    FollowupSent,
+    LaterTurnEnded,
+    SpawnerWaits,
+    SpawnerKnows,
+    GoalRunning,
+    TasksOpen(usize),
+    AskEndTold,
+    NothingRan,
+}
+
+impl fmt::Display for Unsent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Unsent::StartUnseen => f.write_str("its start was never seen"),
+            Unsent::CutBySpawner => f.write_str("its spawner cut it"),
+            Unsent::FollowupDue => f.write_str("held until its follow-up is sent or given up"),
+            Unsent::FollowupSent => f.write_str("its follow-up was sent"),
+            Unsent::LaterTurnEnded => f.write_str("a later turn ended while it was held"),
+            Unsent::SpawnerWaits => f.write_str("its spawner is waiting on it"),
+            Unsent::SpawnerKnows => f.write_str("its spawner already has it"),
+            Unsent::GoalRunning => f.write_str("its goal is still running"),
+            Unsent::TasksOpen(open) => write!(f, "{open} background task(s) still open"),
+            Unsent::AskEndTold => f.write_str("the end of its ask was already told"),
+            Unsent::NothingRan => f.write_str("nothing ran in it"),
+        }
     }
 }
 
@@ -127,6 +165,7 @@ pub(crate) struct ChildNotices {
 }
 
 type HeldEnd = (f64, f64);
+type TurnEnd = Result<HeldEnd, Unsent>;
 
 // WHY: ship's `/describe_pr` and codex's phase two are a second turn the server sends, so the
 // first turn's end is no report. Turns are told apart by order, never by their ms stamps.
@@ -331,24 +370,29 @@ impl ChildNotices {
         locked(&self.continued).contains_key(child)
     }
 
-    fn hold_turn_end(&self, child: &str, end: Option<HeldEnd>) -> Option<HeldEnd> {
+    fn hold_turn_end(&self, child: &str, end: TurnEnd) -> (TurnEnd, Option<HeldEnd>) {
         let mut continued = locked(&self.continued);
         let Some(c) = continued.get_mut(child) else {
-            return end;
+            return (end, None);
         };
         match c.first {
             FirstEnd::Unseen => {
-                c.first = FirstEnd::Seen(end.filter(|_| !c.sent));
-                return None;
+                c.first = FirstEnd::Seen(end.ok().filter(|_| !c.sent));
+                let why = match c.sent {
+                    true => Unsent::FollowupSent,
+                    false => Unsent::FollowupDue,
+                };
+                (end.and(Err(why)), None)
             }
             _ if c.sent => {
                 continued.remove(child);
+                (end, None)
             }
             FirstEnd::Seen(held) | FirstEnd::Passed(held) => {
-                c.first = FirstEnd::Passed(held.filter(|_| end.is_none()));
+                c.first = FirstEnd::Passed(held.filter(|_| end.is_err()));
+                (end, held.filter(|_| end.is_ok()))
             }
         }
-        end
     }
 
     // WHY: a sent follow-up's turn opens only when the harness echoes it, so the child reads as
@@ -374,20 +418,17 @@ impl ChildNotices {
     fn settle_followup(&self, child: &str, sent: bool) -> Option<HeldEnd> {
         let mut continued = locked(&self.continued);
         let first = continued.get(child).filter(|c| !c.sent)?.first;
-        let first = match (first, sent) {
-            (FirstEnd::Unseen, true) => FirstEnd::Unseen,
-            (FirstEnd::Seen(_), true) => FirstEnd::Seen(None),
-            (FirstEnd::Unseen, false) => {
-                continued.remove(child);
-                return None;
-            }
-            (FirstEnd::Seen(held) | FirstEnd::Passed(held), _) => {
-                continued.remove(child);
-                return held.filter(|_| !sent);
-            }
+        let (owed, held) = match (first, sent) {
+            (FirstEnd::Unseen, true) => (Some(FirstEnd::Unseen), None),
+            (FirstEnd::Seen(held), true) => (Some(FirstEnd::Seen(None)), held),
+            (FirstEnd::Unseen, false) => (None, None),
+            (FirstEnd::Seen(held) | FirstEnd::Passed(held), _) => (None, held),
         };
-        continued.insert(child.to_string(), Continued { sent, first });
-        None
+        match owed {
+            Some(first) => continued.insert(child.to_string(), Continued { sent, first }),
+            None => continued.remove(child),
+        };
+        held
     }
 
     fn unread_settle(&self, ask: &RelayedAsk) -> bool {
@@ -422,9 +463,13 @@ impl ChildNotices {
     }
 
     pub(crate) fn awaited(&self, child: &str, hearer: &str, turn: ChildTurn) -> bool {
+        self.heard(child, hearer, turn).is_some()
+    }
+
+    fn heard(&self, child: &str, hearer: &str, turn: ChildTurn) -> Option<Unsent> {
         self.lock()
             .get(&(child.to_string(), hearer.to_string()))
-            .is_some_and(|told| told.reached(turn))
+            .and_then(|told| told.reached(turn))
     }
 
     fn tell_turn(&self, child: &str, hearer: &str, turn: ChildTurn) -> bool {
@@ -432,7 +477,7 @@ impl ChildNotices {
         let told = waits
             .entry((child.to_string(), hearer.to_string()))
             .or_default();
-        if told.reached(turn) {
+        if told.reached(turn).is_some() {
             return false;
         }
         told.tell(turn);
@@ -558,6 +603,26 @@ impl NoticeGuard {
         }
     }
 
+    pub(crate) fn log_dropped(&self, hearer: &str, why: impl fmt::Display) {
+        match self {
+            NoticeGuard::SessionIdle {
+                session_id, turn, ..
+            } => tracing::info!(
+                "session {session_id}: turn {turn} ended, its notice to {hearer} was dropped: {why}"
+            ),
+            NoticeGuard::AskSettled {
+                ask:
+                    RelayedAsk::Session {
+                        session_id,
+                        request_id,
+                    },
+            } => tracing::info!(
+                "session {session_id}: ask {request_id} ended, its notice to {hearer} was dropped: {why}"
+            ),
+            guard => tracing::debug!("dropping a notice to {hearer}: {why}: {guard:?}"),
+        }
+    }
+
     /// The ask an ask notice relays: one read back from its text is the terminal's current ask.
     pub(crate) fn relayed_ask(&self, rt: &HyprlayerRuntime) -> Option<RelayedAsk> {
         match self {
@@ -658,7 +723,7 @@ pub(crate) fn spawn_worker(
                     }
                     on_event(&rt, &notices, &mut children, event).await
                 }
-                Err(RecvError::Lagged(_)) => resync(&rt, &mut children).await,
+                Err(RecvError::Lagged(missed)) => resync(&rt, &mut children, missed).await,
                 Err(RecvError::Closed) => return,
             }
         }
@@ -729,12 +794,26 @@ async fn on_event(
             // A revision that closed no turn after the worker lost the close (a lag) is no
             // turn end: resync lets a missed one go.
             let halted = rt.child_notices.take_halt(&session_id, closed_turn);
-            let told = closed_turn.map(|turn| {
-                let end = (ended && !halted).then_some((at, turn));
-                notices.hold_turn_end(&session_id, end)
-            });
-            if let Some((at, turn)) = told.flatten() {
-                notice_turn_end(rt, notices, &session_id, at, turn).await;
+            let Some(turn) = closed_turn else {
+                if ended && has_spawner(rt, &session_id).await {
+                    tracing::info!(
+                        "session {session_id}: went idle at {at}, no notice: no turn closed"
+                    );
+                }
+                return;
+            };
+            let end = match (halted, ended) {
+                (true, _) => Err(Unsent::CutBySpawner),
+                (false, false) => Err(Unsent::StartUnseen),
+                (false, true) => Ok((at, turn)),
+            };
+            let (end, passed) = notices.hold_turn_end(&session_id, end);
+            if let Some((_, first)) = passed {
+                log_unsent(rt, &session_id, first, Unsent::LaterTurnEnded).await;
+            }
+            match end {
+                Ok((at, turn)) => notice_turn_end(rt, notices, &session_id, at, turn).await,
+                Err(why) => log_unsent(rt, &session_id, turn, why).await,
             }
         }
         _ => {}
@@ -752,7 +831,7 @@ fn relay_child(event: &RuntimeEvent) -> Option<&str> {
 }
 
 /// After a lag: a child left asking gets its unnoticed asks; turn ends missed are let go.
-async fn resync(rt: &HyprlayerRuntime, children: &mut HashMap<String, Child>) {
+async fn resync(rt: &HyprlayerRuntime, children: &mut HashMap<String, Child>, missed: u64) {
     for child in rt.child_notices.relayed_children() {
         settle_relays(rt, &child).await;
     }
@@ -760,6 +839,9 @@ async fn resync(rt: &HyprlayerRuntime, children: &mut HashMap<String, Child>) {
     let Ok(active) = rt.sessions().list_active().await else {
         return;
     };
+    if active.iter().any(|a| spawned(rt, &a.session)) {
+        tracing::warn!("child notices: {missed} events missed; a turn end among them is not told");
+    }
     let live: HashSet<String> = active.into_iter().map(|a| a.session.id).collect();
     children.retain(|id, _| live.contains(id));
     rt.child_notices.keep_children(|child| {
@@ -806,8 +888,24 @@ async fn notice_asks(rt: &HyprlayerRuntime, children: &mut HashMap<String, Child
 
 pub(crate) async fn followup_settled(rt: &HyprlayerRuntime, child: &str, sent: bool) {
     let notices = &rt.child_notices;
-    if let Some((at, turn)) = notices.settle_followup(child, sent) {
-        notice_turn_end(rt, notices, child, at, turn).await;
+    match notices.settle_followup(child, sent) {
+        Some((at, turn)) if !sent => notice_turn_end(rt, notices, child, at, turn).await,
+        Some((_, turn)) => log_unsent(rt, child, turn, Unsent::FollowupSent).await,
+        None => {}
+    }
+}
+
+fn spawned(rt: &HyprlayerRuntime, session: &Session) -> bool {
+    session.spawn_parent().is_some() || rt.agent_links.get(&session.id).is_some()
+}
+
+async fn has_spawner(rt: &HyprlayerRuntime, id: &str) -> bool {
+    matches!(rt.sessions().get(id).await, Ok(Some(session)) if spawned(rt, &session))
+}
+
+async fn log_unsent(rt: &HyprlayerRuntime, id: &str, turn: f64, why: Unsent) {
+    if has_spawner(rt, id).await {
+        tracing::info!("session {id}: turn {turn} ended, no notice: {why}");
     }
 }
 
@@ -822,8 +920,34 @@ async fn notice_turn_end(
     let Some((spawner, project, label)) = session_spawner(rt, id).await else {
         return;
     };
-    if notices.awaited(id, spawner.id(), ChildTurn::Opened(turn)) {
-        return;
+    let (body, guard) = match turn_report(rt, notices, id, &spawner, at, turn).await {
+        Ok(report) => report,
+        Err(why) => return tracing::info!("session {id}: turn {turn} ended, no notice: {why}"),
+    };
+    let text = notice(&label, "session", id, &body);
+    tracing::info!(
+        "session {id}: turn {turn} ended, notice raised for {}",
+        spawner.id()
+    );
+    rt.agent_control().notify_spawner_guarded(
+        spawner,
+        project,
+        text,
+        Some(guard),
+        Some(notices.line_up(id)),
+    );
+}
+
+async fn turn_report(
+    rt: &HyprlayerRuntime,
+    notices: &ChildNotices,
+    id: &str,
+    spawner: &AgentCaller,
+    at: f64,
+    turn: f64,
+) -> Result<(String, NoticeGuard), Unsent> {
+    if let Some(why) = notices.heard(id, spawner.id(), ChildTurn::Opened(turn)) {
+        return Err(why);
     }
     let sessions = rt.sessions();
     let goal_running = matches!(sessions.get(id).await, Ok(Some(s)) if s.goal.as_ref().is_some_and(|g| g.status == GoalStatus::Running));
@@ -831,10 +955,14 @@ async fn notice_turn_end(
         tracing::warn!("session {id}: its turn is unreadable: {e}");
         Vec::new()
     });
-    if goal_running || !open_background_tasks(&log).is_empty() {
-        return;
+    if goal_running {
+        return Err(Unsent::GoalRunning);
     }
-    let (body, guard) = match cut_asks(&log, at) {
+    let open = open_background_tasks(&log).len();
+    if open > 0 {
+        return Err(Unsent::TasksOpen(open));
+    }
+    match cut_asks(&log, at) {
         // on_child_event settled this event's relays first: a relayed ask's end is told there.
         Some((outcome, asks)) => {
             let asks: Vec<RelayedAsk> = asks
@@ -845,31 +973,24 @@ async fn notice_turn_end(
                 })
                 .collect();
             if !notices.claim_ends(&asks) {
-                return;
+                return Err(Unsent::AskEndTold);
             }
             let ask = asks[0].clone();
-            (outcome.body().to_string(), NoticeGuard::AskSettled { ask })
+            Ok((outcome.body().to_string(), NoticeGuard::AskSettled { ask }))
         }
-        None => match ended_turn(&log, at) {
-            Some(reply) => (
-                turn_end(reply),
-                NoticeGuard::SessionIdle {
-                    session_id: id.to_string(),
-                    spawner_id: spawner.id().to_string(),
-                    turn,
-                },
-            ),
-            None => return,
-        },
-    };
-    let text = notice(&label, "session", id, &body);
-    rt.agent_control().notify_spawner_guarded(
-        spawner,
-        project,
-        text,
-        Some(guard),
-        Some(notices.line_up(id)),
-    );
+        None => ended_turn(&log, at)
+            .map(|reply| {
+                (
+                    turn_end(reply),
+                    NoticeGuard::SessionIdle {
+                        session_id: id.to_string(),
+                        spawner_id: spawner.id().to_string(),
+                        turn,
+                    },
+                )
+            })
+            .ok_or(Unsent::NothingRan),
+    }
 }
 
 /// How an ask stands in its session's log.
@@ -1012,6 +1133,7 @@ async fn session_spawner(rt: &HyprlayerRuntime, id: &str) -> Option<(AgentCaller
         .workstreams()
         .find(&session.workstream_id)
         .await
+        .inspect_err(|e| tracing::warn!("session {id}: its spawner can't be told of it: {e}"))
         .ok()?
         .project_path;
     Some((spawner, project, session_label(&session)))
