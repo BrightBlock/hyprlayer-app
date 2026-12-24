@@ -251,6 +251,51 @@ fn verbatim(path: &Path) -> PathBuf {
     }
 }
 
+const DRIVE_CWDS: [(&str, char); 8] = [
+    ("=M:", 'M'),
+    ("=N:", 'N'),
+    ("=O:", 'O'),
+    ("=P:", 'P'),
+    ("=V:", 'V'),
+    ("=W:", 'W'),
+    ("=Y:", 'Y'),
+    ("=Z:", 'Z'),
+];
+
+// WHY: a bare `X:` names the process's current folder on X:, which Windows keeps in a `=X:` variable.
+struct SubstDrive(Option<char>);
+
+impl SubstDrive {
+    fn map(sandbox: &mut Sandbox) -> Self {
+        Self(cfg!(windows).then(|| {
+            std::fs::create_dir_all(sandbox.root.join("drive-cwd")).unwrap();
+            let (key, letter) = DRIVE_CWDS
+                .into_iter()
+                .find(|(_, letter)| {
+                    !Path::new(&format!("{letter}:\\")).exists()
+                        && std::process::Command::new("subst")
+                            .arg(format!("{letter}:"))
+                            .arg(&sandbox.root)
+                            .status()
+                            .is_ok_and(|status| status.success())
+                })
+                .expect("a free drive letter to subst");
+            sandbox.set_env(key, format!(r"{letter}:\drive-cwd"));
+            letter
+        }))
+    }
+}
+
+impl Drop for SubstDrive {
+    fn drop(&mut self) {
+        if let Some(letter) = self.0 {
+            let _ = std::process::Command::new("subst")
+                .args([format!("{letter}:"), "/D".into()])
+                .status();
+        }
+    }
+}
+
 fn is_current(sizes: &HashMap<PathBuf, u64>, path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| sizes.get(path) == Some(&m.len()))
 }
@@ -312,7 +357,8 @@ impl<'a> Rescan<'a> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn doc_round_trip() {
-    let sandbox = Sandbox::new();
+    let mut sandbox = Sandbox::new();
+    let drive = SubstDrive::map(&mut sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let mut j = Journey::new("doc_round_trip", &sandbox);
     let server = Server::start(&sandbox).await;
@@ -1656,12 +1702,15 @@ async fn doc_round_trip() {
         ("under-dots", "{}"),
         ("dots", "{}"),
         ("verbatim", "{}"),
+        ("nt-prefix", r"\??\{}"),
+        ("drive-relative", "{}"),
     ]
     .into_iter()
     .map(|(name, form)| {
         let root = match name {
             "under-dots" => sandbox.root.join("par..").join("under-dots-thoughts"),
             "dots" => sandbox.root.join("dots-thoughts.."),
+            "drive-relative" if drive.0.is_some() => sandbox.root.join("drive-cwd"),
             _ => sandbox.root.join(format!("{name}-thoughts")),
         };
         for dir in ["repos", "global/shared"] {
@@ -1683,6 +1732,7 @@ async fn doc_round_trip() {
                 .replacen("{}", &root.parent().unwrap().display().to_string(), 1)
                 .replacen("{}", &root.file_name().unwrap().to_string_lossy(), 1),
             (true, "verbatim") => verbatim(&root).display().to_string(),
+            (true, "drive-relative") => format!("{}:", drive.0.expect("a subst drive")),
             (true, _) => form.replace("{}", &shown),
         };
         (name, root, PathBuf::from(spelled))
@@ -1730,7 +1780,7 @@ async fn doc_round_trip() {
     )
     .unwrap();
     let rescanned = eventually(Duration::from_secs(20), || async {
-        sandbox.server_log()[logged..].contains("across 10 roots")
+        sandbox.server_log()[logged..].contains("across 12 roots")
     })
     .await;
     assert!(rescanned, "the spelled roots were not scanned");

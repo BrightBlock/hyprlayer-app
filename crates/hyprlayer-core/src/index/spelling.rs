@@ -381,9 +381,20 @@ fn parts(given: &str) -> Vec<&str> {
 #[cfg(windows)]
 fn unprefixed(given: &str) -> &str {
     match parts(given).as_slice() {
-        ["", "", "?" | ".", ..] => given.get(4..).unwrap_or(""),
+        ["", "", "?" | ".", ..] | ["", "??", ..] => given.get(4..).unwrap_or(""),
         _ => given,
     }
+}
+
+// WHY: Windows passes a `\\?\` or `\??\` path to the volume as it is, so only those read names unchanged.
+#[cfg(windows)]
+pub(super) fn is_verbatim(given: &str) -> bool {
+    given.starts_with(r"\\?\") || given.starts_with(r"\??\")
+}
+
+#[cfg(not(windows))]
+pub(super) fn is_verbatim(_given: &str) -> bool {
+    false
 }
 
 // WHY: Windows drops a trailing space from a path's last name unless the path is verbatim, and fails past MAX_PATH;
@@ -406,25 +417,28 @@ pub(super) fn lookup_form(path: &Path) -> std::borrow::Cow<'_, Path> {
 // (GetFullPathNameW, as a folder) so they match what a plain path to them opens.
 #[cfg(windows)]
 pub(super) fn walk_form(path: &Path) -> std::borrow::Cow<'_, Path> {
-    let Some(given) = path.to_str().filter(|given| !given.starts_with(r"\\?\")) else {
+    let Some(given) = path.to_str().filter(|given| !is_verbatim(given)) else {
         return path.into();
     };
-    let verbatim = std::path::absolute(format!("{given}\\"))
-        .ok()
-        .and_then(|full| {
-            let full = full.to_str()?.trim_end_matches('\\').to_string();
-            let rest = full
-                .strip_prefix(r"\\?\")
-                .or_else(|| full.strip_prefix(r"\\.\"))
-                .map(str::to_string)
-                .or_else(|| full.strip_prefix(r"\\").map(|unc| format!(r"UNC\{unc}")))
-                .unwrap_or_else(|| full.clone());
-            let drive = rest.len() >= 2 && rest.as_bytes()[1] == b':';
-            (drive || rest.starts_with(r"UNC\")).then(|| match rest.len() {
-                2 => format!(r"\\?\{rest}\"),
-                _ => format!(r"\\?\{rest}"),
-            })
-        });
+    // WHY: a bare `X:` names the current folder on X:, which a separator after it would turn into the drive's root.
+    let folder = match given.ends_with(':') {
+        true => given.to_string(),
+        false => format!("{given}\\"),
+    };
+    let verbatim = std::path::absolute(folder).ok().and_then(|full| {
+        let full = full.to_str()?.trim_end_matches('\\').to_string();
+        let rest = full
+            .strip_prefix(r"\\?\")
+            .or_else(|| full.strip_prefix(r"\\.\"))
+            .map(str::to_string)
+            .or_else(|| full.strip_prefix(r"\\").map(|unc| format!(r"UNC\{unc}")))
+            .unwrap_or_else(|| full.clone());
+        let drive = rest.len() >= 2 && rest.as_bytes()[1] == b':';
+        (drive || rest.starts_with(r"UNC\")).then(|| match rest.len() {
+            2 => format!(r"\\?\{rest}\"),
+            _ => format!(r"\\?\{rest}"),
+        })
+    });
     verbatim.map_or(path.into(), |verbatim| PathBuf::from(verbatim).into())
 }
 
