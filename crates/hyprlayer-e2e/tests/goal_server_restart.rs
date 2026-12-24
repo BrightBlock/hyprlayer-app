@@ -240,6 +240,16 @@ async fn goal_server_restart() {
         json!({ "orphansEnded": swept.orphans_ended, "liveRunKept": swept.live_run_kept }),
     );
     j.guard(
+        "startup skips FIFOs, caps oversized reads, sweeps a root-reused dead server's run, and release keeps a reused pid's record",
+        swept.odd_skipped && swept.huge_fast && swept.root_reused_ended && swept.reused_kept,
+        json!({
+            "oddSkipped": swept.odd_skipped,
+            "hugeFast": swept.huge_fast,
+            "rootReusedEnded": swept.root_reused_ended,
+            "reusedKept": swept.reused_kept,
+        }),
+    );
+    j.guard(
         "a session whose leader is gone is left running though a copied run record names it",
         decoy_alive,
         json!({ "decoyAlive": decoy_alive }),
@@ -613,6 +623,10 @@ struct Swept {
     live_preserved: bool,
     orphans_ended: bool,
     live_run_kept: bool,
+    odd_skipped: bool,
+    huge_fast: bool,
+    root_reused_ended: bool,
+    reused_kept: bool,
 }
 
 // windows: kill-on-close jobs need no run or staging files
@@ -680,7 +694,14 @@ struct InterruptedRecords {
     stale: Vec<PathBuf>,
     live: PathBuf,
     kept: [PathBuf; 2],
+    odd: Vec<PathBuf>,
+    huge_profile: PathBuf,
+    writer: PathBuf,
+    other_server_stamp: String,
     orphans: Vec<Cat>,
+    root_orphan: Cat,
+    root_record: PathBuf,
+    reused: Cat,
     survivor: Cat,
 }
 
@@ -692,21 +713,74 @@ impl InterruptedRecords {
         for orphan in &mut self.orphans {
             orphans_ended &= orphan.ended().await;
         }
+        let root_reused_ended = self.root_orphan.ended().await && !self.root_record.exists();
+        let odd_skipped = self.odd.iter().all(|path| path.symlink_metadata().is_ok());
+        let started = std::time::Instant::now();
+        let _ = hyprlayer_core::process::recorded_runs(&self.huge_profile);
+        let huge_fast = started.elapsed() < Duration::from_millis(500);
+
+        let reused_record = self.writer.join(format!("{}.run", self.reused.pid));
+        let staged_replacement = self.writer.join(format!("{}.replacement", self.reused.pid));
+        std::fs::write(&staged_replacement, &self.other_server_stamp)
+            .expect("stage replacement record");
+        std::fs::rename(&staged_replacement, &reused_record).expect("replace reused pid's record");
+        self.reused.child.end().await;
+        let replaced_preserved = read_file(&reused_record) == self.other_server_stamp;
+        let _ = std::fs::remove_file(&reused_record);
+
+        let live_run_kept =
+            self.kept.iter().all(|path| path.exists()) && self.survivor.echoes().await;
+        let survivor_own = self.writer.join(format!("{}.run", self.survivor.pid));
+        self.survivor.child.end().await;
+        let own_removed = !survivor_own.exists();
+
         let swept = Swept {
             stale_removed: self.stale.iter().all(|path| !path.exists()),
             live_preserved: std::fs::read(&self.live).is_ok_and(|bytes| bytes == b"in progress"),
             orphans_ended,
-            live_run_kept: self.kept.iter().all(|path| path.exists())
-                && self.survivor.echoes().await,
+            live_run_kept,
+            odd_skipped,
+            huge_fast,
+            root_reused_ended,
+            reused_kept: replaced_preserved && own_removed,
         };
-        for path in self.kept.iter().chain([&self.live]) {
+        for path in self
+            .kept
+            .iter()
+            .chain([&self.live, &self.root_record])
+            .chain(self.odd.iter())
+        {
             let _ = std::fs::remove_file(path);
         }
-        for cat in self.orphans.into_iter().chain([self.survivor]) {
+        let _ = std::fs::remove_dir_all(&self.huge_profile);
+        for cat in self.orphans.into_iter().chain([self.root_orphan]) {
             cat.child.end().await;
         }
         swept
     }
+}
+
+// windows: kill-on-close jobs need no run or staging files
+#[cfg(unix)]
+fn mkfifo(path: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("fifo path");
+    // SAFETY: `c_path` is a NUL-terminated path passed to mkfifo.
+    let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+    assert_eq!(
+        rc,
+        0,
+        "mkfifo {}: {}",
+        path.display(),
+        std::io::Error::last_os_error()
+    );
+}
+
+// windows: kill-on-close jobs need no run or staging files
+#[cfg(unix)]
+fn sparse_file(path: &Path, bytes: u64) {
+    let file = std::fs::File::create(path).expect("create sparse file");
+    file.set_len(bytes).expect("size sparse file");
 }
 
 // windows: kill-on-close jobs need no run or staging files
@@ -717,7 +791,8 @@ async fn interrupted_records(sandbox: &Sandbox, shell: &str) -> InterruptedRecor
     let profile = sandbox.root.join("record-writer");
     hyprlayer_core::process::record_runs(&profile).await;
     let writer = profile.join(".exec-runs");
-    let [survivor, published, legacy] = [(); 3].map(|()| Cat::start(sandbox, &writer));
+    let [survivor, published, legacy, root_orphan, reused] =
+        [(); 5].map(|()| Cat::start(sandbox, &writer));
 
     let runs = sandbox.app_data.join(".exec-runs");
     let record = runs.join(format!("{shell}.run"));
@@ -752,6 +827,31 @@ async fn interrupted_records(sandbox: &Sandbox, shell: &str) -> InterruptedRecor
     };
     let old_format = [orphaned(&published, "run"), orphaned(&legacy, "part")];
 
+    let [_, _, _, root_orphan_start] = fields(&root_orphan.stamp);
+    let root_record = runs.join(format!("{}.run", root_orphan.pid));
+    std::fs::write(
+        &root_record,
+        format!("{boot} 1 {dead_start} {root_orphan_start}"),
+    )
+    .expect("record a run whose dead server pid now belongs to pid 1");
+
+    let junk = runs.join("999996.run");
+    std::fs::write(&junk, b"not a valid record").expect("write junk .run");
+    let huge_junk = runs.join("999995.run");
+    std::fs::write(&huge_junk, vec![b'x'; 512]).expect("write oversized junk .run");
+
+    let fifo_run = runs.join("999998.run");
+    let fifo_part = runs.join("999999.part");
+    mkfifo(&fifo_run);
+    mkfifo(&fifo_part);
+    let huge_part = runs.join("999997.part");
+    sparse_file(&huge_part, 1024 * 1024 * 1024);
+
+    let huge_profile = sandbox.root.join("huge-part");
+    let huge_runs = huge_profile.join(".exec-runs");
+    std::fs::create_dir_all(&huge_runs).expect("create huge-part .exec-runs");
+    sparse_file(&huge_runs.join("999997.part"), 1024 * 1024 * 1024);
+
     let kept = [&survivor.pid, dead_pid].map(|leader| runs.join(format!("{leader}.run")));
     kept.iter().for_each(|path| {
         std::fs::write(path, &survivor.stamp).expect("record a live server's run");
@@ -759,11 +859,28 @@ async fn interrupted_records(sandbox: &Sandbox, shell: &str) -> InterruptedRecor
     std::fs::set_permissions(&kept[1], std::fs::Permissions::from_mode(0o000))
         .expect("make a live server's record unreadable");
 
+    let [_, _, _, reused_start] = fields(&reused.stamp);
+    let other_server_stamp = format!(
+        "{boot} {live_pid} {different_start} {}",
+        reused_start.parse::<u64>().expect("reused start") + 1
+    );
+
     InterruptedRecords {
-        stale: empty.into_iter().chain(old_format).collect(),
+        stale: empty
+            .into_iter()
+            .chain(old_format)
+            .chain([junk, huge_junk])
+            .collect(),
         live,
         kept,
+        odd: vec![fifo_run, fifo_part, huge_part],
+        huge_profile,
+        writer,
+        other_server_stamp,
         orphans: vec![published, legacy],
+        root_orphan,
+        root_record,
+        reused,
         survivor,
     }
 }
@@ -789,6 +906,10 @@ impl InterruptedRecords {
             live_preserved: true,
             orphans_ended: true,
             live_run_kept: true,
+            odd_skipped: true,
+            huge_fast: true,
+            root_reused_ended: true,
+            reused_kept: true,
         }
     }
 }
