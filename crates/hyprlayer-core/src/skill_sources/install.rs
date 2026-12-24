@@ -588,7 +588,8 @@ fn replace(
                     (StepStatus::Done, Some("copied".to_string()))
                 }
                 state if committed.holds(link, *state) => {
-                    (StepStatus::Skipped, Some(committed.hint(layout, link)))
+                    let links = carried.iter().map(|t| layout.link_path(*t, folder));
+                    (StepStatus::Skipped, Some(committed.hint(layout, links)))
                 }
                 LinkState::Absent | LinkState::TextFile => {
                     if *state == LinkState::TextFile {

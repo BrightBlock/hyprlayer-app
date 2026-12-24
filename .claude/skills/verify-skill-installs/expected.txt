@@ -8,6 +8,7 @@ PASS unix EditsKept
 PASS unix DeletionsKept
 PASS unix LookalikesKept
 PASS unix LaunchesRepaired
+PASS unix RepairRecorded
 PASS windows TypeOK
 PASS windows ForeignUntouched
 PASS windows AppEntriesOwned
@@ -18,3 +19,4 @@ PASS windows EditsKept
 PASS windows DeletionsKept
 PASS windows LookalikesKept
 PASS windows LaunchesRepaired
+PASS windows RepairRecorded

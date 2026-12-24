@@ -1,5 +1,5 @@
-use std::collections::HashSet;
-use std::io::Write;
+use std::collections::{HashMap, HashSet};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -7,6 +7,7 @@ use std::time::Duration;
 const DIR: &str = ".exec-runs";
 const RECORD: &str = "run";
 const STAGING: &str = "part";
+const MAX_RECORD_BYTES: u64 = 256;
 const WATCH_POLL: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -33,11 +34,11 @@ static SERVER: OnceLock<Server> = OnceLock::new();
 
 // WHY: a SIGKILLed server's runs are reparented, and macOS hides the environment of its own
 // binaries (`sh`, `git`), so a run is found again through the session its leader leads.
-pub(crate) struct RunRecord(Option<PathBuf>);
+pub(crate) struct RunRecord(Option<Record>);
 
 impl RunRecord {
     pub(crate) fn new(leader: Option<u32>, fate: Fate) -> Self {
-        let path = SERVER
+        let record = SERVER
             .get()
             .zip(leader)
             .filter(|_| fate == Fate::Ends)
@@ -58,23 +59,29 @@ impl RunRecord {
                         |error| tracing::warn!(leader, %error, "cannot stage Exec run record"),
                     )
                     .ok()?;
-                match file
+                let path = match file
                     .write_all(stamp.as_bytes())
                     .and_then(|()| std::fs::rename(&part, &path))
                 {
-                    Ok(()) => Some(path),
+                    Ok(()) => path,
                     Err(error) => {
                         tracing::warn!(leader, %error, "Exec run record remains staged");
-                        Some(part)
+                        part
                     }
-                }
+                };
+                Some(Record {
+                    path,
+                    boot: server.boot.clone(),
+                    server: server.me,
+                    leader: Identity { pid: leader, start },
+                })
             });
-        Self(path)
+        Self(record)
     }
 
     pub(crate) fn release(&mut self) {
-        if let Some(path) = self.0.take() {
-            let _ = std::fs::remove_file(path);
+        if let Some(record) = self.0.take() {
+            forget(&record);
         }
     }
 }
@@ -137,12 +144,44 @@ fn staged(path: &Path) -> Option<Record> {
     )
 }
 
-// WHY: `Err` is a record read in full that names no run. One that cannot be read may be a live
-// server's, so it is skipped.
+// WHY: `None` skips a non-regular or unreadable file; `Some(None)` marks an oversized regular file
+// without reading it whole.
+fn read_stamp(path: &Path) -> Option<Option<String>> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // WHY: O_NONBLOCK and O_NOFOLLOW stop a FIFO or symlink swapped in after lstat from blocking or redirecting the read.
+        opts.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let file = opts.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    if meta.len() > MAX_RECORD_BYTES {
+        return Some(None);
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_RECORD_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(
+        (bytes.len() <= MAX_RECORD_BYTES as usize)
+            .then(|| String::from_utf8_lossy(&bytes).into_owned()),
+    )
+}
+
+// WHY: `Err` is a regular record read in full (or past the size cap) that names no run. Non-regular
+// entries and unreadable files are skipped so a FIFO cannot block startup and a live server's file is kept.
 fn identify(path: &Path) -> Option<Result<Record, PathBuf>> {
+    if !std::fs::symlink_metadata(path).ok()?.file_type().is_file() {
+        return None;
+    }
     let stamped = || -> Option<Result<Record, PathBuf>> {
-        let stamp = std::fs::read(path).ok()?;
-        Some(parse(path, &String::from_utf8_lossy(&stamp)).ok_or_else(|| path.to_path_buf()))
+        let parsed = read_stamp(path)?.and_then(|stamp| parse(path, &stamp));
+        Some(parsed.ok_or_else(|| path.to_path_buf()))
     };
     match path.extension()?.to_str()? {
         RECORD => stamped(),
@@ -156,6 +195,13 @@ fn identify(path: &Path) -> Option<Result<Record, PathBuf>> {
 fn forget(record: &Record) {
     if identify(&record.path).is_some_and(|now| now.as_ref() == Ok(record)) {
         let _ = std::fs::remove_file(&record.path);
+    }
+}
+
+// WHY: a live run that reused the pid during the scan may have replaced the junk file.
+fn forget_garbage(path: &Path) {
+    if matches!(identify(path), Some(Err(_))) {
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -220,13 +266,17 @@ fn sweep(profile: &Path) -> HashSet<Identity> {
         return HashSet::new();
     };
     let (records, garbage) = records(profile);
-    for path in garbage {
-        let _ = std::fs::remove_file(path);
-    }
+    garbage.iter().for_each(|path| forget_garbage(path));
+    let mut server_gone = HashMap::new();
     let (serving, orphaned): (Vec<Record>, Vec<Record>) = records
         .into_iter()
         .filter(|record| record.server != server.me)
-        .partition(|record| record.boot == server.boot && !gone(record.server));
+        .partition(|record| {
+            record.boot == server.boot
+                && !*server_gone
+                    .entry(record.server)
+                    .or_insert_with(|| gone(record.server))
+        });
     let (live, settled): (Vec<Record>, Vec<Record>) = orphaned
         .into_iter()
         .partition(|record| record.boot == server.boot && !gone(record.leader));
@@ -266,9 +316,8 @@ fn gone(process: Identity) -> bool {
 }
 
 // WHY: SIGTERM first, so a `git` removes its `index.lock`. Signalled by pid, not group, since a
-// member that leads a group of its own is still in the session. The SIGKILL goes to the members
-// first seen and still the same process, so neither a pid reused meanwhile nor a member that
-// outlives its ended leader is missed.
+// member that leads a group of its own is still in the session. Each signal verifies identity right
+// before sending, one pid at a time, so a pid reused since listing is not signalled.
 fn end(leaders: &[Identity]) {
     let found = sys::members(leaders);
     tracing::warn!(
@@ -282,22 +331,19 @@ fn end(leaders: &[Identity]) {
         .collect::<HashSet<_>>()
         .into_iter()
         .collect();
-    sys::signal(&seen, sys::Signal::Term);
-    let started = std::time::Instant::now();
-    let remaining = || -> Vec<Identity> {
-        seen.iter()
-            .copied()
-            .filter(|&member| !gone(member))
-            .collect()
+    let signal_each = |signal: sys::Signal| {
+        for &member in &seen {
+            if sys::is(member) == Some(true) {
+                sys::signal(member, signal);
+            }
+        }
     };
-    while !remaining().is_empty() && started.elapsed() < sys::TERM_GRACE {
+    signal_each(sys::Signal::Term);
+    let started = std::time::Instant::now();
+    while seen.iter().any(|&member| !gone(member)) && started.elapsed() < sys::TERM_GRACE {
         std::thread::sleep(Duration::from_millis(50));
     }
-    let same: Vec<Identity> = remaining()
-        .into_iter()
-        .filter(|&member| sys::is(member) == Some(true))
-        .collect();
-    sys::signal(&same, sys::Signal::Kill);
+    signal_each(sys::Signal::Kill);
 }
 
 #[cfg(unix)]
@@ -310,6 +356,7 @@ mod sys {
     const READ_RETRY: Duration = Duration::from_millis(20);
     const GIT_DAEMONS: [&str; 2] = ["credential-cache--daemon", "fsmonitor--daemon"];
 
+    #[derive(Clone, Copy)]
     pub(super) enum Signal {
         Term,
         Kill,
@@ -383,9 +430,75 @@ mod sys {
         match (read == size, errno) {
             (true, _) if info.pbi_status == libc::SZOMB => Seen::Zombie,
             (true, _) => Seen::Live(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec),
+            // WHY: proc_pidinfo returns EPERM on root and other users' processes, while sysctl
+            // can read them; sysctl waits during execve, so it is used only as the EPERM fallback.
+            (false, Some(libc::EPERM)) => seen_sysctl(pid),
             (false, Some(libc::ESRCH)) if exists(pid) => Seen::Vanishing,
             (false, Some(libc::ESRCH)) => Seen::Gone,
             (false, _) => Seen::Unread,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn seen_sysctl(pid: u32) -> Seen {
+        // WHY: KERN_PROC_PID reads another user's process start time and zombie state from XNU's
+        // fixed 64-bit kinfo_proc ABI.
+        #[repr(C)]
+        struct KinfoProc {
+            start: libc::timeval,
+            _pad0: [u8; 20],
+            stat: libc::c_char,
+            _pad1: [u8; 3],
+            pid: libc::pid_t,
+            _rest: [u8; 648 - 44],
+        }
+        const _: () = {
+            assert!(std::mem::size_of::<KinfoProc>() == 648);
+            assert!(std::mem::offset_of!(KinfoProc, start) == 0);
+            assert!(std::mem::offset_of!(KinfoProc, stat) == 36);
+            assert!(std::mem::offset_of!(KinfoProc, pid) == 40);
+        };
+        let mut mib = [
+            libc::CTL_KERN,
+            libc::KERN_PROC,
+            libc::KERN_PROC_PID,
+            pid as libc::c_int,
+        ];
+        // SAFETY: all-zero is a valid `KinfoProc`, a plain C struct.
+        let mut info: KinfoProc = unsafe { std::mem::zeroed() };
+        let expected = std::mem::size_of::<KinfoProc>();
+        let mut size = expected;
+        // SAFETY: `mib` has 4 entries and `info` has `size` writable bytes for KERN_PROC_PID.
+        let read = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                mib.len() as libc::c_uint,
+                std::ptr::addr_of_mut!(info).cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        match (read, size) {
+            (0, s) if s == expected && info.pid == pid as libc::pid_t => {
+                if u32::try_from(info.stat).ok() == Some(libc::SZOMB) {
+                    Seen::Zombie
+                } else {
+                    match (
+                        u64::try_from(info.start.tv_sec),
+                        u64::try_from(info.start.tv_usec),
+                    ) {
+                        (Ok(sec), Ok(usec)) if sec > 0 => sec
+                            .checked_mul(1_000_000)
+                            .and_then(|us| us.checked_add(usec))
+                            .map_or(Seen::Unread, Seen::Live),
+                        _ => Seen::Unread,
+                    }
+                }
+            }
+            (0, 0) if exists(pid) => Seen::Vanishing,
+            (0, 0) => Seen::Gone,
+            _ => Seen::Unread,
         }
     }
 
@@ -506,15 +619,13 @@ mod sys {
         }
     }
 
-    pub(super) fn signal(processes: &[Identity], signal: Signal) {
+    pub(super) fn signal(process: Identity, signal: Signal) {
         let sig = match signal {
             Signal::Term => libc::SIGTERM,
             Signal::Kill => libc::SIGKILL,
         };
-        for process in processes {
-            // SAFETY: a plain signal to one pid that was read as this run's member just before.
-            unsafe { libc::kill(process.pid as libc::pid_t, sig) };
-        }
+        // SAFETY: a plain signal to one pid that was verified as this run's member just before.
+        unsafe { libc::kill(process.pid as libc::pid_t, sig) };
     }
 }
 
@@ -526,6 +637,7 @@ mod sys {
 
     pub(super) const TERM_GRACE: Duration = Duration::ZERO;
 
+    #[derive(Clone, Copy)]
     pub(super) enum Signal {
         Term,
         Kill,
@@ -547,5 +659,5 @@ mod sys {
         Vec::new()
     }
 
-    pub(super) fn signal(_processes: &[Identity], _signal: Signal) {}
+    pub(super) fn signal(_process: Identity, _signal: Signal) {}
 }

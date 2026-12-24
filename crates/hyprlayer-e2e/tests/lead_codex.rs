@@ -235,7 +235,7 @@ async fn lead_codex() {
     j.guard(
         "git is refused where config git would read, or a program it would run, is the Lead's to write; \
 those files, the shell's profiles, ssh, gh, the agents' settings and hooks, git's credentials and the user's bin are refused as write targets, \
-and every write while git's config can't be read or PATH's git is the Lead's; gh --version passes; a relative hooksPath is the worktree's to write; \
+and every write while git's config can't be read; a planted git on PATH never runs, and git's config still names the files the Lead can't write; gh --version passes; a relative hooksPath is the worktree's to write; \
 a push git would send to the upstream main is refused unless it names its destination, a push to a remote no push config remaps passes, and a fetch config maps into branches; plain fetches, of a remote or of refs into FETCH_HEAD, pass",
         config_verdicts
             == json!({
@@ -250,6 +250,8 @@ a push git would send to the upstream main is refused unless it names its destin
             }),
         config_verdicts.clone(),
     );
+    executable_forms(&mut j, &guard, &env, &repo, &owned.1).await;
+    own_git_forms(&mut j, &guard, &env, &repo, &owned.1).await;
 
     j.step("it commits in the worktree it took over, and manages the agent it inherited");
     let mut mcp = lead_mcp(&mut j, &sandbox, &codex, "$CODEX_TOKEN").await;
@@ -944,23 +946,504 @@ async fn config_forms(
     Value::Object(verdicts)
 }
 
+fn program_file(file: &Path, body: &str) {
+    std::fs::write(file, body).expect("a program file");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755))
+            .expect("an executable file");
+    }
+}
+
+async fn executable_forms(
+    j: &mut Journey,
+    guard: &str,
+    env: &[(String, String)],
+    repo: &Path,
+    own: &Path,
+) {
+    j.step("the guard checks programs git and the shell would start");
+    let bin = own.join("path-bin");
+    std::fs::create_dir(&bin).expect("a Lead-writable PATH folder");
+    let name = |program: &str| match cfg!(windows) {
+        true => format!("{program}.exe"),
+        false => program.to_string(),
+    };
+    for program in ["gh", "ssh", "git-remote-test-transport"] {
+        program_file(&bin.join(name(program)), "");
+    }
+    let path = env.iter().find(|(key, _)| key == "PATH").expect("PATH");
+    let with_path = |env: &[(String, String)], dirs: Vec<PathBuf>| -> Vec<(String, String)> {
+        let joined = std::env::join_paths(dirs).expect("join PATH");
+        (env.iter().filter(|(key, _)| key != "PATH").cloned())
+            .chain([("PATH".into(), joined.to_string_lossy().into_owned())])
+            .collect()
+    };
+    let normal: Vec<PathBuf> = std::env::split_paths(&path.1).collect();
+    let planted = with_path(env, [vec![bin.clone()], normal.clone()].concat());
+    let gh_only = with_path(env, vec![bin.clone()]);
+    // WHY: PATH folders under the temp dir count as the Lead's, and the sandbox is there on Linux.
+    let tools = repo.join("tools");
+    std::fs::create_dir(&tools).expect("a PATH folder the Lead can't write");
+    let git = normal[0].join(name("git"));
+    let shim = match cfg!(windows) {
+        true => ("git.cmd", format!("@\"{}\" %*\r\n", git.display())),
+        false => (
+            "git",
+            format!("#!/bin/sh\nexec '{}' \"$@\"\n", git.display()),
+        ),
+    };
+    program_file(&tools.join(shim.0), &shim.1);
+    program_file(&tools.join(name("gh")), "");
+    let system = std::env::split_paths(&system_path()).collect();
+    let trusted = with_path(env, [vec![tools.clone()], system].concat());
+    let unscoped = |env: &[(String, String)]| -> Vec<(String, String)> {
+        (env.iter().filter(|(key, _)| key != "HYPRLAYER_AGENT_TOKEN"))
+            .cloned()
+            .collect()
+    };
+    let git_only = unscoped(&with_path(env, vec![normal[0].clone()]));
+    let scratch_bin = PathBuf::from(env_var(env, "HYPRLAYER_LEAD_SCRATCH")).join("path-bin");
+    std::fs::create_dir_all(&scratch_bin).expect("a scratch PATH folder");
+    program_file(&scratch_bin.join(name("gh")), "");
+    let gh_scratch = unscoped(&with_path(env, vec![scratch_bin]));
+    let local = repo.join(".git/config");
+    let saved = std::fs::read_to_string(&local).expect("repo config");
+    std::fs::write(
+        &local,
+        format!(
+            "{saved}\n[remote \"ssh-test\"]\n\turl = ssh://example.invalid/repo\n\
+             [remote \"helper-test\"]\n\turl = test-transport://example.invalid/repo\n\
+             [remote \"local-test\"]\n\turl = ../local.git\n"
+        ),
+    )
+    .expect("a remote using ssh");
+    let ssh = "git ls-remote ssh-test";
+    let verdicts = json!({
+        "gitWithPlantedSsh": hook(guard, &planted, repo, "Bash", ssh).await,
+        "fetchWithPlantedSsh": hook(guard, &planted, repo, "Bash", "git fetch ssh-test").await,
+        "gitWithPlantedRemoteHelper": hook(guard, &planted, repo, "Bash", "git ls-remote helper-test").await,
+        "gitWithNormalPath": hook(guard, env, repo, "Bash", ssh).await,
+        "gitLocalReadWithPlantedSsh": hook(guard, &planted, repo, "Bash", "git log -1").await,
+        "gitLocalRemoteWithPlantedSsh": hook(guard, &planted, repo, "Bash", "git ls-remote local-test").await,
+        "gitRemoteUrlWithPlantedSsh": hook(guard, &planted, repo, "Bash", "git ls-remote --get-url ssh-test").await,
+        "onlyGhOnPath": hook(guard, &gh_only, repo, "Bash", "gh --version").await,
+        "ghWithNormalPath": hook(guard, env, repo, "Bash", "gh --version").await,
+        "sshReadWithNormalPath": hook(guard, env, repo, "Bash", if cfg!(windows) { ssh } else { "ssh -V" }).await,
+        "gitThroughTrustedShim": hook(guard, &trusted, repo, "Bash", "git status --short").await,
+        "ghOnTrustedPath": hook(guard, &trusted, repo, "Bash", "gh --version").await,
+        "gitVersionWithoutScope": hook(guard, &git_only, repo, "Bash", "git --version").await,
+        "plantedGhWithoutScope": hook(guard, &gh_scratch, repo, "Bash", "gh --version").await,
+    });
+    std::fs::write(&local, saved).expect("restore repo config");
+    j.guard(
+        "an authored ssh or gh is refused and ordinary reads pass",
+        verdicts
+            == json!({
+            "gitWithPlantedSsh": "deny", "fetchWithPlantedSsh": "deny",
+            "gitWithPlantedRemoteHelper": "deny", "gitWithNormalPath": "allow",
+                "gitLocalReadWithPlantedSsh": "allow", "onlyGhOnPath": "deny",
+            "gitLocalRemoteWithPlantedSsh": "allow", "gitRemoteUrlWithPlantedSsh": "allow",
+            "ghWithNormalPath": "allow", "sshReadWithNormalPath": "allow",
+            "gitThroughTrustedShim": "allow", "ghOnTrustedPath": "allow",
+            "gitVersionWithoutScope": "allow",
+            "plantedGhWithoutScope": "deny",
+            }),
+        verdicts,
+    );
+
+    // WHY: on Linux the sandbox's home is under a temp dir, where only the user's own bin isn't the Lead's.
+    let (local, wrapper) = (repo.join(".git/config"), "~/.local/bin/ssh-wrap");
+    let saved = std::fs::read_to_string(&local).expect("repo config");
+    let remote = "[remote \"ssh-test\"]\n\turl = ssh://example.invalid/repo\n";
+    std::fs::write(&local, format!("{saved}\n{remote}")).expect("a remote using ssh");
+    let in_env = [env, &[("GIT_SSH_COMMAND".into(), wrapper.into())]].concat();
+    let from_env = hook(guard, &in_env, own, "Bash", "git fetch ssh-test").await;
+    std::fs::write(
+        &local,
+        format!("{saved}\n{remote}[core]\n\tsshCommand = {wrapper}\n"),
+    )
+    .expect("an ssh command in the user's home");
+    let from_config = hook(guard, env, own, "Bash", "git fetch ssh-test").await;
+    std::fs::write(&local, saved).expect("restore the repo config");
+    let verdicts = json!({ "gitSshCommand": from_env, "coreSshCommand": from_config });
+    j.guard(
+        "git may start an ssh wrapper the config or environment names under `~`",
+        verdicts == json!({ "gitSshCommand": "allow", "coreSshCommand": "allow" }),
+        verdicts,
+    );
+
+    let ran = own.join("cwd-git-ran");
+    let in_cwd = match cfg!(windows) {
+        true => ("git.bat", format!("@echo x> \"{}\"\r\n", ran.display())),
+        false => ("git", format!("#!/bin/sh\ntouch '{}'\n", ran.display())),
+    };
+    program_file(&repo.join(in_cwd.0), &in_cwd.1);
+    let empty_entry = with_path(env, [vec![PathBuf::new()], normal.clone()].concat());
+    let status = hook(guard, &empty_entry, repo, "Bash", "git status --short").await;
+    // WHY: sh finds the checkout's `git` through an empty PATH entry; on Windows the guard looks for git.exe.
+    let only_on_unix = ran.exists() == cfg!(not(windows));
+    let _ = std::fs::remove_file(&ran);
+    program_file(&own.join(in_cwd.0), &in_cwd.1);
+    let own_cwd = hook(guard, &empty_entry, own, "Bash", "git status --short").await;
+    std::fs::remove_file(own.join(in_cwd.0)).expect("remove the Lead's git");
+    program_file(&bin.join(name("git")), "");
+    let version = hook(guard, &planted, repo, "Bash", "git --version").await;
+    std::fs::remove_file(repo.join(in_cwd.0)).expect("remove the repo's git");
+    let git = bin.join(name("git"));
+    let (write, remove) = match cfg!(windows) {
+        true => (
+            format!(
+                "Set-Content -Path '{}' -Value x",
+                own.join("allowed").display()
+            ),
+            format!("Remove-Item -LiteralPath '{}'", git.display()),
+        ),
+        false => (
+            format!("echo x > '{}'", own.join("allowed").display()),
+            format!("rm '{}'", git.display()),
+        ),
+    };
+    let write_beside = hook(guard, &planted, own, "Bash", &write).await;
+    let remove_it = hook(guard, &planted, own, "Bash", &remove).await;
+    std::fs::remove_file(&git).expect("remove the planted git");
+    program_file(&bin.join("git"), "#!/bin/sh\n");
+    let bare = hook(guard, &planted, repo, "Bash", "git status --short").await;
+    std::fs::remove_file(bin.join("git")).expect("remove the planted git");
+    let verdicts = json!({
+        "status": status, "repoGitRanOnUnixOnly": only_on_unix, "plantedBehindRepoGit": version,
+        "plantedInCwd": own_cwd, "plantedInCwdRan": ran.exists(),
+        "plantedBareGit": bare, "writeBesidePlantedGit": write_beside, "removePlantedGit": remove_it,
+    });
+    j.guard(
+        "the guard runs the checkout's own git where sh would, never the Lead's; a planted git is refused in the working folder, behind that one or with no extension, and it stops no other write, nor its own removal",
+        verdicts
+            == json!({
+                "status": "allow", "repoGitRanOnUnixOnly": true, "plantedBehindRepoGit": "deny",
+                "plantedInCwd": "deny", "plantedInCwdRan": false,
+                "plantedBareGit": "deny", "writeBesidePlantedGit": "allow", "removePlantedGit": "allow",
+            }),
+        verdicts,
+    );
+
+    let dotgit = std::fs::read_to_string(own.join(".git")).expect("the worktree's .git file");
+    let admin = PathBuf::from(dotgit.trim().trim_start_matches("gitdir:").trim());
+    let (listed, parked) = (admin.join("gitdir"), admin.join("gitdir.parked"));
+    let shadowing = with_path(env, vec![bin.clone(), tools.clone()]);
+    std::fs::rename(&listed, &parked).expect("take the worktree out of git's list");
+    let pruned = hook(guard, &shadowing, repo, "Bash", "gh pr list").await;
+    std::fs::rename(&parked, &listed).expect("put the worktree back");
+    let gh = bin.join(name("gh"));
+    std::fs::remove_file(&gh).expect("remove gh");
+    std::fs::write(&gh, "").expect("a gh that isn't executable yet");
+    let chmod = format!("chmod +x '{}' && gh --version", gh.display());
+    let made = hook(guard, &shadowing, repo, "Bash", &chmod).await;
+    let verdicts = json!({ "prunedWorktree": pruned, "madeExecutable": made });
+    let denied = all_deny(&verdicts);
+    j.note("shadowingGhVerdicts", verdicts.clone());
+    j.guard(
+        "a gh ahead of the installed one is refused from a worktree git no longer lists, and before the same call makes it executable",
+        denied,
+        if denied { json!(true) } else { verdicts },
+    );
+
+    let mut windows = serde_json::Map::new();
+    let mut expected = windows.clone();
+    if cfg!(windows) {
+        let status = "git status --short";
+        let by_name = with_path(
+            env,
+            [vec![tools.clone(), bin.clone()], normal.clone()].concat(),
+        );
+        program_file(&tools.join("git.cmd"), "@git.exe %*\r\n");
+        program_file(&tools.join("gh.ps1"), "exit 0\r\n");
+        let installed = tools.join("installed");
+        std::fs::create_dir(&installed).expect("a second trusted PATH folder");
+        std::fs::rename(tools.join("gh.exe"), installed.join("gh.exe")).expect("move gh.exe");
+        let gh_behind = with_path(env, vec![tools.clone(), bin.clone(), installed]);
+        let scripts = [
+            env,
+            &[("PATHEXT".into(), ".COM;.EXE;.BAT;.CMD;.VBS;.JS".into())],
+        ]
+        .concat();
+        // WHY: cmd.exe exits 0 for any arguments when it has no stdin, so a guard that ran it would pass.
+        let system = std::env::split_paths(&system_path())
+            .last()
+            .expect("System32");
+        let planted_exe = bin.join("git.exe");
+        std::fs::copy(system.join("cmd.exe"), &planted_exe).expect("a git.exe that runs");
+        let behind_shim = hook(guard, &by_name, own, "Bash", status).await;
+        windows.insert("gitExeBehindShim".into(), behind_shim.into());
+        expected.insert("gitExeBehindShim".into(), "deny".into());
+        std::fs::remove_file(&planted_exe).expect("remove the planted git.exe");
+        for (case, env, file, command, verdict) in [
+            (
+                "gitCmdOnPath",
+                &planted[..],
+                bin.join("git.cmd"),
+                status,
+                "deny",
+            ),
+            (
+                "writeBesideGitCmd",
+                &planted,
+                bin.join("git.cmd"),
+                &write,
+                "allow",
+            ),
+            (
+                "gitPs1OnPath",
+                &planted,
+                bin.join("git.ps1"),
+                status,
+                "deny",
+            ),
+            ("gitBatInCwd", env, own.join("git.bat"), status, "deny"),
+            (
+                "writeBesideGitBat",
+                env,
+                own.join("git.bat"),
+                &write,
+                "allow",
+            ),
+            ("gitJsInCwd", &scripts, own.join("git.js"), status, "allow"),
+            (
+                "ghExeBehindPs1",
+                &gh_behind,
+                bin.join("gh.exe"),
+                "gh --version",
+                "deny",
+            ),
+        ] {
+            let kept = file.exists();
+            if !kept {
+                program_file(&file, "exit 1\r\n");
+            }
+            let answer = hook(guard, env, own, "Bash", command).await;
+            windows.insert(case.into(), answer.into());
+            expected.insert(case.into(), verdict.into());
+            if !kept {
+                std::fs::remove_file(&file).expect("remove the planted file");
+            }
+        }
+        std::fs::remove_file(bin.join("gh.exe")).expect("remove gh.exe");
+        program_file(&bin.join("gh.ps1"), "exit 1\r\n");
+        let only_ps1 = hook(guard, &gh_only, own, "Bash", "gh --version").await;
+        windows.insert("onlyGhPs1OnPath".into(), only_ps1.into());
+        expected.insert("onlyGhPs1OnPath".into(), "deny".into());
+    }
+    std::fs::remove_dir_all(&tools).expect("remove the trusted tools");
+    let matched = windows == expected;
+    j.note("windowsProgramVerdicts", Value::Object(windows.clone()));
+    j.guard(
+        "on Windows a git or gh any shell would find in the Lead's folders is refused, a git.js in cwd and other writes are not",
+        matched,
+        match matched {
+            true => json!(true),
+            false => Value::Object(windows),
+        },
+    );
+
+    let answer = hook_answer(guard, &git_only, repo, "Bash", "git status --short").await;
+    let reason = text(&answer, "/hookSpecificOutput/permissionDecisionReason");
+    let scope_only = json!({
+        "denied": answer["hookSpecificOutput"]["permissionDecision"] == "deny",
+        "writeScope": reason.contains("couldn't load the Lead's write scope"),
+        "gitConfig": reason.contains("config"),
+    });
+    j.guard(
+        "a missing write scope is the only reason given for denying a git read",
+        scope_only == json!({ "denied": true, "writeScope": true, "gitConfig": false }),
+        scope_only,
+    );
+}
+
+// WHY: on Windows git finds its system config beside its own folder, so a copied install has its own.
+fn git_with_own_config(git: &Path, root: &Path) -> (PathBuf, PathBuf) {
+    let bin = match cfg!(windows) {
+        true => {
+            let exec_path = std::process::Command::new(git)
+                .arg("--exec-path")
+                .output()
+                .expect("git's exec path");
+            let exec_path = PathBuf::from(String::from_utf8_lossy(&exec_path.stdout).trim());
+            let installed = exec_path.ancestors().nth(2).expect("git's prefix");
+            let bin = PathBuf::from(installed.file_name().expect("its name")).join("bin");
+            std::fs::create_dir_all(root.join(&bin)).expect("a second git's folder");
+            for entry in std::fs::read_dir(installed.join("bin")).expect("git's programs") {
+                let file = entry.expect("a program").path();
+                let name = file.file_name().expect("a file name").to_os_string();
+                if name == "git.exe" || file.extension().is_some_and(|ext| ext == "dll") {
+                    std::fs::copy(&file, root.join(&bin).join(name)).expect("copy git");
+                }
+            }
+            bin
+        }
+        false => {
+            std::fs::create_dir_all(root.join("bin")).expect("a second git's folder");
+            let script = format!(
+                "#!/bin/sh\nexport GIT_CONFIG_SYSTEM='{}'\nexec '{}' \"$@\"\n",
+                root.join("etc/gitconfig").display(),
+                git.display()
+            );
+            program_file(&root.join("bin/git"), &script);
+            "bin".into()
+        }
+    };
+    std::fs::create_dir_all(root.join("etc")).expect("a second git's config folder");
+    let config = root.join("etc/gitconfig");
+    std::fs::write(&config, "").expect("a second git's config");
+    (bin, config)
+}
+
+async fn own_git_forms(
+    j: &mut Journey,
+    guard: &str,
+    env: &[(String, String)],
+    repo: &Path,
+    own: &Path,
+) {
+    j.step("the guard reads the config of the git the shell would run");
+    let normal: Vec<PathBuf> = std::env::split_paths(&env_var(env, "PATH")).collect();
+    let with_path = |dirs: &[PathBuf]| -> Vec<(String, String)> {
+        let joined = std::env::join_paths(dirs).expect("join PATH");
+        (env.iter()
+            .filter(|(key, _)| key != "PATH" && key != "GIT_CONFIG_NOSYSTEM")
+            .cloned())
+        .chain([("PATH".into(), joined.to_string_lossy().into_owned())])
+        .collect()
+    };
+    let ahead = |dir: &Path| with_path(&[vec![dir.to_path_buf()], normal.clone()].concat());
+    let git = normal[0].join(match cfg!(windows) {
+        true => "git.exe",
+        false => "git",
+    });
+    let status = "git status --short";
+    let write = |file: &Path| match cfg!(windows) {
+        true => format!("Set-Content -Path '{}' -Value x", file.display()),
+        false => format!("echo x > '{}'", file.display()),
+    };
+    let reason = |answer: &Value| {
+        let reason = text(answer, "/hookSpecificOutput/permissionDecisionReason");
+        match (reason.is_empty(), reason.contains("core.fsmonitor")) {
+            (true, _) => "allow",
+            (false, true) => "names fsmonitor",
+            (false, false) => "deny",
+        }
+    };
+    let home = PathBuf::from(env_var(env, "HOME"));
+    let (monitor, include) = (
+        own.join("fsmonitor-program"),
+        home.join("other-git.include"),
+    );
+    let slashed = |path: &Path| path.display().to_string().replace('\\', "/");
+    let settings = format!(
+        "[core]\n\tfsmonitor = {}\n[include]\n\tpath = {}\n",
+        slashed(&monitor),
+        slashed(&include)
+    );
+    let other = repo.join("other-git");
+    let (other_bin, other_config) = git_with_own_config(&git, &other);
+    let relative = Path::new("other-git").join(&other_bin);
+
+    let mut verdicts = serde_json::Map::new();
+    let mut expected = verdicts.clone();
+    let mut check = |case: &str, answer: Value, verdict: &str| {
+        verdicts.insert(case.into(), reason(&answer).into());
+        expected.insert(case.into(), verdict.into());
+    };
+    let only = with_path(std::slice::from_ref(&relative));
+    let answer = hook_answer(guard, &only, repo, "Bash", status).await;
+    check("onlyGitRelative", answer, "allow");
+    let answer = hook_answer(guard, &only, repo, "Bash", &write(&own.join("free"))).await;
+    check("writeWithOnlyGitRelative", answer, "allow");
+
+    std::fs::write(&other_config, &settings).expect("the other git's config");
+    let first = ahead(&relative);
+    let answer = hook_answer(guard, &first, repo, "Bash", status).await;
+    check("gitRelative", answer, "names fsmonitor");
+    if cfg!(windows) {
+        let full = other.join(&other_bin).display().to_string();
+        let driveless = ahead(Path::new(&full[2..]));
+        let answer = hook_answer(guard, &driveless, repo, "Bash", status).await;
+        check("gitWithoutDrive", answer, "names fsmonitor");
+    } else {
+        // WHY: on Windows codex's shell writes only in the Lead's own folders, whatever git's config names.
+        let answer = hook_answer(guard, &first, repo, "Bash", &write(&include)).await;
+        check("includeOfGitRelative", answer, "deny");
+        let links = own.join("linked-bin");
+        std::fs::create_dir(&links).expect("the Lead's folder of links");
+        let linked = std::process::Command::new("ln")
+            .arg("-s")
+            .args([other.join("bin/git"), links.join("git")])
+            .status();
+        assert!(linked.is_ok_and(|status| status.success()), "link git");
+        let through_link = ahead(&links);
+        let answer = hook_answer(guard, &through_link, repo, "Bash", status).await;
+        check("gitThroughLeadLink", answer, "names fsmonitor");
+        let answer = hook_answer(guard, &through_link, repo, "Bash", &write(&include)).await;
+        check("includeOfGitThroughLeadLink", answer, "deny");
+        std::fs::remove_dir_all(&links).expect("remove the links");
+
+        let personal = home.join(".local/bin");
+        std::fs::create_dir_all(&personal).expect("the user's own bin");
+        let wrapper = personal.join("git");
+        let run_git = format!("exec '{}' \"$@\"\n", git.display());
+        for (case, body) in [
+            ("personalWrapper", format!("#!/usr/bin/env bash\n{run_git}")),
+            (
+                "personalWrapperByName",
+                "#!/bin/sh\nPATH=\"${PATH#*:}\" exec git \"$@\"\n".into(),
+            ),
+        ] {
+            program_file(&wrapper, &body);
+            let answer = hook_answer(guard, &ahead(&personal), repo, "Bash", status).await;
+            check(case, answer, "allow");
+        }
+        let tilde = Path::new("~/.local/bin");
+        program_file(&wrapper, &format!("#!/bin/sh\n{run_git}"));
+        let only = with_path(&[tilde.to_path_buf()]);
+        let answer = hook_answer(guard, &only, repo, "Bash", &write(&own.join("free"))).await;
+        check("writeWithOnlyGitUnderTilde", answer, "allow");
+        std::fs::copy(other.join("bin/git"), &wrapper).expect("a git with its own config");
+        let answer = hook_answer(guard, &ahead(tilde), repo, "Bash", status).await;
+        check("gitUnderTilde", answer, "names fsmonitor");
+        std::fs::remove_file(&wrapper).expect("remove the wrapper");
+    }
+    std::fs::remove_dir_all(&other).expect("remove the other git");
+    let matched = verdicts == expected;
+    j.note("ownGitVerdicts", Value::Object(verdicts.clone()));
+    j.guard(
+        "a git reached through a Lead link, `~` or a relative PATH entry has its own config checked, the only git there still works, and so does a wrapper in the user's bin",
+        matched,
+        match matched {
+            true => json!(true),
+            false => Value::Object(verdicts),
+        },
+    );
+}
+
 // WHY: codex runs a hook command through PowerShell on Windows, and `sh` elsewhere.
 fn guard_shell(command: &str) -> tokio::process::Command {
-    let mut child = match cfg!(windows) {
-        true => tokio::process::Command::new("powershell"),
-        false => tokio::process::Command::new("sh"),
-    };
-    match cfg!(windows) {
-        true => child.args(["-NoProfile", "-Command"]),
-        false => child.arg("-c"),
-    };
-    child.arg(command).env_clear().env("PATH", system_path());
-    if let Some(root) = std::env::var_os("SystemRoot").filter(|_| cfg!(windows)) {
+    let mut child = if cfg!(windows) {
+        let root = std::env::var_os("SystemRoot").expect("SystemRoot");
+        let mut child = tokio::process::Command::new(
+            PathBuf::from(&root).join("System32/WindowsPowerShell/v1.0/powershell.exe"),
+        );
         // WHY: without PATHEXT, PowerShell's `&` runs no .exe and still exits 0.
         child
+            .env_clear()
+            .args(["-NoProfile", "-Command"])
             .env("SystemRoot", root)
             .env("PATHEXT", ".COM;.EXE;.BAT;.CMD");
-    }
+        child
+    } else {
+        let mut child = tokio::process::Command::new("/bin/sh");
+        child.env_clear().arg("-c");
+        child
+    };
+    child.arg(command).env("PATH", system_path());
     child
 }
 
@@ -1065,9 +1548,25 @@ async fn hook(
     tool: &str,
     input: &str,
 ) -> String {
+    let answer = hook_answer(command, env, cwd, tool, input).await;
+    match answer["hookSpecificOutput"]["permissionDecision"].as_str() {
+        Some(decision) => decision.to_string(),
+        None if answer == json!({}) => "allow".into(),
+        None => format!("unexpected: {answer}"),
+    }
+}
+
+async fn hook_answer(
+    command: &str,
+    env: &[(String, String)],
+    cwd: &Path,
+    tool: &str,
+    input: &str,
+) -> Value {
     let payload = json!({ "tool_name": tool, "cwd": cwd, "tool_input": { "command": input } });
     let mut child = guard_shell(command)
         .envs(env.iter().map(|(k, v)| (k, v)))
+        .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true)
@@ -1080,12 +1579,18 @@ async fn hook(
         .await
         .expect("the guard exits")
         .expect("wait for the guard");
-    let answer: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
-    match answer["hookSpecificOutput"]["permissionDecision"].as_str() {
-        Some(decision) => decision.to_string(),
-        None if output.status.success() && answer == json!({}) => "allow".into(),
-        None => format!("unexpected: {}", String::from_utf8_lossy(&output.stdout)),
-    }
+    assert!(
+        output.status.success(),
+        "guard exited with {}",
+        output.status
+    );
+    serde_json::from_slice(&output.stdout).expect("guard JSON")
+}
+
+fn all_deny(object: &Value) -> bool {
+    object
+        .as_object()
+        .is_some_and(|verdicts| verdicts.values().all(|verdict| verdict == "deny"))
 }
 
 fn all_true(object: &Value) -> bool {
