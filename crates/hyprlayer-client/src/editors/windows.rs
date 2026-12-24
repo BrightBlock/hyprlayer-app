@@ -90,6 +90,10 @@ pub fn find(index: &Index, app: &App) -> Option<Found> {
         })
 }
 
+pub fn own_extensions(_open_with: &str, _home: &Path) -> Option<PathBuf> {
+    None
+}
+
 pub fn launch_remote(open_with: &str, _app: &App, args: &[String]) -> Result<Command, String> {
     let mut command = Command::new(open_with);
     command.args(args);
@@ -183,13 +187,33 @@ fn known_path(registry: &Registry, app: &App) -> Option<PathBuf> {
 fn on_path(registry: &Registry, app: &App) -> Option<PathBuf> {
     let exts = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
     app.bins.iter().find_map(|bin| {
-        registry.path.iter().find_map(|dir| {
-            exts.split(';')
-                .filter(|ext| !ext.is_empty())
-                .map(|ext| dir.join(format!("{bin}{ext}")))
-                .find(|p| p.is_file())
-        })
+        registry
+            .path
+            .iter()
+            .find_map(|dir| {
+                exts.split(';')
+                    .filter(|ext| !ext.is_empty())
+                    .map(|ext| dir.join(format!("{bin}{ext}")))
+                    .find(|p| p.is_file())
+            })
+            .map(|hit| behind_script(app, &hit).unwrap_or(hit))
     })
+}
+
+// WHY: a script needs a console host and refuses a newline in an argument, so prefer the exe above it.
+fn behind_script(app: &App, hit: &Path) -> Option<PathBuf> {
+    let script = hit
+        .extension()
+        .is_some_and(|ext| ["cmd", "bat"].iter().any(|s| ext.eq_ignore_ascii_case(s)));
+    hit.ancestors()
+        .skip(2)
+        .take(if script { 3 } else { 0 })
+        .find_map(|dir| {
+            app.windows_paths
+                .iter()
+                .map(|rel| dir.join(exe_name(rel)))
+                .find(|exe| exe.is_file())
+        })
 }
 
 // WHY: `Microsoft Visual Studio Code (User)` and `Mozilla Firefox (x64 en-US)` name their app first.

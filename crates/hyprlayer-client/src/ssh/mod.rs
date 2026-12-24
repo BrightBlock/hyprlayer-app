@@ -33,7 +33,7 @@ const SERVER_ALIVE: [&str; 2] = ["ServerAliveInterval=15", "ServerAliveCountMax=
 pub const PROMPT_TIMEOUT: Duration = Duration::from_secs(95);
 /// `sun_path` holds 103 bytes, and ssh binds at the path plus 17 random bytes.
 const CONTROL_PATH_MAX: usize = 103 - 17;
-const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 const TRACE_PREFIX: &str = "ssh-config-";
 const STALE_TRACE: Duration = Duration::from_secs(60);
 /// Reuse `ssh -G` output across bursts of commands while still picking up `~/.ssh/config` edits.
@@ -277,6 +277,7 @@ impl Ssh {
         Some(ConfigTrace {
             hostname: value("hostname")?.to_string(),
             port: value("port").and_then(|port| port.parse().ok()),
+            canonical: value("canonicalizehostname").is_some_and(|on| on != "false"),
             files: log
                 .lines()
                 .filter_map(|line| line.split_once(": Reading configuration data "))
@@ -375,7 +376,14 @@ struct Resolved {
 pub(crate) struct ConfigTrace {
     pub hostname: String,
     pub port: Option<u16>,
+    pub canonical: bool,
     pub files: BTreeSet<PathBuf>,
+}
+
+fn is_trace(name: &str) -> bool {
+    name.strip_prefix(TRACE_PREFIX)
+        .and_then(|name| name.strip_suffix(".log"))
+        .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 // WHY: Windows can't delete a log while a timed-out ssh, or a command its config runs, holds it.
@@ -384,12 +392,7 @@ fn remove_stale_traces(dir: &Path) {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with(TRACE_PREFIX)
-        })
+        .filter(|entry| is_trace(&entry.file_name().to_string_lossy()))
         .filter(|entry| {
             let written = entry.metadata().and_then(|file| file.modified());
             written.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > STALE_TRACE))

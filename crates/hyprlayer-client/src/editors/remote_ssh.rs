@@ -1,69 +1,167 @@
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
-use crate::ssh::{ConfigTrace, Ssh};
+use crate::ssh::ConfigTrace;
 
 use super::SshDestination;
 
-// WHY: Remote-SSH resolves the ssh config itself and connects elsewhere when its reading and
-// ssh's differ, so its editors are offered only where the two must agree.
-pub(super) async fn agrees(destination: &SshDestination, authority: &str, ssh: &Ssh) -> bool {
-    let host = destination.host.as_str();
-    let login = match &destination.user {
-        Some(user) => format!("{user}@{host}"),
-        None => host.to_string(),
-    };
-    let Some(trace) = ssh.trace_config(&login).await else {
-        return false;
-    };
-    let Some(renaming) = renaming(&trace) else {
-        return false;
-    };
-    extension_agrees(&renaming, authority, &trace, destination)
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Extension {
+    Microsoft,
+    Cursor,
+    Windsurf,
 }
 
-// WHY: Remote-SSH looks up the authority, `host:port` and the host in turn, with `*` and `?`
-// matching across `@` and `:`. It ignores a config that sets no HostName, and for one that does
-// passes ssh the name it looked up, without our port: right for a bare name, itself the first.
-fn extension_agrees(
-    renaming: &[Section],
-    authority: &str,
-    trace: &ConfigTrace,
-    destination: &SshDestination,
-) -> bool {
-    let (host, port) = (&destination.host, destination.port);
-    let ported = format!(
-        "{host}:{}",
-        port.map_or_else(|| "undefined".to_string(), |port| port.to_string())
-    );
-    let lookups = [authority, &ported, host];
-    let touching = renaming
-        .iter()
-        .filter_map(|section| match section {
-            Section::Everywhere => Some(None),
-            Section::Host(patterns) => patterns
-                .iter()
-                .any(|pattern| lookups.iter().any(|name| touches(pattern, name)))
-                .then_some(Some(patterns)),
-        })
-        .collect::<Option<Vec<_>>>();
-    match touching.as_deref() {
-        None => false,
-        Some([]) => trace.hostname.eq_ignore_ascii_case(host),
-        Some(sections) if authority == host => sections
+impl Extension {
+    // WHY: each parses `[user@]host[:port]` its own way and refuses or misreads other names; an
+    // IPv6 host is untested there.
+    pub(super) fn authority(self, destination: &SshDestination) -> Option<String> {
+        let extra: &[char] = match self {
+            Extension::Microsoft => &['@'],
+            Extension::Cursor => &[],
+            Extension::Windsurf => &['@', '\\'],
+        };
+        let user = destination.user.as_deref().unwrap_or_default();
+        let user_ok = user.chars().all(|c| {
+            c.is_ascii_alphanumeric() || ['.', '-', '_'].contains(&c) || extra.contains(&c)
+        }) && !user.contains("\\x");
+        (user_ok && !destination.host.contains(':')).then(|| destination.display())
+    }
+}
+
+pub(super) struct Reading {
+    trace: ConfigTrace,
+    renaming: Vec<Hosts>,
+    domains: Vec<(Vec<String>, Vec<String>)>,
+    includes_folder: bool,
+}
+
+impl Reading {
+    // WHY: covers every file an extension may read: those ssh read, which it names even from a
+    // block it skipped, and any an Include leads only the extension to. `None` where one can't be
+    // read as the extensions do.
+    pub(super) fn of(trace: ConfigTrace) -> Option<Self> {
+        let files: Vec<&PathBuf> = trace.files.iter().filter(|file| !file.is_dir()).collect();
+        let dirs: BTreeSet<&Path> = files.iter().filter_map(|file| file.parent()).collect();
+        let mut unread: Vec<PathBuf> = files
             .iter()
-            .flat_map(|patterns| patterns.iter())
-            .all(|pattern| match pattern.starts_with('!') {
-                true => !touches(pattern, host),
-                false => touches(pattern, host) || !touches(pattern, &ported),
-            }),
-        Some([patterns]) => {
-            (port.is_none() || trace.port == port)
-                && patterns.iter().all(|pattern| {
-                    pattern == host || !lookups.iter().any(|name| touches(pattern, name))
-                })
+            .map(|file| file.canonicalize().ok())
+            .collect::<Option<_>>()?;
+        let (mut read, mut expanded) = (BTreeSet::new(), BTreeSet::new());
+        let mut config = Vec::new();
+        let mut includes_folder = false;
+        while let Some(file) = unread.pop() {
+            if !read.insert(file.clone()) {
+                continue;
+            }
+            let found = directives(&String::from_utf8_lossy(&std::fs::read(file).ok()?))?;
+            for include in found.iter().filter(|d| d.keyword == "include") {
+                for pattern in included(&include.words, &dirs)? {
+                    if expanded.insert(pattern.clone()) {
+                        let paths = expand(&pattern);
+                        includes_folder |= paths.iter().any(|path| path.is_dir());
+                        unread.extend(
+                            paths
+                                .iter()
+                                .filter(|path| path.is_file())
+                                .filter_map(|path| path.canonicalize().ok()),
+                        );
+                    }
+                }
+            }
+            config.push(found);
         }
-        Some(_) => false,
+        let blocks: Vec<Block> = config.iter().flat_map(|found| blocks(found)).collect();
+        Some(Self {
+            renaming: blocks
+                .iter()
+                .filter(|block| block.values("hostname").next().is_some())
+                .map(|block| block.hosts.clone())
+                .collect(),
+            domains: blocks
+                .iter()
+                .filter(|block| {
+                    block
+                        .values("canonicalizehostname")
+                        .any(|on| *on == ["yes"])
+                })
+                .filter_map(|block| {
+                    let domains = block
+                        .values("canonicaldomains")
+                        .filter(|domains| domains.len() > 1)
+                        .flatten();
+                    Some((block.hosts.clone()?, domains.cloned().collect()))
+                })
+                .collect(),
+            includes_folder,
+            trace,
+        })
+    }
+
+    // WHY: Cursor's and Windsurf's extensions pass ssh the destination as it is, so a config they
+    // can read is enough, but Windsurf's hangs on an Include that matches a folder. Microsoft's
+    // resolves the config itself and connects elsewhere when its reading and ssh's differ.
+    pub(super) fn reaches(&self, extension: Extension, destination: &SshDestination) -> bool {
+        extension
+            .authority(destination)
+            .is_some_and(|authority| match extension {
+                Extension::Microsoft => self.agrees(&authority, destination),
+                Extension::Cursor => true,
+                Extension::Windsurf => !self.includes_folder,
+            })
+    }
+
+    // WHY: Remote-SSH looks up the authority, `host:port` and the host in turn, with `*` and `?`
+    // matching across `@` and `:`, and each again under a domain its block completes it with. It
+    // ignores a config that sets no HostName, and for one that does passes ssh the name it looked
+    // up, without our port: right for a bare name, itself the first.
+    fn agrees(&self, authority: &str, destination: &SshDestination) -> bool {
+        let (host, port) = (&destination.host, destination.port);
+        let ported = format!(
+            "{host}:{}",
+            port.map_or_else(|| "undefined".to_string(), |port| port.to_string())
+        );
+        let lookups = [authority, &ported, host];
+        let canonical: Vec<String> = self
+            .domains
+            .iter()
+            .flat_map(|(patterns, domains)| {
+                lookups
+                    .iter()
+                    .filter(|name| patterns.iter().any(|pattern| touches(pattern, name)))
+                    .flat_map(|name| domains.iter().map(move |d| format!("{name}.{d}")))
+            })
+            .collect();
+        let looked_up = |pattern: &String| {
+            lookups.iter().any(|name| touches(pattern, name))
+                || canonical.iter().any(|name| touches(pattern, name))
+        };
+        let touching = self
+            .renaming
+            .iter()
+            .filter_map(|hosts| match hosts {
+                None => Some(None),
+                Some(patterns) => patterns.iter().any(looked_up).then_some(Some(patterns)),
+            })
+            .collect::<Option<Vec<_>>>();
+        match touching.as_deref() {
+            None => false,
+            Some([]) => self.trace.canonical || self.trace.hostname.eq_ignore_ascii_case(host),
+            Some(sections) if authority == host => sections
+                .iter()
+                .flat_map(|patterns| patterns.iter())
+                .all(|pattern| match pattern.starts_with('!') {
+                    true => !touches(pattern, host),
+                    false => touches(pattern, host) || !touches(pattern, &ported),
+                }),
+            Some([patterns]) => {
+                (port.is_none() || self.trace.port == port)
+                    && patterns
+                        .iter()
+                        .all(|pattern| pattern == host || !looked_up(pattern))
+            }
+            Some(_) => false,
+        }
     }
 }
 
@@ -84,52 +182,17 @@ fn matches(pattern: &[u8], name: &[u8]) -> bool {
     }
 }
 
-enum Section {
-    Everywhere,
-    Host(Vec<String>),
-}
-
-// WHY: ssh names every file it read, those included from a block it skipped among them. The files
-// Remote-SSH reads must be among those too.
-fn renaming(trace: &ConfigTrace) -> Option<Vec<Section>> {
-    let files: Vec<&PathBuf> = trace.files.iter().filter(|file| !file.is_dir()).collect();
-    let texts = files
+// WHY: Remote-SSH takes an Include's value as one glob and the others split it on commas, each
+// with a glob library whose braces, `**` and ignored case ssh doesn't share. `None` is a pattern
+// that isn't just names, `*` and `?`.
+fn included(words: &[String], dirs: &BTreeSet<&Path>) -> Option<BTreeSet<PathBuf>> {
+    let patterns: BTreeSet<&str> = words
         .iter()
-        .map(|file| {
-            std::fs::read(file)
-                .ok()
-                .map(|text| String::from_utf8_lossy(&text).into_owned())
-        })
-        .collect::<Option<Vec<_>>>()?;
-    let dirs: BTreeSet<&Path> = files.iter().filter_map(|file| file.parent()).collect();
-    let read: BTreeSet<PathBuf> = files
-        .iter()
-        .filter_map(|file| file.canonicalize().ok())
+        .flat_map(|value| std::iter::once(value.as_str()).chain(value.split(',').map(str::trim)))
+        .filter(|pattern| !pattern.is_empty())
         .collect();
-    texts
-        .iter()
-        .flat_map(|text| directives(text))
-        .filter(|(keyword, _)| keyword == "include")
-        .all(|(_, value)| {
-            included(value, &dirs).is_some_and(|files| {
-                files
-                    .iter()
-                    .all(|file| file.canonicalize().is_ok_and(|file| read.contains(&file)))
-            })
-        })
-        .then(|| texts.iter().flat_map(|text| sections(text)).collect())
-}
-
-// WHY: Remote-SSH expands an Include with its own glob library, whose braces, `**` and ignored
-// case ssh doesn't share. `None` is a pattern that isn't just names, `*` and `?`.
-fn included(value: &str, dirs: &BTreeSet<&Path>) -> Option<Vec<PathBuf>> {
-    let value = value.trim().trim_start_matches('=').trim_start();
-    let patterns = match value.strip_prefix('"') {
-        Some(quoted) => vec![quoted.strip_suffix('"')?],
-        None => value.split_whitespace().collect(),
-    };
     let odd = |pattern: &&str| {
-        pattern.contains(['{', '}', '[', ']', '(', ')', '"', '\''])
+        pattern.contains(['{', '}', '[', ']', '(', ')'])
             || pattern.contains("**")
             || (cfg!(not(windows)) && pattern.contains('\\'))
     };
@@ -147,8 +210,7 @@ fn included(value: &str, dirs: &BTreeSet<&Path>) -> Option<Vec<PathBuf>> {
                 _ => drive_path(pattern).into(),
             })
             .flat_map(|pattern| dirs.iter().map(move |dir| dir.join(&pattern)))
-            .flat_map(|pattern| expand(&pattern))
-            .filter(|file| file.is_file())
+            .map(|pattern| lexical(&pattern))
             .collect(),
     )
 }
@@ -159,6 +221,21 @@ fn drive_path(pattern: &str) -> &str {
         .strip_prefix('/')
         .filter(|rest| cfg!(windows) && rest.as_bytes().get(1) == Some(&b':'))
         .unwrap_or(pattern)
+}
+
+// WHY: the extensions drop `x/..` by name, so they follow an Include ssh can't when x is missing.
+fn lexical(path: &Path) -> PathBuf {
+    path.components()
+        .fold(PathBuf::new(), |mut resolved, part| {
+            match part {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    resolved.pop();
+                }
+                _ => resolved.push(part),
+            }
+            resolved
+        })
 }
 
 fn expand(pattern: &Path) -> Vec<PathBuf> {
@@ -187,41 +264,145 @@ fn entries(dir: &Path, pattern: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-fn sections(text: &str) -> Vec<Section> {
-    let (_, renaming) = directives(text).fold(
-        (None, Vec::new()),
-        |(hosts, mut renaming): (Option<Vec<String>>, _), (keyword, value)| match keyword.as_str() {
-            "host" => (Some(patterns(value)), renaming),
-            "match" => (None, renaming),
-            "hostname" => {
-                renaming.push(hosts.clone().map_or(Section::Everywhere, Section::Host));
-                (hosts, renaming)
+// WHY: `None` is a Match block, or lines above the first block: no name rules them out.
+type Hosts = Option<Vec<String>>;
+
+struct Block<'a> {
+    hosts: Hosts,
+    lines: Vec<&'a Directive>,
+}
+
+impl Block<'_> {
+    fn values(&self, keyword: &str) -> impl Iterator<Item = &Vec<String>> {
+        self.lines
+            .iter()
+            .filter(move |line| line.keyword == keyword)
+            .map(|line| &line.words)
+    }
+}
+
+fn blocks(config: &[Directive]) -> Vec<Block<'_>> {
+    let first = Block {
+        hosts: None,
+        lines: Vec::new(),
+    };
+    config.iter().fold(vec![first], |mut blocks, line| {
+        match line.keyword.as_str() {
+            "host" | "match" => blocks.push(Block {
+                hosts: (line.keyword == "host").then(|| patterns(&line.words)),
+                lines: Vec::new(),
+            }),
+            _ => {
+                if let Some(block) = blocks.last_mut() {
+                    block.lines.push(line);
+                }
             }
-            _ => (hosts, renaming),
-        },
-    );
-    renaming
+        }
+        blocks
+    })
 }
 
-fn directives(text: &str) -> impl Iterator<Item = (String, &str)> {
-    text.trim_start_matches('\u{feff}')
-        .lines()
-        .filter_map(directive)
+fn patterns(words: &[String]) -> Vec<String> {
+    match words {
+        [one] => one.split(',').map(str::to_string).collect(),
+        many => many.to_vec(),
+    }
 }
 
-fn directive(line: &str) -> Option<(String, &str)> {
-    let line = line.trim();
-    let end = line
-        .find(|c: char| c.is_whitespace() || c == '=')
-        .unwrap_or(line.len());
-    let keyword = line[..end].trim_matches('"').to_ascii_lowercase();
-    (!keyword.is_empty() && !keyword.starts_with('#')).then(|| (keyword, &line[end..]))
+struct Directive {
+    keyword: String,
+    words: Vec<String>,
 }
 
-fn patterns(value: &str) -> Vec<String> {
-    value
-        .split(|c: char| c.is_whitespace() || matches!(c, '=' | ',' | '"'))
-        .filter(|pattern| !pattern.is_empty())
-        .map(str::to_string)
-        .collect()
+const LISTS: &[&str] = &[
+    "globalknownhostsfile",
+    "host",
+    "ipqos",
+    "sendenv",
+    "userknownhostsfile",
+    "proxycommand",
+    "match",
+    "canonicaldomains",
+];
+
+// WHY: reads as the parser in all three extensions does, not as ssh does: a keyword keeps its
+// quotes and ends only at a space, tab or `=`, and a bare one takes the next line for its value.
+// `None` is a config that parser throws on.
+fn directives(text: &str) -> Option<Vec<Directive>> {
+    let mut found = Vec::new();
+    let mut rest = text.trim_matches(is_space);
+    while !rest.is_empty() {
+        let line = rest.trim_start_matches(is_space);
+        if line.starts_with('#') {
+            rest = &line[line.find(['\r', '\n']).unwrap_or(line.len())..];
+            continue;
+        }
+        let (keyword, after) = line.split_at(line.find([' ', '\t', '=']).unwrap_or(line.len()));
+        let after = after.trim_start_matches(is_space);
+        let after = after.strip_prefix('=').unwrap_or(after);
+        let keyword = keyword.to_ascii_lowercase();
+        let (words, end) = value(
+            after.trim_start_matches(is_space),
+            LISTS.contains(&keyword.as_str()),
+        )?;
+        rest = end;
+        if keyword.is_empty() {
+            (!found.is_empty()).then_some(())?;
+            continue;
+        }
+        (keyword != "match" || complete(&words)).then_some(())?;
+        found.push(Directive { keyword, words });
+    }
+    Some(found)
+}
+
+fn is_space(c: char) -> bool {
+    c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
+}
+
+fn value(text: &str, list: bool) -> Option<(Vec<String>, &str)> {
+    let (mut words, mut word) = (Vec::new(), String::new());
+    let (mut quoted, mut escaped) = (false, false);
+    let mut end = text.len();
+    for (at, c) in text.char_indices() {
+        match c {
+            '\r' | '\n' => {
+                end = at;
+                break;
+            }
+            _ if escaped => {
+                word.extend((c != '"').then_some('\\').into_iter().chain([c]));
+                escaped = false;
+            }
+            '"' if list || quoted || word.is_empty() => quoted = !quoted,
+            '\\' => escaped = true,
+            _ if quoted => word.push(c),
+            '#' if !list || !words.is_empty() => {
+                end = at;
+                break;
+            }
+            ' ' | '\t' | '=' if list => {
+                words.extend(Some(std::mem::take(&mut word)).filter(|word| !word.is_empty()));
+            }
+            _ => word.push(c),
+        }
+    }
+    match list {
+        true => words.extend(Some(word).filter(|word| !word.is_empty())),
+        false => words.push(word.trim_matches(is_space).to_string()),
+    }
+    (!quoted && !escaped && !words.is_empty()).then(|| (words, &text[end..]))
+}
+
+fn complete(criteria: &[String]) -> bool {
+    match criteria {
+        [] => true,
+        [one, rest @ ..]
+            if ["all", "canonical", "final"].contains(&one.to_ascii_lowercase().as_str()) =>
+        {
+            complete(rest)
+        }
+        [_, _, rest @ ..] => complete(rest),
+        [_] => false,
+    }
 }

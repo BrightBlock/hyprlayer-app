@@ -142,6 +142,19 @@ pub fn launch_remote(open_with: &str, _app: &App, args: &[String]) -> Result<Com
     Ok(command)
 }
 
+// WHY: flathub's VS Code passes its own --extensions-dir, not `~/.vscode/extensions`.
+pub fn own_extensions(open_with: &str, home: &Path) -> Option<PathBuf> {
+    let text = open_with
+        .ends_with(".desktop")
+        .then(|| std::fs::read_to_string(open_with).ok())??;
+    let id = Entry::parse(&text).flatpak?;
+    Some(
+        home.join(".var/app")
+            .join(id)
+            .join("data/vscode/extensions"),
+    )
+}
+
 // WHY: flatpak takes every word between `@@` or `@@u` and `@@` for a local file.
 fn unforwarded(words: Vec<String>) -> Vec<String> {
     let marked = words
@@ -209,6 +222,7 @@ struct Entry {
     exec: Option<String>,
     try_exec: Option<String>,
     icon: Option<String>,
+    flatpak: Option<String>,
     hidden: bool,
     terminal: bool,
 }
@@ -234,6 +248,7 @@ impl Entry {
                     "Exec" => entry.exec = Some(value),
                     "TryExec" => entry.try_exec = Some(value),
                     "Icon" => entry.icon = Some(value),
+                    "X-Flatpak" => entry.flatpak = Some(value),
                     "Hidden" => entry.hidden = value == "true",
                     "Categories" => {
                         entry.terminal = value.split(';').any(|c| c == "TerminalEmulator")

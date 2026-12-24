@@ -156,6 +156,10 @@ fn resolve_icns(app_path: &Path) -> Option<PathBuf> {
     largest.map(|(_, path)| path)
 }
 
+pub fn own_extensions(_open_with: &str, _home: &Path) -> Option<PathBuf> {
+    None
+}
+
 pub fn launch_remote(open_with: &str, app: &App, args: &[String]) -> Result<Command, String> {
     let program = match app.remote {
         Remote::Url => Path::new(open_with).join("Contents/MacOS/cli"),
