@@ -3515,7 +3515,7 @@ fn program_start(words: &[String]) -> usize {
 }
 
 fn prefix_name(word: &str) -> Option<&'static str> {
-    let name = Some(base_name(word)).filter(|_| !word.contains('='))?;
+    let name = (!word.contains('=')).then(|| base_name(word))?;
     PREFIXES.into_iter().find(|prefix| *prefix == name)
 }
 
