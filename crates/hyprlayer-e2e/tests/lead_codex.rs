@@ -1363,14 +1363,15 @@ async fn own_git_forms(
     let first = ahead(&relative);
     let answer = hook_answer(guard, &first, repo, "Bash", status).await;
     check("gitRelative", answer, "names fsmonitor");
-    let answer = hook_answer(guard, &first, repo, "Bash", &write(&include)).await;
-    check("includeOfGitRelative", answer, "deny");
     if cfg!(windows) {
         let full = other.join(&other_bin).display().to_string();
         let driveless = ahead(Path::new(&full[2..]));
         let answer = hook_answer(guard, &driveless, repo, "Bash", status).await;
         check("gitWithoutDrive", answer, "names fsmonitor");
     } else {
+        // WHY: on Windows codex's shell writes only in the Lead's own folders, whatever git's config names.
+        let answer = hook_answer(guard, &first, repo, "Bash", &write(&include)).await;
+        check("includeOfGitRelative", answer, "deny");
         let links = own.join("linked-bin");
         std::fs::create_dir(&links).expect("the Lead's folder of links");
         let linked = std::process::Command::new("ln")
