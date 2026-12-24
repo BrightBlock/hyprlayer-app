@@ -145,7 +145,7 @@ InstallLink ==
 InstallLock ==
   /\ pc = "i_lock"
   /\ lock' = ver
-  /\ pc' = "p_tmp" /\ idx' = 1 /\ repairOf' = "install"
+  /\ pc' = "p_record" /\ idx' = 1 /\ repairOf' = "install"
   /\ UNCHANGED <<store, link, storeJunk, linkJunk, ver, made, states, justDone,
                  oldStore, swapped, tmpLink, owned0, foreign, crashes, faults, damage>>
   /\ UNCHANGED <<committed, aside, purged, edited>>
@@ -270,7 +270,7 @@ ReplaceClean ==
   /\ pc = "r_clean"
   /\ storeJunk' = storeJunk - (IF oldStore # "none" THEN 1 ELSE 0)
   /\ Sweep(linkJunk - Cardinality(swapped))
-  /\ pc' = "p_tmp" /\ idx' = 1 /\ repairOf' = "replace"
+  /\ pc' = "p_record" /\ idx' = 1 /\ repairOf' = "replace"
   /\ UNCHANGED <<store, lock, ver, made, states, oldStore, swapped,
                  tmpLink, owned0, foreign, crashes, damage, justDone>>
   /\ UNCHANGED <<committed, edited>>
@@ -336,7 +336,7 @@ RemoveStore ==
 RemoveLock ==
   /\ pc = "m_lock"
   /\ lock' = "none"
-  /\ pc' = "p_tmp" /\ idx' = 1 /\ repairOf' = "remove"
+  /\ pc' = "p_record" /\ idx' = 1 /\ repairOf' = "remove"
   /\ UNCHANGED <<store, link, storeJunk, linkJunk, ver, made, states, oldStore, justDone,
                  swapped, tmpLink, owned0, foreign, crashes, faults, damage>>
   /\ UNCHANGED <<committed, aside, purged, edited>>
@@ -346,7 +346,7 @@ RemoveFails ==
   /\ pc \in {"m_links", "m_store", "m_lock"}
   /\ faults < MaxFaults
   /\ faults' = faults + 1
-  /\ pc' = "p_tmp" /\ idx' = 1 /\ repairOf' = "launch"
+  /\ pc' = "p_record" /\ idx' = 1 /\ repairOf' = "launch"
   /\ UNCHANGED <<fsVars, ver, made, states, oldStore, swapped, tmpLink, owned0,
                  foreign, crashes, damage, justDone>>
   /\ UNCHANGED <<committed, aside, purged, edited>>
@@ -406,7 +406,7 @@ RestoreRelink ==
           \/ t \in committed /\ State(t) \in {"absent", "text"}
        THEN UNCHANGED link
        ELSE \E l \in Linked : link' = [link EXCEPT ![t] = l]
-  /\ IF idx = 2 THEN pc' = "p_tmp" /\ idx' = 1 /\ repairOf' = "restore"
+  /\ IF idx = 2 THEN pc' = "p_record" /\ idx' = 1 /\ repairOf' = "restore"
      ELSE idx' = idx + 1 /\ UNCHANGED <<pc, repairOf>>
   /\ UNCHANGED <<store, lock, storeJunk, linkJunk, ver, made, states, oldStore,
                  swapped, tmpLink, owned0, foreign, crashes, faults, damage, justDone>>
@@ -426,8 +426,8 @@ RestoreFails ==
 
 ----------------------------------------------------------------------------
 (* runtime::skills::repair_now: Layout::sweep_swaps, repair::find, then repair::link_stubs. Each
-   text file whose store dir exists gets its swap recorded in the git dir, then a symlink made
-   beside it and moved over it. On Unix the move is one rename; on Windows the stub is first set
+   operation publishes one manifest covering every selected stub before it starts any swap.
+   Each swap makes a symlink beside the stub and moves it over the stub. On Unix the move is one rename; on Windows the stub is first set
    aside beside it, renamed back if the move fails, and removed after. Windows may refuse the symlink, leaving the text
    file. Any other error is recorded and the next stub tried. Never a junction or a copy. A
    launch starts one only when the scope mutex is free (try_lock); an install, update or
@@ -436,7 +436,7 @@ RestoreFails ==
 RepairStart ==
   /\ pc = "idle"
   /\ justDone' = "none"
-  /\ pc' = "p_tmp" /\ idx' = 1
+  /\ pc' = "p_record" /\ idx' = 1
   /\ Sweep(linkJunk) /\ repairOf' = "launch"
   /\ UNCHANGED <<store, lock, storeJunk, ver, made, states, oldStore, swapped,
                  tmpLink, owned0, foreign, crashes, damage, committed, edited>>
@@ -449,14 +449,22 @@ RepairNext == IF idx = 2
 RepairKeep == <<store, lock, storeJunk, ver, made, states, oldStore, swapped, tmpLink,
                 owned0, foreign, crashes, faults, damage>>
 
+HasStubs == store # "none" /\ \E t \in Targets : link[t] = "text"
+
+(* A complete manifest is published before any swap. A partial manifest has no leftovers. *)
+RepairPublish ==
+  /\ pc = "p_record"
+  /\ journal \/ ~HasStubs
+  /\ pc' = "p_tmp"
+  /\ UNCHANGED <<RepairKeep, link, linkJunk, idx, justDone, owed, gitVars>>
+
 (* symlink(target, .<f>.tmp-<uuid>), or Windows' refusal *)
 RepairTmp ==
   /\ pc = "p_tmp"
   /\ IF link[Order[idx]] = "text" /\ store # "none"
-     THEN /\ journal
-          /\ \/ linkJunk' = linkJunk + 1 /\ pc' = (IF Windows THEN "p_aside" ELSE "p_in")
-                /\ UNCHANGED <<idx, justDone, owed>>
-             \/ Windows /\ RepairNext /\ UNCHANGED linkJunk
+     THEN \/ linkJunk' = linkJunk + 1 /\ pc' = (IF Windows THEN "p_aside" ELSE "p_in")
+             /\ UNCHANGED <<idx, justDone, owed>>
+          \/ Windows /\ RepairNext /\ UNCHANGED linkJunk
      ELSE RepairNext /\ UNCHANGED linkJunk
   /\ UNCHANGED <<link>> /\ UNCHANGED RepairKeep /\ UNCHANGED gitVars
 
@@ -503,19 +511,16 @@ RepairFails ==
   /\ UNCHANGED <<store, lock, storeJunk, ver, made, states, oldStore, swapped, tmpLink,
                  owned0, foreign, crashes, damage, justDone, committed, purged, edited>>
 
-(* A swap that can't be recorded isn't started: the stub stays, and the failure is reported, so
-   the operation the repair ends isn't counted settled *)
+(* When publication fails, every stub stays and the repair reports the failure. *)
 RepairUnrecorded ==
-  /\ pc = "p_tmp" /\ ~journal
-  /\ link[Order[idx]] = "text" /\ store # "none"
-  /\ repairOf' = "launch"
-  /\ IF idx = 2 THEN pc' = "idle" /\ UNCHANGED idx ELSE pc' = "p_tmp" /\ idx' = idx + 1
-  /\ UNCHANGED <<fsVars, ver, made, states, oldStore, swapped, tmpLink, owned0, foreign,
+  /\ pc = "p_record" /\ ~journal /\ HasStubs
+  /\ repairOf' = "launch" /\ pc' = "idle"
+  /\ UNCHANGED <<fsVars, idx, ver, made, states, oldStore, swapped, tmpLink, owned0, foreign,
                  crashes, faults, damage, justDone, committed, aside, purged, edited>>
 
 (* A launch while an operation holds the scope mutex skips its repair (try_lock) *)
 LaunchSkipped ==
-  /\ pc \notin {"idle", "p_tmp", "p_aside", "p_in", "p_drop"}
+  /\ pc \notin {"idle", "p_record", "p_tmp", "p_aside", "p_in", "p_drop"}
   /\ ~owed
   /\ owed' = TRUE
   /\ UNCHANGED <<fsVars, opVars, foreign, crashes, faults, damage, justDone, gitVars,
@@ -579,7 +584,7 @@ Next ==
   \/ /\ \/ \E v \in Versions : InstallStart(v)
         \/ ReplaceSweep \/ ReplaceClean \/ RemoveStart \/ RestoreStart \/ RepairStart
      /\ UNCHANGED <<owed, lookalike, journal>>
-  \/ /\ RepairTmp \/ RepairIn \/ RepairDrop
+  \/ /\ RepairPublish \/ RepairTmp \/ RepairIn \/ RepairDrop
      /\ UNCHANGED <<stuck, lookalike, journal>>
   \/ LaunchSkipped
   \/ Done
@@ -594,6 +599,9 @@ TypeOK ==
   /\ lock \in {"none"} \cup Versions
   /\ storeJunk \in Nat /\ linkJunk \in Nat
   /\ stuck \in BOOLEAN /\ owed \in BOOLEAN /\ lookalike \in BOOLEAN /\ journal \in BOOLEAN
+
+(* A swap cannot touch a stub until its manifest has been published. *)
+RepairRecorded == pc \in {"p_aside", "p_in", "p_drop"} => journal
 
 (* An entry someone else put at a link path is never deleted or replaced. *)
 ForeignUntouched == \A t \in foreign : link[t] = "foreign"

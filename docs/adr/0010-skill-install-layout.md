@@ -118,12 +118,15 @@ warning in the log naming the extension.
 Every write beside a link path is a recorded swap: the repair's, an update's copy refresh and the
 links it sets aside, and Windows' copy fallback. A swap's record (`<id>`, holding the link's side,
 folder and kind) is written whole to `<id>.part`, synced and renamed in before anything lands beside
-the link. A project's records live only in its git dir (`<gitdir>/hyprlayer-links/`), never in the
+the link. Text-file repair publishes one `<id>.links` manifest with a separate swap ID per link
+through the same write, sync and rename sequence. The manifest precedes every swap in the batch,
+and the sweep retains it while any of its temporary links or set-aside stubs remain. A project's records live only in its git dir (`<gitdir>/hyprlayer-links/`), never in the
 working tree; a project git2 can't open (or that isn't a git checkout) keeps none and is never
 swept, and the global scope's live in `<store>/.hyprlayer-swaps/`. A journal that isn't a plain
 directory is neither read nor written. A record is dropped only once nothing it names is left; one
 that doesn't parse is recovered by its id, the only part of the `.<f>.tmp-<id>`/`.<f>.old-<id>`
-names it needs, and no other file in the journal is touched. The repair records its swap there,
+names it needs. A partially written manifest has no associated leftovers. The sweep removes the
+partial file and leaves unrelated files alone. The repair records its swap there,
 makes a symlink holding that target at `.<f>.tmp-<id>` beside the stub, reads the stub's bytes
 again, and renames the symlink over it (on Windows the stub is first set aside at
 `.<f>.old-<id>` and renamed back if the move fails). An edit landing in the microseconds between

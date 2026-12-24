@@ -1101,6 +1101,13 @@
         },
         {
           "evidence": {
+            "cleared": true
+          },
+          "guard": "a published batch puts back set-aside stubs and leaves unrelated files alone",
+          "ok": true
+        },
+        {
+          "evidence": {
             "aliased": {
               "Ok": [
                 [

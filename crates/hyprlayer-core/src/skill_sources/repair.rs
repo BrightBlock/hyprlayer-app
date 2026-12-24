@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use hyprlayer_models::SkillTarget;
 
 use super::layout::{Layout, LinkState, MAX_LINK_TEXT};
-use super::swaps::{self, Kind};
+use super::swaps::{self, Swap};
 
 const LINK_MODE: u32 = 0o120000;
 const STAGE_MASK: u16 = 0x3000;
@@ -362,46 +362,59 @@ fn is_stub(link: &Path, target: &str) -> bool {
 }
 
 pub fn link_stubs(stubs: Vec<Stub>) -> Repaired {
-    stubs
-        .into_iter()
-        .fold(Repaired::default(), |mut done, stub| {
-            match symlink_over(&stub) {
-                Ok(true) => done.linked.push(stub),
-                Ok(false) => {}
-                Err(e) if refused(&e) => done.refused.push(stub),
-                Err(e) => done.failed.push((stub, e)),
-            }
-            done
-        })
+    let Some(first) = stubs.first() else {
+        return Repaired::default();
+    };
+    let batch = match swaps::begin_links(
+        &first.journal,
+        stubs
+            .iter()
+            .map(|stub| (stub.side, stub.folder.as_str(), stub.link.as_path())),
+    ) {
+        Ok(batch) => batch,
+        Err(error) => {
+            let failed = stubs
+                .into_iter()
+                .map(|stub| (stub, std::io::Error::new(error.kind(), error.to_string())))
+                .collect();
+            return Repaired {
+                failed,
+                ..Repaired::default()
+            };
+        }
+    };
+    let done =
+        stubs
+            .into_iter()
+            .zip(batch.swaps())
+            .fold(Repaired::default(), |mut done, (stub, swap)| {
+                match symlink_over(&stub, swap) {
+                    Ok(true) => done.linked.push(stub),
+                    Ok(false) => {}
+                    Err(e) if refused(&e) => done.refused.push(stub),
+                    Err(e) => done.failed.push((stub, e)),
+                }
+                done
+            });
+    batch.settle();
+    done
 }
 
-// WHY: the bytes are checked again just before the rename, which leaves a window of a few
-// microseconds in which an edit to the stub can still be replaced.
-fn symlink_over(stub: &Stub) -> std::io::Result<bool> {
-    let swap = swaps::begin(
-        &stub.journal,
-        Kind::Link,
-        stub.side,
-        &stub.folder,
-        &stub.link,
+// WHY: the final byte check leaves a short window in which a concurrent edit can be replaced.
+fn symlink_over(stub: &Stub, swap: &Swap) -> std::io::Result<bool> {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&stub.target, &swap.tmp)?;
+    // WHY: Windows can't follow a `/` in a relative target.
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(
+        Path::new(&stub.target).components().collect::<PathBuf>(),
+        &swap.tmp,
     )?;
-    let swapped = (|| {
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&stub.target, &swap.tmp)?;
-        // WHY: Windows can't follow a `/` in a relative target.
-        #[cfg(windows)]
-        std::os::windows::fs::symlink_dir(
-            Path::new(&stub.target).components().collect::<PathBuf>(),
-            &swap.tmp,
-        )?;
-        if !is_stub(&stub.link, &stub.target) {
-            let _ = swaps::remove_symlink(&swap.tmp);
-            return Ok(false);
-        }
-        swap_in(&swap.tmp, &stub.link, &swap.old).map(|()| true)
-    })();
-    swap.settle();
-    swapped
+    if !is_stub(&stub.link, &stub.target) {
+        let _ = swaps::remove_symlink(&swap.tmp);
+        return Ok(false);
+    }
+    swap_in(&swap.tmp, &stub.link, &swap.old).map(|()| true)
 }
 
 #[cfg(unix)]

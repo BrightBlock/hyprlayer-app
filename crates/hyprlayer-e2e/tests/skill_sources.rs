@@ -2582,6 +2582,54 @@ async fn skill_sources() {
         json!({ "besideLinks": torn_left, "journal": journal_left }),
     );
 
+    let batched = sandbox.fixture_repo("batched", &[("README.md", "# app\n")]);
+    let batch_dir = batched.join(".git/hyprlayer-links");
+    let batched_skills = batched.join(".claude/skills");
+    std::fs::create_dir_all(&batch_dir).expect("create the journal");
+    std::fs::create_dir_all(&batched_skills).expect("create the link dir");
+    let manifest = batch_dir.join("33333333-2222-4333-8444-555555555555.links");
+    let part = batch_dir.join("44444444-2222-4333-8444-555555555555.links.part");
+    let ids = [
+        ("first", "55555555-2222-4333-8444-555555555555"),
+        ("second", "66666666-2222-4333-8444-555555555555"),
+    ];
+    let contents: String = ids
+        .iter()
+        .map(|(folder, id)| format!("{id} claude {folder} link\n"))
+        .collect();
+    std::fs::write(&manifest, contents).expect("write a published batch");
+    std::fs::write(&part, "incomplete").expect("write an unpublished batch");
+    for (folder, id) in ids {
+        std::fs::write(
+            batched_skills.join(format!(".{folder}.old-{id}")),
+            cased_text(folder),
+        )
+        .expect("set the stub aside");
+        symlink(
+            cased_text(folder),
+            batched_skills.join(format!(".{folder}.tmp-{id}")),
+        )
+        .expect("make the temp link");
+    }
+    let bystander = batched_skills.join(".mine.old-77777777-2222-4333-8444-555555555555");
+    std::fs::write(&bystander, "mine").expect("write a lookalike");
+    restore_project(&mut j, &batched).await;
+    let batch_cleared = !manifest.exists()
+        && !part.exists()
+        && std::fs::read_dir(&batched_skills)
+            .expect("read link dir")
+            .count()
+            == 3
+        && ids.iter().all(|(folder, _)| {
+            std::fs::read_to_string(batched_skills.join(folder)).ok() == Some(cased_text(folder))
+        })
+        && std::fs::read_to_string(&bystander).as_deref().ok() == Some("mine");
+    j.guard(
+        "a published batch puts back set-aside stubs and leaves unrelated files alone",
+        batch_cleared,
+        json!({ "cleared": batch_cleared }),
+    );
+
     let aliased = sandbox.fixture_repo("aliased", &[("README.md", "# app\n")]);
     let reversed = sandbox.fixture_repo("reversed", &[("README.md", "# app\n")]);
     for (dir, rel, target, alias, alias_target) in [
