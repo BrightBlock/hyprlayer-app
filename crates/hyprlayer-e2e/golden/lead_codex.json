@@ -137,11 +137,87 @@
             "sshConfig": "deny",
             "unreadableConfig": "deny"
           },
-          "guard": "git is refused where config git would read, or a program it would run, is the Lead's to write; those files, the shell's profiles, ssh, gh, the agents' settings and hooks, git's credentials and the user's bin are refused as write targets, and every write while git's config can't be read or PATH's git is the Lead's; gh --version passes; a relative hooksPath is the worktree's to write; a push git would send to the upstream main is refused unless it names its destination, a push to a remote no push config remaps passes, and a fetch config maps into branches; plain fetches, of a remote or of refs into FETCH_HEAD, pass",
+          "guard": "git is refused where config git would read, or a program it would run, is the Lead's to write; those files, the shell's profiles, ssh, gh, the agents' settings and hooks, git's credentials and the user's bin are refused as write targets, and every write while git's config can't be read; a planted git on PATH never runs, and git's config still names the files the Lead can't write; gh --version passes; a relative hooksPath is the worktree's to write; a push git would send to the upstream main is refused unless it names its destination, a push to a remote no push config remaps passes, and a fetch config maps into branches; plain fetches, of a remote or of refs into FETCH_HEAD, pass",
           "ok": true
         }
       ],
       "step": "the user's and the repo's git config name files the Lead can write"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "fetchWithPlantedSsh": "deny",
+            "ghOnTrustedPath": "allow",
+            "ghWithNormalPath": "allow",
+            "gitLocalReadWithPlantedSsh": "allow",
+            "gitLocalRemoteWithPlantedSsh": "allow",
+            "gitRemoteUrlWithPlantedSsh": "allow",
+            "gitThroughTrustedShim": "allow",
+            "gitVersionWithoutScope": "allow",
+            "gitWithNormalPath": "allow",
+            "gitWithPlantedRemoteHelper": "deny",
+            "gitWithPlantedSsh": "deny",
+            "onlyGhOnPath": "deny",
+            "plantedGhWithoutScope": "deny",
+            "sshReadWithNormalPath": "allow"
+          },
+          "guard": "an authored ssh or gh is refused and ordinary reads pass",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "coreSshCommand": "allow",
+            "gitSshCommand": "allow"
+          },
+          "guard": "git may start an ssh wrapper the config or environment names under `~`",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "plantedBareGit": "deny",
+            "plantedBehindRepoGit": "deny",
+            "plantedInCwd": "deny",
+            "plantedInCwdRan": false,
+            "removePlantedGit": "allow",
+            "repoGitRanOnUnixOnly": true,
+            "status": "allow",
+            "writeBesidePlantedGit": "allow"
+          },
+          "guard": "the guard runs the checkout's own git where sh would, never the Lead's; a planted git is refused in the working folder, behind that one or with no extension, and it stops no other write, nor its own removal",
+          "ok": true
+        },
+        {
+          "evidence": true,
+          "guard": "a gh ahead of the installed one is refused from a worktree git no longer lists, and before the same call makes it executable",
+          "ok": true
+        },
+        {
+          "evidence": true,
+          "guard": "on Windows a git or gh any shell would find in the Lead's folders is refused, a git.js in cwd and other writes are not",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "denied": true,
+            "gitConfig": false,
+            "writeScope": true
+          },
+          "guard": "a missing write scope is the only reason given for denying a git read",
+          "ok": true
+        }
+      ],
+      "step": "the guard checks programs git and the shell would start"
+    },
+    {
+      "guards": [
+        {
+          "evidence": true,
+          "guard": "a git reached through a Lead link, `~` or a relative PATH entry has its own config checked, the only git there still works, and so does a wrapper in the user's bin",
+          "ok": true
+        }
+      ],
+      "step": "the guard reads the config of the git the shell would run"
     },
     {
       "guards": [
