@@ -73,6 +73,22 @@
       "guards": [
         {
           "evidence": {
+            "carriesTheReply": true,
+            "idleAfter": true,
+            "idleWhileItRuns": true,
+            "reported": true,
+            "turnDone": true
+          },
+          "guard": "the subagent's own rows open no turn, and the turn its end starts is reported once with its reply",
+          "ok": true
+        }
+      ],
+      "step": "the turn the child's subagent starts by landing, which no message opened, reaches the lead"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "ask": true,
             "showsThePrompt": true
           },

@@ -25,6 +25,10 @@ export const colors = { ok: "blue", stale: "orange" };
 
 const labels: Record<string, string> = {
   StartTurn: "a message starts a turn",
+  SelfStart: "the child's background work lands and starts a turn by itself",
+  SelfOpen: "that turn's first row opens it",
+  SelfEmpty: "that turn ends with nothing to show",
+  SelfEnd: "that turn ends unseen (the old code)",
   EndTurn: "the turn ends",
   IdleCommit: "a change is saved while idle",
   HaltBegin: "the spawner (or the Lead) kills, stops or interrupts it",
