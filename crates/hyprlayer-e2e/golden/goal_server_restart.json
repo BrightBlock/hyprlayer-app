@@ -124,6 +124,16 @@
         },
         {
           "evidence": {
+            "hugeFast": true,
+            "oddSkipped": true,
+            "reusedKept": true,
+            "rootReusedEnded": true
+          },
+          "guard": "startup skips FIFOs, caps oversized reads, sweeps a root-reused dead server's run, and release keeps a reused pid's record",
+          "ok": true
+        },
+        {
+          "evidence": {
             "decoyAlive": true
           },
           "guard": "a session whose leader is gone is left running though a copied run record names it",
