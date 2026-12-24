@@ -2850,12 +2850,30 @@ async fn skill_sources() {
     let skip_worktree = |dir: &Path, rel: &str| {
         sandbox.git(dir, &["update-index", "--skip-worktree", "--", rel]);
     };
-    let skills_link = |dir: &Path, alias: &str, target: &str| {
+    let real_folder = |dir: &Path, alias: &str, target: &str| {
         let alias = dir.join(alias);
-        std::fs::create_dir_all(alias.parent().expect("alias parent")).expect("alias parent");
-        std::fs::create_dir_all(alias.parent().expect("alias parent").join(target))
-            .expect("create the real folder");
+        let parent = alias.parent().expect("alias parent");
+        std::fs::create_dir_all(parent).expect("alias parent");
+        let real = parent.join(target);
+        std::fs::create_dir_all(&real).expect("create the real folder");
+        (
+            alias.clone(),
+            std::fs::canonicalize(real).expect("the real folder"),
+        )
+    };
+    let skills_link = |dir: &Path, alias: &str, target: &str| {
+        let (alias, _) = real_folder(dir, alias, target);
         symlink(target, &alias).expect("link the skills folder");
+    };
+    let skills_junction = |dir: &Path, alias: &str, target: &str| {
+        let (alias, real) = real_folder(dir, alias, target);
+        let real = real.display().to_string().replace(r"\\?\", "");
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([alias.display().to_string(), real])
+            .output()
+            .expect("run mklink");
+        assert!(made.status.success(), "mklink failed: {made:?}");
     };
     let mut shared_links = BTreeMap::new();
     for (name, alias, target, real, body) in [
@@ -2901,7 +2919,11 @@ async fn skill_sources() {
             .map(|(rel, text)| ("120000", rel.as_str(), text.as_str()))
             .collect();
         let dir = tracked(name, &["claude", "agents"], &entries);
-        skills_link(&dir, alias, target);
+        if both && cfg!(windows) {
+            skills_junction(&dir, alias, target);
+        } else {
+            skills_link(&dir, alias, target);
+        }
         let link = dir.join(real).join(name);
         if both {
             std::fs::write(&link, &body).expect("write the stub");
