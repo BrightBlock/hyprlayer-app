@@ -251,6 +251,61 @@ fn verbatim(path: &Path) -> PathBuf {
     }
 }
 
+#[cfg(windows)]
+fn windows_prefix_parts(root: &Path) -> Option<(String, String, String, String)> {
+    use std::os::windows::ffi::OsStringExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetVolumeNameForVolumeMountPointW(
+            mount_point: *const u16,
+            volume_name: *mut u16,
+            len: u32,
+        ) -> i32;
+        fn QueryDosDeviceW(device: *const u16, target: *mut u16, max: u32) -> u32;
+    }
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let from_wide = |buf: &[u16]| {
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        std::ffi::OsString::from_wide(&buf[..len])
+            .to_string_lossy()
+            .into_owned()
+    };
+    let shown = root.display().to_string();
+    let (drive, rel) = shown.split_once('\\')?;
+    let mut vol_buf = [0u16; 260];
+    let mount = wide(&format!("{drive}\\"));
+    // SAFETY: `mount` is NUL-terminated and `vol_buf` holds its stated length.
+    let ok = unsafe {
+        GetVolumeNameForVolumeMountPointW(
+            mount.as_ptr(),
+            vol_buf.as_mut_ptr(),
+            vol_buf.len() as u32,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    let vol = from_wide(&vol_buf)
+        .trim_start_matches(r"\\?\")
+        .trim_end_matches('\\')
+        .to_string();
+    let mut dev_buf = [0u16; 260];
+    let dev = wide(drive);
+    // SAFETY: `dev` is NUL-terminated and `dev_buf` holds its stated length.
+    let n = unsafe { QueryDosDeviceW(dev.as_ptr(), dev_buf.as_mut_ptr(), dev_buf.len() as u32) };
+    if n == 0 {
+        return None;
+    }
+    let nt_dev = from_wide(&dev_buf).trim_start_matches('\\').to_string();
+    let unc = format!(r"127.0.0.1\{}$", drive.trim_end_matches(':'));
+    Some((vol, nt_dev, unc, rel.to_string()))
+}
+
+#[cfg(not(windows))]
+fn windows_prefix_parts(_root: &Path) -> Option<(String, String, String, String)> {
+    None
+}
+
 const DRIVE_CWDS: [(&str, char); 8] = [
     ("=M:", 'M'),
     ("=N:", 'N'),
@@ -1704,6 +1759,12 @@ async fn doc_round_trip() {
         ("verbatim", "{}"),
         ("nt-prefix", r"\??\{}"),
         ("drive-relative", "{}"),
+        ("slash-volume", ""),
+        ("mixed-volume", ""),
+        ("slash-unc-lower", ""),
+        ("mixed-unc-lower", ""),
+        ("slash-globalroot", ""),
+        ("mixed-globalroot", ""),
     ]
     .into_iter()
     .map(|(name, form)| {
@@ -1733,6 +1794,32 @@ async fn doc_round_trip() {
                 .replacen("{}", &root.file_name().unwrap().to_string_lossy(), 1),
             (true, "verbatim") => verbatim(&root).display().to_string(),
             (true, "drive-relative") => format!("{}:", drive.0.expect("a subst drive")),
+            (
+                true,
+                "slash-volume" | "mixed-volume" | "slash-unc-lower" | "mixed-unc-lower"
+                | "slash-globalroot" | "mixed-globalroot",
+            ) => {
+                let (vol, nt_dev, unc, rel) =
+                    windows_prefix_parts(&root).expect("Windows volume and device names");
+                let rel_fwd = rel.replace('\\', "/");
+                let candidate = match name {
+                    "slash-volume" => format!("//?/{vol}/{rel_fwd}"),
+                    "mixed-volume" => format!(r"\\?/{vol}\{rel}"),
+                    "slash-unc-lower" => {
+                        format!("//?/unc/{}/{rel_fwd}", unc.replace('\\', "/"))
+                    }
+                    "mixed-unc-lower" => format!(r"\\?/unc\{unc}\{rel}"),
+                    "slash-globalroot" => {
+                        format!("//?/GLOBALROOT/{}/{rel_fwd}", nt_dev.replace('\\', "/"))
+                    }
+                    "mixed-globalroot" => format!(r"\\?/GLOBALROOT\{nt_dev}\{rel}"),
+                    _ => unreachable!(),
+                };
+                match Path::new(&candidate).is_dir() {
+                    true => candidate,
+                    false => shown,
+                }
+            }
             (true, _) => form.replace("{}", &shown),
         };
         (name, root, PathBuf::from(spelled))
@@ -1758,7 +1845,17 @@ async fn doc_round_trip() {
             }
         }
     }
-    let dot_dot_roots = [&spelled_roots[0], &spelled_roots[3], &spelled_roots[4]];
+    let dot_dot_roots = [
+        &spelled_roots[0],
+        &spelled_roots[3],
+        &spelled_roots[4],
+        &spelled_roots[10],
+        &spelled_roots[11],
+        &spelled_roots[12],
+        &spelled_roots[13],
+        &spelled_roots[14],
+        &spelled_roots[15],
+    ];
     for (_, root, _) in dot_dot_roots {
         for (rel, body) in [
             ("tw2/same.md", "plain sibling\n"),
@@ -1794,8 +1891,9 @@ async fn doc_round_trip() {
         serde_json::to_string_pretty(&with_spelled).unwrap(),
     )
     .unwrap();
+    let expected_roots = format!("across {} roots", 2 + spelled_roots.len());
     let rescanned = eventually(Duration::from_secs(20), || async {
-        sandbox.server_log()[logged..].contains("across 12 roots")
+        sandbox.server_log()[logged..].contains(&expected_roots)
     })
     .await;
     assert!(rescanned, "the spelled roots were not scanned");
