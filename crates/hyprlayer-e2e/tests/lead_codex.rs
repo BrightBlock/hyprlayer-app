@@ -252,6 +252,8 @@ a push git would send to the upstream main is refused unless it names its destin
     );
     executable_forms(&mut j, &guard, &env, &repo, &owned.1).await;
     own_git_forms(&mut j, &guard, &env, &repo, &owned.1).await;
+    spelled_forms(&mut j, &guard, &env, &repo, &owned.1).await;
+    started_forms(&mut j, &guard, &env, &repo, (&owned.1, branch.trim())).await;
 
     j.step("it commits in the worktree it took over, and manages the agent it inherited");
     let mut mcp = lead_mcp(&mut j, &sandbox, &codex, "$CODEX_TOKEN").await;
@@ -827,7 +829,7 @@ async fn config_forms(
     append(
         &local,
         format!(
-            "[push]\n\tdefault = upstream\n[branch \"{branch}\"]\n\tremote = origin\n\tmerge = refs/heads/main\n\
+            "[push]\n\tdefault = upstream\n[remote \"origin\"]\n\turl = https://example.invalid/demo\n[branch \"{branch}\"]\n\tremote = origin\n\tmerge = refs/heads/main\n\
 [remote \"mirror\"]\n\turl = ../mirror.git\n\tfetch = +refs/heads/*:refs/heads/*\n"
         ),
     );
@@ -868,7 +870,7 @@ async fn config_forms(
     std::fs::write(&local, &saved[1]).expect("restore the repo config");
     append(
         &local,
-        "[remote \"origin\"]\n\tpush = HEAD\n[remote \"mirror\"]\n\turl = ../mirror.git\n[push]\n\tdefault = tracking\n"
+        "[remote \"origin\"]\n\tpush = HEAD\n[remote \"mirror\"]\n\turl = https://example.invalid/mirror\n[push]\n\tdefault = tracking\n"
             .into(),
     );
     let push = format!("git push mirror {branch}");
@@ -1060,6 +1062,8 @@ async fn executable_forms(
     std::fs::write(&local, format!("{saved}\n{remote}")).expect("a remote using ssh");
     let in_env = [env, &[("GIT_SSH_COMMAND".into(), wrapper.into())]].concat();
     let from_env = hook(guard, &in_env, own, "Bash", "git fetch ssh-test").await;
+    let theirs = [env, &[("GIT_SSH_COMMAND".into(), "~nobody/bin/ssh".into())]].concat();
+    let from_their_home = hook(guard, &theirs, own, "Bash", "git fetch ssh-test").await;
     std::fs::write(
         &local,
         format!("{saved}\n{remote}[core]\n\tsshCommand = {wrapper}\n"),
@@ -1067,10 +1071,17 @@ async fn executable_forms(
     .expect("an ssh command in the user's home");
     let from_config = hook(guard, env, own, "Bash", "git fetch ssh-test").await;
     std::fs::write(&local, saved).expect("restore the repo config");
-    let verdicts = json!({ "gitSshCommand": from_env, "coreSshCommand": from_config });
+    let verdicts = json!({
+        "gitSshCommand": from_env, "coreSshCommand": from_config,
+        "gitSshCommandOfAnotherUser": from_their_home,
+    });
     j.guard(
-        "git may start an ssh wrapper the config or environment names under `~`",
-        verdicts == json!({ "gitSshCommand": "allow", "coreSshCommand": "allow" }),
+        "git may start an ssh wrapper the config or environment names under `~` or another user's home",
+        verdicts
+            == json!({
+                "gitSshCommand": "allow", "coreSshCommand": "allow",
+                "gitSshCommandOfAnotherUser": "allow",
+            }),
         verdicts,
     );
 
@@ -1368,6 +1379,25 @@ async fn own_git_forms(
         let driveless = ahead(Path::new(&full[2..]));
         let answer = hook_answer(guard, &driveless, repo, "Bash", status).await;
         check("gitWithoutDrive", answer, "names fsmonitor");
+        let shim = repo.join("shim");
+        std::fs::create_dir(&shim).expect("a trusted PATH folder");
+        let body = format!(
+            "@set \"GIT_CONFIG_SYSTEM={}\"\r\n@\"{}\" %*\r\n",
+            other_config.display(),
+            git.display()
+        );
+        program_file(&shim.join("git.cmd"), &body);
+        let answer = hook_answer(guard, &ahead(&shim), repo, "Bash", status).await;
+        check("gitCmdAheadOfGitExe", answer, "names fsmonitor");
+        std::fs::remove_dir_all(&shim).expect("remove the shim");
+        let (tilde_bin, config) = git_with_own_config(&git, &home.join(".cargo"));
+        std::fs::write(&config, &settings).expect("the user's git's config");
+        let tilde = PathBuf::from(format!("~\\.cargo\\{}", tilde_bin.display()));
+        let answer = hook_answer(guard, &ahead(&tilde), repo, "Bash", status).await;
+        check("gitUnderTildeBackslash", answer, "names fsmonitor");
+        for dir in [&tilde_bin, Path::new("etc")] {
+            std::fs::remove_dir_all(home.join(".cargo").join(dir)).expect("remove the user's git");
+        }
     } else {
         // WHY: on Windows codex's shell writes only in the Lead's own folders, whatever git's config names.
         let answer = hook_answer(guard, &first, repo, "Bash", &write(&include)).await;
@@ -1390,17 +1420,42 @@ async fn own_git_forms(
         std::fs::create_dir_all(&personal).expect("the user's own bin");
         let wrapper = personal.join("git");
         let run_git = format!("exec '{}' \"$@\"\n", git.display());
+        let wrapper_by_name = "#!/bin/sh\nPATH=\"${PATH#*:}\" exec git \"$@\"\n";
         for (case, body) in [
             ("personalWrapper", format!("#!/usr/bin/env bash\n{run_git}")),
-            (
-                "personalWrapperByName",
-                "#!/bin/sh\nPATH=\"${PATH#*:}\" exec git \"$@\"\n".into(),
-            ),
+            ("personalWrapperByName", wrapper_by_name.into()),
         ] {
             program_file(&wrapper, &body);
             let answer = hook_answer(guard, &ahead(&personal), repo, "Bash", status).await;
             check(case, answer, "allow");
         }
+        // WHY: like dash and zsh, this takes a `~` in PATH as a folder's name.
+        let by_hand = "#!/bin/sh\nIFS=:\nfor dir in ${PATH#*:}; do\n[ -x \"$dir/git\" ] && exec \"$dir/git\" \"$@\"\ndone\n";
+        let cargo_bin = home.join(".cargo/bin");
+        std::fs::create_dir_all(&cargo_bin).expect("another bin of the user's");
+        program_file(&cargo_bin.join("git"), &format!("#!/bin/sh\n{run_git}"));
+        let plain_git = repo.join("git");
+        std::os::unix::fs::symlink(other.join("bin/git"), &plain_git).expect("the checkout's git");
+        for (case, body, next) in [
+            ("wrapperThenCwd", wrapper_by_name, vec![".".into()]),
+            (
+                "wrapperThenEmptyEntry",
+                wrapper_by_name,
+                vec![PathBuf::new()],
+            ),
+            (
+                "wrapperThenTilde",
+                by_hand,
+                vec!["~/.cargo/bin".into(), other.join("bin")],
+            ),
+        ] {
+            program_file(&wrapper, body);
+            let dirs = [vec![personal.clone()], next, normal.clone()].concat();
+            let answer = hook_answer(guard, &with_path(&dirs), repo, "Bash", status).await;
+            check(case, answer, "names fsmonitor");
+        }
+        std::fs::remove_file(&plain_git).expect("remove the checkout's git");
+        std::fs::remove_dir_all(&cargo_bin).expect("remove the other bin");
         let tilde = Path::new("~/.local/bin");
         program_file(&wrapper, &format!("#!/bin/sh\n{run_git}"));
         let only = with_path(&[tilde.to_path_buf()]);
@@ -1421,6 +1476,154 @@ async fn own_git_forms(
             true => json!(true),
             false => Value::Object(verdicts),
         },
+    );
+}
+
+async fn spelled_forms(
+    j: &mut Journey,
+    guard: &str,
+    env: &[(String, String)],
+    repo: &Path,
+    own: &Path,
+) {
+    j.step("a claude Lead's shell finds programs under other spellings");
+    let guard = guard.replace(" --codex", "");
+    let own = own.display().to_string().replace('\\', "/");
+    let mut verdicts = serde_json::Map::new();
+    for (case, command) in [
+        ("upperGit", "GIT push --force origin main".to_string()),
+        (
+            "upperGitByPath",
+            "/usr/bin/GIT push --force origin main".into(),
+        ),
+        ("upperPrefix", "ENV git push --force origin main".into()),
+        (
+            "longSShell",
+            "\u{17f}h -c 'git push --force origin main'".into(),
+        ),
+        ("upperWrite", "RM README.md".into()),
+        ("upperCd", format!("CD '{own}'; echo x > README.md")),
+        (
+            "cdInAProgram",
+            format!("env cd '{own}'; echo x > README.md"),
+        ),
+        ("cd", format!("cd '{own}'; echo x > README.md")),
+        ("upperRead", "GIT status --short".into()),
+    ] {
+        let answer = hook(&guard, env, repo, "Bash", &command).await;
+        verdicts.insert(case.into(), answer.into());
+    }
+    let verdicts = Value::Object(verdicts);
+    j.guard(
+        "git, a shell, a prefix or a write is refused however the volume lets it be spelled, a read passes, and only the shell's own cd moves it",
+        verdicts
+            == json!({
+                "upperGit": "deny", "upperGitByPath": "deny", "upperPrefix": "deny",
+                "longSShell": "deny", "upperWrite": "deny", "upperCd": "deny",
+                "cdInAProgram": "deny", "cd": "allow", "upperRead": "allow",
+            }),
+        verdicts,
+    );
+    let git_cmd = hook(
+        &guard,
+        env,
+        repo,
+        "Bash",
+        "git.cmd push --force origin main",
+    )
+    .await;
+    let judged = git_cmd == if cfg!(windows) { "deny" } else { "allow" };
+    j.guard(
+        "`git.cmd` is git on Windows only",
+        judged,
+        match judged {
+            true => json!(true),
+            false => json!(git_cmd),
+        },
+    );
+}
+
+async fn started_forms(
+    j: &mut Journey,
+    guard: &str,
+    env: &[(String, String)],
+    repo: &Path,
+    (own, branch): (&Path, &str),
+) {
+    j.step("git starts programs the command doesn't name");
+    let bin = own.join("started-bin");
+    std::fs::create_dir(&bin).expect("a Lead-writable PATH folder");
+    let dirs = std::iter::once(bin.clone())
+        .chain(std::env::split_paths(&env_var(env, "PATH")).collect::<Vec<_>>());
+    let path = std::env::join_paths(dirs).expect("join PATH");
+    let planted: Vec<(String, String)> = (env.iter().filter(|(key, _)| key != "PATH").cloned())
+        .chain([("PATH".into(), path.to_string_lossy().into_owned())])
+        .collect();
+    let exec_ssh = [
+        &planted[..],
+        &[("GIT_SSH_COMMAND".into(), "exec ssh -v".into())],
+    ]
+    .concat();
+    let local = repo.join(".git/config");
+    let saved = std::fs::read_to_string(&local).expect("repo config");
+    std::fs::write(
+        &local,
+        format!("{saved}\n[remote \"only\"]\n\turl = ssh://example.invalid/repo\n"),
+    )
+    .expect("one remote, using ssh");
+    let mut verdicts = serde_json::Map::new();
+    for (case, env, program, command) in [
+        ("fetchOnlyRemote", &planted, "ssh", "git fetch"),
+        ("listOnlyRemote", &planted, "ssh", "git ls-remote"),
+        ("execSsh", &exec_ssh, "ssh", "git fetch only"),
+        ("manual", &planted, "man", "git log --help"),
+        ("manualPager", &planted, "less", "git log --help"),
+        ("signature", &planted, "gpg", "git log -1 --show-signature"),
+        ("plainLog", &planted, "gpg", "git log -1"),
+    ] {
+        let file = bin.join(match cfg!(windows) {
+            true => format!("{program}.exe"),
+            false => program.to_string(),
+        });
+        program_file(&file, "");
+        let answer = hook(guard, env, repo, "Bash", command).await;
+        verdicts.insert(case.into(), answer.into());
+        std::fs::remove_file(&file).expect("remove the planted program");
+    }
+    for (case, command) in [
+        ("manualWithNoPlant", "git log --help"),
+        ("signatureWithNoPlant", "git log -1 --show-signature"),
+        ("fetchWithNoPlant", "git fetch"),
+    ] {
+        let answer = hook(guard, &planted, repo, "Bash", command).await;
+        verdicts.insert(case.into(), answer.into());
+    }
+    let built = own.join("built.git");
+    for dir in ["objects", "refs/heads", "hooks"] {
+        std::fs::create_dir_all(built.join(dir)).expect("a bare repo the Lead built");
+    }
+    std::fs::write(built.join("HEAD"), "ref: refs/heads/main\n").expect("its HEAD");
+    program_file(&built.join("hooks/pre-receive"), "#!/bin/sh\nexit 1\n");
+    for (case, remote) in [("pushToBuiltRepo", "built"), ("pushToRemote", "only")] {
+        let push = format!("git push {remote} {branch}");
+        let answer = hook(guard, env, own, "Bash", &push).await;
+        verdicts.insert(case.into(), answer.into());
+    }
+    std::fs::write(&local, saved).expect("restore the repo config");
+    std::fs::remove_dir_all(&built).expect("remove the built repo");
+    std::fs::remove_dir_all(&bin).expect("remove the planted programs");
+    let verdicts = Value::Object(verdicts);
+    j.guard(
+        "a planted ssh behind the only remote or `exec`, a planted manual viewer, pager or gpg, and a push into a repo the Lead built are refused; the same commands pass with nothing planted",
+        verdicts
+            == json!({
+                "fetchOnlyRemote": "deny", "listOnlyRemote": "deny", "execSsh": "deny",
+                "manual": "deny", "manualPager": "deny", "signature": "deny", "plainLog": "allow",
+                "manualWithNoPlant": "allow", "signatureWithNoPlant": "allow",
+                "fetchWithNoPlant": "allow",
+                "pushToBuiltRepo": "deny", "pushToRemote": "allow",
+            }),
+        verdicts,
     );
 }
 
@@ -1584,7 +1787,11 @@ async fn hook_answer(
         "guard exited with {}",
         output.status
     );
-    serde_json::from_slice(&output.stdout).expect("guard JSON")
+    // WHY: a claude guard prints nothing for a call it allows.
+    match output.stdout.is_empty() {
+        true => json!({}),
+        false => serde_json::from_slice(&output.stdout).expect("guard JSON"),
+    }
 }
 
 fn all_deny(object: &Value) -> bool {

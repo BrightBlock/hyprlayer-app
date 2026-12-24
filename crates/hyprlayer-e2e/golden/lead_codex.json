@@ -168,9 +168,10 @@
         {
           "evidence": {
             "coreSshCommand": "allow",
-            "gitSshCommand": "allow"
+            "gitSshCommand": "allow",
+            "gitSshCommandOfAnotherUser": "allow"
           },
-          "guard": "git may start an ssh wrapper the config or environment names under `~`",
+          "guard": "git may start an ssh wrapper the config or environment names under `~` or another user's home",
           "ok": true
         },
         {
@@ -218,6 +219,54 @@
         }
       ],
       "step": "the guard reads the config of the git the shell would run"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "cd": "allow",
+            "cdInAProgram": "deny",
+            "longSShell": "deny",
+            "upperCd": "deny",
+            "upperGit": "deny",
+            "upperGitByPath": "deny",
+            "upperPrefix": "deny",
+            "upperRead": "allow",
+            "upperWrite": "deny"
+          },
+          "guard": "git, a shell, a prefix or a write is refused however the volume lets it be spelled, a read passes, and only the shell's own cd moves it",
+          "ok": true
+        },
+        {
+          "evidence": true,
+          "guard": "`git.cmd` is git on Windows only",
+          "ok": true
+        }
+      ],
+      "step": "a claude Lead's shell finds programs under other spellings"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "execSsh": "deny",
+            "fetchOnlyRemote": "deny",
+            "fetchWithNoPlant": "allow",
+            "listOnlyRemote": "deny",
+            "manual": "deny",
+            "manualPager": "deny",
+            "manualWithNoPlant": "allow",
+            "plainLog": "allow",
+            "pushToBuiltRepo": "deny",
+            "pushToRemote": "allow",
+            "signature": "deny",
+            "signatureWithNoPlant": "allow"
+          },
+          "guard": "a planted ssh behind the only remote or `exec`, a planted manual viewer, pager or gpg, and a push into a repo the Lead built are refused; the same commands pass with nothing planted",
+          "ok": true
+        }
+      ],
+      "step": "git starts programs the command doesn't name"
     },
     {
       "guards": [
