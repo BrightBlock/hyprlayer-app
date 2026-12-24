@@ -245,9 +245,8 @@ fn has_stubs(layout: &Layout) -> bool {
                 text.strip_prefix(&prefix).is_some_and(|folder| {
                     crate::skills::is_valid_skill_name(folder)
                         && (e.file_name() == folder
-                            || std::fs::canonicalize(&path).ok().is_some_and(|key| {
-                                std::fs::canonicalize(layout.link_path(side, folder))
-                                    .is_ok_and(|other| key == other)
+                            || real_path(&path).is_some_and(|key| {
+                                real_path(&layout.link_path(side, folder)) == Some(key)
                             }))
                 })
             })
@@ -266,16 +265,59 @@ fn plain(checkout: &Path, dir: &Path) -> bool {
     })
 }
 
-fn path_key(path: &Path) -> PathBuf {
-    if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
-        && let Ok(real) = std::fs::canonicalize(path)
-    {
-        return real;
+fn real_path(path: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(path).ok().map(as_listed)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn as_listed(real: PathBuf) -> PathBuf {
+    real
+}
+
+// WHY: on a Linux volume that folds case, realpath keeps the caller's spelling of each name.
+#[cfg(target_os = "linux")]
+fn as_listed(real: PathBuf) -> PathBuf {
+    real.components()
+        .fold(PathBuf::new(), |at, part| match part.as_os_str().to_str() {
+            Some(name) => {
+                let name = listed_name(&at, name).unwrap_or_else(|| name.into());
+                at.join(name)
+            }
+            None => at.join(part),
+        })
+}
+
+#[cfg(target_os = "linux")]
+fn listed_name(dir: &Path, name: &str) -> Option<std::ffi::OsString> {
+    use std::os::unix::fs::MetadataExt;
+    let id = |m: std::fs::Metadata| (m.dev(), m.ino());
+    let at = |name: &str| std::fs::symlink_metadata(dir.join(name)).ok().map(id);
+    let (upper, lower) = (name.to_ascii_uppercase(), name.to_ascii_lowercase());
+    let other = if upper == name { lower } else { upper };
+    let found = at(name)?;
+    if other == name || at(&other) != Some(found) {
+        return None;
     }
-    path.parent()
-        .and_then(|dir| std::fs::canonicalize(dir).ok())
-        .zip(path.file_name())
-        .map_or_else(|| path.to_path_buf(), |(dir, name)| dir.join(name))
+    let names: Vec<_> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|e| e.metadata().is_ok_and(|m| id(m) == found))
+        .map(|e| e.file_name())
+        .collect();
+    names
+        .iter()
+        .find(|listed| *listed == name)
+        .or(names.first())
+        .cloned()
+}
+
+// WHY: Restore makes a deleted link dir again between two lookups, so a key can't depend on the dir existing.
+fn path_key(path: &Path) -> PathBuf {
+    let is_file = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
+    path.ancestors()
+        .skip(usize::from(!is_file))
+        .find_map(|at| Some(real_path(at)?.join(path.strip_prefix(at).ok()?)))
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 fn index(checkout: &Path, layout: &Layout) -> Result<Option<Index>, ()> {
@@ -288,7 +330,7 @@ fn index(checkout: &Path, layout: &Layout) -> Result<Option<Index>, ()> {
             checkout.display()
         );
     })?;
-    let dirs = TARGETS.map(|side| std::fs::canonicalize(layout.link_dir(side)).ok());
+    let dirs = TARGETS.map(|side| real_path(layout.link_dir(side)));
     let mut parents = HashMap::new();
     let mut paths: BTreeMap<PathBuf, Vec<Tracked>> = BTreeMap::new();
     for e in git_index.iter() {
@@ -309,7 +351,7 @@ fn index(checkout: &Path, layout: &Layout) -> Result<Option<Index>, ()> {
                     continue;
                 }
                 let Some(side) = *parents.entry(parent.to_string()).or_insert_with(|| {
-                    let real = std::fs::canonicalize(checkout.join(parent)).ok()?;
+                    let real = real_path(&checkout.join(parent))?;
                     TARGETS
                         .into_iter()
                         .zip(&dirs)

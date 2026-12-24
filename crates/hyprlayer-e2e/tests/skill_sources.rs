@@ -2630,6 +2630,75 @@ async fn skill_sources() {
         json!({ "cleared": batch_cleared }),
     );
 
+    let cleared = sandbox.fixture_repo("cleared", &[("README.md", "# app\n")]);
+    let cleared_rels = [".claude/skills/cleared", ".agents/skills/cleared"];
+    write_skill(&cleared.join(".agents/hyprlayer/skills/cleared"), "cleared");
+    write_project_lock(&cleared, &[("cleared", &["claude", "agents"])]);
+    sandbox.git(&cleared, &["add", ".agents/hyprlayer"]);
+    add_entry(&cleared, "120000", cleared_rels[0], &cased_text("cleared"));
+    add_entry(
+        &cleared,
+        "120000",
+        cleared_rels[1],
+        "../hyprlayer/skills/cleared",
+    );
+    sandbox.git(&cleared, &["commit", "--quiet", "--message", "Links"]);
+    let cleared_alias = sandbox.root.join("cleared-alias");
+    symlink(&cleared, &cleared_alias).expect("link to the checkout");
+    let cleared_report = j
+        .call(
+            &client,
+            Request::RestoreSkills {
+                project_path: Some(cleared_alias.display().to_string()),
+                scope: SkillScope::Project,
+            },
+        )
+        .await
+        .expect("restore after both link dirs were deleted");
+    let stays_deleted = cleared_rels
+        .iter()
+        .all(|rel| std::fs::symlink_metadata(cleared.join(rel)).is_err());
+    let deletion_explained = text(&cleared_report, "/entries/0/outcome") == "skipped"
+        && cleared_rels.iter().all(|rel| {
+            text(&cleared_report, "/entries/0/detail").contains(&format!("`git checkout -- {rel}`"))
+        });
+    j.guard(
+        "Restore leaves committed links deleted along with their folders, and says why",
+        stays_deleted && deletion_explained,
+        json!({ "staysDeleted": stays_deleted, "explained": deletion_explained }),
+    );
+
+    let single = sandbox.fixture_repo("single", &[("README.md", "# app\n")]);
+    write_skill(&single.join(".agents/hyprlayer/skills/single"), "single");
+    write_project_lock(&single, &[("single", &["claude", "agents"])]);
+    add_entry(
+        &single,
+        "120000",
+        ".claude/skills/single",
+        &cased_text("single"),
+    );
+    std::fs::create_dir_all(single.join(".claude/skills")).expect("create the link dir");
+    symlink("../.claude/skills", single.join(".agents/skills"))
+        .expect("one skills dir for both agents");
+    let single_report = j
+        .call(
+            &client,
+            Request::RestoreSkills {
+                project_path: Some(single.display().to_string()),
+                scope: SkillScope::Project,
+            },
+        )
+        .await
+        .expect("restore a deleted link in a shared dir");
+    let hints = text(&single_report, "/entries/0/detail")
+        .matches("`git checkout -- .claude/skills/single`")
+        .count();
+    j.guard(
+        "Restore explains a link both agents share once",
+        hints == 1,
+        json!({ "hints": hints }),
+    );
+
     let aliased = sandbox.fixture_repo("aliased", &[("README.md", "# app\n")]);
     let reversed = sandbox.fixture_repo("reversed", &[("README.md", "# app\n")]);
     for (dir, rel, target, alias, alias_target) in [

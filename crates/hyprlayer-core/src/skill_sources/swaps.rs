@@ -150,12 +150,9 @@ pub fn begin_links<'a>(
         })
         .collect();
     publish(&record, &part, &text)?;
-    #[cfg(unix)]
-    {
-        std::fs::File::open(journal)?.sync_all()?;
-        if let Some(parent) = journal.parent() {
-            std::fs::File::open(parent)?.sync_all()?;
-        }
+    sync_dir(journal);
+    if let Some(parent) = journal.parent() {
+        sync_dir(parent);
     }
     Ok(LinkBatch { record, swaps })
 }

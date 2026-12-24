@@ -100,7 +100,7 @@ assume-unchanged set, whose blob is byte for byte the target the app writes
 (`../../.agents/hyprlayer/skills/<f>` or `../hyprlayer/skills/<f>`), whose worktree file holds
 exactly the blob's bytes, and where no symlink stands on any path component between the
 checkout and the link or its store dir (checked per component, so a case-only spelling on a
-case-insensitive volume still matches). A deleted link, a link the user replaced or edited, an
+case-insensitive volume still matches). A deleted link (its whole link dir included), a link the user replaced or edited, an
 entry the user flagged, or a blob with any other bytes is left alone, and a project-scope Restore
 reports that skill as skipped with a hint for its case: `git checkout -- <path>` for a deleted or
 changed link, `git update-index --no-skip-worktree` (or `--no-assume-unchanged`) then that checkout
@@ -108,7 +108,8 @@ for a flagged entry, and for a blob that isn't the app's exact target (a trailin
 link must be committed again, since a checkout writes the same bytes back. An index path whose
 `.claude/skills` or `.agents/skills` differs only in case counts where both spellings name one
 directory. Repair and Restore use the filesystem's resolved path to group spellings of the same
-file, including aliases involving non-ASCII characters. Distinct files on case-sensitive volumes
+file, including aliases involving non-ASCII characters; on a Linux volume that folds case, where
+the resolved path keeps the caller's spelling, each name is read back from its directory. Distinct files on case-sensitive volumes
 are judged separately. Repair leaves a file when an index spelling of it is flagged, tracked as
 a file, reached through a symlink, or holds other bytes. A launch reads the index only when a
 link dir holds a file with the exact text of a link the app writes and the target's folder name

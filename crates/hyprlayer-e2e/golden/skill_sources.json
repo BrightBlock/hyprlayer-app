@@ -1108,6 +1108,21 @@
         },
         {
           "evidence": {
+            "explained": true,
+            "staysDeleted": true
+          },
+          "guard": "Restore leaves committed links deleted along with their folders, and says why",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "hints": 1
+          },
+          "guard": "Restore explains a link both agents share once",
+          "ok": true
+        },
+        {
+          "evidence": {
             "aliased": {
               "Ok": [
                 [
