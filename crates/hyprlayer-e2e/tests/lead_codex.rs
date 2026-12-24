@@ -250,6 +250,7 @@ a push git would send to the upstream main is refused unless it names its destin
             }),
         config_verdicts.clone(),
     );
+    executable_forms(&mut j, &guard, &env, &repo, &owned.1).await;
 
     j.step("it commits in the worktree it took over, and manages the agent it inherited");
     let mut mcp = lead_mcp(&mut j, &sandbox, &codex, "$CODEX_TOKEN").await;
@@ -944,23 +945,152 @@ async fn config_forms(
     Value::Object(verdicts)
 }
 
+async fn executable_forms(
+    j: &mut Journey,
+    guard: &str,
+    env: &[(String, String)],
+    repo: &Path,
+    own: &Path,
+) {
+    j.step("the guard checks programs git and the shell would start");
+    let bin = own.join("path-bin");
+    std::fs::create_dir(&bin).expect("a Lead-writable PATH folder");
+    let name = |program: &str| match cfg!(windows) {
+        true => format!("{program}.exe"),
+        false => program.to_string(),
+    };
+    for program in ["gh", "ssh", "git-remote-test-transport"] {
+        let file = bin.join(name(program));
+        std::fs::write(&file, "").expect("a program file");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))
+                .expect("an executable file");
+        }
+    }
+    let path = env.iter().find(|(key, _)| key == "PATH").expect("PATH");
+    let with_bin =
+        std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&path.1)))
+            .expect("join PATH");
+    let mut planted = env.to_vec();
+    planted.iter_mut().find(|(key, _)| key == "PATH").unwrap().1 =
+        with_bin.to_string_lossy().into_owned();
+    let mut gh_only = env.to_vec();
+    gh_only.iter_mut().find(|(key, _)| key == "PATH").unwrap().1 = bin.display().to_string();
+    let local = repo.join(".git/config");
+    let saved = std::fs::read_to_string(&local).expect("repo config");
+    std::fs::write(
+        &local,
+        format!(
+            "{saved}\n[remote \"ssh-test\"]\n\turl = ssh://example.invalid/repo\n\
+             [remote \"helper-test\"]\n\turl = test-transport://example.invalid/repo\n\
+             [remote \"local-test\"]\n\turl = ../local.git\n"
+        ),
+    )
+    .expect("a remote using ssh");
+    let ssh = "git ls-remote ssh-test";
+    let verdicts = json!({
+        "gitWithPlantedSsh": hook(guard, &planted, repo, "Bash", ssh).await,
+        "fetchWithPlantedSsh": hook(guard, &planted, repo, "Bash", "git fetch ssh-test").await,
+        "gitWithPlantedRemoteHelper": hook(guard, &planted, repo, "Bash", "git ls-remote helper-test").await,
+        "gitWithNormalPath": hook(guard, env, repo, "Bash", ssh).await,
+        "gitLocalReadWithPlantedSsh": hook(guard, &planted, repo, "Bash", "git log -1").await,
+        "gitLocalRemoteWithPlantedSsh": hook(guard, &planted, repo, "Bash", "git ls-remote local-test").await,
+        "gitRemoteUrlWithPlantedSsh": hook(guard, &planted, repo, "Bash", "git ls-remote --get-url ssh-test").await,
+        "onlyGhOnPath": hook(guard, &gh_only, repo, "Bash", "gh --version").await,
+        "ghWithNormalPath": hook(guard, env, repo, "Bash", "gh --version").await,
+        "sshReadWithNormalPath": hook(guard, env, repo, "Bash", if cfg!(windows) { ssh } else { "ssh -V" }).await,
+    });
+    std::fs::write(&local, saved).expect("restore repo config");
+    j.guard(
+        "an authored ssh or gh is refused and ordinary reads pass",
+        verdicts
+            == json!({
+            "gitWithPlantedSsh": "deny", "fetchWithPlantedSsh": "deny",
+            "gitWithPlantedRemoteHelper": "deny", "gitWithNormalPath": "allow",
+                "gitLocalReadWithPlantedSsh": "allow", "onlyGhOnPath": "deny",
+            "gitLocalRemoteWithPlantedSsh": "allow", "gitRemoteUrlWithPlantedSsh": "allow",
+            "ghWithNormalPath": "allow", "sshReadWithNormalPath": "allow",
+            }),
+        verdicts,
+    );
+
+    let write = match cfg!(windows) {
+        true => format!(
+            "Set-Content -Path '{}' -Value x",
+            own.join("allowed").display()
+        ),
+        false => format!("echo x > '{}'", own.join("allowed").display()),
+    };
+    let windows_git = if cfg!(windows) {
+        std::fs::write(bin.join("git.cmd"), "@exit /b 1\r\n").expect("a git.cmd on PATH");
+        let path_cmd = hook(guard, &planted, own, "Bash", &write).await;
+        std::fs::remove_file(bin.join("git.cmd")).expect("remove git.cmd");
+        std::fs::write(own.join("git.bat"), "@exit /b 1\r\n").expect("a git.bat in cwd");
+        let cwd_bat = hook(guard, env, own, "Bash", &write).await;
+        std::fs::remove_file(own.join("git.bat")).expect("remove git.bat");
+        Some((path_cmd, cwd_bat))
+    } else {
+        None
+    };
+    let batch_denied = windows_git
+        .as_ref()
+        .is_none_or(|(path, cwd)| path == "deny" && cwd == "deny");
+    j.note("windowsGitBatchVerdicts", json!(windows_git));
+    j.guard(
+        "Windows git batch files on PATH and in cwd are refused",
+        batch_denied,
+        json!(batch_denied),
+    );
+
+    let unscoped: Vec<_> = env
+        .iter()
+        .filter(|(key, _)| !matches!(key.as_str(), "HYPRLAYER_AGENT_TOKEN" | "PATH"))
+        .cloned()
+        .chain([(
+            "PATH".into(),
+            std::env::split_paths(&path.1)
+                .next()
+                .expect("git's folder")
+                .display()
+                .to_string(),
+        )])
+        .collect();
+    let answer = hook_answer(guard, &unscoped, repo, "Bash", "git status --short").await;
+    let reason = text(&answer, "/hookSpecificOutput/permissionDecisionReason");
+    let scope_only = json!({
+        "denied": answer["hookSpecificOutput"]["permissionDecision"] == "deny",
+        "writeScope": reason.contains("couldn't load the Lead's write scope"),
+        "gitConfig": reason.contains("config"),
+    });
+    j.guard(
+        "a missing write scope is the only reason given for denying a git read",
+        scope_only == json!({ "denied": true, "writeScope": true, "gitConfig": false }),
+        scope_only,
+    );
+}
+
 // WHY: codex runs a hook command through PowerShell on Windows, and `sh` elsewhere.
 fn guard_shell(command: &str) -> tokio::process::Command {
-    let mut child = match cfg!(windows) {
-        true => tokio::process::Command::new("powershell"),
-        false => tokio::process::Command::new("sh"),
-    };
-    match cfg!(windows) {
-        true => child.args(["-NoProfile", "-Command"]),
-        false => child.arg("-c"),
-    };
-    child.arg(command).env_clear().env("PATH", system_path());
-    if let Some(root) = std::env::var_os("SystemRoot").filter(|_| cfg!(windows)) {
+    let mut child = if cfg!(windows) {
+        let root = std::env::var_os("SystemRoot").expect("SystemRoot");
+        let mut child = tokio::process::Command::new(
+            PathBuf::from(&root).join("System32/WindowsPowerShell/v1.0/powershell.exe"),
+        );
         // WHY: without PATHEXT, PowerShell's `&` runs no .exe and still exits 0.
         child
+            .env_clear()
+            .args(["-NoProfile", "-Command"])
             .env("SystemRoot", root)
             .env("PATHEXT", ".COM;.EXE;.BAT;.CMD");
-    }
+        child
+    } else {
+        let mut child = tokio::process::Command::new("/bin/sh");
+        child.env_clear().arg("-c");
+        child
+    };
+    child.arg(command).env("PATH", system_path());
     child
 }
 
@@ -1065,9 +1195,25 @@ async fn hook(
     tool: &str,
     input: &str,
 ) -> String {
+    let answer = hook_answer(command, env, cwd, tool, input).await;
+    match answer["hookSpecificOutput"]["permissionDecision"].as_str() {
+        Some(decision) => decision.to_string(),
+        None if answer == json!({}) => "allow".into(),
+        None => format!("unexpected: {answer}"),
+    }
+}
+
+async fn hook_answer(
+    command: &str,
+    env: &[(String, String)],
+    cwd: &Path,
+    tool: &str,
+    input: &str,
+) -> Value {
     let payload = json!({ "tool_name": tool, "cwd": cwd, "tool_input": { "command": input } });
     let mut child = guard_shell(command)
         .envs(env.iter().map(|(k, v)| (k, v)))
+        .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true)
@@ -1080,12 +1226,12 @@ async fn hook(
         .await
         .expect("the guard exits")
         .expect("wait for the guard");
-    let answer: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
-    match answer["hookSpecificOutput"]["permissionDecision"].as_str() {
-        Some(decision) => decision.to_string(),
-        None if output.status.success() && answer == json!({}) => "allow".into(),
-        None => format!("unexpected: {}", String::from_utf8_lossy(&output.stdout)),
-    }
+    assert!(
+        output.status.success(),
+        "guard exited with {}",
+        output.status
+    );
+    serde_json::from_slice(&output.stdout).expect("guard JSON")
 }
 
 fn all_true(object: &Value) -> bool {

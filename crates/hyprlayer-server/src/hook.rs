@@ -1072,7 +1072,10 @@ impl<'a> Guard<'a> {
             personal,
             env,
         };
-        let named = (guard.config(&guard.checkout))
+        let named = guard
+            .roots
+            .as_ref()
+            .and_then(|_| guard.config(&guard.checkout))
             .map(|entries| known(config_named_files(&entries, &guard.checkout, env)));
         if let Some(roots) = guard.roots.as_mut() {
             roots.named = named;
@@ -1082,16 +1085,13 @@ impl<'a> Guard<'a> {
 
     // WHY: the guard runs git itself, so a git the Lead can write would run the Lead's code.
     fn config(&self, tree: &Path) -> Option<Vec<ConfigEntry>> {
-        let name = match cfg!(windows) {
-            true => "git.exe",
-            false => "git",
-        };
-        let git = resolve(&path_lookup(
-            name,
-            &std::env::current_dir().ok()?,
-            self.env,
-        )?);
-        (!self.authored(&git)).then(|| effective_config(tree, &git, self.env))?
+        effective_config(tree, &self.config_git()?, self.env)
+    }
+
+    fn config_git(&self) -> Option<PathBuf> {
+        let at = std::env::current_dir().ok()?;
+        let git = git_path_matches("git", &at, self.env).into_iter().next()?;
+        (!self.authored_executable(&git)).then(|| resolve(&git))
     }
 
     fn authored(&self, path: &Path) -> bool {
@@ -1106,8 +1106,21 @@ impl<'a> Guard<'a> {
         }
     }
 
+    fn authored_executable(&self, path: &Path) -> bool {
+        self.authored(path)
+            || path.ancestors().any(|part| {
+                part.parent().is_some_and(|parent| {
+                    std::fs::symlink_metadata(part).is_ok_and(|meta| is_link(&meta))
+                        && self.authored(parent)
+                })
+            })
+    }
+
     // WHY: git reads global, system and included config the guard can't find itself, so it asks git.
     fn git_config_refused(&self, tree: &Path) -> Option<String> {
+        if self.roots.is_none() {
+            return Some("git".into());
+        }
         let Some(entries) = self.config(tree) else {
             return Some(format!(
                 "git in `{}`, whose effective config the guard couldn't read",
@@ -1137,6 +1150,51 @@ impl<'a> Guard<'a> {
                     })
             })
         })
+    }
+
+    fn git_child_refused(&self, tree: &Path, sub: &str, args: &[String]) -> Option<String> {
+        if !matches!(sub, "fetch" | "push" | "ls-remote" | "remote") {
+            return None;
+        }
+        let entries = self.config(tree)?;
+        let exec_path = std::cell::LazyCell::new(|| {
+            self.config_git()
+                .and_then(|git| git_output(tree, &git, &["--exec-path"]))
+                .map(|output| tree.join(String::from_utf8_lossy(&output).trim()))
+        });
+        git_child_commands(tree, sub, args, &entries, self.env)
+            .into_iter()
+            .find_map(|program| {
+                let candidate = if program.contains(['/', '\\']) {
+                    Some(tree.join(&program))
+                } else {
+                    let on_path = path_lookup(&program, tree, self.env);
+                    let may_be_authored = on_path
+                        .as_ref()
+                        .is_some_and(|file| self.authored_executable(file))
+                        || (self.env)("GIT_EXEC_PATH").is_some();
+                    if !may_be_authored {
+                        return None;
+                    }
+                    // WHY: git prepends its exec path to PATH before starting a helper.
+                    exec_path
+                        .as_ref()
+                        .and_then(|dir| {
+                            commands_in(&program, [dir.clone()], self.env, false)
+                                .into_iter()
+                                .next()
+                        })
+                        .or(on_path)
+                };
+                candidate
+                    .filter(|file| self.authored_executable(file))
+                    .map(|file| {
+                        format!(
+                            "`git {sub}`, which can run `{}`, a file you can write",
+                            file.display()
+                        )
+                    })
+            })
     }
 
     fn place(&self, path: &Path) -> Place {
@@ -1926,22 +1984,26 @@ impl<'g> Walk<'g> {
         let start = program_start(&plain);
         let (prefix, words) = words.split_at(start);
         let (_, args) = words.split_first()?;
-        // WHY: a Lead file earlier on PATH would stand in for a program the guard trusts.
-        let found = match plain[start].contains(['/', '\\']) {
-            true => Vec::new(),
-            false => path_matches(&plain[start], &self.at, self.guard.env),
-        };
-        if let [first, _, ..] = found.as_slice()
-            && self.guard.authored(first)
-        {
-            return Some(format!(
-                "`{}`, which PATH finds first at `{}`, a file you can write",
-                plain[start],
-                resolve(first).display()
-            ));
-        }
         let program = base_name(&plain[start]);
         let program = program.as_str();
+        let found = match plain[start].contains(['/', '\\']) {
+            true => Vec::new(),
+            false if program == "git" => git_path_matches(&plain[start], &self.at, self.guard.env),
+            false => path_matches(&plain[start], &self.at, self.guard.env),
+        };
+        if let Some(first) = found.first()
+            && (found.len() > 1 || matches!(program, "git" | "gh" | "ssh"))
+            && self.guard.authored_executable(first)
+        {
+            return Some(match self.guard.roots {
+                Some(_) => format!(
+                    "`{}`, which resolves to `{}`, a file you can write",
+                    plain[start],
+                    first.display()
+                ),
+                None => format!("`{}`", plain[start]),
+            });
+        }
         let text = |args: &[String]| args.join(" ").replace(WILD, "");
         if self.linked.get() {
             return Some(format!(
@@ -2117,7 +2179,7 @@ impl<'g> Walk<'g> {
                 }
             }
         };
-        match git_kind(sub, rest) {
+        let refused = match git_kind(sub, rest) {
             GitKind::Read => git_read_refused(sub, rest),
             GitKind::Fetch => fetch_refused(rest).or_else(|| {
                 tree.as_deref()
@@ -2132,7 +2194,8 @@ impl<'g> Walk<'g> {
                 "`git {sub}`, which is neither a read the guard allows nor a plain `git fetch \
 [<remote>]` or `git push <remote> <your branch>`"
             )),
-        }
+        };
+        refused.or_else(|| self.guard.git_child_refused(tree.as_deref()?, sub, rest))
     }
 
     /// A word as bash would expand it, with `UNKNOWN` for each part the guard can't know.
@@ -2377,7 +2440,6 @@ fn is_link(meta: &std::fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
-// WHY: cmd runs a program from its working folder before PATH.
 fn runnable(name: &str, env: &Env) -> bool {
     let name = name.to_ascii_uppercase();
     env("PATHEXT")
@@ -2708,18 +2770,8 @@ fn effective_config(tree: &Path, git: &Path, env: &Env) -> Option<Vec<ConfigEntr
 }
 
 fn read_config(tree: &Path, git: &Path, env: &Env) -> Option<Vec<ConfigEntry>> {
-    let mut command = std::process::Command::new(git);
-    command
-        .arg("-C")
-        .arg(tree)
-        .args(["config", "--list", "--show-origin", "-z"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    let (sent, received) = std::sync::mpsc::channel();
-    std::thread::spawn(move || sent.send(command.output()));
-    let output = received.recv_timeout(GIT_CONFIG_BUDGET).ok()?.ok()?;
-    output.status.success().then_some(())?;
-    let text = String::from_utf8_lossy(&output.stdout);
+    let output = git_output(tree, git, &["config", "--list", "--show-origin", "-z"])?;
+    let text = String::from_utf8_lossy(&output);
     let fields: Vec<&str> = text.split('\0').collect();
     let home = env("HOME").or_else(|| env("USERPROFILE"));
     Some(
@@ -2739,6 +2791,20 @@ fn read_config(tree: &Path, git: &Path, env: &Env) -> Option<Vec<ConfigEntry>> {
             })
             .collect(),
     )
+}
+
+fn git_output(tree: &Path, git: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let mut command = std::process::Command::new(git);
+    command
+        .arg("-C")
+        .arg(tree)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let (sent, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sent.send(command.output()));
+    let output = received.recv_timeout(GIT_CONFIG_BUDGET).ok()?.ok()?;
+    output.status.success().then_some(output.stdout)
 }
 
 // WHY: git's section and key names ignore case, but a subsection (a branch or remote name) keeps it.
@@ -2819,30 +2885,249 @@ fn path_lookup(name: &str, at: &Path, env: &Env) -> Option<PathBuf> {
 }
 
 fn path_matches(name: &str, at: &Path, env: &Env) -> Vec<PathBuf> {
+    commands_in(name, path_dirs(at, env), env, false)
+}
+
+fn git_path_matches(name: &str, at: &Path, env: &Env) -> Vec<PathBuf> {
+    // WHY: cmd considers a batch file in its working folder before searching PATH.
+    let cwd = (cfg!(windows) && env("NoDefaultCurrentDirectoryInExePath").is_none())
+        .then(|| at.to_path_buf());
+    commands_in(name, cwd.into_iter().chain(path_dirs(at, env)), env, true)
+}
+
+fn path_dirs(at: &Path, env: &Env) -> Vec<PathBuf> {
     let home = env("HOME").or_else(|| env("USERPROFILE"));
+    env("PATH").map_or_else(Vec::new, |path| {
+        std::env::split_paths(&path)
+            .map(|dir| at.join(home_path(&dir.to_string_lossy(), home.as_deref())))
+            .collect()
+    })
+}
+
+fn commands_in(
+    name: &str,
+    dirs: impl IntoIterator<Item = PathBuf>,
+    env: &Env,
+    cmd: bool,
+) -> Vec<PathBuf> {
     let extensions: Vec<String> = match cfg!(windows) {
-        true => std::iter::once(String::new())
+        true => (!cmd || runnable(name, env))
+            .then(String::new)
+            .into_iter()
             .chain(
                 env("PATHEXT")
                     .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".into())
                     .split(';')
+                    .filter(|ext| ext.starts_with('.'))
                     .map(str::to_ascii_lowercase),
             )
             .collect(),
         false => vec![String::new()],
     };
-    let Some(path) = env("PATH") else {
-        return Vec::new();
-    };
-    std::env::split_paths(&path)
-        .map(|dir| at.join(home_path(&dir.to_string_lossy(), home.as_deref())))
-        .flat_map(|dir| {
-            (extensions.iter())
-                .map(|ext| dir.join(format!("{name}{ext}")))
-                .collect::<Vec<_>>()
-        })
-        .filter(|file| file.is_file())
+    dirs.into_iter()
+        .flat_map(|dir| (extensions.iter()).map(move |ext| dir.join(format!("{name}{ext}"))))
+        .filter(|file| executable(file))
         .collect()
+}
+
+fn executable(file: &Path) -> bool {
+    std::fs::metadata(file).is_ok_and(|meta| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            meta.is_file() && meta.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(windows)]
+        {
+            meta.is_file()
+        }
+    })
+}
+
+fn git_child_commands(
+    tree: &Path,
+    sub: &str,
+    args: &[String],
+    entries: &[ConfigEntry],
+    env: &Env,
+) -> Vec<String> {
+    let value = |key: &str| {
+        entries
+            .iter()
+            .rfind(|e| e.key == key)
+            .map(|e| e.value.as_str())
+    };
+    let words = positionals(args, &["--sort"]);
+    let default = || {
+        let dir = gitfile_target(tree).unwrap_or_else(|| tree.join(".git"));
+        std::fs::read_to_string(dir.join("HEAD"))
+            .ok()
+            .and_then(|head| {
+                let branch = head.trim().strip_prefix("ref: refs/heads/")?;
+                value(&format!("branch.{branch}.remote"))
+            })
+            .unwrap_or("origin")
+    };
+    let remotes = match sub {
+        "fetch" | "push" => vec![words.first().copied().unwrap_or_else(default)],
+        "ls-remote" if !flag_given(args, &["--get-url"]) => {
+            vec![words.first().copied().unwrap_or_else(default)]
+        }
+        "remote"
+            if words.starts_with(&["show"]) && words.len() > 1 && !flag_given(args, &["-n"]) =>
+        {
+            words[1..].to_vec()
+        }
+        _ => return Vec::new(),
+    };
+    let transports: Vec<_> = remotes
+        .iter()
+        .flat_map(|remote| git_transports(remote, sub == "push", entries))
+        .collect();
+    let recursive_fetch = sub == "fetch" && tree.join(".gitmodules").is_file();
+    let ssh = env("GIT_SSH_COMMAND")
+        .or_else(|| value("core.sshcommand").map(str::to_string))
+        .map_or_else(
+            || Some(env("GIT_SSH").unwrap_or_else(|| "ssh".into())),
+            |command| config_words(&command).into_iter().next(),
+        );
+    let authenticated = recursive_fetch
+        || transports.iter().any(|transport| {
+            matches!(transport, GitTransport::Helper(helper) if matches!(helper.as_str(), "http" | "https" | "ftp" | "ftps"))
+        });
+    let credential_helpers = entries
+        .iter()
+        .filter(|_| authenticated)
+        .filter_map(|entry| {
+            let helper = entry.value.trim();
+            if !entry.key.starts_with("credential.")
+                || !entry.key.ends_with(".helper")
+                || helper.starts_with('!')
+            {
+                return None;
+            }
+            let command = config_words(helper).into_iter().next()?;
+            (!command.contains(['/', '\\'])).then(|| format!("git-credential-{command}"))
+        });
+    let connects_ssh = recursive_fetch || transports.contains(&GitTransport::Ssh);
+    let local = recursive_fetch || transports.contains(&GitTransport::Local);
+    let proxy = recursive_fetch || transports.contains(&GitTransport::Git);
+    let pack = if sub == "push" {
+        "git-receive-pack"
+    } else {
+        "git-upload-pack"
+    };
+    std::iter::once("git".to_string())
+        .chain(local.then(|| pack.to_string()))
+        .chain(connects_ssh.then_some(ssh).flatten())
+        .chain(connects_ssh.then(|| env("SSH_ASKPASS")).flatten())
+        .chain(authenticated.then(|| env("GIT_ASKPASS")).flatten())
+        .chain(proxy.then(|| env("GIT_PROXY_COMMAND")).flatten())
+        .chain(
+            transports
+                .into_iter()
+                .filter_map(|transport| match transport {
+                    GitTransport::Helper(helper) => Some(format!("git-remote-{helper}")),
+                    _ => None,
+                }),
+        )
+        .chain(credential_helpers)
+        .collect()
+}
+
+#[derive(PartialEq)]
+enum GitTransport {
+    Local,
+    Git,
+    Ssh,
+    Helper(String),
+}
+
+fn git_transports(remote: &str, push: bool, entries: &[ConfigEntry]) -> Vec<GitTransport> {
+    let configured = |field: &str| {
+        let key = format!("remote.{remote}.{field}");
+        entries
+            .iter()
+            .filter(move |e| e.key == key)
+            .map(|e| e.value.as_str())
+    };
+    if let Some(helper) = configured("vcs").next_back() {
+        return vec![GitTransport::Helper(helper.to_string())];
+    }
+    let urls = |field| {
+        let current: Vec<_> = configured(field)
+            .rev()
+            .take_while(|url| !url.is_empty())
+            .collect();
+        current.into_iter().rev()
+    };
+    let rewrite = |url: &str, kind: &str| {
+        entries
+            .iter()
+            .rev()
+            .filter_map(|e| {
+                let base = e.key.strip_prefix("url.")?.strip_suffix(kind)?;
+                Some((e.value.len(), base, url.strip_prefix(&e.value)?))
+            })
+            .max_by_key(|(len, _, _)| *len)
+            .map(|(_, base, rest)| format!("{base}{rest}"))
+    };
+    let push_urls: Vec<_> = if push {
+        urls("pushurl")
+            .map(|url| rewrite(url, ".insteadof").unwrap_or_else(|| url.to_string()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let fetch_urls: Vec<_> = urls("url").collect();
+    let fetch_urls = if fetch_urls.is_empty() {
+        &[remote][..]
+    } else {
+        fetch_urls.as_slice()
+    };
+    let destinations = if !push_urls.is_empty() {
+        push_urls
+    } else {
+        let aliases: Vec<_> = push
+            .then_some(fetch_urls)
+            .into_iter()
+            .flatten()
+            .filter_map(|url| rewrite(url, ".pushinsteadof"))
+            .collect();
+        if aliases.is_empty() {
+            fetch_urls
+                .iter()
+                .take(if push { fetch_urls.len() } else { 1 })
+                .map(|url| rewrite(url, ".insteadof").unwrap_or_else(|| url.to_string()))
+                .collect()
+        } else {
+            aliases
+        }
+    };
+    destinations.iter().map(|url| git_transport(url)).collect()
+}
+
+fn git_transport(url: &str) -> GitTransport {
+    let scheme = url.find("::").into_iter().chain(url.find("://")).min();
+    if let Some(end) = scheme {
+        let protocol = &url[..end];
+        return match (&url[end..end + 2], protocol) {
+            ("::", _) => GitTransport::Helper(protocol.to_string()),
+            (_, "ssh" | "git+ssh" | "ssh+git") => GitTransport::Ssh,
+            (_, "git") => GitTransport::Git,
+            (_, "file") => GitTransport::Local,
+            _ => GitTransport::Helper(protocol.to_string()),
+        };
+    }
+    let scp = !(cfg!(windows) && full_drive_path(url))
+        && url
+            .split(['/', '\\'])
+            .next()
+            .is_some_and(|first| first.contains(':'));
+    match scp {
+        true => GitTransport::Ssh,
+        false => GitTransport::Local,
+    }
 }
 
 fn config_words(command: &str) -> Vec<String> {
