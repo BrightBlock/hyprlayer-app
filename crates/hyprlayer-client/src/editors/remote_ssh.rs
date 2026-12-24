@@ -16,22 +16,12 @@ pub(super) async fn agrees(destination: &SshDestination, authority: &str, ssh: &
     let Some(renaming) = renaming(&trace) else {
         return false;
     };
-    ssh_agrees(&trace, host, destination.port)
-        && extension_agrees(&renaming, authority, &trace, destination)
-}
-
-fn ssh_agrees(trace: &ConfigTrace, host: &str, port: Option<u16>) -> bool {
-    let mut others = trace.applied.iter().filter(|pattern| *pattern != "*");
-    let own_block_at_most = others.clone().all(|pattern| pattern == host);
-    match port {
-        None => trace.hostname.eq_ignore_ascii_case(host) || own_block_at_most,
-        Some(port) => others.next().is_none() || (own_block_at_most && trace.port == Some(port)),
-    }
+    extension_agrees(&renaming, authority, &trace, destination)
 }
 
 // WHY: Remote-SSH looks up the authority, `host:port` and the host in turn, with `*` and `?`
-// matching across `@` and `:`. It ignores a config that sets no HostName, and drops our port for
-// one that does.
+// matching across `@` and `:`. It ignores a config that sets no HostName, and for one that does
+// passes ssh the name it looked up, without our port: right for a bare name, itself the first.
 fn extension_agrees(
     renaming: &[Section],
     authority: &str,
@@ -39,30 +29,43 @@ fn extension_agrees(
     destination: &SshDestination,
 ) -> bool {
     let (host, port) = (&destination.host, destination.port);
-    let ported = port.map_or_else(|| "undefined".to_string(), |port| port.to_string());
-    let lookups = [
-        authority.to_string(),
-        format!("{host}:{ported}"),
-        host.clone(),
-    ];
-    let touches = |pattern: &String| {
-        let pattern = pattern.trim_start_matches('!').as_bytes();
-        lookups.iter().any(|name| matches(pattern, name.as_bytes()))
-    };
-    let mut seen = renaming.iter().filter(|section| match section {
-        Section::Everywhere => true,
-        Section::Host(patterns) => patterns.iter().any(touches),
-    });
-    match (seen.next(), seen.next()) {
-        (None, _) => true,
-        (Some(Section::Host(patterns)), None) => {
+    let ported = format!(
+        "{host}:{}",
+        port.map_or_else(|| "undefined".to_string(), |port| port.to_string())
+    );
+    let lookups = [authority, &ported, host];
+    let touching = renaming
+        .iter()
+        .filter_map(|section| match section {
+            Section::Everywhere => Some(None),
+            Section::Host(patterns) => patterns
+                .iter()
+                .any(|pattern| lookups.iter().any(|name| touches(pattern, name)))
+                .then_some(Some(patterns)),
+        })
+        .collect::<Option<Vec<_>>>();
+    match touching.as_deref() {
+        None => false,
+        Some([]) => trace.hostname.eq_ignore_ascii_case(host),
+        Some(sections) if authority == host => sections
+            .iter()
+            .flat_map(|patterns| patterns.iter())
+            .all(|pattern| match pattern.starts_with('!') {
+                true => !touches(pattern, host),
+                false => touches(pattern, host) || !touches(pattern, &ported),
+            }),
+        Some([patterns]) => {
             (port.is_none() || trace.port == port)
-                && patterns
-                    .iter()
-                    .all(|pattern| pattern == host || !touches(pattern))
+                && patterns.iter().all(|pattern| {
+                    pattern == host || !lookups.iter().any(|name| touches(pattern, name))
+                })
         }
-        _ => false,
+        Some(_) => false,
     }
+}
+
+fn touches(pattern: &str, name: &str) -> bool {
+    matches(pattern.trim_start_matches('!').as_bytes(), name.as_bytes())
 }
 
 fn matches(pattern: &[u8], name: &[u8]) -> bool {

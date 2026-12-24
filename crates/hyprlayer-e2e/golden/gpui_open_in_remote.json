@@ -306,6 +306,99 @@
         {
           "evidence": {
             "keys": [
+              "vscode",
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "a port, and the blocks that apply set no HostName: listed",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (keyed)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "vscode",
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "no port, and a wildcard without a HostName joins the host's own block: listed",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (keyed-own)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "a port, and a block without a HostName sets another beside the host's own: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (keyed-other-port)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "vscode",
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "a bare name, and a wildcard block sets the HostName: listed",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (bare)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "a bare name, and a block that skips only it sets the HostName: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (bare-skipped)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "a bare name, and a Match block for another host sets a HostName: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (bare-match)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
               "zed",
               "copy-path"
             ]

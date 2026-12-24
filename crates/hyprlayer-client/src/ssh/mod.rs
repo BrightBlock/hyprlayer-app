@@ -269,18 +269,15 @@ impl Ssh {
                 .find(|(key, _)| *key == name)
                 .map(|(_, value)| value.trim())
         };
-        let after = |marker: &'static str| {
-            log.lines()
-                .filter_map(move |line| line.split_once(marker))
-                .map(|(_, rest)| unescape(rest.trim_end()))
-        };
         // WHY: `-v` always opens with the version, so a log without it was dropped on the way.
         log.contains("OpenSSH_").then_some(())?;
         Some(ConfigTrace {
             hostname: value("hostname")?.to_string(),
             port: value("port").and_then(|port| port.parse().ok()),
-            applied: after(": Applying options for ").collect(),
-            files: after(": Reading configuration data ")
+            files: log
+                .lines()
+                .filter_map(|line| line.split_once(": Reading configuration data "))
+                .map(|(_, file)| unescape(file.trim_end()))
                 .map(|file| match file.strip_prefix("__PROGRAMDATA__") {
                     Some(rest) => {
                         let root = std::env::var_os("ProgramData").unwrap_or_default();
@@ -375,7 +372,6 @@ struct Resolved {
 pub(crate) struct ConfigTrace {
     pub hostname: String,
     pub port: Option<u16>,
-    pub applied: Vec<String>,
     pub files: BTreeSet<PathBuf>,
 }
 

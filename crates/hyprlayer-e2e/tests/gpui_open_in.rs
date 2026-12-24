@@ -572,6 +572,7 @@ fn gpui_open_in() {
 }
 
 const HOST: &str = "dev@buildbox.test";
+const BARE: &str = "buildbox";
 const PORTED: &str = "ssh://dev@buildbox.test:2222";
 const ANY_HOST: &str = "Host *\n  ServerAliveInterval 30\n";
 
@@ -1109,6 +1110,48 @@ fn gpui_open_in_remote() {
             "Host * !buildbox.test\n  HostName %h\n",
             left_out,
             "a port, and a block ssh skips sets the HostName: left out",
+        ),
+        (
+            "keyed",
+            PORTED,
+            "Host buildbox.test\n  User x\n  Port 2200\nHost *.test\n  Port 2300\n",
+            listed_ids,
+            "a port, and the blocks that apply set no HostName: listed",
+        ),
+        (
+            "keyed-own",
+            HOST,
+            "Host *.test\n  Port 2200\nHost buildbox.test\n  HostName real.test\n",
+            listed_ids,
+            "no port, and a wildcard without a HostName joins the host's own block: listed",
+        ),
+        (
+            "keyed-other-port",
+            PORTED,
+            "Host *.test\n  Port 2200\nHost buildbox.test\n  HostName real.test\n  Port 2222\n",
+            left_out,
+            "a port, and a block without a HostName sets another beside the host's own: left out",
+        ),
+        (
+            "bare",
+            BARE,
+            "Host buildbox*\n  HostName %h.corp.test\n",
+            listed_ids,
+            "a bare name, and a wildcard block sets the HostName: listed",
+        ),
+        (
+            "bare-skipped",
+            BARE,
+            "Host buildbox* !buildbox\n  HostName %h.corp.test\n",
+            left_out,
+            "a bare name, and a block that skips only it sets the HostName: left out",
+        ),
+        (
+            "bare-match",
+            BARE,
+            "Match host laptop\n  HostName laptop.test\n",
+            left_out,
+            "a bare name, and a Match block for another host sets a HostName: left out",
         ),
         (
             "silent",
