@@ -146,9 +146,11 @@ fn gpui_session_restart() {
         })
         .0
         && (!painted(&shell.dump(), "recovery-retry") || shell.click("recovery-retry"));
+    // WHY: the lost stream leaves the tab detached at once; it reads idle only once the reconnect's read lands.
     let (detached, _) = shell.wait(SETTLE, |d| {
         d["connection"]["state"] == "connected"
             && d["session"]["link"] == "detached"
+            && d["session"]["state"] == "idle"
             && at_rest(d, &sid, 1)
     });
     let seen = watch(&mut shell, WATCH);
