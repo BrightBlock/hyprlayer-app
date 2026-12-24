@@ -79,6 +79,7 @@ impl RunRecord {
     }
 }
 
+#[derive(PartialEq, Eq)]
 struct Record {
     path: PathBuf,
     boot: String,
@@ -92,9 +93,8 @@ fn pid(text: &str) -> Option<u32> {
         .filter(|&pid| pid > 0 && pid <= i32::MAX as u32)
 }
 
-fn parse(path: &Path) -> Option<Record> {
+fn parse(path: &Path, stamp: &str) -> Option<Record> {
     let leader = pid(path.file_stem()?.to_str()?)?;
-    let stamp = std::fs::read_to_string(path).ok()?;
     let mut fields = stamp.split_whitespace();
     let boot = fields.next()?.to_string();
     let server_pid = pid(fields.next()?)?;
@@ -137,18 +137,34 @@ fn staged(path: &Path) -> Option<Record> {
     )
 }
 
+// WHY: `Err` is a record read in full that names no run. One that cannot be read may be a live
+// server's, so it is skipped.
+fn identify(path: &Path) -> Option<Result<Record, PathBuf>> {
+    let stamped = || -> Option<Result<Record, PathBuf>> {
+        let stamp = std::fs::read(path).ok()?;
+        Some(parse(path, &String::from_utf8_lossy(&stamp)).ok_or_else(|| path.to_path_buf()))
+    };
+    match path.extension()?.to_str()? {
+        RECORD => stamped(),
+        // WHY: an older server's staging name has only the leader's pid, so its content must name the rest.
+        STAGING => staged(path).or_else(|| stamped()?.ok()).map(Ok),
+        _ => None,
+    }
+}
+
+// WHY: a run a live server started meanwhile may have reused the leader's pid, and so the path.
+fn forget(record: &Record) {
+    if identify(&record.path).is_some_and(|now| now.as_ref() == Ok(record)) {
+        let _ = std::fs::remove_file(&record.path);
+    }
+}
+
 fn records(profile: &Path) -> (Vec<Record>, Vec<PathBuf>) {
     let (parsed, garbage): (Vec<_>, Vec<_>) = std::fs::read_dir(profile.join(DIR))
         .into_iter()
         .flatten()
         .flatten()
-        .map(|entry| entry.path())
-        .filter_map(|path| match path.extension()?.to_str()? {
-            RECORD => Some(parse(&path).ok_or(path)),
-            // WHY: legacy staging names carry no writer identity, even if the file is empty.
-            STAGING => staged(&path).map(Ok),
-            _ => None,
-        })
+        .filter_map(|entry| identify(&entry.path()))
         .partition(Result::is_ok);
     (
         parsed.into_iter().flatten().collect(),
@@ -222,12 +238,10 @@ fn sweep(profile: &Path) -> HashSet<Identity> {
     if !leaders.is_empty() {
         end(&leaders);
     }
-    for record in settled
+    settled
         .iter()
         .chain(live.iter().filter(|record| gone(record.leader)))
-    {
-        let _ = std::fs::remove_file(&record.path);
-    }
+        .for_each(forget);
     serving.into_iter().map(|record| record.server).collect()
 }
 
@@ -304,7 +318,7 @@ mod sys {
     enum Seen {
         Gone,
         Zombie,
-        // WHY: only macOS reads a zombie as a failed lookup.
+        // WHY: only macOS fails to look up a pid that still exists.
         #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
         Vanishing,
         Unread,
@@ -353,12 +367,14 @@ mod sys {
         // SAFETY: all-zero is a valid `proc_bsdinfo`, a plain C struct.
         let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        // WHY: without this argument the lookup of a zombie fails, and a dead server would never read as gone.
+        const FIND_ZOMBIES: u64 = 1;
         // SAFETY: `info` is a `proc_bsdinfo` of `size` bytes, which PROC_PIDTBSDINFO fills.
         let read = unsafe {
             libc::proc_pidinfo(
                 pid as libc::c_int,
                 libc::PROC_PIDTBSDINFO,
-                0,
+                FIND_ZOMBIES,
                 std::ptr::addr_of_mut!(info).cast(),
                 size,
             )
@@ -367,7 +383,6 @@ mod sys {
         match (read == size, errno) {
             (true, _) if info.pbi_status == libc::SZOMB => Seen::Zombie,
             (true, _) => Seen::Live(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec),
-            // WHY: PROC_PIDTBSDINFO can report ESRCH while kill still finds the PID.
             (false, Some(libc::ESRCH)) if exists(pid) => Seen::Vanishing,
             (false, Some(libc::ESRCH)) => Seen::Gone,
             (false, _) => Seen::Unread,

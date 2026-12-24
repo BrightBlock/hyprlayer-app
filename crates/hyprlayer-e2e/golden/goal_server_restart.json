@@ -111,7 +111,15 @@
             "livePreserved": true,
             "staleRemoved": true
           },
-          "guard": "startup removes abandoned staging files and preserves a live writer's file",
+          "guard": "startup removes a dead server's records and staging files and preserves a live writer's file",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "liveRunKept": true,
+            "orphansEnded": true
+          },
+          "guard": "startup ends the runs an older server's records name and leaves a live server's run recorded and running",
           "ok": true
         },
         {
