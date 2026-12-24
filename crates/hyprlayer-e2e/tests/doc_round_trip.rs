@@ -1653,11 +1653,25 @@ async fn doc_round_trip() {
         ("dotted-parent", r"{}.\{}"),
         ("slash-verbatim", "//?/{}"),
         ("mixed-verbatim", r"\\?/{}"),
+        ("under-dots", "{}"),
+        ("dots", "{}"),
+        ("verbatim", "{}"),
     ]
     .into_iter()
     .map(|(name, form)| {
-        let root = profile_root(&sandbox, name);
-        std::fs::write(root.join("doc.md"), note(name, "in a spelled root\n")).unwrap();
+        let root = match name {
+            "under-dots" => sandbox.root.join("par..").join("under-dots-thoughts"),
+            "dots" => sandbox.root.join("dots-thoughts.."),
+            _ => sandbox.root.join(format!("{name}-thoughts")),
+        };
+        for dir in ["repos", "global/shared"] {
+            std::fs::create_dir_all(verbatim(&root.join(dir))).unwrap();
+        }
+        std::fs::write(
+            verbatim(&root.join("doc.md")),
+            note(name, "in a spelled root\n"),
+        )
+        .unwrap();
         let spaced = verbatim(&root.join("spaced "));
         std::fs::create_dir_all(&spaced).unwrap();
         std::fs::write(spaced.join("doc.md"), note(name, "in a spaced folder\n")).unwrap();
@@ -1668,23 +1682,30 @@ async fn doc_round_trip() {
             (true, "dotted-parent") => form
                 .replacen("{}", &root.parent().unwrap().display().to_string(), 1)
                 .replacen("{}", &root.file_name().unwrap().to_string_lossy(), 1),
+            (true, "verbatim") => verbatim(&root).display().to_string(),
             (true, _) => form.replace("{}", &shown),
         };
         (name, root, PathBuf::from(spelled))
     })
     .collect();
+    let undotted = sandbox.root.join("dots-thoughts");
+    std::fs::create_dir_all(&undotted).unwrap();
+    std::fs::write(undotted.join("beside.md"), note("Beside", "not a root\n")).unwrap();
     let (_, twins, spelled_twins) = &spelled_roots[0];
-    std::fs::create_dir_all(twins.join("dtwin")).unwrap();
-    std::fs::write(twins.join("dtwin/same.md"), note("Plain", "plain twin\n")).unwrap();
-    if cfg!(windows) {
-        let dotted_twin = verbatim(&twins.join("dtwin."));
-        std::fs::create_dir_all(&dotted_twin).unwrap();
-        for name in ["same.md", "only-dotted.md"] {
-            std::fs::write(
-                dotted_twin.join(name),
-                note("Dotted", "dotted twin, longer\n"),
-            )
-            .unwrap();
+    let (_, verbatim_root, spelled_verbatim) = &spelled_roots[7];
+    for (root, dotted) in [(twins, cfg!(windows)), (verbatim_root, true)] {
+        std::fs::create_dir_all(root.join("dtwin")).unwrap();
+        std::fs::write(root.join("dtwin/same.md"), note("Plain", "plain twin\n")).unwrap();
+        if dotted {
+            let dotted_twin = verbatim(&root.join("dtwin."));
+            std::fs::create_dir_all(&dotted_twin).unwrap();
+            for name in ["same.md", "only-dotted.md"] {
+                std::fs::write(
+                    dotted_twin.join(name),
+                    note("Dotted", "dotted twin, longer\n"),
+                )
+                .unwrap();
+            }
         }
     }
     let mut with_spelled = sandbox.read_json(&config);
@@ -1709,7 +1730,7 @@ async fn doc_round_trip() {
     )
     .unwrap();
     let rescanned = eventually(Duration::from_secs(20), || async {
-        sandbox.server_log()[logged..].contains("across 7 roots")
+        sandbox.server_log()[logged..].contains("across 10 roots")
     })
     .await;
     assert!(rescanned, "the spelled roots were not scanned");
@@ -1766,6 +1787,29 @@ async fn doc_round_trip() {
         "a folder whose name ends in a dot is left out, written to or not, and its plain twin keeps its own content",
         !under_dot && plain_kept,
         json!({ "leftOut": !under_dot, "plainKept": plain_kept }),
+    );
+    let mut own_content = serde_json::Map::new();
+    let indexed = indexed_sizes(&client).await;
+    for (rel, body) in [
+        ("dtwin./same.md", "dotted twin"),
+        ("dtwin./only-dotted.md", "dotted twin"),
+        ("dtwin/same.md", "plain twin"),
+    ] {
+        let id = rel
+            .split('/')
+            .fold(spelled_verbatim.clone(), |path, name| path.join(name));
+        let read = indexed.contains_key(&id)
+            && client
+                .get_doc(id.display().to_string())
+                .await
+                .is_ok_and(|doc| doc.body.contains(body));
+        own_content.insert(rel.to_string(), read.into());
+    }
+    let all_own = own_content.values().all(|read| read == true);
+    j.guard(
+        "under a root spelled verbatim, a folder whose name ends in a dot lists its docs with their own content",
+        all_own,
+        Value::Object(own_content),
     );
 
     j.step("shutdown");

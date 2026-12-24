@@ -41,6 +41,7 @@ pub(super) struct Spellings<'a> {
     dirs: HashMap<PathBuf, bool>,
     listings: HashMap<PathBuf, Listing>,
     learned: &'a Listings,
+    verify_single: bool,
 }
 
 impl<'a> Spellings<'a> {
@@ -49,6 +50,15 @@ impl<'a> Spellings<'a> {
             dirs: HashMap::new(),
             listings: HashMap::new(),
             learned,
+            verify_single: true,
+        }
+    }
+
+    // WHY: a sweep asks about every doc and learns nothing, so one compose-alike match is taken without asking the volume.
+    pub(super) fn sweeping(learned: &'a Listings) -> Self {
+        Self {
+            verify_single: false,
+            ..Self::new(learned)
         }
     }
 
@@ -115,34 +125,48 @@ impl<'a> Spellings<'a> {
         if let Some(known) = self.learned.get(&answered) {
             return Some(known);
         }
-        let twins = self
-            .listing(dir)
-            .get(&fold(name))
-            .cloned()
-            .unwrap_or_default();
-        let composed = nfc(&name.to_string_lossy());
-        let alike: Vec<&OsString> = twins
-            .iter()
-            .filter(|twin| nfc(&twin.to_string_lossy()) == composed)
-            .collect();
-        // WHY: distinct names can compose alike (U+F900 and U+8C48), so only the volume's answer picks between them.
-        let found = match alike.as_slice() {
-            [only] => Some((*only).clone()),
-            _ => alike
-                .into_iter()
-                .find(|twin| looked_up(&dir.join(twin)).as_deref() == Some(name))
-                .cloned(),
-        };
+        if !self.verify_single
+            && let [only] = self.alike(dir, name).as_slice()
+        {
+            return Some(only.clone());
+        }
+        // WHY: a listing read earlier in a batch can predate a rename, so a miss reads the folder again.
+        let found = self.answering(dir, name).or_else(|| {
+            self.listings.remove(dir);
+            self.answering(dir, name)
+        });
         match found {
             Some(found) => {
                 self.learned.learn(answered, found.clone());
                 Some(found)
             }
-            None => match twins.as_slice() {
+            None => match self.twins(dir, name).as_slice() {
                 [only] => Some(only.clone()),
                 _ => None,
             },
         }
+    }
+
+    // WHY: distinct names can compose alike (U+F900 and U+8C48), so only the volume's answer names the listed one.
+    fn answering(&mut self, dir: &Path, name: &OsStr) -> Option<OsString> {
+        self.alike(dir, name)
+            .into_iter()
+            .find(|twin| looked_up(&dir.join(twin)).as_deref() == Some(name))
+    }
+
+    fn alike(&mut self, dir: &Path, name: &OsStr) -> Vec<OsString> {
+        let composed = nfc(&name.to_string_lossy());
+        self.twins(dir, name)
+            .into_iter()
+            .filter(|twin| nfc(&twin.to_string_lossy()) == composed)
+            .collect()
+    }
+
+    fn twins(&mut self, dir: &Path, name: &OsStr) -> Vec<OsString> {
+        self.listing(dir)
+            .get(&fold(name))
+            .cloned()
+            .unwrap_or_default()
     }
 
     fn listed_as(&mut self, path: &Path) -> Option<OsString> {
@@ -305,6 +329,13 @@ fn volume_name(path: &Path) -> Option<Answer> {
 
 #[cfg(windows)]
 fn looked_up(path: &Path) -> Option<OsString> {
+    let form = lookup_form(path);
+    // WHY: a plain path to a name with a trailing space opens the name without it, as main resolved it.
+    found_name(&form).or_else(|| (form != path).then(|| found_name(path)).flatten())
+}
+
+#[cfg(windows)]
+fn found_name(path: &Path) -> Option<OsString> {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::Storage::FileSystem::{
@@ -315,11 +346,7 @@ fn looked_up(path: &Path) -> Option<OsString> {
     if unprefixed(&given).contains(['"', '*', '<', '>', '?']) {
         return None;
     }
-    let wide: Vec<u16> = lookup_form(path)
-        .as_os_str()
-        .encode_wide()
-        .chain([0])
-        .collect();
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     // SAFETY: WIN32_FIND_DATAW is plain old data, for which all zeroes is valid.
     let mut found: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
     // SAFETY: `wide` is NUL-terminated and `found` outlives the call.
@@ -359,9 +386,8 @@ fn unprefixed(given: &str) -> &str {
     }
 }
 
-// WHY: Windows drops a trailing space from a path's last name (and dots from every name) unless the path is verbatim,
-// and fails past MAX_PATH; only those paths take the `\\?\` form. A prefix spelled any other way (`//?/`, `\\.\`) is
-// not verbatim, so Windows trims it too.
+// WHY: Windows drops a trailing space from a path's last name unless the path is verbatim, and fails past MAX_PATH;
+// only those paths take the `\\?\` form.
 #[cfg(windows)]
 pub(super) fn lookup_form(path: &Path) -> std::borrow::Cow<'_, Path> {
     let needs_verbatim = path.to_str().is_some_and(|given| {
@@ -376,42 +402,43 @@ pub(super) fn lookup_form(path: &Path) -> std::borrow::Cow<'_, Path> {
     }
 }
 
-// WHY: a walk lists its children under the path it starts from, so only a `\\?\` start keeps their trailing spaces;
-// the start's own names lose their trailing dots, as Windows would drop them.
+// WHY: only a `\\?\` start keeps its children's trailing spaces; its own names are first normalised by Windows itself
+// (GetFullPathNameW, as a folder) so they match what a plain path to them opens.
 #[cfg(windows)]
 pub(super) fn walk_form(path: &Path) -> std::borrow::Cow<'_, Path> {
     let Some(given) = path.to_str().filter(|given| !given.starts_with(r"\\?\")) else {
         return path.into();
     };
-    let parts = parts(unprefixed(given));
-    if parts.iter().any(|part| matches!(*part, "." | "..")) {
-        return path.into();
-    }
-    let last = parts.len() - 1;
-    let spaced = parts[last].ends_with(' ');
-    let names = |from: usize| {
-        parts
-            .iter()
-            .enumerate()
-            .skip(from)
-            .filter(|(_, part)| !part.is_empty())
-            .map(|(at, part)| match at < last || !spaced {
-                true => part.trim_end_matches('.'),
-                false => part,
+    let verbatim = std::path::absolute(format!("{given}\\"))
+        .ok()
+        .and_then(|full| {
+            let full = full.to_str()?.trim_end_matches('\\').to_string();
+            let rest = full
+                .strip_prefix(r"\\?\")
+                .or_else(|| full.strip_prefix(r"\\.\"))
+                .map(str::to_string)
+                .or_else(|| full.strip_prefix(r"\\").map(|unc| format!(r"UNC\{unc}")))
+                .unwrap_or_else(|| full.clone());
+            let drive = rest.len() >= 2 && rest.as_bytes()[1] == b':';
+            (drive || rest.starts_with(r"UNC\")).then(|| match rest.len() {
+                2 => format!(r"\\?\{rest}\"),
+                _ => format!(r"\\?\{rest}"),
             })
-            .collect::<Vec<_>>()
-            .join("\\")
-    };
-    let verbatim = match parts.as_slice() {
-        [drive, _, ..] if drive.len() == 2 && drive.ends_with(':') => {
-            Some(format!("{drive}\\{}", names(1)))
-        }
-        ["", "", server, _, ..] if !server.is_empty() => Some(format!("UNC\\{}", names(2))),
-        _ => None,
-    };
-    verbatim.map_or(path.into(), |rest| {
-        PathBuf::from(format!(r"\\?\{rest}")).into()
-    })
+        });
+    verbatim.map_or(path.into(), |verbatim| PathBuf::from(verbatim).into())
+}
+
+// WHY: a plain path to a folder whose name Windows rewrites (`dtwin.` opens `dtwin`) reads another folder.
+#[cfg(windows)]
+pub(super) fn plain_opens(name: &str) -> bool {
+    let folder = format!(r"C:\{name}\");
+    !name.ends_with('.')
+        || std::path::absolute(&folder).is_ok_and(|full| full.as_os_str() == OsStr::new(&folder))
+}
+
+#[cfg(not(windows))]
+pub(super) fn plain_opens(_name: &str) -> bool {
+    true
 }
 
 #[cfg(not(windows))]

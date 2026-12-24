@@ -395,7 +395,7 @@ impl ThoughtsIndex {
     }
 
     fn remove_stale(&self, roots: &[&Path], ids: Vec<String>) -> Vec<String> {
-        let mut sweep = self.spellings();
+        let mut sweep = Spellings::sweeping(&self.listings);
         let missing: Vec<String> = ids
             .into_iter()
             .filter(|id| !sweep.is_current(roots, Path::new(id)))
@@ -625,14 +625,16 @@ fn area_for(seg: &str) -> (Area, &'static str) {
 
 fn doc_walk(dir: &Path) -> impl Iterator<Item = walkdir::Result<(PathBuf, bool)>> + '_ {
     let walked = spelling::walk_form(dir).into_owned();
+    let read_verbatim = dir.to_str().is_some_and(|dir| dir.starts_with(r"\\?\"));
     WalkDir::new(&walked)
         .follow_links(true)
         .max_depth(MAX_SCAN_DEPTH)
         .into_iter()
-        .filter_entry(|e| {
+        .filter_entry(move |e| {
             let name = e.file_name().to_string_lossy();
-            // WHY: Windows drops a trailing dot from a name in a plain path, so a doc under it would read its twin.
-            e.depth() == 0 || !(is_ignored_component(&name) || cfg!(windows) && name.ends_with('.'))
+            // WHY: ids keep the root's form, and a doc under a folder a plain path cannot open would read another.
+            e.depth() == 0
+                || !(is_ignored_component(&name) || !read_verbatim && !spelling::plain_opens(&name))
         })
         .map(move |entry| {
             entry.map(|entry| {

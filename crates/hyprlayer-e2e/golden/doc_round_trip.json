@@ -678,11 +678,14 @@
       "guards": [
         {
           "evidence": {
+            "dots": true,
             "dotted": true,
             "dotted-parent": true,
             "mixed-verbatim": true,
             "slash-verbatim": true,
-            "twins": true
+            "twins": true,
+            "under-dots": true,
+            "verbatim": true
           },
           "guard": "docs in a root spelled with a trailing dot or a verbatim prefix, a folder ending in a space included, are listed and save",
           "ok": true
@@ -693,6 +696,15 @@
             "plainKept": true
           },
           "guard": "a folder whose name ends in a dot is left out, written to or not, and its plain twin keeps its own content",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "dtwin./only-dotted.md": true,
+            "dtwin./same.md": true,
+            "dtwin/same.md": true
+          },
+          "guard": "under a root spelled verbatim, a folder whose name ends in a dot lists its docs with their own content",
           "ok": true
         }
       ],
