@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use hyprlayer_client::autostart::Autostart;
 use hyprlayer_client::client_identity::{self, ClientIdentity};
-use hyprlayer_client::editors::EditorTarget;
+use hyprlayer_client::editors::{EditorTarget, Registry};
 use hyprlayer_client::hosts::{self, Target};
 use hyprlayer_client::paths::AppPaths;
 use hyprlayer_client::ssh::{Ssh, SshSetup};
@@ -116,7 +116,7 @@ impl Launch {
 #[derive(Clone, Debug)]
 pub enum Editors {
     /// This machine's, read off the foreground; no editors for a remote server's paths.
-    Detect,
+    Detect(Registry),
     Fixed(Vec<EditorTarget>),
 }
 
@@ -128,7 +128,7 @@ impl Editors {
             .then(|| std::env::var_os(var))
             .flatten();
         let Some(file) = file else {
-            return Self::Detect;
+            return Self::Detect(Registry::system());
         };
         std::fs::read(&file)
             .map_err(|e| e.to_string())
@@ -136,7 +136,7 @@ impl Editors {
             .map(Self::Fixed)
             .unwrap_or_else(|e| {
                 log::warn!("{var} {}: {e}; detecting instead", file.display());
-                Self::Detect
+                Self::Detect(Registry::system())
             })
     }
 }

@@ -46,6 +46,10 @@ uuid = { version = "1.23.3", features = ["v4"] }
 which = "7"
 log = { version = "0.4", features = ["std"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-registry = "0.6"
+windows-sys = { version = "0.60", features = ["Win32_System_Registry"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

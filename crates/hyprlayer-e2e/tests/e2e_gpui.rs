@@ -18,6 +18,7 @@ mod gpui_idle;
 mod gpui_lead_ask;
 mod gpui_library;
 mod gpui_onboarding;
+mod gpui_open_in;
 mod gpui_plan;
 mod gpui_pr_status;
 mod gpui_project_surfaces;

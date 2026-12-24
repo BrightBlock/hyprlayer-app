@@ -1,0 +1,92 @@
+{
+  "scenario": "gpui_open_in",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "vscode": "$VSCODE",
+            "zed": "$ZED"
+          },
+          "guard": "Zed and VS Code are listed with their registered launch targets",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "listed": []
+          },
+          "guard": "an entry the registry hides, masks, or whose program is gone is not listed",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "a registered terminal is listed where this platform detects terminals",
+          "ok": true
+        }
+      ],
+      "step": "Open in lists the editors the registry holds, each naming its registered target"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "app": "$ZED",
+            "path": "$SANDBOX/home/code/demo"
+          },
+          "guard": "the open effect names the project and Zed's registered target",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "vscode": "as registered",
+            "zed": "as registered"
+          },
+          "guard": "each editor's launch hands it the project folder",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "an entry with no field code gets the folder appended, and one whose TryExec or program is missing yields to PATH",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "a terminal opens in the project folder rather than running it",
+          "ok": true
+        }
+      ],
+      "step": "choosing Zed opens the project with the registered target"
+    },
+    {
+      "guards": [
+        {
+          "evidence": [
+            {
+              "label": "System default",
+              "value": ""
+            },
+            {
+              "label": "Firefox",
+              "value": "$FIREFOX"
+            },
+            {
+              "label": "Chromium",
+              "value": "$CHROMIUM"
+            }
+          ],
+          "guard": "Firefox and Chromium are choices whose values are their registered targets, and nothing else is",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "chromium": "as registered",
+            "firefox": "as registered"
+          },
+          "guard": "a link opens in each with the URL as its argument",
+          "ok": true
+        }
+      ],
+      "step": "Settings' Browser card offers the registered browsers"
+    }
+  ]
+}

@@ -2,7 +2,7 @@
 //! `AgentBundleSection.tsx`, `bundleVersions.ts`): the CLI, its config, the Claude and Codex agent
 //! links and the bundle version.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -1476,9 +1476,17 @@ impl HyprlayerCard {
         )
         .chain(targets.into_iter().filter_map(|target| {
             let with = target.open_with?;
+            let launcher = Path::new(&with)
+                .file_stem()
+                .map_or_else(|| with.clone(), |s| s.to_string_lossy().into_owned());
             Some(
-                row(target.id, target.name, Some(with.clone()), cx)
-                    .child(div().typed(Type::Meta).text_color(t.ink_dim).child(with))
+                row(target.id, target.name, Some(with), cx)
+                    .child(
+                        div()
+                            .typed(Type::Meta)
+                            .text_color(t.ink_dim)
+                            .child(launcher),
+                    )
                     .into_any_element(),
             )
         }))
