@@ -2870,7 +2870,7 @@ async fn skill_sources() {
         let real = real.display().to_string().replace(r"\\?\", "");
         let made = std::process::Command::new("cmd")
             .args(["/c", "mklink", "/J"])
-            .args([alias.display().to_string(), real])
+            .args([alias.display().to_string().replace('/', "\\"), real])
             .output()
             .expect("run mklink");
         assert!(made.status.success(), "mklink failed: {made:?}");
