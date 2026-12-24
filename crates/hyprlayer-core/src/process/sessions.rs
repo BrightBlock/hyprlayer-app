@@ -316,9 +316,8 @@ fn gone(process: Identity) -> bool {
 }
 
 // WHY: SIGTERM first, so a `git` removes its `index.lock`. Signalled by pid, not group, since a
-// member that leads a group of its own is still in the session. The SIGKILL goes to the members
-// first seen and still the same process, so neither a pid reused meanwhile nor a member that
-// outlives its ended leader is missed.
+// member that leads a group of its own is still in the session. Each signal verifies identity right
+// before sending, one pid at a time, so a pid reused since listing is not signalled.
 fn end(leaders: &[Identity]) {
     let found = sys::members(leaders);
     tracing::warn!(
@@ -332,22 +331,19 @@ fn end(leaders: &[Identity]) {
         .collect::<HashSet<_>>()
         .into_iter()
         .collect();
-    sys::signal(&seen, sys::Signal::Term);
-    let started = std::time::Instant::now();
-    let remaining = || -> Vec<Identity> {
-        seen.iter()
-            .copied()
-            .filter(|&member| !gone(member))
-            .collect()
+    let signal_each = |signal: sys::Signal| {
+        for &member in &seen {
+            if sys::is(member) == Some(true) {
+                sys::signal(member, signal);
+            }
+        }
     };
-    while !remaining().is_empty() && started.elapsed() < sys::TERM_GRACE {
+    signal_each(sys::Signal::Term);
+    let started = std::time::Instant::now();
+    while seen.iter().any(|&member| !gone(member)) && started.elapsed() < sys::TERM_GRACE {
         std::thread::sleep(Duration::from_millis(50));
     }
-    let same: Vec<Identity> = remaining()
-        .into_iter()
-        .filter(|&member| sys::is(member) == Some(true))
-        .collect();
-    sys::signal(&same, sys::Signal::Kill);
+    signal_each(sys::Signal::Kill);
 }
 
 #[cfg(unix)]
@@ -360,6 +356,7 @@ mod sys {
     const READ_RETRY: Duration = Duration::from_millis(20);
     const GIT_DAEMONS: [&str; 2] = ["credential-cache--daemon", "fsmonitor--daemon"];
 
+    #[derive(Clone, Copy)]
     pub(super) enum Signal {
         Term,
         Kill,
@@ -414,8 +411,38 @@ mod sys {
         if !exists(pid) {
             return Seen::Gone;
         }
-        // WHY: proc_pidinfo fails with EPERM on root and other users' processes; KERN_PROC_PID
-        // reads any process's start time and zombie state from XNU's 64-bit kinfo_proc ABI.
+        // SAFETY: all-zero is a valid `proc_bsdinfo`, a plain C struct.
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        // WHY: without this argument the lookup of a zombie fails, and a dead server would never read as gone.
+        const FIND_ZOMBIES: u64 = 1;
+        // SAFETY: `info` is a `proc_bsdinfo` of `size` bytes, which PROC_PIDTBSDINFO fills.
+        let read = unsafe {
+            libc::proc_pidinfo(
+                pid as libc::c_int,
+                libc::PROC_PIDTBSDINFO,
+                FIND_ZOMBIES,
+                std::ptr::addr_of_mut!(info).cast(),
+                size,
+            )
+        };
+        let errno = std::io::Error::last_os_error().raw_os_error();
+        match (read == size, errno) {
+            (true, _) if info.pbi_status == libc::SZOMB => Seen::Zombie,
+            (true, _) => Seen::Live(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec),
+            // WHY: proc_pidinfo returns EPERM on root and other users' processes, while sysctl
+            // can read them; sysctl waits during execve, so it is used only as the EPERM fallback.
+            (false, Some(libc::EPERM)) => seen_sysctl(pid),
+            (false, Some(libc::ESRCH)) if exists(pid) => Seen::Vanishing,
+            (false, Some(libc::ESRCH)) => Seen::Gone,
+            (false, _) => Seen::Unread,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn seen_sysctl(pid: u32) -> Seen {
+        // WHY: KERN_PROC_PID reads another user's process start time and zombie state from XNU's
+        // fixed 64-bit kinfo_proc ABI.
         #[repr(C)]
         struct KinfoProc {
             start: libc::timeval,
@@ -592,15 +619,13 @@ mod sys {
         }
     }
 
-    pub(super) fn signal(processes: &[Identity], signal: Signal) {
+    pub(super) fn signal(process: Identity, signal: Signal) {
         let sig = match signal {
             Signal::Term => libc::SIGTERM,
             Signal::Kill => libc::SIGKILL,
         };
-        for process in processes {
-            // SAFETY: a plain signal to one pid that was read as this run's member just before.
-            unsafe { libc::kill(process.pid as libc::pid_t, sig) };
-        }
+        // SAFETY: a plain signal to one pid that was verified as this run's member just before.
+        unsafe { libc::kill(process.pid as libc::pid_t, sig) };
     }
 }
 
@@ -612,6 +637,7 @@ mod sys {
 
     pub(super) const TERM_GRACE: Duration = Duration::ZERO;
 
+    #[derive(Clone, Copy)]
     pub(super) enum Signal {
         Term,
         Kill,
@@ -633,5 +659,5 @@ mod sys {
         Vec::new()
     }
 
-    pub(super) fn signal(_processes: &[Identity], _signal: Signal) {}
+    pub(super) fn signal(_process: Identity, _signal: Signal) {}
 }
