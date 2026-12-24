@@ -1065,6 +1065,7 @@ async fn fit_and_disconnect(socket: &Path, terminal: &str, cols: u16, rows: u16)
             version: None,
             features: Vec::new(),
             stream_window: None,
+            os: None,
         })
         .await
         .expect("hello");

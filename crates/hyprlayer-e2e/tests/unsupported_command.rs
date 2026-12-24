@@ -39,6 +39,7 @@ async fn unsupported_command() {
             version: None,
             features: Vec::new(),
             stream_window: None,
+            os: None,
         })
         .await
         .expect("hello");
@@ -165,6 +166,7 @@ async fn unsupported_command() {
                 version: None,
                 features: Vec::new(),
                 stream_window: None,
+                os: None,
             })
             .await
             .expect("greet");
