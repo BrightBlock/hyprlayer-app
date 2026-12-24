@@ -12,15 +12,14 @@ use gpui::{
     Window, div,
 };
 use gpui_component::FocusTrapElement as _;
-use gpui_component::tooltip::Tooltip;
-use hyprlayer_client::editors::{self, EditorKind, EditorTarget};
+use hyprlayer_client::editors::{self, EditorKind, EditorTarget, SshDestination};
 use hyprlayer_client::hosts::Target;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::picture::picture;
 use hyprlayer_ui::popover::{end_aligned, panel};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::{tracked, tracked_with};
+use hyprlayer_ui::track::{tip, tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
@@ -35,7 +34,7 @@ use crate::plan_doc::basename;
 const ID: &str = "open-in";
 const PANEL: &str = "open-in:panel";
 const COPY_PATH: &str = "copy-path";
-const REMOTE_NOTE: &str = "Local editors aren't available on a remote host";
+const NO_REMOTE_EDITORS: &str = "No editors with remote support were detected";
 /// `HEADER_APP_IMAGE`, and `appIcon`'s default for a row.
 const TRIGGER_IMAGE: f32 = 20.0;
 const ROW_IMAGE: f32 = 22.0;
@@ -157,19 +156,29 @@ impl Item<'_> {
     }
 
     /// The effect on `dir`, and what a failure log calls it.
-    fn action(&self, dir: &str) -> (Effect, String) {
-        match self {
-            Item::App(app) => (
-                Effect::OpenPath {
+    fn action(&self, dir: &str, host: Option<&SshDestination>) -> (Result<Effect, String>, String) {
+        match (self, host) {
+            (Item::App(app), None) => (
+                Ok(Effect::OpenPath {
                     path: dir.into(),
                     app: app.target.open_with.clone(),
-                },
+                }),
                 format!("opening in {}", app.target.name),
             ),
-            Item::CopyPath => (
-                Effect::Copy {
+            (Item::App(app), Some(host)) => (
+                editors::launch_remote(&app.target, host, dir).map(|command| Effect::OpenRemote {
+                    program: command.get_program().to_string_lossy().into_owned(),
+                    args: command
+                        .get_args()
+                        .map(|a| a.to_string_lossy().into_owned())
+                        .collect(),
+                }),
+                format!("opening in {}", app.target.name),
+            ),
+            (Item::CopyPath, _) => (
+                Ok(Effect::Copy {
                     text: dir.to_string(),
-                },
+                }),
                 "copying the path".into(),
             ),
         }
@@ -196,6 +205,8 @@ pub struct OpenIn {
     nav: WeakEntity<Navigation>,
     apps: Vec<Opener>,
     remote: bool,
+    detecting: bool,
+    host: Option<SshDestination>,
     open: bool,
     failed: Option<String>,
     trigger: FocusHandle,
@@ -216,27 +227,48 @@ impl OpenIn {
     ) -> Self {
         let connection = connection.read(cx);
         let remote = matches!(connection.target(), Target::Remote(_));
-        let source = &connection.config().editors;
-        let remote_only = remote && matches!(source, Editors::Detect(_));
-        let (apps, detect) = match (source, remote) {
-            (Editors::Fixed(list), _) => (list.clone(), None),
-            // `detect_editors` refuses a remote server's paths.
-            (Editors::Detect(_), true) => (Vec::new(), None),
-            (Editors::Detect(registry), false) => {
-                let registry = registry.clone();
+        let host = match connection.target() {
+            Target::Remote(host) => SshDestination::parse(&host.destination),
+            _ => None,
+        };
+        let (apps, detect) = match (&connection.config().editors, remote) {
+            (Editors::Fixed(list), false) => (list.clone(), None),
+            (_, true) if host.is_none() => (Vec::new(), None),
+            (source, _) => {
+                let source = source.clone();
+                let on_host = host.clone().map(|host| (host, connection.ssh().clone()));
                 let found = io.spawn(async move {
-                    tokio::task::spawn_blocking(move || editors::detect(&registry)).await
+                    match source {
+                        Editors::Fixed(list) => Ok(list),
+                        Editors::Detect(registry) => {
+                            tokio::task::spawn_blocking(move || match remote {
+                                true => editors::detect_remote(&registry),
+                                false => editors::detect(&registry),
+                            })
+                            .await
+                        }
+                    }
                 });
+                let io = io.clone();
                 let task = cx.spawn(async move |this, cx| {
-                    let Ok(Ok(found)) = found.await else {
-                        log::warn!("editor detection failed");
+                    let found = match found.await {
+                        Ok(Ok(found)) => found,
+                        _ => {
+                            log::warn!("editor detection failed");
+                            Vec::new()
+                        }
+                    };
+                    let Some((host, ssh)) = on_host else {
+                        let _ = this.update(cx, |this, cx| this.detected(found, false, cx));
                         return;
                     };
-                    let _ = this.update(cx, |this, cx| {
-                        this.apps = found.into_iter().map(Opener::new).collect();
-                        // Settings' pickers observe it too.
-                        cx.notify();
-                    });
+                    let by_url = found.iter().filter(|t| editors::opens_by_url(t));
+                    let by_url = by_url.cloned().collect();
+                    let _ = this.update(cx, |this, cx| this.detected(by_url, true, cx));
+                    let reaching =
+                        io.spawn(async move { editors::reaching(found, &host, &ssh).await });
+                    let reaching = reaching.await.unwrap_or_default();
+                    let _ = this.update(cx, |this, cx| this.detected(reaching, false, cx));
                 });
                 (Vec::new(), Some(task))
             }
@@ -244,7 +276,9 @@ impl OpenIn {
         Self {
             nav,
             apps: apps.into_iter().map(Opener::new).collect(),
-            remote: remote_only,
+            remote,
+            detecting: detect.is_some(),
+            host,
             open: false,
             failed: None,
             trigger: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -253,6 +287,12 @@ impl OpenIn {
             digits: None,
             _detect: detect,
         }
+    }
+
+    fn detected(&mut self, apps: Vec<EditorTarget>, detecting: bool, cx: &mut Context<Self>) {
+        self.apps = apps.into_iter().map(Opener::new).collect();
+        self.detecting = detecting;
+        cx.notify();
     }
 
     /// The shown workstream's worktree, else the project's path; `None` with no project.
@@ -272,6 +312,7 @@ impl OpenIn {
     pub fn openers(&self) -> Vec<EditorTarget> {
         self.apps
             .iter()
+            .filter(|_| !self.remote)
             .filter(|a| a.target.open_with.is_some())
             .map(|a| a.target.clone())
             .collect()
@@ -287,7 +328,9 @@ impl OpenIn {
 
     /// `useDefaultEditor`: what a file's Open button opens it with.
     pub fn default_editor(&self) -> Option<&EditorTarget> {
-        self.default_app().map(|a| &a.target)
+        self.default_app()
+            .filter(|_| !self.remote)
+            .map(|a| &a.target)
     }
 
     /// The default app, the rest in detected order, then Copy path.
@@ -303,6 +346,17 @@ impl OpenIn {
             .map(Item::App)
             .chain([Item::CopyPath])
             .collect()
+    }
+
+    fn none_remote(&self) -> bool {
+        self.remote && !self.detecting && self.apps.is_empty()
+    }
+
+    fn tooltip(&self, dir: &str) -> String {
+        match self.none_remote() {
+            true => NO_REMOTE_EDITORS.to_string(),
+            false => title(dir),
+        }
     }
 
     fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -346,11 +400,15 @@ impl OpenIn {
         let Some(dir) = self.dir(cx) else {
             return;
         };
-        let Some((effect, what)) = self.items().get(index).map(|item| item.action(&dir)) else {
+        let Some((effect, what)) = self
+            .items()
+            .get(index)
+            .map(|item| item.action(&dir, self.host.as_ref()))
+        else {
             return;
         };
         self.close(window, cx);
-        let result = effects::try_run(effect, cx);
+        let result = effect.and_then(|effect| effects::try_run(effect, cx));
         self.failed = result
             .as_ref()
             .err()
@@ -428,7 +486,8 @@ impl OpenIn {
             "default": self.default_app().map(|a| &a.target.id),
             "face": Face::of(self.default_app()).name(),
             "items": items,
-            "note": self.remote.then_some(REMOTE_NOTE),
+            "detecting": self.detecting,
+            "tooltip": dir.as_deref().map(|dir| self.tooltip(dir)),
             "failed": self.failed,
         })
     }
@@ -521,18 +580,6 @@ impl OpenIn {
                         .child(dir.to_string()),
                 )),
         );
-        let note = self.remote.then(|| {
-            tracked(
-                "open-in:note",
-                div()
-                    .relative()
-                    .px(zpx(10.0))
-                    .py(zpx(6.0))
-                    .typed(Type::Body)
-                    .text_color(t.ink_dim)
-                    .child(REMOTE_NOTE),
-            )
-        });
         let rows: Vec<AnyElement> = self
             .items()
             .into_iter()
@@ -548,7 +595,6 @@ impl OpenIn {
                 .min_w(zpx(240.0))
                 .max_w(zpx(320.0))
                 .child(header)
-                .children(note)
                 .children(rows),
         )
         .focus_trap("open-in:trap", &self.focus)
@@ -557,7 +603,7 @@ impl OpenIn {
     fn render_trigger(&self, dir: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = tokens(cx);
         let open = self.open;
-        let title: SharedString = title(dir).into();
+        let tooltip = self.tooltip(dir);
         tracked(
             ID,
             div()
@@ -594,9 +640,7 @@ impl OpenIn {
                         .child(icon(Key::ChevronDown, Size::Xs)),
                 )
                 // A pending tooltip would otherwise open over the menu.
-                .when(!open, |el| {
-                    el.tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
-                })
+                .when(!open, |el| el.tooltip(tip(tooltip)))
                 // The title bar would turn a press that moves into a window drag.
                 .on_mouse_down(MouseButton::Left, |_, window, cx| {
                     window.prevent_default();

@@ -104,6 +104,57 @@ pub fn launch(open_with: &str, target: &str) -> Result<Command, String> {
     Ok(command)
 }
 
+const SLOT: &str = "\u{1}hyprlayer-remote\u{1}";
+
+// WHY: a remote takes several words where the entry's field code takes one target, so the
+// target's slot is filled with all of them; an entry that embeds it in a word can't take them.
+pub fn launch_remote(open_with: &str, _app: &App, args: &[String]) -> Result<Command, String> {
+    if !open_with.ends_with(".desktop") {
+        let mut command = Command::new(open_with);
+        command.args(args);
+        return Ok(command);
+    }
+    let path = Path::new(open_with);
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{open_with}: {e}"))?;
+    let entry = Entry::parse(&text);
+    let exec = entry
+        .exec
+        .as_deref()
+        .ok_or_else(|| format!("{open_with} has no Exec"))?;
+    let expanded = expand(&split(exec), SLOT, &entry, path);
+    if expanded.words.iter().any(|w| w != SLOT && w.contains(SLOT)) {
+        return Err(format!("{open_with}'s Exec can't take an SSH remote"));
+    }
+    let tail = if expanded.consumed { &[] } else { args };
+    let words: Vec<String> = unforwarded(expanded.words)
+        .into_iter()
+        .flat_map(|w| match w == SLOT {
+            true => args.to_vec(),
+            false => vec![w],
+        })
+        .chain(tail.iter().cloned())
+        .collect();
+    let (program, rest) = words
+        .split_first()
+        .ok_or_else(|| format!("{open_with}'s Exec is empty"))?;
+    let mut command = Command::new(program);
+    command.args(rest);
+    Ok(command)
+}
+
+// WHY: flatpak takes every word between `@@` or `@@u` and `@@` for a local file.
+fn unforwarded(words: Vec<String>) -> Vec<String> {
+    let marked = words
+        .windows(3)
+        .position(|w| matches!(w[0].as_str(), "@@" | "@@u") && w[1] == SLOT && w[2] == "@@");
+    words
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| marked.is_none_or(|at| *i != at && *i != at + 2))
+        .map(|(_, word)| word)
+        .collect()
+}
+
 // WHY: the first data dir holding `<id>.desktop` decides, so a user's Hidden copy masks the system's.
 fn registered(registry: &Registry, id: &str) -> Option<(PathBuf, Entry)> {
     let path = registry

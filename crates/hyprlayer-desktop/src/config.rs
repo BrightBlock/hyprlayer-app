@@ -115,7 +115,6 @@ impl Launch {
 /// (`detect_browsers`).
 #[derive(Clone, Debug)]
 pub enum Editors {
-    /// This machine's, read off the foreground; no editors for a remote server's paths.
     Detect(Registry),
     Fixed(Vec<EditorTarget>),
 }
