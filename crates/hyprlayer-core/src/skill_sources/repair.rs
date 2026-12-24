@@ -278,23 +278,23 @@ impl Index {
     }
 
     fn at(&self, link: &Path) -> Option<&Vec<Tracked>> {
+        let key = absent_key(link, self.folds);
         let group = match file_id(link, false) {
-            Some(id) => self
-                .by_id
-                .get(&id)
-                .copied()
-                .or_else(|| self.by_path.get(&absent_key(link, self.folds)).copied())
-                .or_else(|| {
-                    canonical_file_key(link, self.folds)
-                        .and_then(|key| self.by_path.get(&key).copied())
-                }),
-            None => {
-                let key = absent_key(link, self.folds);
-                self.by_path
-                    .get(&key)
+            Some(id) => {
+                let canonical = canonical_file_key(link, self.folds);
+                self.by_id
+                    .get(&id)
+                    .or_else(|| self.by_path.get(&key))
+                    .or_else(|| canonical.as_ref().and_then(|c| self.by_path.get(c)))
                     .or_else(|| self.by_absent.get(&key))
+                    .or_else(|| canonical.as_ref().and_then(|c| self.by_absent.get(c)))
                     .copied()
             }
+            None => self
+                .by_path
+                .get(&key)
+                .or_else(|| self.by_absent.get(&key))
+                .copied(),
         }?;
         self.groups.get(group)
     }
