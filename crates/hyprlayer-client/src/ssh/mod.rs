@@ -108,6 +108,7 @@ struct Shared {
     program: PathBuf,
     control_dir: Option<PathBuf>,
     askpass: Option<askpass::Askpass>,
+    log_dir: PathBuf,
     resolved: Mutex<HashMap<String, (Instant, Resolved)>>,
 }
 
@@ -134,6 +135,7 @@ impl Ssh {
                 program: setup.program,
                 control_dir,
                 askpass,
+                log_dir: setup.socket_dir,
                 resolved: Mutex::new(HashMap::new()),
             }),
             ask: true,
@@ -267,13 +269,9 @@ impl Ssh {
         port: u16,
     ) -> bool {
         let destination = user.map_or_else(|| host.to_string(), |user| format!("{user}@{host}"));
-        let Some(output) = self.dump_config(&["-v"], &destination).await else {
+        let Some((config, log)) = self.traced_config(&destination).await else {
             return false;
         };
-        let (config, log) = (
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
-        );
         let value = |name: &str| {
             config
                 .lines()
@@ -290,19 +288,34 @@ impl Ssh {
         same_port || (same_host && !named)
     }
 
-    async fn dump_config(&self, flags: &[&str], destination: &str) -> Option<std::process::Output> {
+    // WHY: Windows' ssh hangs writing `-v` to a piped stderr, so its log goes to a file.
+    async fn traced_config(&self, destination: &str) -> Option<(String, String)> {
+        let name = format!("ssh-config-{}.log", uuid::Uuid::new_v4().simple());
+        let path = self.shared.log_dir.join(name);
+        let file = std::fs::File::create_new(&path).ok()?;
+        let config = self.dump_config(&["-v"], file.into(), destination).await;
+        let log = std::fs::read(&path);
+        let _ = std::fs::remove_file(&path);
+        config.zip(log.ok().map(|l| String::from_utf8_lossy(&l).into_owned()))
+    }
+
+    async fn dump_config(&self, flags: &[&str], log: Stdio, destination: &str) -> Option<String> {
         let mut cmd = tokio::process::Command::new(&self.shared.program);
         hide_console(&mut cmd);
         cmd.args(flags)
             .arg("-G")
             .arg(destination)
             .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(log)
             .kill_on_drop(true);
-        tokio::time::timeout(RESOLVE_TIMEOUT, cmd.output())
+        let child = cmd.spawn().ok()?;
+        tokio::time::timeout(RESOLVE_TIMEOUT, child.wait_with_output())
             .await
             .ok()?
             .ok()
             .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
     /// `ssh -G`: the config as ssh will apply it, without connecting.
@@ -321,8 +334,9 @@ impl Ssh {
         {
             return Some(cached);
         }
-        let output = self.dump_config(&[], &host.destination).await?;
-        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        let text = self
+            .dump_config(&[], Stdio::null(), &host.destination)
+            .await?;
         let set = |name: &str| {
             text.lines().any(|line| {
                 line.split_once(' ')
