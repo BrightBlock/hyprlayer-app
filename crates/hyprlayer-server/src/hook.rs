@@ -1164,17 +1164,21 @@ impl<'a> Guard<'a> {
         let Ok(path) = std::env::join_paths(entries.map(|(entry, _)| entry)) else {
             return Vec::new();
         };
-        // WHY: Git Bash finds only `git.exe`; cmd and PowerShell stop at a `git.cmd` in an earlier folder.
-        let by_shell: &[&[&str]] = match cfg!(windows) {
-            true => &[&[".exe"], &[".com", ".exe", ".bat", ".cmd"]],
-            false => &[&[""]],
+        // WHY: PowerShell stops at a `git.cmd` in an earlier folder, but skips an empty PATH entry.
+        let batch: &[&str] = match cfg!(windows) {
+            true => &[".com", ".exe", ".bat", ".cmd"],
+            false => &[],
         };
         let mut programs: Vec<PathBuf> = path_readings(&at, self.env)
             .iter()
-            .flat_map(|dirs| by_shell.iter().map(move |extensions| (dirs, extensions)))
-            .filter_map(|(dirs, extensions)| {
-                files_in(dirs, "git", extensions).find_map(|git| self.installed(&git))
+            .flat_map(|dirs| {
+                let elsewhere: Vec<PathBuf> = dirs.iter().filter(|d| **d != at).cloned().collect();
+                [
+                    files_in(dirs, GIT, &[""]).find_map(|git| self.installed(&git)),
+                    files_in(&elsewhere, "git", batch).find_map(|git| self.installed(&git)),
+                ]
             })
+            .flatten()
             .collect();
         programs.dedup();
         programs
