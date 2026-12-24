@@ -240,7 +240,10 @@ fn perform(effect: Effect, identifier: &str, cx: &mut App) -> Result<(), String>
             app: Some(app),
         } => {
             let what = format!("opening {} in {app}", path.display());
-            return spawn(&what, open_with(&path, &app));
+            return spawn(
+                &what,
+                open_with(&path, &app).map_err(|e| format!("{what} failed: {e}"))?,
+            );
         }
         Effect::Reveal { path } => cx.reveal_path(&path),
         Effect::OpenUrl { url, browser: None } => cx.open_url(&url),
@@ -273,22 +276,15 @@ fn post(
     })
 }
 
-fn open_with(path: &Path, app: &str) -> Command {
-    let mut command = if cfg!(target_os = "macos") {
-        let mut open = Command::new("/usr/bin/open");
-        open.arg("-a").arg(app);
-        open
-    } else {
-        Command::new(app)
-    };
-    command.arg(path);
-    command
+fn open_with(target: &Path, app: &str) -> Result<Command, String> {
+    hyprlayer_client::editors::launch(app, &target.to_string_lossy())
 }
 
 /// `open -a` starts even for a missing app and then fails, so macOS falls back from its exit.
 fn in_browser(url: &str, browser: &str) -> Result<(), String> {
     let what = format!("opening {url} in {browser}");
     let mut child = open_with(Path::new(url), browser)
+        .map_err(|e| format!("{what} failed: {e}"))?
         .spawn()
         .map_err(|e| format!("{what} failed: {e}"))?;
     let url = url.to_string();

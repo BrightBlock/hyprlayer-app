@@ -35,6 +35,7 @@ use crate::plan_doc::basename;
 const ID: &str = "open-in";
 const PANEL: &str = "open-in:panel";
 const COPY_PATH: &str = "copy-path";
+const REMOTE_NOTE: &str = "Local editors aren't available on a remote host";
 /// `HEADER_APP_IMAGE`, and `appIcon`'s default for a row.
 const TRIGGER_IMAGE: f32 = 20.0;
 const ROW_IMAGE: f32 = 22.0;
@@ -194,6 +195,7 @@ fn title(dir: &str) -> String {
 pub struct OpenIn {
     nav: WeakEntity<Navigation>,
     apps: Vec<Opener>,
+    remote: bool,
     open: bool,
     failed: Option<String>,
     trigger: FocusHandle,
@@ -214,12 +216,17 @@ impl OpenIn {
     ) -> Self {
         let connection = connection.read(cx);
         let remote = matches!(connection.target(), Target::Remote(_));
-        let (apps, detect) = match (&connection.config().editors, remote) {
+        let source = &connection.config().editors;
+        let remote_only = remote && matches!(source, Editors::Detect(_));
+        let (apps, detect) = match (source, remote) {
             (Editors::Fixed(list), _) => (list.clone(), None),
             // `detect_editors` refuses a remote server's paths.
-            (Editors::Detect, true) => (Vec::new(), None),
-            (Editors::Detect, false) => {
-                let found = io.spawn(async { tokio::task::spawn_blocking(editors::detect).await });
+            (Editors::Detect(_), true) => (Vec::new(), None),
+            (Editors::Detect(registry), false) => {
+                let registry = registry.clone();
+                let found = io.spawn(async move {
+                    tokio::task::spawn_blocking(move || editors::detect(&registry)).await
+                });
                 let task = cx.spawn(async move |this, cx| {
                     let Ok(Ok(found)) = found.await else {
                         log::warn!("editor detection failed");
@@ -237,6 +244,7 @@ impl OpenIn {
         Self {
             nav,
             apps: apps.into_iter().map(Opener::new).collect(),
+            remote: remote_only,
             open: false,
             failed: None,
             trigger: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -405,6 +413,10 @@ impl OpenIn {
                     "label": item.label(),
                     "number": (i < 9).then_some(i + 1),
                     "icon": item.face().name(),
+                    "openWith": match item {
+                        Item::App(app) => app.target.open_with.as_deref(),
+                        Item::CopyPath => None,
+                    },
                 })
             })
             .collect();
@@ -416,6 +428,7 @@ impl OpenIn {
             "default": self.default_app().map(|a| &a.target.id),
             "face": Face::of(self.default_app()).name(),
             "items": items,
+            "note": self.remote.then_some(REMOTE_NOTE),
             "failed": self.failed,
         })
     }
@@ -508,6 +521,18 @@ impl OpenIn {
                         .child(dir.to_string()),
                 )),
         );
+        let note = self.remote.then(|| {
+            tracked(
+                "open-in:note",
+                div()
+                    .relative()
+                    .px(zpx(10.0))
+                    .py(zpx(6.0))
+                    .typed(Type::Body)
+                    .text_color(t.ink_dim)
+                    .child(REMOTE_NOTE),
+            )
+        });
         let rows: Vec<AnyElement> = self
             .items()
             .into_iter()
@@ -523,6 +548,7 @@ impl OpenIn {
                 .min_w(zpx(240.0))
                 .max_w(zpx(320.0))
                 .child(header)
+                .children(note)
                 .children(rows),
         )
         .focus_trap("open-in:trap", &self.focus)

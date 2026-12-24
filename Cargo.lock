@@ -3244,6 +3244,9 @@ dependencies = [
  "hyprlayer-server",
  "log",
  "minisign-verify",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "png 0.18.1",
  "semver",
  "serde",
@@ -3253,6 +3256,8 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+ "windows-registry 0.6.1",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -3372,6 +3377,8 @@ dependencies = [
  "uuid",
  "vt100",
  "which 7.0.3",
+ "windows-registry 0.6.1",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]

@@ -55,10 +55,11 @@ impl General {
         }
         let (browsers, detect) = match &ctx.connection.read(cx).config().browsers {
             Editors::Fixed(list) => (list.clone(), None),
-            Editors::Detect => {
-                let found = ctx
-                    .io
-                    .spawn(async { tokio::task::spawn_blocking(editors::detect_browsers).await });
+            Editors::Detect(registry) => {
+                let registry = registry.clone();
+                let found = ctx.io.spawn(async move {
+                    tokio::task::spawn_blocking(move || editors::detect_browsers(&registry)).await
+                });
                 let task = cx.spawn(async move |this, cx| {
                     let found = match found.await {
                         Ok(Ok(found)) => Ok(found),
