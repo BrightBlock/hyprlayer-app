@@ -1758,6 +1758,21 @@ async fn doc_round_trip() {
             }
         }
     }
+    let dot_dot_roots = [&spelled_roots[0], &spelled_roots[3], &spelled_roots[4]];
+    for (_, root, _) in dot_dot_roots {
+        for (rel, body) in [
+            ("tw2/same.md", "plain sibling\n"),
+            ("tw2../same.md", "two dots, a longer body\n"),
+            ("tw2../only-dd.md", "two dots\n"),
+        ] {
+            let path = verbatim(
+                &rel.split('/')
+                    .fold(root.clone(), |path, name| path.join(name)),
+            );
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, note("DotDot", body)).unwrap();
+        }
+    }
     let mut with_spelled = sandbox.read_json(&config);
     let profiles = with_spelled
         .pointer_mut("/thoughts/profiles")
@@ -1860,6 +1875,76 @@ async fn doc_round_trip() {
         "under a root spelled verbatim, a folder whose name ends in a dot lists its docs with their own content",
         all_own,
         Value::Object(own_content),
+    );
+
+    let mut dot_dots = serde_json::Map::new();
+    for (name, root, spelled) in dot_dot_roots {
+        let id = |rel: &str| {
+            rel.split('/')
+                .fold(spelled.clone(), |path, name| path.join(name))
+        };
+        let indexed = indexed_sizes(&client).await;
+        let mut own = true;
+        for (rel, body) in [
+            ("tw2/same.md", "plain sibling"),
+            ("tw2../same.md", "two dots, a longer body"),
+            ("tw2../only-dd.md", "two dots"),
+        ] {
+            own &= indexed.contains_key(&id(rel))
+                && client
+                    .get_doc(id(rel).display().to_string())
+                    .await
+                    .is_ok_and(|doc| doc.body.contains(body));
+        }
+        let saved_id = id("tw2../same.md").display().to_string();
+        let saved = match client.get_doc(saved_id.clone()).await {
+            Ok(doc) => client
+                .save_doc_parts(
+                    saved_id,
+                    "saved through two dots\n".into(),
+                    no_op_patch(),
+                    doc.mtime_ms,
+                )
+                .await
+                .is_ok(),
+            Err(_) => false,
+        };
+        let on_disk_size = |rel: &str| {
+            std::fs::metadata(verbatim(
+                &rel.split('/')
+                    .fold(root.clone(), |path, name| path.join(name)),
+            ))
+            .map(|meta| meta.len())
+            .ok()
+        };
+        let disk_body = |rel: &str| {
+            std::fs::read_to_string(verbatim(
+                &rel.split('/')
+                    .fold(root.clone(), |path, name| path.join(name)),
+            ))
+            .unwrap_or_default()
+        };
+        let sibling_kept = disk_body("tw2/same.md").contains("plain sibling");
+        let saved_to_own = disk_body("tw2../same.md").contains("saved through two dots");
+        let saved_in_own = eventually(Duration::from_secs(5), || async {
+            let indexed = indexed_sizes(&client).await;
+            indexed.get(&id("tw2../same.md")).copied() == on_disk_size("tw2../same.md")
+                && indexed.get(&id("tw2/same.md")).copied() == on_disk_size("tw2/same.md")
+        })
+        .await;
+        dot_dots.insert(
+            name.to_string(),
+            json!({ "ownContent": own, "saved": saved, "siblingKept": sibling_kept, "savedToOwnFile": saved_to_own, "savedInOwnRecord": saved_in_own }),
+        );
+    }
+    let dot_dots_own = dot_dots.values().all(|root| {
+        root.as_object()
+            .is_some_and(|checks| checks.values().all(|check| check == true))
+    });
+    j.guard(
+        "a folder ending in two dots beside its plain sibling lists its docs with their own content, and a save through it updates its own doc",
+        dot_dots_own,
+        Value::Object(dot_dots),
     );
 
     j.step("shutdown");

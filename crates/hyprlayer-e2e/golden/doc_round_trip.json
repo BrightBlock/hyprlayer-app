@@ -708,6 +708,33 @@
           },
           "guard": "under a root spelled verbatim, a folder whose name ends in a dot lists its docs with their own content",
           "ok": true
+        },
+        {
+          "evidence": {
+            "mixed-verbatim": {
+              "ownContent": true,
+              "saved": true,
+              "savedInOwnRecord": true,
+              "savedToOwnFile": true,
+              "siblingKept": true
+            },
+            "slash-verbatim": {
+              "ownContent": true,
+              "saved": true,
+              "savedInOwnRecord": true,
+              "savedToOwnFile": true,
+              "siblingKept": true
+            },
+            "twins": {
+              "ownContent": true,
+              "saved": true,
+              "savedInOwnRecord": true,
+              "savedToOwnFile": true,
+              "siblingKept": true
+            }
+          },
+          "guard": "a folder ending in two dots beside its plain sibling lists its docs with their own content, and a save through it updates its own doc",
+          "ok": true
         }
       ],
       "step": "roots spelled with a trailing dot or a verbatim prefix list their docs"

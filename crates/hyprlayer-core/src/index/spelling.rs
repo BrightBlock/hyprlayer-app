@@ -330,8 +330,16 @@ fn volume_name(path: &Path) -> Option<Answer> {
 #[cfg(windows)]
 fn looked_up(path: &Path) -> Option<OsString> {
     let form = lookup_form(path);
-    // WHY: a plain path to a name with a trailing space opens the name without it, as main resolved it.
-    found_name(&form).or_else(|| (form != path).then(|| found_name(path)).flatten())
+    // WHY: a plain path to a name with a trailing space opens the name without it, as main resolved it; a dotted name
+    // is a folder, which only its own form names.
+    let plain_too = form != path && !ends_in_dot(path);
+    found_name(&form).or_else(|| plain_too.then(|| found_name(path)).flatten())
+}
+
+#[cfg(windows)]
+fn ends_in_dot(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.to_string_lossy().ends_with('.'))
 }
 
 #[cfg(windows)]
@@ -397,15 +405,15 @@ pub(super) fn is_verbatim(_given: &str) -> bool {
     false
 }
 
-// WHY: Windows drops a trailing space from a path's last name unless the path is verbatim, and fails past MAX_PATH;
-// only those paths take the `\\?\` form.
+// WHY: Windows drops trailing spaces and dots from a plain path's last name, though a folder's children open `tw2..`
+// as written, and fails past MAX_PATH; only those paths take the `\\?\` form, as a folder.
 #[cfg(windows)]
 pub(super) fn lookup_form(path: &Path) -> std::borrow::Cow<'_, Path> {
     let needs_verbatim = path.to_str().is_some_and(|given| {
-        let spaced = parts(unprefixed(given))
+        let rewritten = parts(unprefixed(given))
             .last()
-            .is_some_and(|last| last.ends_with(' '));
-        spaced || given.encode_utf16().count() >= 260
+            .is_some_and(|last| last.ends_with([' ', '.']));
+        rewritten || given.encode_utf16().count() >= 260
     });
     match needs_verbatim {
         true => walk_form(path),
