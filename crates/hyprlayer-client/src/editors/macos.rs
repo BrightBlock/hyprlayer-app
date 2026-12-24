@@ -4,7 +4,7 @@ use std::process::Command;
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::NSString;
 
-use super::{App, Found, Registry};
+use super::{App, Found, Registry, Remote};
 
 pub fn system(home: Option<PathBuf>) -> Registry {
     let roots = [
@@ -154,4 +154,22 @@ fn resolve_icns(app_path: &Path) -> Option<PathBuf> {
         }
     }
     largest.map(|(_, path)| path)
+}
+
+pub fn launch_remote(open_with: &str, app: &App, args: &[String]) -> Result<Command, String> {
+    let program = match app.remote {
+        Remote::Url => Path::new(open_with).join("Contents/MacOS/cli"),
+        // WHY: a fork's bundle may name its CLI after itself or keep VS Code's `code`.
+        Remote::Flag { clis, .. } => {
+            let bin = Path::new(open_with).join("Contents/Resources/app/bin");
+            clis.iter()
+                .map(|cli| bin.join(cli))
+                .find(|cli| cli.is_file())
+                .unwrap_or_else(|| bin.join(clis[0]))
+        }
+        Remote::None => return Err(format!("{} can't open an SSH host", app.name)),
+    };
+    let mut command = Command::new(program);
+    command.args(args);
+    Ok(command)
 }

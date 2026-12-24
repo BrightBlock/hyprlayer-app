@@ -33,7 +33,7 @@ pub(crate) struct RewindOutcome {
 }
 
 /// Told the turn an interrupt or kill is about to cut, before the harness hears of it.
-pub(crate) type OnCut = Box<dyn FnOnce(f64) + Send>;
+pub(crate) type OnCut = Box<dyn FnOnce(f64) + Send + Sync>;
 
 pub(crate) enum Control {
     Attach {
@@ -498,6 +498,7 @@ struct ActorState {
     turn_author: Option<ClientRef>,
     /// A message that arrived mid-turn, and its author; opens the next turn on its first item.
     next_turn: Option<Option<ClientRef>>,
+    unopened: Option<Unopened>,
     /// Rows visible since the last announced revision; flushed onto it.
     riders: Vec<RevisedTurn>,
     reservations: HashMap<String, Reservation>,
@@ -606,6 +607,7 @@ impl ActorState {
             turn_since: None,
             turn_author: None,
             next_turn: None,
+            unopened: None,
             riders: Vec::new(),
             reservations: HashMap::new(),
             lapsed: VecDeque::new(),
@@ -1253,12 +1255,12 @@ impl ActorState {
             client_message_id, ..
         } = event
         else {
-            // A parked message's turn opens with its first item, if the harness didn't merge it.
-            if !self.in_turn
-                && event.turn_kind().is_some()
-                && let Some(parked) = self.next_turn.take()
-            {
-                self.open_turn(parked);
+            if !self.in_turn {
+                match event {
+                    SessionEvent::Init { .. } => self.unopened = Some(Unopened::default()),
+                    event if opens_turn(event) => self.open_unprompted_turn(),
+                    _ => {}
+                }
             }
             return self.current_author();
         };
@@ -1314,17 +1316,32 @@ impl ActorState {
         self.in_turn = true;
         self.turn_since = Some(crate::store::now_ms());
         self.turn_author = author;
+        self.unopened = None;
+    }
+
+    // WHY: claude starts a turn itself when its background task lands, with no message to open it.
+    fn open_unprompted_turn(&mut self) {
+        let on_cut = self.unopened.take().and_then(|unopened| unopened.on_cut);
+        let parked = self.next_turn.take().flatten();
+        self.open_turn(parked);
+        if let Some((turn, on_cut)) = self.turn_started_at().zip(on_cut) {
+            on_cut(turn);
+        }
     }
 
     fn cut(
-        &self,
+        &mut self,
         driver: &dyn AgentDriver,
         kill: bool,
         on_cut: Option<OnCut>,
     ) -> Result<Option<f64>> {
         let turn = self.turn_started_at();
-        if let (Some(turn), Some(on_cut)) = (turn, on_cut) {
-            on_cut(turn);
+        if let Some(on_cut) = on_cut {
+            match (turn, &mut self.unopened) {
+                (Some(turn), _) => on_cut(turn),
+                (None, Some(unopened)) => unopened.on_cut = Some(on_cut),
+                (None, None) => {}
+            }
         }
         match kill {
             true => {
@@ -1348,6 +1365,7 @@ impl ActorState {
         self.in_turn = false;
         self.turn_since = None;
         self.turn_author = None;
+        self.unopened = None;
         if exited {
             self.next_turn = None;
             self.reservations.clear();
@@ -1492,6 +1510,7 @@ impl ActorState {
         self.turn_since = None;
         self.turn_author = None;
         self.next_turn = None;
+        self.unopened = None;
         let _ = self.events.send(RuntimeEvent::SessionReset {
             session_id: self.session_id.clone(),
             workstream_id: self.workstream_id.clone(),
@@ -1501,6 +1520,12 @@ impl ActorState {
             self.announce_working();
         }
     }
+}
+
+// WHY: claude's `init` precedes the row that opens such a turn by seconds; a cut in between waits here.
+#[derive(Default)]
+struct Unopened {
+    on_cut: Option<OnCut>,
 }
 
 /// A send accepted but not yet committed; other authors' sends are checked against it.
@@ -1669,6 +1694,24 @@ impl ActorState {
             });
         });
     }
+}
+
+// WHY: subagent rows and late tool results can follow a turn's end; nothing would close a turn they opened.
+fn opens_turn(event: &SessionEvent) -> bool {
+    matches!(
+        event,
+        SessionEvent::Thinking {
+            parent_id: None,
+            ..
+        } | SessionEvent::ToolUse {
+            parent_id: None,
+            ..
+        } | SessionEvent::AssistantText {
+            parent_id: None,
+            injected: false,
+            ..
+        }
+    )
 }
 
 fn lifecycle_for(event: &SessionEvent) -> Option<SessionState> {

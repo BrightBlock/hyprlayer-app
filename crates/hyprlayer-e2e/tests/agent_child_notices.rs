@@ -140,9 +140,9 @@ async fn agent_child_notices() {
         json!({ "held": held, "state": waited["state"], "noNotice": quiet }),
     );
 
-    // The stub's ask turn also starts a Task subagent it never finishes: background work.
     j.step("the child's permission ask reaches the lead, and its turn left waiting on a subagent sends no end");
     control_for(&sandbox, &child, "ask", "4");
+    control_for(&sandbox, &child, "task-lands", "4");
     message(&mut mcp, &child, "E2E_TURN_4").await;
     let asked = format!(
         "Your agent \"Child\" (session {child}) asks permission to run Bash:\n\n```bash\necho hi\n```\n\nAnswer with answer_prompt (request_id perm-4)"
@@ -165,6 +165,28 @@ async fn agent_child_notices() {
         "the ask arrives once with its tool, command and request id; the turn ends with its Task open, and no turn-end notice follows",
         heard && done && quiet && notices(&c, &lead, &asked).await.len() == 1,
         json!({ "ask": heard, "turnDone": done, "noTurnEnd": quiet }),
+    );
+
+    j.step("the turn the child's subagent starts by landing, which no message opened, reaches the lead");
+    let idle = !in_turn(&c, &child).await;
+    goal_stub::control(&sandbox, "release", "");
+    let landed = turns_done(&c, &child, 5).await;
+    let reported = turns_with(&c, &lead, &ended, 3).await;
+    let carries = notices(&c, &lead, &ended)
+        .await
+        .last()
+        .is_some_and(|n| n.ends_with("the subagent is back"));
+    let settled = !in_turn(&c, &child).await;
+    j.guard(
+        "the subagent's own rows open no turn, and the turn its end starts is reported once with its reply",
+        idle && landed && reported && carries && settled,
+        json!({
+            "idleWhileItRuns": idle,
+            "turnDone": landed,
+            "reported": reported,
+            "carriesTheReply": carries,
+            "idleAfter": settled,
+        }),
     );
 
     j.step("a PTY child's permission prompt reaches the lead as its screen draws it");
@@ -298,6 +320,14 @@ async fn last_reply(c: &RpcClient, session_id: &str) -> Option<String> {
             } => Some(text),
             _ => None,
         })
+}
+
+async fn in_turn(c: &RpcClient, session_id: &str) -> bool {
+    c.list_active_sessions()
+        .await
+        .expect("list_active_sessions")
+        .iter()
+        .any(|a| a.session.id == session_id && a.session.working)
 }
 
 async fn message(mcp: &mut McpDriver, session_id: &str, text: &str) {

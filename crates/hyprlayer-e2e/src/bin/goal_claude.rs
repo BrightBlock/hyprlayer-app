@@ -198,6 +198,13 @@ impl Session {
         format!(r#","modelUsage":{{"claude-e2e":{{"contextWindow":{window}}}}}"#)
     }
 
+    fn init(&self) {
+        emit(&format!(
+            r#"{{"type":"system","subtype":"init","session_id":"{}","model":"claude-e2e","tools":[]}}"#,
+            self.sid
+        ));
+    }
+
     fn reply(&self, text: &str) {
         emit(&format!(
             r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"{text}"}}]}},"session_id":"{}"}}"#,
@@ -241,10 +248,7 @@ impl Session {
             drain(stdin);
             std::process::exit(0);
         }
-        emit(&format!(
-            r#"{{"type":"system","subtype":"init","session_id":"{}","model":"claude-e2e","tools":[]}}"#,
-            self.sid
-        ));
+        self.init();
         while let Some(line) = self.read(stdin) {
             if line.contains(r#""subtype":"remote_control""#) {
                 remote_control(&line);
@@ -335,6 +339,23 @@ impl Session {
             std::thread::sleep(Duration::from_millis(500));
             self.result("success", false, 0, "");
         }
+        if self.ctl("task-lands") {
+            self.land_task();
+        }
+    }
+
+    fn land_task(&self) {
+        let sid = &self.sid;
+        emit(&format!(
+            r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"subagent done"}}]}},"parent_tool_use_id":"toolu-task","session_id":"{sid}"}}"#
+        ));
+        await_release(&self.base);
+        emit(&format!(
+            r#"{{"type":"system","subtype":"task_notification","task_id":"task-1","tool_use_id":"toolu-task","status":"completed","session_id":"{sid}"}}"#
+        ));
+        self.init();
+        self.reply("the subagent is back");
+        self.result("success", false, 1, "");
     }
 
     fn slow(&self, stdin: &mut impl BufRead) {

@@ -90,6 +90,12 @@ pub fn find(index: &Index, app: &App) -> Option<Found> {
         })
 }
 
+pub fn launch_remote(open_with: &str, _app: &App, args: &[String]) -> Result<Command, String> {
+    let mut command = Command::new(open_with);
+    command.args(args);
+    Ok(command)
+}
+
 pub fn launch(open_with: &str, target: &str) -> Result<Command, String> {
     let mut command = Command::new(open_with);
     command.arg(target);

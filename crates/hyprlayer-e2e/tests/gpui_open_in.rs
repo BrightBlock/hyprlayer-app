@@ -2,7 +2,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use hyprlayer_client::editors::{Registry, launch};
+use hyprlayer_client::editors::{
+    EditorKind, EditorTarget, Registry, SshDestination, launch, launch_remote,
+};
+use hyprlayer_client::hosts::{Host, Target};
+use hyprlayer_client::ssh::{Ssh, SshSetup};
 use hyprlayer_desktop::config::{Config, Editors};
 use hyprlayer_e2e::desktop::{Shell, painted};
 use hyprlayer_e2e::flows::onboard_and_import;
@@ -24,6 +28,25 @@ struct Fixture {
 fn write(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().expect("a parent dir")).expect("make the fixture dir");
     std::fs::write(path, text).expect("write the fixture");
+}
+
+// WHY: ssh refuses an included file that another account may write, as a host's folders can allow.
+fn only_ours(file: &Path) {
+    let mut command = if cfg!(windows) {
+        let user = std::env::var("USERNAME").expect("USERNAME");
+        let mut icacls = Command::new("icacls");
+        icacls
+            .arg(file)
+            .args(["/inheritance:r", "/grant:r", &format!("{user}:F")])
+            .args(["*S-1-5-18:F", "*S-1-5-32-544:F"]);
+        icacls
+    } else {
+        let mut chmod = Command::new("chmod");
+        chmod.arg("600").arg(file);
+        chmod
+    };
+    let output = command.output().expect("change the file's permissions");
+    assert!(output.status.success(), "{command:?}: {output:?}");
 }
 
 fn stub(bin: &Path, name: &str, launched: &Path) -> PathBuf {
@@ -563,6 +586,812 @@ fn gpui_open_in() {
     );
 
     shell.quit();
+    drop(server);
+    j.finish();
+}
+
+const HOST: &str = "dev@buildbox.test";
+const BARE: &str = "buildbox";
+const PORTED: &str = "ssh://dev@buildbox.test:2222";
+const ANY_HOST: &str = "Host *\n  ServerAliveInterval 30\n";
+
+struct Remote {
+    registry: Registry,
+    home: PathBuf,
+    targets: Vec<(&'static str, String)>,
+    programs: Vec<(&'static str, String)>,
+}
+
+fn remote_xdg(root: &Path, launched: &Path) -> Remote {
+    let (share, bin) = (root.join("share"), root.join("bin"));
+    let zeditor = stub(&bin, "zeditor", launched);
+    let code = stub(&bin, "code", launched);
+    let cursor = stub(&bin, "cursor", launched);
+    let subl = stub(&bin, "subl", launched);
+    let entry = |id: &str, name: &str, exec: &Path, code: &str| {
+        desktop_entry(
+            &share,
+            id,
+            &format!("Name={name}\nExec={} {code}\n", exec.display()),
+        )
+        .display()
+        .to_string()
+    };
+    let zed = entry("dev.zed.Zed", "Zed", &zeditor, "%U");
+    let vscode = entry("com.microsoft.VSCode", "Visual Studio Code", &code, "%F");
+    entry("cursor", "Cursor", &cursor, "%F");
+    entry("sublime_text", "Sublime Text", &subl, "%F");
+    Remote {
+        registry: Registry {
+            data_dirs: vec![share],
+            path: vec![bin],
+            ..Registry::default()
+        },
+        home: root.join("home"),
+        targets: vec![("zed", zed), ("vscode", vscode)],
+        programs: vec![
+            ("zed", zeditor.display().to_string()),
+            ("vscode", code.display().to_string()),
+        ],
+    }
+}
+
+fn remote_macos(root: &Path) -> Remote {
+    let apps = root.join("Applications");
+    let zed = bundle(&apps, "Zed", Some("dev.zed.Zed"));
+    let vscode = bundle(&apps, "Visual Studio Code", Some("com.microsoft.VSCode"));
+    bundle(&apps, "Cursor", Some("com.todesktop.230313mzl4w4u92"));
+    bundle(&apps, "Sublime Text", Some("com.sublimetext.4"));
+    Remote {
+        registry: Registry {
+            launch_services: false,
+            app_dirs: vec![apps],
+            ..Registry::default()
+        },
+        home: root.join("home"),
+        programs: vec![
+            ("zed", format!("{zed}/Contents/MacOS/cli")),
+            (
+                "vscode",
+                format!("{vscode}/Contents/Resources/app/bin/code"),
+            ),
+        ],
+        targets: vec![("zed", zed), ("vscode", vscode)],
+    }
+}
+
+fn remote_windows(root: &Path) -> Remote {
+    let apps = root.join("apps");
+    let hive = root.join("registry").join("fixture.hiv");
+    std::fs::create_dir_all(hive.parent().expect("a parent dir")).expect("make the hive dir");
+    let app_paths = r"Software\Microsoft\Windows\CurrentVersion\App Paths";
+    let uninstall = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+    let code = exe(apps.join(r"Microsoft VS Code\Code.exe"));
+    let zed = exe(apps.join(r"Zed\Zed.exe"));
+    exe(apps.join(r"cursor\Cursor.exe"));
+    let subl = exe(apps.join(r"Sublime Text\sublime_text.exe"));
+    let at = |dir: &str| apps.join(dir).display().to_string();
+    write_hive(
+        &hive,
+        &[
+            (format!(r"{app_paths}\Code.exe"), "", code.clone()),
+            (format!(r"{app_paths}\sublime_text.exe"), "", subl),
+            (
+                format!(r"{uninstall}\ZedFixture"),
+                "DisplayName",
+                "Zed".into(),
+            ),
+            (
+                format!(r"{uninstall}\ZedFixture"),
+                "InstallLocation",
+                at("Zed"),
+            ),
+            (
+                format!(r"{uninstall}\CursorFixture"),
+                "DisplayName",
+                "Cursor (User)".into(),
+            ),
+            (
+                format!(r"{uninstall}\CursorFixture"),
+                "InstallLocation",
+                at("cursor"),
+            ),
+        ],
+    );
+    Remote {
+        registry: Registry {
+            hive: Some(hive),
+            software_keys: vec![r"HIVE\Software".into()],
+            ..Registry::default()
+        },
+        home: root.join("home"),
+        programs: vec![("zed", zed.clone()), ("vscode", code.clone())],
+        targets: vec![("zed", zed), ("vscode", code)],
+    }
+}
+
+fn remote_fixture(sandbox: &Sandbox) -> Remote {
+    let root = sandbox.root.join("remote-apps");
+    let launched = root.join("launched");
+    std::fs::create_dir_all(&launched).expect("make the launch log dir");
+    let mut remote = if cfg!(target_os = "macos") {
+        remote_macos(&root)
+    } else if cfg!(windows) {
+        remote_windows(&root)
+    } else {
+        remote_xdg(&root, &launched)
+    };
+    std::fs::create_dir_all(
+        remote
+            .home
+            .join(".vscode/extensions/ms-vscode-remote.remote-ssh-0.120.0"),
+    )
+    .expect("install VS Code's Remote-SSH");
+    std::fs::create_dir_all(
+        remote
+            .home
+            .join(".cursor/extensions/ms-python.python-2026.1.0"),
+    )
+    .expect("give Cursor an extension that isn't Remote-SSH");
+    remote.registry.home = Some(remote.home.clone());
+    remote
+}
+
+fn argv(command: Result<Command, String>) -> Value {
+    match command {
+        Ok(c) => json!({
+            "program": c.get_program().to_string_lossy(),
+            "args": c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>(),
+            "cwd": c.get_current_dir().map(|d| d.display().to_string()),
+        }),
+        Err(e) => json!({ "error": e }),
+    }
+}
+
+fn editor(remote: &Remote, id: &str, name: &str) -> EditorTarget {
+    EditorTarget {
+        id: id.into(),
+        name: name.into(),
+        kind: EditorKind::Editor,
+        open_with: Some(lookup(&remote.targets, id).to_string()),
+        icon_data_url: None,
+    }
+}
+
+fn lookup<'a>(pairs: &'a [(&'static str, String)], id: &str) -> &'a str {
+    pairs
+        .iter()
+        .find(|(i, _)| *i == id)
+        .map(|(_, v)| v.as_str())
+        .expect("a fixture entry")
+}
+
+// WHY: one copy per desktop, since rewriting a binary a live relay still runs breaks its signature on macOS.
+fn relay_ssh(sandbox: &Sandbox, name: &str, config: &str) -> SshSetup {
+    let dir = sandbox.root.join("relay-ssh").join(name);
+    std::fs::create_dir_all(&dir).expect("make the relay dir");
+    let source = PathBuf::from(env!("CARGO_BIN_EXE_relay_ssh"));
+    let program = dir.join(source.file_name().expect("a binary name"));
+    std::fs::copy(&source, &program).expect("copy relay_ssh");
+    write(
+        &dir.join("relay-socket"),
+        &sandbox.socket().display().to_string(),
+    );
+    write(&dir.join("ssh_config"), config);
+    SshSetup {
+        program,
+        askpass: None,
+        socket_dir: dir,
+        control_dir: None,
+        prompt_timeout: Duration::from_secs(95),
+    }
+}
+
+fn percent_path(path: &str) -> String {
+    let path = if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("/{path}")
+    };
+    path.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+                char::from(b).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+fn painted_like(dump: &Value, prefix: &str) -> Vec<String> {
+    dump["painted"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.as_str())
+        .filter(|id| id.starts_with(prefix))
+        .map(str::to_string)
+        .collect()
+}
+
+fn effects_len(d: &Value) -> usize {
+    d["effects"].as_array().map_or(0, Vec::len)
+}
+
+fn choose(shell: &mut Shell, key: &str) -> Value {
+    let before = effects_len(&shell.dump());
+    let row = format!("open-in:item:{key}");
+    let clicked = shell.click("open-in") && {
+        shell.wait(SETTLE, |d| painted(d, &row));
+        shell.click(&row)
+    };
+    let (_, d) = shell.wait(SETTLE, |d| effects_len(d) > before);
+    match clicked {
+        true => d["effects"]
+            .as_array()
+            .and_then(|e| e.get(before).cloned())
+            .unwrap_or(Value::Null),
+        false => Value::Null,
+    }
+}
+
+fn remote_shell(
+    io: &hyprlayer_desktop::io::Io,
+    sandbox: &Sandbox,
+    remote: &Remote,
+    name: &str,
+    destination: &str,
+    config: &str,
+) -> Shell {
+    let editors = Editors::Detect(remote.registry.clone());
+    remote_shell_with(io, sandbox, editors, name, destination, config)
+}
+
+fn remote_shell_with(
+    io: &hyprlayer_desktop::io::Io,
+    sandbox: &Sandbox,
+    editors: Editors,
+    name: &str,
+    destination: &str,
+    config: &str,
+) -> Shell {
+    let ssh = relay_ssh(sandbox, name, config);
+    Shell::open_as(io, sandbox, name, |c| Config {
+        target: Target::Remote(Host {
+            destination: destination.into(),
+            label: "Build box".into(),
+        }),
+        ssh: Ssh::new(ssh),
+        editors,
+        ..c
+    })
+}
+
+fn detected(dump: &Value) -> bool {
+    dump["shell"]["openIn"]["detecting"] != json!(true)
+}
+
+// WHY: only Linux launches from a desktop entry, so elsewhere this is the plain VS Code.
+fn flatpak_vscode(remote: &Remote) -> EditorTarget {
+    let plain = editor(remote, "vscode", "VS Code");
+    let Some(share) = remote.registry.data_dirs.first() else {
+        return plain;
+    };
+    let entry = desktop_entry(
+        share,
+        "com.visualstudio.code",
+        "Name=VS Code\nExec=/usr/bin/flatpak run --branch=stable --command=code --file-forwarding com.visualstudio.code @@ %F @@\n",
+    );
+    EditorTarget {
+        open_with: Some(entry.display().to_string()),
+        ..plain
+    }
+}
+
+fn wait_for_project(shell: &mut Shell, project: &str) -> bool {
+    shell.resize(1400.0, 860.0);
+    let row = format!("projects:{project}");
+    shell.wait(SETTLE, |d| painted(d, &row)).0
+        && shell.click(&row)
+        && shell.wait(SETTLE, |d| painted(d, "open-in")).0
+}
+
+#[test]
+fn gpui_open_in_remote() {
+    let io = hyprlayer_desktop::io::Io::start();
+    let sandbox = Sandbox::new();
+    let mut j = Journey::new("gpui_open_in_remote", &sandbox);
+    let remote = remote_fixture(&sandbox);
+    for (id, target) in remote.targets.iter().chain(&remote.programs) {
+        j.alias(target.clone(), format!("${}", id.to_uppercase()));
+    }
+    let repo = sandbox.fixture_repo("remote demo", &[("README.md", "# demo\n")]);
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    let project = io
+        .handle()
+        .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+    let url = |dest: &str| format!("ssh://{dest}{}", percent_path(&project));
+
+    j.step("on a remote host, Open in lists only the detected editors that open SSH remotes");
+    let mut shell = remote_shell(&io, &sandbox, &remote, "remote", HOST, ANY_HOST);
+    let shown = wait_for_project(&mut shell, &project);
+    let (_, d) = shell.wait(SETTLE, |d| opener(&items(d), "vscode").is_some());
+    let listed = items(&d);
+    j.guard(
+        "Zed and VS Code are listed with their registered targets",
+        shown
+            && ["zed", "vscode"]
+                .iter()
+                .all(|id| opener(&listed, id) == Some(lookup(&remote.targets, id))),
+        json!({ "keys": keys(&listed) }),
+    );
+    j.guard(
+        "Sublime, Cursor without Remote-SSH, and the file manager are not, and Copy path stays",
+        keys(&listed) == ["vscode", "zed", "copy-path"],
+        json!({ "keys": keys(&listed) }),
+    );
+    j.guard(
+        "the control's tooltip names the worktree while an editor is listed",
+        d["shell"]["openIn"]["tooltip"] == json!("Open remote demo in…"),
+        d["shell"]["openIn"]["tooltip"].clone(),
+    );
+
+    j.step("choosing an editor launches it on the host over ssh");
+    let zed = choose(&mut shell, "zed");
+    let zed_ok = zed
+        == json!({
+            "op": "openRemote",
+            "program": lookup(&remote.programs, "zed"),
+            "args": [url(HOST)],
+        });
+    j.guard(
+        "Zed gets the ssh:// URL of the worktree, and nothing opens a local path",
+        zed_ok,
+        verdict(zed_ok, zed),
+    );
+    let vscode = choose(&mut shell, "vscode");
+    j.guard(
+        "VS Code gets --remote ssh-remote+<destination> and the worktree path",
+        vscode
+            == json!({
+                "op": "openRemote",
+                "program": lookup(&remote.programs, "vscode"),
+                "args": ["--remote", format!("ssh-remote+{HOST}"), format!("{project}/")],
+            }),
+        vscode,
+    );
+    let copied = choose(&mut shell, "copy-path");
+    j.guard(
+        "Copy path copies the remote path",
+        copied == json!({ "op": "copy", "text": project }),
+        copied,
+    );
+    shell.quit();
+
+    j.step("each launch passes the destination and a path with spaces as their own arguments");
+    let spaced = "/srv/my repo/#1";
+    let host = SshDestination::parse(HOST).expect("a destination");
+    let (zed, vscode) = (
+        editor(&remote, "zed", "Zed"),
+        editor(&remote, "vscode", "VS Code"),
+    );
+    let zed_argv = argv(launch_remote(&zed, &host, spaced));
+    j.guard(
+        "Zed's URL percent-encodes the path, and it runs in no local folder",
+        zed_argv
+            == json!({
+                "program": lookup(&remote.programs, "zed"),
+                "args": ["ssh://dev@buildbox.test/srv/my%20repo/%231"],
+                "cwd": null,
+            }),
+        zed_argv,
+    );
+    let code_argv = argv(launch_remote(&vscode, &host, spaced));
+    j.guard(
+        "VS Code gets the path as one argument after the authority",
+        code_argv
+            == json!({
+                "program": lookup(&remote.programs, "vscode"),
+                "args": ["--remote", "ssh-remote+dev@buildbox.test", format!("{spaced}/")],
+                "cwd": null,
+            }),
+        code_argv,
+    );
+    let refused: Vec<&str> = [
+        "-oProxyCommand=true",
+        "ssh://-oProxyCommand=true",
+        "dev@-x",
+        "a b",
+    ]
+    .into_iter()
+    .filter(|d| SshDestination::parse(d).is_some())
+    .collect();
+    let option_path = argv(launch_remote(&vscode, &host, "--help"));
+    j.guard(
+        "a destination or path ssh or the editor would read as an option is refused",
+        refused.is_empty() && option_path["error"].is_string(),
+        json!({ "accepted": refused, "path": option_path }),
+    );
+
+    j.step("a destination with a port");
+    let mut shell = remote_shell(&io, &sandbox, &remote, "ported", PORTED, ANY_HOST);
+    let shown = wait_for_project(&mut shell, &project);
+    let (_, d) = shell.wait(SETTLE, |d| opener(&items(d), "vscode").is_some());
+    let listed = items(&d);
+    j.guard(
+        "Zed and VS Code are listed for a destination with a port that only Host * covers",
+        shown && keys(&listed) == ["vscode", "zed", "copy-path"],
+        json!({ "keys": keys(&listed) }),
+    );
+    let zed = choose(&mut shell, "zed");
+    j.guard(
+        "Zed's URL carries the user, host and port",
+        zed["args"] == json!([url("dev@buildbox.test:2222")]),
+        verdict(
+            zed["args"] == json!([url("dev@buildbox.test:2222")]),
+            zed.clone(),
+        ),
+    );
+    let vscode = choose(&mut shell, "vscode");
+    j.guard(
+        "VS Code's authority carries the user, host and port",
+        vscode["args"]
+            == json!([
+                "--remote",
+                "ssh-remote+dev@buildbox.test:2222",
+                format!("{project}/")
+            ]),
+        vscode["args"].clone(),
+    );
+    shell.quit();
+
+    j.step("the VS Code family is listed only where Remote-SSH and ssh reach the same server");
+    let (listed_ids, left_out) = (
+        &["vscode", "zed", "copy-path"][..],
+        &["zed", "copy-path"][..],
+    );
+    let included = sandbox.root.join("ssh-include");
+    let own_block = included.join("config.d/box.conf");
+    write(&own_block, "Host buildbox.test\n  HostName real.test\n");
+    only_ours(&own_block);
+    let include = |pattern: &str| format!("Include \"{}/{pattern}\"\n", included.display());
+    for (name, destination, config, ids, guard) in [
+        (
+            "own",
+            HOST,
+            "Host buildbox.test\n  HostName real.test\n  Port 2200\nHost *\n  User x\n",
+            listed_ids,
+            "no port, and only the host's own block applies: listed",
+        ),
+        (
+            "unnamed",
+            HOST,
+            "Host *.test\n  User x\n",
+            listed_ids,
+            "no port, and no block sets a HostName: listed",
+        ),
+        (
+            "wildcard",
+            HOST,
+            "Host buildbox*\n  HostName %h.corp.test\n",
+            left_out,
+            "no port, and a wildcard block sets the HostName: left out",
+        ),
+        (
+            "overlap",
+            HOST,
+            "Host buildbox.test\n  HostName a.test\nHost *.test\n  HostName b.test\n",
+            left_out,
+            "no port, and a second block sets another HostName: left out",
+        ),
+        (
+            "user",
+            HOST,
+            "Host dev*\n  HostName %h.corp.test\n",
+            left_out,
+            "no port, and a block matches the user name: left out",
+        ),
+        (
+            "every",
+            HOST,
+            "Host *\n  HostName %h\n",
+            left_out,
+            "no port, and Host * sets the HostName: left out",
+        ),
+        (
+            "same-port",
+            PORTED,
+            "Host buildbox.test\n  HostName buildbox.test\n  Port 2222\n",
+            listed_ids,
+            "a port, and the host's own block has the same one: listed",
+        ),
+        (
+            "named",
+            PORTED,
+            "Host buildbox.test\n  HostName buildbox.test\n",
+            left_out,
+            "a port, and the host's own block has another: left out",
+        ),
+        (
+            "renamed",
+            PORTED,
+            "Host *\n  HostName gateway.test\n",
+            left_out,
+            "a port, and Host * sets the HostName: left out",
+        ),
+        (
+            "match",
+            PORTED,
+            "Match host buildbox.test\n  HostName buildbox.test\n  Port 2200\n",
+            left_out,
+            "a port, and a Match block sets the HostName: left out",
+        ),
+        (
+            "negated",
+            PORTED,
+            "Host * !buildbox.test\n  HostName %h\n",
+            left_out,
+            "a port, and a block ssh skips sets the HostName: left out",
+        ),
+        (
+            "keyed",
+            PORTED,
+            "Host buildbox.test\n  User x\n  Port 2200\nHost *.test\n  Port 2300\n",
+            listed_ids,
+            "a port, and the blocks that apply set no HostName: listed",
+        ),
+        (
+            "keyed-own",
+            HOST,
+            "Host *.test\n  Port 2200\nHost buildbox.test\n  HostName real.test\n",
+            listed_ids,
+            "no port, and a wildcard without a HostName joins the host's own block: listed",
+        ),
+        (
+            "keyed-other-port",
+            PORTED,
+            "Host *.test\n  Port 2200\nHost buildbox.test\n  HostName real.test\n  Port 2222\n",
+            left_out,
+            "a port, and a block without a HostName sets another beside the host's own: left out",
+        ),
+        (
+            "bare",
+            BARE,
+            "Host buildbox*\n  HostName %h.corp.test\n",
+            listed_ids,
+            "a bare name, and a wildcard block sets the HostName: listed",
+        ),
+        (
+            "bare-skipped",
+            BARE,
+            "Host buildbox* !buildbox\n  HostName %h.corp.test\n",
+            left_out,
+            "a bare name, and a block that skips only it sets the HostName: left out",
+        ),
+        (
+            "bare-match",
+            BARE,
+            "Match host laptop\n  HostName laptop.test\n",
+            left_out,
+            "a bare name, and a Match block for another host sets a HostName: left out",
+        ),
+        (
+            "many",
+            HOST,
+            &format!(
+                "Host buildbox.test\n  HostName real.test\n{}",
+                "Host *.test\n  User x\n".repeat(12)
+            ),
+            listed_ids,
+            "no port, and ssh logs many blocks beside the host's own: listed",
+        ),
+        (
+            "include",
+            HOST,
+            &include("config.d/*"),
+            listed_ids,
+            "no port, and an Include of plain names and * holds the host's own block: listed",
+        ),
+        (
+            "include-braces",
+            PORTED,
+            &include("config.d/{box,other}.conf"),
+            left_out,
+            "a port, and an Include has braces, which only Remote-SSH expands: left out",
+        ),
+        (
+            "include-deep",
+            PORTED,
+            &include("config.d/**/box.conf"),
+            left_out,
+            "a port, and an Include has **, which only Remote-SSH expands: left out",
+        ),
+        (
+            "silent",
+            HOST,
+            "# loses the log\n",
+            left_out,
+            "ssh's trace is lost: left out",
+        ),
+    ] {
+        let mut shell = remote_shell(&io, &sandbox, &remote, name, destination, config);
+        let shown = wait_for_project(&mut shell, &project);
+        let (_, d) = shell.wait(SETTLE, |d| {
+            detected(d) && opener(&items(d), "zed").is_some()
+        });
+        let listed = items(&d);
+        j.guard(
+            guard,
+            shown && keys(&listed) == ids,
+            json!({ "keys": keys(&listed) }),
+        );
+        let zed = choose(&mut shell, "zed");
+        let zed_ok = zed["args"] == json!([url(destination.trim_start_matches("ssh://"))]);
+        j.guard(
+            &format!("Zed keeps the destination ({name})"),
+            zed_ok,
+            verdict(zed_ok, zed),
+        );
+        shell.quit();
+    }
+
+    j.step("a + in the user name");
+    let mut shell = remote_shell(
+        &io,
+        &sandbox,
+        &remote,
+        "plus",
+        "a+b@buildbox.test",
+        ANY_HOST,
+    );
+    let shown = wait_for_project(&mut shell, &project);
+    let (_, d) = shell.wait(SETTLE, |d| {
+        detected(d) && opener(&items(d), "zed").is_some()
+    });
+    let listed = items(&d);
+    j.guard(
+        "only Zed is listed for it",
+        shown && keys(&listed) == left_out,
+        json!({ "keys": keys(&listed) }),
+    );
+    shell.quit();
+
+    j.step("while ssh hasn't answered");
+    let hold = |name: &str| {
+        let hold = sandbox.root.join("relay-ssh").join(name).join("hold");
+        write(&hold, "");
+        hold
+    };
+    let held = hold("slow");
+    let mut shell = remote_shell(&io, &sandbox, &remote, "slow", PORTED, ANY_HOST);
+    let shown = wait_for_project(&mut shell, &project);
+    let (_, d) = shell.wait(SETTLE, |d| opener(&items(d), "zed").is_some());
+    let early = items(&d);
+    j.guard(
+        "Zed is listed without waiting, and VS Code isn't yet",
+        shown && held.exists() && keys(&early) == left_out,
+        json!({ "keys": keys(&early) }),
+    );
+    std::fs::remove_file(&held).expect("let ssh answer");
+    let (_, d) = shell.wait(SETTLE, |d| opener(&items(d), "vscode").is_some());
+    j.guard(
+        "VS Code joins once ssh answers",
+        keys(&items(&d)) == listed_ids,
+        json!({ "keys": keys(&items(&d)) }),
+    );
+    shell.quit();
+    let held = hold("slow-none");
+    let alone = Editors::Fixed(vec![editor(&remote, "vscode", "VS Code")]);
+    let mut shell = remote_shell_with(
+        &io,
+        &sandbox,
+        alone,
+        "slow-none",
+        PORTED,
+        "Host *\n  HostName %h\n",
+    );
+    let shown = wait_for_project(&mut shell, &project);
+    let (_, d) = shell.wait(SETTLE, |d| d["shell"]["openIn"]["tooltip"].is_string());
+    let early = d["shell"]["openIn"]["tooltip"].clone();
+    j.guard(
+        "the tooltip doesn't say there are none before detection ends",
+        shown && held.exists() && early == json!("Open remote demo in…"),
+        early,
+    );
+    std::fs::remove_file(&held).expect("let ssh answer");
+    let none = json!("No editors with remote support were detected");
+    let (_, d) = shell.wait(SETTLE, |d| d["shell"]["openIn"]["tooltip"] == none);
+    let late = d["shell"]["openIn"]["tooltip"].clone();
+    j.guard("and says so once it has", late == none, late);
+    shell.quit();
+
+    j.step("VS Code's arguments");
+    let dotted = argv(launch_remote(
+        &editor(&remote, "vscode", "VS Code"),
+        &host,
+        "/srv/next.js",
+    ));
+    let folder = json!(["--remote", "ssh-remote+dev@buildbox.test", "/srv/next.js/"]);
+    j.guard(
+        "a folder with a dot in its name ends in a slash, so it isn't opened as a file",
+        dotted["args"] == folder,
+        dotted["args"].clone(),
+    );
+    let flatpak = argv(launch_remote(
+        &flatpak_vscode(&remote),
+        &host,
+        "/srv/next.js",
+    ));
+    let args = flatpak["args"].as_array().cloned().unwrap_or_default();
+    let ends_clean = folder.as_array().is_some_and(|f| args.ends_with(f))
+        && !args
+            .iter()
+            .any(|a| a.as_str().is_some_and(|a| a.starts_with("@@")));
+    j.guard(
+        "a Flatpak VS Code gets them outside the @@ file markers",
+        ends_clean,
+        verdict(ends_clean, flatpak),
+    );
+
+    j.step("an IPv6 host");
+    let mut shell = remote_shell(&io, &sandbox, &remote, "ipv6", "dev@fd00::7", ANY_HOST);
+    let shown = wait_for_project(&mut shell, &project);
+    let (_, d) = shell.wait(SETTLE, |d| {
+        detected(d) && opener(&items(d), "zed").is_some()
+    });
+    let listed = items(&d);
+    j.guard(
+        "only Zed is listed",
+        shown && keys(&listed) == ["zed", "copy-path"],
+        json!({ "keys": keys(&listed) }),
+    );
+    shell.quit();
+    let v6 = SshDestination::parse("ssh://dev@[fd00::7]:2222").expect("a destination");
+    let refused = argv(launch_remote(
+        &editor(&remote, "vscode", "VS Code"),
+        &v6,
+        spaced,
+    ));
+    j.guard(
+        "VS Code isn't launched at one with a port either",
+        refused["error"].is_string(),
+        refused,
+    );
+
+    j.step("a destination ssh would read as an option");
+    let mut shell = remote_shell(
+        &io,
+        &sandbox,
+        &remote,
+        "option",
+        "-oProxyCommand=true",
+        ANY_HOST,
+    );
+    let shown = wait_for_project(&mut shell, &project);
+    let (_, d) = shell.wait(SETTLE, |d| {
+        detected(d) && d["shell"]["openIn"]["tooltip"].is_string()
+    });
+    let listed = items(&d);
+    shell.hover("open-in");
+    shell.advance_clock(Duration::from_millis(700));
+    let tooltips = painted_like(&shell.dump(), "tooltip:");
+    j.guard(
+        "nothing but Copy path is listed, with no note line in the menu",
+        shown
+            && keys(&listed) == ["copy-path"]
+            && d["shell"]["openIn"].get("note").is_none()
+            && !painted(&d, "open-in:note"),
+        json!({ "keys": keys(&listed) }),
+    );
+    j.guard(
+        "hovering Open in says no editor with remote support was detected",
+        tooltips == ["tooltip:No editors with remote support were detected"],
+        json!({ "tooltips": tooltips }),
+    );
+    shell.quit();
+
     drop(server);
     j.finish();
 }
