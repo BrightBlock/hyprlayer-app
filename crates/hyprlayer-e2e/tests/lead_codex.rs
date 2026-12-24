@@ -1404,11 +1404,14 @@ async fn own_git_forms(
         check("includeOfGitRelative", answer, "deny");
         let links = own.join("linked-bin");
         std::fs::create_dir(&links).expect("the Lead's folder of links");
-        let linked = std::process::Command::new("ln")
-            .arg("-s")
-            .args([other.join("bin/git"), links.join("git")])
-            .status();
-        assert!(linked.is_ok_and(|status| status.success()), "link git");
+        let link_git = |link: &Path| {
+            let linked = std::process::Command::new("ln")
+                .arg("-s")
+                .args([&other.join("bin/git"), link])
+                .status();
+            assert!(linked.is_ok_and(|status| status.success()), "link git");
+        };
+        link_git(&links.join("git"));
         let through_link = ahead(&links);
         let answer = hook_answer(guard, &through_link, repo, "Bash", status).await;
         check("gitThroughLeadLink", answer, "names fsmonitor");
@@ -1435,7 +1438,7 @@ async fn own_git_forms(
         std::fs::create_dir_all(&cargo_bin).expect("another bin of the user's");
         program_file(&cargo_bin.join("git"), &format!("#!/bin/sh\n{run_git}"));
         let plain_git = repo.join("git");
-        std::os::unix::fs::symlink(other.join("bin/git"), &plain_git).expect("the checkout's git");
+        link_git(&plain_git);
         for (case, body, next) in [
             ("wrapperThenCwd", wrapper_by_name, vec![".".into()]),
             (
