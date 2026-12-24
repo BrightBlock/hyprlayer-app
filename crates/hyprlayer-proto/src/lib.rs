@@ -325,6 +325,8 @@ pub enum ControlFrame<Req, Resp, StreamReq, StreamResp, Ev> {
         /// The server's per-stream credit window; the client returns credit in step with it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stream_window: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        os: Option<String>,
     },
     Refused {
         error: WireError,

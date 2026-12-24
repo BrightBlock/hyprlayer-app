@@ -47,6 +47,15 @@ pub enum PathStyle {
 }
 
 impl PathStyle {
+    pub fn for_os(os: &str) -> Option<Self> {
+        match os.trim() {
+            "windows" => Some(Self::Windows),
+            "linux" | "macos" | "freebsd" | "netbsd" | "openbsd" | "dragonfly" | "ios"
+            | "android" | "solaris" | "illumos" => Some(Self::Unix),
+            _ => None,
+        }
+    }
+
     pub fn of(full: &str) -> Option<Self> {
         let full = full.trim();
         // WHY: a Windows server reports its own paths with `\`, so `//` here is a Unix root.
@@ -102,15 +111,128 @@ pub fn in_effect(saved: Option<&str>, style: Option<PathStyle>) -> Option<&str> 
 ///
 /// `~` is the server's home, which a client cannot see, so `~/rest` matches any root ending in
 /// `/rest` and a bare `~` matches any root.
-pub fn names_root(saved: &str, running: &str) -> bool {
+pub fn names_root(saved: &str, running: &str, style: Option<PathStyle>) -> bool {
     let saved = saved.trim();
-    let running = parts(running.trim());
+    let running = running.trim();
+    match style.or_else(|| PathStyle::of(running)) {
+        Some(PathStyle::Windows) => names_windows_root(saved, running),
+        _ => names_unix_root(saved, running),
+    }
+}
+
+fn names_unix_root(saved: &str, running: &str) -> bool {
+    let running_parts = unix_parts(running);
+    match saved.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+            running_parts.ends_with(&unix_parts(rest))
+        }
+        _ => {
+            saved.starts_with('/') == running.starts_with('/') && unix_parts(saved) == running_parts
+        }
+    }
+}
+
+fn names_windows_root(saved: &str, running: &str) -> bool {
+    let Some(running) = parse_windows_path(running) else {
+        return false;
+    };
     match saved.strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with(is_separator) => {
-            running.ends_with(&parts(rest))
+            let tail: Vec<String> = rest
+                .split(is_separator)
+                .filter(|part| !part.is_empty() && *part != ".")
+                .map(fold_windows)
+                .collect();
+            running.tail.ends_with(&tail)
         }
-        _ => parts(saved) == running,
+        _ => parse_windows_path(saved).is_some_and(|saved| saved == running),
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WindowsRoot {
+    Drive(u8),
+    Unc(String, String),
+    Verbatim(String),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct WindowsPath {
+    root: WindowsRoot,
+    tail: Vec<String>,
+}
+
+fn parse_windows_path(raw: &str) -> Option<WindowsPath> {
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        return parse_verbatim_windows_path(rest);
+    }
+    if has_drive_root(raw) {
+        let drive = raw.as_bytes()[0].to_ascii_lowercase();
+        let tail = raw[3..]
+            .split(is_separator)
+            .filter(|part| !part.is_empty() && *part != ".")
+            .map(fold_windows)
+            .collect();
+        return Some(WindowsPath {
+            root: WindowsRoot::Drive(drive),
+            tail,
+        });
+    }
+    let after_unc = raw.strip_prefix(r"\\").or_else(|| raw.strip_prefix("//"))?;
+    let mut segs = after_unc.split(is_separator);
+    let server = segs
+        .next()
+        .filter(|s| !s.is_empty() && *s != "." && *s != "..")?;
+    let share = segs
+        .next()
+        .filter(|s| !s.is_empty() && *s != "." && *s != "..")?;
+    let tail = segs
+        .filter(|part| !part.is_empty() && *part != ".")
+        .map(fold_windows)
+        .collect();
+    Some(WindowsPath {
+        root: WindowsRoot::Unc(fold_windows(server), fold_windows(share)),
+        tail,
+    })
+}
+
+fn parse_verbatim_windows_path(rest: &str) -> Option<WindowsPath> {
+    if let Some(after_unc) = strip_ascii_prefix(rest, r"UNC\") {
+        let after = after_unc.trim_end_matches('\\');
+        let mut segs = after.split('\\');
+        let server = segs
+            .next()
+            .filter(|s| !s.is_empty() && *s != "." && *s != "..")?;
+        let share = segs
+            .next()
+            .filter(|s| !s.is_empty() && *s != "." && *s != "..")?;
+        let tail = segs.map(fold_windows).collect();
+        return Some(WindowsPath {
+            root: WindowsRoot::Unc(fold_windows(server), fold_windows(share)),
+            tail,
+        });
+    }
+    if has_verbatim_drive_root(rest) {
+        let drive = rest.as_bytes()[0].to_ascii_lowercase();
+        let after = rest[3..].trim_end_matches('\\');
+        let tail = if after.is_empty() {
+            Vec::new()
+        } else {
+            after.split('\\').map(fold_windows).collect()
+        };
+        return Some(WindowsPath {
+            root: WindowsRoot::Drive(drive),
+            tail,
+        });
+    }
+    let after = rest.trim_end_matches('\\');
+    let mut segs = after.split('\\');
+    let volume = segs.next().filter(|s| !s.is_empty())?;
+    let tail = segs.map(fold_windows).collect();
+    Some(WindowsPath {
+        root: WindowsRoot::Verbatim(fold_windows(volume)),
+        tail,
+    })
 }
 
 fn has_drive_root(raw: &str) -> bool {
@@ -119,6 +241,17 @@ fn has_drive_root(raw: &str) -> bool {
         && bytes[0].is_ascii_alphabetic()
         && bytes[1] == b':'
         && is_separator(bytes[2] as char)
+}
+
+fn has_verbatim_drive_root(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\'
+}
+
+fn strip_ascii_prefix<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    s.get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(prefix))
+        .map(|_| &s[prefix.len()..])
 }
 
 fn is_separator(c: char) -> bool {
@@ -130,8 +263,12 @@ fn names_a_drive(part: &str) -> bool {
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
-fn parts(path: &str) -> Vec<&str> {
-    path.split(is_separator)
+fn fold_windows(part: &str) -> String {
+    part.to_lowercase()
+}
+
+fn unix_parts(path: &str) -> Vec<&str> {
+    path.split('/')
         .filter(|part| !part.is_empty() && *part != ".")
         .collect()
 }

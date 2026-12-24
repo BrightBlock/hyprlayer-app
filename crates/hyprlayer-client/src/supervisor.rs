@@ -493,6 +493,7 @@ async fn peer_version(socket_path: &Path) -> Option<u32> {
             version: None,
             features: Vec::new(),
             stream_window: None,
+            os: None,
         })
         .await
         .ok()?;
@@ -1834,6 +1835,7 @@ async fn request_shutdown_of_refusing_server(socket_path: &Path) -> std::io::Res
             version: None,
             features: Vec::new(),
             stream_window: None,
+            os: None,
         })
         .await?;
     let refused = async {
