@@ -277,10 +277,13 @@ impl SettingsPage {
         }
         self.ctx.menus.update(cx, |m, _| m.open = None);
         if entering_general {
-            let _ = self.ctx.nav.update(cx, |nav, cx| {
-                if nav.route == crate::navigation::Route::Settings {
-                    nav.refresh_browsers(cx);
-                }
+            let nav = self.ctx.nav.clone();
+            cx.defer(move |cx| {
+                let _ = nav.update(cx, |nav, cx| {
+                    if nav.route == crate::navigation::Route::Settings {
+                        nav.refresh_browsers(cx);
+                    }
+                });
             });
         }
         cx.notify();
