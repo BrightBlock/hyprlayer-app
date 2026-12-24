@@ -125,9 +125,8 @@ pub fn launch_remote(open_with: &str, _app: &App, args: &[String]) -> Result<Com
     if expanded.words.iter().any(|w| w != SLOT && w.contains(SLOT)) {
         return Err(format!("{open_with}'s Exec can't take an SSH remote"));
     }
-    let tail = (!expanded.consumed).then_some(args).unwrap_or_default();
-    let words: Vec<String> = expanded
-        .words
+    let tail = if expanded.consumed { &[] } else { args };
+    let words: Vec<String> = unforwarded(expanded.words)
         .into_iter()
         .flat_map(|w| match w == SLOT {
             true => args.to_vec(),
@@ -141,6 +140,19 @@ pub fn launch_remote(open_with: &str, _app: &App, args: &[String]) -> Result<Com
     let mut command = Command::new(program);
     command.args(rest);
     Ok(command)
+}
+
+// WHY: flatpak takes every word between `@@` or `@@u` and `@@` for a local file.
+fn unforwarded(words: Vec<String>) -> Vec<String> {
+    let marked = words
+        .windows(3)
+        .position(|w| matches!(w[0].as_str(), "@@" | "@@u") && w[1] == SLOT && w[2] == "@@");
+    words
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| marked.is_none_or(|at| *i != at && *i != at + 2))
+        .map(|(_, word)| word)
+        .collect()
 }
 
 // WHY: the first data dir holding `<id>.desktop` decides, so a user's Hidden copy masks the system's.

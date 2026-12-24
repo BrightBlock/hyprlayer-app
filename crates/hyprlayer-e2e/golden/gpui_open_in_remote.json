@@ -45,7 +45,7 @@
             "args": [
               "--remote",
               "ssh-remote+dev@buildbox.test",
-              "$SANDBOX/home/code/remote demo"
+              "$SANDBOX/home/code/remote demo/"
             ],
             "op": "openRemote",
             "program": "$VSCODE"
@@ -82,7 +82,7 @@
             "args": [
               "--remote",
               "ssh-remote+dev@buildbox.test",
-              "/srv/my repo/#1"
+              "/srv/my repo/#1/"
             ],
             "cwd": null,
             "program": "$VSCODE"
@@ -125,7 +125,7 @@
           "evidence": [
             "--remote",
             "ssh-remote+dev@buildbox.test:2222",
-            "$SANDBOX/home/code/remote demo"
+            "$SANDBOX/home/code/remote demo/"
           ],
           "guard": "VS Code's authority carries the user, host and port",
           "ok": true
@@ -138,31 +138,17 @@
         {
           "evidence": {
             "keys": [
+              "vscode",
               "zed",
               "copy-path"
             ]
           },
-          "guard": "VS Code, which would drop the port, is left out for a host with its own block",
+          "guard": "no port, and only the host's own block applies: listed",
           "ok": true
         },
         {
           "evidence": "as registered",
-          "guard": "Zed keeps the port (named)",
-          "ok": true
-        },
-        {
-          "evidence": {
-            "keys": [
-              "zed",
-              "copy-path"
-            ]
-          },
-          "guard": "VS Code is left out when Host * sets the HostName",
-          "ok": true
-        },
-        {
-          "evidence": "as registered",
-          "guard": "Zed keeps the port (renamed)",
+          "guard": "Zed keeps the destination (own)",
           "ok": true
         },
         {
@@ -173,16 +159,237 @@
               "copy-path"
             ]
           },
-          "guard": "VS Code stays when the block's port is the destination's",
+          "guard": "no port, and no block sets a HostName: listed",
           "ok": true
         },
         {
           "evidence": "as registered",
-          "guard": "Zed keeps the port (same-port)",
+          "guard": "Zed keeps the destination (unnamed)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "no port, and a wildcard block sets the HostName: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (wildcard)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "no port, and a second block sets another HostName: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (overlap)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "no port, and a block matches the user name: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (user)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "no port, and Host * sets the HostName: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (every)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "vscode",
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "a port, and the host's own block has the same one: listed",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (same-port)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "a port, and the host's own block has another: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (named)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "a port, and Host * sets the HostName: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (renamed)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "a port, and a Match block sets the HostName: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (match)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "a port, and a block ssh skips sets the HostName: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (negated)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "ssh's trace is lost: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (silent)",
           "ok": true
         }
       ],
-      "step": "a destination with a port that the ssh config also names"
+      "step": "the VS Code family is listed only where Remote-SSH and ssh reach the same server"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "only Zed is listed for it",
+          "ok": true
+        }
+      ],
+      "step": "a + in the user name"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "Zed is listed without waiting, and VS Code isn't yet",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "vscode",
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "VS Code joins once ssh answers",
+          "ok": true
+        },
+        {
+          "evidence": "Open remote demo in…",
+          "guard": "the tooltip doesn't say there are none before detection ends",
+          "ok": true
+        },
+        {
+          "evidence": "No editors with remote support were detected",
+          "guard": "and says so once it has",
+          "ok": true
+        }
+      ],
+      "step": "while ssh hasn't answered"
+    },
+    {
+      "guards": [
+        {
+          "evidence": [
+            "--remote",
+            "ssh-remote+dev@buildbox.test",
+            "/srv/next.js/"
+          ],
+          "guard": "a folder with a dot in its name ends in a slash, so it isn't opened as a file",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "a Flatpak VS Code gets them outside the @@ file markers",
+          "ok": true
+        }
+      ],
+      "step": "VS Code's arguments"
     },
     {
       "guards": [

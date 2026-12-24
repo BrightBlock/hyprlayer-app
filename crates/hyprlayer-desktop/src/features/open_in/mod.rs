@@ -205,6 +205,7 @@ pub struct OpenIn {
     nav: WeakEntity<Navigation>,
     apps: Vec<Opener>,
     remote: bool,
+    detecting: bool,
     host: Option<SshDestination>,
     open: bool,
     failed: Option<String>,
@@ -237,31 +238,37 @@ impl OpenIn {
                 let source = source.clone();
                 let on_host = host.clone().map(|host| (host, connection.ssh().clone()));
                 let found = io.spawn(async move {
-                    let found = match source {
-                        Editors::Fixed(list) => list,
+                    match source {
+                        Editors::Fixed(list) => Ok(list),
                         Editors::Detect(registry) => {
                             tokio::task::spawn_blocking(move || match remote {
                                 true => editors::detect_remote(&registry),
                                 false => editors::detect(&registry),
                             })
-                            .await?
+                            .await
+                        }
+                    }
+                });
+                let io = io.clone();
+                let task = cx.spawn(async move |this, cx| {
+                    let found = match found.await {
+                        Ok(Ok(found)) => found,
+                        _ => {
+                            log::warn!("editor detection failed");
+                            Vec::new()
                         }
                     };
-                    Ok::<_, tokio::task::JoinError>(match on_host {
-                        Some((host, ssh)) => editors::reaching(found, &host, &ssh).await,
-                        None => found,
-                    })
-                });
-                let task = cx.spawn(async move |this, cx| {
-                    let Ok(Ok(found)) = found.await else {
-                        log::warn!("editor detection failed");
+                    let Some((host, ssh)) = on_host else {
+                        let _ = this.update(cx, |this, cx| this.detected(found, false, cx));
                         return;
                     };
-                    let _ = this.update(cx, |this, cx| {
-                        this.apps = found.into_iter().map(Opener::new).collect();
-                        // Settings' pickers observe it too.
-                        cx.notify();
-                    });
+                    let by_url = found.iter().filter(|t| editors::opens_by_url(t));
+                    let by_url = by_url.cloned().collect();
+                    let _ = this.update(cx, |this, cx| this.detected(by_url, true, cx));
+                    let reaching =
+                        io.spawn(async move { editors::reaching(found, &host, &ssh).await });
+                    let reaching = reaching.await.unwrap_or_default();
+                    let _ = this.update(cx, |this, cx| this.detected(reaching, false, cx));
                 });
                 (Vec::new(), Some(task))
             }
@@ -270,6 +277,7 @@ impl OpenIn {
             nav,
             apps: apps.into_iter().map(Opener::new).collect(),
             remote,
+            detecting: detect.is_some(),
             host,
             open: false,
             failed: None,
@@ -279,6 +287,12 @@ impl OpenIn {
             digits: None,
             _detect: detect,
         }
+    }
+
+    fn detected(&mut self, apps: Vec<EditorTarget>, detecting: bool, cx: &mut Context<Self>) {
+        self.apps = apps.into_iter().map(Opener::new).collect();
+        self.detecting = detecting;
+        cx.notify();
     }
 
     /// The shown workstream's worktree, else the project's path; `None` with no project.
@@ -335,7 +349,7 @@ impl OpenIn {
     }
 
     fn none_remote(&self) -> bool {
-        self.remote && self.apps.is_empty()
+        self.remote && !self.detecting && self.apps.is_empty()
     }
 
     fn tooltip(&self, dir: &str) -> String {
@@ -472,6 +486,7 @@ impl OpenIn {
             "default": self.default_app().map(|a| &a.target.id),
             "face": Face::of(self.default_app()).name(),
             "items": items,
+            "detecting": self.detecting,
             "tooltip": dir.as_deref().map(|dir| self.tooltip(dir)),
             "failed": self.failed,
         })

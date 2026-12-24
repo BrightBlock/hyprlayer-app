@@ -6,7 +6,7 @@
 mod askpass;
 mod script;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -260,18 +260,8 @@ impl Ssh {
         Some(path)
     }
 
-    // WHY: Remote-SSH drops the port it is given when the ssh config sets a HostName, and only
-    // `-v` says a block applied when that HostName is the name itself.
-    pub(crate) async fn config_keeps_port(
-        &self,
-        user: Option<&str>,
-        host: &str,
-        port: u16,
-    ) -> bool {
-        let destination = user.map_or_else(|| host.to_string(), |user| format!("{user}@{host}"));
-        let Some((config, log)) = self.traced_config(&destination).await else {
-            return false;
-        };
+    pub(crate) async fn trace_config(&self, destination: &str) -> Option<ConfigTrace> {
+        let (config, log) = self.traced_config(destination).await?;
         let value = |name: &str| {
             config
                 .lines()
@@ -279,13 +269,27 @@ impl Ssh {
                 .find(|(key, _)| *key == name)
                 .map(|(_, value)| value.trim())
         };
-        let same_port = value("port").and_then(|p| p.parse().ok()) == Some(port);
-        let same_host = value("hostname").is_some_and(|name| name.eq_ignore_ascii_case(host));
-        let named = log
-            .lines()
-            .filter_map(|line| line.split_once(": Applying options for "))
-            .any(|(_, pattern)| pattern.trim() != "*");
-        same_port || (same_host && !named)
+        let after = |marker: &'static str| {
+            log.lines()
+                .filter_map(move |line| line.split_once(marker))
+                .map(|(_, rest)| unescape(rest.trim_end()))
+        };
+        // WHY: `-v` always opens with the version, so a log without it was dropped on the way.
+        log.contains("OpenSSH_").then_some(())?;
+        Some(ConfigTrace {
+            hostname: value("hostname")?.to_string(),
+            port: value("port").and_then(|port| port.parse().ok()),
+            applied: after(": Applying options for ").collect(),
+            files: after(": Reading configuration data ")
+                .map(|file| match file.strip_prefix("__PROGRAMDATA__") {
+                    Some(rest) => {
+                        let root = std::env::var_os("ProgramData").unwrap_or_default();
+                        PathBuf::from(root).join(rest.trim_start_matches(['/', '\\']))
+                    }
+                    None => PathBuf::from(file),
+                })
+                .collect(),
+        })
     }
 
     // WHY: Windows' ssh hangs writing `-v` to a piped stderr, so its log goes to a file.
@@ -366,6 +370,34 @@ struct Resolved {
     theirs: bool,
     proxied: bool,
     key: String,
+}
+
+pub(crate) struct ConfigTrace {
+    pub hostname: String,
+    pub port: Option<u16>,
+    pub applied: Vec<String>,
+    pub files: BTreeSet<PathBuf>,
+}
+
+// WHY: ssh's log doubles backslashes and writes bytes outside ASCII as `\ooo`.
+fn unescape(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let octal = (bytes[i] == b'\\')
+            .then(|| text.get(i + 1..i + 4))
+            .flatten()
+            .and_then(|digits| u8::from_str_radix(digits, 8).ok());
+        let (byte, len) = match (octal, bytes.get(i..i + 2)) {
+            (Some(byte), _) => (byte, 4),
+            (None, Some(b"\\\\")) => (b'\\', 2),
+            _ => (bytes[i], 1),
+        };
+        out.push(byte);
+        i += len;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Quoted for spaces; `%` doubled because ssh expands tokens in the path.

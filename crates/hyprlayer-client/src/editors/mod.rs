@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::ssh::Ssh;
 
+mod remote_ssh;
+
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
 mod platform;
@@ -482,17 +484,30 @@ pub async fn reaching(
     destination: &SshDestination,
     ssh: &Ssh,
 ) -> Vec<EditorTarget> {
-    let by_flag = destination.opens_by_flag(ssh).await;
+    let by_flag = found.iter().any(|target| opens(target, Opens::ByFlag))
+        && destination.opens_by_flag(ssh).await;
     found
         .into_iter()
-        .filter(|target| {
-            app(&target.id).is_some_and(|app| match app.remote {
-                Remote::None => false,
-                Remote::Url => true,
-                Remote::Flag { .. } => by_flag,
-            })
-        })
+        .filter(|target| opens(target, Opens::ByUrl) || (by_flag && opens(target, Opens::ByFlag)))
         .collect()
+}
+
+pub fn opens_by_url(target: &EditorTarget) -> bool {
+    opens(target, Opens::ByUrl)
+}
+
+#[derive(PartialEq)]
+enum Opens {
+    ByUrl,
+    ByFlag,
+}
+
+fn opens(target: &EditorTarget, how: Opens) -> bool {
+    app(&target.id).is_some_and(|app| match app.remote {
+        Remote::None => false,
+        Remote::Url => how == Opens::ByUrl,
+        Remote::Flag { .. } => how == Opens::ByFlag,
+    })
 }
 
 pub fn launch_remote(
@@ -518,7 +533,8 @@ pub fn launch_remote(
                 "ssh-remote+{}",
                 destination.authority().ok_or_else(unsupported)?
             ),
-            path.to_string(),
+            // WHY: without it VS Code opens a last name with a dot in it as a file.
+            format!("{}/", path.trim_end_matches('/')),
         ],
     };
     platform::launch_remote(open_with, app, &args)
@@ -589,20 +605,22 @@ impl SshDestination {
         format!("ssh://{user}{host}{port}{slash}{}", percent(path, b"/"))
     }
 
-    // WHY: Remote-SSH parses `[user@]host[:port]`; an IPv6 host is untested there, so it is refused.
+    // WHY: Remote-SSH parses `[user@]host[:port]` after splitting on `+` and refuses some
+    // punctuation in a user; an IPv6 host is untested there.
     fn authority(&self) -> Option<String> {
-        (!self.host.contains(':')).then(|| self.display())
+        let user_ok = self
+            .user
+            .iter()
+            .flat_map(|user| user.chars())
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+        (user_ok && !self.host.contains(':')).then(|| self.display())
     }
 
     async fn opens_by_flag(&self, ssh: &Ssh) -> bool {
-        self.authority().is_some()
-            && match self.port {
-                Some(port) => {
-                    ssh.config_keeps_port(self.user.as_deref(), &self.host, port)
-                        .await
-                }
-                None => true,
-            }
+        match self.authority() {
+            Some(authority) => remote_ssh::agrees(self, &authority, ssh).await,
+            None => false,
+        }
     }
 }
 

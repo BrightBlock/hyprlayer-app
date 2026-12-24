@@ -39,17 +39,25 @@ fn main() {
 }
 
 fn resolve(args: &[String]) -> i32 {
-    std::env::current_exe()
+    let beside = |name: &str| {
+        std::env::current_exe()
+            .expect("this binary's path")
+            .with_file_name(name)
+    };
+    let config = beside("ssh_config");
+    if args.iter().any(|a| a == "-v") {
+        let start = std::time::Instant::now();
+        while beside("hold").exists() && start.elapsed().as_secs() < 4 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    let mut ssh = std::process::Command::new("ssh");
+    ssh.arg("-F").arg(&config).args(args);
+    if std::fs::read_to_string(&config).is_ok_and(|text| text.starts_with("# drops stderr")) {
+        ssh.stderr(std::process::Stdio::null());
+    }
+    ssh.status()
         .ok()
-        .map(|exe| exe.with_file_name("ssh_config"))
-        .and_then(|config| {
-            std::process::Command::new("ssh")
-                .arg("-F")
-                .arg(config)
-                .args(args)
-                .status()
-                .ok()
-        })
         .and_then(|status| status.code())
         .unwrap_or(255)
 }
