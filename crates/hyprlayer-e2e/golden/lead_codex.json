@@ -214,6 +214,11 @@
       "guards": [
         {
           "evidence": true,
+          "guard": "a wrapper the guard starts never finds itself",
+          "ok": true
+        },
+        {
+          "evidence": true,
           "guard": "a git reached through a Lead link, `~` or a relative PATH entry has its own config checked, the only git there still works, and so does a wrapper in the user's bin",
           "ok": true
         }
@@ -226,6 +231,7 @@
           "evidence": {
             "cd": "allow",
             "cdInAProgram": "deny",
+            "linkedPrefix": "deny",
             "longSShell": "deny",
             "upperCd": "deny",
             "upperGit": "deny",
@@ -249,6 +255,10 @@
       "guards": [
         {
           "evidence": {
+            "archive": "deny",
+            "archiveWithNoPlant": "allow",
+            "envSsh": "deny",
+            "envSshWithNoPlant": "allow",
             "execSsh": "deny",
             "fetchOnlyRemote": "deny",
             "fetchWithNoPlant": "allow",
@@ -260,13 +270,52 @@
             "pushToBuiltRepo": "deny",
             "pushToRemote": "allow",
             "signature": "deny",
-            "signatureWithNoPlant": "allow"
+            "signatureWithNoPlant": "allow",
+            "subshellSsh": "deny"
           },
-          "guard": "a planted ssh behind the only remote or `exec`, a planted manual viewer, pager or gpg, and a push into a repo the Lead built are refused; the same commands pass with nothing planted",
+          "guard": "a planted ssh behind the only remote, `exec` or a subshell, a planted `env` ahead of ssh, a planted manual viewer, pager, gpg or gzip, and a push into a repo the Lead built are refused; the same commands pass with nothing planted",
           "ok": true
         }
       ],
       "step": "git starts programs the command doesn't name"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "archiveByProgram": "deny",
+            "archiveOfRemote": "deny",
+            "archiveToCheckout": "deny",
+            "archiveToFile": "deny",
+            "archiveToScratch": "allow",
+            "browserCommand": "allow",
+            "browserPath": "allow",
+            "browserPathHelp": "allow",
+            "leadArchiver": "deny",
+            "leadViewer": "deny",
+            "leadViewerCommand": "deny",
+            "leadViewerUnused": "allow",
+            "mergeTree": "allow",
+            "signerPath": "allow",
+            "squash": "allow",
+            "stackCheck": "allow",
+            "tree": "allow"
+          },
+          "guard": "a browser, signer or viewer path with a space stops no git command, a viewer or archiver of the Lead's only the command that starts it, and a stack can be checked, unpacked in scratch and merged",
+          "ok": true
+        }
+      ],
+      "step": "everyday git config, and the commands that check and merge a stack"
+    },
+    {
+      "guards": [
+        {
+          "evidence": true,
+          "guard": "the guard never runs a git the Lead could have written outside its own folders, so a fetch into shared branches is refused",
+          "ok": true
+        }
+      ],
+      "step": "a git the Lead wrote in a folder that is nobody's"
     },
     {
       "guards": [

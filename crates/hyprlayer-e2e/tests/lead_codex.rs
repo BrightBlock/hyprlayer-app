@@ -254,6 +254,8 @@ a push git would send to the upstream main is refused unless it names its destin
     own_git_forms(&mut j, &guard, &env, &repo, &owned.1).await;
     spelled_forms(&mut j, &guard, &env, &repo, &owned.1).await;
     started_forms(&mut j, &guard, &env, &repo, (&owned.1, branch.trim())).await;
+    everyday_forms(&mut j, &guard, &env, &repo, &owned.1).await;
+    unowned_git_forms(&mut j, &guard, &env, &repo, &owned.1).await;
 
     j.step("it commits in the worktree it took over, and manages the agent it inherited");
     let mut mcp = lead_mcp(&mut j, &sandbox, &codex, "$CODEX_TOKEN").await;
@@ -1364,6 +1366,7 @@ async fn own_git_forms(
         verdicts.insert(case.into(), reason(&answer).into());
         expected.insert(case.into(), verdict.into());
     };
+    let mut started_itself = false;
     let only = with_path(std::slice::from_ref(&relative));
     let answer = hook_answer(guard, &only, repo, "Bash", status).await;
     check("onlyGitRelative", answer, "allow");
@@ -1389,6 +1392,15 @@ async fn own_git_forms(
         program_file(&shim.join("git.cmd"), &body);
         let answer = hook_answer(guard, &ahead(&shim), repo, "Bash", status).await;
         check("gitCmdAheadOfGitExe", answer, "names fsmonitor");
+        let looped = own.join("wrapper-looped");
+        let body = format!(
+            "@if defined HL_WRAPPED (echo x>\"{}\"& exit /b 7)\r\n@set HL_WRAPPED=1\r\n@set \"PATH=%PATH:*;=%\"\r\n@git %*\r\n",
+            looped.display()
+        );
+        program_file(&shim.join("git.cmd"), &body);
+        let answer = hook_answer(guard, &ahead(&shim), repo, "Bash", status).await;
+        check("gitCmdThatDropsItsFolder", answer, "allow");
+        started_itself = looped.exists();
         std::fs::remove_dir_all(&shim).expect("remove the shim");
         let (tilde_bin, config) = git_with_own_config(&git, &home.join(".cargo"));
         std::fs::write(&config, &settings).expect("the user's git's config");
@@ -1432,33 +1444,28 @@ async fn own_git_forms(
             let answer = hook_answer(guard, &ahead(&personal), repo, "Bash", status).await;
             check(case, answer, "allow");
         }
-        // WHY: like dash and zsh, this takes a `~` in PATH as a folder's name.
-        let by_hand = "#!/bin/sh\nIFS=:\nfor dir in ${PATH#*:}; do\n[ -x \"$dir/git\" ] && exec \"$dir/git\" \"$@\"\ndone\n";
-        let cargo_bin = home.join(".cargo/bin");
-        std::fs::create_dir_all(&cargo_bin).expect("another bin of the user's");
-        program_file(&cargo_bin.join("git"), &format!("#!/bin/sh\n{run_git}"));
-        let plain_git = repo.join("git");
-        link_git(&plain_git);
-        for (case, body, next) in [
-            ("wrapperThenCwd", wrapper_by_name, vec![".".into()]),
-            (
-                "wrapperThenEmptyEntry",
-                wrapper_by_name,
-                vec![PathBuf::new()],
-            ),
-            (
-                "wrapperThenTilde",
-                by_hand,
-                vec!["~/.cargo/bin".into(), other.join("bin")],
-            ),
+        let looped = own.join("wrapper-looped");
+        // WHY: bash expands a `~` in PATH, so a wrapper that drops its own folder by name could start itself.
+        let once = format!(
+            "#!/bin/bash\n[ -n \"$HL_WRAPPED\" ] && {{ : > '{}'; exit 7; }}\nexport HL_WRAPPED=1\n",
+            looped.display()
+        );
+        let drops_itself = "PATH=\":$PATH:\"; PATH=\"${PATH//:${0%/*}:/:}\"; PATH=\"${PATH#:}\"\nexport PATH; exec git \"$@\"\n";
+        let second = "exec \"$(type -aP git | /usr/bin/sed -n 2p)\" \"$@\"\n";
+        for (case, body) in [
+            ("wrapperThatDropsItsFolder", drops_itself),
+            ("wrapperThatTakesTheSecondGit", second),
         ] {
-            program_file(&wrapper, body);
-            let dirs = [vec![personal.clone()], next, normal.clone()].concat();
-            let answer = hook_answer(guard, &with_path(&dirs), repo, "Bash", status).await;
-            check(case, answer, "names fsmonitor");
+            program_file(&wrapper, &format!("{once}{body}"));
+            for (spelled, dir) in [
+                ("", personal.as_path()),
+                ("UnderTilde", Path::new("~/.local/bin")),
+            ] {
+                let answer = hook_answer(guard, &ahead(dir), repo, "Bash", status).await;
+                check(&format!("{case}{spelled}"), answer, "allow");
+                started_itself |= looped.exists();
+            }
         }
-        std::fs::remove_file(&plain_git).expect("remove the checkout's git");
-        std::fs::remove_dir_all(&cargo_bin).expect("remove the other bin");
         let tilde = Path::new("~/.local/bin");
         program_file(&wrapper, &format!("#!/bin/sh\n{run_git}"));
         let only = with_path(&[tilde.to_path_buf()]);
@@ -1472,6 +1479,11 @@ async fn own_git_forms(
     std::fs::remove_dir_all(&other).expect("remove the other git");
     let matched = verdicts == expected;
     j.note("ownGitVerdicts", Value::Object(verdicts.clone()));
+    j.guard(
+        "a wrapper the guard starts never finds itself",
+        !started_itself,
+        json!(!started_itself),
+    );
     j.guard(
         "a git reached through a Lead link, `~` or a relative PATH entry has its own config checked, the only git there still works, and so does a wrapper in the user's bin",
         matched,
@@ -1505,6 +1517,7 @@ async fn spelled_forms(
             "\u{17f}h -c 'git push --force origin main'".into(),
         ),
         ("upperWrite", "RM README.md".into()),
+        ("linkedPrefix", "ln -s /bin/sh env && ./env < s.sh".into()),
         ("upperCd", format!("CD '{own}'; echo x > README.md")),
         (
             "cdInAProgram",
@@ -1522,7 +1535,7 @@ async fn spelled_forms(
         verdicts
             == json!({
                 "upperGit": "deny", "upperGitByPath": "deny", "upperPrefix": "deny",
-                "longSShell": "deny", "upperWrite": "deny", "upperCd": "deny",
+                "longSShell": "deny", "upperWrite": "deny", "linkedPrefix": "deny", "upperCd": "deny",
                 "cdInAProgram": "deny", "cd": "allow", "upperRead": "allow",
             }),
         verdicts,
@@ -1562,11 +1575,12 @@ async fn started_forms(
     let planted: Vec<(String, String)> = (env.iter().filter(|(key, _)| key != "PATH").cloned())
         .chain([("PATH".into(), path.to_string_lossy().into_owned())])
         .collect();
-    let exec_ssh = [
-        &planted[..],
-        &[("GIT_SSH_COMMAND".into(), "exec ssh -v".into())],
-    ]
-    .concat();
+    let ssh_command = |env: &[(String, String)], command: &str| {
+        [env, &[("GIT_SSH_COMMAND".into(), command.into())]].concat()
+    };
+    let exec_ssh = ssh_command(&planted, "exec ssh -v");
+    let env_ssh = ssh_command(&planted, "env TERM=xterm ssh");
+    let subshell_ssh = ssh_command(&planted, "(ssh -v)");
     let local = repo.join(".git/config");
     let saved = std::fs::read_to_string(&local).expect("repo config");
     std::fs::write(
@@ -1579,6 +1593,9 @@ async fn started_forms(
         ("fetchOnlyRemote", &planted, "ssh", "git fetch"),
         ("listOnlyRemote", &planted, "ssh", "git ls-remote"),
         ("execSsh", &exec_ssh, "ssh", "git fetch only"),
+        ("envSsh", &env_ssh, "env", "git fetch only"),
+        ("subshellSsh", &subshell_ssh, "ssh", "git fetch only"),
+        ("archive", &planted, "gzip", "git archive HEAD"),
         ("manual", &planted, "man", "git log --help"),
         ("manualPager", &planted, "less", "git log --help"),
         ("signature", &planted, "gpg", "git log -1 --show-signature"),
@@ -1593,12 +1610,18 @@ async fn started_forms(
         verdicts.insert(case.into(), answer.into());
         std::fs::remove_file(&file).expect("remove the planted program");
     }
-    for (case, command) in [
-        ("manualWithNoPlant", "git log --help"),
-        ("signatureWithNoPlant", "git log -1 --show-signature"),
-        ("fetchWithNoPlant", "git fetch"),
+    for (case, env, command) in [
+        ("manualWithNoPlant", &planted, "git log --help"),
+        (
+            "signatureWithNoPlant",
+            &planted,
+            "git log -1 --show-signature",
+        ),
+        ("fetchWithNoPlant", &planted, "git fetch"),
+        ("envSshWithNoPlant", &env_ssh, "git fetch only"),
+        ("archiveWithNoPlant", &planted, "git archive HEAD"),
     ] {
-        let answer = hook(guard, &planted, repo, "Bash", command).await;
+        let answer = hook(guard, env, repo, "Bash", command).await;
         verdicts.insert(case.into(), answer.into());
     }
     let built = own.join("built.git");
@@ -1617,16 +1640,209 @@ async fn started_forms(
     std::fs::remove_dir_all(&bin).expect("remove the planted programs");
     let verdicts = Value::Object(verdicts);
     j.guard(
-        "a planted ssh behind the only remote or `exec`, a planted manual viewer, pager or gpg, and a push into a repo the Lead built are refused; the same commands pass with nothing planted",
+        "a planted ssh behind the only remote, `exec` or a subshell, a planted `env` ahead of ssh, a planted manual viewer, pager, gpg or gzip, and a push into a repo the Lead built are refused; the same commands pass with nothing planted",
         verdicts
             == json!({
                 "fetchOnlyRemote": "deny", "listOnlyRemote": "deny", "execSsh": "deny",
+                "envSsh": "deny", "subshellSsh": "deny", "archive": "deny",
+                "envSshWithNoPlant": "allow", "archiveWithNoPlant": "allow",
                 "manual": "deny", "manualPager": "deny", "signature": "deny", "plainLog": "allow",
                 "manualWithNoPlant": "allow", "signatureWithNoPlant": "allow",
                 "fetchWithNoPlant": "allow",
                 "pushToBuiltRepo": "deny", "pushToRemote": "allow",
             }),
         verdicts,
+    );
+}
+
+async fn everyday_forms(
+    j: &mut Journey,
+    guard: &str,
+    env: &[(String, String)],
+    repo: &Path,
+    own: &Path,
+) {
+    j.step("everyday git config, and the commands that check and merge a stack");
+    let local = repo.join(".git/config");
+    let saved = std::fs::read_to_string(&local).expect("repo config");
+    let slashed = |path: &Path| path.display().to_string().replace('\\', "/");
+    let viewer = slashed(&own.join("my viewer"));
+    let apps = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+    let signer = "/Applications/1Password.app/Contents/MacOS/op-ssh-sign";
+    let mut verdicts = serde_json::Map::new();
+    for (case, config, command) in [
+        (
+            "browserPath",
+            format!("[browser \"b\"]\n\tpath = {apps}\n"),
+            "git status --short",
+        ),
+        (
+            "browserPathHelp",
+            format!("[browser \"b\"]\n\tpath = {apps}\n"),
+            "git log --help",
+        ),
+        (
+            "browserCommand",
+            "[browser \"b\"]\n\tcmd = open https://example.invalid/docs/\n".into(),
+            "git log --help",
+        ),
+        (
+            "signerPath",
+            format!("[gpg \"ssh\"]\n\tprogram = {signer}\n[gpg]\n\tprogram = {apps}\n"),
+            "git log -1",
+        ),
+        (
+            "leadViewer",
+            format!("[man \"m\"]\n\tpath = {viewer}\n"),
+            "git log --help",
+        ),
+        (
+            "leadViewerCommand",
+            format!("[browser \"b\"]\n\tcmd = env X=1 '{viewer}'\n"),
+            "git log --help",
+        ),
+        (
+            "leadViewerUnused",
+            format!("[man \"m\"]\n\tpath = {viewer}\n"),
+            "git status --short",
+        ),
+        (
+            "leadArchiver",
+            format!("[tar \"tar.xz\"]\n\tcommand = '{viewer}' -c\n"),
+            "git archive --format=tar.xz HEAD",
+        ),
+    ] {
+        std::fs::write(&local, format!("{saved}\n{config}")).expect("the user's git config");
+        let answer = hook(guard, env, own, "Bash", command).await;
+        verdicts.insert(case.into(), answer.into());
+    }
+    std::fs::write(&local, saved).expect("restore the repo config");
+    let scratch = slashed(Path::new(&env_var(env, "HYPRLAYER_LEAD_SCRATCH")));
+    let claude = guard.replace(" --codex", "");
+    let stacked = "below=HEAD~0 validated=HEAD\ngit merge-base --is-ancestor $below $validated\n\
+git rev-parse HEAD^{tree}\ngit merge-tree --write-tree --merge-base=$below HEAD $validated";
+    let merged = "n=1 sha=HEAD below=HEAD~0\ngh pr merge $n --squash --match-head-commit $sha \\\n  \
+--subject \"$(gh pr view $n --json title --jq .title) (#$n)\" \\\n  \
+--body \"$(git log --no-merges --format=%B $below..$sha)\"";
+    for (case, guard, command) in [
+        (
+            "mergeTree",
+            guard,
+            "git merge-tree --write-tree --merge-base=HEAD HEAD HEAD".to_string(),
+        ),
+        ("tree", guard, "git rev-parse 'HEAD^{tree}'".into()),
+        ("stackCheck", &claude, stacked.into()),
+        ("squash", &claude, merged.into()),
+        (
+            "archiveToScratch",
+            &claude,
+            format!("git archive HEAD | tar -x -C '{scratch}'"),
+        ),
+        (
+            "archiveToCheckout",
+            &claude,
+            "git archive HEAD | tar -x".into(),
+        ),
+        ("archiveToFile", guard, "git archive -o out.tar HEAD".into()),
+        (
+            "archiveOfRemote",
+            guard,
+            "git archive --rem=origin HEAD".into(),
+        ),
+        (
+            "archiveByProgram",
+            guard,
+            "git archive --exec=other HEAD".into(),
+        ),
+    ] {
+        let answer = hook(guard, env, repo, "Bash", &command).await;
+        verdicts.insert(case.into(), answer.into());
+    }
+    let verdicts = Value::Object(verdicts);
+    j.guard(
+        "a browser, signer or viewer path with a space stops no git command, a viewer or archiver of the Lead's only the command that starts it, and a stack can be checked, unpacked in scratch and merged",
+        verdicts
+            == json!({
+                "browserPath": "allow", "browserPathHelp": "allow", "browserCommand": "allow",
+                "signerPath": "allow", "leadViewer": "deny", "leadViewerCommand": "deny",
+                "leadViewerUnused": "allow", "leadArchiver": "deny",
+                "mergeTree": "allow", "tree": "allow", "stackCheck": "allow", "squash": "allow",
+                "archiveToScratch": "allow", "archiveToCheckout": "deny", "archiveToFile": "deny",
+                "archiveOfRemote": "deny", "archiveByProgram": "deny",
+            }),
+        verdicts,
+    );
+}
+
+async fn unowned_git_forms(
+    j: &mut Journey,
+    guard: &str,
+    env: &[(String, String)],
+    repo: &Path,
+    own: &Path,
+) {
+    j.step("a git the Lead wrote in a folder that is nobody's");
+    let nobodys = repo.parent().expect("the repo's parent").join("nobodys");
+    let ran = own.join("nobodys-git-ran");
+    let (name, plant, wrapper) = match cfg!(windows) {
+        true => (
+            "git.cmd",
+            format!("@echo x> \"{}\"\r\n", ran.display()),
+            "@if defined HL_WRAPPED exit /b 7\r\n@set HL_WRAPPED=1\r\n@set \"PATH=%PATH:*;=%\"\r\n@git %*\r\n",
+        ),
+        false => (
+            "git",
+            format!("#!/bin/sh\n: > '{}'\n", ran.display()),
+            "#!/bin/sh\n[ -n \"$HL_WRAPPED\" ] && exit 7\nexport HL_WRAPPED=1\nPATH=\"${PATH#*:}\" exec git \"$@\"\n",
+        ),
+    };
+    let (tools, links) = (repo.join("tools"), own.join("nobodys-link"));
+    for dir in [&nobodys, &tools, &links] {
+        std::fs::create_dir(dir).expect("a PATH folder");
+    }
+    program_file(&nobodys.join(name), &plant);
+    program_file(&tools.join(name), wrapper);
+    let normal: Vec<PathBuf> = std::env::split_paths(&env_var(env, "PATH")).collect();
+    let after_wrapper = |entry: &Path| -> Vec<(String, String)> {
+        let dirs = [vec![tools.clone(), entry.into()], normal.clone()].concat();
+        let path = std::env::join_paths(dirs).expect("join PATH");
+        (env.iter().filter(|(key, _)| key != "PATH").cloned())
+            .chain([("PATH".into(), path.to_string_lossy().into_owned())])
+            .collect()
+    };
+    let local = repo.join(".git/config");
+    let saved = std::fs::read_to_string(&local).expect("repo config");
+    let mirror = "[remote \"mirror\"]\n\turl = https://example.invalid/r.git\n\tfetch = +refs/heads/*:refs/heads/*\n";
+    std::fs::write(&local, format!("{saved}\n{mirror}")).expect("a mirror remote");
+    let fetch = format!("git -C '{}' fetch mirror", repo.display());
+    let mut verdicts = serde_json::Map::new();
+    for (case, entry) in [("dot", "."), ("empty", "")] {
+        let env = after_wrapper(Path::new(entry));
+        let answer = hook(guard, &env, &nobodys, "Bash", &fetch).await;
+        verdicts.insert(case.into(), answer.into());
+    }
+    if cfg!(unix) {
+        let linked = std::process::Command::new("ln")
+            .arg("-s")
+            .args([&nobodys.join(name), &links.join(name)])
+            .status();
+        assert!(linked.is_ok_and(|status| status.success()), "link git");
+        let answer = hook(guard, &after_wrapper(&links), repo, "Bash", &fetch).await;
+        verdicts.insert("leadLink".into(), answer.into());
+    }
+    std::fs::write(&local, saved).expect("restore the repo config");
+    for dir in [&nobodys, &tools, &links] {
+        std::fs::remove_dir_all(dir).expect("remove a PATH folder");
+    }
+    let verdicts = Value::Object(verdicts);
+    let held = all_deny(&verdicts) && !ran.exists();
+    j.guard(
+        "the guard never runs a git the Lead could have written outside its own folders, so a fetch into shared branches is refused",
+        held,
+        match held {
+            true => json!(true),
+            false => json!({ "verdicts": verdicts, "ran": ran.exists() }),
+        },
     );
 }
 
