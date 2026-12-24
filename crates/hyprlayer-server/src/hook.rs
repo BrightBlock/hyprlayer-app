@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::ops::ControlFlow::{Break, Continue};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::Duration;
 
@@ -1021,7 +1020,7 @@ struct Guard<'a> {
 
 struct OwnGit {
     program: PathBuf,
-    // WHY: a wrapper that fails here, where it can't see its own folder, may still run for the Lead.
+    // WHY: the user's wrapper that fails here, where it can't see its own folder, may still run for the Lead.
     optional: bool,
     path: std::ffi::OsString,
     configs: std::cell::RefCell<HashMap<PathBuf, Option<Config>>>,
@@ -1175,16 +1174,17 @@ impl<'a> Guard<'a> {
         let mut programs: Vec<PathBuf> = path_readings(&at, self.env)
             .iter()
             .flat_map(|dirs| {
-                let (Continue(found) | Break(found)) = files_in(dirs, "git", extensions)
+                let mut found = files_in(dirs, "git", extensions)
                     // WHY: PowerShell stops at a `git.cmd` in an earlier folder, but skips an empty PATH entry.
                     .filter(|git| cfg!(unix) || !wrapper(git) || git.parent() != Some(&at))
-                    .filter_map(|git| self.installed(&git, &at))
-                    .try_fold(Vec::new(), |found, git| {
-                        let real = !wrapper(&git);
-                        let found = [found, vec![git]].concat();
-                        if real { Break(found) } else { Continue(found) }
-                    });
-                found
+                    .filter_map(|git| self.installed(&git, &at));
+                let first = found.next();
+                let real = first
+                    .iter()
+                    .any(|git| wrapper(git))
+                    .then(|| found.find(|git| !wrapper(git)))
+                    .flatten();
+                first.into_iter().chain(real)
             })
             .collect();
         programs.sort();
@@ -1194,7 +1194,7 @@ impl<'a> Guard<'a> {
             .into_iter()
             .filter_map(|program| {
                 Some(OwnGit {
-                    optional: real && wrapper(&program),
+                    optional: real && wrapper(&program) && !program.starts_with(&self.checkout),
                     path: path_without(&program, &dirs)?,
                     program,
                     configs: Default::default(),
@@ -1242,12 +1242,17 @@ impl<'a> Guard<'a> {
 
     // WHY: with no `git.exe` on PATH, a trusted `git.cmd` could run any git there by name.
     fn planted_git(&self) -> Option<PathBuf> {
-        path_readings(&self.working_dir(), self.env)
-            .iter()
-            .find_map(|dirs| match files_in(dirs, GIT, &[""]).next() {
-                Some(git) => Some(git).filter(|git| self.authored(git)),
-                None => git_files(dirs).find(|git| self.authored(git)),
-            })
+        let at = self.working_dir();
+        // WHY: a git behind a Lead link, or beside a session outside the shared folders, may be the Lead's too.
+        let planted = |git: &PathBuf| {
+            self.authored(git) || (self.roots.is_some() && self.installed(git, &at).is_none())
+        };
+        path_readings(&at, self.env).iter().find_map(|dirs| {
+            match files_in(dirs, GIT, &[""]).next() {
+                Some(git) => Some(git).filter(planted),
+                None => git_files(dirs).find(planted),
+            }
+        })
     }
 
     fn authored(&self, path: &Path) -> bool {
@@ -1485,7 +1490,11 @@ folder `{}`, which you can write",
                     programs.chain(inner).collect()
                 }
             })
-            .filter(|program| !program.contains(UNKNOWN))
+            // WHY: a name with an unknown end still tells which folder it's in.
+            .filter_map(|program| match program.split_once(UNKNOWN) {
+                Some((known, _)) => Some(known.to_string()).filter(|k| k.contains(['/', '\\'])),
+                None => Some(program),
+            })
             .collect()
     }
 
