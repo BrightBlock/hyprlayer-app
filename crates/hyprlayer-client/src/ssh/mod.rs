@@ -7,6 +7,7 @@ mod askpass;
 mod script;
 
 use std::collections::{BTreeSet, HashMap};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -33,6 +34,8 @@ pub const PROMPT_TIMEOUT: Duration = Duration::from_secs(95);
 /// `sun_path` holds 103 bytes, and ssh binds at the path plus 17 random bytes.
 const CONTROL_PATH_MAX: usize = 103 - 17;
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
+const TRACE_PREFIX: &str = "ssh-config-";
+const STALE_TRACE: Duration = Duration::from_secs(60);
 /// Reuse `ssh -G` output across bursts of commands while still picking up `~/.ssh/config` edits.
 const RESOLVE_TTL: Duration = Duration::from_secs(60);
 
@@ -289,18 +292,20 @@ impl Ssh {
         })
     }
 
-    // WHY: Windows' ssh hangs writing `-v` to a piped stderr, so its log goes to a file.
+    // WHY: Windows' ssh hangs once `-v` writes enough to a stderr it inherited, pipe or file, so
+    // it opens the log itself.
     async fn traced_config(&self, destination: &str) -> Option<(String, String)> {
-        let name = format!("ssh-config-{}.log", uuid::Uuid::new_v4().simple());
+        remove_stale_traces(&self.shared.log_dir);
+        let name = format!("{TRACE_PREFIX}{}.log", uuid::Uuid::new_v4().simple());
         let path = self.shared.log_dir.join(name);
-        let file = std::fs::File::create_new(&path).ok()?;
-        let config = self.dump_config(&["-v"], file.into(), destination).await;
+        let flags = ["-v".as_ref(), "-E".as_ref(), path.as_os_str()];
+        let config = self.dump_config(&flags, destination).await;
         let log = std::fs::read(&path);
         let _ = std::fs::remove_file(&path);
         config.zip(log.ok().map(|l| String::from_utf8_lossy(&l).into_owned()))
     }
 
-    async fn dump_config(&self, flags: &[&str], log: Stdio, destination: &str) -> Option<String> {
+    async fn dump_config(&self, flags: &[&OsStr], destination: &str) -> Option<String> {
         let mut cmd = tokio::process::Command::new(&self.shared.program);
         hide_console(&mut cmd);
         cmd.args(flags)
@@ -308,7 +313,7 @@ impl Ssh {
             .arg(destination)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(log)
+            .stderr(Stdio::null())
             .kill_on_drop(true);
         let child = cmd.spawn().ok()?;
         tokio::time::timeout(RESOLVE_TIMEOUT, child.wait_with_output())
@@ -335,9 +340,7 @@ impl Ssh {
         {
             return Some(cached);
         }
-        let text = self
-            .dump_config(&[], Stdio::null(), &host.destination)
-            .await?;
+        let text = self.dump_config(&[], &host.destination).await?;
         let set = |name: &str| {
             text.lines().any(|line| {
                 line.split_once(' ')
@@ -373,6 +376,27 @@ pub(crate) struct ConfigTrace {
     pub hostname: String,
     pub port: Option<u16>,
     pub files: BTreeSet<PathBuf>,
+}
+
+// WHY: Windows can't delete a log while a timed-out ssh, or a command its config runs, holds it.
+fn remove_stale_traces(dir: &Path) {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(TRACE_PREFIX)
+        })
+        .filter(|entry| {
+            let written = entry.metadata().and_then(|file| file.modified());
+            written.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > STALE_TRACE))
+        })
+        .for_each(|entry| {
+            let _ = std::fs::remove_file(entry.path());
+        });
 }
 
 // WHY: ssh's log doubles backslashes and writes bytes outside ASCII as `\ooo`.

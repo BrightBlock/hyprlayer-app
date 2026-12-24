@@ -1033,6 +1033,12 @@ fn gpui_open_in_remote() {
         &["vscode", "zed", "copy-path"][..],
         &["zed", "copy-path"][..],
     );
+    let included = sandbox.root.join("ssh-include");
+    write(
+        &included.join("config.d/box.conf"),
+        "Host buildbox.test\n  HostName real.test\n",
+    );
+    let include = |pattern: &str| format!("Include \"{}/{pattern}\"\n", included.display());
     for (name, destination, config, ids, guard) in [
         (
             "own",
@@ -1154,9 +1160,40 @@ fn gpui_open_in_remote() {
             "a bare name, and a Match block for another host sets a HostName: left out",
         ),
         (
+            "many",
+            HOST,
+            &format!(
+                "Host buildbox.test\n  HostName real.test\n{}",
+                "Host *.test\n  User x\n".repeat(12)
+            ),
+            listed_ids,
+            "no port, and ssh logs many blocks beside the host's own: listed",
+        ),
+        (
+            "include",
+            HOST,
+            &include("config.d/*"),
+            listed_ids,
+            "no port, and an Include of plain names and * holds the host's own block: listed",
+        ),
+        (
+            "include-braces",
+            PORTED,
+            &include("config.d/{box,other}.conf"),
+            left_out,
+            "a port, and an Include has braces, which only Remote-SSH expands: left out",
+        ),
+        (
+            "include-deep",
+            PORTED,
+            &include("**/box.conf"),
+            left_out,
+            "a port, and an Include has **, which only Remote-SSH expands: left out",
+        ),
+        (
             "silent",
             HOST,
-            "# drops stderr\n",
+            "# loses the log\n",
             left_out,
             "ssh's trace is lost: left out",
         ),

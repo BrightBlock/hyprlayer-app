@@ -399,6 +399,68 @@
         {
           "evidence": {
             "keys": [
+              "vscode",
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "no port, and ssh logs many blocks beside the host's own: listed",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (many)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "vscode",
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "no port, and an Include of plain names and * holds the host's own block: listed",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (include)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "a port, and an Include has braces, which only Remote-SSH expands: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (include-braces)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "a port, and an Include has **, which only Remote-SSH expands: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (include-deep)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
               "zed",
               "copy-path"
             ]

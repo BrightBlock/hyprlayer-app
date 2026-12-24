@@ -51,9 +51,15 @@ fn resolve(args: &[String]) -> i32 {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
+    let loses_log =
+        std::fs::read_to_string(&config).is_ok_and(|text| text.starts_with("# loses the log"));
+    let kept = match args.iter().position(|a| a == "-E") {
+        Some(at) if loses_log => [&args[..at], &args[at + 2..]].concat(),
+        _ => args.to_vec(),
+    };
     let mut ssh = std::process::Command::new("ssh");
-    ssh.arg("-F").arg(&config).args(args);
-    if std::fs::read_to_string(&config).is_ok_and(|text| text.starts_with("# drops stderr")) {
+    ssh.arg("-F").arg(&config).args(kept);
+    if loses_log {
         ssh.stderr(std::process::Stdio::null());
     }
     ssh.status()
