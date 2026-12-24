@@ -943,7 +943,7 @@ pub async fn run_lead_guard(checkout: &str, codex: bool) -> i32 {
     let checkout = Path::new(checkout);
     let raw = read_stdin().unwrap_or_default();
     // A call the strictest scope lets pass needs no round trip to the server.
-    let reason = match Guard::new(checkout, None, &env).refusal(&raw, codex) {
+    let reason = match Guard::new(checkout, None, false, &env).refusal(&raw, codex) {
         None => None,
         Some(_) => {
             let budget = match codex {
@@ -954,7 +954,7 @@ pub async fn run_lead_guard(checkout: &str, codex: bool) -> i32 {
                 .await
                 .ok()
                 .flatten();
-            Guard::new(checkout, scope.as_ref(), &env).refusal(&raw, codex)
+            Guard::new(checkout, scope.as_ref(), true, &env).refusal(&raw, codex)
         }
     };
     let answer = match reason {
@@ -999,15 +999,24 @@ struct Guard<'a> {
     checkout: PathBuf,
     /// `None` before the scope is known, when every path counts as shared.
     roots: Option<Roots>,
+    asked: bool,
     /// Folders where a write may name a file the guard can't know: scratch and the temp dirs.
     temp: Vec<PathBuf>,
     scratch: Vec<PathBuf>,
     personal: Vec<PathBuf>,
+    own_git: std::cell::OnceCell<Option<OwnGit>>,
+    planted_git: std::cell::OnceCell<Option<PathBuf>>,
+    programs: std::cell::RefCell<HashMap<(String, PathBuf), Option<String>>>,
     env: &'a Env,
 }
 
+struct OwnGit {
+    program: PathBuf,
+    path: std::ffi::OsString,
+}
+
 impl<'a> Guard<'a> {
-    fn new(checkout: &Path, scope: Option<&LeadWriteScope>, env: &'a Env) -> Self {
+    fn new(checkout: &Path, scope: Option<&LeadWriteScope>, asked: bool, env: &'a Env) -> Self {
         let checkout = resolve(checkout);
         let known = |paths: Vec<PathBuf>| -> Vec<PathBuf> {
             paths
@@ -1070,6 +1079,10 @@ impl<'a> Guard<'a> {
             temp,
             scratch,
             personal,
+            asked,
+            own_git: Default::default(),
+            planted_git: Default::default(),
+            programs: Default::default(),
             env,
         };
         let named = guard
@@ -1083,34 +1096,55 @@ impl<'a> Guard<'a> {
         guard
     }
 
-    // WHY: the guard runs git itself, so a git the Lead can write would run the Lead's code.
     fn config(&self, tree: &Path) -> Option<Vec<ConfigEntry>> {
-        effective_config(tree, &self.config_git()?, self.env)
+        effective_config(tree, self.own_git()?, self.env)
     }
 
-    fn config_git(&self) -> Option<PathBuf> {
-        let at = std::env::current_dir().ok()?;
-        let typed = shell_matches("git", &at, self.env).into_iter().next();
-        // WHY: a repo can ship a `git.bat`, so the guard never runs one from its working folder.
-        let git = commands_in("git", path_dirs(&at, self.env), &path_extensions(self.env))
-            .into_iter()
-            .next()?;
-        let authored = |file: &PathBuf| self.authored_executable(file);
-        (!authored(&git) && !typed.as_ref().is_some_and(authored)).then(|| resolve(&git))
+    // WHY: the guard runs git itself, and a `git.cmd` runs another by name, so neither may find the Lead's.
+    fn own_git(&self) -> Option<&OwnGit> {
+        let find = || {
+            let absolute: Vec<PathBuf> = std::env::split_paths(&(self.env)("PATH")?)
+                .filter(|dir| dir.is_absolute())
+                .collect();
+            let dirs: Vec<PathBuf> = (absolute.iter())
+                .filter(|dir| !self.authored(dir))
+                .filter(|dir| !git_files(std::slice::from_ref(dir)).any(|git| self.authored(&git)))
+                .cloned()
+                .collect();
+            let batch = match cfg!(windows) {
+                true => &[".cmd", ".bat"][..],
+                false => &[],
+            };
+            // WHY: a link in the Lead's folder may still lead to an installed git.
+            let linked = files_in(&absolute, GIT, &[""])
+                .map(|git| resolve(&git))
+                .find(|git| !self.authored(git));
+            let program = files_in(&dirs, GIT, &[""])
+                .chain(files_in(&dirs, "git", batch))
+                .chain(linked)
+                .next()?;
+            let path = std::env::join_paths(&dirs).ok()?;
+            Some(OwnGit { program, path })
+        };
+        self.own_git.get_or_init(find).as_ref()
+    }
+
+    // WHY: with no `git.exe` on PATH, a trusted `git.cmd` could run any git there by name.
+    fn planted_git(&self) -> Option<PathBuf> {
+        let at = std::env::current_dir().unwrap_or_else(|_| self.checkout.clone());
+        let dirs = path_dirs(&at, self.env);
+        let first = files_in(&dirs, GIT, &[""]).next();
+        match first {
+            Some(git) => Some(git).filter(|git| self.authored(git)),
+            None => git_files(&dirs).find(|git| self.authored(git)),
+        }
     }
 
     fn authored(&self, path: &Path) -> bool {
         let path = resolve(path);
         let within = |roots: &[PathBuf]| roots.iter().any(|root| path.starts_with(root));
         match &self.roots {
-            // WHY: with no scope loaded any linked worktree may be the Lead's, but an installed program isn't.
-            None => {
-                !path.starts_with(&self.checkout)
-                    && !within(&self.personal)
-                    && (within(&self.scratch)
-                        || within(&self.temp)
-                        || self.linked_trees().is_none_or(|trees| within(&trees)))
-            }
+            None => !path.starts_with(&self.checkout) && !within(&self.personal),
             Some(roots) => {
                 !within(&roots.shared)
                     && (within(&roots.writable) || within(&self.scratch) || within(&self.temp))
@@ -1118,37 +1152,77 @@ impl<'a> Guard<'a> {
         }
     }
 
-    fn authored_executable(&self, path: &Path) -> bool {
-        self.authored(path)
-            || path.ancestors().any(|part| {
-                part.parent().is_some_and(|parent| {
-                    std::fs::symlink_metadata(part).is_ok_and(|meta| is_link(&meta))
-                        && self.authored(parent)
-                })
-            })
+    // WHY: with the scope asked for and not loaded, an installed program may still run, as nothing says it's the Lead's.
+    fn planted(&self, path: &Path) -> bool {
+        let known = |path: &Path| {
+            let path = resolve(path);
+            (self.scratch.iter().chain(&self.temp)).any(|root| path.starts_with(root))
+        };
+        self.authored(path) && (self.roots.is_some() || !self.asked || known(path))
     }
 
-    fn linked_trees(&self) -> Option<Vec<PathBuf>> {
-        let worktrees = self.common_git_dir()?.join("worktrees");
-        if !worktrees.try_exists().ok()? {
-            return Some(Vec::new());
+    // WHY: a `gh` the Lead links to a shell runs whatever its arguments name.
+    fn planted_or_linked(&self, path: &Path) -> bool {
+        let name = |path: &Path| base_name(&path.to_string_lossy());
+        self.planted(path)
+            || (name(path) != name(&resolve(path))
+                && path.parent().is_some_and(|dir| self.planted(dir)))
+    }
+
+    fn program_refused(&self, name: &str, at: &Path) -> Option<String> {
+        if name.contains(['/', '\\']) {
+            return None;
         }
-        let trees = std::fs::read_dir(worktrees)
-            .ok()?
-            .flatten()
-            .filter_map(|entry| {
-                let gitdir = std::fs::read_to_string(entry.path().join("gitdir")).ok()?;
-                let dotgit = entry.path().join(gitdir.trim());
-                Some(resolve(dotgit.parent()?))
+        let key = (name.to_string(), at.to_path_buf());
+        if let Some(known) = self.programs.borrow().get(&key) {
+            return known.clone();
+        }
+        let refused = self.shadowed(name, at).or_else(|| {
+            self.planted_program(name, at).map(|file| {
+                format!(
+                    "`{name}`, which a shell can find at `{}`, a file you can write",
+                    file.display()
+                )
             })
-            .collect();
-        Some(trees)
+        });
+        self.programs.borrow_mut().insert(key, refused.clone());
+        refused
+    }
+
+    // WHY: a Lead file earlier on PATH would stand in for a program the guard trusts.
+    fn shadowed(&self, name: &str, at: &Path) -> Option<String> {
+        match path_matches(name, at, self.env).as_slice() {
+            [first, _, ..] if self.authored(first) => Some(format!(
+                "`{name}`, which PATH finds first at `{}`, a file you can write",
+                resolve(first).display()
+            )),
+            _ => None,
+        }
+    }
+
+    fn planted_program(&self, name: &str, at: &Path) -> Option<PathBuf> {
+        let vital = matches!(base_name(name).as_str(), "git" | "gh" | "ssh");
+        let found = shell_matches(name, at, vital, self.env);
+        let firsts = found.iter().filter_map(|shell| shell.first());
+        firsts
+            .filter(|first| vital || found.iter().flatten().any(|other| other != *first))
+            .find(|first| match vital {
+                true => self.planted_or_linked(first),
+                false => self.planted(first),
+            })
+            .cloned()
     }
 
     // WHY: git reads global, system and included config the guard can't find itself, so it asks git.
     fn git_config_refused(&self, tree: &Path) -> Option<String> {
-        if self.roots.is_none() {
-            return Some("git".into());
+        if let Some(git) = self.planted_git.get_or_init(|| self.planted_git()) {
+            return Some(match self.roots {
+                Some(_) => format!(
+                    "git, which PATH finds at `{}`, a file you can write",
+                    git.display()
+                ),
+                None => "git".into(),
+            });
         }
         let Some(entries) = self.config(tree) else {
             return Some(format!(
@@ -1186,43 +1260,40 @@ impl<'a> Guard<'a> {
             return None;
         }
         let entries = self.config(tree)?;
+        let home = (self.env)("HOME").or_else(|| (self.env)("USERPROFILE"));
         let exec_path = std::cell::LazyCell::new(|| {
-            self.config_git()
-                .and_then(|git| git_output(tree, &git, &["--exec-path"]))
-                .map(|output| tree.join(String::from_utf8_lossy(&output).trim()))
+            let output = git_output(tree, self.own_git()?, &["--exec-path"])?;
+            Some(tree.join(String::from_utf8_lossy(&output).trim()))
         });
+        let planted = |files: Vec<PathBuf>| files.into_iter().find(|f| self.planted_or_linked(f));
         git_child_commands(tree, sub, args, &entries, self.env)
             .into_iter()
             .find_map(|program| {
-                let candidate = if program.contains(['/', '\\']) {
-                    Some(tree.join(&program))
-                } else {
-                    let on_path = path_lookup(&program, tree, self.env);
-                    let may_be_authored = on_path
-                        .as_ref()
-                        .is_some_and(|file| self.authored_executable(file))
-                        || (self.env)("GIT_EXEC_PATH").is_some();
-                    if !may_be_authored {
-                        return None;
-                    }
-                    // WHY: git prepends its exec path to PATH before starting a helper.
-                    exec_path
-                        .as_ref()
-                        .and_then(|dir| {
-                            commands_in(&program, [dir.clone()], &child_extensions(self.env))
-                                .into_iter()
-                                .next()
-                        })
-                        .or(on_path)
-                };
-                candidate
-                    .filter(|file| self.authored_executable(file))
-                    .map(|file| {
-                        format!(
-                            "`git {sub}`, which can run `{}`, a file you can write",
-                            file.display()
-                        )
-                    })
+                if program.contains(['/', '\\']) {
+                    return planted(vec![tree.join(home_path(&program, home.as_deref()))]);
+                }
+                let on_path = planted(
+                    (shell_matches(&program, tree, false, self.env).into_iter())
+                        .filter_map(|shell| shell.into_iter().next())
+                        .collect(),
+                );
+                if on_path.is_none() && (self.env)("GIT_EXEC_PATH").is_none() {
+                    return None;
+                }
+                // WHY: git prepends its exec path to PATH before starting a helper.
+                let own = exec_path.as_ref().and_then(|dir| {
+                    files_in(std::slice::from_ref(dir), &program, &["", ".exe"]).next()
+                });
+                match own {
+                    Some(own) => planted(vec![own]),
+                    None => on_path,
+                }
+            })
+            .map(|file| {
+                format!(
+                    "`git {sub}`, which can run `{}`, a file you can write",
+                    file.display()
+                )
             })
     }
 
@@ -2013,25 +2084,11 @@ impl<'g> Walk<'g> {
         let start = program_start(&plain);
         let (prefix, words) = words.split_at(start);
         let (_, args) = words.split_first()?;
+        if let Some(refused) = self.guard.program_refused(&plain[start], &self.at) {
+            return Some(refused);
+        }
         let program = base_name(&plain[start]);
         let program = program.as_str();
-        let found = match plain[start].contains(['/', '\\']) {
-            true => Vec::new(),
-            false => shell_matches(&plain[start], &self.at, self.guard.env),
-        };
-        if let Some(first) = found.first()
-            && (found.len() > 1 || matches!(program, "git" | "gh" | "ssh"))
-            && self.guard.authored_executable(first)
-        {
-            return Some(match self.guard.roots {
-                Some(_) => format!(
-                    "`{}`, which resolves to `{}`, a file you can write",
-                    plain[start],
-                    first.display()
-                ),
-                None => format!("`{}`", plain[start]),
-            });
-        }
         let text = |args: &[String]| args.join(" ").replace(WILD, "");
         if self.linked.get() {
             return Some(format!(
@@ -2412,6 +2469,7 @@ fn glob_matches(pattern: &str, name: &str) -> bool {
 }
 
 const TREE_LIMIT: usize = 20_000;
+const GIT: &str = if cfg!(windows) { "git.exe" } else { "git" };
 const PATHEXT: &str = ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC;.PS1";
 
 fn gitfile_target(tree: &Path) -> Option<PathBuf> {
@@ -2784,11 +2842,11 @@ struct ConfigEntry {
 
 const GIT_CONFIG_BUDGET: Duration = Duration::from_secs(2);
 
-fn effective_config(tree: &Path, git: &Path, env: &Env) -> Option<Vec<ConfigEntry>> {
+fn effective_config(tree: &Path, git: &OwnGit, env: &Env) -> Option<Vec<ConfigEntry>> {
     type Read = std::sync::Mutex<HashMap<(PathBuf, PathBuf), Option<Vec<ConfigEntry>>>>;
     static READ: std::sync::OnceLock<Read> = std::sync::OnceLock::new();
     let read = READ.get_or_init(Default::default);
-    let key = (tree.to_path_buf(), git.to_path_buf());
+    let key = (tree.to_path_buf(), git.program.clone());
     if let Some(known) = read.lock().ok()?.get(&key) {
         return known.clone();
     }
@@ -2797,7 +2855,7 @@ fn effective_config(tree: &Path, git: &Path, env: &Env) -> Option<Vec<ConfigEntr
     entries
 }
 
-fn read_config(tree: &Path, git: &Path, env: &Env) -> Option<Vec<ConfigEntry>> {
+fn read_config(tree: &Path, git: &OwnGit, env: &Env) -> Option<Vec<ConfigEntry>> {
     let output = git_output(tree, git, &["config", "--list", "--show-origin", "-z"])?;
     let text = String::from_utf8_lossy(&output);
     let fields: Vec<&str> = text.split('\0').collect();
@@ -2821,9 +2879,12 @@ fn read_config(tree: &Path, git: &Path, env: &Env) -> Option<Vec<ConfigEntry>> {
     )
 }
 
-fn git_output(tree: &Path, git: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let mut command = std::process::Command::new(git);
+fn git_output(tree: &Path, git: &OwnGit, args: &[&str]) -> Option<Vec<u8>> {
+    let mut command = std::process::Command::new(&git.program);
     command
+        .env("PATH", &git.path)
+        // WHY: cmd searches a `git.cmd`'s working folder first for the git it names.
+        .current_dir(git.program.parent()?)
         .arg("-C")
         .arg(tree)
         .args(args)
@@ -2909,26 +2970,14 @@ fn runs_program(key: &str, value: &str) -> bool {
 
 // WHY: a relative or empty PATH entry is searched from wherever the program starts.
 fn path_lookup(name: &str, at: &Path, env: &Env) -> Option<PathBuf> {
-    commands_in(name, path_dirs(at, env), &child_extensions(env))
-        .into_iter()
-        .next()
+    path_matches(name, at, env).into_iter().next()
 }
 
-fn shell_matches(name: &str, at: &Path, env: &Env) -> Vec<PathBuf> {
-    // WHY: Git Bash runs a file with no extension, and PowerShell runs a `.ps1` that PATHEXT doesn't list.
-    let extensions = match cfg!(windows) {
-        true => [vec![".ps1".into()], child_extensions(env)].concat(),
-        false => child_extensions(env),
-    };
-    // WHY: cmd runs a `git.bat` in its working folder before searching PATH.
-    let in_cwd = cfg!(windows)
-        && base_name(name) == "git"
-        && env("NoDefaultCurrentDirectoryInExePath").is_none();
-    let cwd = in_cwd.then(|| at.to_path_buf());
-    commands_in("git", cwd, &path_extensions(env))
-        .into_iter()
-        .chain(commands_in(name, path_dirs(at, env), &extensions))
-        .collect()
+fn path_matches(name: &str, at: &Path, env: &Env) -> Vec<PathBuf> {
+    let extensions: Vec<String> = std::iter::once(String::new())
+        .chain(path_extensions(env))
+        .collect();
+    files_in(&path_dirs(at, env), name, &extensions).collect()
 }
 
 fn path_dirs(at: &Path, env: &Env) -> Vec<PathBuf> {
@@ -2945,43 +2994,58 @@ fn path_extensions(env: &Env) -> Vec<String> {
         true => env("PATHEXT")
             .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".into())
             .split(';')
-            .filter(|ext| ext.starts_with('.'))
             .map(str::to_ascii_lowercase)
             .collect(),
-        false => vec![String::new()],
+        false => Vec::new(),
     }
 }
 
-fn child_extensions(env: &Env) -> Vec<String> {
-    match cfg!(windows) {
-        true => [vec![String::new()], path_extensions(env)].concat(),
-        false => path_extensions(env),
-    }
-}
-
-fn commands_in(
+fn files_in<S: AsRef<str>>(
+    dirs: &[PathBuf],
     name: &str,
-    dirs: impl IntoIterator<Item = PathBuf>,
-    extensions: &[String],
-) -> Vec<PathBuf> {
-    dirs.into_iter()
-        .flat_map(|dir| (extensions.iter()).map(move |ext| dir.join(format!("{name}{ext}"))))
-        .filter(|file| executable(file))
-        .collect()
+    extensions: &[S],
+) -> impl Iterator<Item = PathBuf> {
+    dirs.iter()
+        .flat_map(move |dir| {
+            (extensions.iter()).map(move |ext| dir.join(format!("{name}{}", ext.as_ref())))
+        })
+        .filter(|file| file.is_file())
 }
 
-fn executable(file: &Path) -> bool {
-    std::fs::metadata(file).is_ok_and(|meta| {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            meta.is_file() && meta.permissions().mode() & 0o111 != 0
-        }
-        #[cfg(windows)]
-        {
-            meta.is_file()
-        }
-    })
+fn git_files(dirs: &[PathBuf]) -> impl Iterator<Item = PathBuf> {
+    let extensions: &[&str] = match cfg!(windows) {
+        true => &["", ".com", ".exe", ".bat", ".cmd", ".ps1"],
+        false => &[""],
+    };
+    files_in(dirs, "git", extensions)
+}
+
+fn shell_matches(name: &str, at: &Path, in_cwd: bool, env: &Env) -> Vec<Vec<PathBuf>> {
+    let dirs = path_dirs(at, env);
+    if cfg!(not(windows)) {
+        return vec![files_in(&dirs, name, &[""]).collect()];
+    }
+    let typed = Path::new(name).extension().map(|_| String::new());
+    let listed: Vec<String> = typed
+        .clone()
+        .into_iter()
+        .chain(path_extensions(env))
+        .collect();
+    // WHY: cmd looks in its working folder before PATH.
+    let cwd: Vec<PathBuf> = (in_cwd && env("NoDefaultCurrentDirectoryInExePath").is_none())
+        .then(|| at.to_path_buf())
+        .into_iter()
+        .collect();
+    let batch = [".com", ".exe", ".bat", ".cmd"].map(String::from);
+    let cwd_extensions: Vec<String> = typed.into_iter().chain(batch).collect();
+    let cmd = files_in(&cwd, name, &cwd_extensions).chain(files_in(&dirs, name, &listed));
+    // WHY: PowerShell runs a `.ps1`, which PATHEXT needn't list, ahead of the same folder's `.exe`.
+    let scripts = [vec![".ps1".to_string()], listed.clone()].concat();
+    vec![
+        cmd.collect(),
+        files_in(&dirs, name, &scripts).collect(),
+        files_in(&dirs, name, &["", ".exe"]).collect(),
+    ]
 }
 
 fn git_child_commands(
@@ -3029,7 +3093,14 @@ fn git_child_commands(
         .or_else(|| value("core.sshcommand").map(str::to_string))
         .map_or_else(
             || Some(env("GIT_SSH").unwrap_or_else(|| "ssh".into())),
-            |command| config_words(&command).into_iter().next(),
+            |command| {
+                // WHY: git hands this to a shell, which expands variables; the guard knows only HOME.
+                let command = command.replace("${HOME}/", "~/").replace("$HOME/", "~/");
+                config_words(&command)
+                    .into_iter()
+                    .next()
+                    .filter(|program| !program.contains('$'))
+            },
         );
     let authenticated = recursive_fetch
         || transports.iter().any(|transport| {

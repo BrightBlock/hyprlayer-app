@@ -137,7 +137,7 @@
             "sshConfig": "deny",
             "unreadableConfig": "deny"
           },
-          "guard": "git is refused where config git would read, or a program it would run, is the Lead's to write; those files, the shell's profiles, ssh, gh, the agents' settings and hooks, git's credentials and the user's bin are refused as write targets, and every write while git's config can't be read or PATH's git is the Lead's; gh --version passes; a relative hooksPath is the worktree's to write; a push git would send to the upstream main is refused unless it names its destination, a push to a remote no push config remaps passes, and a fetch config maps into branches; plain fetches, of a remote or of refs into FETCH_HEAD, pass",
+          "guard": "git is refused where config git would read, or a program it would run, is the Lead's to write; those files, the shell's profiles, ssh, gh, the agents' settings and hooks, git's credentials and the user's bin are refused as write targets, and every write while git's config can't be read; a planted git on PATH never runs, and git's config still names the files the Lead can't write; gh --version passes; a relative hooksPath is the worktree's to write; a push git would send to the upstream main is refused unless it names its destination, a push to a remote no push config remaps passes, and a fetch config maps into branches; plain fetches, of a remote or of refs into FETCH_HEAD, pass",
           "ok": true
         }
       ],
@@ -167,16 +167,32 @@
         },
         {
           "evidence": {
-            "plantedBareGit": "deny",
-            "repoGitRan": false,
-            "status": "allow"
+            "coreSshCommand": "allow",
+            "gitSshCommand": "allow"
           },
-          "guard": "the guard never runs a git the repo ships in its folder, and an authored git with no extension is refused",
+          "guard": "git may start an ssh wrapper the config or environment names under `~`",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "plantedBareGit": "deny",
+            "plantedBehindRepoGit": "deny",
+            "removePlantedGit": "allow",
+            "repoGitRan": false,
+            "status": "allow",
+            "writeBesidePlantedGit": "allow"
+          },
+          "guard": "the guard never runs a git the repo ships in its folder, a planted git is refused behind that one or with no extension, and it stops no other write, nor its own removal",
           "ok": true
         },
         {
           "evidence": true,
-          "guard": "Windows git batch files on PATH and in cwd, and PowerShell scripts on PATH, are refused",
+          "guard": "a gh ahead of the installed one is refused from a worktree git no longer lists, and before the same call makes it executable",
+          "ok": true
+        },
+        {
+          "evidence": true,
+          "guard": "on Windows a git or gh any shell would find in the Lead's folders is refused, a git.js in cwd and other writes are not",
           "ok": true
         },
         {
