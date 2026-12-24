@@ -1,14 +1,15 @@
 ---
 name: verify-child-notices
-description: Model-check, with TLA+, how a spawned session child's notices come into existence for its spawner. A child's "finished its turn" notice must reach the spawner once, never for a turn the spawner cut short. A question the spawner relayed to the user (source `relay:<child>`) must close when the child's ask ends, and an ask its child exits or is cut with costs the spawner one notice. Use before merging a change to notices.rs (ChildNotices and its halt/take_halt/drop_halt, watch/unwatch, awaiting/awaited/returned/tell_turn/ChildTurn/child_gone/keep_children/line_up and Place, NoticeGuard::claim/heard_by, relay/take_relay/settle_relay/claim_ends/put_back/end_told/forget and its ends, owe_followup/owes_followup/hold_turn_end/followup_opened/closes_lost/settle_followup/followup_settled and its continued; spawn_worker, on_child_event, on_event, resync, notice_asks, notice_turn_end, turn_report, cut_asks, ask_end, settle_relays, settled, tell_settled, withdraw_relayed_questions, relay_questions, asks_over, withdraw_dead_relays, halting, session_spawner, hearer, cut, withdraw_relays, answering), leads.rs's lead_heir, wake.rs's notify_spawner_guarded, caller_ready, deliver, claimed, forward_to, relaying or relayed, spawn.rs's send_message interrupt path, wait_session, observe or the PTY kill and interrupt, dispatch.rs's interrupt_session, kill_session or withdraw_session_relays, sessions' interrupt_marking/kill_marking/SessionActors::cut, service.rs's send_first_turn/continue_first_turn or followup.rs, or the forwarder's Control::Cut, ActorState::cut, author_for, opens_turn, open_unprompted_turn, Unopened, close_turn or announce_revision (closed_turn). Also use whenever a spawner never hears a child's turn end, hears one twice, hears one it already got from wait_agent or prompt_and_wait, hears both "exited before its ask was answered" and "finished its turn" for one kill, or a relayed question stays open after the child's ask is gone.
+description: Model-check, with TLA+, how a spawned session child's notices come into existence for its spawner. A child's "finished its turn" notice must reach the spawner once, never for a turn the spawner cut short. A question the spawner relayed to the user (source `relay:<child>`) must close when the child's ask ends, and an ask its child exits or is cut with costs the spawner one notice. Use before merging a change to notices.rs (ChildNotices and its halt/take_halt/drop_halt, watch/unwatch, awaiting/awaited/returned/claim_turn/tell_turn/ChildTurn/child_gone/keep_children/line_up and Place, NoticeGuard::claim/told/heard_by, relay/take_relay/settle_relay/claim_ends/put_back/end_told/forget and its ends, owe_followup/owes_followup/hold_turn_end/followup_opened/closes_lost/settle_followup/followup_settled and its continued; spawn_worker, on_child_event, on_event, resync, notice_asks, notice_turn_end, turn_report, cut_asks, ask_end, settle_relays, settled, tell_settled, withdraw_relayed_questions, relay_questions, asks_over, withdraw_dead_relays, halting, session_spawner, hearer, cut, withdraw_relays, answering), leads.rs's lead_heir, wake.rs's notify_spawner_guarded, caller_ready, deliver, claimed, told, revive_with, keep_or_drop, keep_notice, forward_to, relaying or relayed, spawn.rs's send_message interrupt path, wait_session, observe or the PTY kill and interrupt, dispatch.rs's interrupt_session, kill_session or withdraw_session_relays, sessions' interrupt_marking/kill_marking/SessionActors::cut, service.rs's send_first_turn/continue_first_turn or followup.rs, or the forwarder's Control::Cut, ActorState::cut, author_for, opens_turn, open_unprompted_turn, Unopened, close_turn or announce_revision (closed_turn). Also use whenever a spawner never hears a child's turn end, hears one twice, hears one it already got from wait_agent or prompt_and_wait, hears both "exited before its ask was answered" and "finished its turn" for one kill, or a relayed question stays open after the child's ask is gone.
 ---
 
 # Verify child notices
 
 Two TLA+ models, each checked by TLC over every interleaving of its steps, up
-to the bounds in its `.cfg`. Both stop where a notice is handed to
-`notify_spawner_guarded` and its guard is checked at delivery. What happens to
-a Lead's held notice row after that is `LeadNotices.tla` in
+to the bounds in its `.cfg`. Both stop where a notice handed to
+`notify_spawner_guarded` passes its guard and is sent; `ChildTurnEnds` also lets
+that send fail. What happens to a Lead's held notice row after that is
+`LeadNotices.tla` in
 [`verify-native-chat`](../verify-native-chat/SKILL.md). These are separate
 specs, not an extension of `LeadNotices`, for two reasons. Their state (halt
 marks, waits, the worker's `children` map, relays) is disjoint from the held
@@ -23,7 +24,8 @@ instead of seconds.
   kill, interrupt and an interrupting message, and the actor marks the turn it
   cuts in the same step. It also models the spawner's waits (`awaiting`,
   `returned` with the last turn it handed, kept for the server's life), a broadcast lag with `resync`, a server restart,
-  and the `SessionIdle` guard at delivery.
+  the `SessionIdle` guard at delivery, and a send that fails, whose notice is
+  kept for the Lead's next launch.
 - `ChildRelays.tla` covers one session child that asks one question at a time,
   its spawner (a claude session, whose driver reports a question's
   `metadata.source`), and an ancestor. It models `notice_asks`, the waiter's
@@ -49,6 +51,7 @@ The configs:
 | `ChildTurnEnds-followup.cfg` | The waits config with a first-turn follow-up (`Followup = TRUE`). Every rule passes. |
 | `ChildTurnEnds-unheld.cfg` | The same with `OldFollowup = TRUE`, the code before finding 15 was fixed. A broken variant: `NoEarlyReport` fails. |
 | `ChildTurnEnds-unseen.cfg` | The main config with `OldSelf = TRUE`, the code before finding 16 was fixed. A broken variant: `NoStaleHalt` fails. |
+| `ChildTurnEnds-unsent.cfg` | The waits config with `OldClaim = TRUE`, the code before finding 17 was fixed. A broken variant: `NoStaleHalt` fails. |
 | `ChildTurnEnds-expiry.cfg` | The waits config with `OldExpiry = TRUE`, the code before finding 14 was fixed. A broken variant: `NoWaitedNotice` fails. |
 | `ChildTurnEnds-grace.cfg` | The same with `OldGrace = TRUE`, the code before finding 4 was fixed. A broken variant: `NoStaleHalt` fails. |
 | `ChildTurnEnds-old.cfg` | `Old = TRUE`, the code before findings 1–3 and 5 were fixed. A broken variant: it shows `NoCutNotice` and `NoStaleHalt` can fail. |
@@ -95,9 +98,9 @@ needs `setsid`, so it cannot target a Mac. To use the Mac, copy `.claude/skills/
 is installed through mise and pinned by checksum (set `TLA2TOOLS=/path/tla2tools.jar` to skip mise). Each rule runs
 with `TLC_WORKERS` threads (default a quarter of the cores, at least 2) and a `TLC_HEAP` heap (default `6g`). It prints
 `PASS`/`FAIL` per rule, compares the list with `expected.txt` and exits non-zero when they differ. TLC's deadlock
-check is on, so `Done` marks the real end states. The whole check took about 65 s with 16 workers on the Linux test host.
-`ChildTurnEnds-followup` has about 7.9 million distinct states, `-waits` 4.4 million, `-grace` 1.1 million,
-`ChildTurnEnds-old` 460,000, `ChildTurnEnds` 620,000, and `ChildRelays` 863,000, `-end` 1.2 million, `-old` 540,000, `-withdrawn` 1.45 million
+check is on, so `Done` marks the real end states. The whole check took about 95 s with 16 workers on the Linux test host.
+`ChildTurnEnds-followup` has about 18.5 million distinct states, `-waits` 11.1 million, `-unheld` 4.2 million, `-unsent` 2.2 million,
+`-grace` 1.4 million, `ChildTurnEnds` 1.5 million, `ChildTurnEnds-old` 580,000, and `ChildRelays` 863,000, `-end` 1.2 million, `-old` 540,000, `-withdrawn` 1.45 million
 and `-refused` 940,000 (the largest clean run of each config; a failing rule's run stops early). `OUT=dir` keeps the logs: each
 failing rule's TLC output is in `$OUT/<Model>.<Rule>/tlc.out`.
 
@@ -328,6 +331,23 @@ live run (`NoWaitedNotice` was added for it). All are fixed in the code. Finding
     actor reads as idle in between, so the spawner's cut in that gap waits
     (`Unopened`) and marks the turn the row opens. `agent_child_notices`
     shows the lost notice on the code before the fix.
+17. **A turn end whose send to the Lead failed was dropped as already heard.**
+    `deliver` claimed the notice (`NoticeGuard::claim`) before the send, and
+    on an error `keep_or_drop` asked the same guard, which found the notice's
+    own mark, so `keep_notice` never held it for the Lead's next launch. The
+    likeliest failure is a Lead relaunched for its new rules, a new sandbox
+    or a person's Restart before it takes the notice, when that relaunch
+    fails; a harness that exits between the idle look and the send fails it
+    too. TLC's shortest path on `-unsent`: a turn ends, its notice's send
+    begins, the send fails, and the notice is gone. Fixed: the turn is marked
+    told (`NoticeGuard::told`) only once its notice was sent or kept, and the
+    guard asked after a failure sees only what a wait handed over meanwhile.
+    Keeping it without asking again fails `NoWaitedNotice`: a wait may return
+    the child inside the send. Nothing else needs the earlier mark, as only
+    the same child's later notices read it, and each waits for its place in
+    the line. A terminal spawner still claims first: nothing is kept for one,
+    and a paste refused at its Enter leaves the text in the agent's input.
+    `agent_child_notices` shows the lost notice on the code before the fix.
 
 ## Does a change touch the verified code?
 
@@ -380,7 +400,10 @@ spawner (`session_spawner`'s `hearer`, through leads.rs `lead_heir`).
 | `Prune` | `ChildNotices::lock` (notices.rs:176)'s retain of `Told::spent`: a gone child (`child_gone` :184 on its end state or its `PtyAgentChanged` Exited, `keep_children` :191 in `resync`) with an empty line (`lines`) and no live wait |
 | `WorkerStep` | `spawn_worker` :545 → `on_event` :583: `Running`/`working: true` mark `working`. On `working: false`: `take_halt(closed_turn)` :274, then `notice_turn_end` :707 (skipped while `awaited` covers the closed turn) if the worker saw the turn running, the revision closed a turn, and it was not cut. End states run `drop_halt` :296, `child_gone` and `children.remove`. Each notice takes its place in the child's line (`line_up` :199) as it is raised |
 | `Lag` | `RecvError::Lagged` → `resync` :655 (keeps live sessions' entries, lets missed turn ends go, keeps `halted` until a later turn's close drops it) |
-| `Deliver` | wake.rs `Waiter::run` → `is_stale` :942 → `NoticeGuard::SessionIdle` (dropped while `awaited` covers its turn), then `deliver` :1229's `claimed` :1359 (`NoticeGuard::claim`, notices.rs:428 → `ChildNotices::tell_turn` :337, raising `Told::newest`) right before the send. Oldest first: each waits for the one before it (`Place::reached`, notices.rs:137, awaited at wake.rs:963) |
+| `SendStart` | wake.rs `Waiter::run` → `is_stale` → `NoticeGuard::SessionIdle` (dropped while `awaited` covers its turn), then `deliver`, which asks it again right before `SessionService::send`. Oldest first: each waits for the one before it (`Place::reached`, awaited in `run`). `OldClaim`: `deliver` claimed the turn here |
+| `SendOk` | `send` returned `Ok` → `Waiter::told` → `NoticeGuard::told` → `ChildNotices::tell_turn`, raising `Told::newest` |
+| `SendFail` | `send` (or `revive_with`'s `revive_spawner`) returned an error → `keep_or_drop`: `is_stale`, then `keep_notice` → `held::keep_for_relaunch`, then `told` |
+| `Relaunch` | held.rs `resend` on the Lead's next launch, or `recover_late_hold` when one is already live |
 | `Restart` | `HyprlayerRuntime::shutdown`, runtime/mod.rs:774 (tasks stopped, sessions killed); `ChildNotices` is memory |
 
 `ChildRelays.tla`:
@@ -427,8 +450,8 @@ beside the worker and is still one step in the model; it goes through the same
 
 - `ChildTurnEnds`: 3 turns, 1 cut (kill, interrupt or interrupting message, by
   the spawner or the Lead), 1 turn the child starts itself (none in the broken
-  variants but `-unseen`), 1 wait (`-waits`, `-grace`, `-expiry`; none in the main
-  config), 1 idle commit, 1 lag (dropping any prefix of the queue), 1 restart.
+  variants but `-unseen`), 1 wait (`-waits`, `-unsent`, `-grace`, `-expiry`; none in the main
+  config), 1 failed send (the main config, `-waits`, `-followup` and `-unsent`), 1 idle commit, 1 lag (dropping any prefix of the queue), 1 restart.
   `ChildRelays`: 2 asks, 1 halt, 1 tab close, 1 lag, 1 restart.
 - The spawner is modeled as obeying what it is told. It relays an ask only
   after reading its notice, never one it learned ended, never one for a
@@ -438,8 +461,11 @@ beside the worker and is still one step in the model; it goes through the same
 - Left out of both: PTY children's notices (`on_pty_signal`,
   `NoticeGuard::PtyIdle`, `PtyAsking`), PTY spawners and codex or opencode
   spawners (their drivers report no question source, so nothing is ever
-  withdrawn for them), and several children or spawners. Also: `send` failing
-  at delivery (`keep_notice`), agent control turned off, and Lead switches
+  withdrawn for them), and several children or spawners. Also: an ask's or a
+  settle's send failing at delivery, a spawner that is no Lead (`keep_notice`
+  keeps nothing for it, so a failed send loses its notice), a wait that begins
+  inside a send that lands (the spawner may then hear that turn from both),
+  agent control turned off, and Lead switches
   (`successor`, `forward_to`, `heard_by`, and `hearer`'s `lead_heir`, which
   names who hears a child of a Lead that no longer sits and whom `halting`
   takes for its spawner). `LeadNotices.tla` covers held rows.
@@ -493,10 +519,12 @@ action, re-run, and say what you changed.
      `halted' = IF ~Old /\ working THEN turn ELSE halted` in `HaltAct` (the
      Lead's cut marks too).
    - `ChildTurnEnds.NoStaleHalt` on `-waits`: `t \in pending` alone in
-     `Deliver` (notices in any order, so one newest mark drops an older
+     `SendStart` (notices in any order, so one newest mark drops an older
      queued one).
    - `ChildTurnEnds.NoWaitedNotice` on `-waits`: drop `pending = {}` from
-     `Prune` (the record goes while a notice is still queued).
+     `Prune` (the record goes while a notice is still queued), or `IF FALSE` in
+     place of `IF Awaited(sending)` in `SendFail` (a failed send's notice is kept
+     without asking the guard again).
    - `ChildRelays.AskNoticeOnce`: drop `ask \notin noticed` from `fresh` in
      `WorkerStep`.
    - `ChildRelays.NoticeOnce`: `relayed |-> rel` instead of `rel \ {a}` in
@@ -522,7 +550,7 @@ action, re-run, and say what you changed.
      branch (no watch), or `IF TRUE` in `Halt` (any caller forgets).
    The `-old` configs fail `NoCutNotice`, `NoStaleHalt` and
    `RelayClosesWithAsk` as they stand, `ChildTurnEnds-grace` fails
-   `NoStaleHalt`, `ChildTurnEnds-expiry` fails `NoWaitedNotice`, `ChildRelays-settle` fails `NoticeOnce` and
+   `NoStaleHalt`, `ChildTurnEnds-unsent` fails `NoStaleHalt`, `ChildTurnEnds-expiry` fails `NoWaitedNotice`, `ChildRelays-settle` fails `NoticeOnce` and
    `NoEarlyWithdraw`, and `ChildRelays-end` fails `EndNoticeOnce`. The
    `-old` and `-settle` configs fail `EndNoticeOnce` too, through their own
    faults: in `-old` the ancestor's halt forgot the relay (finding 7), so the

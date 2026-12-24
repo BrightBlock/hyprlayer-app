@@ -472,7 +472,7 @@ impl ChildNotices {
             .and_then(|told| told.reached(turn))
     }
 
-    fn tell_turn(&self, child: &str, hearer: &str, turn: ChildTurn) -> bool {
+    fn claim_turn(&self, child: &str, hearer: &str, turn: ChildTurn) -> bool {
         let mut waits = self.lock();
         let told = waits
             .entry((child.to_string(), hearer.to_string()))
@@ -482,6 +482,13 @@ impl ChildNotices {
         }
         told.tell(turn);
         true
+    }
+
+    fn tell_turn(&self, child: &str, hearer: &str, turn: ChildTurn) {
+        self.lock()
+            .entry((child.to_string(), hearer.to_string()))
+            .or_default()
+            .tell(turn);
     }
 }
 
@@ -563,23 +570,30 @@ impl NoticeGuard {
         }
     }
 
-    pub(crate) fn claim(&self, rt: &HyprlayerRuntime) -> bool {
+    fn turn_end(&self) -> Option<(&str, &str, ChildTurn)> {
         match self {
             NoticeGuard::PtyIdle {
                 terminal_id,
                 spawner_id,
                 turn,
-            } => rt
-                .child_notices
-                .tell_turn(terminal_id, spawner_id, ChildTurn::Count(*turn)),
+            } => Some((terminal_id, spawner_id, ChildTurn::Count(*turn))),
             NoticeGuard::SessionIdle {
                 session_id,
                 spawner_id,
                 turn,
-            } => rt
-                .child_notices
-                .tell_turn(session_id, spawner_id, ChildTurn::Opened(*turn)),
-            _ => true,
+            } => Some((session_id, spawner_id, ChildTurn::Opened(*turn))),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn claim(&self, rt: &HyprlayerRuntime) -> bool {
+        self.turn_end()
+            .is_none_or(|(child, hearer, turn)| rt.child_notices.claim_turn(child, hearer, turn))
+    }
+
+    pub(crate) fn told(&self, rt: &HyprlayerRuntime) {
+        if let Some((child, hearer, turn)) = self.turn_end() {
+            rt.child_notices.tell_turn(child, hearer, turn);
         }
     }
 

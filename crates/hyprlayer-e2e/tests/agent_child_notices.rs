@@ -9,6 +9,7 @@
 use std::time::Duration;
 
 use hyprlayer_core::models::{AgentControlLevel, PermissionMode, PtyAgentState};
+use hyprlayer_core::settings::GuardrailRule;
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_e2e::agent_stub::{
     McpDriver, PTY_CLAUDE, agent_env, env_var, install, launch_log, lines, set_engine, set_level,
@@ -47,7 +48,7 @@ async fn agent_child_notices() {
     })
     .await;
     let lead = start_lead(&mut j, &c, &ws).await;
-    let mut mcp = driver(&mut j, &sandbox, &lead).await;
+    let mut mcp = driver(&mut j, &sandbox, &lead, "$LEAD_TOKEN").await;
 
     j.step("the lead's agent hops are spent, so one more wake is refused");
     let mut spent = Vec::new();
@@ -247,7 +248,96 @@ async fn agent_child_notices() {
         refused,
         json!({ "refused": refused }),
     );
+
+    j.step("a turn end whose send fails, as the Lead can't relaunch for its new rules, waits for its next launch");
+    let seat = message_lead(&mut j, &c, &project, "E2E_LEAD").await;
+    j.alias(&seat, "$SEAT");
+    turns_done(&c, &seat, 1).await;
+    let mut seat_mcp = driver(&mut j, &sandbox, &seat, "$SEAT_TOKEN").await;
+    let spawned = parsed(
+        &seat_mcp
+            .call(
+                "spawn_agent",
+                json!({ "prompt": "E2E_KEPT", "title": "Kept", "harness": "claude", "workstream_id": ws }),
+            )
+            .await,
+    );
+    let kept = text(&spawned, "/sessionId");
+    j.alias(&kept, "$KEPT");
+    let ended = format!("Your agent \"Kept\" (session {kept}) finished its turn.");
+    let first = turns_with(&c, &seat, &ended, 1).await && turns_done(&c, &seat, 2).await;
+    control_for(&sandbox, &kept, "hold", "2");
+    message(&mut seat_mcp, &kept, "E2E_TURN_2").await;
+    let held =
+        eventually_async(|| async { !notices(&c, &kept, "E2E_TURN_2").await.is_empty() }).await;
+    update_settings(&mut j, &c, |s| {
+        let mut lead = s.agent_control.lead();
+        lead.rules.push(GuardrailRule {
+            id: "e2e".into(),
+            title: "E2E".into(),
+            text: "A rule the running Lead has not read.".into(),
+            enabled: true,
+        });
+        s.agent_control.lead = Some(lead);
+    })
+    .await;
+    set_claude_version(&mut j, &c, &sandbox, Some("2.1.280 (Claude Code)\n")).await;
+    goal_stub::control(&sandbox, "release", "");
+    let refused = eventually_async(|| async {
+        sandbox
+            .server_log()
+            .lines()
+            .any(|l| l.contains(&seat) && l.contains("failed to start"))
+    })
+    .await;
+    set_claude_version(&mut j, &c, &sandbox, None).await;
+    let unsent = notices(&c, &seat, &ended).await.len() == 1;
+    let same = message_lead(&mut j, &c, &project, "E2E_BACK").await == seat;
+    let told = turns_with(&c, &seat, &ended, 2).await;
+    let once = !arrives(&c, &seat, &ended, 3, QUIET).await;
+    j.guard(
+        "the Lead that takes the next message reads the turn end it missed, once",
+        first && held && refused && unsent && same && told && once,
+        json!({
+            "firstTurnEnd": first,
+            "held": held,
+            "relaunchFailed": refused,
+            "unsent": unsent,
+            "sameLead": same,
+            "told": told,
+            "once": once,
+        }),
+    );
     j.finish();
+}
+
+async fn message_lead(j: &mut Journey, c: &RpcClient, project: &str, text: &str) -> String {
+    let lead = j
+        .call(
+            c,
+            Request::MessageLead {
+                project_path: project.to_string(),
+                text: text.into(),
+            },
+        )
+        .await
+        .expect("message_lead");
+    lead.as_str().unwrap_or_default().to_string()
+}
+
+async fn set_claude_version(
+    j: &mut Journey,
+    c: &RpcClient,
+    sandbox: &Sandbox,
+    version: Option<&str>,
+) {
+    match version {
+        Some(version) => goal_stub::control(sandbox, "version", version),
+        None => goal_stub::clear(sandbox, "version"),
+    }
+    j.call(c, Request::RedetectBinaries {})
+        .await
+        .expect("redetect_binaries");
 }
 
 /// A one-second wake for the lead, `true` when it never lands.
@@ -377,13 +467,13 @@ async fn start_lead(j: &mut Journey, c: &RpcClient, ws: &str) -> String {
     session.id
 }
 
-async fn driver(j: &mut Journey, sandbox: &Sandbox, session_id: &str) -> McpDriver {
+async fn driver(j: &mut Journey, sandbox: &Sandbox, session_id: &str, token: &str) -> McpDriver {
     eventually(IO, || {
         !env_var(&agent_env(sandbox, session_id), "HYPRLAYER_AGENT_TOKEN").is_empty()
     })
     .await;
     let env = agent_env(sandbox, session_id);
-    j.alias(env_var(&env, "HYPRLAYER_AGENT_TOKEN"), "$LEAD_TOKEN");
+    j.alias(env_var(&env, "HYPRLAYER_AGENT_TOKEN"), token);
     let mut mcp = McpDriver::start(&env, false);
     mcp.initialize("2025-06-18").await;
     mcp
