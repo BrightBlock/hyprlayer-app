@@ -16,6 +16,8 @@ struct Fixture {
     registry: Registry,
     targets: Vec<(&'static str, String)>,
     terminal: Option<String>,
+    fallbacks: Vec<(&'static str, String)>,
+    appended: Option<String>,
     launched: PathBuf,
 }
 
@@ -55,6 +57,10 @@ fn xdg(sandbox: &Sandbox, launched: PathBuf) -> Fixture {
     let kitty = stub(&bin, "kitty", &launched);
     let firefox = stub(&bin, "firefox", &launched);
     let windsurf = stub(&bin, "windsurf", &launched);
+    let insiders = stub(&bin, "code-insiders", &launched);
+    let codium = stub(&bin, "codium", &launched);
+    let subl = stub(&bin, "subl", &launched);
+    let chromium = stub(&bin, "chromium", &launched);
     let zed = desktop_entry(
         &share,
         "dev.zed.Zed",
@@ -72,7 +78,10 @@ fn xdg(sandbox: &Sandbox, launched: PathBuf) -> Fixture {
     let terminal = desktop_entry(
         &share,
         "kitty",
-        &format!("Name=kitty\nExec={}\n", kitty.display()),
+        &format!(
+            "Name=kitty\nCategories=System;TerminalEmulator;\nExec={}\n",
+            kitty.display()
+        ),
     );
     let browser = desktop_entry(
         &share,
@@ -82,7 +91,33 @@ fn xdg(sandbox: &Sandbox, launched: PathBuf) -> Fixture {
     desktop_entry(
         &share,
         "com.google.Chrome",
-        "Name=Google Chrome\nNoDisplay=true\nExec=/bin/true %U\n",
+        "Name=Google Chrome\nExec=/opt/chrome-is-not-installed/chrome %U\n",
+    );
+    let insiders_entry = desktop_entry(
+        &share,
+        "code-insiders",
+        &format!("Name=Code - Insiders\nExec='{}'\n", insiders.display()),
+    );
+    desktop_entry(
+        &share,
+        "codium",
+        &format!(
+            "Name=VSCodium\nTryExec=codium-is-not-installed\nExec={} %F\n",
+            codium.display()
+        ),
+    );
+    desktop_entry(
+        &share,
+        "sublime_text",
+        "Name=Sublime Text\nExec=/opt/sublime_text/sublime_text %F\n",
+    );
+    let chromium_entry = desktop_entry(
+        &share,
+        "chromium",
+        &format!(
+            "Name=Chromium\nNoDisplay=true\nExec={}\n",
+            chromium.display()
+        ),
     );
     desktop_entry(
         &share,
@@ -106,8 +141,11 @@ fn xdg(sandbox: &Sandbox, launched: PathBuf) -> Fixture {
             ("vscode", path(vscode)),
             ("zed", path(zed)),
             ("firefox", path(browser)),
+            ("chromium", path(chromium_entry)),
         ],
         terminal: Some(path(terminal)),
+        fallbacks: vec![("vscodium", path(codium)), ("sublime", path(subl))],
+        appended: Some(path(insiders_entry)),
         launched,
     }
 }
@@ -133,6 +171,11 @@ fn macos(sandbox: &Sandbox, launched: PathBuf) -> Fixture {
     let vscode = bundle(&apps, "Visual Studio Code", Some("com.microsoft.VSCode"));
     let kitty = bundle(&apps, "kitty", Some("net.kovidgoyal.kitty"));
     let firefox = bundle(&apps, "Firefox", Some("org.mozilla.firefox"));
+    let chromium = bundle(
+        &apps,
+        "Chromium",
+        Some("io.ungoogled-software.ungoogled-chromium"),
+    );
     bundle(&apps, "Google Chrome", Some("com.example.chrome-fork"));
     bundle(&apps, "Cursor", None);
     bundle(&apps, "Windsurf", None);
@@ -142,8 +185,15 @@ fn macos(sandbox: &Sandbox, launched: PathBuf) -> Fixture {
             app_dirs: vec![apps],
             ..Registry::default()
         },
-        targets: vec![("vscode", vscode), ("zed", zed), ("firefox", firefox)],
+        targets: vec![
+            ("vscode", vscode),
+            ("zed", zed),
+            ("firefox", firefox),
+            ("chromium", chromium),
+        ],
         terminal: Some(kitty),
+        fallbacks: Vec::new(),
+        appended: None,
         launched,
     }
 }
@@ -186,6 +236,7 @@ fn windows(sandbox: &Sandbox, launched: PathBuf) -> Fixture {
     let zed = exe(apps.join(r"Zed\Zed.exe"));
     let firefox = exe(apps.join(r"Mozilla Firefox\firefox.exe"));
     let fork = exe(apps.join(r"Helium\Application\chrome.exe"));
+    let chromium = exe(apps.join(r"Chromium\Application\chrome.exe"));
     let at = |dir: &str| apps.join(dir).display().to_string();
     write_hive(
         &hive,
@@ -207,6 +258,16 @@ fn windows(sandbox: &Sandbox, launched: PathBuf) -> Fixture {
                 format!("\"{firefox}\""),
             ),
             (format!(r"{app_paths}\chrome.exe"), "", fork),
+            (
+                format!(r"{uninstall}\ChromiumFixture"),
+                "DisplayName",
+                "Chromium".into(),
+            ),
+            (
+                format!(r"{uninstall}\ChromiumFixture"),
+                "InstallLocation",
+                at(r"Chromium\Application"),
+            ),
             (
                 format!(r"{uninstall}\CursorFixture"),
                 "DisplayName",
@@ -230,8 +291,15 @@ fn windows(sandbox: &Sandbox, launched: PathBuf) -> Fixture {
             software_keys: vec![r"HIVE\Software".into()],
             ..Registry::default()
         },
-        targets: vec![("vscode", code), ("zed", zed), ("firefox", firefox)],
+        targets: vec![
+            ("vscode", code),
+            ("zed", zed),
+            ("firefox", firefox),
+            ("chromium", chromium),
+        ],
         terminal: None,
+        fallbacks: Vec::new(),
+        appended: None,
         launched,
     }
 }
@@ -436,6 +504,22 @@ fn gpui_open_in() {
         zed_ok && code_ok,
         json!({ "zed": verdict(zed_ok, zed_got), "vscode": verdict(code_ok, code_got) }),
     );
+    let missed: serde_json::Map<String, Value> = fixture
+        .fallbacks
+        .iter()
+        .filter(|(id, want)| opener(&listed, id) != Some(want.as_str()))
+        .map(|(id, _)| (id.to_string(), json!(opener(&listed, id))))
+        .chain(fixture.appended.iter().filter_map(|entry| {
+            let (ok, got) = opens(&fixture, entry, &project, false);
+            (!ok || opener(&listed, "vscode-insiders") != Some(entry.as_str()))
+                .then(|| ("vscode-insiders".to_string(), got))
+        }))
+        .collect();
+    j.guard(
+        "an entry with no field code gets the folder appended, and one whose TryExec or program is missing yields to PATH",
+        missed.is_empty(),
+        verdict(missed.is_empty(), missed.into()),
+    );
     let (term_ok, term_got) = match &fixture.terminal {
         Some(t) => opens(&fixture, t, &project, true),
         None => (true, Value::Null),
@@ -446,28 +530,36 @@ fn gpui_open_in() {
         verdict(term_ok, term_got),
     );
 
-    j.step("Settings' Browser card offers the registered browser");
+    j.step("Settings' Browser card offers the registered browsers");
     let (_, chorded) = shell.chord("nav.settings");
     let link = "quick-settings:link:all-settings";
     shell.wait(SETTLE, |d| painted(d, link));
     let opened = chorded && shell.click(link);
     let firefox = target(&fixture, "firefox").to_string();
+    let chromium = target(&fixture, "chromium").to_string();
+    let offers = |b: &[Value]| {
+        b.len() == 3
+            && [&firefox, &chromium]
+                .iter()
+                .all(|t| b.iter().any(|c| c["value"] == json!(t)))
+    };
     let (offered, d) = shell.wait(SETTLE, |d| {
         d["shell"]["settings"]["page"]["browsers"]
             .as_array()
-            .is_some_and(|b| b.iter().any(|c| c["value"] == json!(firefox)))
+            .is_some_and(|b| offers(b))
     });
     let choices = d["shell"]["settings"]["page"]["browsers"].clone();
     j.guard(
-        "Firefox is a choice whose value is its registered target, and the fork isn't",
-        opened && offered && choices.as_array().is_some_and(|c| c.len() == 2),
+        "Firefox and Chromium are choices whose values are their registered targets, and nothing else is",
+        opened && offered,
         choices,
     );
     let (url_ok, url_got) = opens(&fixture, &firefox, URL, false);
+    let (bare_ok, bare_got) = opens(&fixture, &chromium, URL, false);
     j.guard(
-        "a link opens in it with the URL as its argument",
-        url_ok,
-        verdict(url_ok, url_got),
+        "a link opens in each with the URL as its argument",
+        url_ok && bare_ok,
+        json!({ "firefox": verdict(url_ok, url_got), "chromium": verdict(bare_ok, bare_got) }),
     );
 
     shell.quit();

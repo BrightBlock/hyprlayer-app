@@ -9,7 +9,12 @@ pub fn system(home: Option<PathBuf>) -> Registry {
     let env_dirs = |var: &str| {
         std::env::var_os(var)
             .filter(|v| !v.is_empty())
-            .map(|v| std::env::split_paths(&v).collect::<Vec<_>>())
+            .map(|v| {
+                std::env::split_paths(&v)
+                    .filter(|dir| dir.is_absolute())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|dirs| !dirs.is_empty())
     };
     let data_home = env_dirs("XDG_DATA_HOME")
         .and_then(|dirs| dirs.into_iter().next())
@@ -56,18 +61,20 @@ pub fn find(index: &Index, app: &App) -> Option<Found> {
         .iter()
         .filter_map(|id| registered(registry, id))
         .collect();
-    // WHY: PATH is only for an app with no entry, so one the user hid stays hidden.
-    if entries.is_empty() {
-        return on_path(registry, app);
-    }
-    entries
-        .into_iter()
+    let usable = entries
+        .iter()
         .find(|(_, entry)| entry.usable(&registry.path))
         .map(|(path, entry)| Found {
             open_with: path.to_string_lossy().into_owned(),
             bundle: None,
             icon: entry.icon.as_deref().and_then(png_icon),
-        })
+        });
+    // WHY: Hidden=true is the user deleting the app, so PATH must not bring it back.
+    match usable {
+        Some(found) => Some(found),
+        None if entries.iter().any(|(_, entry)| entry.hidden) => None,
+        None => on_path(registry, app),
+    }
 }
 
 pub fn launch(open_with: &str, target: &str) -> Result<Command, String> {
@@ -83,7 +90,12 @@ pub fn launch(open_with: &str, target: &str) -> Result<Command, String> {
         .exec
         .as_deref()
         .ok_or_else(|| format!("{open_with} has no Exec"))?;
-    let args = expand(&split(exec), target, &entry, path);
+    let mut args = expand(&split(exec), target, &entry, path);
+    // WHY: with no %f/%u code the spec appends the target; a terminal opens in it as its cwd instead.
+    if !args.consumed && !entry.terminal {
+        args.words.push(target.to_string());
+    }
+    let args = args.words;
     let (program, rest) = args
         .split_first()
         .ok_or_else(|| format!("{open_with}'s Exec is empty"))?;
@@ -147,7 +159,7 @@ struct Entry {
     try_exec: Option<String>,
     icon: Option<String>,
     hidden: bool,
-    no_display: bool,
+    terminal: bool,
 }
 
 impl Entry {
@@ -172,7 +184,9 @@ impl Entry {
                     "TryExec" => entry.try_exec = Some(value),
                     "Icon" => entry.icon = Some(value),
                     "Hidden" => entry.hidden = value == "true",
-                    "NoDisplay" => entry.no_display = value == "true",
+                    "Categories" => {
+                        entry.terminal = value.split(';').any(|c| c == "TerminalEmulator")
+                    }
                     _ => {}
                 }
                 entry
@@ -182,8 +196,11 @@ impl Entry {
     fn usable(&self, path: &[PathBuf]) -> bool {
         self.application
             && !self.hidden
-            && !self.no_display
-            && self.exec.is_some()
+            && self
+                .exec
+                .as_deref()
+                .and_then(|exec| split(exec).into_iter().next())
+                .is_some_and(|(exe, _)| program(path, &exe).is_some())
             && self
                 .try_exec
                 .as_deref()
@@ -210,60 +227,84 @@ fn unescape(value: &str) -> String {
     out
 }
 
-fn split(exec: &str) -> Vec<String> {
+struct Words {
+    words: Vec<String>,
+    consumed: bool,
+}
+
+fn split(exec: &str) -> Vec<(String, bool)> {
     let mut words = Vec::new();
-    let mut word: Option<String> = None;
-    let mut quoted = false;
+    let mut word: Option<(String, bool)> = None;
+    let mut quote: Option<char> = None;
     let mut chars = exec.chars();
     while let Some(c) = chars.next() {
-        match c {
-            '"' => {
-                quoted = !quoted;
-                word.get_or_insert_with(String::new);
+        match (c, quote) {
+            ('"' | '\'', None) => {
+                quote = Some(c);
+                word.get_or_insert_with(Default::default).1 = true;
             }
-            '\\' if quoted => {
+            (c, Some(q)) if c == q => quote = None,
+            ('\\', Some('"')) => {
                 if let Some(next) = chars.next() {
-                    word.get_or_insert_with(String::new).push(next);
+                    word.get_or_insert_with(Default::default).0.push(next);
                 }
             }
-            c if c.is_whitespace() && !quoted => words.extend(word.take()),
-            c => word.get_or_insert_with(String::new).push(c),
+            (c, None) if c.is_whitespace() => words.extend(word.take()),
+            (c, _) => word.get_or_insert_with(Default::default).0.push(c),
         }
     }
     words.extend(word);
     words
 }
 
-fn expand(words: &[String], target: &str, entry: &Entry, path: &Path) -> Vec<String> {
-    words
-        .iter()
-        .flat_map(|word| match word.as_str() {
-            "%i" => entry
-                .icon
-                .iter()
-                .flat_map(|icon| ["--icon".to_string(), icon.clone()])
-                .collect(),
-            "%d" | "%D" | "%n" | "%N" | "%v" | "%m" => Vec::new(),
-            _ => vec![inline(word, target, entry, path)],
-        })
-        .collect()
+fn expand(words: &[(String, bool)], target: &str, entry: &Entry, path: &Path) -> Words {
+    words.iter().fold(
+        Words {
+            words: Vec::new(),
+            consumed: false,
+        },
+        |mut out, (word, quoted)| {
+            match word.as_str() {
+                "%i" if !quoted => out.words.extend(
+                    entry
+                        .icon
+                        .iter()
+                        .flat_map(|icon| ["--icon".to_string(), icon.clone()]),
+                ),
+                "%d" | "%D" | "%n" | "%N" | "%v" | "%m" if !quoted => {}
+                _ => {
+                    let (word, consumed) = inline(word, *quoted, target, entry, path);
+                    out.consumed |= consumed;
+                    out.words.push(word);
+                }
+            }
+            out
+        },
+    )
 }
 
-fn inline(word: &str, target: &str, entry: &Entry, path: &Path) -> String {
+// WHY: a field code inside quotes is invalid per the spec, and substituting it would splice the
+// target into a shell string, so it is dropped and the target appended as its own argument.
+fn inline(word: &str, quoted: bool, target: &str, entry: &Entry, path: &Path) -> (String, bool) {
     let mut out = String::with_capacity(word.len());
+    let mut consumed = false;
     let mut chars = word.chars();
     while let Some(c) = chars.next() {
         if c != '%' {
             out.push(c);
             continue;
         }
-        match chars.next() {
-            Some('%') => out.push('%'),
-            Some('f' | 'F' | 'u' | 'U') => out.push_str(target),
-            Some('c') => out.push_str(entry.name.as_deref().unwrap_or_default()),
-            Some('k') => out.push_str(&path.to_string_lossy()),
+        match (chars.next(), quoted) {
+            (Some('%'), _) => out.push('%'),
+            (_, true) => {}
+            (Some('f' | 'F' | 'u' | 'U'), false) => {
+                out.push_str(target);
+                consumed = true;
+            }
+            (Some('c'), false) => out.push_str(entry.name.as_deref().unwrap_or_default()),
+            (Some('k'), false) => out.push_str(&path.to_string_lossy()),
             _ => {}
         }
     }
-    out
+    (out, consumed)
 }

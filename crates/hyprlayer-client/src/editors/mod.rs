@@ -363,7 +363,10 @@ const APPS: &[App] = &[
         id: "chromium",
         name: "Chromium",
         kind: EditorKind::Browser,
-        bundle_ids: &["org.chromium.Chromium"],
+        bundle_ids: &[
+            "org.chromium.Chromium",
+            "io.ungoogled-software.ungoogled-chromium",
+        ],
         macos_app: "Chromium",
         desktop_ids: &[
             "chromium",

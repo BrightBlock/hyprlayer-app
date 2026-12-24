@@ -46,6 +46,11 @@
         },
         {
           "evidence": "as registered",
+          "guard": "an entry with no field code gets the folder appended, and one whose TryExec or program is missing yields to PATH",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
           "guard": "a terminal opens in the project folder rather than running it",
           "ok": true
         }
@@ -63,18 +68,25 @@
             {
               "label": "Firefox",
               "value": "$FIREFOX"
+            },
+            {
+              "label": "Chromium",
+              "value": "$CHROMIUM"
             }
           ],
-          "guard": "Firefox is a choice whose value is its registered target, and the fork isn't",
+          "guard": "Firefox and Chromium are choices whose values are their registered targets, and nothing else is",
           "ok": true
         },
         {
-          "evidence": "as registered",
-          "guard": "a link opens in it with the URL as its argument",
+          "evidence": {
+            "chromium": "as registered",
+            "firefox": "as registered"
+          },
+          "guard": "a link opens in each with the URL as its argument",
           "ok": true
         }
       ],
-      "step": "Settings' Browser card offers the registered browser"
+      "step": "Settings' Browser card offers the registered browsers"
     }
   ]
 }

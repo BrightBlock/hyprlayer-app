@@ -149,8 +149,13 @@ fn uninstalled(index: &Index, app: &App) -> Option<PathBuf> {
                         .icon
                         .as_deref()
                         .map(clean)
-                        .filter(|icon| file_name_is(icon, exe));
-                    let from_location = installed.location.as_deref().map(|l| clean(l).join(exe));
+                        .filter(|icon| icon.is_absolute() && file_name_is(icon, exe));
+                    let from_location = installed
+                        .location
+                        .as_deref()
+                        .map(clean)
+                        .filter(|location| location.is_absolute())
+                        .map(|location| location.join(exe));
                     from_icon
                         .into_iter()
                         .chain(from_location)
