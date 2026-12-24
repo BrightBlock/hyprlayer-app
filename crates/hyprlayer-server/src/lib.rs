@@ -823,6 +823,7 @@ where
             version: Some(VERSION.to_string()),
             features: Features::ALL.names(),
             stream_window: Some(STREAM_WINDOW),
+            os: Some(std::env::consts::OS.to_string()),
         })
         .await?;
     match reader.next_control().await? {
