@@ -113,7 +113,7 @@
               "copy-path"
             ]
           },
-          "guard": "Zed and VS Code are listed for a destination with a port",
+          "guard": "Zed and VS Code are listed for a destination with a port that only Host * covers",
           "ok": true
         },
         {
@@ -132,6 +132,79 @@
         }
       ],
       "step": "a destination with a port"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "VS Code, which would drop the port, is left out for a host with its own block",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the port (named)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "VS Code is left out when Host * sets the HostName",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the port (renamed)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "vscode",
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "VS Code stays when the block's port is the destination's",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the port (same-port)",
+          "ok": true
+        }
+      ],
+      "step": "a destination with a port that the ssh config also names"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "only Zed is listed",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "error": "VS Code can't open dev@fd00::7:2222"
+          },
+          "guard": "VS Code isn't launched at one with a port either",
+          "ok": true
+        }
+      ],
+      "step": "an IPv6 host"
     },
     {
       "guards": [

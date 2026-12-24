@@ -4,7 +4,7 @@ use std::path::PathBuf;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "-G") {
-        std::process::exit(255);
+        std::process::exit(resolve(&args));
     }
     let script = args.last().map(|a| decode(a)).unwrap_or_default();
     if script.contains("uname -sm") {
@@ -36,6 +36,22 @@ fn main() {
             _ = down => {}
         }
     });
+}
+
+fn resolve(args: &[String]) -> i32 {
+    std::env::current_exe()
+        .ok()
+        .map(|exe| exe.with_file_name("ssh_config"))
+        .and_then(|config| {
+            std::process::Command::new("ssh")
+                .arg("-F")
+                .arg(config)
+                .args(args)
+                .status()
+                .ok()
+        })
+        .and_then(|status| status.code())
+        .unwrap_or(255)
 }
 
 fn decode(command: &str) -> String {

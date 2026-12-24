@@ -258,6 +258,53 @@ impl Ssh {
         Some(path)
     }
 
+    // WHY: Remote-SSH drops the port it is given when the ssh config sets a HostName, and only
+    // `-v` says a block applied when that HostName is the name itself.
+    pub(crate) async fn config_keeps_port(
+        &self,
+        user: Option<&str>,
+        host: &str,
+        port: u16,
+    ) -> bool {
+        let destination = user.map_or_else(|| host.to_string(), |user| format!("{user}@{host}"));
+        let Some(output) = self.dump_config(&["-v"], &destination).await else {
+            return false;
+        };
+        let (config, log) = (
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        let value = |name: &str| {
+            config
+                .lines()
+                .filter_map(|line| line.split_once(' '))
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.trim())
+        };
+        let same_port = value("port").and_then(|p| p.parse().ok()) == Some(port);
+        let same_host = value("hostname").is_some_and(|name| name.eq_ignore_ascii_case(host));
+        let named = log
+            .lines()
+            .filter_map(|line| line.split_once(": Applying options for "))
+            .any(|(_, pattern)| pattern.trim() != "*");
+        same_port || (same_host && !named)
+    }
+
+    async fn dump_config(&self, flags: &[&str], destination: &str) -> Option<std::process::Output> {
+        let mut cmd = tokio::process::Command::new(&self.shared.program);
+        hide_console(&mut cmd);
+        cmd.args(flags)
+            .arg("-G")
+            .arg(destination)
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        tokio::time::timeout(RESOLVE_TIMEOUT, cmd.output())
+            .await
+            .ok()?
+            .ok()
+            .filter(|output| output.status.success())
+    }
+
     /// `ssh -G`: the config as ssh will apply it, without connecting.
     async fn resolve(&self, host: &Host) -> Option<Resolved> {
         // User-initiated runs (Test, Sign in) bypass the cache so ~/.ssh/config edits apply right
@@ -274,19 +321,7 @@ impl Ssh {
         {
             return Some(cached);
         }
-        let mut cmd = tokio::process::Command::new(&self.shared.program);
-        hide_console(&mut cmd);
-        cmd.arg("-G")
-            .arg(&host.destination)
-            .stdin(Stdio::null())
-            .kill_on_drop(true);
-        let output = tokio::time::timeout(RESOLVE_TIMEOUT, cmd.output())
-            .await
-            .ok()?
-            .ok()?;
-        if !output.status.success() {
-            return None;
-        }
+        let output = self.dump_config(&[], &host.destination).await?;
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
         let set = |name: &str| {
             text.lines().any(|line| {

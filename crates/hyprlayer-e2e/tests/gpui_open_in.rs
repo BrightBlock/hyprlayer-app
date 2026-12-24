@@ -573,6 +573,7 @@ fn gpui_open_in() {
 
 const HOST: &str = "dev@buildbox.test";
 const PORTED: &str = "ssh://dev@buildbox.test:2222";
+const ANY_HOST: &str = "Host *\n  ServerAliveInterval 30\n";
 
 struct Remote {
     registry: Registry,
@@ -746,7 +747,7 @@ fn lookup<'a>(pairs: &'a [(&'static str, String)], id: &str) -> &'a str {
 }
 
 // WHY: one copy per desktop, since rewriting a binary a live relay still runs breaks its signature on macOS.
-fn relay_ssh(sandbox: &Sandbox, name: &str) -> SshSetup {
+fn relay_ssh(sandbox: &Sandbox, name: &str, config: &str) -> SshSetup {
     let dir = sandbox.root.join("relay-ssh").join(name);
     std::fs::create_dir_all(&dir).expect("make the relay dir");
     let source = PathBuf::from(env!("CARGO_BIN_EXE_relay_ssh"));
@@ -756,6 +757,7 @@ fn relay_ssh(sandbox: &Sandbox, name: &str) -> SshSetup {
         &dir.join("relay-socket"),
         &sandbox.socket().display().to_string(),
     );
+    write(&dir.join("ssh_config"), config);
     SshSetup {
         program,
         askpass: None,
@@ -820,9 +822,10 @@ fn remote_shell(
     remote: &Remote,
     name: &str,
     destination: &str,
+    config: &str,
 ) -> Shell {
     let registry = remote.registry.clone();
-    let ssh = relay_ssh(sandbox, name);
+    let ssh = relay_ssh(sandbox, name, config);
     Shell::open_as(io, sandbox, name, |c| Config {
         target: Target::Remote(Host {
             destination: destination.into(),
@@ -860,7 +863,7 @@ fn gpui_open_in_remote() {
     let url = |dest: &str| format!("ssh://{dest}{}", percent_path(&project));
 
     j.step("on a remote host, Open in lists only the detected editors that open SSH remotes");
-    let mut shell = remote_shell(&io, &sandbox, &remote, "remote", HOST);
+    let mut shell = remote_shell(&io, &sandbox, &remote, "remote", HOST, ANY_HOST);
     let shown = wait_for_project(&mut shell, &project);
     let (_, d) = shell.wait(SETTLE, |d| opener(&items(d), "vscode").is_some());
     let listed = items(&d);
@@ -961,12 +964,12 @@ fn gpui_open_in_remote() {
     );
 
     j.step("a destination with a port");
-    let mut shell = remote_shell(&io, &sandbox, &remote, "ported", PORTED);
+    let mut shell = remote_shell(&io, &sandbox, &remote, "ported", PORTED, ANY_HOST);
     let shown = wait_for_project(&mut shell, &project);
     let (_, d) = shell.wait(SETTLE, |d| opener(&items(d), "vscode").is_some());
     let listed = items(&d);
     j.guard(
-        "Zed and VS Code are listed for a destination with a port",
+        "Zed and VS Code are listed for a destination with a port that only Host * covers",
         shown && keys(&listed) == ["vscode", "zed", "copy-path"],
         json!({ "keys": keys(&listed) }),
     );
@@ -987,8 +990,78 @@ fn gpui_open_in_remote() {
     );
     shell.quit();
 
+    j.step("a destination with a port that the ssh config also names");
+    for (name, config, ids, guard) in [
+        (
+            "named",
+            "Host buildbox.test\n  HostName buildbox.test\n",
+            &["zed", "copy-path"][..],
+            "VS Code, which would drop the port, is left out for a host with its own block",
+        ),
+        (
+            "renamed",
+            "Host *\n  HostName gateway.test\n",
+            &["zed", "copy-path"][..],
+            "VS Code is left out when Host * sets the HostName",
+        ),
+        (
+            "same-port",
+            "Host buildbox.test\n  HostName buildbox.test\n  Port 2222\n",
+            &["vscode", "zed", "copy-path"][..],
+            "VS Code stays when the block's port is the destination's",
+        ),
+    ] {
+        let mut shell = remote_shell(&io, &sandbox, &remote, name, PORTED, config);
+        let shown = wait_for_project(&mut shell, &project);
+        let (_, d) = shell.wait(SETTLE, |d| opener(&items(d), "zed").is_some());
+        let listed = items(&d);
+        j.guard(
+            guard,
+            shown && keys(&listed) == ids,
+            json!({ "keys": keys(&listed) }),
+        );
+        let zed = choose(&mut shell, "zed");
+        let zed_ok = zed["args"] == json!([url("dev@buildbox.test:2222")]);
+        j.guard(
+            &format!("Zed keeps the port ({name})"),
+            zed_ok,
+            verdict(zed_ok, zed),
+        );
+        shell.quit();
+    }
+
+    j.step("an IPv6 host");
+    let mut shell = remote_shell(&io, &sandbox, &remote, "ipv6", "dev@fd00::7", ANY_HOST);
+    let shown = wait_for_project(&mut shell, &project);
+    let (_, d) = shell.wait(SETTLE, |d| opener(&items(d), "zed").is_some());
+    let listed = items(&d);
+    j.guard(
+        "only Zed is listed",
+        shown && keys(&listed) == ["zed", "copy-path"],
+        json!({ "keys": keys(&listed) }),
+    );
+    shell.quit();
+    let v6 = SshDestination::parse("ssh://dev@[fd00::7]:2222").expect("a destination");
+    let refused = argv(launch_remote(
+        &editor(&remote, "vscode", "VS Code"),
+        &v6,
+        spaced,
+    ));
+    j.guard(
+        "VS Code isn't launched at one with a port either",
+        refused["error"].is_string(),
+        refused,
+    );
+
     j.step("a destination ssh would read as an option");
-    let mut shell = remote_shell(&io, &sandbox, &remote, "option", "-oProxyCommand=true");
+    let mut shell = remote_shell(
+        &io,
+        &sandbox,
+        &remote,
+        "option",
+        "-oProxyCommand=true",
+        ANY_HOST,
+    );
     let shown = wait_for_project(&mut shell, &project);
     let (_, d) = shell.wait(SETTLE, |d| d["shell"]["openIn"]["tooltip"].is_string());
     let listed = items(&d);

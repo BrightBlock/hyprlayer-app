@@ -3,6 +3,8 @@ use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
+use crate::ssh::Ssh;
+
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
 mod platform;
@@ -475,8 +477,22 @@ pub fn detect_remote(registry: &Registry) -> Vec<EditorTarget> {
     )
 }
 
-pub fn opens_ssh(id: &str) -> bool {
-    app(id).is_some_and(|app| !matches!(app.remote, Remote::None))
+pub async fn reaching(
+    found: Vec<EditorTarget>,
+    destination: &SshDestination,
+    ssh: &Ssh,
+) -> Vec<EditorTarget> {
+    let by_flag = destination.opens_by_flag(ssh).await;
+    found
+        .into_iter()
+        .filter(|target| {
+            app(&target.id).is_some_and(|app| match app.remote {
+                Remote::None => false,
+                Remote::Url => true,
+                Remote::Flag { .. } => by_flag,
+            })
+        })
+        .collect()
 }
 
 pub fn launch_remote(
@@ -498,7 +514,10 @@ pub fn launch_remote(
         Remote::Url => vec![destination.url(path)],
         Remote::Flag { .. } => vec![
             "--remote".to_string(),
-            format!("ssh-remote+{}", destination.authority()),
+            format!(
+                "ssh-remote+{}",
+                destination.authority().ok_or_else(unsupported)?
+            ),
             path.to_string(),
         ],
     };
@@ -570,18 +589,20 @@ impl SshDestination {
         format!("ssh://{user}{host}{port}{slash}{}", percent(path, b"/"))
     }
 
-    // WHY: Remote-SSH parses `[user@]host[:port]`, with an IPv6 host bracketed before a port.
-    fn authority(&self) -> String {
-        let user = self
-            .user
-            .as_ref()
-            .map(|u| format!("{u}@"))
-            .unwrap_or_default();
-        match (self.port, self.host.contains(':')) {
-            (Some(port), true) => format!("{user}[{}]:{port}", self.host),
-            (Some(port), false) => format!("{user}{}:{port}", self.host),
-            (None, _) => format!("{user}{}", self.host),
-        }
+    // WHY: Remote-SSH parses `[user@]host[:port]`; an IPv6 host is untested there, so it is refused.
+    fn authority(&self) -> Option<String> {
+        (!self.host.contains(':')).then(|| self.display())
+    }
+
+    async fn opens_by_flag(&self, ssh: &Ssh) -> bool {
+        self.authority().is_some()
+            && match self.port {
+                Some(port) => {
+                    ssh.config_keeps_port(self.user.as_deref(), &self.host, port)
+                        .await
+                }
+                None => true,
+            }
     }
 }
 

@@ -230,23 +230,27 @@ impl OpenIn {
             Target::Remote(host) => SshDestination::parse(&host.destination),
             _ => None,
         };
-        let on_host = host.clone();
-        let reaches = move |t: &EditorTarget| on_host.is_some() && editors::opens_ssh(&t.id);
-        let source = &connection.config().editors;
-        let (apps, detect) = match (source, remote) {
+        let (apps, detect) = match (&connection.config().editors, remote) {
             (Editors::Fixed(list), false) => (list.clone(), None),
-            (Editors::Fixed(list), true) => {
-                (list.iter().filter(|t| reaches(t)).cloned().collect(), None)
-            }
-            (Editors::Detect(_), true) if host.is_none() => (Vec::new(), None),
-            (Editors::Detect(registry), _) => {
-                let registry = registry.clone();
+            (_, true) if host.is_none() => (Vec::new(), None),
+            (source, _) => {
+                let source = source.clone();
+                let on_host = host.clone().map(|host| (host, connection.ssh().clone()));
                 let found = io.spawn(async move {
-                    tokio::task::spawn_blocking(move || match remote {
-                        true => editors::detect_remote(&registry),
-                        false => editors::detect(&registry),
+                    let found = match source {
+                        Editors::Fixed(list) => list,
+                        Editors::Detect(registry) => {
+                            tokio::task::spawn_blocking(move || match remote {
+                                true => editors::detect_remote(&registry),
+                                false => editors::detect(&registry),
+                            })
+                            .await?
+                        }
+                    };
+                    Ok::<_, tokio::task::JoinError>(match on_host {
+                        Some((host, ssh)) => editors::reaching(found, &host, &ssh).await,
+                        None => found,
                     })
-                    .await
                 });
                 let task = cx.spawn(async move |this, cx| {
                     let Ok(Ok(found)) = found.await else {
@@ -254,11 +258,7 @@ impl OpenIn {
                         return;
                     };
                     let _ = this.update(cx, |this, cx| {
-                        this.apps = found
-                            .into_iter()
-                            .filter(|t| !remote || reaches(t))
-                            .map(Opener::new)
-                            .collect();
+                        this.apps = found.into_iter().map(Opener::new).collect();
                         // Settings' pickers observe it too.
                         cx.notify();
                     });
