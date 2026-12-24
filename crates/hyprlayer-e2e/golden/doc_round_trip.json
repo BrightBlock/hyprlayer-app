@@ -682,9 +682,15 @@
             "dotted": true,
             "dotted-parent": true,
             "drive-relative": true,
+            "mixed-globalroot": true,
+            "mixed-unc-lower": true,
             "mixed-verbatim": true,
+            "mixed-volume": true,
             "nt-prefix": true,
+            "slash-globalroot": true,
+            "slash-unc-lower": true,
             "slash-verbatim": true,
+            "slash-volume": true,
             "twins": true,
             "under-dots": true,
             "verbatim": true
@@ -711,6 +717,20 @@
         },
         {
           "evidence": {
+            "mixed-globalroot": {
+              "ownContent": true,
+              "saved": true,
+              "savedInOwnRecord": true,
+              "savedToOwnFile": true,
+              "siblingKept": true
+            },
+            "mixed-unc-lower": {
+              "ownContent": true,
+              "saved": true,
+              "savedInOwnRecord": true,
+              "savedToOwnFile": true,
+              "siblingKept": true
+            },
             "mixed-verbatim": {
               "ownContent": true,
               "saved": true,
@@ -718,7 +738,35 @@
               "savedToOwnFile": true,
               "siblingKept": true
             },
+            "mixed-volume": {
+              "ownContent": true,
+              "saved": true,
+              "savedInOwnRecord": true,
+              "savedToOwnFile": true,
+              "siblingKept": true
+            },
+            "slash-globalroot": {
+              "ownContent": true,
+              "saved": true,
+              "savedInOwnRecord": true,
+              "savedToOwnFile": true,
+              "siblingKept": true
+            },
+            "slash-unc-lower": {
+              "ownContent": true,
+              "saved": true,
+              "savedInOwnRecord": true,
+              "savedToOwnFile": true,
+              "siblingKept": true
+            },
             "slash-verbatim": {
+              "ownContent": true,
+              "saved": true,
+              "savedInOwnRecord": true,
+              "savedToOwnFile": true,
+              "siblingKept": true
+            },
+            "slash-volume": {
               "ownContent": true,
               "saved": true,
               "savedInOwnRecord": true,
