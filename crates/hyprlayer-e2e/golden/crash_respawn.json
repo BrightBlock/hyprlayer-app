@@ -1,0 +1,58 @@
+{
+  "scenario": "crash_respawn",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "ioerr1546": 0,
+            "opened": 20,
+            "rounds": 20
+          },
+          "guard": "every database open inside the crashed server's exit window succeeds",
+          "ok": true
+        }
+      ],
+      "step": "opening the database inside a crashed server's exit window succeeds"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "connected": true,
+            "markedFailed": false
+          },
+          "guard": "the respawned server starts normally and the swap record stays unfailed",
+          "ok": true
+        }
+      ],
+      "step": "supervisor respawn while a crashed server's -shm mapping is still exiting connects without marking the version failed"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "markedFailed": true,
+            "rolledBack": true
+          },
+          "guard": "the bad version is marked failed and the kept server serves instead",
+          "ok": true
+        }
+      ],
+      "step": "a genuinely bad server version is still marked failed and rolls back to the kept server"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "error": true,
+            "failedFast": true
+          },
+          "guard": "a corrupt database fails at once",
+          "ok": true
+        }
+      ],
+      "step": "any other database error fails immediately without waiting"
+    }
+  ]
+}

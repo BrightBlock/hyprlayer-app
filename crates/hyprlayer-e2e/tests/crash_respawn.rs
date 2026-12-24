@@ -1,0 +1,529 @@
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use hyprlayer_client::kept_server;
+use hyprlayer_client::supervisor::{self, Outcome};
+use hyprlayer_client::swap_record::SwapRecord;
+use hyprlayer_core::store::Db;
+use hyprlayer_core::{Harness, SessionEvent, Stage};
+use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::{Journey, Request, Sandbox, json, server_binary, text};
+use hyprlayer_server::client::{EventStream, RpcClient};
+use hyprlayer_server::streams::StreamStartOpts;
+use tokio::process::{Child, Command};
+
+const ROUNDS: usize = 20;
+const TARGET_VERSION: &str = "99.0.0";
+const BAD_VERSION: &str = "99.0.1";
+const REPLACED_VERSION: &str = "0.1.0";
+const STARTUP: Duration = Duration::from_secs(60);
+const SHUTDOWN: Duration = Duration::from_secs(30);
+const IO: Duration = Duration::from_secs(20);
+const FAST_DB_FAILURE: Duration = Duration::from_millis(500);
+
+const FAKE_CLAUDE: &str = r#"#!/bin/sh
+sid=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --session-id|--resume) sid="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[]}\n' "$sid"
+turn=0
+while IFS= read -r line; do
+  case "$line" in *'"type":"user"'*) ;; *) continue ;; esac
+  turn=$((turn + 1))
+  case "$line" in
+    *ASK_PERMISSION*)
+      printf '{"type":"control_request","request_id":"req-%s","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"echo hi"}}}\n' "$turn"
+      IFS= read -r _ || break
+      ;;
+  esac
+  printf '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"%s","num_turns":%s,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}\n' "$sid" "$turn"
+done
+"#;
+
+struct Victim {
+    child: Child,
+    stderr: PathBuf,
+}
+
+impl Victim {
+    async fn start(sandbox: &Sandbox, log: &str) -> (Self, Arc<RpcClient>) {
+        let stderr = sandbox.logs.join(format!("{log}.log"));
+        let mut command = Command::new(server_binary());
+        command
+            .arg("serve")
+            .env_clear()
+            .envs(sandbox.server_env())
+            .current_dir(&sandbox.cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&stderr).expect("create the victim stderr log"))
+            .kill_on_drop(true);
+        let child = command.spawn().expect("spawn the victim server");
+        let mut victim = Self { child, stderr };
+        let socket = sandbox.socket();
+        let started = Instant::now();
+        let client = loop {
+            if let Some(status) = victim.child.try_wait().expect("poll the victim server") {
+                let tail = std::fs::read_to_string(&victim.stderr).unwrap_or_default();
+                panic!("victim server exited before listening ({status}): {tail}");
+            }
+            if let Ok(client) = RpcClient::connect_socket(&socket).await {
+                break client;
+            }
+            assert!(
+                started.elapsed() < STARTUP,
+                "victim server did not listen on {} within {STARTUP:?}",
+                socket.display()
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        };
+        (victim, client)
+    }
+
+    // WHY: initiates termination without waiting for exit so the next open races the Windows exit window.
+    fn start_crash(&mut self) {
+        let _ = self.child.start_kill();
+    }
+
+    async fn reap(mut self) {
+        let _ = tokio::time::timeout(SHUTDOWN, self.child.wait()).await;
+    }
+}
+
+impl Drop for Victim {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.start_kill();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
+
+// windows: POSIX ftruncate succeeds on mapped files; only Win32 SetEndOfFile rejects a user-mapped section view on -shm.
+#[cfg(windows)]
+mod shm_map {
+    use std::ffi::c_void;
+    use std::fs::OpenOptions;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::Path;
+    use std::time::Duration;
+
+    const PAGE_READONLY: u32 = 0x02;
+    const FILE_MAP_READ: u32 = 0x0004;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateFileMappingW(
+            hfile: *mut c_void,
+            attrs: *const c_void,
+            protect: u32,
+            max_high: u32,
+            max_low: u32,
+            name: *const u16,
+        ) -> *mut c_void;
+        fn MapViewOfFile(
+            hmap: *mut c_void,
+            access: u32,
+            off_high: u32,
+            off_low: u32,
+            bytes: usize,
+        ) -> *mut c_void;
+        fn UnmapViewOfFile(base: *const c_void) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    pub struct MappedShm {
+        _file: std::fs::File,
+        mapping: *mut c_void,
+        view: *mut c_void,
+    }
+
+    // SAFETY: `MappedShm` owns unique OS handles released once in `Drop`.
+    unsafe impl Send for MappedShm {}
+
+    impl MappedShm {
+        pub fn open(shm_path: &Path) -> Self {
+            let file = OpenOptions::new()
+                .read(true)
+                .open(shm_path)
+                .expect("open -shm file to map");
+            // SAFETY: `file` stays open while `mapping` exists and the handle is checked for null.
+            let mapping = unsafe {
+                CreateFileMappingW(
+                    file.as_raw_handle(),
+                    std::ptr::null(),
+                    PAGE_READONLY,
+                    0,
+                    0,
+                    std::ptr::null(),
+                )
+            };
+            assert!(
+                !mapping.is_null(),
+                "CreateFileMappingW failed on {}",
+                shm_path.display()
+            );
+            // SAFETY: `mapping` is a valid non-null section handle created above.
+            let view = unsafe { MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0) };
+            assert!(
+                !view.is_null(),
+                "MapViewOfFile failed on {}",
+                shm_path.display()
+            );
+            Self {
+                _file: file,
+                mapping,
+                view,
+            }
+        }
+    }
+
+    impl Drop for MappedShm {
+        fn drop(&mut self) {
+            // SAFETY: `view` and `mapping` came from `MapViewOfFile`/`CreateFileMappingW` and are released once here.
+            unsafe {
+                UnmapViewOfFile(self.view);
+                CloseHandle(self.mapping);
+            }
+        }
+    }
+
+    pub fn hold_transient_view(shm_path: &Path, hold: Duration) -> std::thread::JoinHandle<()> {
+        let mapped = MappedShm::open(shm_path);
+        std::thread::spawn(move || {
+            std::thread::sleep(hold);
+            drop(mapped);
+        })
+    }
+}
+
+#[cfg(not(windows))]
+fn hold_transient_view(_shm_path: &Path, _hold: Duration) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(|| {})
+}
+
+#[cfg(windows)]
+fn hold_transient_view(shm_path: &Path, hold: Duration) -> std::thread::JoinHandle<()> {
+    shm_map::hold_transient_view(shm_path, hold)
+}
+
+fn sandbox_process_env(sandbox: &Sandbox) {
+    for dir in [
+        sandbox.home.join(".config"),
+        sandbox.home.join("AppData").join("Roaming"),
+        sandbox.home.join("AppData").join("Local"),
+    ] {
+        std::fs::create_dir_all(&dir).expect("create sandbox env dir");
+    }
+    let borrowed = [
+        ("HOME", sandbox.home.as_os_str()),
+        ("USERPROFILE", sandbox.home.as_os_str()),
+        ("GIT_CONFIG_NOSYSTEM", OsStr::new("1")),
+        ("HYPRLAYER_NO_AUTOSTART", OsStr::new("1")),
+    ];
+    let owned = [
+        ("XDG_CONFIG_HOME", sandbox.home.join(".config")),
+        ("XDG_RUNTIME_DIR", sandbox.root.join("run")),
+        ("APPDATA", sandbox.home.join("AppData").join("Roaming")),
+        ("LOCALAPPDATA", sandbox.home.join("AppData").join("Local")),
+        ("GIT_CONFIG_GLOBAL", sandbox.home.join(".gitconfig")),
+    ];
+    // SAFETY: nextest runs each scenario in its own process, and this runs before the Tokio runtime spawns any thread.
+    unsafe {
+        for (key, value) in borrowed {
+            std::env::set_var(key, value);
+        }
+        for (key, value) in &owned {
+            std::env::set_var(key, value);
+        }
+    }
+}
+
+async fn stop_client_server(sandbox: &Sandbox, client: Arc<RpcClient>) {
+    let socket = sandbox.socket();
+    client
+        .request_shutdown()
+        .await
+        .expect("request respawned server shutdown");
+    drop(client);
+    let started = Instant::now();
+    while started.elapsed() < SHUTDOWN {
+        let pipe_gone = hyprlayer_server::socket::connect(&socket).await.is_err();
+        let lock_free = std::fs::OpenOptions::new()
+            .write(true)
+            .open(sandbox.app_data.join(".runtime.lock"))
+            .is_ok_and(|file| file.try_lock().is_ok());
+        if pipe_gone && lock_free {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("respawned server did not release the profile within {SHUTDOWN:?}");
+}
+
+async fn recv_ask(events: &mut EventStream<SessionEvent>) {
+    let _ = tokio::time::timeout(IO, async {
+        while let Some(event) = events.recv().await {
+            if matches!(event, SessionEvent::PermissionAsk { .. }) {
+                return;
+            }
+        }
+    })
+    .await;
+}
+
+async fn park_sessions(
+    client: &RpcClient,
+    ws: &str,
+    count: usize,
+) -> Vec<EventStream<SessionEvent>> {
+    let mut streams = Vec::with_capacity(count);
+    for _ in 0..count {
+        let (session, _, _, mut events) = client
+            .start_stage_session_stream(
+                ws.to_string(),
+                Stage::General,
+                "ASK_PERMISSION first".into(),
+                vec![],
+                StreamStartOpts {
+                    harness: Some(Harness::Claude),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("start_stage_session_stream");
+        client
+            .call(Request::LaunchAndConverse {
+                session_id: session.id,
+            })
+            .await
+            .expect("launch_and_converse");
+        recv_ask(&mut events).await;
+        streams.push(events);
+    }
+    streams
+}
+
+async fn seed_workstream(j: &mut Journey, sandbox: &Sandbox) -> String {
+    sandbox.stage_tool("claude", FAKE_CLAUDE);
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let (victim, client) = Victim::start(sandbox, "seed").await;
+    let project = onboard_and_import(j, &client, sandbox, &repo).await;
+    let view = create_workstream(j, &client, &project, "Crash Respawn").await;
+    let ws = text(&view, "/item/id");
+    stop_client_server(sandbox, client).await;
+    victim.reap().await;
+    ws
+}
+
+fn write_swap(app_data: &Path, target: &str, replaced: &str, path: PathBuf) {
+    SwapRecord {
+        target: target.to_string(),
+        replaced: Some(replaced.to_string()),
+        path: Some(path),
+        failed: false,
+    }
+    .write(app_data)
+    .expect("write swap record");
+}
+
+#[test]
+fn crash_respawn() {
+    let _ = server_binary();
+    let sandbox = Sandbox::new();
+    sandbox_process_env(&sandbox);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("build the test runtime");
+    runtime.block_on(run(sandbox));
+}
+
+async fn run(sandbox: Sandbox) {
+    let mut j = Journey::new("crash_respawn", &sandbox);
+    let ws = seed_workstream(&mut j, &sandbox).await;
+    let db_path = sandbox.app_data.join("hyprlayer.db");
+    let shm_path = sandbox.app_data.join("hyprlayer.db-shm");
+    let socket = sandbox.socket();
+
+    j.step("opening the database inside a crashed server's exit window succeeds");
+    let mut opened = 0usize;
+    let mut ioerr_1546 = 0usize;
+    let mut other_errors = Vec::new();
+    for round in 0..ROUNDS {
+        let (mut victim, client) = Victim::start(&sandbox, &format!("db-{round}")).await;
+        let streams = park_sessions(&client, &ws, 3).await;
+        drop(streams);
+        drop(client);
+        let t0 = Instant::now();
+        victim.start_crash();
+        while RpcClient::connect_socket(&socket).await.is_ok()
+            && t0.elapsed() < Duration::from_secs(10)
+        {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        match Db::open(&db_path) {
+            Ok(db) => {
+                drop(db);
+                opened += 1;
+            }
+            Err(e) => {
+                let is_1546 = matches!(
+                    &e,
+                    hyprlayer_core::CoreError::Db(rusqlite::Error::SqliteFailure(err, _))
+                        if err.extended_code == rusqlite::ffi::SQLITE_IOERR_TRUNCATE
+                );
+                if is_1546 {
+                    ioerr_1546 += 1;
+                } else {
+                    other_errors.push(format!("round {round}: {e}"));
+                }
+            }
+        }
+        victim.reap().await;
+    }
+    println!(
+        "crash_respawn exit-window loop: opened={opened}/{ROUNDS}, ioerr_1546={ioerr_1546}/{ROUNDS}, other={other_errors:?}"
+    );
+    j.guard(
+        "every database open inside the crashed server's exit window succeeds",
+        opened == ROUNDS && ioerr_1546 == 0 && other_errors.is_empty(),
+        json!({ "opened": opened, "rounds": ROUNDS, "ioerr1546": ioerr_1546 }),
+    );
+
+    j.step("supervisor respawn while a crashed server's -shm mapping is still exiting connects without marking the version failed");
+    let (mut victim, client) = Victim::start(&sandbox, "respawn-shm").await;
+    let streams = park_sessions(&client, &ws, 3).await;
+    drop(streams);
+    drop(client);
+    victim.start_crash();
+    victim.reap().await;
+    write_swap(
+        &sandbox.app_data,
+        TARGET_VERSION,
+        REPLACED_VERSION,
+        server_binary().to_path_buf(),
+    );
+    let holder = hold_transient_view(&shm_path, Duration::from_millis(1500));
+    let outcome =
+        supervisor::connect_or_spawn(&sandbox.app_config, &sandbox.app_data, &sandbox.logs).await;
+    holder.join().expect("join transient -shm holder");
+    let marked_failed = SwapRecord::read(&sandbox.app_data).is_some_and(|r| r.failed);
+    let connected = match outcome {
+        Outcome::Connected { client, .. } => {
+            let ok = client.call(Request::ListAllWorkstreams {}).await.is_ok();
+            stop_client_server(&sandbox, client).await;
+            ok
+        }
+        Outcome::Blocked { title, error } => {
+            println!(
+                "crash_respawn respawn blocked: {title}: {} / {}",
+                error.code, error.message
+            );
+            false
+        }
+    };
+    j.guard(
+        "the respawned server starts normally and the swap record stays unfailed",
+        connected && !marked_failed,
+        json!({ "connected": connected, "markedFailed": marked_failed }),
+    );
+
+    j.step(
+        "a genuinely bad server version is still marked failed and rolls back to the kept server",
+    );
+    let build = hyprlayer_server::executable_sha256(server_binary()).expect("hash server binary");
+    kept_server::keep(&sandbox.app_data, TARGET_VERSION, server_binary(), &build)
+        .expect("keep the good server");
+    let bad_bin = sandbox.write_script(
+        &sandbox.root.join("bad-server"),
+        "#!/bin/sh\necho 'broken server build' >&2\nexit 1\n",
+    );
+    write_swap(&sandbox.app_data, BAD_VERSION, TARGET_VERSION, bad_bin);
+    let outcome =
+        supervisor::connect_or_spawn(&sandbox.app_config, &sandbox.app_data, &sandbox.logs).await;
+    let marked_failed =
+        SwapRecord::read(&sandbox.app_data).is_some_and(|r| r.target == BAD_VERSION && r.failed);
+    let rolled_back = match outcome {
+        Outcome::Connected { client, .. } => {
+            let ok = client.call(Request::ListAllWorkstreams {}).await.is_ok();
+            stop_client_server(&sandbox, client).await;
+            ok
+        }
+        Outcome::Blocked { .. } => false,
+    };
+    j.guard(
+        "the bad version is marked failed and the kept server serves instead",
+        marked_failed && rolled_back,
+        json!({ "markedFailed": marked_failed, "rolledBack": rolled_back }),
+    );
+
+    j.step("any other database error fails immediately without waiting");
+    let corrupt_path = sandbox.root.join("corrupt.db");
+    std::fs::write(&corrupt_path, b"not a sqlite database\n").expect("write corrupt db");
+    let started = Instant::now();
+    let corrupt_err = Db::open(&corrupt_path).is_err();
+    let elapsed = started.elapsed();
+    let failed_fast = elapsed < FAST_DB_FAILURE;
+    println!("crash_respawn: corrupt db open returned err={corrupt_err} in {elapsed:?}");
+    j.guard(
+        "a corrupt database fails at once",
+        corrupt_err && failed_fast,
+        json!({ "error": corrupt_err, "failedFast": failed_fast }),
+    );
+
+    j.finish();
+}
+
+// windows: POSIX ftruncate succeeds on mapped files; only Win32 SetEndOfFile rejects a user-mapped section view with SQLITE_IOERR_TRUNCATE.
+#[cfg(windows)]
+#[test]
+fn bounded_wait_on_mapped_shm() {
+    let _ = server_binary();
+    let sandbox = Sandbox::new();
+    sandbox_process_env(&sandbox);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("build the test runtime");
+    runtime.block_on(async move {
+        let (mut victim, client) = Victim::start(&sandbox, "bounded-shm").await;
+        drop(client);
+        victim.start_crash();
+        victim.reap().await;
+
+        let db_path = sandbox.app_data.join("hyprlayer.db");
+        let shm_path = sandbox.app_data.join("hyprlayer.db-shm");
+        let mapped = shm_map::MappedShm::open(&shm_path);
+        let started = Instant::now();
+        let res = Db::open(&db_path);
+        let elapsed = started.elapsed();
+        drop(mapped);
+        let is_1546 = matches!(
+            res,
+            Err(hyprlayer_core::CoreError::Db(rusqlite::Error::SqliteFailure(err, _)))
+                if err.extended_code == rusqlite::ffi::SQLITE_IOERR_TRUNCATE
+        );
+        println!("bounded_wait_on_mapped_shm: is_1546={is_1546}, elapsed={elapsed:?}");
+        assert!(
+            is_1546,
+            "expected SQLITE_IOERR_TRUNCATE while -shm stays mapped"
+        );
+        assert!(
+            elapsed >= Duration::from_secs(4) && elapsed < Duration::from_secs(8),
+            "expected bounded retry wait around 5s, got {elapsed:?}"
+        );
+    });
+}
