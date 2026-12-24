@@ -31,7 +31,10 @@ const DISPLAY: &str = ":goal-e2e";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal_server_restart() {
-    let sandbox = Sandbox::new();
+    let mut sandbox = Sandbox::new();
+    sandbox.set_env("USERPROFILE", sandbox.home.clone());
+    sandbox.set_env("XDG_CONFIG_HOME", sandbox.home.join(".config"));
+    sandbox.set_env("GIT_CONFIG_GLOBAL", sandbox.home.join(".gitconfig"));
     goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let mut j = Journey::new("goal_server_restart", &sandbox);
@@ -204,13 +207,18 @@ async fn goal_server_restart() {
     .await;
     let checking = eventually(IO, || alive(&read_file(&crashed_check))).await;
     let shell = read_file(&crashed_check);
+    let records = sandbox.app_data.join(".exec-runs");
+    let recorded =
+        cfg!(windows) || eventually(IO, || records.join(format!("{shell}.run")).is_file()).await;
+    assert!(recorded, "the live check has a published run record");
     let gone = server.crash().await;
     j.guard(
         "the server dies while the check runs",
         checking && gone,
         json!({ "checking": checking, "gone": gone }),
     );
-    let decoy = unrelated_session(&controls, &sandbox.app_data);
+    let decoy = unrelated_session(&controls, &sandbox);
+    let interrupted = interrupted_records(&sandbox, &shell).await;
     (server, client) = boot(&mut j, &sandbox, None).await;
     let ended = eventually(Duration::from_secs(5), || !alive(&shell)).await;
     j.guard(
@@ -220,6 +228,17 @@ async fn goal_server_restart() {
     );
     let decoy_alive = hyprlayer_e2e::shell::alive(decoy);
     hyprlayer_e2e::shell::force_kill(decoy);
+    let swept = interrupted.checked().await;
+    j.guard(
+        "startup removes a dead server's records and staging files and preserves a live writer's file",
+        swept.stale_removed && swept.live_preserved,
+        json!({ "staleRemoved": swept.stale_removed, "livePreserved": swept.live_preserved }),
+    );
+    j.guard(
+        "startup ends the runs an older server's records name and leaves a live server's run recorded and running",
+        swept.orphans_ended && swept.live_run_kept,
+        json!({ "orphansEnded": swept.orphans_ended, "liveRunKept": swept.live_run_kept }),
+    );
     j.guard(
         "a session whose leader is gone is left running though a copied run record names it",
         decoy_alive,
@@ -589,16 +608,218 @@ fn note_of(detail: &GoalDetail, index: usize) -> Option<GoalIterationNote> {
     detail.iterations.get(index).and_then(|i| i.note)
 }
 
+struct Swept {
+    stale_removed: bool,
+    live_preserved: bool,
+    orphans_ended: bool,
+    live_run_kept: bool,
+}
+
+// windows: kill-on-close jobs need no run or staging files
+#[cfg(unix)]
+struct Cat {
+    child: hyprlayer_core::process::Interactive,
+    stdin: tokio::process::ChildStdin,
+    stdout: tokio::process::ChildStdout,
+    pid: String,
+    stamp: String,
+}
+
+// windows: kill-on-close jobs need no run or staging files
+#[cfg(unix)]
+impl Cat {
+    fn start(sandbox: &Sandbox, records: &Path) -> Self {
+        let own = |known: &[PathBuf]| -> Vec<PathBuf> {
+            std::fs::read_dir(records)
+                .expect("the live writer's records")
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| !known.contains(path))
+                .collect()
+        };
+        let known = own(&[]);
+        let mut child = hyprlayer_core::process::Exec::new("/bin/cat")
+            .envs(sandbox.server_env())
+            .spawn_interactive()
+            .expect("start an Exec under a live writer");
+        let record = own(&known).pop().expect("the cat has a record");
+        Self {
+            stdin: child.take_stdin().expect("the cat's stdin"),
+            stdout: child.take_stdout().expect("the cat's stdout"),
+            child,
+            pid: record
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .expect("a record is named for its leader"),
+            stamp: read_file(&record),
+        }
+    }
+
+    async fn echoes(&mut self) -> bool {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut byte = [0];
+        self.stdin.write_all(b"x").await.is_ok()
+            && matches!(
+                tokio::time::timeout(IO, self.stdout.read(&mut byte)).await,
+                Ok(Ok(1))
+            )
+    }
+
+    async fn ended(&mut self) -> bool {
+        use tokio::io::AsyncReadExt;
+        matches!(
+            tokio::time::timeout(Duration::from_secs(5), self.stdout.read(&mut [0])).await,
+            Ok(Ok(0))
+        )
+    }
+}
+
+// windows: kill-on-close jobs need no run or staging files
+#[cfg(unix)]
+struct InterruptedRecords {
+    stale: Vec<PathBuf>,
+    live: PathBuf,
+    kept: [PathBuf; 2],
+    orphans: Vec<Cat>,
+    survivor: Cat,
+}
+
+// windows: kill-on-close jobs need no run or staging files
+#[cfg(unix)]
+impl InterruptedRecords {
+    async fn checked(mut self) -> Swept {
+        let mut orphans_ended = true;
+        for orphan in &mut self.orphans {
+            orphans_ended &= orphan.ended().await;
+        }
+        let swept = Swept {
+            stale_removed: self.stale.iter().all(|path| !path.exists()),
+            live_preserved: std::fs::read(&self.live).is_ok_and(|bytes| bytes == b"in progress"),
+            orphans_ended,
+            live_run_kept: self.kept.iter().all(|path| path.exists())
+                && self.survivor.echoes().await,
+        };
+        for path in self.kept.iter().chain([&self.live]) {
+            let _ = std::fs::remove_file(path);
+        }
+        for cat in self.orphans.into_iter().chain([self.survivor]) {
+            cat.child.end().await;
+        }
+        swept
+    }
+}
+
+// windows: kill-on-close jobs need no run or staging files
+#[cfg(unix)]
+async fn interrupted_records(sandbox: &Sandbox, shell: &str) -> InterruptedRecords {
+    use std::os::unix::fs::PermissionsExt;
+
+    let profile = sandbox.root.join("record-writer");
+    hyprlayer_core::process::record_runs(&profile).await;
+    let writer = profile.join(".exec-runs");
+    let [survivor, published, legacy] = [(); 3].map(|()| Cat::start(sandbox, &writer));
+
+    let runs = sandbox.app_data.join(".exec-runs");
+    let record = runs.join(format!("{shell}.run"));
+    let dead_stamp = read_file(&record);
+    let [boot, dead_pid, dead_start, leader_start] = fields(&dead_stamp);
+    let [_, live_pid, live_start, _] = fields(&survivor.stamp);
+    let different_start = live_start.parse::<u64>().expect("start time") + 1;
+
+    let staged = |boot: &str, writer: &str, start: &str| {
+        runs.join(format!(
+            "{shell}_{leader_start}_{boot}_{writer}_{start}.part"
+        ))
+    };
+    let empty = [
+        staged(boot, dead_pid, dead_start),
+        staged(boot, live_pid, &different_start.to_string()),
+        staged("previous-boot", live_pid, live_start),
+    ];
+    empty.iter().for_each(|path| {
+        std::fs::write(path, []).expect("simulate a crash just after opening the staging file");
+    });
+    let live = staged(boot, live_pid, live_start);
+    std::fs::write(&live, b"in progress").expect("simulate a writer mid-write");
+    std::fs::remove_file(record).expect("leave the crashed check with only its staging record");
+
+    let orphaned = |cat: &Cat, extension: &str| {
+        let [_, _, _, start] = fields(&cat.stamp);
+        let path = runs.join(format!("{}.{extension}", cat.pid));
+        std::fs::write(&path, format!("{boot} {dead_pid} {dead_start} {start}"))
+            .expect("record a run of the dead server as an older server does");
+        path
+    };
+    let old_format = [orphaned(&published, "run"), orphaned(&legacy, "part")];
+
+    let kept = [&survivor.pid, dead_pid].map(|leader| runs.join(format!("{leader}.run")));
+    kept.iter().for_each(|path| {
+        std::fs::write(path, &survivor.stamp).expect("record a live server's run");
+    });
+    std::fs::set_permissions(&kept[1], std::fs::Permissions::from_mode(0o000))
+        .expect("make a live server's record unreadable");
+
+    InterruptedRecords {
+        stale: empty.into_iter().chain(old_format).collect(),
+        live,
+        kept,
+        orphans: vec![published, legacy],
+        survivor,
+    }
+}
+
+// windows: kill-on-close jobs need no run or staging files
+#[cfg(unix)]
+fn fields(stamp: &str) -> [&str; 4] {
+    stamp
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("the published record has four fields")
+}
+
+#[cfg(windows)]
+struct InterruptedRecords;
+
+#[cfg(windows)]
+impl InterruptedRecords {
+    async fn checked(self) -> Swept {
+        Swept {
+            stale_removed: true,
+            live_preserved: true,
+            orphans_ended: true,
+            live_run_kept: true,
+        }
+    }
+}
+
+#[cfg(windows)]
+async fn interrupted_records(sandbox: &Sandbox, _shell: &str) -> InterruptedRecords {
+    let runs = sandbox.app_data.join(".exec-runs");
+    assert!(
+        std::fs::read_dir(runs)
+            .expect("open run records directory")
+            .next()
+            .is_none(),
+        "Windows records no run"
+    );
+    InterruptedRecords
+}
+
 // windows: no run is recorded there, since a run's job ends with its server
 #[cfg(unix)]
-fn unrelated_session(controls: &Path, profile: &Path) -> u32 {
+fn unrelated_session(controls: &Path, sandbox: &Sandbox) -> u32 {
     use std::os::unix::process::CommandExt;
     let sleeper = controls.join("decoy.pid");
     let mut leader = std::process::Command::new("/bin/sh");
-    leader.arg("-c").arg(format!(
-        "sleep 120 >/dev/null 2>&1 & echo $! > {}",
-        quote(&sleeper)
-    ));
+    leader
+        .env_clear()
+        .envs(sandbox.server_env())
+        .arg("-c")
+        .arg(format!(
+            "/bin/sleep 120 >/dev/null 2>&1 & echo $! > {}",
+            quote(&sleeper)
+        ));
     // SAFETY: setsid is async-signal-safe and touches no parent state.
     unsafe {
         leader.pre_exec(|| match libc::setsid() {
@@ -609,7 +830,7 @@ fn unrelated_session(controls: &Path, profile: &Path) -> u32 {
     let mut leader = leader.spawn().expect("start the decoy session");
     let sid = leader.id();
     leader.wait().expect("the decoy's leader exits");
-    let runs = profile.join(".exec-runs");
+    let runs = sandbox.app_data.join(".exec-runs");
     let record = std::fs::read_dir(&runs)
         .expect("the crashed server's run records")
         .flatten()
@@ -621,8 +842,12 @@ fn unrelated_session(controls: &Path, profile: &Path) -> u32 {
 }
 
 #[cfg(windows)]
-fn unrelated_session(_controls: &Path, _profile: &Path) -> u32 {
+fn unrelated_session(_controls: &Path, sandbox: &Sandbox) -> u32 {
     std::process::Command::new("powershell")
+        .env("HOME", &sandbox.home)
+        .env("USERPROFILE", &sandbox.home)
+        .env("XDG_CONFIG_HOME", sandbox.home.join(".config"))
+        .env("GIT_CONFIG_GLOBAL", sandbox.home.join(".gitconfig"))
         .args(["-NoProfile", "-Command", "Start-Sleep -Seconds 120"])
         .spawn()
         .expect("start the decoy")

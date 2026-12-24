@@ -26,6 +26,22 @@ use rusqlite::Connection;
 
 use crate::error::Result;
 
+#[cfg(windows)]
+const SHM_TRUNCATE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+#[cfg(windows)]
+const SHM_TRUNCATE_INITIAL_DELAY: std::time::Duration = std::time::Duration::from_millis(10);
+#[cfg(windows)]
+const SHM_TRUNCATE_MAX_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
+
+#[cfg(windows)]
+fn is_shm_truncate(err: &crate::error::CoreError) -> bool {
+    matches!(
+        err,
+        crate::error::CoreError::Db(rusqlite::Error::SqliteFailure(e, _))
+            if e.extended_code == rusqlite::ffi::SQLITE_IOERR_TRUNCATE
+    )
+}
+
 pub struct Db {
     conn: Mutex<Option<Connection>>,
 }
@@ -35,8 +51,56 @@ impl Db {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let conn = Connection::open(path)?;
-        Self::init(conn)
+        Self::open_file(path)
+    }
+
+    #[cfg(not(windows))]
+    fn open_file(path: &Path) -> Result<Self> {
+        Self::init(Connection::open(path)?)
+    }
+
+    // WHY: a killed Windows process releases `.runtime.lock` and `-shm` handles before the kernel
+    // unmaps its `-shm` section view, so SQLite's `-shm` truncate returns SQLITE_IOERR_TRUNCATE until exit finishes.
+    #[cfg(windows)]
+    fn open_file(path: &Path) -> Result<Self> {
+        let attempt = || {
+            Connection::open(path)
+                .map_err(Into::into)
+                .and_then(Self::init)
+        };
+        let first = attempt();
+        let Err(err) = first else {
+            return first;
+        };
+        if !is_shm_truncate(&err) {
+            return Err(err);
+        }
+        let started = std::time::Instant::now();
+        let mut delay = SHM_TRUNCATE_INITIAL_DELAY;
+        let mut retries = 0u32;
+        let mut last = err;
+        loop {
+            let remaining = SHM_TRUNCATE_DEADLINE.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return Err(last);
+            }
+            std::thread::sleep(delay.min(remaining));
+            retries += 1;
+            match attempt() {
+                Ok(db) => {
+                    tracing::warn!(
+                        "database open recovered from SQLITE_IOERR_TRUNCATE after {retries} retry(ies) in {:?}",
+                        started.elapsed()
+                    );
+                    return Ok(db);
+                }
+                Err(err) if is_shm_truncate(&err) => {
+                    last = err;
+                    delay = (delay * 2).min(SHM_TRUNCATE_MAX_DELAY);
+                }
+                Err(err) => return Err(err),
+            }
+        }
     }
 
     pub fn open_in_memory() -> Result<Self> {

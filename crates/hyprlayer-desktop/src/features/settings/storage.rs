@@ -84,6 +84,7 @@ impl Location {
 struct Started {
     generation: u64,
     root: String,
+    style: Option<PathStyle>,
     /// The setting named that root when it was read; otherwise the root is the server's default.
     from_setting: bool,
 }
@@ -202,15 +203,17 @@ impl Storage {
                 .as_ref()
                 .is_none_or(|s| s.generation != generation)
         {
-            let from_setting = in_effect(view.worktree_root.as_deref(), PathStyle::of(&root))
-                .is_some_and(|saved| names_root(saved, &root));
+            let style = self.reported_style(cx).or_else(|| PathStyle::of(&root));
+            let from_setting = in_effect(view.worktree_root.as_deref(), style)
+                .is_some_and(|saved| names_root(saved, &root, style));
             self.started = Some(Started {
                 generation,
                 root,
+                style,
                 from_setting,
             });
         }
-        let style = self.server_style();
+        let style = self.server_style(cx);
         for location in Location::ALL {
             if location
                 .stored(&view)
@@ -256,20 +259,27 @@ impl Storage {
             .filter(|root| blank && !root.is_empty())
     }
 
-    fn server_style(&self) -> Option<PathStyle> {
-        self.started.as_ref().and_then(|s| PathStyle::of(&s.root))
+    fn reported_style(&self, cx: &App) -> Option<PathStyle> {
+        self.ctx
+            .connection
+            .read(cx)
+            .client()
+            .and_then(|c| c.server_os().and_then(PathStyle::for_os))
+    }
+
+    fn server_style(&self, cx: &App) -> Option<PathStyle> {
+        self.reported_style(cx)
+            .or_else(|| self.started.as_ref().and_then(|s| s.style))
     }
 
     /// The stored worktree location differs from the one the running server opened with.
     fn restart_needed(&self, cx: &App) -> bool {
         let stored = self.ctx.settings.read(cx).view().map(|a| a.worktree_root);
         match (&self.started, stored) {
-            (Some(started), Some(saved)) => {
-                match in_effect(saved.as_deref(), PathStyle::of(&started.root)) {
-                    Some(root) => !names_root(root, &started.root),
-                    None => started.from_setting,
-                }
-            }
+            (Some(started), Some(saved)) => match in_effect(saved.as_deref(), started.style) {
+                Some(root) => !names_root(root, &started.root, started.style),
+                None => started.from_setting,
+            },
             _ => false,
         }
     }
@@ -281,7 +291,7 @@ impl Storage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let invalid = !is_full_path(text, self.server_style());
+        let invalid = !is_full_path(text, self.server_style(cx));
         self.set_invalid(location, invalid, cx);
         if invalid {
             return;
@@ -445,6 +455,7 @@ impl Tab for Storage {
         json!({
             "worktreeRoot": view.as_ref().and_then(|a| a.worktree_root.clone()),
             "reposRoot": view.as_ref().and_then(|a| a.repos_root.clone()),
+            "runningRoot": self.started.as_ref().map(|s| &s.root),
             "restartNeeded": self.restart_needed(cx),
             "invalid": {
                 "worktreeRoot": self.invalid[Location::Worktree.index()],

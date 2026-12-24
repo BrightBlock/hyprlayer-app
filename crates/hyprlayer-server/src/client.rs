@@ -145,6 +145,7 @@ pub struct RpcClient {
     server_version: u32,
     server_build: Option<String>,
     server_semver: Option<String>,
+    server_os: Option<String>,
     server_features: Features,
 }
 
@@ -210,6 +211,7 @@ impl RpcClient {
                 version: None,
                 features: features.names(),
                 stream_window: None,
+                os: None,
             })
             .await?;
         let hello = match tokio::time::timeout(HANDSHAKE_TIMEOUT, reader.next_control()).await {
@@ -228,7 +230,7 @@ impl RpcClient {
                 )));
             }
         };
-        let (server_version, server_build, server_semver, server_features, credit_batch) =
+        let (server_version, server_build, server_semver, server_os, server_features, credit_batch) =
             match hello {
                 Some(Control::Hello {
                     protocol_version,
@@ -236,6 +238,7 @@ impl RpcClient {
                     version,
                     features,
                     stream_window,
+                    os,
                 }) => {
                     check_version(protocol_version).map_err(ConnectError::Refused)?;
                     let features = Features::parse(&features);
@@ -243,7 +246,7 @@ impl RpcClient {
                     let credit_batch = features
                         .flow_control
                         .then(|| (stream_window.unwrap_or(STREAM_WINDOW) / 4).max(1));
-                    (protocol_version, build, version, features, credit_batch)
+                    (protocol_version, build, version, os, features, credit_batch)
                 }
                 Some(Control::Refused { error }) => return Err(ConnectError::Refused(error)),
                 Some(other) => {
@@ -306,6 +309,7 @@ impl RpcClient {
             server_version,
             server_build,
             server_semver,
+            server_os,
             server_features,
         }))
     }
@@ -325,6 +329,10 @@ impl RpcClient {
     /// The server's release version; `None` from servers up to 0.8.2.
     pub fn server_semver(&self) -> Option<&str> {
         self.server_semver.as_deref()
+    }
+
+    pub fn server_os(&self) -> Option<&str> {
+        self.server_os.as_deref()
     }
 
     pub fn server_features(&self) -> Features {
