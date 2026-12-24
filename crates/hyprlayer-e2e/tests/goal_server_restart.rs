@@ -31,7 +31,10 @@ const DISPLAY: &str = ":goal-e2e";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal_server_restart() {
-    let sandbox = Sandbox::new();
+    let mut sandbox = Sandbox::new();
+    sandbox.set_env("USERPROFILE", sandbox.home.clone());
+    sandbox.set_env("XDG_CONFIG_HOME", sandbox.home.join(".config"));
+    sandbox.set_env("GIT_CONFIG_GLOBAL", sandbox.home.join(".gitconfig"));
     goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let mut j = Journey::new("goal_server_restart", &sandbox);
@@ -204,13 +207,18 @@ async fn goal_server_restart() {
     .await;
     let checking = eventually(IO, || alive(&read_file(&crashed_check))).await;
     let shell = read_file(&crashed_check);
+    let records = sandbox.app_data.join(".exec-runs");
+    let recorded =
+        cfg!(windows) || eventually(IO, || records.join(format!("{shell}.run")).is_file()).await;
+    assert!(recorded, "the live check has a published run record");
     let gone = server.crash().await;
     j.guard(
         "the server dies while the check runs",
         checking && gone,
         json!({ "checking": checking, "gone": gone }),
     );
-    let decoy = unrelated_session(&controls, &sandbox.app_data);
+    let decoy = unrelated_session(&controls, &sandbox);
+    let parts = interrupted_records(&sandbox, &shell).await;
     (server, client) = boot(&mut j, &sandbox, None).await;
     let ended = eventually(Duration::from_secs(5), || !alive(&shell)).await;
     j.guard(
@@ -220,6 +228,12 @@ async fn goal_server_restart() {
     );
     let decoy_alive = hyprlayer_e2e::shell::alive(decoy);
     hyprlayer_e2e::shell::force_kill(decoy);
+    let (stale_removed, live_preserved) = parts.checked();
+    j.guard(
+        "startup removes abandoned staging files and preserves a live writer's file",
+        stale_removed && live_preserved,
+        json!({ "staleRemoved": stale_removed, "livePreserved": live_preserved }),
+    );
     j.guard(
         "a session whose leader is gone is left running though a copied run record names it",
         decoy_alive,
@@ -589,16 +603,109 @@ fn note_of(detail: &GoalDetail, index: usize) -> Option<GoalIterationNote> {
     detail.iterations.get(index).and_then(|i| i.note)
 }
 
+struct InterruptedRecords {
+    stale: Vec<PathBuf>,
+    live: Option<PathBuf>,
+}
+
+impl InterruptedRecords {
+    fn checked(&self) -> (bool, bool) {
+        (
+            self.stale.iter().all(|path| !path.exists()),
+            self.live
+                .as_ref()
+                .is_none_or(|path| std::fs::read(path).is_ok_and(|bytes| bytes == b"in progress")),
+        )
+    }
+}
+
+// windows: kill-on-close jobs need no run or staging files
+#[cfg(unix)]
+async fn interrupted_records(sandbox: &Sandbox, shell: &str) -> InterruptedRecords {
+    use hyprlayer_core::process::{Exec, record_runs};
+
+    let profile = sandbox.root.join("record-writer");
+    record_runs(&profile).await;
+    let child = Exec::new("/bin/cat")
+        .envs(sandbox.server_env())
+        .spawn_interactive()
+        .expect("start an Exec under a live writer");
+    let own_record = std::fs::read_dir(profile.join(".exec-runs"))
+        .expect("the live writer's records")
+        .next()
+        .expect("the cat has a record")
+        .expect("read the record entry");
+    let live_stamp = read_file(&own_record.path());
+    child.end().await;
+
+    let runs = sandbox.app_data.join(".exec-runs");
+    let record = runs.join(format!("{shell}.run"));
+    let dead_stamp = read_file(&record);
+    let [boot, dead_pid, dead_start, leader_start] = fields(&dead_stamp);
+    let [_, live_pid, live_start, _] = fields(&live_stamp);
+    let different_start = live_start.parse::<u64>().expect("start time") + 1;
+
+    let staged = |boot: &str, writer: &str, start: &str| {
+        runs.join(format!(
+            "{shell}_{leader_start}_{boot}_{writer}_{start}.part"
+        ))
+    };
+    let stale = vec![
+        staged(boot, dead_pid, dead_start),
+        staged(boot, live_pid, &different_start.to_string()),
+        staged("previous-boot", live_pid, live_start),
+    ];
+    stale.iter().for_each(|path| {
+        std::fs::write(path, []).expect("simulate a crash just after opening the staging file");
+    });
+    let live = staged(boot, live_pid, live_start);
+    std::fs::write(&live, b"in progress").expect("simulate a writer mid-write");
+    std::fs::remove_file(record).expect("leave the crashed check with only its staging record");
+    InterruptedRecords {
+        stale,
+        live: Some(live),
+    }
+}
+
+// windows: kill-on-close jobs need no run or staging files
+#[cfg(unix)]
+fn fields(stamp: &str) -> [&str; 4] {
+    stamp
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("the published record has four fields")
+}
+
+#[cfg(windows)]
+async fn interrupted_records(sandbox: &Sandbox, _shell: &str) -> InterruptedRecords {
+    let runs = sandbox.app_data.join(".exec-runs");
+    assert!(
+        std::fs::read_dir(runs)
+            .expect("open run records directory")
+            .next()
+            .is_none()
+    );
+    InterruptedRecords {
+        stale: Vec::new(),
+        live: None,
+    }
+}
+
 // windows: no run is recorded there, since a run's job ends with its server
 #[cfg(unix)]
-fn unrelated_session(controls: &Path, profile: &Path) -> u32 {
+fn unrelated_session(controls: &Path, sandbox: &Sandbox) -> u32 {
     use std::os::unix::process::CommandExt;
     let sleeper = controls.join("decoy.pid");
     let mut leader = std::process::Command::new("/bin/sh");
-    leader.arg("-c").arg(format!(
-        "sleep 120 >/dev/null 2>&1 & echo $! > {}",
-        quote(&sleeper)
-    ));
+    leader
+        .env_clear()
+        .envs(sandbox.server_env())
+        .arg("-c")
+        .arg(format!(
+            "/bin/sleep 120 >/dev/null 2>&1 & echo $! > {}",
+            quote(&sleeper)
+        ));
     // SAFETY: setsid is async-signal-safe and touches no parent state.
     unsafe {
         leader.pre_exec(|| match libc::setsid() {
@@ -609,7 +716,7 @@ fn unrelated_session(controls: &Path, profile: &Path) -> u32 {
     let mut leader = leader.spawn().expect("start the decoy session");
     let sid = leader.id();
     leader.wait().expect("the decoy's leader exits");
-    let runs = profile.join(".exec-runs");
+    let runs = sandbox.app_data.join(".exec-runs");
     let record = std::fs::read_dir(&runs)
         .expect("the crashed server's run records")
         .flatten()
@@ -621,8 +728,12 @@ fn unrelated_session(controls: &Path, profile: &Path) -> u32 {
 }
 
 #[cfg(windows)]
-fn unrelated_session(_controls: &Path, _profile: &Path) -> u32 {
+fn unrelated_session(_controls: &Path, sandbox: &Sandbox) -> u32 {
     std::process::Command::new("powershell")
+        .env("HOME", &sandbox.home)
+        .env("USERPROFILE", &sandbox.home)
+        .env("XDG_CONFIG_HOME", sandbox.home.join(".config"))
+        .env("GIT_CONFIG_GLOBAL", sandbox.home.join(".gitconfig"))
         .args(["-NoProfile", "-Command", "Start-Sleep -Seconds 120"])
         .spawn()
         .expect("start the decoy")

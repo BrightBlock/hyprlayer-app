@@ -108,6 +108,14 @@
         },
         {
           "evidence": {
+            "livePreserved": true,
+            "staleRemoved": true
+          },
+          "guard": "startup removes abandoned staging files and preserves a live writer's file",
+          "ok": true
+        },
+        {
+          "evidence": {
             "decoyAlive": true
           },
           "guard": "a session whose leader is gone is left running though a copied run record names it",

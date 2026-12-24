@@ -1,10 +1,12 @@
 use std::collections::HashSet;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
 const DIR: &str = ".exec-runs";
 const RECORD: &str = "run";
+const STAGING: &str = "part";
 const WATCH_POLL: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,15 +48,26 @@ impl RunRecord {
                     server.boot, server.me.pid, server.me.start
                 );
                 let path = server.dir.join(format!("{leader}.{RECORD}"));
-                // WHY: a sweep removes a record it cannot parse, so it must never see one half written.
-                let part = path.with_extension("part");
-                std::fs::write(&part, stamp)
+                // WHY: the name identifies both processes even if a crash leaves the file empty.
+                let part = server.dir.join(format!(
+                    "{leader}_{start}_{}_{}_{}.{STAGING}",
+                    server.boot, server.me.pid, server.me.start
+                ));
+                let mut file = std::fs::File::create_new(&part)
+                    .inspect_err(
+                        |error| tracing::warn!(leader, %error, "cannot stage Exec run record"),
+                    )
+                    .ok()?;
+                match file
+                    .write_all(stamp.as_bytes())
                     .and_then(|()| std::fs::rename(&part, &path))
-                    .inspect_err(|_| {
-                        let _ = std::fs::remove_file(&part);
-                    })
-                    .ok()
-                    .map(|()| path)
+                {
+                    Ok(()) => Some(path),
+                    Err(error) => {
+                        tracing::warn!(leader, %error, "Exec run record remains staged");
+                        Some(part)
+                    }
+                }
             });
         Self(path)
     }
@@ -73,12 +86,13 @@ struct Record {
     leader: Identity,
 }
 
+fn pid(text: &str) -> Option<u32> {
+    text.parse::<u32>()
+        .ok()
+        .filter(|&pid| pid > 0 && pid <= i32::MAX as u32)
+}
+
 fn parse(path: &Path) -> Option<Record> {
-    let pid = |text: &str| {
-        text.parse::<u32>()
-            .ok()
-            .filter(|&pid| pid > 0 && pid <= i32::MAX as u32)
-    };
     let leader = pid(path.file_stem()?.to_str()?)?;
     let stamp = std::fs::read_to_string(path).ok()?;
     let mut fields = stamp.split_whitespace();
@@ -102,14 +116,39 @@ fn parse(path: &Path) -> Option<Record> {
     })
 }
 
+fn staged(path: &Path) -> Option<Record> {
+    let mut fields = path.file_stem()?.to_str()?.split('_');
+    let leader = Identity {
+        pid: pid(fields.next()?)?,
+        start: fields.next()?.parse().ok()?,
+    };
+    let boot = fields.next()?.to_string();
+    let server = Identity {
+        pid: pid(fields.next()?)?,
+        start: fields.next()?.parse().ok()?,
+    };
+    (fields.next().is_none() && !boot.is_empty() && server.start > 0 && leader.start > 0).then(
+        || Record {
+            path: path.to_path_buf(),
+            boot,
+            server,
+            leader,
+        },
+    )
+}
+
 fn records(profile: &Path) -> (Vec<Record>, Vec<PathBuf>) {
     let (parsed, garbage): (Vec<_>, Vec<_>) = std::fs::read_dir(profile.join(DIR))
         .into_iter()
         .flatten()
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == RECORD))
-        .map(|path| parse(&path).ok_or(path))
+        .filter_map(|path| match path.extension()?.to_str()? {
+            RECORD => Some(parse(&path).ok_or(path)),
+            // WHY: legacy staging names carry no writer identity, even if the file is empty.
+            STAGING => staged(&path).map(Ok),
+            _ => None,
+        })
         .partition(Result::is_ok);
     (
         parsed.into_iter().flatten().collect(),
@@ -294,9 +333,9 @@ mod sys {
     // WHY: `Some(false)` only on positive evidence: no such pid, a zombie, or another start.
     pub(super) fn is(process: Identity) -> Option<bool> {
         match settled(process.pid) {
-            Seen::Gone | Seen::Zombie | Seen::Vanishing => Some(false),
+            Seen::Gone | Seen::Zombie => Some(false),
             Seen::Live(start) => Some(start == process.start),
-            Seen::Unread => None,
+            Seen::Vanishing | Seen::Unread => None,
         }
     }
 
@@ -328,8 +367,7 @@ mod sys {
         match (read == size, errno) {
             (true, _) if info.pbi_status == libc::SZOMB => Seen::Zombie,
             (true, _) => Seen::Live(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec),
-            // WHY: PROC_PIDTBSDINFO fails with ESRCH on a zombie, which `kill` still finds, so only a
-            // read that stays so counts.
+            // WHY: PROC_PIDTBSDINFO can report ESRCH while kill still finds the PID.
             (false, Some(libc::ESRCH)) if exists(pid) => Seen::Vanishing,
             (false, Some(libc::ESRCH)) => Seen::Gone,
             (false, _) => Seen::Unread,
