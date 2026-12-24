@@ -1,0 +1,142 @@
+{
+  "scenario": "gpui_open_in_remote",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "keys": [
+              "vscode",
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "Zed and VS Code are listed with their registered targets",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "vscode",
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "Sublime, Cursor without Remote-SSH, and the file manager are not, and Copy path stays",
+          "ok": true
+        },
+        {
+          "evidence": null,
+          "guard": "the remote note is gone while an editor is listed",
+          "ok": true
+        }
+      ],
+      "step": "on a remote host, Open in lists only the detected editors that open SSH remotes"
+    },
+    {
+      "guards": [
+        {
+          "evidence": "as registered",
+          "guard": "Zed gets the ssh:// URL of the worktree, and nothing opens a local path",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "args": [
+              "--remote",
+              "ssh-remote+dev@buildbox.test",
+              "$SANDBOX/home/code/remote demo"
+            ],
+            "op": "openRemote",
+            "program": "$VSCODE"
+          },
+          "guard": "VS Code gets --remote ssh-remote+<destination> and the worktree path",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "op": "copy",
+            "text": "$SANDBOX/home/code/remote demo"
+          },
+          "guard": "Copy path copies the remote path",
+          "ok": true
+        }
+      ],
+      "step": "choosing an editor launches it on the host over ssh"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "args": [
+              "ssh://dev@buildbox.test/srv/my%20repo/%231"
+            ],
+            "cwd": null,
+            "program": "$ZED"
+          },
+          "guard": "Zed's URL percent-encodes the path, and it runs in no local folder",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "args": [
+              "--remote",
+              "ssh-remote+dev@buildbox.test",
+              "/srv/my repo/#1"
+            ],
+            "cwd": null,
+            "program": "$VSCODE"
+          },
+          "guard": "VS Code gets the path as one argument after the authority",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "accepted": [],
+            "path": {
+              "error": "\"--help\" isn't a path VS Code can open"
+            }
+          },
+          "guard": "a destination or path ssh or the editor would read as an option is refused",
+          "ok": true
+        }
+      ],
+      "step": "each launch passes the destination and a path with spaces as their own arguments"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "only Zed, which takes a port in its URL, is listed",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed's URL carries the user, host and port",
+          "ok": true
+        }
+      ],
+      "step": "a destination with a port"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "keys": [
+              "copy-path"
+            ],
+            "note": "No editor here can open a remote host"
+          },
+          "guard": "nothing but Copy path is listed, and the note says why",
+          "ok": true
+        }
+      ],
+      "step": "a destination ssh would read as an option"
+    }
+  ]
+}

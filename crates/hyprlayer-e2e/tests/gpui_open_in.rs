@@ -2,7 +2,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use hyprlayer_client::editors::{Registry, launch};
+use hyprlayer_client::editors::{
+    EditorKind, EditorTarget, Registry, SshDestination, launch, launch_remote,
+};
 use hyprlayer_client::hosts::{Host, Target};
 use hyprlayer_client::ssh::{Ssh, SshSetup};
 use hyprlayer_desktop::config::{Config, Editors};
@@ -691,7 +693,7 @@ fn remote_fixture(sandbox: &Sandbox) -> Remote {
     let root = sandbox.root.join("remote-apps");
     let launched = root.join("launched");
     std::fs::create_dir_all(&launched).expect("make the launch log dir");
-    let remote = if cfg!(target_os = "macos") {
+    let mut remote = if cfg!(target_os = "macos") {
         remote_macos(&root)
     } else if cfg!(windows) {
         remote_windows(&root)
@@ -710,7 +712,29 @@ fn remote_fixture(sandbox: &Sandbox) -> Remote {
             .join(".cursor/extensions/ms-python.python-2026.1.0"),
     )
     .expect("give Cursor an extension that isn't Remote-SSH");
+    remote.registry.home = Some(remote.home.clone());
     remote
+}
+
+fn argv(command: Result<Command, String>) -> Value {
+    match command {
+        Ok(c) => json!({
+            "program": c.get_program().to_string_lossy(),
+            "args": c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>(),
+            "cwd": c.get_current_dir().map(|d| d.display().to_string()),
+        }),
+        Err(e) => json!({ "error": e }),
+    }
+}
+
+fn editor(remote: &Remote, id: &str, name: &str) -> EditorTarget {
+    EditorTarget {
+        id: id.into(),
+        name: name.into(),
+        kind: EditorKind::Editor,
+        open_with: Some(lookup(&remote.targets, id).to_string()),
+        icon_data_url: None,
+    }
 }
 
 fn lookup<'a>(pairs: &'a [(&'static str, String)], id: &str) -> &'a str {
@@ -721,12 +745,13 @@ fn lookup<'a>(pairs: &'a [(&'static str, String)], id: &str) -> &'a str {
         .expect("a fixture entry")
 }
 
-fn relay_ssh(sandbox: &Sandbox) -> SshSetup {
-    let dir = sandbox.root.join("relay-ssh");
+// WHY: one copy per desktop, since rewriting a binary a live relay still runs breaks its signature on macOS.
+fn relay_ssh(sandbox: &Sandbox, name: &str) -> SshSetup {
+    let dir = sandbox.root.join("relay-ssh").join(name);
     std::fs::create_dir_all(&dir).expect("make the relay dir");
-    let source = PathBuf::from(env!("CARGO_BIN_EXE_relay-ssh"));
+    let source = PathBuf::from(env!("CARGO_BIN_EXE_relay_ssh"));
     let program = dir.join(source.file_name().expect("a binary name"));
-    std::fs::copy(&source, &program).expect("copy relay-ssh");
+    std::fs::copy(&source, &program).expect("copy relay_ssh");
     write(
         &dir.join("relay-socket"),
         &sandbox.socket().display().to_string(),
@@ -741,9 +766,8 @@ fn relay_ssh(sandbox: &Sandbox) -> SshSetup {
 }
 
 fn percent_path(path: &str) -> String {
-    let path = path.replace('\\', "/");
     let path = if path.starts_with('/') {
-        path
+        path.to_string()
     } else {
         format!("/{path}")
     };
@@ -787,7 +811,7 @@ fn remote_shell(
     destination: &str,
 ) -> Shell {
     let registry = remote.registry.clone();
-    let ssh = relay_ssh(sandbox);
+    let ssh = relay_ssh(sandbox, name);
     Shell::open_as(io, sandbox, name, |c| Config {
         target: Target::Remote(Host {
             destination: destination.into(),
@@ -839,7 +863,7 @@ fn gpui_open_in_remote() {
     );
     j.guard(
         "Sublime, Cursor without Remote-SSH, and the file manager are not, and Copy path stays",
-        keys(&listed) == ["zed", "vscode", "copy-path"],
+        keys(&listed) == ["vscode", "zed", "copy-path"],
         json!({ "keys": keys(&listed) }),
     );
     j.guard(
@@ -850,14 +874,16 @@ fn gpui_open_in_remote() {
 
     j.step("choosing an editor launches it on the host over ssh");
     let zed = choose(&mut shell, "zed");
-    j.guard(
-        "Zed gets the ssh:// URL of the worktree, and nothing opens a local path",
-        zed == json!({
+    let zed_ok = zed
+        == json!({
             "op": "openRemote",
             "program": lookup(&remote.programs, "zed"),
             "args": [url(HOST)],
-        }),
-        zed,
+        });
+    j.guard(
+        "Zed gets the ssh:// URL of the worktree, and nothing opens a local path",
+        zed_ok,
+        verdict(zed_ok, zed),
     );
     let vscode = choose(&mut shell, "vscode");
     j.guard(
@@ -878,6 +904,51 @@ fn gpui_open_in_remote() {
     );
     shell.quit();
 
+    j.step("each launch passes the destination and a path with spaces as their own arguments");
+    let spaced = "/srv/my repo/#1";
+    let host = SshDestination::parse(HOST).expect("a destination");
+    let (zed, vscode) = (
+        editor(&remote, "zed", "Zed"),
+        editor(&remote, "vscode", "VS Code"),
+    );
+    let zed_argv = argv(launch_remote(&zed, &host, spaced));
+    j.guard(
+        "Zed's URL percent-encodes the path, and it runs in no local folder",
+        zed_argv
+            == json!({
+                "program": lookup(&remote.programs, "zed"),
+                "args": ["ssh://dev@buildbox.test/srv/my%20repo/%231"],
+                "cwd": null,
+            }),
+        zed_argv,
+    );
+    let code_argv = argv(launch_remote(&vscode, &host, spaced));
+    j.guard(
+        "VS Code gets the path as one argument after the authority",
+        code_argv
+            == json!({
+                "program": lookup(&remote.programs, "vscode"),
+                "args": ["--remote", "ssh-remote+dev@buildbox.test", spaced],
+                "cwd": null,
+            }),
+        code_argv,
+    );
+    let refused: Vec<&str> = [
+        "-oProxyCommand=true",
+        "ssh://-oProxyCommand=true",
+        "dev@-x",
+        "a b",
+    ]
+    .into_iter()
+    .filter(|d| SshDestination::parse(d).is_some())
+    .collect();
+    let option_path = argv(launch_remote(&vscode, &host, "--help"));
+    j.guard(
+        "a destination or path ssh or the editor would read as an option is refused",
+        refused.is_empty() && option_path["error"].is_string(),
+        json!({ "accepted": refused, "path": option_path }),
+    );
+
     j.step("a destination with a port");
     let mut shell = remote_shell(&io, &sandbox, &remote, "ported", PORTED);
     let shown = wait_for_project(&mut shell, &project);
@@ -892,7 +963,10 @@ fn gpui_open_in_remote() {
     j.guard(
         "Zed's URL carries the user, host and port",
         zed["args"] == json!([url("dev@buildbox.test:2222")]),
-        zed,
+        verdict(
+            zed["args"] == json!([url("dev@buildbox.test:2222")]),
+            zed.clone(),
+        ),
     );
     shell.quit();
 

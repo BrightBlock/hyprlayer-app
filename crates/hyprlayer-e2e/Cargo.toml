@@ -61,10 +61,6 @@ path = "src/bin/e2e_askpass.rs"
 name = "fake-ssh"
 path = "src/bin/fake_ssh.rs"
 
-[[bin]]
-name = "relay-ssh"
-path = "src/bin/relay_ssh.rs"
-
 [[test]]
 name = "e2e"
 

@@ -144,6 +144,7 @@
 "crates/hyprlayer-e2e/src/claude_stubs.rs" = ["gpui_session", "mid_turn_messages", "parallel_permission_asks", "session_lifecycle", "gpui_dashboard", "gpui_discover"]
 "crates/hyprlayer-e2e/src/containers.rs" = ["remote_host", "remote_slow_start", "server_memory"]
 "crates/hyprlayer-e2e/src/fake_gh.rs" = ["doc_status_lifecycle", "gpui_add_project", "gpui_pr_status", "pr_branch_drift", "gpui_dashboard", "gpui_discover", "gpui_sign_in_focus", "gpui_archive_on_merge"]
+"crates/hyprlayer-e2e/src/bin/relay_ssh.rs" = ["gpui_open_in"]
 "crates/hyprlayer-e2e/src/bin/fake_gh.rs" = ["doc_status_lifecycle", "gpui_add_project", "gpui_pr_status", "pr_branch_drift", "gpui_dashboard", "gpui_discover", "gpui_sign_in_focus", "gpui_archive_on_merge"]
 "crates/hyprlayer-e2e/src/goal_stub.rs" = ["@goal_stub"]
 # The Windows sandbox's CLI wrapper: no scenario off Windows reaches it.

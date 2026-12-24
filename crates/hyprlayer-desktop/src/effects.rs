@@ -25,6 +25,10 @@ pub enum Effect {
         path: PathBuf,
         app: Option<String>,
     },
+    OpenRemote {
+        program: String,
+        args: Vec<String>,
+    },
     Reveal {
         path: PathBuf,
     },
@@ -51,6 +55,7 @@ pub enum Op {
     Copy,
     CopyPrimary,
     OpenPath,
+    OpenRemote,
     Reveal,
     OpenUrl,
     Sound,
@@ -64,6 +69,7 @@ impl Effect {
             Self::Copy { .. } => Op::Copy,
             Self::CopyPrimary { .. } => Op::CopyPrimary,
             Self::OpenPath { .. } => Op::OpenPath,
+            Self::OpenRemote { .. } => Op::OpenRemote,
             Self::Reveal { .. } => Op::Reveal,
             Self::OpenUrl { .. } => Op::OpenUrl,
             Self::Sound => Op::Sound,
@@ -77,7 +83,7 @@ impl Op {
     fn noun(self) -> &'static str {
         match self {
             Self::Copy | Self::CopyPrimary => "copy",
-            Self::OpenPath => "open",
+            Self::OpenPath | Self::OpenRemote => "open",
             Self::Reveal => "reveal",
             Self::OpenUrl => "link",
             Self::Sound => "sound",
@@ -244,6 +250,11 @@ fn perform(effect: Effect, identifier: &str, cx: &mut App) -> Result<(), String>
                 &what,
                 open_with(&path, &app).map_err(|e| format!("{what} failed: {e}"))?,
             );
+        }
+        Effect::OpenRemote { program, args } => {
+            let mut command = Command::new(&program);
+            command.args(&args);
+            return spawn(&format!("running {program}"), command);
         }
         Effect::Reveal { path } => cx.reveal_path(&path),
         Effect::OpenUrl { url, browser: None } => cx.open_url(&url),
