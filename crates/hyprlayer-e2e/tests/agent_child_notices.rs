@@ -47,7 +47,7 @@ async fn agent_child_notices() {
         s.agent_control.max_agent_hops = HOPS;
     })
     .await;
-    let lead = start_lead(&mut j, &c, &ws).await;
+    let lead = start_session(&mut j, &c, &ws, "Lead", "$LEAD").await;
     let mut mcp = driver(&mut j, &sandbox, &lead, "$LEAD_TOKEN").await;
 
     j.step("the lead's agent hops are spent, so one more wake is refused");
@@ -270,26 +270,9 @@ async fn agent_child_notices() {
     message(&mut seat_mcp, &kept, "E2E_TURN_2").await;
     let held =
         eventually_async(|| async { !notices(&c, &kept, "E2E_TURN_2").await.is_empty() }).await;
-    update_settings(&mut j, &c, |s| {
-        let mut lead = s.agent_control.lead();
-        lead.rules.push(GuardrailRule {
-            id: "e2e".into(),
-            title: "E2E".into(),
-            text: "A rule the running Lead has not read.".into(),
-            enabled: true,
-        });
-        s.agent_control.lead = Some(lead);
-    })
-    .await;
-    set_claude_version(&mut j, &c, &sandbox, Some("2.1.280 (Claude Code)\n")).await;
+    block_relaunch(&mut j, &c, &sandbox, "e2e-turn-end").await;
     goal_stub::control(&sandbox, "release", "");
-    let refused = eventually_async(|| async {
-        sandbox
-            .server_log()
-            .lines()
-            .any(|l| l.contains(&seat) && l.contains("failed to start"))
-    })
-    .await;
+    let refused = eventually(IO, || logged(&sandbox, &[&seat, "failed to start"]) == 1).await;
     set_claude_version(&mut j, &c, &sandbox, None).await;
     let unsent = notices(&c, &seat, &ended).await.len() == 1;
     let same = message_lead(&mut j, &c, &project, "E2E_BACK").await == seat;
@@ -308,7 +291,124 @@ async fn agent_child_notices() {
             "once": once,
         }),
     );
+
+    j.step("a wake whose send fails the same way, and one that comes due while that Lead is down, wait for its next launch");
+    let other = start_session(&mut j, &c, &ws, "Other", "$OTHER").await;
+    eventually_async(|| async { !in_turn(&c, &seat).await }).await;
+    let mut seat_mcp = driver(&mut j, &sandbox, &seat, "$SEAT_TOKEN_2").await;
+    control_for(&sandbox, &other, "hold", "2");
+    send(&c, &other, "E2E_HELD").await;
+    let held = eventually_async(|| async { in_turn(&c, &other).await }).await;
+    let mut wakes = Vec::new();
+    for until in ["idle", "exited"] {
+        let condition = json!({ "kind": "session", "sessionId": other, "until": until });
+        let set = seat_mcp
+            .call("wake_when", json!({ "condition": condition }))
+            .await;
+        assert!(!tool_failed(&set), "wake_when: {}", tool_text(&set));
+        wakes.push(format!("wake {}", wake_id(&set)));
+    }
+    block_relaunch(&mut j, &c, &sandbox, "e2e-wake").await;
+    goal_stub::control(&sandbox, "release", "");
+    let refused = eventually(IO, || logged(&sandbox, &[&seat, "failed to start"]) == 2).await;
+    j.call(
+        &c,
+        Request::KillSession {
+            session_id: other.clone(),
+        },
+    )
+    .await
+    .expect("kill_session");
+    let down = eventually(IO, || {
+        logged(&sandbox, &[&wakes[1], "not delivered to session"]) == 1
+    })
+    .await;
+    set_claude_version(&mut j, &c, &sandbox, None).await;
+    let same = message_lead(&mut j, &c, &project, "E2E_WAKES").await == seat;
+    let failed_send = told_once(&c, &seat, &wakes[0]).await;
+    let while_down = told_once(&c, &seat, &wakes[1]).await;
+    j.guard(
+        "the Lead that takes the next message reads both wakes, once each",
+        held && refused && down && same && failed_send && while_down,
+        json!({
+            "held": held,
+            "relaunchFailed": refused,
+            "secondCameDueWhileDown": down,
+            "sameLead": same,
+            "failedSendTold": failed_send,
+            "dueWhileDownTold": while_down,
+        }),
+    );
+
+    j.step("a report that the Lead's message was not delivered, whose send fails the same way, waits for its next launch");
+    let holder = start_session(&mut j, &c, &ws, "Holder", "$HOLDER").await;
+    let mut seat_mcp = driver(&mut j, &sandbox, &seat, "$SEAT_TOKEN_3").await;
+    control_for(&sandbox, &holder, "queue-crash", "2");
+    send(&c, &holder, "E2E_BUSY").await;
+    let busy = eventually_async(|| async { runs_tool(&c, &holder, "toolu-long").await }).await;
+    block_relaunch(&mut j, &c, &sandbox, "e2e-report").await;
+    message(&mut seat_mcp, &holder, "E2E_UNREAD").await;
+    let refused = eventually(IO, || logged(&sandbox, &[&seat, "failed to start"]) == 3).await;
+    set_claude_version(&mut j, &c, &sandbox, None).await;
+    let same = message_lead(&mut j, &c, &project, "E2E_REPORT").await == seat;
+    let told = told_once(
+        &c,
+        &seat,
+        &format!("Your message to session {holder} was not delivered"),
+    )
+    .await;
+    j.guard(
+        "the Lead that takes the next message reads the report, once",
+        busy && refused && same && told,
+        json!({
+            "holderBusy": busy,
+            "relaunchFailed": refused,
+            "sameLead": same,
+            "told": told,
+        }),
+    );
     j.finish();
+}
+
+async fn block_relaunch(j: &mut Journey, c: &RpcClient, sandbox: &Sandbox, rule: &str) {
+    update_settings(j, c, |s| {
+        let mut lead = s.agent_control.lead();
+        lead.rules.push(GuardrailRule {
+            id: rule.into(),
+            title: "E2E".into(),
+            text: "A rule the running Lead has not read.".into(),
+            enabled: true,
+        });
+        s.agent_control.lead = Some(lead);
+    })
+    .await;
+    set_claude_version(j, c, sandbox, Some("2.1.280 (Claude Code)\n")).await;
+}
+
+fn logged(sandbox: &Sandbox, all: &[&str]) -> usize {
+    sandbox
+        .server_log()
+        .lines()
+        .filter(|line| all.iter().all(|part| line.contains(part)))
+        .count()
+}
+
+async fn told_once(c: &RpcClient, lead: &str, needle: &str) -> bool {
+    turns_with(c, lead, needle, 1).await && !arrives(c, lead, needle, 2, QUIET).await
+}
+
+async fn send(c: &RpcClient, session_id: &str, text: &str) {
+    c.send_user_message(session_id.into(), text.into(), vec![], None, None, None)
+        .await
+        .expect("send_user_message");
+}
+
+async fn runs_tool(c: &RpcClient, session_id: &str, tool: &str) -> bool {
+    c.get_session_log(session_id.to_string())
+        .await
+        .expect("get_session_log")
+        .iter()
+        .any(|e| matches!(&e.event, SessionEvent::ToolUse { id, .. } if id == tool))
 }
 
 async fn message_lead(j: &mut Journey, c: &RpcClient, project: &str, text: &str) -> String {
@@ -430,7 +530,13 @@ async fn message(mcp: &mut McpDriver, session_id: &str, text: &str) {
     assert!(!tool_failed(&sent), "message_agent: {}", tool_text(&sent));
 }
 
-async fn start_lead(j: &mut Journey, c: &RpcClient, ws: &str) -> String {
+async fn start_session(
+    j: &mut Journey,
+    c: &RpcClient,
+    ws: &str,
+    title: &str,
+    alias: &str,
+) -> String {
     let (session, _prompt, _stream_id, _events) = c
         .start_stage_session_stream(
             ws.to_string(),
@@ -445,12 +551,12 @@ async fn start_lead(j: &mut Journey, c: &RpcClient, ws: &str) -> String {
         )
         .await
         .expect("start_stage_session");
-    j.alias(&session.id, "$LEAD");
+    j.alias(&session.id, alias);
     j.call(
         c,
         Request::SetSessionTitle {
             session_id: session.id.clone(),
-            title: Some("Lead".into()),
+            title: Some(title.into()),
         },
     )
     .await

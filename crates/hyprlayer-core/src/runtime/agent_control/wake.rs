@@ -25,7 +25,7 @@ use crate::runtime::HyprlayerRuntime;
 use crate::runtime::pr_watcher::{PrCache, cached_age, cached_lookup};
 use crate::runtime::sessions::{SendContext, held};
 use crate::runtime::workstreams::{current_pr_ref, pr_dir};
-use crate::store::{Workstream, now_ms};
+use crate::store::{Session, Workstream, now_ms};
 use crate::worktree;
 
 const MAX_PENDING: usize = 8;
@@ -897,8 +897,7 @@ fn pty_readiness(rt: &HyprlayerRuntime, terminal_id: &str) -> Readiness {
     }
 }
 
-/// A Lead that could not take a child's notice gets it at its next relaunch, or the Lead that
-/// takes over from it does, even when a person stopped or archived it. Any other spawner loses it.
+// WHY: only a Lead is sure to relaunch or be replaced; for any other session a kept row might never be read.
 async fn keep_notice(rt: &HyprlayerRuntime, session_id: &str, text: &str, why: &CoreError) -> bool {
     let (db, id) = (rt.db.clone(), session_id.to_string());
     let kept = blocking(move || Ok(db.get_session(&id)?.is_some_and(|s| s.lead)))
@@ -908,10 +907,12 @@ async fn keep_notice(rt: &HyprlayerRuntime, session_id: &str, text: &str, why: &
             false
         });
     if kept {
-        tracing::warn!("a child's notice waits for session {session_id} to relaunch: {why}");
+        tracing::warn!(
+            "a message from hyprlayer waits for session {session_id} to relaunch: {why}"
+        );
         held::keep_for_relaunch(rt, session_id, text, author()).await;
     } else {
-        tracing::warn!("a child's notice was dropped: session {session_id}: {why}");
+        tracing::warn!("a message from hyprlayer was dropped: session {session_id}: {why}");
     }
     kept
 }
@@ -993,7 +994,7 @@ impl Waiter {
             if !ready && self.notice {
                 return self.revive_with(&text).await;
             }
-            if !ready {
+            if !ready && !self.lead_between_launches().await {
                 return self.clear();
             }
             if self.deliver(&text).await {
@@ -1002,13 +1003,20 @@ impl Waiter {
         }
     }
 
-    async fn lead_caller(&self) -> Option<(Arc<HyprlayerRuntime>, String)> {
+    async fn lead_caller(&self) -> Option<(Arc<HyprlayerRuntime>, Session)> {
         let AgentCaller::Session { session_id } = &self.caller else {
             return None;
         };
         let rt = self.runtime.upgrade()?;
         let session = rt.sessions().get(session_id).await.ok().flatten()?;
-        session.lead.then_some((rt, session.id))
+        session.lead.then_some((rt, session))
+    }
+
+    // WHY: a relaunch detaches the harness without ending the row, so even a failed one leaves a Lead to wake.
+    async fn lead_between_launches(&self) -> bool {
+        self.lead_caller()
+            .await
+            .is_some_and(|(_, lead)| lead.ended_at.is_none())
     }
 
     async fn wait_out_lead_switch(&self) -> Option<OwnedMutexGuard<()>> {
@@ -1280,15 +1288,19 @@ impl Waiter {
                     author: Some(author()),
                     sender: None,
                 };
-                match rt
+                let sent = rt
                     .sessions()
                     .send(session_id, text, &[], None, None, ctx)
-                    .await
-                {
-                    Ok(()) => control.record_hop(session_id).await,
+                    .await;
+                let reaches = match sent {
+                    Ok(()) => true,
                     Err(e) => {
-                        tracing::warn!("wake {id}: not delivered to session {session_id}: {e}")
+                        tracing::warn!("wake {id}: not delivered to session {session_id}: {e}");
+                        keep_notice(&rt, session_id, text, &e).await
                     }
+                };
+                if reaches {
+                    control.record_hop(session_id).await;
                 }
             }
             AgentCaller::Terminal { terminal_id } => {
