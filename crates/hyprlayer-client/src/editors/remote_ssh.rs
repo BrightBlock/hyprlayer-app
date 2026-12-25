@@ -95,12 +95,18 @@ impl Reading {
             budget.spend()?;
             (depth <= MAX_DEPTH).then_some(())?;
             let found = directives(&String::from_utf8_lossy(&std::fs::read(file).ok()?))?;
-            for include in found.iter().filter(|d| d.keyword == "include") {
+            let above = found
+                .iter()
+                .take_while(|d| !["host", "match"].contains(&d.keyword.as_str()))
+                .count();
+            let includes = found.iter().enumerate();
+            for (at, include) in includes.filter(|(_, d)| d.keyword == "include") {
+                let followed = at < above;
                 for pattern in included(&include.words, &dirs)? {
-                    if expanded.insert(pattern.clone()) {
+                    if expanded.insert((followed, pattern.clone())) {
                         for path in expand(&pattern, &mut budget)? {
                             budget.spend()?;
-                            includes_folder |= path.is_dir();
+                            includes_folder |= followed && path.is_dir();
                             unread.extend(
                                 Some(path)
                                     .filter(|path| path.is_file())
@@ -142,8 +148,9 @@ impl Reading {
     }
 
     // WHY: Cursor's and Windsurf's extensions pass ssh the destination as it is, so a config they
-    // can read is enough, but Windsurf's hangs on an Include that matches a folder. Microsoft's
-    // resolves the config itself and connects elsewhere when its reading and ssh's differ.
+    // can read is enough, but Windsurf's hangs on a folder matched by an Include it follows: one
+    // above its file's first Host or Match. Microsoft's resolves the config itself and connects
+    // elsewhere when its reading and ssh's differ.
     pub(super) fn reaches(&self, extension: Extension, destination: &SshDestination) -> bool {
         extension
             .authority(destination)
