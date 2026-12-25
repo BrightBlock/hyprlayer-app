@@ -3,12 +3,13 @@ use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ssh::Ssh;
+use crate::ssh::{RESOLVE_TIMEOUT, Ssh};
 
 mod legacy;
 mod remote_ssh;
 
 pub use legacy::resolve_saved;
+use remote_ssh::{Extension, Reading};
 
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
@@ -97,9 +98,17 @@ enum Remote {
     Flag {
         #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
         clis: &'static [&'static str],
-        extensions: Option<(&'static str, &'static [&'static str])>,
+        extensions: Extensions,
     },
 }
+
+#[derive(Clone, Copy)]
+enum Extensions {
+    BuiltIn(Extension),
+    In(&'static str, &'static [(&'static str, Extension)]),
+}
+
+const MICROSOFT: (&str, Extension) = ("ms-vscode-remote.remote-ssh", Extension::Microsoft);
 
 const NONE: &[&str] = &[];
 
@@ -116,10 +125,10 @@ const APPS: &[App] = &[
         bins: &["cursor"],
         remote: Remote::Flag {
             clis: &["cursor", "code"],
-            extensions: Some((
+            extensions: Extensions::In(
                 ".cursor/extensions",
-                &["anysphere.remote-ssh", "ms-vscode-remote.remote-ssh"],
-            )),
+                &[("anysphere.remote-ssh", Extension::Cursor), MICROSOFT],
+            ),
         },
     },
     App {
@@ -140,7 +149,7 @@ const APPS: &[App] = &[
         bins: &["code"],
         remote: Remote::Flag {
             clis: &["code"],
-            extensions: Some((".vscode/extensions", &["ms-vscode-remote.remote-ssh"])),
+            extensions: Extensions::In(".vscode/extensions", &[MICROSOFT]),
         },
     },
     App {
@@ -195,7 +204,7 @@ const APPS: &[App] = &[
         bins: &["windsurf"],
         remote: Remote::Flag {
             clis: &["windsurf", "devin-desktop", "code"],
-            extensions: None,
+            extensions: Extensions::BuiltIn(Extension::Windsurf),
         },
     },
     App {
@@ -477,22 +486,47 @@ pub fn detect_remote(registry: &Registry) -> Vec<EditorTarget> {
     with_icons(
         registered(registry, |kind| kind == EditorKind::Editor)
             .into_iter()
-            .filter(|(target, _)| app(&target.id).is_some_and(|app| app.remote.installed(home)))
+            .filter(|(target, _)| opens_by_url(target) || !extensions(target, home).is_empty())
             .collect(),
     )
 }
 
 pub async fn reaching(
     found: Vec<EditorTarget>,
+    home: Option<PathBuf>,
     destination: &SshDestination,
     ssh: &Ssh,
 ) -> Vec<EditorTarget> {
-    let by_flag = found.iter().any(|target| opens(target, Opens::ByFlag))
-        && destination.opens_by_flag(ssh).await;
-    found
-        .into_iter()
-        .filter(|target| opens(target, Opens::ByUrl) || (by_flag && opens(target, Opens::ByFlag)))
-        .collect()
+    let by_url = found.iter().filter(|t| opens_by_url(t)).cloned().collect();
+    if !found.iter().any(|t| opens(t, Opens::ByFlag)) || destination.host.contains(':') {
+        return by_url;
+    }
+    let deadline = tokio::time::Instant::now() + RESOLVE_TIMEOUT;
+    let Some(trace) = ssh.trace_config(&destination.login()).await else {
+        return by_url;
+    };
+    let destination = destination.clone();
+    // WHY: an Include can name a folder on a drive that is slow to list.
+    let reading = tokio::task::spawn_blocking(move || {
+        let reading = Reading::of(trace);
+        let reaches = |target: &EditorTarget| {
+            let extensions = extensions(target, home.as_deref());
+            reading.as_ref().is_some_and(|reading| {
+                !extensions.is_empty()
+                    && extensions
+                        .iter()
+                        .all(|extension| reading.reaches(*extension, &destination))
+            })
+        };
+        found
+            .into_iter()
+            .filter(|target| opens_by_url(target) || reaches(target))
+            .collect()
+    });
+    match tokio::time::timeout_at(deadline, reading).await {
+        Ok(Ok(reaching)) => reaching,
+        _ => by_url,
+    }
 }
 
 pub fn opens_by_url(target: &EditorTarget) -> bool {
@@ -530,11 +564,15 @@ pub fn launch_remote(
     let args = match app.remote {
         Remote::None => return Err(unsupported()),
         Remote::Url => vec![destination.url(path)],
-        Remote::Flag { .. } => vec![
+        Remote::Flag { extensions, .. } => vec![
             "--remote".to_string(),
             format!(
                 "ssh-remote+{}",
-                destination.authority().ok_or_else(unsupported)?
+                extensions
+                    .known()
+                    .iter()
+                    .find_map(|(_, extension)| extension.authority(destination))
+                    .ok_or_else(unsupported)?
             ),
             // WHY: without it VS Code opens a last name with a dot in it as a file.
             format!("{}/", path.trim_end_matches('/')),
@@ -555,42 +593,42 @@ impl SshDestination {
         if destination.starts_with('-') || destination.chars().any(char::is_whitespace) {
             return None;
         }
-        let url = destination
-            .get(..6)
-            .filter(|scheme| scheme.eq_ignore_ascii_case("ssh://"))
-            .map(|_| &destination[6..]);
+        let url = destination.strip_prefix("ssh://");
         let rest = url.map_or(destination, |rest| rest.strip_suffix('/').unwrap_or(rest));
-        let (user, at) = match rest.rsplit_once('@') {
-            Some((user, at)) => (Some(user), at),
-            None => (None, rest),
+        let (user, at) = match (url, rest.split_once('@'), rest.rsplit_once('@')) {
+            (Some(_), Some((user, at)), _) => (Some(url_user(user)?), at),
+            (None, _, Some((user, at))) => (Some(user.to_string()), at),
+            _ => (None, rest),
         };
         let (host, port) = match url {
             Some(_) => split_port(at)?,
             None => (at, None),
         };
-        let user_ok = user.is_none_or(|u| {
-            !u.is_empty() && !u.starts_with('-') && !u.contains(['/', '@', '?', '#'])
-        });
+        let user_ok = user
+            .as_deref()
+            .is_none_or(|u| !u.is_empty() && !u.starts_with('-') && !u.contains(char::is_control));
         let host_ok = !host.is_empty()
             && !host.starts_with('-')
             && host
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'));
         (user_ok && host_ok).then(|| Self {
-            user: user.map(str::to_string),
+            user,
             host: host.to_string(),
             port,
         })
     }
 
+    fn login(&self) -> String {
+        match &self.user {
+            Some(user) => format!("{user}@{}", self.host),
+            None => self.host.clone(),
+        }
+    }
+
     fn display(&self) -> String {
-        let user = self
-            .user
-            .as_ref()
-            .map(|u| format!("{u}@"))
-            .unwrap_or_default();
         let port = self.port.map(|p| format!(":{p}")).unwrap_or_default();
-        format!("{user}{}{port}", self.host)
+        format!("{}{port}", self.login())
     }
 
     fn url(&self, path: &str) -> String {
@@ -607,24 +645,20 @@ impl SshDestination {
         let slash = if path.starts_with('/') { "" } else { "/" };
         format!("ssh://{user}{host}{port}{slash}{}", percent(path, b"/"))
     }
+}
 
-    // WHY: Remote-SSH parses `[user@]host[:port]` after splitting on `+` and refuses some
-    // punctuation in a user; an IPv6 host is untested there.
-    fn authority(&self) -> Option<String> {
-        let user_ok = self
-            .user
-            .iter()
-            .flat_map(|user| user.chars())
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
-        (user_ok && !self.host.contains(':')).then(|| self.display())
-    }
-
-    async fn opens_by_flag(&self, ssh: &Ssh) -> bool {
-        match self.authority() {
-            Some(authority) => remote_ssh::agrees(self, &authority, ssh).await,
-            None => false,
-        }
-    }
+// WHY: ssh drops what follows a `;`, reads `+` as a space and `%xx` as a byte.
+fn url_user(user: &str) -> Option<String> {
+    let user = user.split_once(';').map_or(user, |(user, _)| user);
+    let mut parts = user.split('%');
+    let first = parts.next()?.replace('+', " ").into_bytes();
+    let bytes = parts.try_fold(first, |mut bytes, part| {
+        let hex = part.get(..2).filter(|hex| !hex.starts_with('+'))?;
+        bytes.push(u8::from_str_radix(hex, 16).ok()?);
+        bytes.extend(part[2..].replace('+', " ").bytes());
+        Some(bytes)
+    })?;
+    String::from_utf8(bytes).ok()
 }
 
 fn split_port(at: &str) -> Option<(&str, Option<u16>)> {
@@ -640,7 +674,7 @@ fn split_port(at: &str) -> Option<(&str, Option<u16>)> {
     };
     match port {
         "" => Some((host, None)),
-        port => Some((host, Some(port.parse().ok()?))),
+        port => Some((host, Some(port.parse().ok().filter(|port| *port != 0)?))),
     }
 }
 
@@ -659,31 +693,49 @@ fn app(id: &str) -> Option<&'static App> {
     APPS.iter().find(|app| app.id == id)
 }
 
-impl Remote {
-    // WHY: an extension dir that can't be read says nothing, so only one that lacks the
-    // extension leaves the editor out.
-    fn installed(self, home: Option<&Path>) -> bool {
+impl Extensions {
+    fn known(self) -> Vec<(&'static str, Extension)> {
         match self {
-            Remote::None => false,
-            Remote::Url
-            | Remote::Flag {
-                extensions: None, ..
-            } => true,
-            Remote::Flag {
-                extensions: Some((dir, ids)),
-                ..
-            } => home
-                .and_then(|home| std::fs::read_dir(home.join(dir)).ok())
-                .is_none_or(|mut entries| {
-                    entries.any(|entry| {
-                        entry.is_ok_and(|entry| {
-                            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                            ids.iter().any(|id| versioned(&name, id))
-                        })
-                    })
-                }),
+            Extensions::BuiltIn(extension) => vec![("", extension)],
+            Extensions::In(_, known) => known.to_vec(),
         }
     }
+}
+
+// WHY: an extension dir that can't be read says nothing, so any the editor may have counts.
+fn extensions(target: &EditorTarget, home: Option<&Path>) -> Vec<Extension> {
+    let Some(Remote::Flag { extensions, .. }) = app(&target.id).map(|app| app.remote) else {
+        return Vec::new();
+    };
+    let dir = match extensions {
+        Extensions::BuiltIn(_) => None,
+        Extensions::In(dir, _) => home.map(|home| {
+            target
+                .open_with
+                .as_deref()
+                .and_then(|open_with| platform::own_extensions(open_with, home))
+                .unwrap_or_else(|| home.join(dir))
+        }),
+    };
+    let installed: Option<Vec<String>> = dir.and_then(|dir| {
+        let entries = std::fs::read_dir(dir).ok()?;
+        Some(
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().to_ascii_lowercase())
+                .collect(),
+        )
+    });
+    extensions
+        .known()
+        .into_iter()
+        .filter(|(id, _)| {
+            installed
+                .as_ref()
+                .is_none_or(|names| names.iter().any(|name| versioned(name, id)))
+        })
+        .map(|(_, extension)| extension)
+        .collect()
 }
 
 fn versioned(name: &str, id: &str) -> bool {

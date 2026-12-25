@@ -465,6 +465,82 @@
               "copy-path"
             ]
           },
+          "guard": "a port, and an Include through a missing folder holds a HostName: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (include-missing-folder)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "vscode",
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "a bare name, and ssh completes it from CanonicalDomains: listed",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (canonical)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "no port, and the host's own block has a quoted Host, which Remote-SSH skips: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (quoted)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "a comment holds a lone carriage return, where Remote-SSH ends the line: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (carriage-return)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "a value ends in a backslash, which Remote-SSH can't read: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (backslash)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
           "guard": "ssh's trace is lost: left out",
           "ok": true
         },
@@ -490,6 +566,103 @@
         }
       ],
       "step": "a + in the user name"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "keys": [
+              "vscode",
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "Zed and VS Code are listed for a plain destination",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed gets the user ssh logs in as (at)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "vscode",
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "and for a URL that encodes it",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed gets the user ssh logs in as (at-url)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "only Zed is listed for a URL's +, which ssh reads as a space",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed gets the user ssh logs in as (space-url)",
+          "ok": true
+        }
+      ],
+      "step": "a user name with an @, or one a URL encodes"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "keys": [
+              "cursor",
+              "windsurf",
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "a port, and the host's own block sets a HostName: both are listed, VS Code isn't",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "cursor runs its own program with the user, host and port",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "windsurf runs its own program with the user, host and port",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "log": false,
+            "notes": true
+          },
+          "guard": "resolving the host removes an old log of ours and no other old file",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "VS Code without Remote-SSH isn't detected, unless it is a Flatpak that has it in its own folder",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "a Windsurf found by its script on PATH runs its program, which takes a path with a newline",
+          "ok": true
+        }
+      ],
+      "step": "Cursor and Windsurf with their own Remote-SSH, and a Flatpak VS Code"
     },
     {
       "guards": [

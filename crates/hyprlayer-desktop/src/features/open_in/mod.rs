@@ -236,6 +236,10 @@ impl OpenIn {
             (_, true) if host.is_none() => (Vec::new(), None),
             (source, _) => {
                 let source = source.clone();
+                let home = match &source {
+                    Editors::Detect(registry) => registry.home.clone(),
+                    Editors::Fixed(_) => None,
+                };
                 let on_host = host.clone().map(|host| (host, connection.ssh().clone()));
                 let found = io.spawn(async move {
                     match source {
@@ -266,7 +270,7 @@ impl OpenIn {
                     let by_url = by_url.cloned().collect();
                     let _ = this.update(cx, |this, cx| this.detected(by_url, true, cx));
                     let reaching =
-                        io.spawn(async move { editors::reaching(found, &host, &ssh).await });
+                        io.spawn(async move { editors::reaching(found, home, &host, &ssh).await });
                     let reaching = reaching.await.unwrap_or_default();
                     let _ = this.update(cx, |this, cx| this.detected(reaching, false, cx));
                 });
