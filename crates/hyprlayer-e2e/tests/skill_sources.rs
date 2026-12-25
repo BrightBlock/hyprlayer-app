@@ -2875,7 +2875,21 @@ async fn skill_sources() {
             .expect("run mklink");
         assert!(made.status.success(), "mklink failed: {made:?}");
     };
+    let details = async |j: &mut Journey, dir: &Path| {
+        let report = j
+            .call(
+                &client,
+                Request::RestoreSkills {
+                    project_path: Some(dir.display().to_string()),
+                    scope: SkillScope::Project,
+                },
+            )
+            .await
+            .expect("restore a project's skills");
+        text(&report, "/entries/0/detail")
+    };
     let mut shared_links = BTreeMap::new();
+    let mut told = false;
     for (name, alias, target, real, body) in [
         (
             "bothclaude",
@@ -2928,7 +2942,11 @@ async fn skill_sources() {
         if both {
             std::fs::write(&link, &body).expect("write the stub");
         }
-        restore_project(&mut j, &dir).await;
+        let detail = details(&mut j, &dir).await;
+        if name == "bothagents" {
+            let loads = dir.join(alias).join(name).join("SKILL.md").is_file();
+            told = loads != detail.contains(".claude/skills is reached through a junction");
+        }
         let restored = linked(&link) && linked(&dir.join(alias));
         remove_symlink(&link).unwrap_or_default();
         if both {
@@ -2947,20 +2965,12 @@ async fn skill_sources() {
         }),
         json!(shared_links),
     );
+    j.guard(
+        "Restore says so where a skill doesn't load through the person's junction",
+        told,
+        json!({ "told": told }),
+    );
 
-    let details = async |j: &mut Journey, dir: &Path| {
-        let report = j
-            .call(
-                &client,
-                Request::RestoreSkills {
-                    project_path: Some(dir.display().to_string()),
-                    scope: SkillScope::Project,
-                },
-            )
-            .await
-            .expect("restore a project's skills");
-        text(&report, "/entries/0/detail")
-    };
     let reasons = tracked(
         "reasons",
         &["claude", "agents"],

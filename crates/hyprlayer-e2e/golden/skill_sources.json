@@ -1238,6 +1238,13 @@
         },
         {
           "evidence": {
+            "told": true
+          },
+          "guard": "Restore says so where a skill doesn't load through the person's junction",
+          "ok": true
+        },
+        {
+          "evidence": {
             "bothReasons": true,
             "folderSafe": true
           },

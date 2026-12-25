@@ -1,6 +1,6 @@
 # ADR 0010: Installed skills live in app-owned stores reached by per-skill links
 
-**Status:** proposed · 2026-10-05 · amended 2026-11-11 (the server's embedded orchestration plugin is per-launch, not an installed skill) · amended 2026-11-22 (copy-fallback links carry an ownership marker) · amended 2026-12-22 (committed links checked out as text files are repaired in place; Restore and updates leave them to that repair) · amended 2026-12-23 (every write beside a link is recorded, atomically and only in the git dir or the global store, and only recorded swaps are swept; Remove ends with the repair; per-case hints; any flagged index spelling keeps a link path) · amended 2026-12-24 (one manifest per repair; a live server's records are locked; entries behind a linked folder don't hold back the real one) · amended 2026-12-25 (a record the sweep can't open or lock is left alone)
+**Status:** proposed · 2026-10-05 · amended 2026-11-11 (the server's embedded orchestration plugin is per-launch, not an installed skill) · amended 2026-11-22 (copy-fallback links carry an ownership marker) · amended 2026-12-22 (committed links checked out as text files are repaired in place; Restore and updates leave them to that repair) · amended 2026-12-23 (every write beside a link is recorded, atomically and only in the git dir or the global store, and only recorded swaps are swept; Remove ends with the repair; per-case hints; any flagged index spelling keeps a link path) · amended 2026-12-24 (one manifest per repair; a live server's records are locked; entries behind a linked folder don't hold back the real one) · amended 2026-12-25 (a record the sweep can't open or lock is left alone; a skill that doesn't load through a junction is reported)
 
 ## Decision
 
@@ -152,7 +152,10 @@ runs, unrecorded: a crash then leaves its leftovers beside the link, and nothing
 Where `.claude/skills` and `.agents/skills` are one directory, the link is made in the one whose
 whole path is plain (the path a committed link is tracked at), else in a real folder behind a link,
 else in a symlink, and an update reports both targets by what the repair
-did there. Git compares a symlink's target with the blob, so `git status` shows no change. The
+did there. Windows resolves a relative link against the path it was opened by, so where `.claude\skills` is a junction
+to `.agents\skills` the link there doesn't load through `.claude`: the skill is `Broken` and Restore reports it
+skipped, asking for a symlink or a plain folder in the junction's place, since a target that loads both ways
+wouldn't be the committed one. Git compares a symlink's target with the blob, so `git status` shows no change. The
 repair runs no git and never writes the index, so it can't leave an `index.lock`, stage an
 edit, or wait on a hook; plumbing such as `git diff-index --quiet HEAD` reports the links as
 modified until a porcelain command (`git status`, `git diff`) refreshes their stat data. No
