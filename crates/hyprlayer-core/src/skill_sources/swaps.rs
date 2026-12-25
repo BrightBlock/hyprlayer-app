@@ -499,28 +499,26 @@ pub fn sweep(
         if !is(&path, std::fs::Metadata::is_file) {
             continue;
         }
-        let mut file = match File::options()
-            .read(true)
-            .write(true)
-            .open(&path)
-            .or_else(|_| File::open(&path))
-        {
-            Ok(file) => Some(file),
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => None,
-            Err(_) => continue,
-        };
-        if file
-            .as_ref()
-            .is_some_and(|f| matches!(f.try_lock(), Err(TryLockError::WouldBlock)))
-        {
+        let writable = File::options().read(true).write(true).open(&path);
+        let read_only = writable.is_err();
+        let Ok(mut file) = writable.or_else(|_| File::open(&path)) else {
             continue;
+        };
+        // WHY: NFS refuses to lock a read-only handle, so an error there can't tell a live record from a
+        // dead one; on a writable handle it means the volume has no locks.
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::Error(_)) if !read_only => {}
+            Err(_) => continue,
         }
-        let text = file.as_mut().filter(|_| !part).and_then(|f| {
-            let mut bytes = Vec::new();
-            f.read_to_end(&mut bytes)
-                .ok()
-                .map(|_| String::from_utf8_lossy(&bytes).into_owned())
-        });
+        let text = (!part)
+            .then(|| {
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes)
+                    .ok()
+                    .map(|_| String::from_utf8_lossy(&bytes).into_owned())
+            })
+            .flatten();
         if batch {
             if part {
                 let _ = std::fs::remove_file(&path);

@@ -1271,6 +1271,20 @@
         },
         {
           "evidence": {
+            "clearedaccent": {
+              "explained": true,
+              "stayedDeleted": true
+            },
+            "clearedplain": {
+              "explained": true,
+              "stayedDeleted": true
+            }
+          },
+          "guard": "Restore leaves a deleted skills folder's committed links deleted where .claude is the person's link",
+          "ok": true
+        },
+        {
+          "evidence": {
             "deadSwept": true,
             "liveKept": true
           },

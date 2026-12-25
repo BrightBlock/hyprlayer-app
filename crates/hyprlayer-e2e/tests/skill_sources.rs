@@ -3040,6 +3040,32 @@ async fn skill_sources() {
         json!(behind),
     );
 
+    let mut cleared = BTreeMap::new();
+    for (name, shared) in [
+        ("clearedplain", "shared"),
+        ("clearedaccent", "geteilt-\u{00df}"),
+    ] {
+        let rel = format!("{shared}/skills/{name}");
+        let dir = tracked(name, &["claude"], &[("120000", &rel, &cased_text(name))]);
+        std::fs::create_dir_all(dir.join(shared)).expect("create the shared folder");
+        symlink(shared, dir.join(".claude")).expect("link .claude");
+        let detail = details(&mut j, &dir).await;
+        cleared.insert(
+            name,
+            json!({
+                "stayedDeleted": std::fs::symlink_metadata(dir.join(&rel)).is_err(),
+                "explained": detail.contains(&format!("{rel} is deleted in this checkout")),
+            }),
+        );
+    }
+    j.guard(
+        "Restore leaves a deleted skills folder's committed links deleted where .claude is the person's link",
+        cleared
+            .values()
+            .all(|v| *v == json!({ "stayedDeleted": true, "explained": true })),
+        json!(cleared),
+    );
+
     let live = tracked("live", &["claude"], &[]);
     let (live_journal, live_skills) = (
         live.join(".git/hyprlayer-links"),

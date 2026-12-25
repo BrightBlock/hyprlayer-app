@@ -1,6 +1,6 @@
 # ADR 0010: Installed skills live in app-owned stores reached by per-skill links
 
-**Status:** proposed · 2026-10-05 · amended 2026-11-11 (the server's embedded orchestration plugin is per-launch, not an installed skill) · amended 2026-11-22 (copy-fallback links carry an ownership marker) · amended 2026-12-22 (committed links checked out as text files are repaired in place; Restore and updates leave them to that repair) · amended 2026-12-23 (every write beside a link is recorded, atomically and only in the git dir or the global store, and only recorded swaps are swept; Remove ends with the repair; per-case hints; any flagged index spelling keeps a link path) · amended 2026-12-24 (one manifest per repair; a live server's records are locked; entries behind a linked folder don't hold back the real one)
+**Status:** proposed · 2026-10-05 · amended 2026-11-11 (the server's embedded orchestration plugin is per-launch, not an installed skill) · amended 2026-11-22 (copy-fallback links carry an ownership marker) · amended 2026-12-22 (committed links checked out as text files are repaired in place; Restore and updates leave them to that repair) · amended 2026-12-23 (every write beside a link is recorded, atomically and only in the git dir or the global store, and only recorded swaps are swept; Remove ends with the repair; per-case hints; any flagged index spelling keeps a link path) · amended 2026-12-24 (one manifest per repair; a live server's records are locked; entries behind a linked folder don't hold back the real one) · amended 2026-12-25 (a record the sweep can't open or lock is left alone)
 
 ## Decision
 
@@ -113,7 +113,7 @@ a file, or holds other bytes. An entry under a folder that is itself a symlink o
 file in the checkout, so it never holds back the file in the real folder, and its hint says the
 folder isn't a plain one instead of naming a checkout, which would replace the person's link.
 Restore and an update also leave a flagged entry, a tracked file or a deleted link that a
-`.claude/skills` or `.agents/skills` link leads to elsewhere in the checkout (`shared/skills/<f>`).
+`.claude/skills` or `.agents/skills` link leads to elsewhere in the checkout (`shared/skills/<f>`), a deleted `skills` folder there included.
 Where several entries hold a skill back, Restore gives each one's reason. A launch reads the index only when a
 link dir holds a file with the exact text of a link the app writes and the target's folder name
 resolves to that file. The index is read fresh each time. An index git2 can't read (a split or sparse index) leaves every link as it is, with a
@@ -127,13 +127,15 @@ through the same write, sync and rename sequence, retrying publication if a conc
 the `.part` before its lock lands. The manifest precedes every swap in the batch,
 and the sweep retains it while any of its temporary links or set-aside stubs remain. The server
 holds a file lock on each record until its swap settles, and a sweep skips a record another process
-has locked, so two servers that can open each other's records never drop them; the OS releases the lock when
-the server dies. Where the filesystem has no file locks, the sweep goes ahead. A project's records live only in its git dir (`<gitdir>/hyprlayer-links/`), never in the
+has locked or that it can't open, so two servers never drop each other's; the OS releases the lock when
+the server dies. Where a record opens for writing but the filesystem has no file locks, the sweep goes ahead; a record
+that opens only for reading and won't lock (another OS user's on NFS) stays, since it may be live. A dead record
+kept that way is swept once a server that can open it runs, its owner's for one. A project's records live only in its git dir (`<gitdir>/hyprlayer-links/`), never in the
 working tree; a project git2 can't open (or that isn't a git checkout) keeps none and is never
 swept, and the global scope's live in `<store>/.hyprlayer-swaps/`. A journal that isn't a plain
 directory is neither read nor written. A record is dropped only once nothing it names is left; one
-that doesn't parse, or an `<id>` record permissions keep the sweep from opening, is recovered by its
-id, the only part of the `.<f>.tmp-<id>`/`.<f>.old-<id>` names it needs; a manifest it can't open stays. A partially written manifest has no associated leftovers. The sweep removes the
+that doesn't parse is recovered by its
+id, the only part of the `.<f>.tmp-<id>`/`.<f>.old-<id>` names it needs. A partially written manifest has no associated leftovers. The sweep removes the
 partial file and leaves unrelated files alone. The repair records its swap there,
 makes a symlink holding that target at `.<f>.tmp-<id>` beside the stub, reads the stub's bytes
 again, and renames the symlink over it (on Windows the stub is first set aside at

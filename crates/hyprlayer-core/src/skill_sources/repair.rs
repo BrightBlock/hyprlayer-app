@@ -500,6 +500,16 @@ fn canonical_file_key(path: &Path, folds: bool) -> Option<PathBuf> {
     Some(folded(parent, Path::new(name), folds))
 }
 
+// WHY: a deleted link dir still names the folder a linked `.claude` leads to, where its committed links stay deleted.
+fn real_link_dir(dir: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(dir)
+        .or_else(|_| {
+            let parent = dir.parent().unwrap_or(dir);
+            std::fs::canonicalize(parent).map(|p| p.join(dir.file_name().unwrap_or_default()))
+        })
+        .ok()
+}
+
 struct FolderTarget {
     side: SkillTarget,
     within: Folder,
@@ -568,18 +578,14 @@ impl SkillFolders {
             })
             .collect();
         for (side, _) in FOLDERS {
-            let Some((real, rel)) =
-                std::fs::canonicalize(layout.link_dir(side))
-                    .ok()
-                    .and_then(|real| {
-                        let rel = real
-                            .strip_prefix(root.as_ref()?)
-                            .ok()?
-                            .to_str()?
-                            .replace('\\', "/");
-                        Some((real, rel))
-                    })
-            else {
+            let Some((real, rel)) = real_link_dir(layout.link_dir(side)).and_then(|real| {
+                let rel = real
+                    .strip_prefix(root.as_ref()?)
+                    .ok()?
+                    .to_str()?
+                    .replace('\\', "/");
+                Some((real, rel))
+            }) else {
                 continue;
             };
             if FOLDERS.iter().any(|(_, folder)| {
