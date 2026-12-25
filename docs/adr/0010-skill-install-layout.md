@@ -122,17 +122,18 @@ warning in the log naming the extension.
 Every write beside a link path is a recorded swap: the repair's, an update's copy refresh and the
 links it sets aside, and Windows' copy fallback. A swap's record (`<id>`, holding the link's side,
 folder and kind) is written whole to `<id>.part`, synced and renamed in before anything lands beside
-the link. Text-file repair publishes one `<id>.links` manifest with a separate swap ID per link
-through the same write, sync and rename sequence. The manifest precedes every swap in the batch,
+the link. Text-file repair publishes one `<id>.links` manifest whose links share the manifest's swap ID
+through the same write, sync and rename sequence, retrying publication if a concurrent sweep clears
+the `.part` before its lock lands. The manifest precedes every swap in the batch,
 and the sweep retains it while any of its temporary links or set-aside stubs remain. The server
 holds a file lock on each record until its swap settles, and a sweep skips a record another process
-has locked, so two servers on one checkout never drop each other's; the OS releases the lock when
+has locked, so two servers that can open each other's records never drop them; the OS releases the lock when
 the server dies. Where the filesystem has no file locks, the sweep goes ahead. A project's records live only in its git dir (`<gitdir>/hyprlayer-links/`), never in the
 working tree; a project git2 can't open (or that isn't a git checkout) keeps none and is never
 swept, and the global scope's live in `<store>/.hyprlayer-swaps/`. A journal that isn't a plain
 directory is neither read nor written. A record is dropped only once nothing it names is left; one
-that doesn't parse is recovered by its id, the only part of the `.<f>.tmp-<id>`/`.<f>.old-<id>`
-names it needs. A partially written manifest has no associated leftovers. The sweep removes the
+that doesn't parse, or an `<id>` record permissions keep the sweep from opening, is recovered by its
+id, the only part of the `.<f>.tmp-<id>`/`.<f>.old-<id>` names it needs; a manifest it can't open stays. A partially written manifest has no associated leftovers. The sweep removes the
 partial file and leaves unrelated files alone. The repair records its swap there,
 makes a symlink holding that target at `.<f>.tmp-<id>` beside the stub, reads the stub's bytes
 again, and renames the symlink over it (on Windows the stub is first set aside at
@@ -146,8 +147,9 @@ file of the person's with a lookalike name is never taken for a leftover. A fail
 logged, a project-scope Restore reports its skill as failed with the error, and the rest are
 still linked. Where the git dir can't be written, the stub stays. An update whose journal can't be written still
 runs, unrecorded: a crash then leaves its leftovers beside the link, and nothing removes them.
-Where `.claude/skills` and `.agents/skills` are one directory, the link is made in the real one
-(the path a committed link is tracked at), and an update reports both targets by what the repair
+Where `.claude/skills` and `.agents/skills` are one directory, the link is made in the one whose
+whole path is plain (the path a committed link is tracked at), else in a real folder behind a link,
+else in a symlink, and an update reports both targets by what the repair
 did there. Git compares a symlink's target with the blob, so `git status` shows no change. The
 repair runs no git and never writes the index, so it can't leave an `index.lock`, stage an
 edit, or wait on a hook; plumbing such as `git diff-index --quiet HEAD` reports the links as
