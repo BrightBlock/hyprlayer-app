@@ -1735,21 +1735,22 @@ fn gpui_open_in_remote() {
 
     j.step("an Include that matches a folder");
     let folder = include("*");
+    let block = "Host buildbox.test\n  HostName real.test\n";
     for (name, config, ids, guard) in [
         (
             "folder-above",
-            format!("{folder}Host *\n  User x\n"),
+            format!("{folder}{block}"),
             &["cursor", "zed", "copy-path"][..],
             "above the first Host, where Windsurf follows it and hangs: Windsurf is left out",
         ),
         (
             "folder-below",
-            format!("Host *\n  User x\n{folder}"),
+            format!("{block}{folder}"),
             &["cursor", "windsurf", "zed", "copy-path"],
             "below a Host, where Windsurf doesn't follow it: Windsurf is listed",
         ),
     ] {
-        let mut shell = remote_shell(&io, &sandbox, &forks, name, HOST, &config);
+        let mut shell = remote_shell(&io, &sandbox, &forks, name, PORTED, &config);
         let shown = wait_for_project(&mut shell, &project);
         let (_, d) = shell.wait(SETTLE, detected);
         let listed = items(&d);
