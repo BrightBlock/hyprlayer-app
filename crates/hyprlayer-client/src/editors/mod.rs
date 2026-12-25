@@ -508,7 +508,7 @@ pub async fn reaching(
     let destination = destination.clone();
     // WHY: an Include can name a folder on a drive that is slow to list.
     let reading = tokio::task::spawn_blocking(move || {
-        let reading = Reading::of(trace);
+        let reading = Reading::of(trace, deadline.into_std());
         let reaches = |target: &EditorTarget| {
             let extensions = extensions(target, home.as_deref());
             reading.as_ref().is_some_and(|reading| {
