@@ -171,27 +171,26 @@ impl Reading {
             "{host}:{}",
             port.map_or_else(|| "undefined".to_string(), |port| port.to_string())
         );
-        let lookups = [authority, &ported, host];
-        let canonical: Vec<String> = self
-            .domains
-            .iter()
-            .flat_map(|(patterns, domains)| {
-                lookups
-                    .iter()
-                    .filter(|name| patterns.iter().any(|pattern| touches(pattern, name)))
-                    .flat_map(|name| domains.iter().map(move |d| format!("{name}.{d}")))
-            })
-            .collect();
-        let looked_up = |pattern: &String| {
-            lookups.iter().any(|name| touches(pattern, name))
-                || canonical.iter().any(|name| touches(pattern, name))
+        let completed = |name: &str| -> Vec<String> {
+            self.domains
+                .iter()
+                .filter(|(patterns, _)| patterns.iter().any(|pattern| touches(pattern, name)))
+                .flat_map(|(_, domains)| domains.iter().map(|domain| format!("{name}.{domain}")))
+                .collect()
         };
+        let [sent, port_added, bare] = [authority, &ported, host]
+            .map(|name| [vec![name.to_string()], completed(name)].concat());
+        let hits = |pattern: &String, names: &[String]| names.iter().any(|n| touches(pattern, n));
+        let looked_up = [&sent[..], &port_added, &bare].concat();
         let touching = self
             .renaming
             .iter()
             .filter_map(|hosts| match hosts {
                 None => Some(None),
-                Some(patterns) => patterns.iter().any(looked_up).then_some(Some(patterns)),
+                Some(patterns) => patterns
+                    .iter()
+                    .any(|pattern| hits(pattern, &looked_up))
+                    .then_some(Some(patterns)),
             })
             .collect::<Option<Vec<_>>>();
         match touching.as_deref() {
@@ -201,14 +200,14 @@ impl Reading {
                 .iter()
                 .flat_map(|patterns| patterns.iter())
                 .all(|pattern| match pattern.starts_with('!') {
-                    true => !touches(pattern, host),
-                    false => touches(pattern, host) || !touches(pattern, &ported),
+                    true => !hits(pattern, &bare),
+                    false => touches(pattern, host) || !hits(pattern, &port_added),
                 }),
             Some([patterns]) => {
                 (port.is_none() || self.trace.port == port)
                     && patterns
                         .iter()
-                        .all(|pattern| pattern == host || !looked_up(pattern))
+                        .all(|pattern| bare.contains(pattern) || !hits(pattern, &looked_up))
             }
             Some(_) => false,
         }
