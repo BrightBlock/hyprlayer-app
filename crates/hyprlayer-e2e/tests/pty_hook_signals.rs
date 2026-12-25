@@ -481,7 +481,7 @@ async fn pty_hook_signals() {
     let oterm = launched.terminal_id.clone();
     j.alias(&oterm, "$OLD_CODEX_TERMINAL");
     let olog = launch_log(&sandbox, &oterm);
-    appears(&olog.join("argv")).await;
+    appears(&olog.join("env")).await;
     let oargv = lines(&olog.join("argv"));
     let oenv = agent_env(&sandbox, &oterm);
     j.alias(env_var(&oenv, "HYPRLAYER_AGENT_TOKEN"), "$OLD_CODEX_TOKEN");
