@@ -1316,6 +1316,16 @@
         },
         {
           "evidence": {
+            "installed": true,
+            "restored": true,
+            "stubLinked": true,
+            "updated": true
+          },
+          "guard": "when .agents is a symlink and .claude/skills links to its skills folder, Restore, Update and install make a link that loads",
+          "ok": true
+        },
+        {
+          "evidence": {
             "followsVolume": true
           },
           "guard": "a flagged entry indexed under a Windows short name keeps the stub where the volume resolves it",

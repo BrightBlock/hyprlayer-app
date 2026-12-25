@@ -417,10 +417,7 @@ fn parse_link_line(
     let trimmed = line.trim_end_matches(['\r', '\n']);
     let parts = trimmed.split_once(' ');
     let raw_id = parts.map_or(trimmed, |(first, _)| first);
-    let Some(line_id) = Uuid::parse_str(raw_id)
-        .ok()
-        .filter(|u| u.to_string() == raw_id)
-    else {
+    let Ok(line_id) = Uuid::parse_str(raw_id) else {
         return Err(None);
     };
     let parsed = parts
@@ -502,33 +499,36 @@ pub fn sweep(
         if !is(&path, std::fs::Metadata::is_file) {
             continue;
         }
-        let Ok(mut file) = File::options().read(true).write(true).open(&path) else {
-            continue;
+        let mut file = match File::options()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .or_else(|_| File::open(&path))
+        {
+            Ok(file) => Some(file),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => None,
+            Err(_) => continue,
         };
-        if matches!(file.try_lock(), Err(TryLockError::WouldBlock)) {
+        if file
+            .as_ref()
+            .is_some_and(|f| matches!(f.try_lock(), Err(TryLockError::WouldBlock)))
+        {
             continue;
         }
+        let text = file.as_mut().filter(|_| !part).and_then(|f| {
+            let mut bytes = Vec::new();
+            f.read_to_end(&mut bytes)
+                .ok()
+                .map(|_| String::from_utf8_lossy(&bytes).into_owned())
+        });
         if batch {
             if part {
                 let _ = std::fs::remove_file(&path);
-            } else {
-                let mut bytes = Vec::new();
-                if file.read_to_end(&mut bytes).is_ok() {
-                    let text = String::from_utf8_lossy(&bytes);
-                    clear_links(&path, id, &text, &link_path, link_dirs);
-                }
+            } else if let Some(text) = text {
+                clear_links(&path, id, &text, &link_path, link_dirs);
             }
             continue;
         }
-        let text = if part {
-            None
-        } else {
-            let mut bytes = Vec::new();
-            match file.read_to_end(&mut bytes) {
-                Ok(_) => Some(String::from_utf8_lossy(&bytes).into_owned()),
-                Err(_) => continue,
-            }
-        };
         let (swaps, incomplete) = match text.and_then(|text| {
             parse(&text).map(|(side, folder, kind)| {
                 let link = link_path(side, folder);

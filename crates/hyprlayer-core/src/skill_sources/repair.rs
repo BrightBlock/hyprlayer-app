@@ -242,7 +242,7 @@ pub struct Index {
     journal: PathBuf,
     folds: bool,
     groups: Vec<Vec<Tracked>>,
-    by_id: BTreeMap<FileId, usize>,
+    by_id: BTreeMap<FileId, (usize, PathBuf)>,
     by_absent: BTreeMap<PathBuf, usize>,
     by_path: BTreeMap<PathBuf, usize>,
     cut_off: BTreeMap<PathBuf, String>,
@@ -257,10 +257,10 @@ impl Index {
         let absent = absent_key(path, self.folds);
         let group = match id {
             Some(id) => {
-                let group = *self.by_id.entry(id).or_insert_with(|| {
+                let (group, _) = *self.by_id.entry(id).or_insert_with(|| {
                     let next = self.groups.len();
                     self.groups.push(Vec::new());
-                    next
+                    (next, path.to_path_buf())
                 });
                 self.by_path.insert(absent, group);
                 if let Some(key) = canonical_file_key(path, self.folds) {
@@ -284,6 +284,9 @@ impl Index {
                 let canonical = canonical_file_key(link, self.folds);
                 self.by_id
                     .get(&id)
+                    // WHY: a tracked file renamed over this link during Restore's fetch brings its own id.
+                    .filter(|(_, path)| file_id(path, false) == Some(id))
+                    .map(|(group, _)| group)
                     .or_else(|| self.by_path.get(&key))
                     .or_else(|| canonical.as_ref().and_then(|c| self.by_path.get(c)))
                     .or_else(|| self.by_absent.get(&key))
@@ -579,10 +582,11 @@ impl SkillFolders {
             else {
                 continue;
             };
-            if FOLDERS
-                .iter()
-                .any(|(_, folder)| rel == *folder || (folds && rel.eq_ignore_ascii_case(folder)))
-            {
+            if FOLDERS.iter().any(|(_, folder)| {
+                rel == *folder
+                    || (folds && rel.eq_ignore_ascii_case(folder))
+                    || (folds && rel.to_lowercase() == *folder && is_reachable(checkout, folder))
+            }) {
                 continue;
             }
             targets.push(FolderTarget {

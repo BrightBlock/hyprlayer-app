@@ -3206,6 +3206,62 @@ async fn skill_sources() {
         }),
     );
 
+    let nested = |name: &str, committed: bool| {
+        let (rel, body) = (format!("config/agents/skills/{name}"), agents_text(name));
+        let entry = [("120000", rel.as_str(), body.as_str())];
+        let dir = tracked(
+            name,
+            &["claude", "agents"],
+            if committed { &entry } else { &[] },
+        );
+        std::fs::create_dir_all(dir.join("config")).expect("create config");
+        std::fs::rename(dir.join(".agents"), dir.join("config/agents")).expect("move .agents");
+        symlink("config/agents", dir.join(".agents")).expect("link .agents");
+        skills_link(&dir, ".claude/skills", "../.agents/skills");
+        if committed {
+            std::fs::write(dir.join(&rel), &body).expect("write the committed stub");
+        }
+        dir
+    };
+    let nested_loads = |dir: &Path, name: &str| {
+        let link = dir.join(".claude/skills").join(name);
+        linked(&link) && link.join("SKILL.md").is_file()
+    };
+    let nested_plain = nested("nestedplain", false);
+    let nested_stub = nested("nestedstub", true);
+    restore_project(&mut j, &nested_plain).await;
+    restore_project(&mut j, &nested_stub).await;
+    let nested_restored = nested_loads(&nested_plain, "nestedplain");
+    let nested_repaired = nested_loads(&nested_stub, "nestedstub");
+    remove_symlink(nested_plain.join(".claude/skills/nestedplain")).unwrap_or_default();
+    let nested_steps = shared_update(&mut j, &nested_plain, "nestedplain").await;
+    let nested_updated = nested_steps.as_ref().ok() == both_done.as_array()
+        && nested_loads(&nested_plain, "nestedplain");
+    let nested_project = nested_plain.display().to_string();
+    let nested_preview = preview(&mut j, &client, &nested_project, "tree/main/skills/other")
+        .await
+        .expect("preview a skill for a linked .agents");
+    let nested_installed = install_with(
+        &client,
+        &nested_project,
+        &text(&nested_preview, "/token"),
+        SkillScope::Project,
+        &BOTH,
+    )
+    .await
+    .is_ok()
+        && nested_loads(&nested_plain, "other");
+    j.guard(
+        "when .agents is a symlink and .claude/skills links to its skills folder, Restore, Update and install make a link that loads",
+        nested_restored && nested_repaired && nested_updated && nested_installed,
+        json!({
+            "restored": nested_restored,
+            "stubLinked": nested_repaired,
+            "updated": nested_updated,
+            "installed": nested_installed,
+        }),
+    );
+
     let shorty = tracked(
         "shorty",
         &["claude"],

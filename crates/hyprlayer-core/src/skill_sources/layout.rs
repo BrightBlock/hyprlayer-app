@@ -200,13 +200,15 @@ impl Layout {
         }
     }
 
-    // WHY: where one link dir is a symlink to the other, the link is made in the real one, the path a
-    // committed link is tracked at.
-    fn real_link_dir(&self, target: SkillTarget) -> bool {
-        match self.checkout() {
-            Some(checkout) => super::repair::plain(checkout, self.link_dir(target)),
-            None => std::fs::symlink_metadata(self.link_dir(target)).is_ok_and(|m| m.is_dir()),
-        }
+    // WHY: where two link dirs are one folder, the link is made in the higher-ranked one, the path a
+    // committed link is tracked at: a wholly plain path, then a real dir behind a link, then a symlink.
+    fn link_dir_rank(&self, target: SkillTarget) -> (bool, bool) {
+        let dir = self.link_dir(target);
+        (
+            self.checkout()
+                .is_some_and(|checkout| super::repair::plain(checkout, dir)),
+            std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()),
+        )
     }
 
     pub fn link_path(&self, target: SkillTarget, folder: &str) -> PathBuf {
@@ -241,7 +243,7 @@ impl Layout {
             match out.iter_mut().find(|(_, _, seen)| *seen == physical) {
                 Some((carried, link, _)) => {
                     carried.push(target);
-                    if self.real_link_dir(target) && !self.real_link_dir(carried[0]) {
+                    if self.link_dir_rank(target) > self.link_dir_rank(carried[0]) {
                         carried.rotate_right(1);
                         *link = self.link_path(target, folder);
                     }
