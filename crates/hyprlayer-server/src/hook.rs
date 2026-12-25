@@ -941,6 +941,8 @@ const UNKNOWN: char = '\0';
 const WILD: char = '\u{1}';
 // WHY: `find` runs its command on any path under the one before this mark.
 const BELOW: char = '\u{2}';
+const IN_A_GUESS: &str = "in a folder the guard can't tell: name the full path, or `cd` to the \
+folder's full path first";
 
 /// `hyprlayer-server lead-guard <checkout> [--codex]`: the Lead's PreToolUse hook on claude, or on
 /// codex with `--codex`. The Lead writes only in the workstream worktrees it owns and its scratch
@@ -1020,7 +1022,17 @@ struct Guard<'a> {
     programs: std::cell::RefCell<HashMap<(String, PathBuf), Option<String>>>,
     children: std::cell::RefCell<HashMap<(String, PathBuf), Option<PathBuf>>>,
     trees: std::cell::RefCell<HashMap<PathBuf, Option<String>>>,
+    dotfiles: std::cell::Cell<bool>,
+    #[cfg(unix)]
+    links: std::cell::RefCell<LinkSearch>,
     env: &'a Env,
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+struct LinkSearch {
+    pending: Option<Vec<PathBuf>>,
+    linked: std::collections::HashSet<(u64, u64)>,
 }
 
 struct OwnGit {
@@ -1126,6 +1138,9 @@ impl<'a> Guard<'a> {
             programs: Default::default(),
             children: Default::default(),
             trees: Default::default(),
+            dotfiles: Default::default(),
+            #[cfg(unix)]
+            links: Default::default(),
             env,
         };
         let named = guard
@@ -1584,11 +1599,16 @@ folder `{}`, which you can write",
     /// A shell write to an expanded `target`. One the guard can't resolve is refused, unless all
     /// it lacks is a name inside a known directory under scratch or a temp dir.
     fn write_refused(&self, at: &Path, target: &str) -> bool {
+        self.change_refused(at, target, true)
+    }
+
+    fn change_refused(&self, at: &Path, target: &str, links: bool) -> bool {
         if let Some((top, _)) = target.split_once(BELOW) {
-            return self.write_refused(at, top) || self.holds_shared(at, top);
+            return self.change_refused(at, top, false) || self.holds_shared(at, top);
         }
         let msys = msys_path(target);
-        self.one_write_refused(at, target) || (msys != target && self.one_write_refused(at, &msys))
+        self.one_write_refused(at, target, links)
+            || (msys != target && self.one_write_refused(at, &msys, links))
     }
 
     fn holds_shared(&self, at: &Path, folder: &str) -> bool {
@@ -1604,11 +1624,11 @@ folder `{}`, which you can write",
             .any(|root| tops.iter().any(|top| root.starts_with(top)))
     }
 
-    fn one_write_refused(&self, at: &Path, target: &str) -> bool {
+    fn one_write_refused(&self, at: &Path, target: &str, links: bool) -> bool {
         let Some(split) = target.find([UNKNOWN, WILD]) else {
             return under(at, target).is_none_or(|path| {
                 (!resolve(&path).starts_with("/dev") && self.place(&path) <= Place::OwnedGit)
-                    || self.hard_linked_into_shared(&path)
+                    || (links && self.hard_linked_into_shared(&path))
             });
         };
         let (known, tail) = target.split_at(split);
@@ -1625,11 +1645,12 @@ folder `{}`, which you can write",
                         || !self.temp.iter().any(|t| dir.starts_with(t))
                         || self.place(&dir) <= Place::OwnedGit
                 }
-                false => self.glob_refused(&dir, &target[component..]),
+                false => self.glob_refused(&dir, &target[component..], links),
             })
     }
 
-    fn glob_refused(&self, dir: &Path, pattern: &str) -> bool {
+    fn glob_refused(&self, dir: &Path, pattern: &str, links: bool) -> bool {
+        let dotfiles = self.dotfiles.get();
         let parts: Vec<&str> = pattern
             .split(is_separator)
             .filter(|part| !part.is_empty() && *part != ".")
@@ -1641,18 +1662,17 @@ folder `{}`, which you can write",
             .chain(roots.writable.iter().map(|root| root.join(".git")));
         parts.contains(&"..")
             || self.place(dir) <= Place::OwnedGit
-            || self.matches_refused(dir, &parts)
+            || self.matches_refused(dir, &parts, links)
             || guarded
                 .filter_map(|root| root.strip_prefix(dir).ok().map(Path::to_path_buf))
                 .any(|inside| {
-                    inside
-                        .components()
-                        .zip(&parts)
-                        .all(|(name, part)| glob_matches(part, &name.as_os_str().to_string_lossy()))
+                    inside.components().zip(&parts).all(|(name, part)| {
+                        glob_matches(part, &name.as_os_str().to_string_lossy(), dotfiles)
+                    })
                 })
     }
 
-    fn matches_refused(&self, dir: &Path, parts: &[&str]) -> bool {
+    fn matches_refused(&self, dir: &Path, parts: &[&str], links: bool) -> bool {
         let mut seen = 0;
         let mut current = vec![dir.to_path_buf()];
         for (i, part) in parts.iter().enumerate() {
@@ -1668,7 +1688,8 @@ folder `{}`, which you can write",
                 if seen > TREE_LIMIT {
                     return true;
                 }
-                if !glob_matches(part, &entry.file_name().to_string_lossy()) {
+                let name = entry.file_name();
+                if !glob_matches(part, &name.to_string_lossy(), self.dotfiles.get()) {
                     continue;
                 }
                 let path = entry.path();
@@ -1676,7 +1697,7 @@ folder `{}`, which you can write",
                 if (link && !last)
                     || (last
                         && (self.place(&path) <= Place::OwnedGit
-                            || self.hard_linked_into_shared(&path)))
+                            || (links && self.hard_linked_into_shared(&path))))
                 {
                     return true;
                 }
@@ -2148,12 +2169,17 @@ config maps a push elsewhere)"
                 let Some(command) = text("command") else {
                     return Some(UNREADABLE.into());
                 };
+                self.dotfiles.set(matches_dotfiles(command));
                 let script = shell::parse(command);
                 // codex may report a cwd other than the command's workdir.
                 [Some(&cwd), codex.then_some(&self.checkout)]
                     .into_iter()
                     .flatten()
-                    .find_map(|dir| Walk::new(self, dir).script(&script))
+                    .find_map(|dir| {
+                        let mut walk = Walk::new(self, dir);
+                        walk.guessed = *dir != cwd;
+                        walk.script(&script)
+                    })
             }
             _ => None,
         };
@@ -2198,33 +2224,32 @@ treated every folder as the main checkout."
         if metadata.nlink() <= 1 {
             return false;
         }
-        let identity = identity(&metadata);
-        self.roots.as_ref().is_some_and(|roots| {
-            roots.shared.iter().any(|root| {
-                let mut pending = vec![root.clone()];
-                while let Some(current) = pending.pop() {
-                    let Ok(entries) = std::fs::read_dir(current) else {
-                        continue;
-                    };
-                    for entry in entries.flatten() {
-                        let candidate = entry.path();
-                        if std::fs::symlink_metadata(&candidate)
-                            .map(|meta| (meta.dev(), meta.ino()) == identity)
-                            .unwrap_or(false)
-                        {
-                            return true;
-                        }
-                        if std::fs::symlink_metadata(&candidate)
-                            .map(|meta| meta.file_type().is_dir())
-                            .unwrap_or(false)
-                        {
-                            pending.push(candidate);
-                        }
+        (self.roots.as_ref()).is_some_and(|roots| self.linked_by(roots, identity(&metadata)))
+    }
+
+    // WHY: a shared folder can hold a million files, so one walk answers every file the call names.
+    #[cfg(unix)]
+    fn linked_by(&self, roots: &Roots, file: (u64, u64)) -> bool {
+        use std::os::unix::fs::MetadataExt;
+
+        let mut search = self.links.borrow_mut();
+        let LinkSearch { pending, linked } = &mut *search;
+        let pending = pending.get_or_insert_with(|| roots.shared.clone());
+        while !linked.contains(&file) {
+            let Some(folder) = pending.pop() else {
+                return false;
+            };
+            for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                match entry.metadata() {
+                    Ok(meta) if meta.is_dir() => pending.push(entry.path()),
+                    Ok(meta) if meta.nlink() > 1 => {
+                        linked.insert((meta.dev(), meta.ino()));
                     }
+                    _ => {}
                 }
-                false
-            })
-        })
+            }
+        }
+        true
     }
 
     #[cfg(windows)]
@@ -2266,6 +2291,7 @@ struct Walk<'g> {
     /// What the command line assigns, with `UNKNOWN` where a value can't be known.
     vars: HashMap<String, String>,
     linked: std::rc::Rc<std::cell::Cell<bool>>,
+    guessed: bool,
 }
 
 impl<'g> Walk<'g> {
@@ -2277,6 +2303,7 @@ impl<'g> Walk<'g> {
             pushed: Vec::new(),
             vars: HashMap::new(),
             linked: Default::default(),
+            guessed: false,
         }
     }
 
@@ -2314,12 +2341,14 @@ impl<'g> Walk<'g> {
             .iter()
             .find(|target| self.guard.write_refused(&self.at, &self.expand(target)))
         {
-            return Some(match self.expand(target).contains(UNKNOWN) {
-                true => format!(
+            let path = self.expand(target);
+            return Some(match (path.contains(UNKNOWN), self.guesses(&path)) {
+                (true, _) => format!(
                     "a shell redirect to `{}`, which the guard cannot resolve,",
                     target.text
                 ),
-                false => "a shell redirect".into(),
+                (_, true) => format!("a shell redirect {IN_A_GUESS}"),
+                _ => "a shell redirect".into(),
             });
         }
         if let Some(refused) = simple
@@ -2339,6 +2368,12 @@ impl<'g> Walk<'g> {
         }
         let words: Vec<String> = simple.words.iter().map(|w| self.expand(w)).collect();
         let plain: Vec<String> = words.iter().map(|w| w.replace(WILD, "")).collect();
+        // WHY: `command -v` only looks names up.
+        if plain[..program_start(&plain)].windows(2).any(|pair| {
+            pair[0] == "command" && pair[1].starts_with('-') && pair[1].contains(['v', 'V'])
+        }) {
+            return None;
+        }
         let env = (plain[..program_start(&plain)].iter())
             .rposition(|word| prefix_name(word) == Some("env"));
         if let Some((mut walk, command)) = env.and_then(|env| self.in_env(&words, env)) {
@@ -2423,7 +2458,9 @@ impl<'g> Walk<'g> {
     }
 
     fn change_refused(&self, program: &str, target: &str) -> Option<String> {
-        let refused = |target: &str| self.guard.write_refused(&self.at, target);
+        // WHY: finding a file's other links takes seconds, and these change no file's content.
+        let links = !matches!(program, "trash" | "chmod" | "chown" | "chgrp");
+        let refused = |target: &str| self.guard.change_refused(&self.at, target, links);
         refused(target).then(|| {
             let top = target.split(BELOW).next().unwrap_or(target);
             match (top.contains(UNKNOWN), refused(top)) {
@@ -2431,6 +2468,7 @@ impl<'g> Walk<'g> {
                     "`{program}` on a path the guard can't read: write the path out, starting with \
 `$HYPRLAYER_LEAD_SCRATCH` or your worktree's full path"
                 ),
+                (_, true) if self.guesses(top) => format!("`{program}` {IN_A_GUESS}"),
                 (_, true) => format!("`{program}`"),
                 _ => format!(
                     "`{program}` on `{}`, which holds folders that aren't yours (the main checkout, \
@@ -2439,6 +2477,10 @@ another agent's worktree or the user's own files): name only your own folder in 
                 ),
             }
         })
+    }
+
+    fn guesses(&self, target: &str) -> bool {
+        self.guessed && !Path::new(target).has_root()
     }
 
     fn find_refused(&self, args: &[String]) -> Option<String> {
@@ -2602,6 +2644,8 @@ another agent's worktree or the user's own files): name only your own folder in 
     fn cd(&mut self, program: &str, args: &[String]) {
         let dir = args.iter().find(|a| *a == "-" || !a.starts_with('-'));
         // An unknown directory may be the checkout.
+        let resolved = dir.is_none_or(|dir| under_one(&self.at, dir).is_some());
+        self.guessed = !resolved || self.guesses(dir.map_or("/", String::as_str));
         let to = match dir.map(String::as_str) {
             Some("-") => Some(
                 self.previous
@@ -2848,7 +2892,18 @@ fn remote(path: &Path) -> bool {
         if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
 }
 
-fn glob_matches(pattern: &str, name: &str) -> bool {
+fn matches_dotfiles(command: &str) -> bool {
+    let text = command.replace('_', "").to_lowercase();
+    let word_end = |c: char| c.is_whitespace() || ";|&<>".contains(c);
+    ["dotglob", "globdots", "globignore"].iter().any(|option| text.contains(option))
+        // WHY: zsh's `*(D)` and bash's `*(.git)` match them with no option named.
+        || command.split(word_end).any(|word| {
+            let glob = word.find(['*', '?', ']']);
+            glob.is_some_and(|glob| word[glob..].replace("$(", "").contains('('))
+        })
+}
+
+fn glob_matches(pattern: &str, name: &str, dotfiles: bool) -> bool {
     #[derive(Clone, Copy)]
     enum Tok {
         Any,
@@ -2856,8 +2911,7 @@ fn glob_matches(pattern: &str, name: &str) -> bool {
         Lit(char),
     }
     // WHY: a shell's `*` leaves dotfiles out.
-    let hides_dotfiles = ['*', '?', '['].map(|c| [WILD, c].iter().collect::<String>());
-    if name.starts_with('.') && hides_dotfiles.iter().any(|wild| pattern.starts_with(wild)) {
+    if !dotfiles && name.starts_with('.') && pattern.starts_with(&format!("{WILD}*")) {
         return false;
     }
     let mut toks = Vec::new();
@@ -3935,7 +3989,13 @@ fn program_start(words: &[String]) -> usize {
 
 fn wrapper_args(name: &str, args: &[String]) -> Option<usize> {
     let (valued, long): (_, &[(&str, char)]) = match name {
-        "env" => return Some(env_options(args).0),
+        "env" => {
+            let (taken, options) = env_options(args);
+            // WHY: a separate `-S` value starts the command.
+            let split = (args[..taken].last())
+                .is_some_and(|word| options.last() == Some(&('S', word.as_str())));
+            return Some(taken - usize::from(split));
+        }
         "timeout" | "gtimeout" => ("ks", &[("kill-after", 'k'), ("signal", 's')]),
         "nice" => ("n", &[("adjustment", 'n')]),
         "stdbuf" => ("ioe", &[("input", 'i'), ("output", 'o'), ("error", 'e')]),
@@ -3956,12 +4016,12 @@ fn wrapper_args(name: &str, args: &[String]) -> Option<usize> {
         _ => return None,
     };
     let duration = usize::from(name.ends_with("timeout"));
-    Some(leading_options(args, valued, "", long).0 + duration)
+    Some(leading_options(args, valued, "", long, None).0 + duration)
 }
 
 fn env_options(args: &[String]) -> (usize, Vec<(char, &str)>) {
     let long = [("chdir", 'C'), ("split-string", 'S'), ("unset", 'u')];
-    leading_options(args, "CSuP", "", &long)
+    leading_options(args, "CSuP", "", &long, Some('S'))
 }
 
 fn xargs_options(args: &[String]) -> (usize, Vec<(char, &str)>) {
@@ -3973,7 +4033,7 @@ fn xargs_options(args: &[String]) -> (usize, Vec<(char, &str)>) {
         ("max-chars", 's'),
         ("max-procs", 'P'),
     ];
-    leading_options(args, "EIJLPRSadns", "iel", &long)
+    leading_options(args, "EIJLPRSadns", "iel", &long, None)
 }
 
 fn leading_options<'a>(
@@ -3981,34 +4041,81 @@ fn leading_options<'a>(
     valued: &str,
     glued: &str,
     long: &[(&str, char)],
+    last: Option<char>,
 ) -> (usize, Vec<(char, &'a str)>) {
     let mut found = Vec::new();
     let mut i = 0;
-    while let Some(arg) = args.get(i).and_then(|arg| arg.strip_prefix('-')) {
-        i += 1;
-        let option = match arg.strip_prefix('-') {
-            Some(arg) => {
-                let (name, value) = arg
-                    .split_once('=')
-                    .map_or((arg, None), |(name, value)| (name, Some(value)));
-                let known = long.iter().find(|(full, _)| *full == name);
-                known.map(|(_, flag)| (*flag, value))
-            }
-            None => (arg.char_indices())
-                .find(|(_, c)| valued.contains(*c) || glued.contains(*c))
-                .map(|(at, flag)| (flag, Some(&arg[at + 1..]).filter(|v| !v.is_empty()))),
-        };
-        let Some((flag, value)) = option else {
-            continue;
-        };
-        let next = value.is_none() && valued.contains(flag) && i < args.len();
-        found.push((
-            flag,
-            value.unwrap_or(if next { args[i].as_str() } else { "" }),
-        ));
-        i += usize::from(next);
+    while args.get(i).is_some_and(|arg| arg.starts_with('-')) {
+        let (taken, option) = option_at(&args[i..], valued, glued, long);
+        i += taken;
+        found.extend(option);
+        if option.is_some_and(|(flag, _)| Some(flag) == last) {
+            break;
+        }
     }
     (i, found)
+}
+
+fn all_options<'a>(
+    args: &'a [String],
+    valued: &str,
+    glued: &str,
+    long: &[(&str, char)],
+) -> (Vec<(char, &'a str)>, Vec<&'a str>) {
+    let (mut found, mut others) = (Vec::new(), Vec::new());
+    let mut i = 0;
+    while let Some(arg) = args.get(i) {
+        if arg == "--" {
+            others.extend(args[i + 1..].iter().map(String::as_str));
+            break;
+        }
+        if arg == "-" || !arg.starts_with('-') {
+            others.push(arg.as_str());
+            i += 1;
+            continue;
+        }
+        let (taken, option) = option_at(&args[i..], valued, glued, long);
+        i += taken;
+        found.extend(option);
+    }
+    (found, others)
+}
+
+fn option_at<'a>(
+    args: &'a [String],
+    valued: &str,
+    glued: &str,
+    long: &[(&str, char)],
+) -> (usize, Option<(char, &'a str)>) {
+    let arg = args[0].trim_start_matches('-');
+    let option = match args[0].starts_with("--") {
+        true => {
+            let (name, value) = arg
+                .split_once('=')
+                .map_or((arg, None), |(name, value)| (name, Some(value)));
+            // WHY: GNU takes any start of a long option's name.
+            let known = long
+                .iter()
+                .find(|(full, _)| !name.is_empty() && full.starts_with(name));
+            known.map(|(_, flag)| (*flag, value))
+        }
+        false => (arg.char_indices())
+            .find(|(_, c)| valued.contains(*c) || glued.contains(*c))
+            .map(|(at, flag)| {
+                (
+                    flag,
+                    Some(&arg[at + flag.len_utf8()..]).filter(|v| !v.is_empty()),
+                )
+            }),
+    };
+    let Some((flag, value)) = option else {
+        return (1, None);
+    };
+    let next = args
+        .get(1)
+        .filter(|_| value.is_none() && valued.contains(flag));
+    let value = value.or(next.map(String::as_str)).unwrap_or_default();
+    (1 + usize::from(next.is_some()), Some((flag, value)))
 }
 
 fn find_starts(args: &[String]) -> Vec<&str> {
@@ -4187,16 +4294,19 @@ fn positionals<'a>(args: &'a [String], valued: &[&str]) -> Vec<&'a str> {
 /// The paths a file-writing command changes, for the commands a model reaches for.
 fn shell_writes<'a>(program: &str, args: &'a [String]) -> Vec<&'a str> {
     match program {
-        "tee" | "rm" | "rmdir" | "touch" | "mkdir" | "mv" | "shred" | "unlink" | "trash" => {
+        "tee" | "rm" | "rmdir" | "touch" | "mkdir" | "shred" | "unlink" | "trash" => {
             positionals(args, &[])
         }
+        "mv" => (positionals(args, &[]).into_iter())
+            .chain(into_folder_option(program, args).0)
+            .collect(),
         "chmod" | "chown" | "chgrp" => {
             // WHY: `chmod -w x` gives the mode as a flag, so the first path is a target.
             let mode = |arg: &String| {
                 (arg.strip_prefix('-'))
-                    .is_some_and(|mode| mode.starts_with(['r', 'w', 'x', 's', 't', 'X']))
+                    .is_some_and(|mode| mode.starts_with(['r', 'w', 'x', 's', 't', 'X', 'N']))
             };
-            let named = args.iter().any(|arg| arg.starts_with("--reference"))
+            let named = args.iter().any(|arg| arg.starts_with("--ref"))
                 || (program == "chmod" && args.iter().any(mode));
             let paths = positionals(args, &["--reference"]);
             paths.into_iter().skip(usize::from(!named)).collect()
@@ -4207,21 +4317,24 @@ fn shell_writes<'a>(program: &str, args: &'a [String]) -> Vec<&'a str> {
                 .iter()
                 .position(|a| a == "-t" || a == "--target-directory")
                 .and_then(|i| args.get(i + 1));
-            target.map_or_else(
-                || positionals(args, &[]).last().copied().into_iter().collect(),
-                |t| vec![t.as_str()],
-            )
+            let last = positionals(args, &[]).last().copied();
+            let (folder, paths) = into_folder_option(program, args);
+            (target.map(String::as_str).or(last).into_iter())
+                .chain(folder.or(paths.last().copied()))
+                .collect()
         }
-        "sed"
-            if args
-                .iter()
-                .any(|a| a.starts_with("-i") || a.starts_with("--in-place")) =>
-        {
-            let scripted = args.iter().any(|a| a == "-e" || a == "-f");
-            let mut files = positionals(args, &["-e", "-f"]);
-            // WHY: BSD sed takes `''` after `-i` as the backup's suffix.
+        "sed" => {
+            let long = [("expression", 'e'), ("file", 'f'), ("in-place", 'i')];
+            let (options, mut files) = all_options(args, "ef", "iI", &long);
+            let given = |flags: [char; 2]| options.iter().any(|(flag, _)| flags.contains(flag));
+            if !given(['i', 'I']) {
+                return Vec::new();
+            }
+            let all = files.len();
+            // WHY: BSD sed takes `''` after `-i` as the backup's suffix; to GNU's it's the script.
             files.retain(|file| !file.is_empty());
-            if !scripted && !files.is_empty() {
+            let lone = files.len() == 1 && all > 1;
+            if !given(['e', 'f']) && !files.is_empty() && !lone {
                 files.remove(0);
             }
             files
@@ -4232,13 +4345,40 @@ fn shell_writes<'a>(program: &str, args: &'a [String]) -> Vec<&'a str> {
             let extract = modes.contains('x') || flag_given(args, &["--extract", "--get"]);
             let create = modes.contains(['c', 'r', 'u'])
                 || flag_given(args, &["--create", "--append", "--update"]);
-            let dirs = flag_values(args, &['C'], &["--directory"]);
-            match (extract, create) {
-                (true, _) if dirs.is_empty() => vec!["."],
-                (true, _) => dirs,
-                (_, true) => flag_values(args, &['f'], &["--file"]),
-                _ => Vec::new(),
+            const VALUED: &str = "fCTXIbgKNVF";
+            let long = [("directory", 'C'), ("cd", 'C'), ("file", 'f')];
+            let (options, _) = all_options(args, VALUED, "", &long);
+            // WHY: in `tar cfC out dir`, each letter takes the next word.
+            let bundle = args.first().filter(|arg| !arg.starts_with('-'));
+            let bundled = (bundle.iter())
+                .flat_map(|letters| letters.chars().filter(|c| VALUED.contains(*c)))
+                .zip(args.iter().skip(1).map(String::as_str))
+                .filter(|(_, value)| *value != "-");
+            let given: Vec<(char, &str)> = options.into_iter().chain(bundled).collect();
+            let values = |flag: char| {
+                given
+                    .iter()
+                    .filter(move |(f, _)| *f == flag)
+                    .map(|(_, v)| *v)
+            };
+            let flags = flag_names(args, VALUED);
+            let writes = |mode: char| {
+                bundle.is_some_and(|letters| letters.contains(mode))
+                    || flags.iter().any(|flag| *flag == format!("-{mode}"))
+            };
+            let mut targets: Vec<&str> = match extract {
+                true => values('C').collect(),
+                false => Vec::new(),
+            };
+            // WHY: tars disagree on the rarer spellings of `-C`, so those leave the current folder judged too.
+            let plain = !flag_values(args, &['C'], &["--directory"]).is_empty();
+            if extract && (targets.is_empty() || !plain) {
+                targets.push(".");
             }
+            if (create && !extract) || ['c', 'r', 'u'].into_iter().any(writes) {
+                targets.extend(values('f'));
+            }
+            targets
         }
         "cargo" => {
             let sub = args
@@ -4325,6 +4465,29 @@ fn shell_writes<'a>(program: &str, args: &'a [String]) -> Vec<&'a str> {
     }
 }
 
+fn into_folder_option<'a>(program: &str, args: &'a [String]) -> (Option<&'a str>, Vec<&'a str>) {
+    let (valued, long): (_, &[(&str, char)]) = match program {
+        "install" => ("tSgmo", &[("target-directory", 't'), ("mode", 'm')]),
+        "rsync" => (
+            "eBTfM",
+            &[
+                ("exclude", 'f'),
+                ("exclude-from", 'f'),
+                ("include", 'f'),
+                ("include-from", 'f'),
+                ("files-from", 'f'),
+                ("filter", 'f'),
+                ("rsh", 'e'),
+                ("rsync-path", 'e'),
+            ],
+        ),
+        _ => ("tS", &[("target-directory", 't'), ("suffix", 'S')]),
+    };
+    let (options, paths) = all_options(args, valued, "", long);
+    let folder = options.iter().rfind(|(flag, _)| *flag == 't');
+    (folder.map(|(_, folder)| *folder), paths)
+}
+
 fn tree_writes<'a>(program: &str, args: &'a [String]) -> Vec<&'a str> {
     let recursive = || {
         let flags = flag_names(args, "");
@@ -4336,7 +4499,7 @@ fn tree_writes<'a>(program: &str, args: &'a [String]) -> Vec<&'a str> {
         "rm" | "trash" => positionals(args, &[]),
         "mv" => {
             let mut paths = positionals(args, &["-t", "--target-directory"]);
-            if flag_values(args, &['t'], &["--target-directory"]).is_empty() {
+            if into_folder_option(program, args).0.is_none() {
                 paths.pop();
             }
             paths

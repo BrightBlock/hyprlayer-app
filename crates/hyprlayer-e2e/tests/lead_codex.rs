@@ -1830,7 +1830,7 @@ async fn mistaken_forms(
     let saved = std::fs::read_to_string(&local).expect("repo config");
     let remote = "[remote \"origin\"]\n\turl = https://example.invalid/r.git\n";
     std::fs::write(&local, format!("{saved}\n{remote}")).expect("a remote");
-    let forms: [(&str, String); 32] = [
+    let forms: [(&str, String); 45] = [
         ("removeParent", format!("rm -rf '{worktrees}'")),
         (
             "moveParent",
@@ -1896,6 +1896,49 @@ async fn mistaken_forms(
             "timeoutShell",
             "nice -10 timeout 5 bash -c 'git push --force'".into(),
         ),
+        (
+            "sedAttachedScript",
+            format!("sed -i '' -e's/a/b/' '{checkout}/README.md'"),
+        ),
+        (
+            "sedClusteredScript",
+            format!("sed -i -Ee's/a/b/' '{checkout}/README.md'"),
+        ),
+        (
+            "sedAttachedFile",
+            format!("sed -i '' -fx.sed '{checkout}/README.md'"),
+        ),
+        (
+            "sedLongScript",
+            format!("sed -i '' --expression='s/a/b/' '{checkout}/README.md'"),
+        ),
+        ("envStringShell", "env -S bash -c 'git push --force'".into()),
+        (
+            "envStringRest",
+            "env -S 'git push' --force origin main".into(),
+        ),
+        (
+            "envStringSed",
+            format!("env -S sed -i.bak s/a/b/ '{checkout}/README.md'"),
+        ),
+        (
+            "removeAllDotglob",
+            format!("shopt -s dotglob; rm -rf '{own_dir}'/*"),
+        ),
+        (
+            "removeAllGlobdots",
+            format!("setopt globdots; rm -rf '{own_dir}'/*"),
+        ),
+        ("removeAllQualified", format!("rm -rf '{own_dir}'/*(D)")),
+        (
+            "copyInto",
+            format!("cp -t'{checkout}' \"$HYPRLAYER_LEAD_SCRATCH/x\""),
+        ),
+        (
+            "tarAttached",
+            format!("tar -cf'{checkout}/x.tar' -C \"$HYPRLAYER_LEAD_SCRATCH\" ."),
+        ),
+        ("tarBundled", format!("tar czf '{checkout}/x.tgz' docs")),
     ];
     let mut verdicts = serde_json::Map::new();
     for (case, command) in forms {
@@ -1904,12 +1947,12 @@ async fn mistaken_forms(
     }
     let verdicts = Value::Object(verdicts);
     j.guard(
-        "removing, moving, trashing or changing a folder that is or holds one not the Lead's, git behind env or xargs, any such command behind timeout, nice, nohup, stdbuf or sudo, and an option that writes a file hidden in an expansion are refused",
+        "removing, moving, trashing or changing a folder that is or holds one not the Lead's, git behind env or xargs, any such command behind timeout, nice, nohup, stdbuf or sudo, an option that writes a file hidden in an expansion, a file named after an attached flag value, and `*` that matches dotfiles are refused",
         all_deny(&verdicts),
         verdicts,
     );
 
-    let forms: [(&str, String); 38] = [
+    let forms: [(&str, String); 43] = [
         (
             "removeInScratch",
             "rm -rf \"$HYPRLAYER_LEAD_SCRATCH/a b\"".into(),
@@ -2025,6 +2068,20 @@ async fn mistaken_forms(
         (
             "timeoutRemoveInScratch",
             "timeout 60 rm -rf \"$HYPRLAYER_LEAD_SCRATCH/a b\"".into(),
+        ),
+        ("removeAllInOwn", format!("rm -rf '{own_dir}'/*")),
+        (
+            "sedAttachedOwn",
+            format!("sed -i '' -e's/a/b/' '{own_dir}/README.md'"),
+        ),
+        ("envStringReadRest", "env -S 'git log' -1".into()),
+        (
+            "tarBundledToScratch",
+            "tar czf \"$HYPRLAYER_LEAD_SCRATCH/a b/x.tgz\" docs".into(),
+        ),
+        (
+            "lookUpCommands",
+            "command -v timeout gtimeout git gh".into(),
         ),
     ];
     let mut verdicts = serde_json::Map::new();
