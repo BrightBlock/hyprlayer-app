@@ -313,16 +313,50 @@ impl Layout {
         }
         let broken = lock_targets(entry).into_iter().any(|target| {
             let link = self.link_path(target, folder);
-            matches!(
-                link_state(&link, &self.store, folder, lock),
-                LinkState::Absent | LinkState::Dangling | LinkState::TextFile | LinkState::Stale
-            )
+            match link_state(&link, &self.store, folder, lock) {
+                LinkState::Absent
+                | LinkState::Dangling
+                | LinkState::TextFile
+                | LinkState::Stale => true,
+                LinkState::Foreign => self.lost_through_junction(target, folder, lock),
+                LinkState::Healthy => false,
+            }
         });
         if broken {
             SkillLockState::Broken
         } else {
             SkillLockState::Ok
         }
+    }
+
+    // WHY: Windows resolves a relative link against the path it was opened by, so the app's link in
+    // `.agents\skills` leads nowhere when opened through a `.claude\skills` junction to that folder.
+    fn lost_through_junction(&self, target: SkillTarget, folder: &str, lock: &SkillLock) -> bool {
+        let state = |link: &Path| link_state(link, &self.store, folder, lock);
+        state(&self.link_path(target, folder)) == LinkState::Foreign
+            && std::fs::canonicalize(self.link_dir(target))
+                .is_ok_and(|real| state(&real.join(folder)) == LinkState::Healthy)
+    }
+
+    pub fn junction_hint(
+        &self,
+        folder: &str,
+        entry: &LockEntry,
+        lock: &SkillLock,
+    ) -> Option<String> {
+        lock_targets(entry)
+            .into_iter()
+            .find(|&target| self.lost_through_junction(target, folder, lock))
+            .map(|target| {
+                let dir = self.link_dir(target);
+                let rel = self.checkout().and_then(|c| dir.strip_prefix(c).ok());
+                format!(
+                    "{} is reached through a junction, and Windows can't follow the app's link from \
+                     there, so the skill doesn't load. Replace the junction with a symlink or a \
+                     plain folder, then run Restore.",
+                    rel.unwrap_or(dir).display()
+                )
+            })
     }
 
     /// Re-creates every lock-target link that isn't owned and healthy; a foreign entry stays.

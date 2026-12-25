@@ -1238,6 +1238,13 @@
         },
         {
           "evidence": {
+            "told": true
+          },
+          "guard": "Restore says so where a skill doesn't load through the person's junction",
+          "ok": true
+        },
+        {
+          "evidence": {
             "bothReasons": true,
             "folderSafe": true
           },
@@ -1267,6 +1274,20 @@
             }
           },
           "guard": "Restore keeps a flagged entry or a tracked file behind the person's folder link, and links a plain stub there",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "clearedaccent": {
+              "explained": true,
+              "stayedDeleted": true
+            },
+            "clearedplain": {
+              "explained": true,
+              "stayedDeleted": true
+            }
+          },
+          "guard": "Restore leaves a deleted skills folder's committed links deleted where .claude is the person's link",
           "ok": true
         },
         {

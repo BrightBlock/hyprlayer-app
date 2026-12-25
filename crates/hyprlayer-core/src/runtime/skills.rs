@@ -533,12 +533,11 @@ impl SkillService<'_> {
                 .iter()
                 .filter_map(|(folder, entry)| {
                     let links = layout.kept_links(folder, entry, &lock, &committed);
-                    (!links.is_empty()).then(|| {
-                        (
-                            folder.clone(),
-                            (SkillRestoreOutcome::Skipped, committed.hint(&layout, links)),
-                        )
-                    })
+                    let hint = match links.is_empty() {
+                        true => layout.junction_hint(folder, entry, &lock)?,
+                        false => committed.hint(&layout, links),
+                    };
+                    Some((folder.clone(), (SkillRestoreOutcome::Skipped, hint)))
                 })
                 .collect::<BTreeMap<String, (SkillRestoreOutcome, String)>>())
         })
