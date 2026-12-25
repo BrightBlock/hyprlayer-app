@@ -604,7 +604,8 @@ impl SshDestination {
             _ => (None, rest),
         };
         let (host, port) = match url {
-            Some(_) => split_port(at)?,
+            // WHY: ssh drops one trailing dot from a URL's host, and only there.
+            Some(_) => split_port(at).map(|(h, port)| (h.strip_suffix('.').unwrap_or(h), port))?,
             None => (at, None),
         };
         let user_ok = user
