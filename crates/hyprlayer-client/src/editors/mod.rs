@@ -508,7 +508,7 @@ pub async fn reaching(
     let destination = destination.clone();
     // WHY: an Include can name a folder on a drive that is slow to list.
     let reading = tokio::task::spawn_blocking(move || {
-        let reading = Reading::of(trace);
+        let reading = Reading::of(trace, deadline.into_std());
         let reaches = |target: &EditorTarget| {
             let extensions = extensions(target, home.as_deref());
             reading.as_ref().is_some_and(|reading| {
@@ -581,10 +581,13 @@ pub fn launch_remote(
     platform::launch_remote(open_with, app, &args)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SshDestination {
-    user: Option<String>,
+    #[serde(rename = "hostName")]
     host: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     port: Option<u16>,
 }
 
@@ -601,7 +604,8 @@ impl SshDestination {
             _ => (None, rest),
         };
         let (host, port) = match url {
-            Some(_) => split_port(at)?,
+            // WHY: ssh drops one trailing dot from a URL's host, and only there.
+            Some(_) => split_port(at).map(|(h, port)| (h.strip_suffix('.').unwrap_or(h), port))?,
             None => (at, None),
         };
         let user_ok = user

@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
+use std::time::Instant;
 
 use crate::ssh::ConfigTrace;
 
@@ -25,7 +26,40 @@ impl Extension {
         let user_ok = user.chars().all(|c| {
             c.is_ascii_alphanumeric() || ['.', '-', '_'].contains(&c) || extra.contains(&c)
         }) && !user.contains("\\x");
-        (user_ok && !destination.host.contains(':')).then(|| destination.display())
+        (user_ok && !destination.host.contains(':'))
+            .then(|| address(destination))
+            .flatten()
+    }
+}
+
+// WHY: an editor keeps an open window's address with all after its first `@` in lowercase, and
+// restores that. Each extension also reads this hex of JSON, and writes it for its own windows.
+fn address(destination: &SshDestination) -> Option<String> {
+    let plain = destination.display();
+    let folded = plain.split_once('@').map_or(plain.as_str(), |(_, at)| at);
+    match folded.contains(|c: char| c.is_ascii_uppercase()) {
+        true => serde_json::to_string(destination)
+            .ok()
+            .map(|json| json.bytes().map(|b| format!("{b:02x}")).collect()),
+        false => Some(plain),
+    }
+}
+
+// WHY: ssh's own limit on nested Includes.
+const MAX_DEPTH: usize = 16;
+const MAX_PATHS: usize = 100_000;
+// WHY: an extension's time to match a name grows with a power of these, to minutes.
+const MAX_STARS: usize = 5;
+
+struct Budget {
+    until: Instant,
+    paths: usize,
+}
+
+impl Budget {
+    fn spend(&mut self) -> Option<()> {
+        self.paths = self.paths.checked_sub(1)?;
+        (Instant::now() < self.until).then_some(())
     }
 }
 
@@ -39,39 +73,54 @@ pub(super) struct Reading {
 impl Reading {
     // WHY: covers every file an extension may read: those ssh read, which it names even from a
     // block it skipped, and any an Include leads only the extension to. `None` where one can't be
-    // read as the extensions do.
-    pub(super) fn of(trace: ConfigTrace) -> Option<Self> {
+    // read as the extensions do, or there are too many to read by `until`.
+    pub(super) fn of(trace: ConfigTrace, until: Instant) -> Option<Self> {
+        let mut budget = Budget {
+            until,
+            paths: MAX_PATHS,
+        };
         let files: Vec<&PathBuf> = trace.files.iter().filter(|file| !file.is_dir()).collect();
         let dirs: BTreeSet<&Path> = files.iter().filter_map(|file| file.parent()).collect();
-        let mut unread: Vec<PathBuf> = files
+        let mut unread: Vec<(PathBuf, usize)> = files
             .iter()
-            .map(|file| file.canonicalize().ok())
+            .map(|file| Some((file.canonicalize().ok()?, 0)))
             .collect::<Option<_>>()?;
         let (mut read, mut expanded) = (BTreeSet::new(), BTreeSet::new());
         let mut config = Vec::new();
         let mut includes_folder = false;
-        while let Some(file) = unread.pop() {
+        while let Some((file, depth)) = unread.pop() {
             if !read.insert(file.clone()) {
                 continue;
             }
+            budget.spend()?;
+            (depth <= MAX_DEPTH).then_some(())?;
             let found = directives(&String::from_utf8_lossy(&std::fs::read(file).ok()?))?;
-            for include in found.iter().filter(|d| d.keyword == "include") {
+            let above = found
+                .iter()
+                .take_while(|d| !["host", "match"].contains(&d.keyword.as_str()))
+                .count();
+            let includes = found.iter().enumerate();
+            for (at, include) in includes.filter(|(_, d)| d.keyword == "include") {
+                let followed = at < above;
                 for pattern in included(&include.words, &dirs)? {
-                    if expanded.insert(pattern.clone()) {
-                        let paths = expand(&pattern);
-                        includes_folder |= paths.iter().any(|path| path.is_dir());
-                        unread.extend(
-                            paths
-                                .iter()
-                                .filter(|path| path.is_file())
-                                .filter_map(|path| path.canonicalize().ok()),
-                        );
+                    if expanded.insert((followed, pattern.clone())) {
+                        for path in expand(&pattern, &mut budget)? {
+                            budget.spend()?;
+                            includes_folder |= followed && path.is_dir();
+                            unread.extend(
+                                Some(path)
+                                    .filter(|path| path.is_file())
+                                    .and_then(|path| Some((path.canonicalize().ok()?, depth + 1))),
+                            );
+                        }
                     }
                 }
             }
             config.push(found);
         }
         let blocks: Vec<Block> = config.iter().flat_map(|found| blocks(found)).collect();
+        let mut patterns = blocks.iter().flat_map(|block| block.hosts.iter().flatten());
+        (!patterns.any(|pattern| starry(pattern))).then_some(())?;
         Some(Self {
             renaming: blocks
                 .iter()
@@ -99,8 +148,9 @@ impl Reading {
     }
 
     // WHY: Cursor's and Windsurf's extensions pass ssh the destination as it is, so a config they
-    // can read is enough, but Windsurf's hangs on an Include that matches a folder. Microsoft's
-    // resolves the config itself and connects elsewhere when its reading and ssh's differ.
+    // can read is enough, but Windsurf's hangs on a folder matched by an Include it follows: one
+    // above its file's first Host or Match. Microsoft's resolves the config itself and connects
+    // elsewhere when its reading and ssh's differ.
     pub(super) fn reaches(&self, extension: Extension, destination: &SshDestination) -> bool {
         extension
             .authority(destination)
@@ -121,27 +171,26 @@ impl Reading {
             "{host}:{}",
             port.map_or_else(|| "undefined".to_string(), |port| port.to_string())
         );
-        let lookups = [authority, &ported, host];
-        let canonical: Vec<String> = self
-            .domains
-            .iter()
-            .flat_map(|(patterns, domains)| {
-                lookups
-                    .iter()
-                    .filter(|name| patterns.iter().any(|pattern| touches(pattern, name)))
-                    .flat_map(|name| domains.iter().map(move |d| format!("{name}.{d}")))
-            })
-            .collect();
-        let looked_up = |pattern: &String| {
-            lookups.iter().any(|name| touches(pattern, name))
-                || canonical.iter().any(|name| touches(pattern, name))
+        let completed = |name: &str| -> Vec<String> {
+            self.domains
+                .iter()
+                .filter(|(patterns, _)| patterns.iter().any(|pattern| touches(pattern, name)))
+                .flat_map(|(_, domains)| domains.iter().map(|domain| format!("{name}.{domain}")))
+                .collect()
         };
+        let [sent, port_added, bare] = [authority, &ported, host]
+            .map(|name| [vec![name.to_string()], completed(name)].concat());
+        let hits = |pattern: &String, names: &[String]| names.iter().any(|n| touches(pattern, n));
+        let looked_up = [&sent[..], &port_added, &bare].concat();
         let touching = self
             .renaming
             .iter()
             .filter_map(|hosts| match hosts {
                 None => Some(None),
-                Some(patterns) => patterns.iter().any(looked_up).then_some(Some(patterns)),
+                Some(patterns) => patterns
+                    .iter()
+                    .any(|pattern| hits(pattern, &looked_up))
+                    .then_some(Some(patterns)),
             })
             .collect::<Option<Vec<_>>>();
         match touching.as_deref() {
@@ -151,14 +200,14 @@ impl Reading {
                 .iter()
                 .flat_map(|patterns| patterns.iter())
                 .all(|pattern| match pattern.starts_with('!') {
-                    true => !touches(pattern, host),
-                    false => touches(pattern, host) || !touches(pattern, &ported),
+                    true => !hits(pattern, &bare),
+                    false => touches(pattern, host) || !hits(pattern, &port_added),
                 }),
             Some([patterns]) => {
                 (port.is_none() || self.trace.port == port)
                     && patterns
                         .iter()
-                        .all(|pattern| pattern == host || !looked_up(pattern))
+                        .all(|pattern| bare.contains(pattern) || !hits(pattern, &looked_up))
             }
             Some(_) => false,
         }
@@ -169,17 +218,25 @@ fn touches(pattern: &str, name: &str) -> bool {
     matches(pattern.trim_start_matches('!').as_bytes(), name.as_bytes())
 }
 
+fn starry(pattern: &str) -> bool {
+    pattern.matches('*').count() > MAX_STARS
+}
+
 fn matches(pattern: &[u8], name: &[u8]) -> bool {
-    match pattern.split_first() {
-        None => name.is_empty(),
-        Some((b'*', rest)) => {
-            matches(rest, name) || (!name.is_empty() && matches(pattern, &name[1..]))
-        }
-        Some((b'?', rest)) => {
-            matches(rest, name) || (!name.is_empty() && matches(rest, &name[1..]))
-        }
-        Some((c, rest)) => name.first() == Some(c) && matches(rest, &name[1..]),
-    }
+    let start: Vec<bool> = (0..=name.len()).map(|end| end == 0).collect();
+    let ends = pattern.iter().fold(start, |ends, c| {
+        (0..=name.len())
+            .scan(false, |before, end| {
+                *before = match c {
+                    b'*' => *before || ends[end],
+                    b'?' => ends[end] || (end > 0 && ends[end - 1]),
+                    c => end > 0 && ends[end - 1] && name[end - 1] == *c,
+                };
+                Some(*before)
+            })
+            .collect()
+    });
+    ends[name.len()]
 }
 
 // WHY: Remote-SSH takes an Include's value as one glob and the others split it on commas, each
@@ -194,6 +251,7 @@ fn included(words: &[String], dirs: &BTreeSet<&Path>) -> Option<BTreeSet<PathBuf
     let odd = |pattern: &&str| {
         pattern.contains(['{', '}', '[', ']', '(', ')'])
             || pattern.contains("**")
+            || pattern.split(std::path::is_separator).any(starry)
             || (cfg!(not(windows)) && pattern.contains('\\'))
     };
     if patterns.iter().any(odd) {
@@ -204,7 +262,7 @@ fn included(words: &[String], dirs: &BTreeSet<&Path>) -> Option<BTreeSet<PathBuf
         patterns
             .into_iter()
             .map(|pattern| match pattern.strip_prefix('~') {
-                Some(rest) if rest.starts_with(std::path::is_separator) => {
+                Some(rest) if rest.is_empty() || rest.starts_with(std::path::is_separator) => {
                     home.join(rest.trim_start_matches(std::path::is_separator))
                 }
                 _ => drive_path(pattern).into(),
@@ -238,29 +296,34 @@ fn lexical(path: &Path) -> PathBuf {
         })
 }
 
-fn expand(pattern: &Path) -> Vec<PathBuf> {
+fn expand(pattern: &Path, budget: &mut Budget) -> Option<Vec<PathBuf>> {
+    budget.spend()?;
     pattern
         .components()
-        .fold(vec![PathBuf::new()], |found, part| match part {
-            Component::Normal(name) if name.to_string_lossy().contains(['*', '?']) => found
-                .iter()
-                .flat_map(|dir| entries(dir, &name.to_string_lossy().to_lowercase()))
-                .collect(),
-            _ => found.iter().map(|dir| dir.join(part)).collect(),
+        .try_fold(vec![PathBuf::new()], |found, part| match part {
+            Component::Normal(name) if name.to_string_lossy().contains(['*', '?']) => {
+                let name = name.to_string_lossy().to_lowercase();
+                found.iter().try_fold(Vec::new(), |mut all, dir| {
+                    all.extend(entries(dir, &name, budget)?);
+                    Some(all)
+                })
+            }
+            _ => Some(found.iter().map(|dir| dir.join(part)).collect()),
         })
 }
 
-fn entries(dir: &Path, pattern: &str) -> Vec<PathBuf> {
+fn entries(dir: &Path, pattern: &str, budget: &mut Budget) -> Option<Vec<PathBuf>> {
     std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|entry| {
+        .filter_map(|entry| {
+            let spent = budget.spend();
             let name = entry.file_name().to_string_lossy().to_lowercase();
-            (pattern.starts_with('.') || !name.starts_with('.'))
-                && matches(pattern.as_bytes(), name.as_bytes())
+            let named = (pattern.starts_with('.') || !name.starts_with('.'))
+                && matches(pattern.as_bytes(), name.as_bytes());
+            (named || spent.is_none()).then(|| spent.map(|()| entry.path()))
         })
-        .map(|entry| entry.path())
         .collect()
 }
 

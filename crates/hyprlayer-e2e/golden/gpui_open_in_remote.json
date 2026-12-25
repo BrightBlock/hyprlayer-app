@@ -622,6 +622,59 @@
     {
       "guards": [
         {
+          "evidence": "as registered",
+          "guard": "vscode gets dev@BuildBox.test in a form without case",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "vscode gets alice@EXAMPLE.COM@buildbox.test in a form without case",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "cursor gets BuildBox in a form without case",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "windsurf gets BuildBox in a form without case",
+          "ok": true
+        }
+      ],
+      "step": "an upper-case letter, which an editor loses when it restores a window"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "keys": [
+              "cursor",
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "above the first Host, where Windsurf follows it and hangs: Windsurf is left out",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "cursor",
+              "windsurf",
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "below a Host, where Windsurf doesn't follow it: Windsurf is listed",
+          "ok": true
+        }
+      ],
+      "step": "an Include that matches a folder"
+    },
+    {
+      "guards": [
+        {
           "evidence": {
             "keys": [
               "cursor",

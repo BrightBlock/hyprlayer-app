@@ -1685,8 +1685,86 @@ fn gpui_open_in_remote() {
         shell.quit();
     }
 
-    j.step("Cursor and Windsurf with their own Remote-SSH, and a Flatpak VS Code");
     let forks = fork_fixture(&sandbox);
+    j.step("an upper-case letter, which an editor loses when it restores a window");
+    for (name, remote, destination, sent, ids) in [
+        (
+            "case-host",
+            &remote,
+            "dev@BuildBox.test",
+            r#"{"hostName":"BuildBox.test","user":"dev"}"#,
+            &["vscode"][..],
+        ),
+        (
+            "case-realm",
+            &remote,
+            "alice@EXAMPLE.COM@buildbox.test",
+            r#"{"hostName":"buildbox.test","user":"alice@EXAMPLE.COM"}"#,
+            &["vscode"],
+        ),
+        (
+            "case-forks",
+            &forks,
+            "BuildBox",
+            r#"{"hostName":"BuildBox"}"#,
+            &["cursor", "windsurf"],
+        ),
+    ] {
+        let mut shell = remote_shell(
+            &io,
+            &sandbox,
+            remote,
+            name,
+            destination,
+            "Host BuildBox* buildbox.test\n  User x\n",
+        );
+        let shown = wait_for_project(&mut shell, &project);
+        shell.wait(SETTLE, detected);
+        let hex: String = sent.bytes().map(|b| format!("{b:02x}")).collect();
+        for id in ids {
+            let args = choose(&mut shell, id)["args"].clone();
+            let kept = shown && args[1] == json!(format!("ssh-remote+{hex}"));
+            j.guard(
+                &format!("{id} gets {destination} in a form without case"),
+                kept,
+                verdict(kept, args),
+            );
+        }
+        shell.quit();
+    }
+
+    j.step("an Include that matches a folder");
+    // WHY: Windows' ssh refuses an Include that matches a folder. ssh reads this value as one
+    // missing path, and Cursor and Windsurf as two.
+    let folder = include(&format!("none,{}/*", included.display()));
+    let block = "Host buildbox.test\n  HostName real.test\n";
+    for (name, config, ids, guard) in [
+        (
+            "folder-above",
+            format!("{folder}{block}"),
+            &["cursor", "zed", "copy-path"][..],
+            "above the first Host, where Windsurf follows it and hangs: Windsurf is left out",
+        ),
+        (
+            "folder-below",
+            format!("{block}{folder}"),
+            &["cursor", "windsurf", "zed", "copy-path"],
+            "below a Host, where Windsurf doesn't follow it: Windsurf is listed",
+        ),
+    ] {
+        let mut shell = remote_shell(&io, &sandbox, &forks, name, PORTED, &config);
+        let shown = wait_for_project(&mut shell, &project);
+        let (_, d) = shell.wait(SETTLE, detected);
+        let listed = items(&d);
+        j.guard(
+            guard,
+            shown && keys(&listed) == ids,
+            json!({ "keys": keys(&listed) }),
+        );
+        shell.quit();
+    }
+
+    j.step("Cursor and Windsurf with their own Remote-SSH, and a Flatpak VS Code");
     let relay = sandbox.root.join("relay-ssh/forks");
     let (ours, notes) = (
         relay.join(format!("ssh-config-{}.log", "0a".repeat(16))),
