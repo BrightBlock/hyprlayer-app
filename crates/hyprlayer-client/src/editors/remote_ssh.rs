@@ -262,7 +262,7 @@ fn included(words: &[String], dirs: &BTreeSet<&Path>) -> Option<BTreeSet<PathBuf
         patterns
             .into_iter()
             .map(|pattern| match pattern.strip_prefix('~') {
-                Some(rest) if rest.starts_with(std::path::is_separator) => {
+                Some(rest) if rest.is_empty() || rest.starts_with(std::path::is_separator) => {
                     home.join(rest.trim_start_matches(std::path::is_separator))
                 }
                 _ => drive_path(pattern).into(),
