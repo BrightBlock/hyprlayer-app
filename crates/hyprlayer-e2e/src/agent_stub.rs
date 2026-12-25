@@ -104,10 +104,12 @@ done
 dir="$base/${HYPRLAYER_TERMINAL_ID:-session-$sid}"
 mkdir -p "$dir"
 home="$PWD"
-for a in "$@"; do printf '%s\n' "$a"; done > "$dir/argv"
-env | grep -E '^(HYPRLAYER_|CLAUDE)' > "$dir/env"
-printf '%s\n' "$$" > "$dir/pid"
-stty size > "$dir/size" 2>/dev/null
+# Each gets its name once whole, and `argv` first: a test reads them as soon as one exists.
+for a in "$@"; do printf '%s\n' "$a"; done > "$dir/argv.part"
+env | grep -E '^(HYPRLAYER_|CLAUDE)' > "$dir/env.part"
+printf '%s\n' "$$" > "$dir/pid.part"
+stty size > "$dir/size.part" 2>/dev/null
+for f in argv env pid size; do mv -f "$dir/$f.part" "$dir/$f"; done
 # The exit watcher deletes the launch dir, so keep what it held.
 [ -f "$settings" ] && cp "$settings" "$dir/settings.json"
 [ -f "$mcp" ] && cp "$mcp" "$dir/mcp.json"
@@ -261,6 +263,11 @@ run_line() {
   esac
 }
 rule="────────────────────────────────────────"
+readkey() { k=$(dd bs=1 count=1 2>/dev/null; echo .); k=${k%.}; }
+# The next byte of an escape sequence, empty after a lone Esc. Git's sh ignores stty's read timeout and
+# can find nothing between an arrow's bytes, so there it takes several empty reads to call it over.
+case $(uname -s) in MINGW*|MSYS*) tail_reads="1 2 3 4 5 6 7 8" ;; *) tail_reads=1 ;; esac
+read_tail() { for _ in $tail_reads; do readkey; [ -z "$k" ] || return 0; done; }
 if [ -n "$trust" ]; then
   stty -icanon -echo min 1 time 0
   yes=""
@@ -337,7 +344,7 @@ if [ -z "$tui" ]; then
       fi
       if [ "$c" = "$esc" ]; then
         # An arrow's bytes follow at once; a lone Esc has none within 0.1 s.
-        stty min 0 time 1; seq=$(dd bs=1 count=2 2>/dev/null); stty min 1 time 0
+        stty min 0 time 1; read_tail; seq=$k; [ -z "$k" ] || { read_tail; seq="$seq$k"; }; stty min 1 time 0
         case "$seq" in
           "") open=""; box ;;
           "[A") sel=1; prompt ;;
@@ -609,7 +616,6 @@ on_key() {
       esac ;;
   esac
 }
-readkey() { k=$(dd bs=1 count=1 2>/dev/null; echo .); k=${k%.}; }
 # One byte, so `'c` gives its code without forking `hex`.
 logkey() {
   if [ -n "$1" ]; then printf "%s %02x\n" "$state" "'$1"; else printf '%s \n' "$state"; fi >> "$dir/keys.log"
@@ -627,9 +633,9 @@ while :; do
     on_key "$k"
     continue
   fi
-  readkey
+  read_tail
   if [ "$k" = "[" ]; then
-    logkey "$k"; readkey; logkey "$k"
+    logkey "$k"; read_tail; logkey "$k"
     on_key "esc[$k"
   else
     [ -n "$k" ] && logkey "$k"
@@ -658,6 +664,12 @@ here() { w=$(pwd -W 2>/dev/null) && printf '%s\n' "$w" | tr / '\\' || pwd; }
 here_json() { here | sed 's/\\/\\\\/g'; }
 base="$(dirname "$0")/../agent-control"
 mkdir -p "$base"
+# Each gets its name once whole, and `argv` first: a test reads them as soon as one exists.
+launched() {
+  for a in "$@"; do printf '%s\n' "$a"; done > "$dir/argv.part"
+  env | grep '^HYPRLAYER_' > "$dir/env.part"
+  mv -f "$dir/argv.part" "$dir/argv"; mv -f "$dir/env.part" "$dir/env"
+}
 case "$1" in
   --version) printf 'codex-cli %s\n' "${PTY_CODEX_VERSION:-0.164.0}"; exit 0 ;;
   --help) exit 0 ;;
@@ -668,8 +680,7 @@ case "$1" in
   app-server)
     dir="$base/${HYPRLAYER_SESSION_ID:-app-server}"
     mkdir -p "$dir"
-    for a in "$@"; do printf '%s\n' "$a"; done > "$dir/argv"
-    env | grep '^HYPRLAYER_' > "$dir/env"
+    launched "$@"
     while IFS= read -r line; do
       printf '%s\n' "$line" >> "$dir/requests.log"
       id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9][0-9]*\),"method".*/\1/p')
@@ -684,8 +695,7 @@ for a in "$@"; do
 done
 dir="$base/${HYPRLAYER_TERMINAL_ID:-session-$sid}"
 mkdir -p "$dir"
-for a in "$@"; do printf '%s\n' "$a"; done > "$dir/argv"
-env | grep '^HYPRLAYER_' > "$dir/env"
+launched "$@"
 [ -n "$sid" ] || sid="codex-hooked-thread"
 hook() {
   cmd=$(sed -n "s/^hooks\.$1=.*command='\([^']*\)'.*/\1/p" "$dir/argv")
@@ -1049,7 +1059,10 @@ pub async fn type_line(client: &RpcClient, terminal_id: &str, line: &str) {
 
 /// Waits for a file a stub writes, so a check never races the launch.
 pub async fn appears(path: &Path) -> bool {
-    crate::eventually(Duration::from_secs(30), || path.exists()).await
+    crate::eventually(Duration::from_secs(30), || {
+        std::fs::metadata(path).is_ok_and(|file| file.len() > 0)
+    })
+    .await
 }
 
 /// A file's lines, or none when it doesn't exist yet.
