@@ -1302,7 +1302,7 @@
           "evidence": {
             "cleared": true
           },
-          "guard": "a damaged swap manifest recovers every swap by its id and leaves unrelated files alone",
+          "guard": "a damaged swap manifest or a read-only record recovers every swap and leaves unrelated files alone",
           "ok": true
         },
         {
@@ -1316,10 +1316,22 @@
         },
         {
           "evidence": {
-            "installed": true,
-            "restored": true,
-            "stubLinked": true,
-            "updated": true
+            "installed": [
+              true,
+              true
+            ],
+            "restored": [
+              true,
+              true
+            ],
+            "stubLinked": [
+              true,
+              true
+            ],
+            "updated": [
+              true,
+              true
+            ]
           },
           "guard": "when .agents is a symlink and .claude/skills links to its skills folder, Restore, Update and install make a link that loads",
           "ok": true
