@@ -1730,7 +1730,7 @@ git rev-parse HEAD^{tree}\ngit merge-tree --write-tree --merge-base=$below HEAD 
             guard,
             "git merge-tree --write-tree --merge-base=HEAD HEAD HEAD".to_string(),
         ),
-        ("tree", guard, "git rev-parse 'HEAD^{tree}'".into()),
+        ("tree", guard, "git rev-parse \"HEAD^{tree}\"".into()),
         ("stackCheck", &claude, stacked.into()),
         ("squash", &claude, merged.into()),
         (
