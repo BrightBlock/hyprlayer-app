@@ -3,6 +3,10 @@ use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
+use crate::ssh::Ssh;
+
+mod remote_ssh;
+
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
 mod platform;
@@ -40,6 +44,7 @@ pub struct Registry {
     pub hive: Option<PathBuf>,
     pub install_roots: Vec<PathBuf>,
     pub path: Vec<PathBuf>,
+    pub home: Option<PathBuf>,
 }
 
 impl Registry {
@@ -47,9 +52,11 @@ impl Registry {
         let path = std::env::var_os("PATH")
             .map(|p| std::env::split_paths(&p).collect())
             .unwrap_or_default();
+        let home = std::env::home_dir();
         Self {
             path,
-            ..platform::system(std::env::home_dir())
+            home: home.clone(),
+            ..platform::system(home)
         }
     }
 }
@@ -77,6 +84,18 @@ struct App {
     windows_paths: &'static [&'static str],
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     bins: &'static [&'static str],
+    remote: Remote,
+}
+
+#[derive(Clone, Copy)]
+enum Remote {
+    None,
+    Url,
+    Flag {
+        #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+        clis: &'static [&'static str],
+        extensions: Option<(&'static str, &'static [&'static str])>,
+    },
 }
 
 const NONE: &[&str] = &[];
@@ -92,6 +111,13 @@ const APPS: &[App] = &[
         windows_names: &["Cursor"],
         windows_paths: &["cursor\\Cursor.exe"],
         bins: &["cursor"],
+        remote: Remote::Flag {
+            clis: &["cursor", "code"],
+            extensions: Some((
+                ".cursor/extensions",
+                &["anysphere.remote-ssh", "ms-vscode-remote.remote-ssh"],
+            )),
+        },
     },
     App {
         id: "vscode",
@@ -109,6 +135,10 @@ const APPS: &[App] = &[
         windows_names: &["Microsoft Visual Studio Code"],
         windows_paths: &["Microsoft VS Code\\Code.exe"],
         bins: &["code"],
+        remote: Remote::Flag {
+            clis: &["code"],
+            extensions: Some((".vscode/extensions", &["ms-vscode-remote.remote-ssh"])),
+        },
     },
     App {
         id: "vscode-insiders",
@@ -124,6 +154,7 @@ const APPS: &[App] = &[
         windows_names: &["Microsoft Visual Studio Code - Insiders"],
         windows_paths: &["Microsoft VS Code Insiders\\Code - Insiders.exe"],
         bins: &["code-insiders"],
+        remote: Remote::None,
     },
     App {
         id: "code-oss",
@@ -135,6 +166,7 @@ const APPS: &[App] = &[
         windows_names: NONE,
         windows_paths: NONE,
         bins: &["code-oss"],
+        remote: Remote::None,
     },
     App {
         id: "vscodium",
@@ -146,6 +178,7 @@ const APPS: &[App] = &[
         windows_names: &["VSCodium"],
         windows_paths: &["VSCodium\\VSCodium.exe"],
         bins: &["codium"],
+        remote: Remote::None,
     },
     App {
         id: "windsurf",
@@ -157,6 +190,10 @@ const APPS: &[App] = &[
         windows_names: &["Windsurf"],
         windows_paths: &["Windsurf\\Windsurf.exe"],
         bins: &["windsurf"],
+        remote: Remote::Flag {
+            clis: &["windsurf", "devin-desktop", "code"],
+            extensions: None,
+        },
     },
     App {
         id: "zed",
@@ -168,6 +205,7 @@ const APPS: &[App] = &[
         windows_names: &["Zed"],
         windows_paths: &["Zed\\Zed.exe"],
         bins: &["zeditor", "zed"],
+        remote: Remote::Url,
     },
     App {
         id: "sublime",
@@ -182,6 +220,7 @@ const APPS: &[App] = &[
             "Sublime Text 3\\sublime_text.exe",
         ],
         bins: &["subl"],
+        remote: Remote::None,
     },
     App {
         id: "ghostty",
@@ -193,6 +232,7 @@ const APPS: &[App] = &[
         windows_names: NONE,
         windows_paths: NONE,
         bins: NONE,
+        remote: Remote::None,
     },
     App {
         id: "iterm",
@@ -204,6 +244,7 @@ const APPS: &[App] = &[
         windows_names: NONE,
         windows_paths: NONE,
         bins: NONE,
+        remote: Remote::None,
     },
     App {
         id: "warp",
@@ -215,6 +256,7 @@ const APPS: &[App] = &[
         windows_names: NONE,
         windows_paths: NONE,
         bins: NONE,
+        remote: Remote::None,
     },
     App {
         id: "wezterm",
@@ -226,6 +268,7 @@ const APPS: &[App] = &[
         windows_names: NONE,
         windows_paths: NONE,
         bins: NONE,
+        remote: Remote::None,
     },
     App {
         id: "kitty",
@@ -237,6 +280,7 @@ const APPS: &[App] = &[
         windows_names: NONE,
         windows_paths: NONE,
         bins: NONE,
+        remote: Remote::None,
     },
     App {
         id: "alacritty",
@@ -248,6 +292,7 @@ const APPS: &[App] = &[
         windows_names: NONE,
         windows_paths: NONE,
         bins: NONE,
+        remote: Remote::None,
     },
     App {
         id: "foot",
@@ -259,6 +304,7 @@ const APPS: &[App] = &[
         windows_names: NONE,
         windows_paths: NONE,
         bins: NONE,
+        remote: Remote::None,
     },
     App {
         id: "gnome-terminal",
@@ -270,6 +316,7 @@ const APPS: &[App] = &[
         windows_names: NONE,
         windows_paths: NONE,
         bins: NONE,
+        remote: Remote::None,
     },
     App {
         id: "konsole",
@@ -281,6 +328,7 @@ const APPS: &[App] = &[
         windows_names: NONE,
         windows_paths: NONE,
         bins: NONE,
+        remote: Remote::None,
     },
     App {
         id: "terminal",
@@ -292,6 +340,7 @@ const APPS: &[App] = &[
         windows_names: NONE,
         windows_paths: NONE,
         bins: NONE,
+        remote: Remote::None,
     },
     App {
         id: "chrome",
@@ -303,6 +352,7 @@ const APPS: &[App] = &[
         windows_names: &["Google Chrome"],
         windows_paths: &["Google\\Chrome\\Application\\chrome.exe"],
         bins: &["google-chrome-stable", "google-chrome"],
+        remote: Remote::None,
     },
     App {
         id: "firefox",
@@ -314,6 +364,7 @@ const APPS: &[App] = &[
         windows_names: &["Mozilla Firefox"],
         windows_paths: &["Mozilla Firefox\\firefox.exe"],
         bins: &["firefox"],
+        remote: Remote::None,
     },
     App {
         id: "safari",
@@ -325,6 +376,7 @@ const APPS: &[App] = &[
         windows_names: NONE,
         windows_paths: NONE,
         bins: NONE,
+        remote: Remote::None,
     },
     App {
         id: "edge",
@@ -336,6 +388,7 @@ const APPS: &[App] = &[
         windows_names: &["Microsoft Edge"],
         windows_paths: &["Microsoft\\Edge\\Application\\msedge.exe"],
         bins: &["microsoft-edge-stable", "microsoft-edge"],
+        remote: Remote::None,
     },
     App {
         id: "brave",
@@ -347,6 +400,7 @@ const APPS: &[App] = &[
         windows_names: &["Brave"],
         windows_paths: &["BraveSoftware\\Brave-Browser\\Application\\brave.exe"],
         bins: &["brave-browser", "brave"],
+        remote: Remote::None,
     },
     App {
         id: "arc",
@@ -358,6 +412,7 @@ const APPS: &[App] = &[
         windows_names: NONE,
         windows_paths: NONE,
         bins: NONE,
+        remote: Remote::None,
     },
     App {
         id: "chromium",
@@ -377,6 +432,7 @@ const APPS: &[App] = &[
         windows_names: &["Chromium"],
         windows_paths: &["Chromium\\Application\\chrome.exe"],
         bins: &["chromium", "chromium-browser"],
+        remote: Remote::None,
     },
     App {
         id: "zen",
@@ -388,6 +444,7 @@ const APPS: &[App] = &[
         windows_names: &["Zen Browser"],
         windows_paths: &["Zen Browser\\zen.exe"],
         bins: &["zen-browser", "zen"],
+        remote: Remote::None,
     },
 ];
 
@@ -412,6 +469,226 @@ pub fn detect(registry: &Registry) -> Vec<EditorTarget> {
 pub fn detect_browsers(registry: &Registry) -> Vec<EditorTarget> {
     with_icons(registered(registry, |kind| kind == EditorKind::Browser))
 }
+pub fn detect_remote(registry: &Registry) -> Vec<EditorTarget> {
+    let home = registry.home.as_deref();
+    with_icons(
+        registered(registry, |kind| kind == EditorKind::Editor)
+            .into_iter()
+            .filter(|(target, _)| app(&target.id).is_some_and(|app| app.remote.installed(home)))
+            .collect(),
+    )
+}
+
+pub async fn reaching(
+    found: Vec<EditorTarget>,
+    destination: &SshDestination,
+    ssh: &Ssh,
+) -> Vec<EditorTarget> {
+    let by_flag = found.iter().any(|target| opens(target, Opens::ByFlag))
+        && destination.opens_by_flag(ssh).await;
+    found
+        .into_iter()
+        .filter(|target| opens(target, Opens::ByUrl) || (by_flag && opens(target, Opens::ByFlag)))
+        .collect()
+}
+
+pub fn opens_by_url(target: &EditorTarget) -> bool {
+    opens(target, Opens::ByUrl)
+}
+
+#[derive(PartialEq)]
+enum Opens {
+    ByUrl,
+    ByFlag,
+}
+
+fn opens(target: &EditorTarget, how: Opens) -> bool {
+    app(&target.id).is_some_and(|app| match app.remote {
+        Remote::None => false,
+        Remote::Url => how == Opens::ByUrl,
+        Remote::Flag { .. } => how == Opens::ByFlag,
+    })
+}
+
+pub fn launch_remote(
+    target: &EditorTarget,
+    destination: &SshDestination,
+    path: &str,
+) -> Result<Command, String> {
+    let app = app(&target.id).ok_or_else(|| format!("{} can't open an SSH host", target.name))?;
+    let open_with = target
+        .open_with
+        .as_deref()
+        .ok_or_else(|| format!("{} has no program to run", target.name))?;
+    if path.is_empty() || path.starts_with('-') {
+        return Err(format!("{path:?} isn't a path {} can open", target.name));
+    }
+    let unsupported = || format!("{} can't open {}", target.name, destination.display());
+    let args = match app.remote {
+        Remote::None => return Err(unsupported()),
+        Remote::Url => vec![destination.url(path)],
+        Remote::Flag { .. } => vec![
+            "--remote".to_string(),
+            format!(
+                "ssh-remote+{}",
+                destination.authority().ok_or_else(unsupported)?
+            ),
+            // WHY: without it VS Code opens a last name with a dot in it as a file.
+            format!("{}/", path.trim_end_matches('/')),
+        ],
+    };
+    platform::launch_remote(open_with, app, &args)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SshDestination {
+    user: Option<String>,
+    host: String,
+    port: Option<u16>,
+}
+
+impl SshDestination {
+    pub fn parse(destination: &str) -> Option<Self> {
+        if destination.starts_with('-') || destination.chars().any(char::is_whitespace) {
+            return None;
+        }
+        let url = destination
+            .get(..6)
+            .filter(|scheme| scheme.eq_ignore_ascii_case("ssh://"))
+            .map(|_| &destination[6..]);
+        let rest = url.map_or(destination, |rest| rest.strip_suffix('/').unwrap_or(rest));
+        let (user, at) = match rest.rsplit_once('@') {
+            Some((user, at)) => (Some(user), at),
+            None => (None, rest),
+        };
+        let (host, port) = match url {
+            Some(_) => split_port(at)?,
+            None => (at, None),
+        };
+        let user_ok = user.is_none_or(|u| {
+            !u.is_empty() && !u.starts_with('-') && !u.contains(['/', '@', '?', '#'])
+        });
+        let host_ok = !host.is_empty()
+            && !host.starts_with('-')
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'));
+        (user_ok && host_ok).then(|| Self {
+            user: user.map(str::to_string),
+            host: host.to_string(),
+            port,
+        })
+    }
+
+    fn display(&self) -> String {
+        let user = self
+            .user
+            .as_ref()
+            .map(|u| format!("{u}@"))
+            .unwrap_or_default();
+        let port = self.port.map(|p| format!(":{p}")).unwrap_or_default();
+        format!("{user}{}{port}", self.host)
+    }
+
+    fn url(&self, path: &str) -> String {
+        let user = self
+            .user
+            .as_deref()
+            .map(|u| format!("{}@", percent(u, b"")))
+            .unwrap_or_default();
+        let host = match self.host.contains(':') {
+            true => format!("[{}]", self.host),
+            false => self.host.clone(),
+        };
+        let port = self.port.map(|p| format!(":{p}")).unwrap_or_default();
+        let slash = if path.starts_with('/') { "" } else { "/" };
+        format!("ssh://{user}{host}{port}{slash}{}", percent(path, b"/"))
+    }
+
+    // WHY: Remote-SSH parses `[user@]host[:port]` after splitting on `+` and refuses some
+    // punctuation in a user; an IPv6 host is untested there.
+    fn authority(&self) -> Option<String> {
+        let user_ok = self
+            .user
+            .iter()
+            .flat_map(|user| user.chars())
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+        (user_ok && !self.host.contains(':')).then(|| self.display())
+    }
+
+    async fn opens_by_flag(&self, ssh: &Ssh) -> bool {
+        match self.authority() {
+            Some(authority) => remote_ssh::agrees(self, &authority, ssh).await,
+            None => false,
+        }
+    }
+}
+
+fn split_port(at: &str) -> Option<(&str, Option<u16>)> {
+    let (host, port) = match at.strip_prefix('[') {
+        Some(bracketed) => {
+            let (host, after) = bracketed.split_once(']')?;
+            (
+                host,
+                after.strip_prefix(':').or(after.is_empty().then_some(""))?,
+            )
+        }
+        None => at.rsplit_once(':').unwrap_or((at, "")),
+    };
+    match port {
+        "" => Some((host, None)),
+        port => Some((host, Some(port.parse().ok()?))),
+    }
+}
+
+fn percent(text: &str, keep: &[u8]) -> String {
+    text.bytes()
+        .map(
+            |b| match b.is_ascii_alphanumeric() || b"-._~".contains(&b) || keep.contains(&b) {
+                true => char::from(b).to_string(),
+                false => format!("%{b:02X}"),
+            },
+        )
+        .collect()
+}
+
+fn app(id: &str) -> Option<&'static App> {
+    APPS.iter().find(|app| app.id == id)
+}
+
+impl Remote {
+    // WHY: an extension dir that can't be read says nothing, so only one that lacks the
+    // extension leaves the editor out.
+    fn installed(self, home: Option<&Path>) -> bool {
+        match self {
+            Remote::None => false,
+            Remote::Url
+            | Remote::Flag {
+                extensions: None, ..
+            } => true,
+            Remote::Flag {
+                extensions: Some((dir, ids)),
+                ..
+            } => home
+                .and_then(|home| std::fs::read_dir(home.join(dir)).ok())
+                .is_none_or(|mut entries| {
+                    entries.any(|entry| {
+                        entry.is_ok_and(|entry| {
+                            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                            ids.iter().any(|id| versioned(&name, id))
+                        })
+                    })
+                }),
+        }
+    }
+}
+
+fn versioned(name: &str, id: &str) -> bool {
+    name.strip_prefix(id)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .is_some_and(|version| version.starts_with(|c: char| c.is_ascii_digit()))
+}
+
 pub fn launch(open_with: &str, target: &str) -> Result<Command, String> {
     let mut command = platform::launch(open_with, target)?;
     if Path::new(target).is_dir() {

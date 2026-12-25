@@ -205,7 +205,7 @@ impl AgentControlService<'_> {
             let _cancel = cancel;
             // Agent control turned off stops agent-driven turns, these included.
             if settings.get().await.agent_control.level == AgentControlLevel::Off {
-                return;
+                return waiter.dropped("agent control is off");
             }
             waiter.run(cancelled).await
         });
@@ -899,7 +899,7 @@ fn pty_readiness(rt: &HyprlayerRuntime, terminal_id: &str) -> Readiness {
 
 /// A Lead that could not take a child's notice gets it at its next relaunch, or the Lead that
 /// takes over from it does, even when a person stopped or archived it. Any other spawner loses it.
-async fn keep_notice(rt: &HyprlayerRuntime, session_id: &str, text: &str, why: &CoreError) {
+async fn keep_notice(rt: &HyprlayerRuntime, session_id: &str, text: &str, why: &CoreError) -> bool {
     let (db, id) = (rt.db.clone(), session_id.to_string());
     let kept = blocking(move || Ok(db.get_session(&id)?.is_some_and(|s| s.lead)))
         .await
@@ -907,11 +907,13 @@ async fn keep_notice(rt: &HyprlayerRuntime, session_id: &str, text: &str, why: &
             tracing::warn!("session {session_id}: its row is unreadable: {e}");
             false
         });
-    if !kept {
-        return tracing::warn!("a child's notice was dropped: session {session_id}: {why}");
+    if kept {
+        tracing::warn!("a child's notice waits for session {session_id} to relaunch: {why}");
+        held::keep_for_relaunch(rt, session_id, text, author()).await;
+    } else {
+        tracing::warn!("a child's notice was dropped: session {session_id}: {why}");
     }
-    tracing::warn!("a child's notice waits for session {session_id} to relaunch: {why}");
-    held::keep_for_relaunch(rt, session_id, text, author()).await;
+    kept
 }
 
 pub(crate) fn author() -> ClientRef {
@@ -920,6 +922,8 @@ pub(crate) fn author() -> ClientRef {
         device: "hyprlayer".into(),
     }
 }
+
+const STALE: &str = "its spawner is waiting on it or already knows, or its ask moved on";
 
 struct Waiter {
     runtime: Weak<HyprlayerRuntime>,
@@ -949,6 +953,12 @@ impl Waiter {
         !guard.still_valid(&rt).await
     }
 
+    fn dropped(&self, why: impl std::fmt::Display) {
+        if let Some(guard) = &self.notice_guard {
+            guard.log_dropped(self.caller.id(), why);
+        }
+    }
+
     async fn run(mut self, mut cancelled: oneshot::Receiver<()>) {
         let due = tokio::select! {
             _ = &mut cancelled => return,
@@ -975,12 +985,7 @@ impl Waiter {
             // A Lead switching engines holds this until its successor stands.
             let _switch = self.wait_out_lead_switch().await;
             if self.is_stale().await {
-                tracing::debug!(
-                    "dropping stale notice for {}: {:?}",
-                    self.caller.id(),
-                    self.notice_guard
-                );
-                return;
+                return self.dropped(STALE);
             }
             if let Some(successor) = self.successor().await {
                 return self.forward_to(successor, text);
@@ -1239,14 +1244,7 @@ impl Waiter {
                 }
                 if self.notice {
                     if self.is_stale().await {
-                        tracing::debug!(
-                            "dropping stale notice for session {}: {:?}",
-                            session_id,
-                            self.notice_guard
-                        );
-                        return true;
-                    }
-                    if !self.claimed(&rt) {
+                        self.dropped(STALE);
                         return true;
                     }
                     let ctx = SendContext {
@@ -1259,10 +1257,9 @@ impl Waiter {
                         .sessions()
                         .send(session_id, text, &[], None, None, ctx)
                         .await;
-                    if let Err(e) = &sent
-                        && !self.is_stale().await
-                    {
-                        keep_notice(&rt, session_id, text, e).await;
+                    match &sent {
+                        Ok(()) => self.told(&rt),
+                        Err(e) => self.keep_or_drop(&rt, session_id, text, e).await,
                     }
                     self.relayed(&rt, relayed, sent.is_ok()).await;
                     return true;
@@ -1300,11 +1297,7 @@ impl Waiter {
                     return true;
                 };
                 if self.notice && self.is_stale().await {
-                    tracing::debug!(
-                        "dropping stale notice for terminal {}: {:?}",
-                        terminal_id,
-                        self.notice_guard
-                    );
+                    self.dropped(STALE);
                     return true;
                 }
                 let _input = snapshot.input.lock().await;
@@ -1362,13 +1355,16 @@ impl Waiter {
             .as_ref()
             .is_none_or(|guard| guard.claim(rt));
         if !claimed {
-            tracing::debug!(
-                "dropping a turn end {} already got: {:?}",
-                self.caller.id(),
-                self.notice_guard
-            );
+            self.dropped(STALE);
         }
         claimed
+    }
+
+    // WHY: told only once sent or kept, or a failed send would find the notice already heard.
+    fn told(&self, rt: &HyprlayerRuntime) {
+        if let Some(guard) = &self.notice_guard {
+            guard.told(rt);
+        }
     }
 
     /// Records the ask this notice relays before it is sent, so an answer racing the send is seen.
@@ -1395,12 +1391,7 @@ impl Waiter {
     /// A spawner session that went idle-exited is resumed to take its child's notice; a gone terminal can't be.
     async fn revive_with(&self, text: &str) {
         if self.is_stale().await {
-            tracing::debug!(
-                "dropping stale notice before revive for {}: {:?}",
-                self.caller.id(),
-                self.notice_guard
-            );
-            return;
+            return self.dropped(STALE);
         }
         let (Some(rt), AgentCaller::Session { session_id }) =
             (self.runtime.upgrade(), &self.caller)
@@ -1408,12 +1399,16 @@ impl Waiter {
             return tracing::warn!("a child's notice was dropped: {} is gone", self.caller.id());
         };
         if let Err(e) = rt.agent_control().revive_spawner(session_id).await {
-            if !self.is_stale().await {
-                keep_notice(&rt, session_id, text, &e).await;
-            }
-            return;
+            return self.keep_or_drop(&rt, session_id, text, &e).await;
         }
         self.deliver(text).await;
+    }
+
+    async fn keep_or_drop(&self, rt: &HyprlayerRuntime, to: &str, text: &str, why: &CoreError) {
+        match !self.is_stale().await && keep_notice(rt, to, text, why).await {
+            true => self.told(rt),
+            false => self.dropped(format_args!("not sent: {why}")),
+        }
     }
 
     /// `None` once the runtime or the session is gone.

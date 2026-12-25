@@ -1,0 +1,595 @@
+{
+  "scenario": "gpui_open_in_remote",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "keys": [
+              "vscode",
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "Zed and VS Code are listed with their registered targets",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "vscode",
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "Sublime, Cursor without Remote-SSH, and the file manager are not, and Copy path stays",
+          "ok": true
+        },
+        {
+          "evidence": "Open remote demo in…",
+          "guard": "the control's tooltip names the worktree while an editor is listed",
+          "ok": true
+        }
+      ],
+      "step": "on a remote host, Open in lists only the detected editors that open SSH remotes"
+    },
+    {
+      "guards": [
+        {
+          "evidence": "as registered",
+          "guard": "Zed gets the ssh:// URL of the worktree, and nothing opens a local path",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "args": [
+              "--remote",
+              "ssh-remote+dev@buildbox.test",
+              "$SANDBOX/home/code/remote demo/"
+            ],
+            "op": "openRemote",
+            "program": "$VSCODE"
+          },
+          "guard": "VS Code gets --remote ssh-remote+<destination> and the worktree path",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "op": "copy",
+            "text": "$SANDBOX/home/code/remote demo"
+          },
+          "guard": "Copy path copies the remote path",
+          "ok": true
+        }
+      ],
+      "step": "choosing an editor launches it on the host over ssh"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "args": [
+              "ssh://dev@buildbox.test/srv/my%20repo/%231"
+            ],
+            "cwd": null,
+            "program": "$ZED"
+          },
+          "guard": "Zed's URL percent-encodes the path, and it runs in no local folder",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "args": [
+              "--remote",
+              "ssh-remote+dev@buildbox.test",
+              "/srv/my repo/#1/"
+            ],
+            "cwd": null,
+            "program": "$VSCODE"
+          },
+          "guard": "VS Code gets the path as one argument after the authority",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "accepted": [],
+            "path": {
+              "error": "\"--help\" isn't a path VS Code can open"
+            }
+          },
+          "guard": "a destination or path ssh or the editor would read as an option is refused",
+          "ok": true
+        }
+      ],
+      "step": "each launch passes the destination and a path with spaces as their own arguments"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "keys": [
+              "vscode",
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "Zed and VS Code are listed for a destination with a port that only Host * covers",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed's URL carries the user, host and port",
+          "ok": true
+        },
+        {
+          "evidence": [
+            "--remote",
+            "ssh-remote+dev@buildbox.test:2222",
+            "$SANDBOX/home/code/remote demo/"
+          ],
+          "guard": "VS Code's authority carries the user, host and port",
+          "ok": true
+        }
+      ],
+      "step": "a destination with a port"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "keys": [
+              "vscode",
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "no port, and only the host's own block applies: listed",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (own)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "vscode",
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "no port, and no block sets a HostName: listed",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (unnamed)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "no port, and a wildcard block sets the HostName: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (wildcard)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "no port, and a second block sets another HostName: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (overlap)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "no port, and a block matches the user name: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (user)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "no port, and Host * sets the HostName: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (every)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "vscode",
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "a port, and the host's own block has the same one: listed",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (same-port)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "a port, and the host's own block has another: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (named)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "a port, and Host * sets the HostName: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (renamed)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "a port, and a Match block sets the HostName: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (match)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "a port, and a block ssh skips sets the HostName: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (negated)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "vscode",
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "a port, and the blocks that apply set no HostName: listed",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (keyed)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "vscode",
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "no port, and a wildcard without a HostName joins the host's own block: listed",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (keyed-own)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "a port, and a block without a HostName sets another beside the host's own: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (keyed-other-port)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "vscode",
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "a bare name, and a wildcard block sets the HostName: listed",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (bare)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "a bare name, and a block that skips only it sets the HostName: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (bare-skipped)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "a bare name, and a Match block for another host sets a HostName: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (bare-match)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "vscode",
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "no port, and ssh logs many blocks beside the host's own: listed",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (many)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "vscode",
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "no port, and an Include of plain names and * holds the host's own block: listed",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (include)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "a port, and an Include has braces, which only Remote-SSH expands: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (include-braces)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "a port, and an Include has **, which only Remote-SSH expands: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (include-deep)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "ssh's trace is lost: left out",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "Zed keeps the destination (silent)",
+          "ok": true
+        }
+      ],
+      "step": "the VS Code family is listed only where Remote-SSH and ssh reach the same server"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "only Zed is listed for it",
+          "ok": true
+        }
+      ],
+      "step": "a + in the user name"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "Zed is listed without waiting, and VS Code isn't yet",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "keys": [
+              "vscode",
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "VS Code joins once ssh answers",
+          "ok": true
+        },
+        {
+          "evidence": "Open remote demo in…",
+          "guard": "the tooltip doesn't say there are none before detection ends",
+          "ok": true
+        },
+        {
+          "evidence": "No editors with remote support were detected",
+          "guard": "and says so once it has",
+          "ok": true
+        }
+      ],
+      "step": "while ssh hasn't answered"
+    },
+    {
+      "guards": [
+        {
+          "evidence": [
+            "--remote",
+            "ssh-remote+dev@buildbox.test",
+            "/srv/next.js/"
+          ],
+          "guard": "a folder with a dot in its name ends in a slash, so it isn't opened as a file",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
+          "guard": "a Flatpak VS Code gets them outside the @@ file markers",
+          "ok": true
+        }
+      ],
+      "step": "VS Code's arguments"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "keys": [
+              "zed",
+              "copy-path"
+            ]
+          },
+          "guard": "only Zed is listed",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "error": "VS Code can't open dev@fd00::7:2222"
+          },
+          "guard": "VS Code isn't launched at one with a port either",
+          "ok": true
+        }
+      ],
+      "step": "an IPv6 host"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "keys": [
+              "copy-path"
+            ]
+          },
+          "guard": "nothing but Copy path is listed, with no note line in the menu",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "tooltips": [
+              "tooltip:No editors with remote support were detected"
+            ]
+          },
+          "guard": "hovering Open in says no editor with remote support was detected",
+          "ok": true
+        }
+      ],
+      "step": "a destination ssh would read as an option"
+    }
+  ]
+}

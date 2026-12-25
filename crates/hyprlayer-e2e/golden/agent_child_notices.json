@@ -73,6 +73,22 @@
       "guards": [
         {
           "evidence": {
+            "carriesTheReply": true,
+            "idleAfter": true,
+            "idleWhileItRuns": true,
+            "reported": true,
+            "turnDone": true
+          },
+          "guard": "the subagent's own rows open no turn, and the turn its end starts is reported once with its reply",
+          "ok": true
+        }
+      ],
+      "step": "the turn the child's subagent starts by landing, which no message opened, reaches the lead"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "ask": true,
             "showsThePrompt": true
           },
@@ -105,6 +121,24 @@
         }
       ],
       "step": "the hop limit still holds for everything else"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "firstTurnEnd": true,
+            "held": true,
+            "once": true,
+            "relaunchFailed": true,
+            "sameLead": true,
+            "told": true,
+            "unsent": true
+          },
+          "guard": "the Lead that takes the next message reads the turn end it missed, once",
+          "ok": true
+        }
+      ],
+      "step": "a turn end whose send fails, as the Lead can't relaunch for its new rules, waits for its next launch"
     }
   ]
 }

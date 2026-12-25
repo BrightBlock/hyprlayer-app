@@ -30,6 +30,16 @@ PASS ChildTurnEnds-unheld.NoCutNotice
 PASS ChildTurnEnds-unheld.NoStaleHalt
 PASS ChildTurnEnds-unheld.NoWaitedNotice
 FAIL ChildTurnEnds-unheld.NoEarlyReport # broken variant: the code before finding 15 (a ship child's first turn end was told before its describe turn ran)
+PASS ChildTurnEnds-unseen.TypeOK
+PASS ChildTurnEnds-unseen.NoticeOnce
+PASS ChildTurnEnds-unseen.NoCutNotice
+FAIL ChildTurnEnds-unseen.NoStaleHalt   # broken variant: the code before finding 16 (a turn the child's own background task started was never told)
+PASS ChildTurnEnds-unseen.NoWaitedNotice
+PASS ChildTurnEnds-unsent.TypeOK
+PASS ChildTurnEnds-unsent.NoticeOnce
+PASS ChildTurnEnds-unsent.NoCutNotice
+FAIL ChildTurnEnds-unsent.NoStaleHalt   # broken variant: the code before finding 17 (a failed send found its own claim, so its notice was dropped)
+PASS ChildTurnEnds-unsent.NoWaitedNotice
 PASS ChildTurnEnds-waits.TypeOK
 PASS ChildTurnEnds-waits.NoticeOnce
 PASS ChildTurnEnds-waits.NoCutNotice

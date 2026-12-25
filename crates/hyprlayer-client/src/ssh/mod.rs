@@ -6,7 +6,8 @@
 mod askpass;
 mod script;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -33,6 +34,8 @@ pub const PROMPT_TIMEOUT: Duration = Duration::from_secs(95);
 /// `sun_path` holds 103 bytes, and ssh binds at the path plus 17 random bytes.
 const CONTROL_PATH_MAX: usize = 103 - 17;
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
+const TRACE_PREFIX: &str = "ssh-config-";
+const STALE_TRACE: Duration = Duration::from_secs(60);
 /// Reuse `ssh -G` output across bursts of commands while still picking up `~/.ssh/config` edits.
 const RESOLVE_TTL: Duration = Duration::from_secs(60);
 
@@ -108,6 +111,7 @@ struct Shared {
     program: PathBuf,
     control_dir: Option<PathBuf>,
     askpass: Option<askpass::Askpass>,
+    log_dir: PathBuf,
     resolved: Mutex<HashMap<String, (Instant, Resolved)>>,
 }
 
@@ -134,6 +138,7 @@ impl Ssh {
                 program: setup.program,
                 control_dir,
                 askpass,
+                log_dir: setup.socket_dir,
                 resolved: Mutex::new(HashMap::new()),
             }),
             ask: true,
@@ -258,6 +263,67 @@ impl Ssh {
         Some(path)
     }
 
+    pub(crate) async fn trace_config(&self, destination: &str) -> Option<ConfigTrace> {
+        let (config, log) = self.traced_config(destination).await?;
+        let value = |name: &str| {
+            config
+                .lines()
+                .filter_map(|line| line.split_once(' '))
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.trim())
+        };
+        // WHY: `-v` always opens with the version, so a log without it was dropped on the way.
+        log.contains("OpenSSH_").then_some(())?;
+        Some(ConfigTrace {
+            hostname: value("hostname")?.to_string(),
+            port: value("port").and_then(|port| port.parse().ok()),
+            files: log
+                .lines()
+                .filter_map(|line| line.split_once(": Reading configuration data "))
+                .map(|(_, file)| unescape(file.trim_end()))
+                .map(|file| match file.strip_prefix("__PROGRAMDATA__") {
+                    Some(rest) => {
+                        let root = std::env::var_os("ProgramData").unwrap_or_default();
+                        PathBuf::from(root).join(rest.trim_start_matches(['/', '\\']))
+                    }
+                    None => PathBuf::from(file),
+                })
+                .collect(),
+        })
+    }
+
+    // WHY: Windows' ssh hangs once `-v` writes enough to a stderr it inherited, pipe or file, so
+    // it opens the log itself.
+    async fn traced_config(&self, destination: &str) -> Option<(String, String)> {
+        remove_stale_traces(&self.shared.log_dir);
+        let name = format!("{TRACE_PREFIX}{}.log", uuid::Uuid::new_v4().simple());
+        let path = self.shared.log_dir.join(name);
+        let flags = ["-v".as_ref(), "-E".as_ref(), path.as_os_str()];
+        let config = self.dump_config(&flags, destination).await;
+        let log = std::fs::read(&path);
+        let _ = std::fs::remove_file(&path);
+        config.zip(log.ok().map(|l| String::from_utf8_lossy(&l).into_owned()))
+    }
+
+    async fn dump_config(&self, flags: &[&OsStr], destination: &str) -> Option<String> {
+        let mut cmd = tokio::process::Command::new(&self.shared.program);
+        hide_console(&mut cmd);
+        cmd.args(flags)
+            .arg("-G")
+            .arg(destination)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let child = cmd.spawn().ok()?;
+        tokio::time::timeout(RESOLVE_TIMEOUT, child.wait_with_output())
+            .await
+            .ok()?
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
     /// `ssh -G`: the config as ssh will apply it, without connecting.
     async fn resolve(&self, host: &Host) -> Option<Resolved> {
         // User-initiated runs (Test, Sign in) bypass the cache so ~/.ssh/config edits apply right
@@ -274,20 +340,7 @@ impl Ssh {
         {
             return Some(cached);
         }
-        let mut cmd = tokio::process::Command::new(&self.shared.program);
-        hide_console(&mut cmd);
-        cmd.arg("-G")
-            .arg(&host.destination)
-            .stdin(Stdio::null())
-            .kill_on_drop(true);
-        let output = tokio::time::timeout(RESOLVE_TIMEOUT, cmd.output())
-            .await
-            .ok()?
-            .ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        let text = self.dump_config(&[], &host.destination).await?;
         let set = |name: &str| {
             text.lines().any(|line| {
                 line.split_once(' ')
@@ -317,6 +370,54 @@ struct Resolved {
     theirs: bool,
     proxied: bool,
     key: String,
+}
+
+pub(crate) struct ConfigTrace {
+    pub hostname: String,
+    pub port: Option<u16>,
+    pub files: BTreeSet<PathBuf>,
+}
+
+// WHY: Windows can't delete a log while a timed-out ssh, or a command its config runs, holds it.
+fn remove_stale_traces(dir: &Path) {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(TRACE_PREFIX)
+        })
+        .filter(|entry| {
+            let written = entry.metadata().and_then(|file| file.modified());
+            written.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > STALE_TRACE))
+        })
+        .for_each(|entry| {
+            let _ = std::fs::remove_file(entry.path());
+        });
+}
+
+// WHY: ssh's log doubles backslashes and writes bytes outside ASCII as `\ooo`.
+fn unescape(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let octal = (bytes[i] == b'\\')
+            .then(|| text.get(i + 1..i + 4))
+            .flatten()
+            .and_then(|digits| u8::from_str_radix(digits, 8).ok());
+        let (byte, len) = match (octal, bytes.get(i..i + 2)) {
+            (Some(byte), _) => (byte, 4),
+            (None, Some(b"\\\\")) => (b'\\', 2),
+            _ => (bytes[i], 1),
+        };
+        out.push(byte);
+        i += len;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Quoted for spaces; `%` doubled because ssh expands tokens in the path.
