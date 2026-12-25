@@ -581,10 +581,13 @@ pub fn launch_remote(
     platform::launch_remote(open_with, app, &args)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SshDestination {
+    #[serde(skip_serializing_if = "Option::is_none")]
     user: Option<String>,
+    #[serde(rename = "hostName")]
     host: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     port: Option<u16>,
 }
 

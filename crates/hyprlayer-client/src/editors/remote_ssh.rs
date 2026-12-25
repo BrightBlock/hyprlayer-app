@@ -25,7 +25,22 @@ impl Extension {
         let user_ok = user.chars().all(|c| {
             c.is_ascii_alphanumeric() || ['.', '-', '_'].contains(&c) || extra.contains(&c)
         }) && !user.contains("\\x");
-        (user_ok && !destination.host.contains(':')).then(|| destination.display())
+        (user_ok && !destination.host.contains(':')).then(|| address(destination))
+    }
+}
+
+// WHY: an editor keeps an open window's address with all after its first `@` in lowercase, and
+// restores that. Each extension also reads, and itself writes, hex of JSON, which has no case.
+fn address(destination: &SshDestination) -> String {
+    let plain = destination.display();
+    let folded = plain.split_once('@').map_or(plain.as_str(), |(_, at)| at);
+    match folded.contains(|c: char| c.is_ascii_uppercase()) {
+        true => serde_json::json!(destination)
+            .to_string()
+            .bytes()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+        false => plain,
     }
 }
 
