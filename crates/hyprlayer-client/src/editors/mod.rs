@@ -5,8 +5,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::ssh::{RESOLVE_TIMEOUT, Ssh};
 
+mod legacy;
 mod remote_ssh;
 
+pub use legacy::resolve_saved;
 use remote_ssh::{Extension, Reading};
 
 #[cfg(target_os = "macos")]

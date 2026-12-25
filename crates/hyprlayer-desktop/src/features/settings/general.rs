@@ -4,10 +4,8 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, Context, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
-use hyprlayer_client::editors::{self, EditorTarget};
-use hyprlayer_client::error::AppError;
 use hyprlayer_core::claude::ClaudeProbe;
 use hyprlayer_core::opencode::catalog::OpencodeCatalog;
 use hyprlayer_core::settings::AppSettings;
@@ -22,7 +20,6 @@ use serde_json::{Value, json};
 use super::models;
 use super::ui::{self, click, pick};
 use super::{Ctx, DEFAULT_HARNESSES, Tab};
-use crate::config::Editors;
 use crate::error::UiError;
 use crate::navigation::NavEvent;
 use crate::query::Query;
@@ -34,9 +31,6 @@ pub struct General {
     ctx: Ctx,
     probe: Entity<Query<(), ClaudeProbe>>,
     catalog: Entity<Query<(), OpencodeCatalog>>,
-    /// `useBrowserTargets`: this machine's browsers, detected once per page.
-    browsers: Result<Vec<EditorTarget>, UiError>,
-    _detect: Option<Task<()>>,
 }
 
 fn save(settings: &Entity<Settings>, patch: impl Fn(&mut AppSettings) + 'static, cx: &mut App) {
@@ -53,34 +47,10 @@ impl General {
         if let Some(nav) = ctx.nav.upgrade() {
             cx.observe(&nav, |_, _, cx| cx.notify()).detach();
         }
-        let (browsers, detect) = match &ctx.connection.read(cx).config().browsers {
-            Editors::Fixed(list) => (list.clone(), None),
-            Editors::Detect(registry) => {
-                let registry = registry.clone();
-                let found = ctx.io.spawn(async move {
-                    tokio::task::spawn_blocking(move || editors::detect_browsers(&registry)).await
-                });
-                let task = cx.spawn(async move |this, cx| {
-                    let found = match found.await {
-                        Ok(Ok(found)) => Ok(found),
-                        failed => Err(UiError::from(AppError::internal(format!(
-                            "browser detection failed: {failed:?}"
-                        )))),
-                    };
-                    let _ = this.update(cx, |this, cx| {
-                        this.browsers = found;
-                        cx.notify();
-                    });
-                });
-                (Vec::new(), Some(task))
-            }
-        };
         Self {
             ctx: ctx.clone(),
             probe: crate::catalog::claude_probe(&ctx.connection, &ctx.io, cx),
             catalog: crate::catalog::opencode_catalog(&ctx.connection, &ctx.io, cx),
-            browsers: Ok(browsers),
-            _detect: detect,
         }
     }
 
@@ -91,14 +61,26 @@ impl General {
             .and_then(|nav| nav.read(cx).browser())
     }
 
+    fn browser_error(&self, cx: &App) -> Option<UiError> {
+        self.ctx
+            .nav
+            .upgrade()
+            .and_then(|nav| nav.read(cx).browsers().err().cloned())
+    }
+
     /// `BrowserCard`'s options: System default, then each browser that names its app.
-    fn browser_choices(&self) -> Vec<ui::Choice> {
-        let detected = self.browsers.as_deref().unwrap_or_default();
+    fn browser_choices(&self, cx: &App) -> Vec<ui::Choice> {
+        let detected = self
+            .ctx
+            .nav
+            .upgrade()
+            .and_then(|nav| nav.read(cx).browsers().ok().map(<[_]>::to_vec))
+            .unwrap_or_default();
         std::iter::once(ui::Choice::new("", "System default"))
             .chain(
                 detected
-                    .iter()
-                    .filter_map(|t| Some(ui::Choice::new(t.open_with.clone()?, t.name.clone()))),
+                    .into_iter()
+                    .filter_map(|t| Some(ui::Choice::new(t.open_with?, t.name))),
             )
             .collect()
     }
@@ -199,7 +181,7 @@ impl Render for General {
             ui::select(
                 BROWSER,
                 &self.browser(cx).unwrap_or_default(),
-                self.browser_choices(),
+                self.browser_choices(cx),
                 false,
                 &self.ctx.menus,
                 pick(move |v, _, cx| {
@@ -258,9 +240,9 @@ impl Render for General {
             )
             .child(
                 ui::card(cx)
-                    .when_some(self.browsers.as_ref().err(), |el, e| {
+                    .when_some(self.browser_error(cx), |el, e| {
                         el.child(
-                            ui::error_note(&format!("{BROWSER}:error"), e, None, cx).mb(zpx(12.0)),
+                            ui::error_note(&format!("{BROWSER}:error"), &e, None, cx).mb(zpx(12.0)),
                         )
                     })
                     .child(ui::rows(
@@ -360,7 +342,7 @@ impl Tab for General {
             "recaps": view.as_ref().map(|s| s.recaps.enabled),
             "confirmQuit": view.as_ref().map(|s| s.quit.confirm),
             "browser": self.browser(cx),
-            "browsers": self.browser_choices().into_iter().map(|c| json!({ "value": c.value, "label": c.label })).collect::<Vec<_>>(),
+            "browsers": self.browser_choices(cx).into_iter().map(|c| json!({ "value": c.value, "label": c.label })).collect::<Vec<_>>(),
             "error": store.error.as_ref().map(|e| &e.message),
         })
     }
