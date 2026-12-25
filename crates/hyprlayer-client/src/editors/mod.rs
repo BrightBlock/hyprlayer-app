@@ -583,10 +583,10 @@ pub fn launch_remote(
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SshDestination {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    user: Option<String>,
     #[serde(rename = "hostName")]
     host: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     port: Option<u16>,
 }
