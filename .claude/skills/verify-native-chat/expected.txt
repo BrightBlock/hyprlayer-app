@@ -116,3 +116,11 @@ FAIL StartCrashes-main.StormBounded  # the code before the guard: every resume r
 PASS StartCrashes-main.StopShown
 PASS StartCrashes-main.MessageKept
 PASS StartCrashes-main.NoDoubleSend
+PASS FailedStart.TypeOK
+PASS FailedStart.RetrySendsPrompt
+PASS FailedStart.FailureShown
+PASS FailedStart.PromptOnce
+PASS FailedStart-main.TypeOK
+FAIL FailedStart-main.RetrySendsPrompt  # the code before the fix: startup skips a start with its prompt stored and no exit
+FAIL FailedStart-main.FailureShown  # the same row, settled to idle
+PASS FailedStart-main.PromptOnce
