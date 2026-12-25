@@ -288,10 +288,13 @@
             "archiveToCheckout": "deny",
             "archiveToFile": "deny",
             "archiveToScratch": "allow",
+            "archiverInAShell": "allow",
             "browserCommand": "allow",
             "browserPath": "allow",
             "browserPathHelp": "allow",
             "leadArchiver": "deny",
+            "leadArchiverInAShell": "deny",
+            "leadArchiverInAShellCommand": "deny",
             "leadViewer": "deny",
             "leadViewerCommand": "deny",
             "leadViewerUnused": "allow",
@@ -306,6 +309,77 @@
         }
       ],
       "step": "everyday git config, and the commands that check and merge a stack"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "archiveBraces": "deny",
+            "archiveGlob": "deny",
+            "archivePrinted": "deny",
+            "archiveSplit": "deny",
+            "chmodParent": "deny",
+            "chmodTree": "deny",
+            "diffBraces": "deny",
+            "diffHalfRead": "deny",
+            "diffPrinted": "deny",
+            "envFolder": "deny",
+            "envOptions": "deny",
+            "envString": "deny",
+            "findDelete": "deny",
+            "findDeleteInParent": "deny",
+            "findDeleteUnread": "deny",
+            "findExecEditInParent": "deny",
+            "findExecRemove": "deny",
+            "moveParent": "deny",
+            "removeParent": "deny",
+            "trash": "deny",
+            "trashParent": "deny",
+            "xargsGit": "deny",
+            "xargsNewBranch": "deny",
+            "xargsToken": "deny"
+          },
+          "guard": "removing, moving, trashing or changing a folder that is or holds one not the Lead's, git behind env or xargs, and an option that writes a file hidden in an expansion are refused",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "archiveUnpacked": "allow",
+            "chmodInScratch": "allow",
+            "chmodOwn": "allow",
+            "envPush": "allow",
+            "envRead": "allow",
+            "envStringRead": "allow",
+            "findCopyOut": "allow",
+            "findDeleteInScratch": "allow",
+            "findDeleteOwn": "allow",
+            "findEditInScratch": "allow",
+            "findExecInScratch": "allow",
+            "findLog": "allow",
+            "findRead": "allow",
+            "moveInScratch": "allow",
+            "moveOwn": "allow",
+            "pathBraces": "allow",
+            "printedCommit": "allow",
+            "push": "allow",
+            "quotedOption": "allow",
+            "removeAllInScratch": "allow",
+            "removeChecked": "allow",
+            "removeInScratch": "allow",
+            "removeOwn": "allow",
+            "savedCommit": "allow",
+            "trashInScratch": "allow",
+            "tree": "allow",
+            "xargsList": "allow",
+            "xargsLog": "allow",
+            "xargsLogToken": "allow",
+            "xargsRead": "allow"
+          },
+          "guard": "the Lead still clears its scratch and its worktree, searches with find and xargs, reads git through env and xargs, and names commits and paths by expansion",
+          "ok": true
+        }
+      ],
+      "step": "a claude Lead's slips: a folder that holds others', git behind a wrapper, a hidden option"
     },
     {
       "guards": [

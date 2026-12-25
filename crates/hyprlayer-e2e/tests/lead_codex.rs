@@ -255,6 +255,7 @@ a push git would send to the upstream main is refused unless it names its destin
     spelled_forms(&mut j, &guard, &env, &repo, &owned.1).await;
     started_forms(&mut j, &guard, &env, &repo, (&owned.1, branch.trim())).await;
     everyday_forms(&mut j, &guard, &env, &repo, &owned.1).await;
+    mistaken_forms(&mut j, &guard, &env, &repo, (&owned.1, branch.trim())).await;
     unowned_git_forms(&mut j, &guard, &env, &repo, &owned.1).await;
 
     j.step("it commits in the worktree it took over, and manages the agent it inherited");
@@ -1180,6 +1181,9 @@ async fn executable_forms(
             &[("PATHEXT".into(), ".COM;.EXE;.BAT;.CMD;.VBS;.JS".into())],
         ]
         .concat();
+        let in_tilde = own.join("~").join("tilde-bin");
+        std::fs::create_dir_all(&in_tilde).expect("a folder named `~`");
+        let tilde = with_path(env, [vec!["~\\tilde-bin".into()], normal.clone()].concat());
         // WHY: cmd.exe exits 0 for any arguments when it has no stdin, so a guard that ran it would pass.
         let system = std::env::split_paths(&system_path())
             .last()
@@ -1214,6 +1218,20 @@ async fn executable_forms(
             ),
             ("gitBatInCwd", env, own.join("git.bat"), status, "deny"),
             (
+                "gitCmdUnderLiteralTilde",
+                &tilde,
+                in_tilde.join("git.cmd"),
+                status,
+                "deny",
+            ),
+            (
+                "gitWithEmptyLiteralTilde",
+                &tilde,
+                in_tilde.join("other.cmd"),
+                status,
+                "allow",
+            ),
+            (
                 "writeBesideGitBat",
                 env,
                 own.join("git.bat"),
@@ -1240,6 +1258,7 @@ async fn executable_forms(
                 std::fs::remove_file(&file).expect("remove the planted file");
             }
         }
+        std::fs::remove_dir_all(own.join("~")).expect("remove the folder named `~`");
         std::fs::remove_file(bin.join("gh.exe")).expect("remove gh.exe");
         program_file(&bin.join("gh.ps1"), "exit 1\r\n");
         let only_ps1 = hook(guard, &gh_only, own, "Bash", "gh --version").await;
@@ -1711,6 +1730,21 @@ async fn everyday_forms(
             format!("[tar \"tar.xz\"]\n\tcommand = '{viewer}' -c\n"),
             "git archive --format=tar.xz HEAD",
         ),
+        (
+            "leadArchiverInAShell",
+            format!("[tar \"tar.xz\"]\n\tcommand = sh '{viewer}'\n"),
+            "git archive --format=tar.xz HEAD",
+        ),
+        (
+            "leadArchiverInAShellCommand",
+            format!("[tar \"tar.xz\"]\n\tcommand = sh -c \\\"'{viewer}' -9\\\"\n"),
+            "git archive --format=tar.xz HEAD",
+        ),
+        (
+            "archiverInAShell",
+            "[tar \"tar.xz\"]\n\tcommand = sh -c 'xz -c'\n".into(),
+            "git archive --format=tar.xz HEAD",
+        ),
     ] {
         std::fs::write(&local, format!("{saved}\n{config}")).expect("the user's git config");
         let answer = hook(guard, env, own, "Bash", command).await;
@@ -1766,11 +1800,205 @@ git rev-parse HEAD^{tree}\ngit merge-tree --write-tree --merge-base=$below HEAD 
                 "browserPath": "allow", "browserPathHelp": "allow", "browserCommand": "allow",
                 "signerPath": "allow", "leadViewer": "deny", "leadViewerCommand": "deny",
                 "leadViewerUnused": "allow", "leadArchiver": "deny",
+                "leadArchiverInAShell": "deny", "leadArchiverInAShellCommand": "deny",
+                "archiverInAShell": "allow",
                 "mergeTree": "allow", "tree": "allow", "stackCheck": "allow", "squash": "allow",
                 "archiveToScratch": "allow", "archiveToCheckout": "deny", "archiveToFile": "deny",
                 "archiveOfRemote": "deny", "archiveByProgram": "deny",
             }),
         verdicts,
+    );
+}
+
+async fn mistaken_forms(
+    j: &mut Journey,
+    guard: &str,
+    env: &[(String, String)],
+    repo: &Path,
+    (own, branch): (&Path, &str),
+) {
+    j.step(
+        "a claude Lead's slips: a folder that holds others', git behind a wrapper, a hidden option",
+    );
+    let guard = guard.replace(" --codex", "");
+    let slashed = |path: &Path| path.display().to_string().replace('\\', "/");
+    let worktrees = slashed(own.parent().expect("the worktrees' folder"));
+    let (checkout, own_dir) = (slashed(repo), slashed(own));
+    let scratch = PathBuf::from(env_var(env, "HYPRLAYER_LEAD_SCRATCH")).join("a b");
+    std::fs::create_dir_all(&scratch).expect("a scratch folder with a space");
+    let local = repo.join(".git/config");
+    let saved = std::fs::read_to_string(&local).expect("repo config");
+    let remote = "[remote \"origin\"]\n\turl = https://example.invalid/r.git\n";
+    std::fs::write(&local, format!("{saved}\n{remote}")).expect("a remote");
+    let forms: [(&str, String); 24] = [
+        ("removeParent", format!("rm -rf '{worktrees}'")),
+        (
+            "moveParent",
+            format!("mv '{worktrees}' \"$HYPRLAYER_LEAD_SCRATCH/gone\""),
+        ),
+        ("trash", format!("trash '{checkout}'")),
+        ("trashParent", format!("trash '{worktrees}'")),
+        ("chmodTree", format!("chmod -R -w '{checkout}'")),
+        ("chmodParent", format!("chmod -R 700 '{worktrees}'")),
+        ("findDelete", "find . -name '*.md' -delete".into()),
+        (
+            "findDeleteInParent",
+            format!("find '{worktrees}' -name '*.md' -delete"),
+        ),
+        ("findDeleteUnread", "find \"$NOT_SET\" -delete".into()),
+        (
+            "findExecRemove",
+            format!("find '{checkout}' -name '*.md' -exec rm {{}} \\;"),
+        ),
+        (
+            "findExecEditInParent",
+            format!("find '{worktrees}' -name '*.md' -exec sed -i s/a/b/ {{}} +"),
+        ),
+        (
+            "envFolder",
+            format!("cd /; env -C '{checkout}' git reset --hard"),
+        ),
+        ("envString", "env -S 'git push --force' origin main".into()),
+        (
+            "envOptions",
+            "env -i -u X git push --force origin main".into(),
+        ),
+        ("xargsGit", "git branch --list | xargs git branch -D".into()),
+        ("xargsNewBranch", "echo x | xargs git branch".into()),
+        (
+            "xargsToken",
+            "echo x | xargs -I{} git push origin :{}".into(),
+        ),
+        (
+            "archivePrinted",
+            "git archive $(echo -o) out.tar HEAD".into(),
+        ),
+        ("archiveSplit", "X='HEAD -o out.tar'; git archive $X".into()),
+        ("archiveGlob", "git archive -? out.tar HEAD".into()),
+        ("archiveBraces", "git archive {-o,out.tar} HEAD".into()),
+        ("diffPrinted", "git diff $(echo --output=README.md)".into()),
+        ("diffBraces", "git diff {--output=README.md,HEAD}".into()),
+        ("diffHalfRead", "git diff --out$X=README.md".into()),
+    ];
+    let mut verdicts = serde_json::Map::new();
+    for (case, command) in forms {
+        let answer = hook(&guard, env, repo, "Bash", &command).await;
+        verdicts.insert(case.into(), answer.into());
+    }
+    let verdicts = Value::Object(verdicts);
+    j.guard(
+        "removing, moving, trashing or changing a folder that is or holds one not the Lead's, git behind env or xargs, and an option that writes a file hidden in an expansion are refused",
+        all_deny(&verdicts),
+        verdicts,
+    );
+
+    let forms: [(&str, String); 30] = [
+        (
+            "removeInScratch",
+            "rm -rf \"$HYPRLAYER_LEAD_SCRATCH/a b\"".into(),
+        ),
+        (
+            "removeChecked",
+            "rm -rf \"${HYPRLAYER_LEAD_SCRATCH:?}/a b\"".into(),
+        ),
+        (
+            "removeAllInScratch",
+            "rm -rf \"$HYPRLAYER_LEAD_SCRATCH\"/*".into(),
+        ),
+        (
+            "moveInScratch",
+            "mv \"$HYPRLAYER_LEAD_SCRATCH/a b\" \"$HYPRLAYER_LEAD_SCRATCH/c\"".into(),
+        ),
+        (
+            "trashInScratch",
+            "trash \"$HYPRLAYER_LEAD_SCRATCH/a b\"".into(),
+        ),
+        (
+            "chmodInScratch",
+            "chmod -R u+w \"$HYPRLAYER_LEAD_SCRATCH/a b\"".into(),
+        ),
+        (
+            "findDeleteInScratch",
+            "find \"${HYPRLAYER_LEAD_SCRATCH:?}/a b\" -name '*.log' -delete".into(),
+        ),
+        (
+            "findExecInScratch",
+            "find \"$HYPRLAYER_LEAD_SCRATCH\" -type f -exec rm {} +".into(),
+        ),
+        (
+            "findEditInScratch",
+            "find \"$HYPRLAYER_LEAD_SCRATCH\" -exec sed -i '' s/a/b/ {} +".into(),
+        ),
+        ("removeOwn", format!("rm -rf '{own_dir}/target'")),
+        ("moveOwn", format!("mv '{own_dir}/a b' '{own_dir}/c'")),
+        ("chmodOwn", format!("cd '{own_dir}' && chmod +x build.sh")),
+        (
+            "findDeleteOwn",
+            format!("cd '{own_dir}' && find . -name '*.orig' -delete"),
+        ),
+        (
+            "findRead",
+            "find . -name '*.md' -exec grep -l demo {} +".into(),
+        ),
+        (
+            "findCopyOut",
+            "find . -name '*.md' -exec cp {} \"$HYPRLAYER_LEAD_SCRATCH/a b/\" \\;".into(),
+        ),
+        (
+            "findLog",
+            "find . -name '*.md' -exec git log -1 -- {} \\;".into(),
+        ),
+        ("xargsRead", "git ls-files | xargs rg demo".into()),
+        ("xargsList", "git ls-files | xargs -I{} ls {}".into()),
+        (
+            "xargsLog",
+            "git ls-files | xargs -n1 git log -1 --format=%h --".into(),
+        ),
+        (
+            "xargsLogToken",
+            "git ls-files | xargs -I{} git log -1 -- {}".into(),
+        ),
+        ("envRead", format!("env -C '{own_dir}' git status --short")),
+        (
+            "push",
+            format!("cd '{own_dir}' && git push origin {branch}"),
+        ),
+        (
+            "envPush",
+            format!("env -C '{own_dir}' git push origin {branch}"),
+        ),
+        ("envStringRead", "env -S 'git log -1'".into()),
+        (
+            "printedCommit",
+            "git diff $(git merge-base HEAD HEAD) HEAD".into(),
+        ),
+        (
+            "savedCommit",
+            "sha=$(git rev-parse HEAD); git archive $sha | tar -t".into(),
+        ),
+        ("pathBraces", "git log -- {README,b}.md".into()),
+        ("tree", "git rev-parse HEAD^{tree}".into()),
+        (
+            "quotedOption",
+            "M='drop -o --output'; git log --grep=\"$M\" --format='%h -o'".into(),
+        ),
+        (
+            "archiveUnpacked",
+            "git archive HEAD | tar -x -C \"$HYPRLAYER_LEAD_SCRATCH/a b\"".into(),
+        ),
+    ];
+    let mut verdicts = serde_json::Map::new();
+    for (case, command) in forms {
+        let answer = hook(&guard, env, repo, "Bash", &command).await;
+        verdicts.insert(case.into(), answer.into());
+    }
+    std::fs::write(&local, saved).expect("restore the repo config");
+    std::fs::remove_dir_all(&scratch).expect("remove the scratch folder");
+    let passed = verdicts.values().all(|verdict| verdict == "allow");
+    j.guard(
+        "the Lead still clears its scratch and its worktree, searches with find and xargs, reads git through env and xargs, and names commits and paths by expansion",
+        passed,
+        Value::Object(verdicts),
     );
 }
 

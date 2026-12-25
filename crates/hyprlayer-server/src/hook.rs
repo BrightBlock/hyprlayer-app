@@ -936,6 +936,8 @@ const UNREADABLE: &str = "The Lead's guard could not read this tool call, so it 
 const UNKNOWN: char = '\0';
 // WHY: marks the glob or brace character after it, which the shell expands to names it finds.
 const WILD: char = '\u{1}';
+// WHY: `find` runs its command on any path under the one before this mark.
+const BELOW: char = '\u{2}';
 
 /// `hyprlayer-server lead-guard <checkout> [--codex]`: the Lead's PreToolUse hook on claude, or on
 /// codex with `--codex`. The Lead writes only in the workstream worktrees it owns and its scratch
@@ -1484,6 +1486,10 @@ folder `{}`, which you can write",
                     let start = program_start(&words);
                     let prefixes = words[..start].iter().filter(|word| starts_program(word));
                     let programs = prefixes.chain(words.get(start)).cloned();
+                    let shell = (words.get(start))
+                        .filter(|program| SHELLS.contains(&base_name(program).as_str()))
+                        .map(|_| self.shell_file_programs(&words[start + 1..], at));
+                    let programs = programs.chain(shell.into_iter().flatten());
                     let inner = (simple.words.iter().flat_map(Word::subs))
                         .flat_map(|sub| [self.script_programs(sub, at), self.script_paths(sub, at)])
                         .flatten();
@@ -1496,6 +1502,19 @@ folder `{}`, which you can write",
                 None => Some(program),
             })
             .collect()
+    }
+
+    fn shell_file_programs(&self, args: &[String], at: &Path) -> Vec<String> {
+        match shell_command(args) {
+            Some(command) => self.script_programs(&shell::parse(command), at),
+            None => (args.iter().find(|arg| !arg.starts_with('-')))
+                .map(|file| match file.contains(['/', '\\']) {
+                    true => file.clone(),
+                    false => format!("./{file}"),
+                })
+                .into_iter()
+                .collect(),
+        }
     }
 
     // WHY: a substitution may print the program, so each path it names could be one.
@@ -1562,8 +1581,24 @@ folder `{}`, which you can write",
     /// A shell write to an expanded `target`. One the guard can't resolve is refused, unless all
     /// it lacks is a name inside a known directory under scratch or a temp dir.
     fn write_refused(&self, at: &Path, target: &str) -> bool {
+        if let Some((top, _)) = target.split_once(BELOW) {
+            return self.write_refused(at, top) || self.holds_shared(at, top);
+        }
         let msys = msys_path(target);
         self.one_write_refused(at, target) || (msys != target && self.one_write_refused(at, &msys))
+    }
+
+    fn holds_shared(&self, at: &Path, folder: &str) -> bool {
+        let Some(roots) = &self.roots else {
+            return true;
+        };
+        let tops: Vec<PathBuf> = [folder, &msys_path(folder)]
+            .into_iter()
+            .filter_map(|folder| under(at, folder))
+            .map(|top| resolve(&top))
+            .collect();
+        (roots.shared.iter().chain(roots.named.iter().flatten()))
+            .any(|root| tops.iter().any(|top| root.starts_with(top)))
     }
 
     fn one_write_refused(&self, at: &Path, target: &str) -> bool {
@@ -1670,13 +1705,7 @@ folder `{}`, which you can write",
             "cargo" => self.cargo_refused(dir, args),
             _ => None,
         };
-        extra.or_else(|| {
-            let simple = Simple {
-                words: words.iter().map(|w| literal(w)).collect(),
-                ..Simple::default()
-            };
-            Walk::new(self, dir).simple(&simple, false)
-        })
+        extra.or_else(|| Walk::new(self, dir).simple(&literals(words), false))
     }
 
     fn cargo_refused(&self, dir: &Path, args: &[String]) -> Option<String> {
@@ -2307,6 +2336,11 @@ impl<'g> Walk<'g> {
         }
         let words: Vec<String> = simple.words.iter().map(|w| self.expand(w)).collect();
         let plain: Vec<String> = words.iter().map(|w| w.replace(WILD, "")).collect();
+        let env = (plain[..program_start(&plain)].iter())
+            .rposition(|word| prefix_name(word) == Some("env"));
+        if let Some((mut walk, command)) = env.and_then(|env| self.in_env(&words, env)) {
+            return walk.simple(&command, fed);
+        }
         // WHY: a prefix with nothing after it is itself the program, and may be a link to a shell.
         let start = match program_start(&plain) {
             end if end == plain.len() => plain.iter().rposition(|word| starts_program(word))?,
@@ -2352,7 +2386,14 @@ impl<'g> Walk<'g> {
                 }
                 None
             }
-            "git" => self.git(prefix, args),
+            "git" => {
+                let options: Vec<String> = (simple.words[start + 1..].iter())
+                    .flat_map(|word| self.options_in(word))
+                    .collect();
+                self.git(prefix, args, &options)
+            }
+            "find" => self.find_refused(args),
+            "xargs" => self.xargs_refused(args),
             "eval" => self.clone().script(&shell::parse(&text(args))),
             sh if SHELLS.contains(&sh) => shell_command(args).and_then(|command| {
                 self.clone()
@@ -2369,11 +2410,144 @@ impl<'g> Walk<'g> {
                 Some("`gh pr checkout`".into())
             }
             "ln" if self.link_refused(args) => Some("`ln`".into()),
-            _ => shell_writes(program, args)
-                .into_iter()
-                .any(|target| self.guard.write_refused(&self.at, target))
-                .then(|| format!("`{program}`")),
+            _ => (shell_writes(program, args).into_iter())
+                .find_map(|target| self.change_refused(program, target))
+                .or_else(|| {
+                    (tree_writes(program, args).into_iter())
+                        .find_map(|top| self.change_refused(program, &format!("{top}{BELOW}")))
+                }),
         }
+    }
+
+    fn change_refused(&self, program: &str, target: &str) -> Option<String> {
+        let refused = |target: &str| self.guard.write_refused(&self.at, target);
+        refused(target).then(|| {
+            let top = target.split(BELOW).next().unwrap_or(target);
+            match (top.contains(UNKNOWN), refused(top)) {
+                (true, _) => format!(
+                    "`{program}` on a path the guard can't read: write the path out, starting with \
+`$HYPRLAYER_LEAD_SCRATCH` or your worktree's full path"
+                ),
+                (_, true) => format!("`{program}`"),
+                _ => format!(
+                    "`{program}` on `{}`, which holds folders that aren't yours (the main checkout, \
+another agent's worktree or the user's own files): name only your own folder in it",
+                    top.replace(WILD, "")
+                ),
+            }
+        })
+    }
+
+    fn find_refused(&self, args: &[String]) -> Option<String> {
+        let starts = find_starts(args);
+        let deletes = args.iter().any(|arg| arg == "-delete");
+        let deleted = (starts.iter().filter(|_| deletes))
+            .find_map(|start| self.change_refused("find -delete", &format!("{start}{BELOW}")));
+        let run = |(in_folder, command): (bool, &[String])| {
+            starts.iter().find_map(|start| {
+                let mut walk = self.clone();
+                let found = match in_folder {
+                    true => {
+                        walk.cd("cd", &[start.to_string()]);
+                        "."
+                    }
+                    false => start,
+                };
+                let found = format!("{found}{BELOW}");
+                let words: Vec<String> = (command.iter())
+                    .map(|word| bare_token(word).replace("{}", &found))
+                    .collect();
+                walk.simple(&literals(&words), false)
+            })
+        };
+        deleted.or_else(|| find_commands(args).find_map(run))
+    }
+
+    fn xargs_refused(&self, args: &[String]) -> Option<String> {
+        let args: Vec<String> = args.iter().map(|arg| bare_token(arg)).collect();
+        let (taken, options) = xargs_options(&args);
+        let command = &args[taken..];
+        let program = command.get(program_start(command))?;
+        if base_name(program) != "git" {
+            return None;
+        }
+        let read = UNKNOWN.to_string();
+        let token = (options.iter().rev()).find_map(|(flag, value)| match (flag, *value) {
+            ('i', "") => Some("{}"),
+            ('I' | 'J' | 'i', token) => Some(token).filter(|token| !token.is_empty()),
+            _ => None,
+        });
+        let words: Vec<String> = match token {
+            Some(token) => (command.iter())
+                .map(|word| word.replace(token, &read))
+                .collect(),
+            None => command.iter().cloned().chain([read]).collect(),
+        };
+        self.clone().simple(&literals(&words), false)
+    }
+
+    fn in_env(&self, words: &[String], env: usize) -> Option<(Self, Simple)> {
+        let plain: Vec<String> = (words[env + 1..].iter())
+            .map(|word| word.replace(WILD, ""))
+            .collect();
+        let (taken, options) = env_options(&plain);
+        let value = |flag: char| {
+            let found = options.iter().rfind(|(name, _)| *name == flag);
+            found.map(|(_, value)| value.to_string())
+        };
+        let (folder, split) = (value('C'), value('S'));
+        if folder.is_none() && split.is_none() {
+            return None;
+        }
+        let mut walk = self.clone();
+        if let Some(folder) = folder {
+            walk.cd("cd", &[folder]);
+        }
+        let split = shell::parse(&split.unwrap_or_default());
+        let split = (split.0.into_iter())
+            .flat_map(|item| match item.command {
+                Command::Simple(simple) => simple.words,
+                Command::Subshell(_) => Vec::new(),
+            })
+            .map(|word| word.literal().unwrap_or_else(|| UNKNOWN.into()));
+        let command: Vec<String> = (words[..=env].iter().cloned())
+            .chain(split)
+            .chain(words[env + 1 + taken..].iter().cloned())
+            .collect();
+        Some((walk, literals(&command)))
+    }
+
+    fn options_in(&self, word: &Word) -> Vec<String> {
+        let text: String = (word.parts.iter())
+            .map(|part| match part {
+                Part::Sub(script) => self.printed(script).unwrap_or_else(|| UNKNOWN.into()),
+                part => self.expand_part(part),
+            })
+            .collect();
+        let one_value = matches!(word.parts.as_slice(), [Part::Var(_) | Part::Sub(_)]);
+        let words: Vec<String> = match one_value && !word.text.starts_with('"') {
+            // WHY: bash splits an unquoted value into words.
+            true => text.split_whitespace().map(str::to_string).collect(),
+            false => brace_words(&text),
+        };
+        (words.into_iter())
+            .filter(|word| word.starts_with('-'))
+            .collect()
+    }
+
+    fn printed(&self, script: &Script) -> Option<String> {
+        let [
+            Item {
+                command: Command::Simple(simple),
+                ..
+            },
+        ] = script.0.as_slice()
+        else {
+            return None;
+        };
+        let words: Vec<String> = simple.words.iter().map(|w| self.expand(w)).collect();
+        let (program, args) = words.split_first()?;
+        matches!(program.as_str(), "echo" | "printf").then(|| args.join(" "))
     }
 
     fn link_refused(&self, args: &[String]) -> bool {
@@ -2447,7 +2621,7 @@ impl<'g> Walk<'g> {
         }
     }
 
-    fn git(&self, prefix: &[String], args: &[String]) -> Option<String> {
+    fn git(&self, prefix: &[String], args: &[String], options: &[String]) -> Option<String> {
         let swapped = prefix
             .iter()
             .filter_map(|word| word.split_once('=').map(|(name, _)| name.to_string()))
@@ -2494,7 +2668,10 @@ impl<'g> Walk<'g> {
             "version" if !asks_help(rest) => None,
             _ => {
                 let tree = dir
-                    .ok_or_else(|| "git in a folder the guard can't resolve".to_string())
+                    .ok_or_else(|| {
+                        "git in a folder the guard can't resolve: name the folder in full"
+                            .to_string()
+                    })
                     .and_then(|dir| self.guard.git_repo(&resolve(&dir)));
                 match tree.map(|tree| (self.guard.git_config_refused(&tree), tree)) {
                     Err(refused) | Ok((Some(refused), _)) => return Some(refused),
@@ -2503,7 +2680,7 @@ impl<'g> Walk<'g> {
             }
         };
         let refused = match git_kind(sub, rest) {
-            GitKind::Read => git_read_refused(sub, rest),
+            GitKind::Read => git_read_refused(sub, rest, options),
             GitKind::Fetch => fetch_refused(rest).or_else(|| {
                 tree.as_deref()
                     .and_then(|tree| self.guard.fetch_mapping_refused(tree))
@@ -2527,26 +2704,29 @@ impl<'g> Walk<'g> {
 
     /// A word as bash would expand it, with `UNKNOWN` for each part the guard can't know.
     fn expand(&self, word: &Word) -> String {
-        word.parts
-            .iter()
-            .map(|part| match part {
-                Part::Lit {
-                    text,
-                    quoted: false,
-                } => text
-                    .chars()
-                    .flat_map(|c| match c {
-                        '*' | '?' | '[' | '{' => vec![WILD, c],
-                        c => vec![c],
-                    })
-                    .collect(),
-                Part::Lit { text, .. } => text.clone(),
-                Part::Tilde(user) if user.is_empty() => self.lookup("HOME"),
-                Part::Var(name) => self.lookup(name),
-                Part::Digits => "0".into(),
-                Part::Tilde(_) | Part::Opaque(_) | Part::Sub(_) => UNKNOWN.into(),
-            })
+        (word.parts.iter())
+            .map(|part| self.expand_part(part))
             .collect()
+    }
+
+    fn expand_part(&self, part: &Part) -> String {
+        match part {
+            Part::Lit {
+                text,
+                quoted: false,
+            } => text
+                .chars()
+                .flat_map(|c| match c {
+                    '*' | '?' | '[' | '{' => vec![WILD, c],
+                    c => vec![c],
+                })
+                .collect(),
+            Part::Lit { text, .. } => text.clone(),
+            Part::Tilde(user) if user.is_empty() => self.lookup("HOME"),
+            Part::Var(name) => self.lookup(name),
+            Part::Digits => "0".into(),
+            Part::Tilde(_) | Part::Opaque(_) | Part::Sub(_) => UNKNOWN.into(),
+        }
     }
 
     fn lookup(&self, name: &str) -> String {
@@ -2605,7 +2785,7 @@ impl<'g> Walk<'g> {
 }
 
 fn under(dir: &Path, word: &str) -> Option<PathBuf> {
-    if word.contains([UNKNOWN, WILD]) {
+    if word.contains([UNKNOWN, WILD, BELOW]) {
         return None;
     }
     let path = Path::new(word);
@@ -2671,6 +2851,11 @@ fn glob_matches(pattern: &str, name: &str) -> bool {
         Any,
         One,
         Lit(char),
+    }
+    // WHY: a shell's `*` leaves dotfiles out.
+    let hides_dotfiles = ['*', '?', '['].map(|c| [WILD, c].iter().collect::<String>());
+    if name.starts_with('.') && hides_dotfiles.iter().any(|wild| pattern.starts_with(wild)) {
+        return false;
     }
     let mut toks = Vec::new();
     let mut chars = pattern.chars().peekable();
@@ -2753,6 +2938,29 @@ fn literal(text: &str) -> Word {
             quoted: true,
         }],
         text: text.to_string(),
+    }
+}
+
+fn literals(words: &[String]) -> Simple {
+    Simple {
+        words: words.iter().map(|word| literal(word)).collect(),
+        ..Simple::default()
+    }
+}
+
+fn bare_token(word: &str) -> String {
+    word.replace(&format!("{WILD}{{}}"), "{}")
+}
+
+fn brace_words(word: &str) -> Vec<String> {
+    let group = (word.split_once(&format!("{WILD}{{")))
+        .and_then(|(head, rest)| Some((head, rest.split_once('}')?)))
+        .filter(|(_, (inner, _))| inner.contains(','));
+    match group {
+        Some((head, (inner, tail))) => (inner.split(','))
+            .map(|choice| format!("{head}{choice}{tail}"))
+            .collect(),
+        None => vec![word.to_string()],
     }
 }
 
@@ -2898,13 +3106,15 @@ fn git_kind(sub: &str, rest: &[String]) -> GitKind {
     }
 }
 
-fn git_read_refused(sub: &str, rest: &[String]) -> Option<String> {
-    let long = rest
+fn git_read_refused(sub: &str, rest: &[String], options: &[String]) -> Option<String> {
+    let hidden = |name: &str| name.contains([UNKNOWN, WILD]);
+    let long = options
         .iter()
         .filter(|a| a.starts_with("--") && a.len() > 2)
         .map(|a| a.split('=').next().unwrap_or(a))
         .find(|name| {
-            name.len() >= 3
+            let known = name.split([UNKNOWN, WILD]).next().unwrap_or(name);
+            (known.len() >= 3 || hidden(name))
                 && GIT_PROGRAM_OPTIONS
                     .iter()
                     // WHY: an archive's prefix only names the folder inside it.
@@ -2914,14 +3124,21 @@ fn git_read_refused(sub: &str, rest: &[String]) -> Option<String> {
                         "archive" => &["--remote"],
                         _ => &[],
                     })
-                    .any(|danger| danger.starts_with(*name))
+                    .any(|danger| danger.starts_with(known))
         });
-    let short = flag_names(rest, "efA").into_iter().find(|f| match sub {
+    let short = flag_names(options, "efA").into_iter().find(|f| match sub {
         "grep" => f == "-O",
         "config" => f == "-f",
+        "archive" => f == "-o" || hidden(f),
         _ => f == "-o",
     });
     if let Some(flag) = long.map(str::to_string).or(short) {
+        if hidden(&flag) {
+            return Some(format!(
+                "`git {sub}` with an option the guard can't read, which could write a file: write \
+the option out in full"
+            ));
+        }
         return Some(format!(
             "`git {sub} {flag}`, which writes a file or runs a program: print to the terminal \
 instead"
@@ -3310,10 +3527,12 @@ fn shell_matches(
     in_cwd: bool,
     env: &Env,
 ) -> (Vec<PathBuf>, Vec<Vec<PathBuf>>) {
-    let dirs = path_dirs(at, env);
+    let readings = path_readings(at, env);
     if cfg!(not(windows)) {
-        let found: Vec<PathBuf> = files_in(&dirs, name, &[""]).collect();
-        return (found.clone(), vec![found]);
+        let found: Vec<Vec<PathBuf>> = (readings.iter())
+            .map(|dirs| files_in(dirs, name, &[""]).collect())
+            .collect();
+        return (found[0].clone(), found);
     }
     let bare = [String::new()];
     let typed = &bare[..usize::from(Path::new(name).extension().is_some())];
@@ -3321,8 +3540,11 @@ fn shell_matches(
     let script = [".ps1".to_string()];
     // WHY: Windows answers each lookup slowly, so every shell picks from one pass over PATH.
     let every = [&bare[..], &script, &extensions, &[".exe".to_string()]].concat();
-    let present: Vec<PathBuf> = files_in(&dirs, name, &every).collect();
-    let pick = |extensions: &[String]| -> Vec<PathBuf> {
+    let mut searched = readings.concat();
+    searched.sort();
+    searched.dedup();
+    let present: Vec<PathBuf> = files_in(&searched, name, &every).collect();
+    let pick = |dirs: &[PathBuf], extensions: &[String]| -> Vec<PathBuf> {
         dirs.iter()
             .flat_map(|dir| (extensions.iter()).map(move |ext| dir.join(format!("{name}{ext}"))))
             .filter(|file| present.contains(file))
@@ -3334,16 +3556,19 @@ fn shell_matches(
         .into_iter()
         .collect();
     let batch = [".com", ".exe", ".bat", ".cmd"].map(String::from);
-    let cmd = files_in(&cwd, name, &[typed, &batch].concat())
-        .chain(pick(&[typed, &extensions].concat()))
+    let cwd = files_in(&cwd, name, &[typed, &batch].concat()).collect::<Vec<_>>();
+    let by_shell = (readings.iter())
+        .flat_map(|dirs| {
+            [
+                [cwd.clone(), pick(dirs, &[typed, &extensions].concat())].concat(),
+                // WHY: PowerShell runs a `.ps1`, which PATHEXT needn't list, ahead of the same folder's `.exe`.
+                pick(dirs, &[&script[..], typed, &extensions].concat()),
+                pick(dirs, &["", ".exe"].map(String::from)),
+            ]
+        })
         .collect();
-    let by_shell = vec![
-        cmd,
-        // WHY: PowerShell runs a `.ps1`, which PATHEXT needn't list, ahead of the same folder's `.exe`.
-        pick(&[&script[..], typed, &extensions].concat()),
-        pick(&["", ".exe"].map(String::from)),
-    ];
-    (pick(&[&bare[..], &extensions].concat()), by_shell)
+    let on_path = pick(&readings[0], &[&bare[..], &extensions].concat());
+    (on_path, by_shell)
 }
 
 fn git_child_commands(
@@ -3689,12 +3914,11 @@ fn program_start(words: &[String]) -> usize {
     while let Some(word) = words.get(i) {
         let assignment = word.split_once('=').is_some_and(|(name, _)| is_name(name));
         let after = i.checked_sub(1).and_then(|i| prefix_name(&words[i]));
-        if assignment || prefix_name(word).is_some() || KEYWORDS.contains(&word.as_str()) {
+        if prefix_name(word) == Some("env") {
+            i += 1 + env_options(&words[i + 1..]).0;
+        } else if assignment || prefix_name(word).is_some() || KEYWORDS.contains(&word.as_str()) {
             i += 1;
-        } else if matches!(
-            (after, word.as_str()),
-            (Some("env"), "-u") | (Some("exec"), "-a")
-        ) {
+        } else if (after, word.as_str()) == (Some("exec"), "-a") {
             i += 2;
         } else if word.starts_with('-') && after.is_some() {
             i += 1;
@@ -3703,6 +3927,87 @@ fn program_start(words: &[String]) -> usize {
         }
     }
     i.min(words.len())
+}
+
+fn env_options(args: &[String]) -> (usize, Vec<(char, &str)>) {
+    let long = [("chdir", 'C'), ("split-string", 'S'), ("unset", 'u')];
+    leading_options(args, "CSuP", "", &long)
+}
+
+fn xargs_options(args: &[String]) -> (usize, Vec<(char, &str)>) {
+    let long = [
+        ("replace", 'i'),
+        ("arg-file", 'a'),
+        ("delimiter", 'd'),
+        ("max-args", 'n'),
+        ("max-chars", 's'),
+        ("max-procs", 'P'),
+    ];
+    leading_options(args, "EIJLPRSadns", "iel", &long)
+}
+
+fn leading_options<'a>(
+    args: &'a [String],
+    valued: &str,
+    glued: &str,
+    long: &[(&str, char)],
+) -> (usize, Vec<(char, &'a str)>) {
+    let mut found = Vec::new();
+    let mut i = 0;
+    while let Some(arg) = args.get(i).and_then(|arg| arg.strip_prefix('-')) {
+        i += 1;
+        let option = match arg.strip_prefix('-') {
+            Some(arg) => {
+                let (name, value) = arg
+                    .split_once('=')
+                    .map_or((arg, None), |(name, value)| (name, Some(value)));
+                let known = long.iter().find(|(full, _)| *full == name);
+                known.map(|(_, flag)| (*flag, value))
+            }
+            None => (arg.char_indices())
+                .find(|(_, c)| valued.contains(*c) || glued.contains(*c))
+                .map(|(at, flag)| (flag, Some(&arg[at + 1..]).filter(|v| !v.is_empty()))),
+        };
+        let Some((flag, value)) = option else {
+            continue;
+        };
+        let next = value.is_none() && valued.contains(flag) && i < args.len();
+        found.push((
+            flag,
+            value.unwrap_or(if next { args[i].as_str() } else { "" }),
+        ));
+        i += usize::from(next);
+    }
+    (i, found)
+}
+
+fn find_starts(args: &[String]) -> Vec<&str> {
+    let flag = |arg: &&String| {
+        (arg.strip_prefix('-'))
+            .is_some_and(|flags| !flags.is_empty() && flags.chars().all(|c| "HLPEXdsx".contains(c)))
+    };
+    let starts: Vec<&str> = (args.iter().skip_while(flag))
+        .map(String::as_str)
+        .take_while(|arg| !arg.starts_with('-') && !matches!(*arg, "(" | "!"))
+        .collect();
+    match starts.is_empty() {
+        true => vec!["."],
+        false => starts,
+    }
+}
+
+fn find_commands(args: &[String]) -> impl Iterator<Item = (bool, &[String])> {
+    args.iter().enumerate().filter_map(|(i, arg)| {
+        let in_folder = match arg.as_str() {
+            "-exec" | "-ok" => false,
+            "-execdir" | "-okdir" => true,
+            _ => return None,
+        };
+        let command = args[i + 1..]
+            .split(|word| word == ";" || word == "+")
+            .next()?;
+        Some((in_folder, command))
+    })
 }
 
 fn prefix_name(word: &str) -> Option<&'static str> {
@@ -3852,8 +4157,19 @@ fn positionals<'a>(args: &'a [String], valued: &[&str]) -> Vec<&'a str> {
 /// The paths a file-writing command changes, for the commands a model reaches for.
 fn shell_writes<'a>(program: &str, args: &'a [String]) -> Vec<&'a str> {
     match program {
-        "tee" | "rm" | "rmdir" | "touch" | "mkdir" | "mv" | "shred" | "unlink" => {
+        "tee" | "rm" | "rmdir" | "touch" | "mkdir" | "mv" | "shred" | "unlink" | "trash" => {
             positionals(args, &[])
+        }
+        "chmod" | "chown" | "chgrp" => {
+            // WHY: `chmod -w x` gives the mode as a flag, so the first path is a target.
+            let mode = |arg: &String| {
+                (arg.strip_prefix('-'))
+                    .is_some_and(|mode| mode.starts_with(['r', 'w', 'x', 's', 't', 'X']))
+            };
+            let named = args.iter().any(|arg| arg.starts_with("--reference"))
+                || (program == "chmod" && args.iter().any(mode));
+            let paths = positionals(args, &["--reference"]);
+            paths.into_iter().skip(usize::from(!named)).collect()
         }
         "truncate" => positionals(args, &["-s", "-r"]),
         "cp" | "ln" | "install" | "rsync" => {
@@ -3873,6 +4189,8 @@ fn shell_writes<'a>(program: &str, args: &'a [String]) -> Vec<&'a str> {
         {
             let scripted = args.iter().any(|a| a == "-e" || a == "-f");
             let mut files = positionals(args, &["-e", "-f"]);
+            // WHY: BSD sed takes `''` after `-i` as the backup's suffix.
+            files.retain(|file| !file.is_empty());
             if !scripted && !files.is_empty() {
                 files.remove(0);
             }
@@ -3973,6 +4291,27 @@ fn shell_writes<'a>(program: &str, args: &'a [String]) -> Vec<&'a str> {
                 .chain(paths.first().copied().filter(|_| moves))
                 .collect()
         }
+        _ => Vec::new(),
+    }
+}
+
+fn tree_writes<'a>(program: &str, args: &'a [String]) -> Vec<&'a str> {
+    let recursive = || {
+        let flags = flag_names(args, "");
+        flags
+            .iter()
+            .any(|flag| flag == "-R" || flag == "--recursive")
+    };
+    match program {
+        "rm" | "trash" => positionals(args, &[]),
+        "mv" => {
+            let mut paths = positionals(args, &["-t", "--target-directory"]);
+            if flag_values(args, &['t'], &["--target-directory"]).is_empty() {
+                paths.pop();
+            }
+            paths
+        }
+        "chmod" | "chown" | "chgrp" if recursive() => shell_writes(program, args),
         _ => Vec::new(),
     }
 }
