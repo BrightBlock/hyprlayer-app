@@ -555,7 +555,12 @@ impl Lexer<'_> {
                     }
                     inner.push(c);
                 }
-                parts.push(match inner.as_str() {
+                // WHY: `${X:?}` is `$X`, or stops the shell.
+                let name = (inner.split_once('?'))
+                    .filter(|(_, message)| !message.contains(['$', '`']))
+                    .map(|(name, _)| name.strip_suffix(':').unwrap_or(name))
+                    .filter(|name| is_name(name));
+                parts.push(match name.unwrap_or(&inner) {
                     "$" | "!" | "#" | "?" => Part::Digits,
                     name if digits(name) => Part::Digits,
                     name if is_name(name) => Part::Var(name.to_string()),
