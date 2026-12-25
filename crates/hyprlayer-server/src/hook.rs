@@ -918,7 +918,10 @@ const SIGNATURE_PROGRAMS: [&str; 3] = ["gpg", "gpgsm", "ssh-keygen"];
 // WHY: an older git compresses a `.tar.gz` with `gzip`, and `export-subst` can check a signature.
 const ARCHIVE_PROGRAMS: [&str; 4] = ["gzip", "gpg", "gpgsm", "ssh-keygen"];
 const GIT_CONFIG_PATHS: [&str; 2] = ["--file", "--blob"];
-const PREFIXES: [&str; 6] = ["env", "command", "exec", "nohup", "time", "builtin"];
+const PREFIXES: [&str; 11] = [
+    "env", "command", "exec", "nohup", "time", "builtin", "timeout", "gtimeout", "nice", "stdbuf",
+    "sudo",
+];
 const DECLARES: [&str; 5] = ["export", "local", "declare", "readonly", "typeset"];
 const SHELLS: [&str; 5] = ["sh", "bash", "zsh", "dash", "ksh"];
 const PATCH_HEADERS: [&str; 4] = [
@@ -3914,8 +3917,9 @@ fn program_start(words: &[String]) -> usize {
     while let Some(word) = words.get(i) {
         let assignment = word.split_once('=').is_some_and(|(name, _)| is_name(name));
         let after = i.checked_sub(1).and_then(|i| prefix_name(&words[i]));
-        if prefix_name(word) == Some("env") {
-            i += 1 + env_options(&words[i + 1..]).0;
+        if let Some(taken) = prefix_name(word).and_then(|name| wrapper_args(name, &words[i + 1..]))
+        {
+            i += 1 + taken;
         } else if assignment || prefix_name(word).is_some() || KEYWORDS.contains(&word.as_str()) {
             i += 1;
         } else if (after, word.as_str()) == (Some("exec"), "-a") {
@@ -3927,6 +3931,32 @@ fn program_start(words: &[String]) -> usize {
         }
     }
     i.min(words.len())
+}
+
+fn wrapper_args(name: &str, args: &[String]) -> Option<usize> {
+    let (valued, long): (_, &[(&str, char)]) = match name {
+        "env" => return Some(env_options(args).0),
+        "timeout" | "gtimeout" => ("ks", &[("kill-after", 'k'), ("signal", 's')]),
+        "nice" => ("n", &[("adjustment", 'n')]),
+        "stdbuf" => ("ioe", &[("input", 'i'), ("output", 'o'), ("error", 'e')]),
+        "sudo" => (
+            "CDRTUghprtu",
+            &[
+                ("chdir", 'D'),
+                ("chroot", 'R'),
+                ("close-from", 'C'),
+                ("command-timeout", 'T'),
+                ("group", 'g'),
+                ("host", 'h'),
+                ("other-user", 'U'),
+                ("prompt", 'p'),
+                ("user", 'u'),
+            ],
+        ),
+        _ => return None,
+    };
+    let duration = usize::from(name.ends_with("timeout"));
+    Some(leading_options(args, valued, "", long).0 + duration)
 }
 
 fn env_options(args: &[String]) -> (usize, Vec<(char, &str)>) {

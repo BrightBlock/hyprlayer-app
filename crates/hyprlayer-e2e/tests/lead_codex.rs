@@ -1818,7 +1818,7 @@ async fn mistaken_forms(
     (own, branch): (&Path, &str),
 ) {
     j.step(
-        "a claude Lead's slips: a folder that holds others', git behind a wrapper, a hidden option",
+        "a claude Lead's slips: a folder that holds others', a command behind a wrapper, a hidden option",
     );
     let guard = guard.replace(" --codex", "");
     let slashed = |path: &Path| path.display().to_string().replace('\\', "/");
@@ -1830,7 +1830,7 @@ async fn mistaken_forms(
     let saved = std::fs::read_to_string(&local).expect("repo config");
     let remote = "[remote \"origin\"]\n\turl = https://example.invalid/r.git\n";
     std::fs::write(&local, format!("{saved}\n{remote}")).expect("a remote");
-    let forms: [(&str, String); 24] = [
+    let forms: [(&str, String); 32] = [
         ("removeParent", format!("rm -rf '{worktrees}'")),
         (
             "moveParent",
@@ -1879,6 +1879,23 @@ async fn mistaken_forms(
         ("diffPrinted", "git diff $(echo --output=README.md)".into()),
         ("diffBraces", "git diff {--output=README.md,HEAD}".into()),
         ("diffHalfRead", "git diff --out$X=README.md".into()),
+        ("timeoutPush", "timeout 60 git push --force".into()),
+        (
+            "timeoutOptions",
+            "timeout --signal KILL -k 5 \"$NOT_SET\" git push --force".into(),
+        ),
+        ("gtimeoutRemove", format!("gtimeout 60 rm -rf '{checkout}'")),
+        ("niceReset", "nice -n 10 git reset --hard".into()),
+        ("nohupPush", "nohup git push --force &".into()),
+        (
+            "stdbufTouch",
+            format!("stdbuf -oL -e 0 touch '{checkout}/x'"),
+        ),
+        ("sudoChmod", format!("sudo -u root chmod 777 '{checkout}'")),
+        (
+            "timeoutShell",
+            "nice -10 timeout 5 bash -c 'git push --force'".into(),
+        ),
     ];
     let mut verdicts = serde_json::Map::new();
     for (case, command) in forms {
@@ -1887,12 +1904,12 @@ async fn mistaken_forms(
     }
     let verdicts = Value::Object(verdicts);
     j.guard(
-        "removing, moving, trashing or changing a folder that is or holds one not the Lead's, git behind env or xargs, and an option that writes a file hidden in an expansion are refused",
+        "removing, moving, trashing or changing a folder that is or holds one not the Lead's, git behind env or xargs, any such command behind timeout, nice, nohup, stdbuf or sudo, and an option that writes a file hidden in an expansion are refused",
         all_deny(&verdicts),
         verdicts,
     );
 
-    let forms: [(&str, String); 30] = [
+    let forms: [(&str, String); 38] = [
         (
             "removeInScratch",
             "rm -rf \"$HYPRLAYER_LEAD_SCRATCH/a b\"".into(),
@@ -1986,6 +2003,29 @@ async fn mistaken_forms(
             "archiveUnpacked",
             "git archive HEAD | tar -x -C \"$HYPRLAYER_LEAD_SCRATCH/a b\"".into(),
         ),
+        (
+            "timeoutCargo",
+            format!("cd '{own_dir}' && timeout 600 cargo build"),
+        ),
+        ("timeoutGh", "timeout 30 gh pr view 1".into()),
+        (
+            "timeoutOwnPush",
+            format!("cd '{own_dir}' && timeout 60 git push origin {branch}"),
+        ),
+        ("timeoutRead", "timeout -k 5 60 git log -1".into()),
+        (
+            "niceCargo",
+            format!("cd '{own_dir}' && nice -n 10 cargo build"),
+        ),
+        (
+            "nohupCargo",
+            format!("cd '{own_dir}' && nohup cargo build > /dev/null 2>&1 &"),
+        ),
+        ("stdbufRead", "stdbuf -oL rg demo".into()),
+        (
+            "timeoutRemoveInScratch",
+            "timeout 60 rm -rf \"$HYPRLAYER_LEAD_SCRATCH/a b\"".into(),
+        ),
     ];
     let mut verdicts = serde_json::Map::new();
     for (case, command) in forms {
@@ -1996,7 +2036,7 @@ async fn mistaken_forms(
     std::fs::remove_dir_all(&scratch).expect("remove the scratch folder");
     let passed = verdicts.values().all(|verdict| verdict == "allow");
     j.guard(
-        "the Lead still clears its scratch and its worktree, searches with find and xargs, reads git through env and xargs, and names commits and paths by expansion",
+        "the Lead still clears its scratch and its worktree, searches with find and xargs, reads git through env and xargs, builds and pushes its branch behind timeout, nice and nohup, and names commits and paths by expansion",
         passed,
         Value::Object(verdicts),
     );
