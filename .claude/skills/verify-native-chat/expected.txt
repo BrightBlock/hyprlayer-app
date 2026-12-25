@@ -120,7 +120,11 @@ PASS FailedStart.TypeOK
 PASS FailedStart.RetrySendsPrompt
 PASS FailedStart.FailureShown
 PASS FailedStart.PromptOnce
+PASS FailedStart.TakenOnce
+PASS FailedStart.NeverAlone
 PASS FailedStart-main.TypeOK
 FAIL FailedStart-main.RetrySendsPrompt  # the code before the fix: startup skips a start with its prompt stored and no exit
 FAIL FailedStart-main.FailureShown  # the same row, settled to idle
 PASS FailedStart-main.PromptOnce
+PASS FailedStart-main.TakenOnce
+PASS FailedStart-main.NeverAlone

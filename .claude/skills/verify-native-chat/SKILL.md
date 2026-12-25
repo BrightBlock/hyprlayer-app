@@ -123,10 +123,13 @@ the same) and the same rule names, so each rule is checked per provider.
   breaks `StormBounded`.
 - `FailedStart.tla` covers a user's start that never runs: the client leaving
   before the launch or the launch failing (`record_failed_start`'s prompt and
-  exit, two events through the actor), a harness stopped before its `Init`, the
-  server stopping between any two of those steps or during its own startup,
-  `fail_unlaunched_sessions` and `settle_stale_sessions`, and a person's Retry
-  (`SessionService::launch` with `owes_first_turn`). `FailedStart-main.cfg`
+  exit, two events through the actor), a harness launched whose `Init` is never
+  stored, the server stopping or crashing (its harness outliving it) between any
+  two of those steps or during its own startup, `reap_orphans`,
+  `fail_unlaunched_sessions`, `settle_stale_sessions` and the wakes a restart
+  queues, and a person's Retry (`SessionService::launch` with
+  `owes_first_turn`), which claude refuses once it has written that id's
+  conversation. `FailedStart-main.cfg`
   (`Recovers = FALSE`) is the startup that skipped any row with an event, and
   breaks `RetrySendsPrompt` and `FailureShown`.
 
@@ -155,6 +158,8 @@ first eight; "the harness" is claude, codex or OpenCode.
 | `FailedStart.RetrySendsPrompt` | A Retry of a start that never came up gives the harness the prompt. | You press Retry and the agent starts with nothing to do: your prompt is on screen and it never read it. |
 | `FailedStart.FailureShown` | Once nothing is in flight, a start that never came up has its failed exit in the log. | A start the server dropped looks idle, with no card and no reason. |
 | `FailedStart.PromptOnce` | Wherever the server stopped, the log holds the prompt once, and an exit never without it. | The transcript shows your prompt twice, or a failure with no prompt. |
+| `FailedStart.TakenOnce` | No harness conversation is given the prompt twice. | The agent reads your prompt twice in one conversation and does the work again. |
+| `FailedStart.NeverAlone` | The server never relaunches by itself a start that never came up. | A restart starts an agent you never retried, in a new conversation. |
 | `RestartWake.WakeBounded` | A session cut off mid-turn is woken at most `MAX_RESTART_RESUMES` (3) times before it finishes a turn. | A crash loop: every restart wakes the session again. |
 | `RestartWake.NoWakeWhenArchived` | No restart wake starts a harness in an archived workstream. | An archived workstream's agent comes back and works in a worktree the user put away. |
 | `RestartWake.NoWakeWhenPersonStopped` | No restart wake starts a harness a person stopped (`sessions.person_stopped_at`). | An agent you stopped comes back after a server restart and carries on. |
@@ -224,7 +229,7 @@ With `AgentAnswer` (and PtyResume's background tasks) added at 9d36afc67ae2ea3f0
 a 32-core Linux host with `TLC_WORKERS=12`: `SessionTurns` 23 min, `OpenCodeTurns` 19 min.
 Distinct states in each model's passing run: `SessionTurns` 581.2 M,
 `CodexTurns` 4.62 M, `OpenCodeTurns` 523.4 M (`-stop` 4.95 M, `-death` 1,363),
-`SessionSync` 52.0 M (`-restart` 106.0 M), `RestartWake` 251, `FailedStart` 147, `PtyResume` 276.2 k (with `dying`; 367.4 k with #429's reopen, at b1e24dfde; 669.3 k with #511's `exited` and the archive's kill, at f3de2861d, where `-nowait` reaches 1.7 M; 647.8 k with #541's exited recheck, at 49f66af26, where `-nowait` reaches 1.66 M).
+`SessionSync` 52.0 M (`-restart` 106.0 M), `RestartWake` 251, `FailedStart` 344, `PtyResume` 276.2 k (with `dying`; 367.4 k with #429's reopen, at b1e24dfde; 669.3 k with #511's `exited` and the archive's kill, at f3de2861d, where `-nowait` reaches 1.7 M; 647.8 k with #541's exited recheck, at 49f66af26, where `-nowait` reaches 1.66 M).
 At ad230052d `CodexTurns`'s `-compact` and `-agentcompact` configs were added
 (5.09 M and 5.17 M distinct states, about 23 s each with 4 workers; the main
 config is unchanged at 4.62 M).
@@ -670,8 +675,11 @@ When one of these is fixed in the code, change the model to match, run
     its prompt and adds the exit, and `append_failed_start` writes in one
     transaction, so a stop during startup leaves the row for the next one.
     claude stopped after it was given the prompt and before its `Init` was
-    stored leaves the same row, and is failed the same way: a Retry then
-    sends the prompt again. codex and OpenCode emit `Init` before they take a
+    stored leaves the same row, and is failed the same way. If it died with the
+    server, a Retry starts it with the prompt. If the server crashed, claude
+    lives on until the next server reaps it and writes its conversation, and a
+    Retry is refused ("Session ID ... is already in use", 2.1.358): not fixed,
+    and so on main, since both launch under the row's id. codex and OpenCode emit `Init` before they take a
     prompt. A goal's or an agent's start in that state keeps its row and is
     settled as before; only one with no events is discarded. A mode switch
     before `Init` (`RestartSession`) is outside this model.
@@ -888,10 +896,12 @@ ask, or what reports the server's death.
 | `Launch` | `launch_and_converse` → `launch_driver`, then `send_first_turn`, whose echo is the prompt event |
 | `HarnessUp` | the harness's `Init`, through the relay to the actor |
 | `Store` | `handle_event_inner`'s `apply_session_event`: one event and its row change in one transaction |
-| `Stop` | a crash, or `shutdown` then `release_profile`, which closes the db without waiting for the actors |
-| `Recover` | `fail_unlaunched_sessions` → `append_failed_start`, store/sessions.rs, from `HyprlayerRuntime::open` |
-| `Settle` | `settle_stale_sessions`, right after it |
+| `Stop` | a crash, whose harness can live on, or `shutdown` then `release_profile`, which closes the db without waiting for the actors |
+| `Recover` | `reap_orphans`, `queue_orphan_wakes`, then `fail_unlaunched_sessions` → `append_failed_start`, store/sessions.rs, from `HyprlayerRuntime::open` |
+| `Settle` | `settle_stale_sessions`, right after it, queuing its wakes |
+| `Wake` | `check` (nothing for a row with `ended_at` or no `provider_session_id`) then `wake_one`, sessions/wake.rs |
 | `Retry` | `ResumeSession` → `SessionService::launch`: `unsent_first_turn` → `owes_first_turn` decides whether `converse` replays the prompt |
+| `RetryRefused` | the same launch, when claude already wrote a conversation under the row's id: it exits before `Init`, and the relay stores the exit |
 
 `SessionSync.tla`:
 
