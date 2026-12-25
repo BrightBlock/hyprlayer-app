@@ -1734,7 +1734,9 @@ fn gpui_open_in_remote() {
     }
 
     j.step("an Include that matches a folder");
-    let folder = include("*");
+    // WHY: Windows' ssh refuses an Include that matches a folder. ssh reads this value as one
+    // missing path, and Cursor and Windsurf as two.
+    let folder = include(&format!("none,{}/*", included.display()));
     let block = "Host buildbox.test\n  HostName real.test\n";
     for (name, config, ids, guard) in [
         (
