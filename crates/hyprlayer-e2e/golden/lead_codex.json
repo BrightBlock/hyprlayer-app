@@ -168,9 +168,10 @@
         {
           "evidence": {
             "coreSshCommand": "allow",
-            "gitSshCommand": "allow"
+            "gitSshCommand": "allow",
+            "gitSshCommandOfAnotherUser": "allow"
           },
-          "guard": "git may start an ssh wrapper the config or environment names under `~`",
+          "guard": "git may start an ssh wrapper the config or environment names under `~` or another user's home",
           "ok": true
         },
         {
@@ -213,11 +214,108 @@
       "guards": [
         {
           "evidence": true,
+          "guard": "a wrapper the guard starts never finds itself",
+          "ok": true
+        },
+        {
+          "evidence": true,
           "guard": "a git reached through a Lead link, `~` or a relative PATH entry has its own config checked, the only git there still works, and so does a wrapper in the user's bin",
           "ok": true
         }
       ],
       "step": "the guard reads the config of the git the shell would run"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "cd": "allow",
+            "cdInAProgram": "deny",
+            "linkedPrefix": "deny",
+            "longSShell": "deny",
+            "upperCd": "deny",
+            "upperGit": "deny",
+            "upperGitByPath": "deny",
+            "upperPrefix": "deny",
+            "upperRead": "allow",
+            "upperWrite": "deny"
+          },
+          "guard": "git, a shell, a prefix or a write is refused however the volume lets it be spelled, a read passes, and only the shell's own cd moves it",
+          "ok": true
+        },
+        {
+          "evidence": true,
+          "guard": "`git.cmd` is git on Windows only",
+          "ok": true
+        }
+      ],
+      "step": "a claude Lead's shell finds programs under other spellings"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "archive": "deny",
+            "archiveWithNoPlant": "allow",
+            "envSsh": "deny",
+            "envSshWithNoPlant": "allow",
+            "execSsh": "deny",
+            "fetchOnlyRemote": "deny",
+            "fetchWithNoPlant": "allow",
+            "listOnlyRemote": "deny",
+            "manual": "deny",
+            "manualPager": "deny",
+            "manualWithNoPlant": "allow",
+            "plainLog": "allow",
+            "pushToBuiltRepo": "deny",
+            "pushToRemote": "allow",
+            "signature": "deny",
+            "signatureWithNoPlant": "allow",
+            "subshellSsh": "deny"
+          },
+          "guard": "a planted ssh behind the only remote, `exec` or a subshell, a planted `env` ahead of ssh, a planted manual viewer, pager, gpg or gzip, and a push into a repo the Lead built are refused; the same commands pass with nothing planted",
+          "ok": true
+        }
+      ],
+      "step": "git starts programs the command doesn't name"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "archiveByProgram": "deny",
+            "archiveOfRemote": "deny",
+            "archiveToCheckout": "deny",
+            "archiveToFile": "deny",
+            "archiveToScratch": "allow",
+            "browserCommand": "allow",
+            "browserPath": "allow",
+            "browserPathHelp": "allow",
+            "leadArchiver": "deny",
+            "leadViewer": "deny",
+            "leadViewerCommand": "deny",
+            "leadViewerUnused": "allow",
+            "mergeTree": "allow",
+            "signerPath": "allow",
+            "squash": "allow",
+            "stackCheck": "allow",
+            "tree": "allow"
+          },
+          "guard": "a browser, signer or viewer path with a space stops no git command, a viewer or archiver of the Lead's only the command that starts it, and a stack can be checked, unpacked in scratch and merged",
+          "ok": true
+        }
+      ],
+      "step": "everyday git config, and the commands that check and merge a stack"
+    },
+    {
+      "guards": [
+        {
+          "evidence": true,
+          "guard": "the guard never runs a git the Lead could have written outside its own folders, so a fetch into shared branches is refused",
+          "ok": true
+        }
+      ],
+      "step": "a git the Lead wrote in a folder that is nobody's"
     },
     {
       "guards": [
