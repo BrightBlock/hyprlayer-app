@@ -104,6 +104,7 @@ fn provider(harness: Harness, opencode_model: Option<&str>) -> Option<String> {
             .filter(|p| !p.is_empty())
             .map(str::to_string),
         Harness::Codex => Some("codex".into()),
+        Harness::Antigravity => Some("antigravity".into()),
         Harness::Claude => Some("claude".into()),
     }
 }
@@ -234,6 +235,14 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
         codex_supported,
     );
 
+    let antigravity_model = row_for(Harness::Antigravity)
+        .and_then(|r| r.model.clone())
+        .or_else(|| providers.and_then(|p| p.antigravity.preferred_model()));
+    let antigravity_effort = row_for(Harness::Antigravity)
+        .and_then(|r| r.effort.clone())
+        .or_else(|| providers.and_then(|p| p.antigravity.default_effort.clone()))
+        .filter(|e| !e.is_empty());
+
     let locked = (started && !never_launched)
         .then(|| provider(harness, oc_model.as_deref()))
         .flatten();
@@ -358,6 +367,14 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
                 .as_ref()
                 .map_or_else(String::new, |m| format!("codex:{m}")),
         },
+        Harness::Antigravity => Choice {
+            label: antigravity_model
+                .clone()
+                .unwrap_or_else(|| "Select a model".into()),
+            active: antigravity_model
+                .as_ref()
+                .map_or_else(String::new, |m| format!("antigravity:{m}")),
+        },
         // The live catalog labels its default model "Default"; name the model it resolves to.
         Harness::Claude => Choice {
             label: (model.resolved_model.as_deref())
@@ -423,10 +440,12 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
         model: match harness {
             Harness::Opencode => oc_model,
             Harness::Codex => codex_model,
+            Harness::Antigravity => antigravity_model,
             Harness::Claude => model.flag.clone(),
         },
         effort: match harness {
             Harness::Codex => Some(codex_effort.key),
+            Harness::Antigravity => antigravity_effort,
             Harness::Opencode => None,
             Harness::Claude => effort.map(|e| e.key),
         },
@@ -516,6 +535,11 @@ impl Resolved {
                     },
                     op: started.then_some(Op::Effort(Some(key))),
                 }),
+                Harness::Antigravity => Some(Plan {
+                    confirm: None,
+                    picks: picks.clone(),
+                    op: started.then_some(Op::Effort(Some(key))),
+                }),
                 _ => {
                     let clamped = effective_effort(Some(&key), &self.model).map(|e| e.key);
                     Some(Plan {
@@ -551,6 +575,11 @@ impl Resolved {
                                 ..picks
                             },
                         },
+                        op: started.then(|| Op::Model(id.into())),
+                    }),
+                    Harness::Antigravity => Some(Plan {
+                        confirm: None,
+                        picks,
                         op: started.then(|| Op::Model(id.into())),
                     }),
                     Harness::Claude => Some(self.claude_model(picks, id, started, busy)),

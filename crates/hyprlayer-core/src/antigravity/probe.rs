@@ -1,0 +1,139 @@
+use std::ffi::OsString;
+use std::path::Path;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{CoreError, Result};
+use crate::process::Exec;
+
+const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+
+const EFFORT_ORDER: &[&str] = &["none", "low", "medium", "high", "xhigh", "max"];
+
+const EFFORT_VARIANTS: &[(&str, &str, &str)] = &[
+    ("-none", " (None)", "none"),
+    ("-low", " (Low)", "low"),
+    ("-medium", " (Medium)", "medium"),
+    ("-high", " (High)", "high"),
+    ("-xhigh", " (XHigh)", "xhigh"),
+    ("-xhigh", " (Extra)", "xhigh"),
+    ("-max", " (Max)", "max"),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntigravityModel {
+    pub id: String,
+    pub display_name: String,
+    pub supported_efforts: Vec<String>,
+    pub default_effort: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntigravityProbe {
+    pub signed_in: bool,
+    pub models: Vec<AntigravityModel>,
+}
+
+pub async fn probe(bin: &Path, path_env: &OsString) -> Result<AntigravityProbe> {
+    let output = Exec::new(bin)
+        .arg("models")
+        .env("PATH", path_env)
+        .timeout(PROBE_TIMEOUT)
+        .run_unchecked()
+        .await
+        .map_err(|e| match e {
+            CoreError::BinaryMissing { .. } => CoreError::BinaryMissing { name: "agy".into() },
+            e => e,
+        })?;
+    if output.exit_code != Some(0) {
+        return Ok(AntigravityProbe::default());
+    }
+    Ok(AntigravityProbe {
+        signed_in: true,
+        models: parse_models(&output.stdout),
+    })
+}
+
+pub fn parse_models(stdout: &str) -> Vec<AntigravityModel> {
+    let mut models = stdout.lines().filter_map(split_model_line).fold(
+        Vec::<AntigravityModel>::new(),
+        |mut models, (raw_id, raw_display)| {
+            if let Some((base_id, base_display, effort)) = split_effort_variant(raw_id, raw_display)
+            {
+                if let Some(existing) = models.iter_mut().find(|m| m.id == base_id) {
+                    if !existing.supported_efforts.iter().any(|e| e == effort) {
+                        existing.supported_efforts.push(effort.to_string());
+                    }
+                    if existing.default_effort.is_none() {
+                        existing.default_effort = Some(effort.to_string());
+                    }
+                } else {
+                    models.push(AntigravityModel {
+                        id: base_id.to_string(),
+                        display_name: base_display.to_string(),
+                        supported_efforts: vec![effort.to_string()],
+                        default_effort: Some(effort.to_string()),
+                    });
+                }
+            } else if !models.iter().any(|m| m.id == raw_id) {
+                models.push(AntigravityModel {
+                    id: raw_id.to_string(),
+                    display_name: raw_display.to_string(),
+                    supported_efforts: Vec::new(),
+                    default_effort: None,
+                });
+            }
+            models
+        },
+    );
+    for model in &mut models {
+        model
+            .supported_efforts
+            .sort_by_key(|effort| effort_rank(effort));
+    }
+    models
+}
+
+fn split_model_line(line: &str) -> Option<(&str, &str)> {
+    let cleaned = line.rsplit('\r').next().unwrap_or(line).trim();
+    if cleaned.is_empty() {
+        return None;
+    }
+    let (raw_id, raw_display) = cleaned
+        .split_once('\t')
+        .or_else(|| cleaned.split_once("  "))?;
+    let raw_id = raw_id.trim();
+    let raw_display = raw_display.trim();
+    let valid_id = !raw_id.is_empty()
+        && raw_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    (valid_id && !raw_display.is_empty()).then_some((raw_id, raw_display))
+}
+
+fn split_effort_variant<'a>(
+    raw_id: &'a str,
+    raw_display: &'a str,
+) -> Option<(&'a str, &'a str, &'static str)> {
+    EFFORT_VARIANTS
+        .iter()
+        .find_map(|&(id_suffix, display_suffix, effort)| {
+            let base_id = raw_id.strip_suffix(id_suffix)?;
+            let base_display = raw_display.strip_suffix(display_suffix)?;
+            (!base_id.is_empty() && !base_display.is_empty()).then_some((
+                base_id,
+                base_display,
+                effort,
+            ))
+        })
+}
+
+fn effort_rank(effort: &str) -> usize {
+    EFFORT_ORDER
+        .iter()
+        .position(|&candidate| candidate == effort)
+        .unwrap_or(EFFORT_ORDER.len())
+}

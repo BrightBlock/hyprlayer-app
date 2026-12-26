@@ -10,7 +10,7 @@ use crate::{cli_assets, windows_cli};
 
 /// The resolver searches well-known install dirs whatever `PATH` says, so these are pinned
 /// to a missing file to keep them off the network (`cli_assets` covers the CLI).
-const ABSENT: [&str; 5] = ["claude", "codex", "opencode", "gh", "ollama"];
+const ABSENT: [&str; 6] = ["claude", "codex", "antigravity", "opencode", "gh", "ollama"];
 
 /// Fixed so fixture commits get the same SHA on every run.
 const COMMIT_DATE: &str = "2026-01-01T00:00:00Z";
@@ -435,7 +435,11 @@ impl Sandbox {
     /// scenario that deliberately leaves the sandbox — a live-network test —
     /// should call this; it is the one hole in the "keep the network out" pin.
     pub fn unpin_tool(&self, name: &str) -> PathBuf {
-        let real = find_tool(name);
+        let tool = match name {
+            "antigravity" => "agy",
+            other => other,
+        };
+        let real = find_tool(tool);
         self.pin_tool(name, &real);
         real
     }

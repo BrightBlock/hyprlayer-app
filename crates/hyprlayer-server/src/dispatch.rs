@@ -10,6 +10,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use hyprlayer_core::agents::{
     AgentContextFile, AgentFile, AgentMcpServer, AgentOverlay, HarnessCounts,
 };
+use hyprlayer_core::antigravity::AntigravityProbe;
 use hyprlayer_core::branch_prefix::{self, BranchPrefix};
 use hyprlayer_core::claude::{ClaudeProbe, PermissionMode};
 use hyprlayer_core::codex::CodexProbe;
@@ -327,6 +328,73 @@ impl Server {
             crate::CONN.try_with(|conn| *conn).ok(),
         )
     }
+
+    fn peer_supports_antigravity(&self) -> bool {
+        self.viewer()
+            .is_none_or(|conn| self.clients.antigravity_harness(conn))
+    }
+
+    fn compat_binaries(&self, mut binaries: Vec<BinaryStatus>) -> Vec<BinaryStatus> {
+        if !self.peer_supports_antigravity() {
+            binaries.retain(|b| b.kind != BinaryKind::Antigravity);
+        }
+        binaries
+    }
+
+    fn compat_settings(&self, mut settings: AppSettings) -> AppSettings {
+        if !self.peer_supports_antigravity() {
+            settings.binary_overrides.remove(&BinaryKind::Antigravity);
+        }
+        settings
+    }
+
+    fn compat_bootstrap(&self, mut result: BootstrapResult) -> BootstrapResult {
+        result.binaries = self.compat_binaries(result.binaries);
+        result.settings = self.compat_settings(result.settings);
+        result
+    }
+
+    fn compat_sessions(&self, mut sessions: Vec<Session>) -> Vec<Session> {
+        if !self.peer_supports_antigravity() {
+            sessions.retain(|s| s.harness != Harness::Antigravity);
+        }
+        sessions
+    }
+
+    fn compat_active_sessions(&self, mut sessions: Vec<ActiveSession>) -> Vec<ActiveSession> {
+        if !self.peer_supports_antigravity() {
+            sessions.retain(|a| a.session.harness != Harness::Antigravity);
+        }
+        sessions
+    }
+
+    fn compat_doc_meta(&self, mut meta: DocMeta) -> DocMeta {
+        if !self.peer_supports_antigravity()
+            && meta
+                .agent
+                .as_ref()
+                .is_some_and(|a| a.harness == Harness::Antigravity)
+        {
+            meta.agent = None;
+        }
+        meta
+    }
+
+    fn compat_query_result(&self, mut result: QueryResult) -> QueryResult {
+        if !self.peer_supports_antigravity() {
+            result.items = result
+                .items
+                .into_iter()
+                .map(|meta| self.compat_doc_meta(meta))
+                .collect();
+        }
+        result
+    }
+
+    fn compat_document(&self, mut doc: Document) -> Document {
+        doc.meta = self.compat_doc_meta(doc.meta);
+        doc
+    }
 }
 
 fn connection(command: &str) -> Result<u64, WireError> {
@@ -627,7 +695,8 @@ impl Server {
 
 impl Dispatch for Server {
     async fn get_bootstrap(&self) -> Result<BootstrapResult, WireError> {
-        self.runtime.projects().bootstrap().await.wire()
+        let result = self.runtime.projects().bootstrap().await.wire()?;
+        Ok(self.compat_bootstrap(result))
     }
 
     async fn get_project(&self, path: String) -> Result<Option<ProjectInspection>, WireError> {
@@ -863,7 +932,8 @@ impl Dispatch for Server {
     }
 
     async fn query_docs(&self, query: ThoughtQuery) -> Result<QueryResult, WireError> {
-        self.runtime.library().query(query).await.wire()
+        let result = self.runtime.library().query(query).await.wire()?;
+        Ok(self.compat_query_result(result))
     }
 
     async fn count_docs(
@@ -887,7 +957,8 @@ impl Dispatch for Server {
     }
 
     async fn get_doc(&self, id: String) -> Result<Document, WireError> {
-        self.runtime.library().get(&id).await.wire()
+        let doc = self.runtime.library().get(&id).await.wire()?;
+        Ok(self.compat_document(doc))
     }
 
     async fn save_doc(
@@ -896,11 +967,13 @@ impl Dispatch for Server {
         content: String,
         base_mtime_ms: f64,
     ) -> Result<DocMeta, WireError> {
-        self.runtime
+        let meta = self
+            .runtime
             .library()
             .save(&id, content, base_mtime_ms)
             .await
-            .wire()
+            .wire()?;
+        Ok(self.compat_doc_meta(meta))
     }
 
     async fn patch_doc_frontmatter(
@@ -909,11 +982,13 @@ impl Dispatch for Server {
         patch: FmPatch,
         base_mtime_ms: f64,
     ) -> Result<DocMeta, WireError> {
-        self.runtime
+        let meta = self
+            .runtime
             .library()
             .patch_frontmatter(&id, patch, base_mtime_ms)
             .await
-            .wire()
+            .wire()?;
+        Ok(self.compat_doc_meta(meta))
     }
 
     async fn save_doc_parts(
@@ -923,11 +998,13 @@ impl Dispatch for Server {
         frontmatter: FrontmatterEdit,
         base_mtime_ms: f64,
     ) -> Result<DocMeta, WireError> {
-        self.runtime
+        let meta = self
+            .runtime
             .library()
             .save_parts(&id, body, frontmatter, base_mtime_ms)
             .await
-            .wire()
+            .wire()?;
+        Ok(self.compat_doc_meta(meta))
     }
 
     async fn resolve_related_docs(
@@ -943,7 +1020,8 @@ impl Dispatch for Server {
     }
 
     async fn create_doc(&self, input: CreateDocumentRequest) -> Result<DocMeta, WireError> {
-        self.runtime.library().create(input).await.wire()
+        let meta = self.runtime.library().create(input).await.wire()?;
+        Ok(self.compat_doc_meta(meta))
     }
 
     async fn resolve_doc_path(&self, id: String) -> Result<String, WireError> {
@@ -1980,7 +2058,8 @@ impl Dispatch for Server {
     }
 
     async fn list_sessions(&self, workstream_id: String) -> Result<Vec<Session>, WireError> {
-        self.runtime.sessions().list(&workstream_id).await.wire()
+        let sessions = self.runtime.sessions().list(&workstream_id).await.wire()?;
+        Ok(self.compat_sessions(sessions))
     }
 
     async fn get_session_log(&self, session_id: String) -> Result<Vec<SessionLogEntry>, WireError> {
@@ -2048,7 +2127,8 @@ impl Dispatch for Server {
     }
 
     async fn list_active_sessions(&self) -> Result<Vec<ActiveSession>, WireError> {
-        self.runtime.sessions().list_active().await.wire()
+        let sessions = self.runtime.sessions().list_active().await.wire()?;
+        Ok(self.compat_active_sessions(sessions))
     }
 
     async fn set_session_title(
@@ -2161,15 +2241,17 @@ impl Dispatch for Server {
         kind: BinaryKind,
         path: Option<String>,
     ) -> Result<Vec<BinaryStatus>, WireError> {
-        self.runtime
+        let binaries = self
+            .runtime
             .settings()
             .set_binary_override(kind, path)
             .await
-            .wire()
+            .wire()?;
+        Ok(self.compat_binaries(binaries))
     }
 
     async fn redetect_binaries(&self) -> Result<Vec<BinaryStatus>, WireError> {
-        Ok(self.runtime.settings().redetect_binaries().await)
+        Ok(self.compat_binaries(self.runtime.settings().redetect_binaries().await))
     }
 
     async fn detect_cli_install_methods(&self) -> Result<Vec<CliInstallMethod>, WireError> {
@@ -2197,15 +2279,23 @@ impl Dispatch for Server {
     }
 
     async fn get_app_settings(&self) -> Result<AppSettings, WireError> {
-        Ok(self.runtime.settings().get().await)
+        Ok(self.compat_settings(self.runtime.settings().get().await))
     }
 
-    async fn set_app_settings(&self, settings: AppSettings) -> Result<AppSettings, WireError> {
+    async fn set_app_settings(&self, mut settings: AppSettings) -> Result<AppSettings, WireError> {
         let before = self.runtime.settings().get().await;
         hyprlayer_core::storage_path::check_changed(&before, &settings, self.runtime.home_dir())
             .wire()?;
+        if !self.peer_supports_antigravity() {
+            if let Some(path) = before.binary_overrides.get(&BinaryKind::Antigravity) {
+                settings
+                    .binary_overrides
+                    .insert(BinaryKind::Antigravity, path.clone());
+            }
+            settings.providers.antigravity = before.providers.antigravity.clone();
+        }
         self.runtime.settings().set(settings).await.wire()?;
-        Ok(self.runtime.settings().get().await)
+        Ok(self.compat_settings(self.runtime.settings().get().await))
     }
 
     async fn github_username(&self) -> Result<Option<String>, WireError> {
@@ -2245,7 +2335,8 @@ impl Dispatch for Server {
         add: Vec<String>,
         seen: Vec<String>,
     ) -> Result<AppSettings, WireError> {
-        self.runtime
+        let updated = self
+            .runtime
             .settings()
             .update(|s| {
                 let claude = &mut s.providers.claude;
@@ -2259,7 +2350,8 @@ impl Dispatch for Server {
                 claude.seen_model_keys = Some(seen);
             })
             .await
-            .wire()
+            .wire()?;
+        Ok(self.compat_settings(updated))
     }
 
     async fn set_quit_confirm(&self, confirm: bool) -> Result<(), WireError> {
@@ -2393,6 +2485,10 @@ impl Dispatch for Server {
 
     async fn codex_probe(&self) -> Result<CodexProbe, WireError> {
         self.runtime.providers().codex_probe().await.wire()
+    }
+
+    async fn antigravity_probe(&self) -> Result<AntigravityProbe, WireError> {
+        self.runtime.providers().antigravity_probe().await.wire()
     }
 
     async fn codex_login_with_api_key(&self, api_key: String) -> Result<CodexProbe, WireError> {
@@ -3118,11 +3214,13 @@ impl Dispatch for Server {
         user: String,
         source: ThoughtsSource,
     ) -> Result<BootstrapResult, WireError> {
-        self.runtime
+        let result = self
+            .runtime
             .projects()
             .run_onboarding(RunOnboardingRequest { user, source })
             .await
-            .wire()
+            .wire()?;
+        Ok(self.compat_bootstrap(result))
     }
 
     async fn preview_prompt_import(

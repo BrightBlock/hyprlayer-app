@@ -32,6 +32,7 @@ pub mod account;
 pub mod agent;
 pub mod agent_bundle;
 pub mod agents;
+pub mod antigravity;
 pub mod branch_prefix;
 pub mod capability;
 pub mod claude;

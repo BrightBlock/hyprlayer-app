@@ -846,7 +846,7 @@ impl ProjectSettings {
             .project_harnesses
             .get(&self.path)
             .copied()
-            .filter(|h| *h != Harness::Opencode)
+            .filter(|h| matches!(h, Harness::Claude | Harness::Codex))
     }
 
     fn global_harness(&self, cx: &App) -> Harness {

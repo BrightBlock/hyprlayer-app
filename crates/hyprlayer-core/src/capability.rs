@@ -31,6 +31,10 @@ pub enum LaunchPolicy {
     Opencode {
         permission_mode: PermissionMode,
     },
+    Antigravity {
+        permission_mode: PermissionMode,
+        stage: Stage,
+    },
 }
 
 impl LaunchPolicy {
@@ -43,7 +47,10 @@ impl LaunchPolicy {
             | LaunchPolicy::Codex {
                 permission_mode, ..
             }
-            | LaunchPolicy::Opencode { permission_mode } => *permission_mode,
+            | LaunchPolicy::Opencode { permission_mode }
+            | LaunchPolicy::Antigravity {
+                permission_mode, ..
+            } => *permission_mode,
         }
     }
 }
@@ -71,6 +78,10 @@ pub fn launch_policy(
             posture: codex_posture(stage, permission_mode),
         },
         Harness::Opencode => LaunchPolicy::Opencode { permission_mode },
+        Harness::Antigravity => LaunchPolicy::Antigravity {
+            permission_mode,
+            stage,
+        },
     }
 }
 
