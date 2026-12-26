@@ -100,6 +100,9 @@ fn grouped(n: u32) -> String {
 
 /// `259,059 of 1,000,000 tokens (26%)`.
 fn context_exact(context: ContextUse) -> String {
+    if context.percent_only {
+        return format!("{}%", context.percent);
+    }
     format!(
         "{} of {} tokens ({}%)",
         grouped(context.tokens),
@@ -109,7 +112,10 @@ fn context_exact(context: ContextUse) -> String {
 }
 
 fn context_tip(context: ContextUse) -> String {
-    format!("{}% of the context window used", context.percent)
+    match context.percent_only {
+        true => format!("Context {}%", context.percent),
+        false => format!("{}% of the context window used", context.percent),
+    }
 }
 
 /// `claude · opus 5.5`.

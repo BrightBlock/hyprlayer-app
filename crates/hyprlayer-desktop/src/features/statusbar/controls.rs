@@ -412,6 +412,7 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
                 tokens: e.view.context_tokens?,
                 window,
                 reported: None,
+                percent_only: false,
             })
         }),
         permission: (harness != Harness::Opencode).then_some(Permission {

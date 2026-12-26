@@ -8,7 +8,10 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use gpui::{point, px};
-use hyprlayer_core::models::{AgentControlLevel, LogCursor, PtyAgentState, PtyLaunchSession};
+use hyprlayer_core::models::{
+    AgentControlLevel, AgentStatusReport, LogCursor, PtyAgentContext, PtyAgentState,
+    PtyLaunchSession,
+};
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::navigation::Route;
@@ -331,6 +334,27 @@ fn hover_tips(shell: &mut Shell, id: &str) -> Vec<String> {
         .flatten()
         .filter_map(|p| p.as_str()?.strip_prefix("tooltip:").map(str::to_string))
         .collect()
+}
+
+fn report_context(io: &Io, client: &RpcClient, sandbox: &Sandbox, terminal: &str, percent: u32) {
+    let token = poll(START, || {
+        let env = agent_env(sandbox, terminal);
+        Some(env_var(&env, "HYPRLAYER_AGENT_TOKEN").to_string()).filter(|t| !t.is_empty())
+    })
+    .expect("the agent's token");
+    let report = AgentStatusReport {
+        model: Some("claude-haiku-5-5".into()),
+        effort: Some("low".into()),
+        context: Some(PtyAgentContext {
+            tokens: 461_035,
+            window: 1_048_576,
+            percent: Some(percent),
+        }),
+        ..AgentStatusReport::default()
+    };
+    io.handle()
+        .block_on(client.report_agent_status(token, report))
+        .expect("report_agent_status");
 }
 
 /// Picks `mode` from the composer's mode tile.
@@ -1595,6 +1619,43 @@ fn gpui_agent_tab() {
         json!({ "ordered": bar.windows(2).map(|w| left_of(w[0], w[1])).collect::<Vec<_>>() }),
     );
 
+    j.step("the context pop-up shows the percent claude reported, as its meter does");
+    let context = |d: &Value| d["shell"]["controls"]["context"].clone();
+    let shares = [90, 130].map(|percent| {
+        report_context(&io, &client, &sandbox, &terminal, percent);
+        let capped = percent.min(100);
+        shell.wait(SETTLE, |d| context(d)["percent"] == json!(capped));
+        let tips = hover_tips(&mut shell, "status:ctx");
+        let opened =
+            shell.click("status:ctx") && shell.wait(SETTLE, |d| painted(d, "status:ctx:popover")).0;
+        let shown = context(&shell.dump());
+        shell.key("escape");
+        json!({ "opened": opened, "tips": tips, "context": shown })
+    });
+    let reads = |at: usize, percent: u32, used: &str, free: &str| {
+        shares[at]
+            == json!({
+                "opened": true,
+                "tips": ["Context 461.0k / 1.0M"],
+                "context": {
+                    "tokens": 461_035,
+                    "window": 1_048_576,
+                    "percent": percent,
+                    "detail": {
+                        "tokens": "461.0k / 1.0M",
+                        "share": f64::from(percent),
+                        "used": used,
+                        "free": free,
+                    },
+                },
+            })
+    };
+    j.guard(
+        "the bar, Used and Free space read 90 and 10, and a report over 100 reads 100 and 0",
+        reads(0, 90, "90%", "10%") && reads(1, 100, "100%", "0%"),
+        json!({ "reported": shares }),
+    );
+
     j.step("a model pick claude can't confirm relaunches on it, dropping an effort the model doesn't offer");
     let picked = shell.click("status:model")
         && shell
@@ -1623,6 +1684,40 @@ fn gpui_agent_tab() {
     goal_stub::clear(&sandbox, "models");
     io.handle()
         .block_on(set_level(&mut j, &client, AgentControlLevel::Read));
+
+    j.step("an Antigravity agent shows only the percent it reported");
+    io.handle()
+        .block_on(set_engine(&mut j, &client, "antigravity", &tui, &[]));
+    let chosen = shell.click("tab-new:1")
+        && shell
+            .wait(SETTLE, |d| painted(d, "menu:new-agent:antigravity"))
+            .0
+        && shell.click("menu:new-agent:antigravity");
+    let (launched, d) = shell.wait(START, |d| {
+        d["extras"]["pty"]["engine"] == "antigravity" && d["extras"]["pty"]["terminal"].is_string()
+    });
+    let agy = text(&d, "/extras/pty/terminal");
+    j.alias(&agy, "$AGY_TERMINAL");
+    report_context(&io, &client, &sandbox, &agy, 90);
+    let (metered, d) = shell.wait(SETTLE, |d| {
+        painted(d, "status:ctx") && context(d)["percent"] == json!(90)
+    });
+    let tips = hover_tips(&mut shell, "status:ctx");
+    shell.click("status:ctx");
+    shell.next_frames(1);
+    let after = shell.dump();
+    let opened =
+        painted(&after, "status:ctx:popover") || after["shell"]["controls"]["open"] != Value::Null;
+    j.guard(
+        "its meter's tooltip is the percent alone, and a click opens nothing",
+        chosen
+            && launched
+            && metered
+            && tips == ["Context 90%"]
+            && !opened
+            && context(&d)["detail"].is_null(),
+        json!({ "context": context(&d), "tips": tips, "opened": opened }),
+    );
 
     shell.quit();
     j.finish();

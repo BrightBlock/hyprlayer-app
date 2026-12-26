@@ -23,7 +23,7 @@ use crate::features::goals::PERMISSIONS;
 use crate::features::terminal::{AgentLaunch, TerminalView};
 use crate::navigation::{Navigation, Toast, Tone};
 use crate::status_controls::{
-    Choice, ContextUse, Controls, Group, Item, NO_MODELS, Permission, Pick,
+    Choice, ContextUse, Controls, Group, Item, NO_MODELS, Permission, Pick, context_percent_only,
 };
 
 const BYPASS: &str = "bypassPermissions";
@@ -348,6 +348,7 @@ pub fn controls(f: &Focused, cat: Catalogs) -> Controls {
                 tokens: c.tokens,
                 window: c.window,
                 reported: c.percent,
+                percent_only: context_percent_only(&f.engine),
             })
         }),
         permission: match planning {

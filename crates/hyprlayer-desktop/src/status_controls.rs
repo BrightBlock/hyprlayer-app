@@ -7,6 +7,7 @@ use hyprlayer_ui::brand::Brand;
 use serde_json::{Value, json};
 
 use crate::catalog::Tier;
+use crate::format::format_tokens;
 
 /// `OptionMenuItem`; `disabled` holds the reason.
 #[derive(Clone, Debug, PartialEq)]
@@ -78,19 +79,64 @@ pub struct ContextUse {
     pub window: u32,
     /// The CLI's own rounded figure, which wins over `meterPercent`.
     pub reported: Option<u32>,
+    pub percent_only: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContextDetail {
+    pub tokens: String,
+    pub share: f32,
+    pub used: String,
+    pub free: String,
 }
 
 impl ContextUse {
     /// `meterPercent`.
     pub fn percent(self) -> u32 {
-        self.reported.unwrap_or_else(|| {
-            (100 * u64::from(self.tokens) / u64::from(self.window)).min(100) as u32
-        })
+        self.reported.map_or_else(
+            || {
+                let (tokens, window) = (u64::from(self.tokens), u64::from(self.window));
+                ((tokens * 100 + window / 2) / window).min(100) as u32
+            },
+            |reported| reported.min(100),
+        )
     }
 
-    pub fn used(self) -> f32 {
-        (self.tokens as f32 / self.window as f32).clamp(0.0, 1.0)
+    pub fn detail(self) -> Option<ContextDetail> {
+        let (share, used, free) = match self.reported {
+            Some(_) => {
+                let used = self.percent();
+                (
+                    used as f32 / 100.,
+                    format!("{used}%"),
+                    format!("{}%", 100 - used),
+                )
+            }
+            None => {
+                let share = (self.tokens as f32 / self.window as f32).clamp(0.0, 1.0);
+                (
+                    share,
+                    format!("{:.1}%", share * 100.),
+                    format!("{:.1}%", (1. - share) * 100.),
+                )
+            }
+        };
+        (!self.percent_only).then(|| ContextDetail {
+            tokens: format!(
+                "{} / {}",
+                format_tokens(self.tokens),
+                format_tokens(self.window)
+            ),
+            share,
+            used,
+            free,
+        })
     }
+}
+
+// WHY: agy measures its percent against a compaction limit it never reports, so its raw window contradicts it.
+pub fn context_percent_only(engine_id: &str) -> bool {
+    engine_id == "antigravity"
 }
 
 /// `SessionControlsSnapshot`.
@@ -119,7 +165,17 @@ impl Controls {
         json!({
             "harness": self.harness.map(Harness::as_str),
             "interactive": self.interactive,
-            "context": self.context.map(|c| json!({ "tokens": c.tokens, "window": c.window })),
+            "context": self.context.map(|c| json!({
+                "tokens": c.tokens,
+                "window": c.window,
+                "percent": c.percent(),
+                "detail": c.detail().map(|d| json!({
+                    "tokens": d.tokens,
+                    "share": (d.share * 100.).round(),
+                    "used": d.used,
+                    "free": d.free,
+                })),
+            })),
             "permission": self.permission.map(|p| json!({ "mode": p.mode, "planning": p.planning })),
             "model": self.model.as_ref().map(|m| json!({ "label": m.label, "active": m.active })),
             "effort": self.effort.as_ref().map(|(c, _)| json!({ "label": c.label, "active": c.active })),

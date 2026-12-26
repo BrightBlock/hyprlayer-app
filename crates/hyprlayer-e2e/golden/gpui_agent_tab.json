@@ -573,6 +573,53 @@
       "guards": [
         {
           "evidence": {
+            "reported": [
+              {
+                "context": {
+                  "detail": {
+                    "free": "10%",
+                    "share": 90.0,
+                    "tokens": "461.0k / 1.0M",
+                    "used": "90%"
+                  },
+                  "percent": 90,
+                  "tokens": 461035,
+                  "window": 1048576
+                },
+                "opened": true,
+                "tips": [
+                  "Context 461.0k / 1.0M"
+                ]
+              },
+              {
+                "context": {
+                  "detail": {
+                    "free": "0%",
+                    "share": 100.0,
+                    "tokens": "461.0k / 1.0M",
+                    "used": "100%"
+                  },
+                  "percent": 100,
+                  "tokens": 461035,
+                  "window": 1048576
+                },
+                "opened": true,
+                "tips": [
+                  "Context 461.0k / 1.0M"
+                ]
+              }
+            ]
+          },
+          "guard": "the bar, Used and Free space read 90 and 10, and a report over 100 reads 100 and 0",
+          "ok": true
+        }
+      ],
+      "step": "the context pop-up shows the percent claude reported, as its meter does"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "effort": false,
             "model": true,
             "picked": true,
@@ -583,6 +630,27 @@
         }
       ],
       "step": "a model pick claude can't confirm relaunches on it, dropping an effort the model doesn't offer"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "context": {
+              "detail": null,
+              "percent": 90,
+              "tokens": 461035,
+              "window": 1048576
+            },
+            "opened": false,
+            "tips": [
+              "Context 90%"
+            ]
+          },
+          "guard": "its meter's tooltip is the percent alone, and a click opens nothing",
+          "ok": true
+        }
+      ],
+      "step": "an Antigravity agent shows only the percent it reported"
     }
   ]
 }

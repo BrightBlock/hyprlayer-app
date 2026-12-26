@@ -13,6 +13,7 @@ use crate::features::agents::model::model_display_name;
 use crate::features::dashboard::fleet::{Activity, pty_activity, registry_activity};
 use crate::features::terminal::engine_label;
 use crate::format::{harness_brand, harness_short_name};
+use crate::status_controls::context_percent_only;
 use hyprlayer_ui::brand::Brand;
 
 #[derive(Clone, Copy, Debug)]
@@ -208,11 +209,12 @@ pub(super) struct ContextUse {
     pub(super) tokens: u32,
     pub(super) window: u32,
     pub(super) percent: u32,
+    pub(super) percent_only: bool,
 }
 
 impl ContextUse {
     /// The CLI's own percent when it gave one, else the share of the window, rounded.
-    fn new(tokens: u32, window: u32, reported: Option<u32>) -> Self {
+    fn new(tokens: u32, window: u32, reported: Option<u32>, percent_only: bool) -> Self {
         let share = || {
             let (tokens, window) = (u64::from(tokens), u64::from(window.max(1)));
             ((tokens * 100 + window / 2) / window) as u32
@@ -220,7 +222,8 @@ impl ContextUse {
         Self {
             tokens,
             window,
-            percent: reported.unwrap_or_else(share),
+            percent: reported.map_or_else(share, |reported| reported.min(100)),
+            percent_only,
         }
     }
 }
@@ -252,11 +255,10 @@ impl RowAgent {
                 activity: (agent.activity.clone()).filter(|_| agent.turn_started_at.is_some()),
                 turn_started_at: agent.turn_started_at,
                 tasks: agent.tasks.clone(),
-                context: agent
-                    .status
-                    .context
-                    .as_ref()
-                    .map(|c| ContextUse::new(c.tokens, c.window, c.percent)),
+                context: agent.status.context.as_ref().map(|c| {
+                    let percent_only = context_percent_only(&agent.engine_id);
+                    ContextUse::new(c.tokens, c.window, c.percent, percent_only)
+                }),
             },
             Source::Session(active) => {
                 let session = &active.session;
@@ -272,7 +274,7 @@ impl RowAgent {
                     tasks: glance.and_then(|g| g.tasks.clone()),
                     context: glance.and_then(|g| g.context).and_then(|c| {
                         let window = c.window.filter(|w| *w > 0)?;
-                        Some(ContextUse::new(c.tokens, window, None))
+                        Some(ContextUse::new(c.tokens, window, None, false))
                     }),
                 }
             }
