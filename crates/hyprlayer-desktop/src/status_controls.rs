@@ -1,12 +1,16 @@
 //! Pure status-bar session control snapshot and menu types shared between the status bar
 //! cluster and terminal-agent controls.
 
+use std::num::NonZeroU32;
+
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_core::{Harness, PermissionMode};
+use hyprlayer_models::PtyAgentContext;
 use hyprlayer_ui::brand::Brand;
 use serde_json::{Value, json};
 
 use crate::catalog::Tier;
+use crate::format::format_tokens;
 
 /// `OptionMenuItem`; `disabled` holds the reason.
 #[derive(Clone, Debug, PartialEq)]
@@ -73,23 +77,67 @@ pub struct Permission {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ContextUse {
-    pub tokens: u32,
-    pub window: u32,
-    /// The CLI's own rounded figure, which wins over `meterPercent`.
-    pub reported: Option<u32>,
+pub enum ContextUse {
+    Percent(u32),
+    Share { tokens: u32, window: NonZeroU32 },
+    Tokens(u32),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContextDetail {
+    pub tokens: String,
+    pub share: f32,
+    pub used: String,
+    pub free: String,
 }
 
 impl ContextUse {
-    /// `meterPercent`.
-    pub fn percent(self) -> u32 {
-        self.reported.unwrap_or_else(|| {
-            (100 * u64::from(self.tokens) / u64::from(self.window)).min(100) as u32
-        })
+    pub fn share(tokens: u32, window: u32) -> Option<Self> {
+        NonZeroU32::new(window).map(|window| Self::Share { tokens, window })
     }
 
-    pub fn used(self) -> f32 {
-        (self.tokens as f32 / self.window as f32).clamp(0.0, 1.0)
+    pub fn of_chat(harness: Harness, tokens: u32, window: Option<u32>) -> Option<Self> {
+        match harness {
+            Harness::Antigravity => Some(Self::Tokens(tokens)),
+            _ => window.and_then(|window| Self::share(tokens, window)),
+        }
+    }
+
+    // WHY: claude and agy measure their percent against a compaction limit they don't report, so their token pair contradicts it.
+    pub fn of_terminal(engine_id: &str, context: &PtyAgentContext) -> Option<Self> {
+        match engine_id {
+            "claude-code" | "antigravity" => context.percent.map(|p| Self::Percent(p.min(100))),
+            _ => Self::share(context.tokens, context.window),
+        }
+    }
+
+    /// `meterPercent`.
+    pub fn percent(self) -> Option<u32> {
+        match self {
+            Self::Percent(percent) => Some(percent),
+            Self::Share { tokens, window } => {
+                let (tokens, window) = (u64::from(tokens), u64::from(window.get()));
+                Some(((tokens * 100 + window / 2) / window).min(100) as u32)
+            }
+            Self::Tokens(_) => None,
+        }
+    }
+
+    pub fn detail(self) -> Option<ContextDetail> {
+        let Self::Share { tokens, window } = self else {
+            return None;
+        };
+        let share = (tokens as f32 / window.get() as f32).min(1.0);
+        Some(ContextDetail {
+            tokens: format!(
+                "{} / {}",
+                format_tokens(tokens),
+                format_tokens(window.get())
+            ),
+            share,
+            used: format!("{:.1}%", share * 100.),
+            free: format!("{:.1}%", (1. - share) * 100.),
+        })
     }
 }
 
@@ -119,7 +167,18 @@ impl Controls {
         json!({
             "harness": self.harness.map(Harness::as_str),
             "interactive": self.interactive,
-            "context": self.context.map(|c| json!({ "tokens": c.tokens, "window": c.window })),
+            "context": self.context.map(|c| match c {
+                ContextUse::Tokens(tokens) => json!({ "tokens": tokens }),
+                _ => json!({
+                    "percent": c.percent(),
+                    "detail": c.detail().map(|d| json!({
+                        "tokens": d.tokens,
+                        "share": (f64::from(d.share) * 1000.).round() / 10.,
+                        "used": d.used,
+                        "free": d.free,
+                    })),
+                }),
+            }),
             "permission": self.permission.map(|p| json!({ "mode": p.mode, "planning": p.planning })),
             "model": self.model.as_ref().map(|m| json!({ "label": m.label, "active": m.active })),
             "effort": self.effort.as_ref().map(|(c, _)| json!({ "label": c.label, "active": c.active })),
@@ -151,6 +210,7 @@ pub fn default_harness(settings: Option<&AppSettings>) -> Harness {
     match settings.and_then(|s| s.providers.default_harness.as_deref()) {
         Some("opencode" | "ollama") => Harness::Opencode,
         Some("codex") => Harness::Codex,
+        Some("antigravity") => Harness::Antigravity,
         _ => Harness::Claude,
     }
 }

@@ -911,6 +911,16 @@ impl SessionTab {
                             });
                         }
                     }
+                    SessionNotice::PermissionModeRolledBack {
+                        rejected,
+                        confirmed,
+                    } => {
+                        if this.place.spec.picks.permission == Some(*rejected) {
+                            let mut picks = this.place.spec.picks.clone();
+                            picks.permission = *confirmed;
+                            this.set_picks(picks, cx);
+                        }
+                    }
                     SessionNotice::Returned
                     | SessionNotice::Failed(_)
                     | SessionNotice::ErrorCleared => {}

@@ -76,24 +76,30 @@ where
     }
 }
 
+pub(crate) fn uses_token_budget(harness: Harness) -> bool {
+    matches!(harness, Harness::Codex | Harness::Antigravity)
+}
+
 /// Spend has reached its cap, in the unit the harness reports: dollars, or Codex's uncached input plus output tokens.
 pub(crate) fn spend_reached(goal: &Goal, harness: Harness) -> bool {
     let limits = &goal.limits;
-    match harness {
-        Harness::Codex => limits
+    if uses_token_budget(harness) {
+        limits
             .max_tokens
-            .is_some_and(|max| goal.spent_tokens >= max),
-        Harness::Claude | Harness::Opencode => limits
+            .is_some_and(|max| goal.spent_tokens >= max)
+    } else {
+        limits
             .max_cost_usd
-            .is_some_and(|max| goal.spent_cost_usd >= max),
+            .is_some_and(|max| goal.spent_cost_usd >= max)
     }
 }
 
 /// The end reason for spend at its cap, in the unit the harness reports.
 pub(crate) fn spend_limit(harness: Harness) -> GoalEndReason {
-    match harness {
-        Harness::Codex => GoalEndReason::TokenLimit,
-        Harness::Claude | Harness::Opencode => GoalEndReason::BudgetLimit,
+    if uses_token_budget(harness) {
+        GoalEndReason::TokenLimit
+    } else {
+        GoalEndReason::BudgetLimit
     }
 }
 

@@ -140,6 +140,12 @@ impl SessionRegistry {
         }
     }
 
+    pub async fn restore_permission_mode(&self, id: &str, mode: Option<PermissionMode>) {
+        if let Some(session) = self.live.lock().await.get_mut(id) {
+            session.permission_mode = mode;
+        }
+    }
+
     pub async fn remove(&self, id: &str) {
         let gone = self.live.lock().await.remove(id);
         drop(gone);

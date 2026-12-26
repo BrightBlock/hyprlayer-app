@@ -59,7 +59,7 @@ use transport::{
 /// standalone server must land on the same profile (ADR-0009).
 pub const APP_IDENTIFIER: &str = "ai.brightblock.hyprlayer";
 
-const USAGE: &str = "usage: hyprlayer-server [serve|relay|status|stop [--when-idle|--if-idle]|logs|--version|hook <claude|codex|antigravity|opencode> [event]|lead-guard <checkout> [--codex]|statusline <claude|antigravity>|ctl <verb>|mcp [--read-only]]";
+const USAGE: &str = "usage: hyprlayer-server [serve|relay|status|stop [--when-idle|--if-idle]|logs|--version|hook <claude|codex|antigravity|opencode> [event]|lead-guard <checkout> [--codex]|stage-guard <policy>|statusline <claude|antigravity>|ctl <verb>|mcp [--read-only]]";
 const STOP_POLLS: u32 = 100;
 /// How much of each log file `logs` prints.
 const LOGS_TAIL_BYTES: u64 = 64 * 1024;
@@ -101,6 +101,9 @@ pub enum Command {
     LeadGuard {
         checkout: String,
         codex: bool,
+    },
+    StageGuard {
+        policy: PathBuf,
     },
     /// claude or antigravity statusLine for a hooked PTY: reports, then runs the user's own.
     Statusline(StatuslineEngine),
@@ -147,6 +150,14 @@ impl Command {
                     Some(other) => return Err(format!("unexpected argument `{other}`\n{USAGE}")),
                 };
                 Command::LeadGuard { checkout, codex }
+            }
+            Some("stage-guard") => {
+                let Some(policy) = args.next() else {
+                    return Err(format!("stage-guard needs the policy path\n{USAGE}"));
+                };
+                Command::StageGuard {
+                    policy: PathBuf::from(policy),
+                }
             }
             Some("statusline") => {
                 let engine = args.next();
@@ -208,6 +219,7 @@ pub async fn run(command: Command) -> i32 {
         }
         Command::Hook(engine, event) => hook::run_hook(engine, event).await,
         Command::LeadGuard { checkout, codex } => hook::run_lead_guard(&checkout, codex).await,
+        Command::StageGuard { policy } => hook::run_stage_guard(&policy),
         Command::Statusline(engine) => statusline::run_statusline(engine).await,
         Command::Ctl(args) => ctl::run(args).await,
         Command::Mcp { read_only } => mcp::run(read_only).await,

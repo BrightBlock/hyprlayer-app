@@ -1,0 +1,596 @@
+use std::time::Duration;
+
+use hyprlayer_core::{Harness, PermissionMode};
+use hyprlayer_desktop::features::settings::{HarnessTab, Section};
+use hyprlayer_desktop::io::Io;
+use hyprlayer_e2e::desktop::{Shell, painted};
+use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::{Journey, Sandbox, Server, Value, agy_stub, json, text};
+
+const SETTLE: Duration = Duration::from_secs(30);
+const PAINT: Duration = Duration::from_secs(10);
+
+fn settings_page(d: &Value) -> &Value {
+    &d["shell"]["settings"]["page"]
+}
+
+fn qs(d: &Value) -> &Value {
+    &d["shell"]["quickSettings"]
+}
+
+fn controls(d: &Value) -> &Value {
+    &d["shell"]["controls"]
+}
+
+fn goal_view(d: &Value) -> &Value {
+    d["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+        .find(|t| t["kind"] == "goal")
+        .map_or(&Value::Null, |t| &t["view"])
+}
+
+fn menu_rows(d: &Value) -> Vec<String> {
+    d["session"]["composer"]["menu"]["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect()
+}
+
+fn settings_idle(d: &Value) -> bool {
+    d["shell"]["settings"]["store"]["pending"] == json!(0)
+        && d["shell"]["settings"]["store"]["sending"] == json!(false)
+}
+
+#[test]
+fn gpui_antigravity() {
+    let io = Io::start();
+    let sandbox = Sandbox::new();
+    agy_stub::stage(&sandbox, env!("CARGO_BIN_EXE_agy_stub"));
+    let claude = sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+    let mut j = Journey::new("gpui_antigravity", &sandbox);
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    let project = io
+        .handle()
+        .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+    io.handle().block_on(async {
+        let mut settings = client.get_app_settings().await.expect("get_app_settings");
+        settings.tab_titles.enabled = false;
+        client
+            .set_app_settings(settings)
+            .await
+            .expect("disable tab titles");
+    });
+    let created = io
+        .handle()
+        .block_on(create_workstream(&mut j, &client, &project, "Agy UI"));
+    let ws = text(&created, "/item/id");
+    j.alias(&ws, "$WS");
+
+    let mut shell = Shell::open(&io, &sandbox);
+    shell.resize(1280.0, 2000.0);
+    let (connected, _) = shell.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected") && painted(d, "quick-settings")
+    });
+
+    j.step("Settings General, Tools, and Harnesses expose Antigravity");
+    shell.nav(|n, _, cx| n.open_settings(Section::General, None, cx));
+    let (general_ready, d_general) = shell.wait(SETTLE, |d| {
+        painted(d, "settings:general:default-harness:antigravity")
+            && d["shell"]["settings"]["store"]["loaded"] == json!(true)
+    });
+    let has_title_choice = settings_page(&d_general)["titleModelChoices"]
+        .as_array()
+        .is_some_and(|choices| choices.iter().any(|c| c == "antigravity:gemini-helium"));
+
+    shell.click("settings-nav:binaries");
+    let (tools_ready, d_tools) = shell.wait(SETTLE, |d| {
+        painted(d, "settings:binaries:agy:locate")
+            && settings_page(d)["binaries"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|b| b["kind"] == "antigravity"))
+    });
+    let agy_binary_found = settings_page(&d_tools)["binaries"]
+        .as_array()
+        .is_some_and(|list| {
+            list.iter()
+                .any(|b| b["kind"] == "antigravity" && b["label"] == "Found")
+        });
+
+    shell.nav(|n, _, cx| n.open_settings(Section::Harnesses, Some(HarnessTab::Antigravity), cx));
+    let (harness_ready, d_harness) = shell.wait(SETTLE, |d| {
+        let agy = &settings_page(d)["antigravity"];
+        painted(d, "settings:harness:antigravity")
+            && agy["probe"]["fetching"] == json!(false)
+            && agy["probe"]["value"]["signedIn"] == json!(true)
+            && painted(d, "settings:harness:antigravity:default-model")
+            && painted(d, "settings:harness:antigravity:default-effort")
+            && painted(d, "settings:harness:antigravity:models:add")
+    });
+    let agy_tab = &settings_page(&d_harness)["antigravity"];
+    let models_loaded = agy_tab["probe"]["value"]["models"].clone();
+    let probe_account = agy_tab["probe"]["value"]["account"].clone();
+    let probe_method = agy_tab["probe"]["value"]["method"].clone();
+    let auth_details_loaded =
+        probe_account == json!("stub@example.com") && probe_method == json!("Google OAuth");
+    let commit_pointer = agy_tab["commitShip"] == json!("pointer");
+
+    shell.click("settings:harness:antigravity:models:add");
+    let (picker_open, d_picker) = shell.wait(PAINT, |d| {
+        painted(d, "settings:harness:antigravity:picker:save")
+            && painted(d, "settings:harness:antigravity:picker:model:gemini-4-neon")
+            && painted(
+                d,
+                "settings:harness:antigravity:picker:model:gemini-4-carbon",
+            )
+            && painted(
+                d,
+                "settings:harness:antigravity:picker:model:gemini-pro-orchestrator-neon",
+            )
+    });
+    let picker_chosen = settings_page(&d_picker)["antigravity"]["picker"]["chosen"].clone();
+    shell.click("settings:harness:antigravity:picker:cancel");
+    let (picker_closed, _) = shell.wait(PAINT, |d| {
+        !painted(d, "settings:harness:antigravity:picker:save")
+    });
+    j.guard(
+        "General, Tools, and Harnesses › Antigravity load connected stub models and picker",
+        connected
+            && general_ready
+            && has_title_choice
+            && tools_ready
+            && agy_binary_found
+            && harness_ready
+            && auth_details_loaded
+            && commit_pointer
+            && picker_open
+            && picker_closed,
+        json!({
+            "hasTitleChoice": has_title_choice,
+            "agyBinaryFound": agy_binary_found,
+            "account": probe_account,
+            "method": probe_method,
+            "models": models_loaded,
+            "commitShipBeforeDefault": agy_tab["commitShip"],
+            "pickerChosen": picker_chosen,
+        }),
+    );
+
+    j.step("Quick Settings harness dropdown lists and selects Antigravity");
+    shell.click("quick-settings");
+    let (qs_open, _) = shell.wait(PAINT, |d| painted(d, "quick-settings:harness"));
+    shell.click("quick-settings:harness");
+    let (qs_agy_painted, _) =
+        shell.wait(PAINT, |d| painted(d, "quick-settings:harness:antigravity"));
+    shell.click("quick-settings:harness:antigravity");
+    let (qs_saved, _) = shell.wait(SETTLE, |d| {
+        qs(d)["server"]["defaultHarness"] == json!("antigravity") && qs(d)["pending"] == json!(0)
+    });
+    shell.key("escape");
+    let (commit_row, d_commit) = shell.wait(SETTLE, |d| {
+        settings_page(d)["antigravity"]["commitShip"] == json!("row")
+            && painted(d, "settings:harness:antigravity:commit-model")
+            && painted(d, "settings:harness:antigravity:commit-effort")
+    });
+    shell.click("settings-nav:general");
+    let (back_general, _) = shell.wait(PAINT, |d| {
+        painted(d, "settings:general:default-harness:claude")
+    });
+    shell.click("settings:general:default-harness:claude");
+    let (reset_claude, _) = shell.wait(SETTLE, |d| {
+        settings_idle(d) && settings_page(d)["defaultHarness"] == json!("claude")
+    });
+    j.guard(
+        "Quick Settings selects Antigravity, exposing Commit & Ship row on its Harnesses tab",
+        qs_open && qs_agy_painted && qs_saved && commit_row && back_general && reset_claude,
+        json!({
+            "quickSettingsListed": qs_agy_painted,
+            "commitShipAsDefault": settings_page(&d_commit)["antigravity"]["commitShip"],
+            "resetToClaude": reset_claude,
+        }),
+    );
+
+    j.step("Unstarted chat tab picks Antigravity models, toggles effort pill, and starts session");
+    let project_row = format!("projects:{project}");
+    shell.wait(SETTLE, |d| painted(d, &project_row));
+    shell.click(&project_row);
+    let ws_row = format!("workstreams:{ws}");
+    shell.wait(SETTLE, |d| painted(d, &ws_row));
+    shell.click(&ws_row);
+    let (chat_ready, _) = shell.wait(SETTLE, |d| {
+        painted(d, "status:model") && painted(d, "composer:input")
+    });
+    shell.click("status:model");
+    let (models_listed, _) = shell.wait(SETTLE, |d| {
+        painted(d, "status:model:antigravity:gemini-4-neon")
+            && painted(d, "status:model:antigravity:gemini-4-carbon")
+            && painted(d, "status:model:antigravity:gemini-pro-orchestrator-neon")
+    });
+    shell.click("status:model:antigravity:gemini-4-neon");
+    let (neon_picked, d_neon) = shell.wait(PAINT, |d| {
+        controls(d)["harness"] == json!("antigravity")
+            && controls(d)["model"]["active"] == json!("antigravity:gemini-4-neon")
+            && controls(d)["effort"]["label"] == json!("Default")
+    });
+    let neon_efforts = controls(&d_neon)["efforts"].clone();
+
+    shell.click("status:model");
+    let (orch_menu, _) = shell.wait(PAINT, |d| {
+        painted(d, "status:model:antigravity:gemini-pro-orchestrator-neon")
+    });
+    shell.click("status:model:antigravity:gemini-pro-orchestrator-neon");
+    let (orch_picked, d_orch) = shell.wait(PAINT, |d| {
+        controls(d)["model"]["active"] == json!("antigravity:gemini-pro-orchestrator-neon")
+            && controls(d)["effort"].is_null()
+            && !painted(d, "status:effort")
+    });
+
+    shell.click("status:model");
+    let (carbon_menu, _) = shell.wait(PAINT, |d| {
+        painted(d, "status:model:antigravity:gemini-4-carbon")
+    });
+    shell.click("status:model:antigravity:gemini-4-carbon");
+    let (carbon_picked, _) = shell.wait(PAINT, |d| {
+        controls(d)["model"]["active"] == json!("antigravity:gemini-4-carbon")
+            && painted(d, "status:effort")
+    });
+    shell.click("status:effort");
+    let (effort_menu, _) = shell.wait(PAINT, |d| painted(d, "status:effort:low"));
+    shell.click("status:effort:low");
+    let (effort_low, d_carbon) = shell.wait(PAINT, |d| {
+        controls(d)["effort"] == json!({ "label": "Low", "active": "low" })
+    });
+
+    shell.fill("composer:input", "E2E_STREAM");
+    shell.click("composer:send");
+    let (replied, d_started) = shell.wait(SETTLE, |d| {
+        d["session"]["link"] == json!("attached")
+            && d["session"]["rows"].as_array().is_some_and(|rows| {
+                rows.iter().any(|r| {
+                    r["kind"] == "assistant"
+                        && r["text"]
+                            .as_str()
+                            .is_some_and(|t| t.contains("Streamed reply."))
+                })
+            })
+    });
+    j.guard(
+        "Unstarted status bar shows Antigravity models, hides effort on Orchestrator, and starts session on Carbon/Low",
+        chat_ready
+            && models_listed
+            && neon_picked
+            && orch_menu
+            && orch_picked
+            && carbon_menu
+            && carbon_picked
+            && effort_menu
+            && effort_low
+            && replied,
+        json!({
+            "neonLabel": controls(&d_neon)["model"]["label"],
+            "neonEffort": controls(&d_neon)["effort"],
+            "neonEfforts": neon_efforts,
+            "orchestratorEffortNull": controls(&d_orch)["effort"].is_null(),
+            "carbonEffort": controls(&d_carbon)["effort"],
+            "startedHarness": controls(&d_started)["harness"],
+        }),
+    );
+
+    j.step("Antigravity status bar shows context tokens without percent or popover");
+    let (ctx_ready, d_ctx) = shell.wait(SETTLE, |d| {
+        painted(d, "status:ctx") && controls(d)["context"] == json!({ "tokens": 1200 })
+    });
+    let ctx_clicked = shell.click("status:ctx");
+    shell.next_frames(2);
+    let d_ctx_after = shell.dump();
+    let ctx_no_popover =
+        controls(&d_ctx_after)["open"].is_null() && !painted(&d_ctx_after, "status:ctx:popover");
+    j.guard(
+        "Context pill renders tokens-only with no percent and clicking it opens no popover",
+        ctx_ready && ctx_clicked && ctx_no_popover,
+        json!({
+            "ctxPainted": ctx_ready,
+            "context": controls(&d_ctx)["context"],
+            "openAfterClick": controls(&d_ctx_after)["open"],
+            "popoverPainted": painted(&d_ctx_after, "status:ctx:popover"),
+        }),
+    );
+
+    j.step("Antigravity transcript hides rewind and slash autocomplete omits /rewind");
+    let user_id = d_started["session"]["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|r| r["kind"] == "user")
+        .and_then(|r| r["id"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    let copy_painted = !user_id.is_empty() && painted(&d_started, &format!("row:{user_id}:copy"));
+    let rewind_painted =
+        !user_id.is_empty() && painted(&d_started, &format!("row:{user_id}:rewind"));
+
+    shell.fill("composer:input", "/");
+    let (slash_open, d_slash) = shell.wait(PAINT, |d| {
+        d["session"]["composer"]["menu"]["kind"] == json!("Command") && !menu_rows(d).is_empty()
+    });
+    let slash_rows = menu_rows(&d_slash);
+    let expected_builtins = [
+        "/clear",
+        "/model",
+        "/effort",
+        "/permissions",
+        "/plan",
+        "/goal",
+    ];
+    let builtins_present = expected_builtins
+        .iter()
+        .all(|cmd| slash_rows.iter().any(|r| r == cmd));
+    let has_rewind_cmd = slash_rows.iter().any(|r| r == "/rewind");
+    shell.clear_field();
+    j.guard(
+        "Copy button paints, rewind button is hidden, and slash menu lists Antigravity built-ins without /rewind",
+        copy_painted && !rewind_painted && slash_open && builtins_present && !has_rewind_cmd,
+        json!({
+            "copyPainted": copy_painted,
+            "rewindPainted": rewind_painted,
+            "builtinsPresent": builtins_present,
+            "hasRewindCommand": has_rewind_cmd,
+        }),
+    );
+
+    j.step("Live status bar updates model, effort, and plan mode in place without relaunch");
+    let launches_before = agy_stub::launches(&sandbox).len();
+    shell.click("status:model");
+    let (live_model_menu, _) = shell.wait(PAINT, |d| {
+        painted(d, "status:model:antigravity:gemini-4-neon")
+    });
+    shell.click("status:model:antigravity:gemini-4-neon");
+    let (live_model, _) = shell.wait(SETTLE, |d| {
+        controls(d)["model"]
+            == json!({ "label": "Gemini Neon", "active": "antigravity:gemini-4-neon" })
+    });
+
+    shell.click("status:effort");
+    let (live_effort_menu, _) = shell.wait(PAINT, |d| painted(d, "status:effort:high"));
+    shell.click("status:effort:high");
+    let (live_effort, _) = shell.wait(SETTLE, |d| {
+        controls(d)["effort"] == json!({ "label": "High", "active": "high" })
+    });
+
+    shell.click("status:permission");
+    let (live_perm_menu, _) = shell.wait(PAINT, |d| painted(d, "status:permission:plan"));
+    shell.click("status:permission:plan");
+    let (live_plan, d_live) = shell.wait(SETTLE, |d| {
+        controls(d)["permission"]["mode"] == json!("plan")
+    });
+    let confirm_shown = painted(&d_live, "status:confirm");
+
+    shell.fill("composer:input", "E2E_STATE");
+    shell.click("composer:send");
+    let (state_replied, d_state) = shell.wait(SETTLE, |d| {
+        d["session"]["rows"].as_array().is_some_and(|rows| {
+            rows.iter().any(|r| {
+                r["kind"] == "assistant"
+                    && r["text"]
+                        .as_str()
+                        .is_some_and(|t| t.contains("model=gemini-4-neon effort=high mode=plan"))
+            })
+        })
+    });
+    let launches_after = agy_stub::launches(&sandbox).len();
+    let state_line = d_state["session"]["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .find(|r| r["kind"] == "assistant")
+        .and_then(|r| r["text"].as_str())
+        .map(str::to_string);
+    j.guard(
+        "Model, effort, and plan mode apply live with no restart confirm dialog or relaunch",
+        live_model_menu
+            && live_model
+            && live_effort_menu
+            && live_effort
+            && live_perm_menu
+            && live_plan
+            && !confirm_shown
+            && state_replied
+            && launches_after == launches_before,
+        json!({
+            "model": controls(&d_live)["model"],
+            "effort": controls(&d_live)["effort"],
+            "permission": controls(&d_live)["permission"],
+            "confirmShown": confirm_shown,
+            "relaunched": launches_after != launches_before,
+            "liveState": state_line,
+        }),
+    );
+
+    j.step("Clear keeps mid-chat permission mode picks for Antigravity and Claude");
+    let agy_session_before = d_state["session"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let agy_clear_clicked = shell.click("composer:clear");
+    let (agy_confirm_shown, _) = shell.wait(PAINT, |d| painted(d, "clear-context-confirm"));
+    let agy_confirmed = !agy_confirm_shown || shell.click("clear-context-confirm");
+    let (agy_unbound, _) = shell.wait(SETTLE, |d| {
+        d["session"].is_null()
+            && painted(d, "composer:input")
+            && controls(d)["permission"]["mode"] == json!("plan")
+    });
+    shell.fill("composer:input", "after clear agy");
+    shell.click("composer:send");
+    let (agy_restarted, d_agy_restarted) = shell.wait(SETTLE, |d| {
+        d["session"]["link"] == json!("attached")
+            && d["session"]["id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty() && id != agy_session_before)
+            && d["session"]["rows"].as_array().is_some_and(|rows| {
+                rows.iter().any(|r| {
+                    r["kind"] == "assistant"
+                        && r["text"]
+                            .as_str()
+                            .is_some_and(|t| t.contains("echo: after clear agy"))
+                })
+            })
+    });
+    let agy_session_after = d_agy_restarted["session"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let agy_after_mode = io
+        .handle()
+        .block_on(client.list_sessions(ws.clone()))
+        .ok()
+        .and_then(|rows| {
+            rows.into_iter()
+                .find(|r| r.id == agy_session_after && r.harness == Harness::Antigravity)
+        })
+        .and_then(|r| r.requested_permission_mode);
+    let agy_status_plan = controls(&d_agy_restarted)["permission"]["mode"] == json!("plan");
+
+    sandbox.restage_script(&claude, hyprlayer_e2e::claude_stubs::PLAN_MODE);
+    let pane = d_agy_restarted["shell"]["tabs"]["focused"]
+        .as_u64()
+        .unwrap_or(1);
+    let claude_tab_opened = shell.click(&format!("tab-new:{pane}"))
+        && shell
+            .wait(SETTLE, |d| {
+                d["session"].is_null()
+                    && painted(d, "composer:input")
+                    && controls(d)["harness"] == json!("claude")
+            })
+            .0;
+    shell.fill("composer:input", "hello claude");
+    shell.click("composer:send");
+    let (claude_started, d_claude_started) = shell.wait(SETTLE, |d| {
+        d["session"]["link"] == json!("attached")
+            && controls(d)["harness"] == json!("claude")
+            && d["session"]["rows"].as_array().is_some_and(|rows| {
+                rows.iter().any(|r| {
+                    r["kind"] == "assistant"
+                        && r["text"]
+                            .as_str()
+                            .is_some_and(|t| t.contains("E2E_REPLY_1"))
+                })
+            })
+    });
+    let claude_session_before = d_claude_started["session"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    shell.click("status:permission");
+    let (claude_perm_menu, _) = shell.wait(PAINT, |d| painted(d, "status:permission:acceptEdits"));
+    shell.click("status:permission:acceptEdits");
+    let (claude_accept_edits, _) = shell.wait(SETTLE, |d| {
+        controls(d)["permission"]["mode"] == json!("acceptEdits")
+    });
+
+    let claude_clear_clicked = shell.click("composer:clear");
+    let (claude_confirm_shown, _) = shell.wait(PAINT, |d| painted(d, "clear-context-confirm"));
+    let claude_confirmed = !claude_confirm_shown || shell.click("clear-context-confirm");
+    let (claude_unbound, _) = shell.wait(SETTLE, |d| {
+        d["session"].is_null()
+            && painted(d, "composer:input")
+            && controls(d)["permission"]["mode"] == json!("acceptEdits")
+    });
+    shell.fill("composer:input", "after clear claude");
+    shell.click("composer:send");
+    let (claude_restarted, d_claude_restarted) = shell.wait(SETTLE, |d| {
+        d["session"]["link"] == json!("attached")
+            && d["session"]["id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty() && id != claude_session_before)
+            && d["session"]["rows"].as_array().is_some_and(|rows| {
+                rows.iter().any(|r| {
+                    r["kind"] == "assistant"
+                        && r["text"]
+                            .as_str()
+                            .is_some_and(|t| t.contains("E2E_REPLY_1"))
+                })
+            })
+    });
+    let claude_session_after = d_claude_restarted["session"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let claude_after_mode = io
+        .handle()
+        .block_on(client.list_sessions(ws.clone()))
+        .ok()
+        .and_then(|rows| {
+            rows.into_iter()
+                .find(|r| r.id == claude_session_after && r.harness == Harness::Claude)
+        })
+        .and_then(|r| r.requested_permission_mode);
+    let claude_status_accept_edits =
+        controls(&d_claude_restarted)["permission"]["mode"] == json!("acceptEdits");
+    j.guard(
+        "Clear preserves mid-chat permission mode picks on relaunch for Antigravity and Claude",
+        agy_clear_clicked
+            && agy_confirmed
+            && agy_unbound
+            && agy_restarted
+            && agy_after_mode == Some(PermissionMode::Plan)
+            && agy_status_plan
+            && claude_tab_opened
+            && claude_started
+            && claude_perm_menu
+            && claude_accept_edits
+            && claude_clear_clicked
+            && claude_confirmed
+            && claude_unbound
+            && claude_restarted
+            && claude_after_mode == Some(PermissionMode::AcceptEdits)
+            && claude_status_accept_edits,
+        json!({
+            "antigravityAfterClearMode": agy_after_mode,
+            "antigravityStatusPlan": agy_status_plan,
+            "claudeAfterClearMode": claude_after_mode,
+            "claudeStatusAcceptEdits": claude_status_accept_edits,
+        }),
+    );
+
+    j.step("Goal sheet lists Antigravity for New session and switches budget unit to Tokens");
+    shell.fill("composer:input", "Keep tests green");
+    shell.click("composer:goal");
+    let (goal_ready, _) = shell.wait(SETTLE, |d| {
+        goal_view(d)["ready"] == json!(true) && painted(d, "goal-runin:new")
+    });
+    shell.click("goal-runin:new");
+    let (new_session_ready, d_goal_claude) = shell.wait(PAINT, |d| {
+        painted(d, "goal-harness:antigravity")
+            && goal_view(d)["runIn"]["mode"] == json!("new")
+            && goal_view(d)["runIn"]["harness"] == json!("claude")
+            && goal_view(d)["fields"]["unit"] == json!("usd")
+    });
+    shell.click("goal-harness:antigravity");
+    let (goal_agy, d_goal_agy) = shell.wait(PAINT, |d| {
+        goal_view(d)["runIn"]["harness"] == json!("antigravity")
+            && goal_view(d)["fields"]["unit"] == json!("tokens")
+            && painted(d, "goal-limit:budget")
+    });
+    j.guard(
+        "Goal sheet shows Antigravity harness option and switches budget limit to Tokens",
+        goal_ready && new_session_ready && goal_agy,
+        json!({
+            "beforeUnit": goal_view(&d_goal_claude)["fields"]["unit"],
+            "afterHarness": goal_view(&d_goal_agy)["runIn"]["harness"],
+            "afterUnit": goal_view(&d_goal_agy)["fields"]["unit"],
+            "budgetFieldPainted": painted(&d_goal_agy, "goal-limit:budget"),
+        }),
+    );
+
+    shell.quit();
+    drop(server);
+    j.finish();
+}

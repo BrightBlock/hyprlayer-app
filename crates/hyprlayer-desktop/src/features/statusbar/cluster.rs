@@ -14,6 +14,7 @@ use gpui::{
 use gpui_component::WindowExt as _;
 use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
+use hyprlayer_core::antigravity::AntigravityProbe;
 use hyprlayer_core::claude::ClaudeProbe;
 use hyprlayer_core::codex::CodexProbe;
 use hyprlayer_core::opencode::catalog::OpencodeCatalog;
@@ -27,7 +28,7 @@ use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::popover::{self, popover};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Tokens, tokens};
-use hyprlayer_ui::track::{tracked, tracked_with};
+use hyprlayer_ui::track::{tip as tracked_tip, tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
@@ -62,6 +63,7 @@ pub struct ControlsState {
     focus: Option<FocusHandle>,
     claude: Option<Entity<Query<(), ClaudeProbe>>>,
     codex: Option<Entity<Query<(), CodexProbe>>>,
+    antigravity: Option<Entity<Query<(), AntigravityProbe>>>,
     opencode: Option<Entity<Query<(), OpencodeCatalog>>>,
     /// The chat tab or terminal agent the open menu belongs to.
     owner: Option<String>,
@@ -698,6 +700,19 @@ impl SessionControls {
                 cx,
             ));
         }
+        let antigravity = self.services.connection.read(cx).antigravity_supported()
+            && (self.services.settings.read(cx).bootstrap.read(cx).last()).is_some_and(|b| {
+                (b.binaries.iter()).any(|b| {
+                    b.kind == BinaryKind::Antigravity && matches!(b.state, BinaryState::Ok)
+                })
+            });
+        if antigravity && self.controls.antigravity.is_none() {
+            self.controls.antigravity = Some(catalog::antigravity_probe(
+                &self.services.connection,
+                &self.services.io,
+                cx,
+            ));
+        }
         let opencode = self
             .services
             .app_settings(cx)
@@ -729,6 +744,9 @@ impl SessionControls {
         let codex = (self.controls.codex.as_ref())
             .and_then(|q| q.read(cx).last())
             .map_or(&[][..], |p| p.models.as_slice());
+        let antigravity = (self.controls.antigravity.as_ref())
+            .and_then(|q| q.read(cx).last())
+            .map_or(&[][..], |p| p.models.as_slice());
         let opencode = (self.controls.opencode.as_ref())
             .and_then(|q| q.read(cx).last())
             .map_or(&[][..], |c| c.providers.as_slice());
@@ -747,8 +765,10 @@ impl SessionControls {
             settings: settings.as_ref(),
             claude: &claude,
             codex,
+            antigravity,
             opencode,
             binaries: bootstrap.map_or(&[][..], |b| b.binaries.as_slice()),
+            antigravity_supported: self.services.connection.read(cx).antigravity_supported(),
         };
         f(t.picks(), facts, sources)
     }
@@ -840,6 +860,7 @@ impl SessionControls {
         let probes = [
             ("claude", self.controls.claude.is_some()),
             ("codex", self.controls.codex.is_some()),
+            ("antigravity", self.controls.antigravity.is_some()),
             ("opencode", self.controls.opencode.is_some()),
         ];
         dump["probes"] = json!(
@@ -1133,19 +1154,50 @@ impl SessionControls {
 
     fn context_meter(&self, usage: ContextUse, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
-        let percent = usage.percent();
+        if let ContextUse::Tokens(tokens) = usage {
+            let amount = crate::format::format_tokens(tokens);
+            return tracked(
+                "status:ctx",
+                div()
+                    .id("status:ctx")
+                    .relative()
+                    .h(zpx(24.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(6.))
+                    .px(zpx(4.))
+                    .tooltip(tracked_tip(format!("Context {amount} tokens")))
+                    .child(div().typed(Type::UiSm).text_color(t.ink_4).child("ctx"))
+                    .child(div().typed(Type::UiSm).text_color(t.ink_dim).child(amount)),
+            )
+            .into_any_element();
+        }
+        let Some(percent) = usage.percent() else {
+            return div().into_any_element();
+        };
         let (fill, ..) = meter_colors(percent, t);
-        let tokens_label = format!(
-            "{} / {}",
-            crate::format::format_tokens(usage.tokens),
-            crate::format::format_tokens(usage.window)
-        );
+        let Some(detail) = usage.detail() else {
+            return tracked(
+                "status:ctx",
+                div()
+                    .id("status:ctx")
+                    .h(zpx(24.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .px(zpx(4.))
+                    .tooltip(tracked_tip(format!("Context {percent}%")))
+                    .child(usage_meter("ctx", percent, t)),
+            )
+            .into_any_element();
+        };
         let trigger = tracked(
             "status:ctx",
             bar_button("status:ctx", true, t.panel_2)
                 .px(zpx(4.))
                 .when(self.controls.open != Some(Menu::Context), |el| {
-                    el.tooltip(tip(format!("Context {tokens_label}")))
+                    el.tooltip(tracked_tip(format!("Context {}", detail.tokens)))
                 })
                 .child(usage_meter("ctx", percent, t)),
         );
@@ -1153,7 +1205,6 @@ impl SessionControls {
         if self.controls.open != Some(Menu::Context) {
             return pop.into_any_element();
         }
-        let used = usage.used();
         let line = move |label: &'static str, value: String| {
             div()
                 .flex()
@@ -1184,7 +1235,7 @@ impl SessionControls {
                                 div()
                                     .typed(Type::Meta)
                                     .text_color(t.ink_dim)
-                                    .child(tokens_label.clone()),
+                                    .child(detail.tokens.clone()),
                             ),
                     )
                     .child(
@@ -1194,7 +1245,13 @@ impl SessionControls {
                             .rounded_full()
                             .overflow_hidden()
                             .bg(t.edge)
-                            .child(div().h_full().w(relative(used)).rounded_full().bg(fill)),
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(detail.share))
+                                    .rounded_full()
+                                    .bg(fill),
+                            ),
                     )
                     .child(
                         div()
@@ -1203,8 +1260,8 @@ impl SessionControls {
                             .flex_col()
                             .gap(zpx(4.))
                             .typed(Type::Ui)
-                            .child(line("Used", format!("{:.1}%", used * 100.)))
-                            .child(line("Free space", format!("{:.1}%", (1. - used) * 100.))),
+                            .child(line("Used", detail.used.clone()))
+                            .child(line("Free space", detail.free.clone())),
                     ),
             )
         })

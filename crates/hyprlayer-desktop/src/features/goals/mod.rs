@@ -142,6 +142,7 @@ pub fn default_effort(settings: Option<&AppSettings>, harness: Harness) -> Optio
     let effort = match harness {
         Harness::Claude => &providers.claude.default_effort,
         Harness::Codex => &providers.codex.default_effort,
+        Harness::Antigravity => &providers.antigravity.default_effort,
         Harness::Opencode => return None,
     };
     effort.clone().filter(|e| !e.is_empty())
@@ -154,7 +155,18 @@ pub fn claude_flag(key: &str) -> Option<String> {
     providers.default_model(Harness::Claude)
 }
 
-pub const HARNESSES: [Harness; 3] = [Harness::Claude, Harness::Codex, Harness::Opencode];
+pub fn harnesses(antigravity_supported: bool) -> Vec<Harness> {
+    if antigravity_supported {
+        vec![
+            Harness::Claude,
+            Harness::Codex,
+            Harness::Antigravity,
+            Harness::Opencode,
+        ]
+    } else {
+        vec![Harness::Claude, Harness::Codex, Harness::Opencode]
+    }
+}
 
 pub use crate::format::harness_short_name as harness_label;
 

@@ -148,6 +148,14 @@ fn turn(n: u32, params: &Value) {
         } }),
     );
     notify(
+        "thread/tokenUsage/updated",
+        json!({ "tokenUsage": {
+            "total": { "inputTokens": 40_067, "cachedInputTokens": 17_061, "outputTokens": 632, "reasoningOutputTokens": 22, "totalTokens": 40_699 },
+            "last": { "inputTokens": 23_003, "cachedInputTokens": 17_061, "outputTokens": 627, "reasoningOutputTokens": 22, "totalTokens": 23_630 },
+            "modelContextWindow": 258_400,
+        } }),
+    );
+    notify(
         "turn/completed",
         json!({ "turn": { "id": turn, "status": "completed" } }),
     );

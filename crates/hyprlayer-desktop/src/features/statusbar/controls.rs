@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use hyprlayer_client::session::transcript::is_terminal;
+use hyprlayer_core::antigravity::{AgyPosture, AntigravityModel};
 use hyprlayer_core::codex::CodexModel;
 use hyprlayer_core::models::Session as Row;
 use hyprlayer_core::opencode::catalog::CatalogProvider;
@@ -15,9 +16,9 @@ use hyprlayer_core::{Harness, PermissionMode, SessionState, Stage};
 use hyprlayer_ui::brand::Brand;
 
 use crate::catalog::{
-    ModelOption, ULTRACODE, claude_model_key, codex_efforts, effective_effort, efforts_for,
-    model_display_name, model_option, resolve_codex_effort, resume_flag, supports_ultracode,
-    visible_models,
+    ModelOption, ULTRACODE, antigravity_efforts, claude_model_key, codex_efforts, effective_effort,
+    efforts_for, model_display_name, model_option, resolve_antigravity_effort,
+    resolve_codex_effort, resume_flag, supports_ultracode, visible_models,
 };
 use crate::features::goals::{Launch, PERMISSIONS, permission_label, stage_permission};
 use crate::features::session::store::{SessionEntry, is_busy};
@@ -47,9 +48,11 @@ pub struct Sources<'a> {
     pub settings: Option<&'a AppSettings>,
     pub claude: &'a [ModelOption],
     pub codex: &'a [CodexModel],
+    pub antigravity: &'a [AntigravityModel],
     pub opencode: &'a [CatalogProvider],
     /// The bootstrap's binaries; empty before it is read.
     pub binaries: &'a [BinaryStatus],
+    pub antigravity_supported: bool,
 }
 
 /// What an empty group says: its binary is missing, or it is there and reports no models. An
@@ -104,6 +107,7 @@ fn provider(harness: Harness, opencode_model: Option<&str>) -> Option<String> {
             .filter(|p| !p.is_empty())
             .map(str::to_string),
         Harness::Codex => Some("codex".into()),
+        Harness::Antigravity => Some("antigravity".into()),
         Harness::Claude => Some("claude".into()),
     }
 }
@@ -142,12 +146,15 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
         .or_else(|| providers.and_then(|p| p.claude.default_effort.clone()));
     let effort = effective_effort(claude_effort.as_deref(), &model);
     let plan_default = providers.is_some_and(|p| p.claude.default_plan_mode);
-    let requested = picks.permission.or(match (started, facts.entry) {
+    let requested = match (started, facts.entry) {
         (true, entry) => entry
             .and_then(|e| e.permission_mode)
-            .or_else(|| facts.row.and_then(|r| r.requested_permission_mode)),
-        (false, _) => plan_default.then_some(PermissionMode::Plan),
-    });
+            .or_else(|| facts.row.and_then(|r| r.requested_permission_mode))
+            .or(picks.permission),
+        (false, _) => picks
+            .permission
+            .or_else(|| plan_default.then_some(PermissionMode::Plan)),
+    };
     let mode = requested
         .or_else(|| facts.row.and_then(|r| r.permission_mode))
         .unwrap_or_else(|| stage_permission(facts.row.map_or(facts.stage, |r| r.stage)));
@@ -158,6 +165,11 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
     }
     .or(facts.lead_harness)
     .unwrap_or_else(|| default_harness(settings));
+    let harness = if !sources.antigravity_supported && !started && harness == Harness::Antigravity {
+        Harness::Claude
+    } else {
+        harness
+    };
 
     let oc_selected: &[String] = providers.map_or(&[], |p| &p.opencode.selected_models);
     let ollama: Vec<String> = providers
@@ -234,6 +246,43 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
         codex_supported,
     );
 
+    let antigravity_selected: &[String] = providers.map_or(&[], |p| &p.antigravity.selected_models);
+    let antigravity_models: Vec<String> = if antigravity_selected.is_empty() {
+        sources.antigravity.iter().map(|m| m.id.clone()).collect()
+    } else {
+        antigravity_selected.to_vec()
+    };
+    let antigravity_model = picks
+        .antigravity_model
+        .clone()
+        .or_else(|| row_for(Harness::Antigravity).and_then(|r| r.model.clone()))
+        .or_else(|| {
+            providers
+                .and_then(|p| p.antigravity.default_model.clone())
+                .filter(|m| !m.is_empty())
+        })
+        .or_else(|| antigravity_models.first().cloned());
+    let antigravity_label = |id: &str| {
+        sources
+            .antigravity
+            .iter()
+            .find(|m| m.id == id)
+            .map_or_else(|| id.to_string(), |m| m.display_name.clone())
+    };
+    let antigravity_supported_efforts: &[String] = sources
+        .antigravity
+        .iter()
+        .find(|m| Some(&m.id) == antigravity_model.as_ref())
+        .map_or(&[], |m| &m.supported_efforts);
+    let antigravity_effort = resolve_antigravity_effort(
+        picks
+            .antigravity_effort
+            .as_deref()
+            .or_else(|| row_for(Harness::Antigravity).and_then(|r| r.effort.as_deref()))
+            .or_else(|| providers.and_then(|p| p.antigravity.default_effort.as_deref())),
+        antigravity_supported_efforts,
+    );
+
     let locked = (started && !never_launched)
         .then(|| provider(harness, oc_model.as_deref()))
         .flatten();
@@ -307,6 +356,25 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
                 note => note,
             },
         }),
+        sources.antigravity_supported.then(|| Group {
+            key: "antigravity",
+            label: "Antigravity",
+            brand: Brand::Antigravity,
+            items: (antigravity_models.iter())
+                .map(|id| {
+                    let row = Item {
+                        brand: Some(Brand::Antigravity),
+                        ..Item::new(format!("antigravity:{id}"), antigravity_label(id))
+                    };
+                    lock(row, Some("antigravity".into()))
+                })
+                .collect(),
+            more: Vec::new(),
+            empty: match empty_note(BinaryKind::Antigravity, sources.binaries) {
+                NO_MODELS if antigravity_selected.is_empty() => NONE_LISTED,
+                note => note,
+            },
+        }),
         Some(Group {
             key: "opencode",
             label: "OpenCode",
@@ -358,6 +426,14 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
                 .as_ref()
                 .map_or_else(String::new, |m| format!("codex:{m}")),
         },
+        Harness::Antigravity => Choice {
+            label: antigravity_model
+                .as_deref()
+                .map_or_else(|| "Select a model".into(), antigravity_label),
+            active: antigravity_model
+                .as_ref()
+                .map_or_else(String::new, |m| format!("antigravity:{m}")),
+        },
         // The live catalog labels its default model "Default"; name the model it resolves to.
         Harness::Claude => Choice {
             label: (model.resolved_model.as_deref())
@@ -374,6 +450,20 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
                 active: codex_effort.key.clone(),
             },
             codex_efforts(codex_supported)
+                .into_iter()
+                .map(Item::tier)
+                .collect(),
+        )),
+        Harness::Antigravity if !antigravity_supported_efforts.is_empty() => Some((
+            Choice {
+                label: antigravity_effort
+                    .as_ref()
+                    .map_or_else(|| "Default".into(), |e| e.label.clone()),
+                active: antigravity_effort
+                    .as_ref()
+                    .map_or_else(String::new, |e| e.key.clone()),
+            },
+            antigravity_efforts(antigravity_supported_efforts)
                 .into_iter()
                 .map(Item::tier)
                 .collect(),
@@ -407,12 +497,7 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
         harness: Some(harness),
         interactive: !entry.is_some_and(session_ended) || failed_start,
         context: entry.and_then(|e| {
-            let window = e.view.context_window.filter(|w| *w > 0)?;
-            Some(ContextUse {
-                tokens: e.view.context_tokens?,
-                window,
-                reported: None,
-            })
+            ContextUse::of_chat(harness, e.view.context_tokens?, e.view.context_window)
         }),
         permission: (harness != Harness::Opencode).then_some(Permission {
             mode,
@@ -429,10 +514,12 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
         model: match harness {
             Harness::Opencode => oc_model,
             Harness::Codex => codex_model,
+            Harness::Antigravity => antigravity_model,
             Harness::Claude => model.flag.clone(),
         },
         effort: match harness {
             Harness::Codex => Some(codex_effort.key),
+            Harness::Antigravity => antigravity_effort.map(|e| e.key),
             Harness::Opencode => None,
             Harness::Claude => effort.map(|e| e.key),
         },
@@ -494,7 +581,16 @@ impl Resolved {
         let harness = self.controls.harness.unwrap_or_default();
         match pick {
             Pick::Permission(mode) => {
-                let in_place = harness == Harness::Claude;
+                let in_place = match harness {
+                    Harness::Claude => true,
+                    Harness::Antigravity => {
+                        let stage = facts.row.map_or(facts.stage, |r| r.stage);
+                        let current = self.controls.permission.map_or(mode, |p| p.mode);
+                        !AgyPosture::for_stage(stage, current)
+                            .needs_relaunch(AgyPosture::for_stage(stage, mode))
+                    }
+                    _ => false,
+                };
                 let changes = facts.entry.and_then(|e| e.permission_mode) != Some(mode);
                 Some(Plan {
                     confirm: (busy && !in_place && changes).then(|| Confirm {
@@ -518,6 +614,14 @@ impl Resolved {
                     confirm: None,
                     picks: Picks {
                         codex_effort: Some(key.clone()),
+                        ..picks.clone()
+                    },
+                    op: started.then_some(Op::Effort(Some(key))),
+                }),
+                Harness::Antigravity => Some(Plan {
+                    confirm: None,
+                    picks: Picks {
+                        antigravity_effort: Some(key.clone()),
                         ..picks.clone()
                     },
                     op: started.then_some(Op::Effort(Some(key))),
@@ -556,6 +660,14 @@ impl Resolved {
                                 opencode_model: Some(id.into()),
                                 ..picks
                             },
+                        },
+                        op: started.then(|| Op::Model(id.into())),
+                    }),
+                    Harness::Antigravity => Some(Plan {
+                        confirm: None,
+                        picks: Picks {
+                            antigravity_model: Some(id.into()),
+                            ..picks
                         },
                         op: started.then(|| Op::Model(id.into())),
                     }),

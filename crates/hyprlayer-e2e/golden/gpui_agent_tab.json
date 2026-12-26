@@ -573,6 +573,25 @@
       "guards": [
         {
           "evidence": {
+            "context": {
+              "detail": null,
+              "percent": 90
+            },
+            "opened": false,
+            "tips": [
+              "Context 90%"
+            ]
+          },
+          "guard": "claude's meter reads its own 90%, with that alone in its tooltip, and a click opens nothing",
+          "ok": true
+        }
+      ],
+      "step": "a claude terminal shows only the percent claude reported"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "effort": false,
             "model": true,
             "picked": true,
@@ -583,6 +602,49 @@
         }
       ],
       "step": "a model pick claude can't confirm relaunches on it, dropping an effort the model doesn't offer"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "context": {
+              "detail": {
+                "free": "93.8%",
+                "share": 6.2,
+                "tokens": "16.0k / 258.4k",
+                "used": "6.2%"
+              },
+              "percent": 6
+            },
+            "opened": true,
+            "tips": [
+              "Context 16.0k / 258.4k"
+            ]
+          },
+          "guard": "16042 of 258400, which codex calls 2%, reads 6% on the meter, and 6.2% used, 93.8% free and a 6.2% bar in the pop-up",
+          "ok": true
+        }
+      ],
+      "step": "a codex terminal shows the exact share of its token pair"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "context": {
+              "detail": null,
+              "percent": 90
+            },
+            "opened": false,
+            "tips": [
+              "Context 90%"
+            ]
+          },
+          "guard": "its meter's tooltip is the percent alone, and a click opens nothing",
+          "ok": true
+        }
+      ],
+      "step": "an Antigravity agent shows only the percent it reported"
     }
   ]
 }

@@ -6,13 +6,17 @@ use std::collections::HashMap;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_core::terminal::engines::harness_of;
-use hyprlayer_models::{PtyAgent, PtyAgentState, TaskProgress};
+use hyprlayer_core::tool_actions::{Call, Naming, classify_terminal};
+use hyprlayer_models::{ActionCount, PtyAgent, PtyAgentState, TaskProgress};
 
 use super::Live;
 use crate::features::agents::model::model_display_name;
 use crate::features::dashboard::fleet::{Activity, pty_activity, registry_activity};
+use crate::features::session::subagents::{Ask, pty_ask, state_ask};
+use crate::features::session::tools::explore_label;
 use crate::features::terminal::engine_label;
 use crate::format::{harness_brand, harness_short_name};
+use crate::status_controls::ContextUse;
 use hyprlayer_ui::brand::Brand;
 
 #[derive(Clone, Copy, Debug)]
@@ -89,8 +93,19 @@ pub(super) struct TableRow {
 }
 
 impl TableRow {
+    pub(super) fn now(&self) -> Option<String> {
+        let agent = self.agent.as_ref();
+        let summary = || agent.and_then(|a| a.summary.as_deref());
+        let ask = || agent.and_then(|a| a.ask.as_deref());
+        let now = match self.state {
+            RowState::NeedsYou => self.question.as_deref().or_else(ask).or_else(summary),
+            _ => summary(),
+        };
+        now.map(|now| now.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
+
     /// The open question while it waits on you, else the running tool.
-    pub(super) fn now(&self) -> Option<&str> {
+    pub(super) fn now_detail(&self) -> Option<&str> {
         let tool = || self.agent.as_ref().and_then(|a| a.activity.as_deref());
         match self.state {
             RowState::NeedsYou => self.question.as_deref().or_else(tool),
@@ -203,28 +218,6 @@ fn agents_in(inputs: &Inputs<'_>, ws: &Ws<'_>) -> Vec<TableRow> {
         .collect()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ContextUse {
-    pub(super) tokens: u32,
-    pub(super) window: u32,
-    pub(super) percent: u32,
-}
-
-impl ContextUse {
-    /// The CLI's own percent when it gave one, else the share of the window, rounded.
-    fn new(tokens: u32, window: u32, reported: Option<u32>) -> Self {
-        let share = || {
-            let (tokens, window) = (u64::from(tokens), u64::from(window.max(1)));
-            ((tokens * 100 + window / 2) / window) as u32
-        };
-        Self {
-            tokens,
-            window,
-            percent: reported.unwrap_or_else(share),
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct RowAgent {
     /// What the agent named its work: its first prompt's title.
@@ -235,28 +228,54 @@ pub(super) struct RowAgent {
     pub(super) model: Option<String>,
     /// `Tool target` while a turn runs.
     pub(super) activity: Option<String>,
+    pub(super) summary: Option<String>,
+    pub(super) ask: Option<String>,
     /// Epoch ms; `None` between turns.
     pub(super) turn_started_at: Option<f64>,
     pub(super) tasks: Option<TaskProgress>,
     pub(super) context: Option<ContextUse>,
 }
 
+fn action_summary(activity: Option<&str>, actions: Option<&[ActionCount]>) -> Option<String> {
+    // WHY: a server from before the counts sends the `Tool target` string alone.
+    let named = || {
+        let name = activity?.split_whitespace().next()?;
+        match classify_terminal(name, None, Naming::default()) {
+            Call::Action(action) => Some(vec![action]),
+            Call::Hidden | Call::Ask => None,
+        }
+    };
+    actions
+        .map(<[ActionCount]>::to_vec)
+        .or_else(named)
+        .filter(|actions| !actions.is_empty())
+        .map(|actions| explore_label(&actions, true))
+}
+
+fn engine_brand(engine_id: &str) -> Option<Brand> {
+    harness_of(engine_id)
+        .map(|h| h.as_str())
+        .or_else(|| (engine_id == "antigravity").then_some(engine_id))
+        .map(harness_brand)
+}
+
 impl RowAgent {
     pub(super) fn of(source: Source<'_>, settings: Option<&AppSettings>) -> Self {
         match source {
             Source::Pty(agent) => Self {
+                summary: (agent.turn_started_at).and_then(|_| {
+                    action_summary(agent.activity.as_deref(), agent.actions.as_deref())
+                }),
+                ask: pty_ask(agent.state).as_ref().map(Ask::line),
                 title: agent.title.clone(),
                 harness: engine_label(&agent.engine_id, settings),
-                brand: harness_of(&agent.engine_id).map(|h| harness_brand(h.as_str())),
+                brand: engine_brand(&agent.engine_id),
                 model: agent.status.model.clone(),
                 activity: (agent.activity.clone()).filter(|_| agent.turn_started_at.is_some()),
                 turn_started_at: agent.turn_started_at,
                 tasks: agent.tasks.clone(),
-                context: agent
-                    .status
-                    .context
-                    .as_ref()
-                    .map(|c| ContextUse::new(c.tokens, c.window, c.percent)),
+                context: (agent.status.context.as_ref())
+                    .and_then(|c| ContextUse::of_terminal(&agent.engine_id, c)),
             },
             Source::Session(active) => {
                 let session = &active.session;
@@ -268,12 +287,14 @@ impl RowAgent {
                     brand: Some(harness_brand(session.harness.as_str())),
                     model: model_display_name(model).or_else(|| model.map(str::to_string)),
                     activity: glance.and_then(|g| g.activity.clone()),
+                    summary: glance
+                        .and_then(|g| action_summary(g.activity.as_deref(), g.actions.as_deref())),
+                    ask: state_ask(session.state).as_ref().map(Ask::line),
                     turn_started_at: glance.and_then(|g| g.turn_started_at),
                     tasks: glance.and_then(|g| g.tasks.clone()),
-                    context: glance.and_then(|g| g.context).and_then(|c| {
-                        let window = c.window.filter(|w| *w > 0)?;
-                        Some(ContextUse::new(c.tokens, window, None))
-                    }),
+                    context: glance
+                        .and_then(|g| g.context)
+                        .and_then(|c| ContextUse::of_chat(session.harness, c.tokens, c.window)),
                 }
             }
         }

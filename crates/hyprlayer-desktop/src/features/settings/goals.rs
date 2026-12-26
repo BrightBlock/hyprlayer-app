@@ -40,7 +40,7 @@ impl Limit {
         match self {
             Self::Iterations => "Iterations",
             Self::Budget => "Budget ($)",
-            Self::Tokens => "Tokens (Codex)",
+            Self::Tokens => "Tokens (Codex, Antigravity)",
             Self::Minutes => "Active minutes",
         }
     }
@@ -196,6 +196,7 @@ impl Goals {
             self.catalog.read(cx).last(),
             settings,
             settings.goals.evaluator_model.as_deref(),
+            self.ctx.connection.read(cx).antigravity_supported(),
         )
     }
 }

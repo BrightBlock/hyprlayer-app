@@ -1,0 +1,856 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use hyprlayer_models::agent::{PermissionMode, Stage};
+use hyprlayer_models::session::{ClientRef, ExitOutcome, QuestionAnswers, SessionEvent};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::{broadcast, mpsc, oneshot};
+
+use super::guard::{AgyGuardPolicy, AgyPosture};
+use super::protocol::{Incoming, RpcError, Translator, TranslatorConfig, decode_line};
+use crate::agent::{AskReply, AskTaken, KillFlag, UsageSoFar};
+use crate::error::{CoreError, Result};
+
+const STDERR_RING_LINES: usize = 200;
+const EVENT_CHANNEL_CAP: usize = 1024;
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(45);
+
+type TitleCallback = Arc<dyn Fn(String) + Send + Sync>;
+type PendingReplies =
+    Arc<StdMutex<HashMap<u64, oneshot::Sender<std::result::Result<Value, RpcError>>>>>;
+
+pub struct SpawnConfig {
+    pub agy_bin: PathBuf,
+    pub cwd: PathBuf,
+    pub stage: Stage,
+    pub permission_mode: PermissionMode,
+    pub posture: AgyPosture,
+    pub policy: AgyGuardPolicy,
+    pub prior_thread_tokens: u64,
+    pub add_dirs: Vec<PathBuf>,
+    pub mcp_servers: Vec<Value>,
+    pub resume: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub append_system_prompt: Option<String>,
+    pub env: Vec<(String, String)>,
+    pub launch_dir: Option<PathBuf>,
+    pub on_title: Option<TitleCallback>,
+}
+
+pub struct AgyDriver {
+    session_id: String,
+    stdin_tx: mpsc::UnboundedSender<String>,
+    events: broadcast::Sender<SessionEvent>,
+    stderr_ring: Arc<StdMutex<Vec<String>>>,
+    kill_flag: Arc<KillFlag>,
+    pending: PendingReplies,
+    state: Arc<StdMutex<Translator>>,
+    killer: Killer,
+}
+
+impl AgyDriver {
+    pub async fn spawn(config: SpawnConfig) -> Result<(Self, broadcast::Receiver<SessionEvent>)> {
+        let mut cmd = Command::new(&config.agy_bin);
+        crate::process::appimage::scrub_tokio(&mut cmd);
+        cmd.arg("acp");
+        if config.posture.bypass {
+            cmd.arg("--dangerously-skip-permissions");
+        }
+        for dir in &config.add_dirs {
+            cmd.arg("--add-dir").arg(dir);
+        }
+        cmd.current_dir(&config.cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        for (k, v) in &config.env {
+            cmd.env(k, v);
+        }
+
+        #[cfg(unix)]
+        cmd.process_group(0);
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = match crate::process::spawn_supervised(&mut cmd) {
+            Ok(child) => child,
+            Err(e) => {
+                if let Some(dir) = &config.launch_dir {
+                    remove_launch_dir(dir);
+                }
+                return Err(if e.kind() == std::io::ErrorKind::NotFound {
+                    CoreError::BinaryMissing { name: "agy".into() }
+                } else {
+                    CoreError::Io(e)
+                });
+            }
+        };
+
+        let pid = child.id();
+        let stdin = child.take_stdin().expect("stdin piped");
+        let stdout = child.take_stdout().expect("stdout piped");
+        let stderr = child.take_stderr().expect("stderr piped");
+
+        let (events_tx, _) = broadcast::channel(EVENT_CHANNEL_CAP);
+        let primary_rx = events_tx.subscribe();
+        let (stdin_tx, stdin_rx) = mpsc::unbounded_channel::<String>();
+        let stderr_ring = Arc::new(StdMutex::new(Vec::<String>::new()));
+        let kill_flag = Arc::new(KillFlag::default());
+        let pending = Arc::new(StdMutex::new(HashMap::new()));
+        let state = Arc::new(StdMutex::new(Translator::new(TranslatorConfig {
+            policy: config.policy.clone(),
+            posture: config.posture,
+            permission_mode: config.permission_mode,
+            stage: config.stage,
+            cwd: config.cwd.clone(),
+            model: config.model.clone(),
+            effort: config.effort.clone(),
+            prior_thread_tokens: config.prior_thread_tokens,
+        })));
+
+        tokio::spawn(write_loop(stdin, stdin_rx));
+        tokio::spawn(stderr_loop(stderr, stderr_ring.clone()));
+        tokio::spawn(read_and_wait(
+            child,
+            stdout,
+            events_tx.clone(),
+            stderr_ring.clone(),
+            kill_flag.clone(),
+            pending.clone(),
+            state.clone(),
+            stdin_tx.downgrade(),
+            config.launch_dir.clone(),
+            config.on_title.clone(),
+        ));
+
+        let driver = Self {
+            session_id: String::new(),
+            stdin_tx,
+            events: events_tx,
+            stderr_ring,
+            kill_flag,
+            pending,
+            state,
+            killer: Killer { pid },
+        };
+
+        let (session_id, model) = match driver.handshake(&config).await {
+            Ok(started) => started,
+            Err(e) => {
+                driver.kill();
+                return Err(e);
+            }
+        };
+
+        let driver = Self {
+            session_id,
+            ..driver
+        };
+
+        let mcp_servers = (!config.mcp_servers.is_empty()).then(|| {
+            config
+                .mcp_servers
+                .iter()
+                .filter_map(|s| s.get("name").and_then(Value::as_str).map(str::to_string))
+                .collect()
+        });
+        let _ = driver.events.send(SessionEvent::Init {
+            provider_session_id: driver.session_id.clone(),
+            model,
+            mcp_servers,
+        });
+
+        Ok((driver, primary_rx))
+    }
+
+    async fn handshake(&self, config: &SpawnConfig) -> Result<(String, Option<String>)> {
+        self.request("initialize", initialize_params()).await?;
+
+        let (method, params, resuming) = match &config.resume {
+            Some(session_id) => (
+                "session/load",
+                json!({
+                    "sessionId": session_id,
+                    "cwd": config.cwd.to_string_lossy(),
+                    "mcpServers": config.mcp_servers,
+                }),
+                true,
+            ),
+            None => {
+                let mut params = json!({
+                    "cwd": config.cwd.to_string_lossy(),
+                    "mcpServers": config.mcp_servers,
+                });
+                if let Some(append) = &config.append_system_prompt {
+                    params["_meta"] = json!({
+                        "antigravity": {
+                            "systemPrompt": { "append": append }
+                        }
+                    });
+                }
+                ("session/new", params, false)
+            }
+        };
+
+        let init_id = {
+            let mut state = lock(&self.state);
+            let id = state.alloc_rpc_id();
+            state.init_rpc_id = Some(id);
+            if resuming {
+                state.replaying = true;
+                state.load_rpc_id = Some(id);
+            }
+            id
+        };
+        let result = self.request_with_id(init_id, method, params).await?;
+        let session_id = result
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| config.resume.clone())
+            .ok_or_else(|| CoreError::OutputParse {
+                program: "antigravity".into(),
+                detail: format!("{method} returned no sessionId"),
+            })?;
+
+        lock(&self.state).session_id = session_id.clone();
+
+        let mut active_model = current_config_value(&result, "model")
+            .or_else(|| {
+                result
+                    .pointer("/models/currentModelId")
+                    .and_then(Value::as_str)
+                    .map(strip_effort_suffix)
+                    .map(str::to_string)
+            })
+            .or_else(|| config.model.clone());
+
+        if !config.posture.bypass {
+            self.request(
+                "session/set_mode",
+                json!({
+                    "sessionId": session_id,
+                    "modeId": config.posture.acp_mode,
+                }),
+            )
+            .await?;
+        }
+
+        if let Some(model) = config.model.as_deref().filter(|m| !m.is_empty()) {
+            let is_variant = lock(&self.state).is_variant_model(model);
+            let applied = if is_variant {
+                self.request(
+                    "session/set_model",
+                    json!({ "sessionId": session_id, "modelId": model }),
+                )
+                .await
+            } else {
+                self.request(
+                    "session/set_config_option",
+                    json!({
+                        "sessionId": session_id,
+                        "configId": "model",
+                        "value": model,
+                    }),
+                )
+                .await
+            };
+            match applied {
+                Ok(_) => active_model = Some(strip_effort_suffix(model).to_string()),
+                Err(e) => tracing::warn!(
+                    "antigravity session {session_id}: could not apply model {model}: {e}"
+                ),
+            }
+        }
+
+        if let Some(effort) = config.effort.as_deref().filter(|e| !e.is_empty())
+            && let Err(e) = self
+                .request(
+                    "session/set_config_option",
+                    json!({
+                        "sessionId": session_id,
+                        "configId": "thought_level",
+                        "value": effort,
+                    }),
+                )
+                .await
+        {
+            tracing::warn!(
+                "antigravity session {session_id}: could not apply effort {effort}: {e}"
+            );
+        }
+
+        lock(&self.state).initialized = true;
+        Ok((session_id, active_model))
+    }
+
+    pub fn provider_session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<SessionEvent> {
+        self.events.subscribe()
+    }
+
+    pub fn send_user_turn(
+        &self,
+        text: &str,
+        stage: Option<&str>,
+        prompt_name: Option<&str>,
+        client_message_id: Option<&str>,
+    ) -> Result<()> {
+        let echo = SessionEvent::UserMessage {
+            text: text.to_string(),
+            stage: stage.map(str::to_string),
+            prompt_name: prompt_name.map(str::to_string),
+            client_message_id: client_message_id.map(str::to_string),
+            author: None,
+            attachments: Vec::new(),
+        };
+        let mut state = lock(&self.state);
+        let stdin_open = !self.stdin_tx.is_closed();
+        let out = state
+            .enqueue_user_turn(text.to_string(), echo, stdin_open)
+            .map_err(|reason| match reason {
+                "ended" => CoreError::SessionNotFound {
+                    session_id: self.session_id.clone(),
+                },
+                _ => stdin_closed(),
+            })?;
+        for reply in out.replies {
+            if let Err(e) = self.write(reply) {
+                state.active_prompts.pop_back();
+                return Err(e);
+            }
+        }
+        for event in out.events {
+            let _ = self.events.send(event);
+        }
+        Ok(())
+    }
+
+    pub fn set_model(&self, model: Option<String>) {
+        let mut state = lock(&self.state);
+        state.model = model.clone();
+        if state.ended || self.stdin_tx.is_closed() {
+            return;
+        }
+        let Some(model) = model.filter(|m| !m.is_empty()) else {
+            return;
+        };
+        if state.is_variant_model(&model) {
+            let id = state.alloc_rpc_id();
+            let _ = self.write(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "session/set_model",
+                "params": {
+                    "sessionId": self.session_id,
+                    "modelId": model,
+                },
+            }));
+        } else {
+            let id = state.alloc_rpc_id();
+            let _ = self.write(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "session/set_config_option",
+                "params": {
+                    "sessionId": self.session_id,
+                    "configId": "model",
+                    "value": model,
+                },
+            }));
+            if let Some(effort) = state.effort.clone().filter(|e| !e.is_empty()) {
+                let effort_id = state.alloc_rpc_id();
+                let _ = self.write(json!({
+                    "jsonrpc": "2.0",
+                    "id": effort_id,
+                    "method": "session/set_config_option",
+                    "params": {
+                        "sessionId": self.session_id,
+                        "configId": "thought_level",
+                        "value": effort,
+                    },
+                }));
+            }
+        }
+    }
+
+    pub fn set_effort(&self, effort: Option<String>) {
+        let mut state = lock(&self.state);
+        state.effort = effort.clone();
+        if state.ended || self.stdin_tx.is_closed() {
+            return;
+        }
+        let Some(effort) = effort.filter(|e| !e.is_empty()) else {
+            return;
+        };
+        let id = state.alloc_rpc_id();
+        let _ = self.write(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "session/set_config_option",
+            "params": {
+                "sessionId": self.session_id,
+                "configId": "thought_level",
+                "value": effort,
+            },
+        }));
+    }
+
+    pub fn set_permission_mode(&self, mode: PermissionMode) -> Result<()> {
+        let mut state = lock(&self.state);
+        if state.ended {
+            return Err(CoreError::SessionNotFound {
+                session_id: self.session_id.clone(),
+            });
+        }
+        let next = AgyPosture::for_stage(state.stage, mode);
+        if state.posture.needs_relaunch(next) {
+            return Err(CoreError::OutputParse {
+                program: "antigravity".into(),
+                detail: "changing this permission mode requires restarting Antigravity".into(),
+            });
+        }
+        if self.stdin_tx.is_closed() {
+            return Err(stdin_closed());
+        }
+        let id = state.alloc_rpc_id();
+        self.write(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "session/set_mode",
+            "params": {
+                "sessionId": self.session_id,
+                "modeId": next.acp_mode,
+            },
+        }))?;
+        let prev = (state.posture, state.requested_mode);
+        state.pending_mode_changes.insert(id, prev);
+        state.posture = next;
+        state.requested_mode = mode;
+        Ok(())
+    }
+
+    pub fn respond_permission(
+        &self,
+        request_id: &str,
+        allow: bool,
+        message: Option<&str>,
+    ) -> Result<()> {
+        let mut state = lock(&self.state);
+        let stdin_open = !self.stdin_tx.is_closed();
+        let Some(out) = state.respond_permission(request_id, allow, message, None, stdin_open)
+        else {
+            return Ok(());
+        };
+        for event in out.events {
+            let _ = self.events.send(event);
+        }
+        for reply in out.replies {
+            self.write(reply)?;
+        }
+        Ok(())
+    }
+
+    pub fn answer_question(&self, request_id: &str, answers: QuestionAnswers) -> Result<()> {
+        let mut state = lock(&self.state);
+        let stdin_open = !self.stdin_tx.is_closed();
+        let Some(out) = state.answer_question(request_id, &answers, None, stdin_open) else {
+            return Ok(());
+        };
+        for event in out.events {
+            let _ = self.events.send(event);
+        }
+        for reply in out.replies {
+            self.write(reply)?;
+        }
+        Ok(())
+    }
+
+    pub fn reply_as(&self, request_id: &str, reply: AskReply, by: ClientRef) -> Result<AskTaken> {
+        let mut state = lock(&self.state);
+        let stdin_open = !self.stdin_tx.is_closed();
+        let (taken, out) = state.reply_as(request_id, reply, by, stdin_open);
+        for event in out.events {
+            let _ = self.events.send(event);
+        }
+        for line in out.replies {
+            self.write(line)?;
+        }
+        Ok(taken)
+    }
+
+    pub fn pending_requests(&self) -> Vec<String> {
+        lock(&self.state).pending_request_ids()
+    }
+
+    pub fn interrupt(&self) -> Result<()> {
+        let mut state = lock(&self.state);
+        let out = state.on_interrupt();
+        for event in out.events {
+            let _ = self.events.send(event);
+        }
+        for reply in out.replies {
+            self.write(reply)?;
+        }
+        Ok(())
+    }
+
+    pub fn usage_so_far(&self) -> UsageSoFar {
+        UsageSoFar {
+            cost_usd: None,
+            thread_tokens: lock(&self.state).total_thread_tokens(),
+        }
+    }
+
+    pub fn kill(&self) {
+        self.kill_flag.mark_killed();
+        self.killer.kill();
+    }
+
+    pub fn kill_detached(&self) {
+        self.kill_flag.mark_detached();
+        self.killer.kill();
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.killer.pid
+    }
+
+    fn stderr_tail(&self) -> String {
+        self.stderr_ring
+            .lock()
+            .map(|r| r.join("\n"))
+            .unwrap_or_default()
+    }
+
+    async fn request(&self, method: &str, params: Value) -> Result<Value> {
+        let id = lock(&self.state).alloc_rpc_id();
+        self.request_with_id(id, method, params).await
+    }
+
+    async fn request_with_id(&self, id: u64, method: &str, params: Value) -> Result<Value> {
+        let (tx, rx) = oneshot::channel();
+        if let Ok(mut map) = self.pending.lock() {
+            map.insert(id, tx);
+        }
+        if let Err(e) = self.write(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        })) {
+            if let Ok(mut map) = self.pending.lock() {
+                map.remove(&id);
+            }
+            return Err(e);
+        }
+        let failed = |detail: String| CoreError::OutputParse {
+            program: "antigravity".into(),
+            detail,
+        };
+        match tokio::time::timeout(STARTUP_TIMEOUT, rx).await {
+            Ok(Ok(Ok(value))) => Ok(value),
+            Ok(Ok(Err(err))) => Err(failed(format!("{method}: {}", err.message))),
+            Ok(Err(_)) => {
+                let tail = self.stderr_tail();
+                Err(failed(if tail.is_empty() {
+                    format!("{method}: antigravity acp exited")
+                } else {
+                    format!("{method}: antigravity acp exited: {tail}")
+                }))
+            }
+            Err(_) => {
+                if let Ok(mut map) = self.pending.lock() {
+                    map.remove(&id);
+                }
+                Err(failed(format!("{method}: timed out")))
+            }
+        }
+    }
+
+    fn write(&self, value: Value) -> Result<()> {
+        let mut line = value.to_string();
+        line.push('\n');
+        self.stdin_tx.send(line).map_err(|_| stdin_closed())
+    }
+}
+
+fn initialize_params() -> Value {
+    json!({
+        "protocolVersion": 1,
+        "clientCapabilities": {
+            "fs": { "readTextFile": false, "writeTextFile": false },
+            "terminal": false,
+            "elicitation": { "form": {} },
+        },
+        "clientInfo": {
+            "name": "hyprlayer",
+            "version": env!("CARGO_PKG_VERSION"),
+        },
+    })
+}
+
+fn strip_effort_suffix(model: &str) -> &str {
+    ["-none", "-low", "-medium", "-high", "-xhigh", "-max"]
+        .iter()
+        .find_map(|suffix| model.strip_suffix(suffix).filter(|base| !base.is_empty()))
+        .unwrap_or(model)
+}
+
+fn current_config_value(result: &Value, config_id: &str) -> Option<String> {
+    result
+        .get("configOptions")?
+        .as_array()?
+        .iter()
+        .find(|opt| opt.get("id").and_then(Value::as_str) == Some(config_id))
+        .and_then(|opt| opt.get("currentValue").and_then(Value::as_str))
+        .filter(|val| !val.is_empty())
+        .map(str::to_string)
+}
+
+fn stdin_closed() -> CoreError {
+    CoreError::OutputParse {
+        program: "antigravity".into(),
+        detail: "session stdin is closed".into(),
+    }
+}
+
+fn lock<T>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn remove_launch_dir(dir: &Path) {
+    if let Err(e) = std::fs::remove_dir_all(dir)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!("could not remove {}: {e}", dir.display());
+    }
+}
+
+async fn write_loop(
+    mut stdin: tokio::process::ChildStdin,
+    mut rx: mpsc::UnboundedReceiver<String>,
+) {
+    while let Some(line) = rx.recv().await {
+        if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+            break;
+        }
+    }
+}
+
+async fn stderr_loop(stderr: tokio::process::ChildStderr, ring: Arc<StdMutex<Vec<String>>>) {
+    let mut lines = BufReader::new(stderr).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        if let Ok(mut ring) = ring.lock() {
+            ring.push(line);
+            let overflow = ring.len().saturating_sub(STDERR_RING_LINES);
+            if overflow > 0 {
+                ring.drain(0..overflow);
+            }
+        }
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+async fn read_and_wait(
+    mut child: crate::process::SupervisedChild,
+    stdout: tokio::process::ChildStdout,
+    events: broadcast::Sender<SessionEvent>,
+    stderr_ring: Arc<StdMutex<Vec<String>>>,
+    kill_flag: Arc<KillFlag>,
+    pending: PendingReplies,
+    state: Arc<StdMutex<Translator>>,
+    stdin_tx: mpsc::WeakUnboundedSender<String>,
+    launch_dir: Option<PathBuf>,
+    on_title: Option<TitleCallback>,
+) {
+    let mut lines = BufReader::new(stdout).lines();
+
+    loop {
+        match lines.next_line().await {
+            Ok(Some(line)) => {
+                let Some(incoming) = decode_line(&line) else {
+                    if !line.trim().is_empty() {
+                        tracing::debug!(
+                            "antigravity sent a line that is not JSON-RPC ({} bytes)",
+                            line.len()
+                        );
+                        let _ = events.send(SessionEvent::ProtocolError {
+                            detail: "antigravity sent output the app could not read".into(),
+                            raw: line.chars().take(2000).collect(),
+                        });
+                    }
+                    continue;
+                };
+                route_incoming(
+                    incoming,
+                    &events,
+                    &pending,
+                    &state,
+                    &stdin_tx,
+                    on_title.as_ref(),
+                );
+            }
+            Ok(None) => break,
+            Err(e) => {
+                tracing::warn!("reading antigravity output failed: {e}");
+                break;
+            }
+        }
+    }
+
+    {
+        let mut s = lock(&state);
+        for declined in s.on_eof() {
+            let _ = events.send(declined);
+        }
+    }
+
+    if let Ok(mut map) = pending.lock() {
+        for (_, tx) in map.drain() {
+            let _ = tx.send(Err(RpcError {
+                code: -1,
+                message: "antigravity acp exited".into(),
+            }));
+        }
+    }
+
+    let status = child.wait().await;
+    if let Some(dir) = &launch_dir {
+        remove_launch_dir(dir);
+    }
+    let code = status.as_ref().ok().and_then(|s| s.code());
+    let stderr_tail = stderr_ring.lock().map(|r| r.join("\n")).unwrap_or_default();
+
+    let outcome = kill_flag.outcome().unwrap_or_else(|| match &status {
+        Ok(s) if s.success() => ExitOutcome::Completed,
+        Ok(s) => crate::process::exit::outcome_from_status(s),
+        Err(_) => ExitOutcome::SpawnFailed,
+    });
+
+    let _ = events.send(SessionEvent::Exited {
+        outcome,
+        code,
+        stderr_tail,
+    });
+}
+
+fn route_incoming(
+    incoming: Incoming,
+    events: &broadcast::Sender<SessionEvent>,
+    pending: &PendingReplies,
+    state: &Arc<StdMutex<Translator>>,
+    stdin_tx: &mpsc::WeakUnboundedSender<String>,
+    on_title: Option<&TitleCallback>,
+) {
+    match incoming {
+        Incoming::Response { id, result } => {
+            let handled_as_prompt = {
+                let mut s = lock(state);
+                if s.is_active_prompt(id) {
+                    let stdin_open = stdin_tx.upgrade().is_some_and(|tx| !tx.is_closed());
+                    let out = s.on_prompt_response(id, result.clone(), stdin_open);
+                    write_lines(stdin_tx, out.replies);
+                    send_events(events, out.events);
+                    true
+                } else {
+                    let out = s.observe_response(id, &result);
+                    write_lines(stdin_tx, out.replies);
+                    send_events(events, out.events);
+                    false
+                }
+            };
+            if !handled_as_prompt {
+                let waiter = pending.lock().ok().and_then(|mut map| map.remove(&id));
+                match waiter {
+                    Some(tx) => {
+                        let _ = tx.send(result);
+                    }
+                    None => {
+                        if let Err(err) = result {
+                            tracing::debug!(
+                                "antigravity rpc {id} failed ({}): {}",
+                                err.code,
+                                err.message
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        Incoming::Notification { method, params } => {
+            let title = {
+                let mut s = lock(state);
+                let out = s.on_notification(&method, &params);
+                write_lines(stdin_tx, out.replies);
+                send_events(events, out.events);
+                out.title
+            };
+            if let (Some(cb), Some(title)) = (on_title, title) {
+                cb(title);
+            }
+        }
+        Incoming::ServerRequest { id, method, params } => {
+            let mut s = lock(state);
+            let out = s.on_server_request(&id, &method, &params);
+            write_lines(stdin_tx, out.replies);
+            send_events(events, out.events);
+        }
+    }
+}
+
+fn write_lines(stdin_tx: &mpsc::WeakUnboundedSender<String>, lines: Vec<Value>) {
+    let Some(tx) = stdin_tx.upgrade() else {
+        return;
+    };
+    for value in lines {
+        let _ = tx.send(format!("{value}\n"));
+    }
+}
+
+fn send_events(events: &broadcast::Sender<SessionEvent>, out: Vec<SessionEvent>) {
+    for event in out {
+        let _ = events.send(event);
+    }
+}
+
+struct Killer {
+    pid: Option<u32>,
+}
+
+impl Killer {
+    fn kill(&self) {
+        let Some(pid) = self.pid else { return };
+        #[cfg(unix)]
+        {
+            // SAFETY: child was spawned in its own process group (`process_group(0)`),
+            // so signalling `-pid` delivers SIGTERM to the child process group.
+            unsafe {
+                libc::kill(-(pid as i32), libc::SIGTERM);
+            }
+        }
+        #[cfg(windows)]
+        {
+            let _ = std::process::Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .creation_flags(0x0800_0000)
+                .output();
+        }
+    }
+}
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt as _;

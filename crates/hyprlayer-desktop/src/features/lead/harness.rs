@@ -24,6 +24,7 @@ pub fn short_label(harness: Harness) -> &'static str {
     match harness {
         Harness::Codex => "Codex",
         Harness::Opencode => "OpenCode",
+        Harness::Antigravity => "Antigravity",
         Harness::Claude => "Claude",
     }
 }

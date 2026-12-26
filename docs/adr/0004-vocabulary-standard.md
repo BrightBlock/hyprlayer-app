@@ -6,7 +6,7 @@
 
 All closed-vocabulary domain types (`Stage`, `SessionState`, `WorktreeMode`, `Harness`,
 `PermissionMode`, `DocType`, `DocStatus`, `DocScope`, `GoalStatus`, `SessionOrigin`,
-`AgentControlLevel`, `PtyAgentState`, `LeadRuleScope`, `LeadQueueState`) are defined as
+`AgentControlLevel`, `PtyAgentState`, `ActionKind`, `LeadRuleScope`, `LeadQueueState`) are defined as
 Rust enums with `serde` in `crates/hyprlayer-models` or `crates/hyprlayer-core`. The
 GPUI desktop imports them directly and must never re-declare them as raw strings or
 ad-hoc enums.

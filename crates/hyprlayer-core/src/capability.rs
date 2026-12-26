@@ -11,6 +11,7 @@
 //! reproduce (per-command deny, the Ship publishing agent).
 
 use crate::agent::Harness;
+use crate::antigravity::AgyPosture;
 use crate::claude::PermissionMode;
 use crate::codex::CodexPosture;
 use crate::pipeline::{SessionAgent, Stage, agent_for, policy_for};
@@ -31,6 +32,11 @@ pub enum LaunchPolicy {
     Opencode {
         permission_mode: PermissionMode,
     },
+    Antigravity {
+        permission_mode: PermissionMode,
+        posture: AgyPosture,
+        review_notes: bool,
+    },
 }
 
 impl LaunchPolicy {
@@ -43,7 +49,10 @@ impl LaunchPolicy {
             | LaunchPolicy::Codex {
                 permission_mode, ..
             }
-            | LaunchPolicy::Opencode { permission_mode } => *permission_mode,
+            | LaunchPolicy::Opencode { permission_mode }
+            | LaunchPolicy::Antigravity {
+                permission_mode, ..
+            } => *permission_mode,
         }
     }
 }
@@ -71,6 +80,11 @@ pub fn launch_policy(
             posture: codex_posture(stage, permission_mode),
         },
         Harness::Opencode => LaunchPolicy::Opencode { permission_mode },
+        Harness::Antigravity => LaunchPolicy::Antigravity {
+            permission_mode,
+            posture: AgyPosture::for_stage(stage, permission_mode),
+            review_notes: stage == Stage::Implement,
+        },
     }
 }
 

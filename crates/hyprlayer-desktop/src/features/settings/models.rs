@@ -4,7 +4,10 @@ use std::collections::{HashMap, HashSet};
 
 use hyprlayer_core::claude::ClaudeProbe;
 use hyprlayer_core::opencode::catalog::OpencodeCatalog;
-use hyprlayer_core::settings::{AppSettings, DEFAULT_CODEX_TAB_TITLE_MODEL, TabTitleSettings};
+use hyprlayer_core::settings::{
+    AppSettings, DEFAULT_ANTIGRAVITY_TAB_TITLE_MODEL, DEFAULT_CODEX_TAB_TITLE_MODEL,
+    TabTitleSettings,
+};
 
 use super::ui::Choice;
 use crate::catalog::claude_models;
@@ -29,6 +32,7 @@ pub(super) fn title_model_choices(
     catalog: Option<&OpencodeCatalog>,
     settings: &AppSettings,
     pinned: Option<&str>,
+    antigravity_supported: bool,
 ) -> Vec<Choice> {
     let claude: Vec<(String, String)> = claude_models(probe.map(|p| p.models.as_slice()))
         .into_iter()
@@ -54,6 +58,35 @@ pub(super) fn title_model_choices(
         .map(|id| (format!("codex:{id}"), id.to_string()))
         .collect();
 
+    let antigravity: Vec<(String, String)> = if antigravity_supported {
+        let antigravity_default =
+            DEFAULT_ANTIGRAVITY_TAB_TITLE_MODEL.trim_start_matches("antigravity:");
+        let mut seen = HashSet::new();
+        std::iter::once(antigravity_default)
+            .chain(
+                settings
+                    .providers
+                    .antigravity
+                    .default_model
+                    .as_deref()
+                    .filter(|m| !m.is_empty()),
+            )
+            .chain(
+                settings
+                    .providers
+                    .antigravity
+                    .selected_models
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|m| !m.is_empty()),
+            )
+            .filter(|id| seen.insert(*id))
+            .map(|id| (format!("antigravity:{id}"), id.to_string()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     let names: HashMap<String, &str> = catalog
         .into_iter()
         .flat_map(|c| &c.providers)
@@ -76,7 +109,12 @@ pub(super) fn title_model_choices(
 
     let resolved =
         TabTitleSettings::default_model_for(settings.providers.default_harness.as_deref());
-    let groups = [("Claude", claude), ("Codex", codex), ("OpenCode", opencode)];
+    let groups = [
+        ("Claude", claude),
+        ("Codex", codex),
+        ("Antigravity", antigravity),
+        ("OpenCode", opencode),
+    ];
     let listed = groups
         .iter()
         .flat_map(|(_, options)| options)

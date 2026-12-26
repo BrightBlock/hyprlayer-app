@@ -139,7 +139,7 @@ impl AgentControlService<'_> {
         project_path: &str,
         harness: Option<Harness>,
     ) -> Result<LeadView> {
-        if harness == Some(Harness::Opencode) {
+        if harness.is_some_and(|h| !matches!(h, Harness::Claude | Harness::Codex)) {
             return Err(super::denied("the Lead can use Claude or Codex"));
         }
         if !self
