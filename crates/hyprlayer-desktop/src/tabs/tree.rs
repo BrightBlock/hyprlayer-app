@@ -79,6 +79,10 @@ pub struct Picks {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub codex_effort: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub antigravity_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub antigravity_effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub opencode_model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "known")]
     pub permission: Option<PermissionMode>,

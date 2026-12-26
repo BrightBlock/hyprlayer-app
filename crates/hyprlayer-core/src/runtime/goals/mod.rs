@@ -262,19 +262,19 @@ fn validate_spec(spec: &GoalSpec, harness: Harness) -> Result<()> {
             "Active time must be between {MIN_ACTIVE_SECS} seconds and {MAX_ACTIVE_SECS} seconds."
         )));
     }
-    match harness {
-        Harness::Claude | Harness::Opencode => {
-            if !limits.max_cost_usd.is_some_and(|cost| cost > 0.0) {
-                return Err(invalid(
-                    "A goal on this harness needs a spend cap in dollars.",
-                ));
-            }
+    if decide::uses_token_budget(harness) {
+        if !limits.max_tokens.is_some_and(|tokens| tokens > 0) {
+            let name = match harness {
+                Harness::Codex => "Codex",
+                Harness::Antigravity => "Antigravity",
+                _ => "this harness",
+            };
+            return Err(invalid(format!("A goal on {name} needs a token cap.")));
         }
-        Harness::Codex => {
-            if !limits.max_tokens.is_some_and(|tokens| tokens > 0) {
-                return Err(invalid("A goal on Codex needs a token cap."));
-            }
-        }
+    } else if !limits.max_cost_usd.is_some_and(|cost| cost > 0.0) {
+        return Err(invalid(
+            "A goal on this harness needs a spend cap in dollars.",
+        ));
     }
     Ok(())
 }
@@ -1162,11 +1162,11 @@ fn required(value: Option<String>, missing: &str) -> Result<String> {
 
 /// Settings' defaults in the harness's unit: dollars on Claude and OpenCode, tokens on Codex.
 fn derived_limits(goals: &GoalSettings, harness: Harness) -> GoalLimits {
-    let codex = harness == Harness::Codex;
+    let token_budget = decide::uses_token_budget(harness);
     GoalLimits {
         max_iterations: goals.max_iterations,
-        max_cost_usd: (!codex).then_some(goals.max_cost_usd),
-        max_tokens: codex.then_some(goals.max_tokens),
+        max_cost_usd: (!token_budget).then_some(goals.max_cost_usd),
+        max_tokens: token_budget.then_some(goals.max_tokens),
         max_active_secs: goals.max_active_secs,
     }
 }

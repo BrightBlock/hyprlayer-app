@@ -88,7 +88,7 @@ pub struct Command {
 
 pub fn skill_sigil(harness: Option<Harness>, model: Option<&str>) -> &'static str {
     match harness {
-        None | Some(Harness::Claude) => "/",
+        None | Some(Harness::Claude | Harness::Antigravity) => "/",
         Some(Harness::Opencode) if model.is_some_and(is_claude_family) => "/",
         _ => "$",
     }
@@ -106,7 +106,10 @@ pub fn resolves_in_harness(command: &SlashCommand, harness: Option<Harness>) -> 
     }
     // The server's orchestration plugin reaches claude and codex launches only.
     if command.source == "agent-control" {
-        return matches!(harness, None | Some(Harness::Claude | Harness::Codex));
+        return matches!(
+            harness,
+            None | Some(Harness::Claude | Harness::Codex | Harness::Antigravity)
+        );
     }
     harness != Some(Harness::Codex) || matches!(command.kind, SlashKind::Skill)
 }

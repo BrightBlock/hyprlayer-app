@@ -14,6 +14,7 @@ use crate::icon::{Glyph, Size};
 pub enum Brand {
     Claude,
     OpenAi,
+    Antigravity,
     OpenCode,
     Ollama,
     GitHub,
@@ -26,6 +27,7 @@ impl Brand {
         match self {
             Self::Claude => include_bytes!("../assets/brands/claude.svg"),
             Self::OpenAi => include_bytes!("../assets/brands/openai.svg"),
+            Self::Antigravity => include_bytes!("../assets/brands/antigravity.svg"),
             Self::OpenCode => include_bytes!("../assets/brands/opencode.svg"),
             Self::Ollama => include_bytes!("../assets/brands/ollama.svg"),
             Self::GitHub => include_bytes!("../assets/brands/github.svg"),
@@ -39,7 +41,9 @@ pub fn mark(brand: Brand, size: Size) -> Glyph {
     let glyph = Glyph::new(brand.svg(), size);
     match brand {
         Brand::OpenAi | Brand::OpenCode => glyph,
-        Brand::Claude | Brand::Ollama | Brand::GitHub | Brand::Hyprlayer => glyph.unhinted(),
+        Brand::Claude | Brand::Antigravity | Brand::Ollama | Brand::GitHub | Brand::Hyprlayer => {
+            glyph.unhinted()
+        }
     }
 }
 

@@ -187,6 +187,7 @@ pub struct SessionEntry {
     /// Set only while `Resuming`.
     pub owed: Option<Owed>,
     pub permission_mode: Option<PermissionMode>,
+    pub confirmed_permission_mode: Option<PermissionMode>,
     /// The harness's own plan mode, layered over `permission_mode`.
     pub planning: bool,
     pub queued: Vec<QueuedMessage>,

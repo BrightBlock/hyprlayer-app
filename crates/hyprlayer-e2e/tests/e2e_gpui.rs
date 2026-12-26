@@ -2,6 +2,7 @@ mod gpui_account;
 mod gpui_action_starts;
 mod gpui_add_project;
 mod gpui_agent_tab;
+mod gpui_antigravity;
 mod gpui_archive;
 mod gpui_archive_on_merge;
 mod gpui_board_lead;

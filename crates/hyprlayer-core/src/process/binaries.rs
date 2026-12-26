@@ -18,17 +18,19 @@ pub enum BinaryKind {
     Claude,
     OpenCode,
     Codex,
+    Antigravity,
     Gh,
     Git,
     Ollama,
 }
 
 impl BinaryKind {
-    pub const ALL: [BinaryKind; 7] = [
+    pub const ALL: [BinaryKind; 8] = [
         BinaryKind::Hyprlayer,
         BinaryKind::Claude,
         BinaryKind::OpenCode,
         BinaryKind::Codex,
+        BinaryKind::Antigravity,
         BinaryKind::Gh,
         BinaryKind::Git,
         BinaryKind::Ollama,
@@ -40,6 +42,7 @@ impl BinaryKind {
             BinaryKind::Claude => "claude",
             BinaryKind::OpenCode => "opencode",
             BinaryKind::Codex => "codex",
+            BinaryKind::Antigravity => "agy",
             BinaryKind::Gh => "gh",
             BinaryKind::Git => "git",
             BinaryKind::Ollama => "ollama",
@@ -52,6 +55,7 @@ impl BinaryKind {
             // OpenCode 2's server API; 1.x (`opencode-ai`) speaks the retired v1 API.
             BinaryKind::OpenCode => Some(("2.4.0", [2, 4, 0])),
             BinaryKind::Codex => Some(("0.155.1", [0, 155, 1])),
+            BinaryKind::Antigravity => Some(("1.6.4", [1, 6, 4])),
             _ => None,
         }
     }
@@ -68,7 +72,11 @@ impl BinaryKind {
     pub fn optional(self) -> bool {
         matches!(
             self,
-            BinaryKind::Gh | BinaryKind::OpenCode | BinaryKind::Codex | BinaryKind::Ollama
+            BinaryKind::Gh
+                | BinaryKind::OpenCode
+                | BinaryKind::Codex
+                | BinaryKind::Antigravity
+                | BinaryKind::Ollama
         )
     }
 }
@@ -263,17 +271,18 @@ impl BinaryResolver {
     }
 
     pub async fn status_all(&self) -> Vec<BinaryStatus> {
-        let [a, b, c, d, e, f, g] = BinaryKind::ALL;
-        let (a, b, c, d, e, f, g) = tokio::join!(
+        let [a, b, c, d, e, f, g, h] = BinaryKind::ALL;
+        let (a, b, c, d, e, f, g, h) = tokio::join!(
             self.status(a),
             self.status(b),
             self.status(c),
             self.status(d),
             self.status(e),
             self.status(f),
-            self.status(g)
+            self.status(g),
+            self.status(h)
         );
-        vec![a, b, c, d, e, f, g]
+        vec![a, b, c, d, e, f, g, h]
     }
 
     pub async fn set_override(&self, kind: BinaryKind, path: Option<PathBuf>) {

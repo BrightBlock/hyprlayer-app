@@ -32,7 +32,7 @@ pub enum Unit {
 
 impl Unit {
     pub fn of_harness(harness: Harness) -> Self {
-        if harness == Harness::Codex {
+        if matches!(harness, Harness::Codex | Harness::Antigravity) {
             Self::Tokens
         } else {
             Self::Usd
@@ -139,6 +139,11 @@ pub fn default_model(settings: Option<&AppSettings>, harness: Harness) -> Option
             .default_model
             .clone()
             .or_else(|| providers.codex.selected_models.first().cloned()),
+        Harness::Antigravity => providers
+            .antigravity
+            .default_model
+            .clone()
+            .or_else(|| providers.antigravity.selected_models.first().cloned()),
         Harness::Opencode => providers
             .opencode
             .default_model
@@ -156,6 +161,7 @@ pub fn model_choices(settings: Option<&AppSettings>, harness: Harness) -> Vec<St
     let configured: Vec<String> = match harness {
         Harness::Claude => providers.claude.visible_models.clone().unwrap_or_default(),
         Harness::Codex => providers.codex.selected_models.clone(),
+        Harness::Antigravity => providers.antigravity.selected_models.clone(),
         Harness::Opencode => providers
             .opencode
             .selected_models
@@ -188,6 +194,7 @@ impl GoalForm {
         run_in: RunIn,
         validation: Option<&str>,
         settings: Option<&AppSettings>,
+        antigravity_supported: bool,
     ) -> Self {
         let has = |kind: fn(&GoalCheck) -> bool| spec.checks.iter().any(kind);
         let evaluator = (!has(|c| matches!(c, GoalCheck::Evaluator { .. })))
@@ -211,6 +218,10 @@ impl GoalForm {
             })
             .collect();
         let launch = Launch::from_settings(settings);
+        let harness = match launch.harness {
+            Harness::Antigravity if !antigravity_supported => Harness::Claude,
+            harness => harness,
+        };
         let goals = settings.map(|s| &s.goals);
         Self {
             condition: spec.condition.clone(),
@@ -232,8 +243,8 @@ impl GoalForm {
                 .to_string(),
             active_minutes: round2(f64::from(spec.limits.max_active_secs) / 60.0).to_string(),
             run_in,
-            harness: launch.harness,
-            model: default_model(settings, launch.harness),
+            harness,
+            model: default_model(settings, harness),
             permission: launch.permission,
         }
     }

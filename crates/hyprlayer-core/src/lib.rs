@@ -32,6 +32,7 @@ pub mod account;
 pub mod agent;
 pub mod agent_bundle;
 pub mod agents;
+pub mod antigravity;
 pub mod branch_prefix;
 pub mod capability;
 pub mod claude;
@@ -67,6 +68,7 @@ pub mod task_list;
 pub mod terminal;
 pub mod thoughts_repo;
 pub mod thoughts_sync;
+pub mod tool_actions;
 pub mod worktree;
 
 pub use error::{CoreError, Result};

@@ -210,6 +210,12 @@ impl Clients {
             .is_some_and(|c| c.outbound.size_owner())
     }
 
+    pub fn antigravity_harness(&self, conn: u64) -> bool {
+        self.lock()
+            .get(&conn)
+            .is_some_and(|c| c.outbound.antigravity_harness())
+    }
+
     pub fn terminal_theme(&self, conn: u64) -> Option<TerminalTheme> {
         self.lock().get(&conn)?.terminal_theme
     }

@@ -459,6 +459,7 @@ impl AgentControlService<'_> {
                     state: PtyAgentState::Exited,
                     provider_session_id: row.provider_session_id,
                     activity: None,
+                    actions: None,
                     last_reply,
                     last_reply_stale,
                     spawned_by: row.spawned_by,

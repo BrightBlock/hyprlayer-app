@@ -27,6 +27,7 @@ fn description(kind: BinaryKind) -> &'static str {
         BinaryKind::Claude => "The Claude Code harness.",
         BinaryKind::OpenCode => "Optional: the OpenCode harness.",
         BinaryKind::Codex => "Optional: the Codex harness.",
+        BinaryKind::Antigravity => "Optional: the Antigravity harness.",
         BinaryKind::Ollama => "Optional: runs local models.",
         BinaryKind::Git => "Worktrees, commits and thoughts sync.",
         BinaryKind::Gh => "Optional: opens and tracks pull requests.",
@@ -288,9 +289,11 @@ impl Binaries {
         let Some(bootstrap) = settings.bootstrap.read(cx).last() else {
             return Vec::new();
         };
+        let antigravity_supported = self.ctx.connection.read(cx).antigravity_supported();
         bootstrap
             .binaries
             .iter()
+            .filter(|b| b.kind != BinaryKind::Antigravity || antigravity_supported)
             .filter_map(|b| {
                 self.cards
                     .iter()

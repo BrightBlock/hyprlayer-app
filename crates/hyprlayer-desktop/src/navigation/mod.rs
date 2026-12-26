@@ -158,6 +158,7 @@ pub enum HarnessTab {
     #[default]
     Claude,
     Codex,
+    Antigravity,
     Opencode,
     Ollama,
 }
@@ -167,6 +168,7 @@ impl From<hyprlayer_core::Harness> for HarnessTab {
         match h {
             hyprlayer_core::Harness::Claude => Self::Claude,
             hyprlayer_core::Harness::Codex => Self::Codex,
+            hyprlayer_core::Harness::Antigravity => Self::Antigravity,
             hyprlayer_core::Harness::Opencode => Self::Opencode,
         }
     }

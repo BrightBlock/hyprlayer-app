@@ -79,6 +79,7 @@ pub struct Transcript {
     until: Option<String>,
     queued: Vec<QueuedMessage>,
     can_withdraw: bool,
+    can_rewind: bool,
     /// The row index the "new from" line sits above, and the device.
     divider: Option<(usize, String)>,
     /// Another device's turns are held: a placeholder shows where they will land.
@@ -192,6 +193,7 @@ impl Transcript {
             until: None,
             queued: Vec::new(),
             can_withdraw: true,
+            can_rewind: true,
             divider: None,
             held: false,
             syncing: false,

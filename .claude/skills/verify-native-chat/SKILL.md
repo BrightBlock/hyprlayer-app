@@ -1,17 +1,18 @@
 ---
 name: verify-native-chat
-description: Model-check the native chat (composer) session protocol in TLA+ per provider (claude, codex app-server, OpenCode): messages reaching the harness exactly once, asks clearing, turns ending, interrupts, restart wakes, and a desktop converging on the event log. Use before merging a change to the desktop's session store in hyprlayer-desktop/src/features/session (store/: dispatch.rs's dispatch, apply_event; delivery.rs's hand_back, deliver_message, steer_message; restore.rs's attached, restore, resync; controls.rs's stop_session; sync.rs's pull_page, revised; mod.rs's unsent; sync.rs's route; model/; tab.rs's SessionTabs::close and SessionTab::build; kept.rs), and hyprlayer-client's session/transcript.rs, sync.rs (merge_entries); to claude/driver.rs (Inbox, send_user_turn, write_loop, read_and_wait) or claude/protocol.rs's control lines; codex/driver.rs or codex/protocol.rs's Translator (active_turn, requested_turn, steering, pending_approvals); opencode/driver.rs (Core's send/take/stop/resync, spawn_posts, read_back) or opencode/runtime.rs (spawn_sse, watch_exit); runtime/sessions/ service.rs (send, launch_driver, spawn_relay, list_turns), forwarder.rs, held.rs, delivery.rs, wake.rs; store/sessions.rs's settle_stale_sessions, fail_unlaunched_sessions or append_failed_start; WorkstreamService::archive; or forward_session; and whenever a message is lost or sent twice, an ask won't clear, a session stays working, or a restart wakes one it should not.
+description: Model-check the native chat (composer) session protocol in TLA+ per provider (claude, codex app-server, OpenCode, antigravity acp): messages reaching the harness exactly once, asks clearing, turns ending, interrupts, restart wakes, and a desktop converging on the event log. Use before merging a change to the desktop's session store in hyprlayer-desktop/src/features/session (store/: dispatch.rs's dispatch, apply_event; delivery.rs's hand_back, deliver_message, steer_message; restore.rs's attached, restore, resync; controls.rs's stop_session; sync.rs's pull_page, revised; mod.rs's unsent; sync.rs's route; model/; tab.rs's SessionTabs::close and SessionTab::build; kept.rs), and hyprlayer-client's session/transcript.rs, sync.rs (merge_entries); to claude/driver.rs (Inbox, send_user_turn, write_loop, read_and_wait) or claude/protocol.rs's control lines; codex/driver.rs or codex/protocol.rs's Translator (active_turn, requested_turn, steering, pending_approvals); opencode/driver.rs (Core's send/take/stop/resync, spawn_posts, read_back) or opencode/runtime.rs (spawn_sse, watch_exit); antigravity/driver.rs or antigravity/protocol.rs's Translator (active_prompts, queued_behind_ask, pending_permissions, pending_questions, stop_requested); runtime/sessions/ service.rs (send, launch_driver, spawn_relay, list_turns), forwarder.rs, held.rs, delivery.rs, wake.rs; store/sessions.rs's settle_stale_sessions, fail_unlaunched_sessions or append_failed_start; WorkstreamService::archive; or forward_session; and whenever a message is lost or sent twice, an ask won't clear, a session stays working, or a restart wakes one it should not.
 ---
 
 # Verify the native chat
 
-Nine TLA+ models, each checked by TLC over every order of its steps, up to the
+Ten TLA+ models, each checked by TLC over every order of its steps, up to the
 bounds in its `.cfg`. The session turn protocol has one model per provider:
 claude's stream-json over stdin with lifecycle frames, codex's JSON-RPC with
-turn ids, and OpenCode 2's HTTP requests plus SSE events from one shared server
-differ too much at the harness and driver for one model with an adapter. The
-three share the service, relay, actor and desktop steps (copied, so they read
-the same) and the same rule names, so each rule is checked per provider.
+turn ids, OpenCode 2's HTTP requests plus SSE events from one shared server,
+and antigravity's ACP v1 over stdio JSON-RPC differ too much at the harness
+and driver for one model with an adapter. The four share the service, relay,
+actor and desktop steps (copied, so they read the same) and the same rule
+names, so each rule is checked per provider.
 
 - `SessionTurns.tla` covers one claude session from the send to the screen: the
   service's sends, answers and interrupts; `ClaudeDriver`'s inbox (`busy`,
@@ -55,6 +56,23 @@ the same) and the same rule names, so each rule is checked per provider.
   at one moment (`Reads = "exact"`) or, in `OpenCodeTurns-moved.cfg`, as
   separate requests OpenCode's own steps fall between; and the shared relay, actor
   (including `next_turn`) and desktop, which steers a message sent mid-turn.
+- `AgyTurns.tla` covers one antigravity (`agy acp`) session: `AgyDriver`'s
+  `send_user_turn` (echoes immediately when idle, holds the echo on an
+  `active_prompts` slot when steering into a running turn, or queues in
+  `queued_behind_ask` while a permission or question ask is pending),
+  `respond_permission` / `answer_question` (flushes `queued_behind_ask` once
+  the last ask closes unless a stop was pressed), `interrupt` (declines
+  `queued_behind_ask`, marks `stop_requested` and writes `session/cancel`),
+  and `Translator`'s `on_prompt_response` (a head `end_turn` while another
+  prompt is active, with or without `usage`, pops the prior slot, accumulates
+  its tokens and promotes the steer's echo without emitting `TurnDone`; ask-open `-32603` on an unechoed slot with another prompt active
+  requeues behind pending asks or retries up to `MAX_ASK_RESENDS`; generic
+  internal prompt errors fail the turn cleanly and withdraw open asks; EOF
+  marks `ended` and declines every unechoed prompt before `Exited`); `agy acp`
+  itself (FIFO stdio JSON-RPC, immediate superseded `end_turn` on steer,
+  ask-open `-32603` refusal vs generic internal errors, asks, deny ending the
+  turn immediately, `session/cancel`, and exit); and the shared relay, actor
+  and desktop.
 - `RestartWake.tla` covers one session cut off mid-turn by server restarts:
   `settle_stale_sessions` queuing its wake, `wake::check` and `wake_one`, the
   wake turn's echo on its way to the log, archiving the workstream, and a
@@ -137,8 +155,8 @@ the same) and the same rule names, so each rule is checked per provider.
 
 ## The rules
 
-`SessionTurns` (claude), `CodexTurns` and `OpenCodeTurns` each check the
-first eight; "the harness" is claude, codex or OpenCode.
+`SessionTurns` (claude), `CodexTurns`, `OpenCodeTurns` and `AgyTurns` each
+check the first eight; "the harness" is claude, codex, OpenCode or agy.
 
 | Rule | In one sentence | The harm when it breaks |
 |---|---|---|
@@ -149,7 +167,7 @@ first eight; "the harness" is claude, codex or OpenCode.
 | `AskResolution` | Once nothing is in flight, every ask the desktop shows open, live or after a reload, is one the harness still waits on. | "Needs approval" stays after the turn ended, and the composer queues your next message instead of sending it (`isBusy`). |
 | `AskVisible` | While the harness waits on an ask and nothing is in flight, the desktop shows it. | The harness waits forever on an approval no one can see. |
 | `SessionTurns.AskClosesOnAnswer` | Once the driver and relay have caught up, the desktop shows no ask claude stopped waiting on, even while the tool it allowed still runs. | An ask answered on claude.ai keeps its Allow/Deny card and "Waiting for approval" until the tool finishes, and the composer queues your next message (`isBusy`). |
-| `SenderTold` | Once an exited session is quiet, no agent message whose sender can be told is still held untold. (`SessionTurns`, `CodexTurns`.) | `message_agent` returns sent, the harness had already exited, and the sender hears nothing until the next relaunch or restart sweep. |
+| `SenderTold` | Once an exited session is quiet, no agent message whose sender can be told is still held untold. (`SessionTurns`, `CodexTurns`, `AgyTurns`.) | `message_agent` returns sent, the harness had already exited, and the sender hears nothing until the next relaunch or restart sweep. |
 | `SessionTurns.ResolvedOnce` | An ask's resolution reaches the log once, whoever answered it. | A card answered here and elsewhere at once records two answers. |
 | `InterruptSafe` | After an interrupt, a live session settles idle: no turn, no held echo, no open ask. | Stop leaves the session looking busy, so the next message does not go out. |
 | `InterruptHonored` | An interrupt is never dropped while a message sent before it is still to run (codex: while codex runs or is about to run a turn the driver has no id for). | You press stop and the turn runs to the end anyway. |
@@ -189,23 +207,23 @@ first eight; "the harness" is claude, codex or OpenCode.
 
 Results at the sync commit, per provider (`expected.txt`):
 
-| Rule | claude | codex | OpenCode |
-|---|---|---|---|
-| `NoLostUserMessage` | PASS | PASS | PASS |
-| `NoLostAgentMessage` | PASS | PASS | PASS |
-| `NoDoubleSend` | PASS | PASS | PASS |
-| `TurnProgress` | PASS | PASS | PASS |
-| `AskResolution` | PASS | PASS | PASS |
-| `AskVisible` | PASS | PASS | PASS |
-| `SenderTold` | PASS | PASS | not modeled |
-| `AskClosesOnAnswer` | PASS | not modeled | not modeled |
-| `ResolvedOnce` | PASS | not modeled | not modeled |
-| `InterruptSafe` | PASS | PASS | PASS |
-| `InterruptHonored` | PASS | PASS | PASS |
-| `ReplyBeforeEnd` | not modeled | not modeled | PASS |
-| `StopSettles` | not modeled | not modeled | PASS |
-| `EndIsItsRuns` | not modeled | not modeled | PASS |
-| `EndClosesSomething` | not modeled | not modeled | PASS |
+| Rule | claude | codex | OpenCode | agy |
+|---|---|---|---|---|
+| `NoLostUserMessage` | PASS | PASS | PASS | PASS |
+| `NoLostAgentMessage` | PASS | PASS | PASS | PASS |
+| `NoDoubleSend` | PASS | PASS | PASS | PASS |
+| `TurnProgress` | PASS | PASS | PASS | PASS |
+| `AskResolution` | PASS | PASS | PASS | PASS |
+| `AskVisible` | PASS | PASS | PASS | PASS |
+| `SenderTold` | PASS | PASS | not modeled | PASS |
+| `AskClosesOnAnswer` | PASS | not modeled | not modeled | not modeled |
+| `ResolvedOnce` | PASS | not modeled | not modeled | not modeled |
+| `InterruptSafe` | PASS | PASS | PASS | PASS |
+| `InterruptHonored` | PASS | PASS | PASS | PASS |
+| `ReplyBeforeEnd` | not modeled | not modeled | PASS | not modeled |
+| `StopSettles` | not modeled | not modeled | PASS | not modeled |
+| `EndIsItsRuns` | not modeled | not modeled | PASS | not modeled |
+| `EndClosesSomething` | not modeled | not modeled | PASS | not modeled |
 
 In `OpenCodeTurns` a stored echo keeps a message only while OpenCode does not
 hold it parked and unread with nothing on its way to run it: an echo stored at
@@ -249,7 +267,8 @@ bookkeeping variables went), `-stop` 4.62 M, `-gap` 11.7 M, `-main` 29.2 M.
 With finding 37's log position, the nine models take 80 min there, at 916a71046.
 `OpenCodeTurns` is 52 min and 835.6 M distinct states, `-death` 92 s and 34.2 M,
 `-moved` 39 s and 13.9 M, `-stop` 31 s and 10.4 M, `-twogaps` 27 s and 8.1 M,
-`-gap` 7 s and 2.5 M.
+`-gap` 7 s and 2.5 M. `AgyTurns` checks 10.97 M distinct states (52.1 M
+generated, depth 38) in 51 s locally with 4 workers.
 TLC's `-metadir` sits under `$OUT`; the big models write over 16 GB there, so
 point `OUT` at a disk with room (not a quota'd temp dir). `OUT=dir` keeps the logs:
 `$OUT/<Model>.<Rule>/tlc.out` for each FAIL, `$OUT/<Model>.pass/tlc.out` for the
@@ -260,9 +279,10 @@ comparison.
 from `expected.txt`,** after `check.sh` finishes and as the host's one heavy job: on
 a pass of a large model it only reruns TLC on one worker and draws nothing. Give it the spec, its
 `.cfg`, and the view module beside it (`SessionTurns-view.ts`,
-`CodexTurns-view.ts`, `OpenCodeTurns-view.ts`, `RestartWake-view.ts`, `PtyResume-view.ts`,
-`SessionSync-view.ts`, `StartCrashes-view.ts`, `FailedStart-view.ts`), which labels the states and steps
-in the user's words. Add a label there for any new action. It prints each broken
+`CodexTurns-view.ts`, `OpenCodeTurns-view.ts`, `AgyTurns-view.ts`,
+`RestartWake-view.ts`, `PtyResume-view.ts`, `SessionSync-view.ts`,
+`StartCrashes-view.ts`, `FailedStart-view.ts`), which labels the states and
+steps in the user's words. Add a label there for any new action. It prints each broken
 rule as its shortest path in plain words. Use it for the report, not as the
 verdict: past the first break it bounds each run at 100,000 states and lists
 the turn models' passing rules as not checked. `check.sh` gives the verdict.
@@ -824,6 +844,8 @@ git diff --stat 49f66af266b42c1e08985eb88a2994e3e8208c75 -- \
   crates/hyprlayer-core/src/codex/protocol.rs \
   crates/hyprlayer-core/src/opencode/driver.rs \
   crates/hyprlayer-core/src/opencode/runtime.rs \
+  crates/hyprlayer-core/src/antigravity/driver.rs \
+  crates/hyprlayer-core/src/antigravity/protocol.rs \
   crates/hyprlayer-core/src/runtime/sessions/held.rs \
   crates/hyprlayer-core/src/runtime/sessions/registry.rs \
   crates/hyprlayer-core/src/runtime/sessions/sent_docs.rs \
@@ -869,9 +891,11 @@ driver, what opens or closes `in_turn`, which events hand chips back, how an
 ask is opened, closed or reloaded, what `check` or `wake_one` read, how a lag
 re-attaches, or how the desktop skips, holds or merges seqs does move them;
 so does, for codex, when a turn id is set or cleared, what declines a steer,
-or what settles an approval, and, for OpenCode, which event ends a turn,
+or what settles an approval, for OpenCode, which event ends a turn,
 when an echo is held or a message steered again or withdrawn, what closes an
-ask, or what reports the server's death.
+ask, or what reports the server's death, and, for antigravity, when a prompt
+slot is echoed, promoted, requeued behind an ask or failed, what withdraws
+open asks or settles `queued_behind_ask`, or when `stop_requested` ends a turn.
 
 `SessionTurns.tla`:
 
@@ -923,6 +947,18 @@ ask, or what reports the server's death.
 | `Resync` | `Core::resync`: a message that had left the inbox and is not stored was cancelled; then the stored messages newer than the last run known to have ended (`Core.settled`), oldest first: a user message of the driver's as its delivery, assistant content not yet shown (`Translator::replay`), an `idle`, or a step stored `aborted`, as its run's end with its own outcome and error; parked messages are steered again if a run ended; with no run going at that one moment, a turn or run still open ends interrupted; asks listed and held are reconciled. Then, for a stop, `Core::stop_missed`. A read-back that fails leaves what the driver knew and live events go on; for a stop it takes the run for over, so the stop still ends the turn |
 | `Relay` | as `SessionTurns`, plus `author_for`'s `next_turn` and `opens_turn` (text opens a turn whether or not a message was parked); OpenCode's permission actions (`read`, `shell`) never equal a normalized tool name (`normalize_tool`, translate.rs), so no tool result decides a card |
 | `RelayResend` | as `SessionTurns` (OpenCode's `send_user_turn` never fails) |
+
+`AgyTurns.tla` (the service, relay, actor and desktop rows are as in `SessionTurns`):
+
+| Model action | Code |
+|---|---|
+| `SendServer`, `WriteOk` | `AgyDriver::send_user_turn`, antigravity/driver.rs:305 -> `Translator::enqueue_user_turn`, protocol.rs:300 (refuses once `ended`, queues in `queued_behind_ask` while `has_pending_asks()`, echoes immediately when `active_prompts` is empty, otherwise appends an unechoed `PromptSlot` and writes `session/prompt` over stdin) |
+| `ClientAnswer` | `AgyDriver::respond_permission` / `answer_question`, driver.rs:446/467 -> `Translator::respond_permission` / `answer_question`, protocol.rs:540/574 (`flush_queued_after_ask`, 753, flushes `queued_behind_ask` into `active_prompts` once the last ask closes and `stop_requested` is false) |
+| `AgentAnswer` | `AgyDriver::reply_as`, driver.rs:482 -> `Translator::reply_as`, protocol.rs:594 (takes the ask only while pending and flushes `queued_behind_ask` the same way) |
+| `Interrupt` | `AgyDriver::interrupt`, driver.rs:499 -> `Translator::on_interrupt`, protocol.rs:630 (declines every message in `queued_behind_ask`, marks `stop_requested`, and writes `session/cancel` when `active_prompts` is non-empty) |
+| `AgyRead`, `AgyAsk`, `AgyOtherTool`, `AgyFinish`, `AgyPromptErr`, `AgyExit` | `agy acp` 1.6.4 behaviour on ACP v1 stdio JSON-RPC (see the assumptions below) |
+| `DriverRead` | `route_incoming`, driver.rs:751 -> `Translator::on_prompt_response`, protocol.rs:449 (a head `end_turn` while `active_prompts.len() > 1`, with or without `usage`, accumulates its tokens, removes the prior slot and runs `promote_head`, 801, without `TurnDone`; ask-open `-32603` on an unechoed slot with another prompt active declines under `stop_requested`, requeues behind pending asks, or resends up to `MAX_ASK_RESENDS`; generic prompt errors decline an unechoed steer when a head remains and otherwise run `finish_prompt_turn`, 671, which calls `withdraw_open_asks`, 725, declines `queued_behind_ask` under `stop_requested` or flushes it after `TurnDone`, and clears `stop_requested`), `on_server_request`, 426 (`handle_permission_request`, 940), `on_notification`, 338 (`handle_tool_update`, 835), and `on_eof`, 652 (marks `ended`, declines unechoed `active_prompts` and `queued_behind_ask`, then emits `Exited`) |
+| `ClientResume` | `session/load` in a fresh `agy acp` process and driver (reapplying model, effort and mode), then `held::resend` |
 
 `RestartWake.tla`:
 
@@ -1111,6 +1147,26 @@ attachment together).
   server, a server that comes back, and time: a live server that leaves every
   read unanswered for 30 s (`READ_BACK_WAIT`) loses what the gap held, and later
   events are taken without it.
+- `AgyTurns`: one composer message, one agent message, one ask id, two `agy acp`
+  processes (one exit and one resume), one interrupt, one other tool result, one
+  desktop reload, and one generic prompt error (`MaxPromptErrs = 1`,
+  `MaxAskResends = 2`).
+- Assumptions about `agy acp` 1.6.4 (measured live on ACP v1 over stdio): a
+  second `session/prompt` sent while a turn runs with no ask open steers the
+  running turn and replies `stopReason: "end_turn"` (without `usage` before the
+  first LLM step finishes, or with step-1 `usage` while a tool call runs) to
+  the prior prompt immediately while the turn continues under the new prompt
+  id; a
+  `session/prompt` sent while an ask is open is refused with `-32603` without
+  taking the message; denying an ask (`reject_once`) fails the tool call and
+  ends the turn immediately; `session/cancel` fails open tool calls and ends the
+  running prompt with `cancelled`; and stdio requests are read in FIFO order.
+- Left out of `AgyTurns`: `elicitation/create` questions as their own kind
+  (modeled together with permission asks), deny-reason follow-up prompts
+  (`pending_deny_reasons`, sent inside `finish_prompt_turn` after `reject_once`
+  with no user echo), `dontAsk` auto-denies, PreToolUse stage-guard hooks,
+  `set_model`/`set_effort`/`set_permission_mode` live updates and relaunches,
+  and `session/load` history replay suppression (`replaying`).
 - `RestartWake`'s person: a stop needs a live harness, a resume an exited
   one; the mark's other readers (agent revives) are outside it.
 - Left out of `RestartWake`: orphan wakes (`queue_orphan_wakes`, mid-turn off,
@@ -1277,6 +1333,20 @@ wrong: fix the action, re-run, and say what you changed.
      lone end): 17 steps.
    - `OpenCodeTurns-stop.NoLostAgentMessage`, with two failed runs and no
      stop: no owed end (finding 22, through finding 24's hand-back): 24 steps.
+   - `AgyTurns.NoDoubleSend`: `DriverRead`'s `promptErr` arm resends any
+     `-32603` internal error when `~dStop`, `pending = {}` and `stdinOpen`
+     (ignoring error kind and `echoed`): 5 steps (depth 6), a running prompt
+     fails with a generic internal error, the driver resends it, and `agy`
+     takes the message a second time.
+   - `AgyTurns.TurnProgress`, `AgyTurns.InterruptSafe`: `DriverRead`'s
+     `promptErr` arm declines a stopped prompt without calling `FinishTurn`:
+     7 steps (depth 8; also `AskResolution` in 11 steps, `NoLostAgentMessage`
+     in 14 and `NoDoubleSend` in 15), leaving `inTurn` and `streaming` set
+     once quiet.
+   - `AgyTurns.TurnProgress`, `AgyTurns.InterruptSafe`: `Interrupt` and
+     `FinishTurn` leave `dBehind` un-declined when `dStop` is set: 15 steps
+     (depth 16), stranding a steer queued behind an ask once the stopped turn
+     ends.
 3. Run `check.sh`. Update `expected.txt` only for a rule whose verdict the
    change was meant to move, and say so in the PR.
 4. Move the sync commit (the hash in the `git diff` command above and below)

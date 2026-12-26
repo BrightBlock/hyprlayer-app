@@ -452,6 +452,10 @@ impl Outbound {
         self.0.features.size_owner
     }
 
+    pub fn antigravity_harness(&self) -> bool {
+        self.0.features.antigravity_harness
+    }
+
     /// A request's turn to run, from the bulk pool or the other; hold it until its answer is
     /// written. The pools stay open once the connection is gone: what it sent still runs, since a
     /// launch or a failed start's record may hang on it, but no faster than while it was connected.
