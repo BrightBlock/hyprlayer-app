@@ -241,13 +241,20 @@ pub(super) struct RowAgent {
     pub(super) context: Option<ContextUse>,
 }
 
+fn engine_brand(engine_id: &str) -> Option<Brand> {
+    harness_of(engine_id)
+        .map(|h| h.as_str())
+        .or_else(|| (engine_id == "antigravity").then_some(engine_id))
+        .map(harness_brand)
+}
+
 impl RowAgent {
     pub(super) fn of(source: Source<'_>, settings: Option<&AppSettings>) -> Self {
         match source {
             Source::Pty(agent) => Self {
                 title: agent.title.clone(),
                 harness: engine_label(&agent.engine_id, settings),
-                brand: harness_of(&agent.engine_id).map(|h| harness_brand(h.as_str())),
+                brand: engine_brand(&agent.engine_id),
                 model: agent.status.model.clone(),
                 activity: (agent.activity.clone()).filter(|_| agent.turn_started_at.is_some()),
                 turn_started_at: agent.turn_started_at,
