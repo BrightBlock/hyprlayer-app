@@ -870,6 +870,12 @@ impl ImageHold {
         self.transfer.bytes
     }
 
+    pub fn hold_source(mut self, bytes: u64) -> ImageHold {
+        self.memory.shrink_to(bytes + header_read_bytes(bytes));
+        self.transfer.shrink_to(bytes);
+        self
+    }
+
     pub fn keep(mut self, bytes: u64) -> ImageHold {
         self.memory.shrink_to(bytes);
         self.transfer.shrink_to(bytes);
