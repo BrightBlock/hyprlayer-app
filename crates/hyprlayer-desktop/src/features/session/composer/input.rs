@@ -12,7 +12,7 @@ use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
 use super::super::complete;
 use super::super::drafts;
 use super::super::history::{self, Nav, Recall, Shown};
-use super::super::store;
+use super::super::store::{self, Timing};
 use super::{Composer, ComposerEvent};
 use crate::features::goals::{Launch, StartRequest, Target as GoalTarget};
 
@@ -172,21 +172,21 @@ impl Composer {
             .is_some_and(|s| !s.can_send())
     }
 
-    pub(super) fn submit(&mut self, steer: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.send(steer, true, window, cx);
+    pub(super) fn submit(&mut self, timing: Timing, window: &mut Window, cx: &mut Context<Self>) {
+        self.send(timing, true, window, cx);
     }
 
     /// `handleSend`; `guarded` is false for "Send anyway", which the store defers behind a pull.
     pub(super) fn send(
         &mut self,
-        steer: bool,
+        timing: Timing,
         guarded: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let text = self.text(cx).trim().to_string();
-        if steer && text.is_empty() && self.attachments.is_empty() {
-            self.update_session(cx, |m, cx| m.steer_queued(cx));
+        if timing == Timing::Now && text.is_empty() && self.attachments.is_empty() {
+            self.update_session(cx, |m, cx| m.send_waiting_now(cx));
             return;
         }
         if text.is_empty() && self.attachments.is_empty() {
@@ -202,7 +202,7 @@ impl Composer {
         let matched = complete::match_prompt(&text, &self.offered(cx))
             .map(|(prompt, typed)| (prompt.clone(), typed));
         let Some((prompt, typed)) = matched else {
-            self.deliver(text, None, steer, window, cx);
+            self.deliver(text, None, timing, window, cx);
             return;
         };
         if complete::pending_arg(&prompt, &typed, &project).is_some() {
@@ -213,7 +213,7 @@ impl Composer {
             typed,
             window,
             cx,
-            move |this, resolved, window, cx| this.deliver_prompt(resolved, steer, window, cx),
+            move |this, resolved, window, cx| this.deliver_prompt(resolved, timing, window, cx),
         );
     }
 
@@ -245,7 +245,7 @@ impl Composer {
                 this.error = None;
                 match this.session.clone() {
                     Some(model) => model.update(cx, |m, cx| {
-                        m.send_message(resolved.text, Vec::new(), Some(resolved.title), false, cx);
+                        m.send_message(resolved.text, Vec::new(), Some(resolved.title), cx);
                     }),
                     None => this.start(resolved.text, Some(resolved.title), window, cx),
                 }
@@ -305,7 +305,7 @@ impl Composer {
     fn deliver_prompt(
         &mut self,
         resolved: complete::Resolved,
-        steer: bool,
+        timing: Timing,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -317,14 +317,14 @@ impl Composer {
             cx.notify();
             return;
         }
-        self.deliver(resolved.text, Some(resolved.title), steer, window, cx);
+        self.deliver(resolved.text, Some(resolved.title), timing, window, cx);
     }
 
     fn deliver(
         &mut self,
         text: String,
         prompt_name: Option<String>,
-        steer: bool,
+        timing: Timing,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -337,7 +337,7 @@ impl Composer {
         self.unmark_after_pull = self.sync_blocks(cx);
         model.update(cx, |m, cx| {
             m.clear_divider(cx);
-            m.send_armed(text, attachments, prompt_name, steer, cx);
+            m.send_armed(text, attachments, prompt_name, timing, cx);
         });
         self.set_text("", 0, window, cx);
         cx.emit(ComposerEvent::Sent);

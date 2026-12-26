@@ -8,14 +8,14 @@ use hyprlayer_models::{AgentCaller, RelaunchReason, SessionGlance, SessionOrigin
 use tokio::sync::{broadcast, mpsc};
 
 use crate::AgentControlEndpoint;
-use crate::agent::{AgentDriver, Harness};
+use crate::agent::{AgentDriver, Harness, Message};
 use crate::agents;
 use crate::capability::{LaunchPolicy, launch_policy};
 use crate::claude::{
     ClaudeDriver, ExitOutcome, PermissionMode, SessionEvent, SessionState, SpawnConfig, memory,
 };
 use crate::codex::{
-    CodexDriver, CollabMode, LeadSandbox, SpawnConfig as CodexSpawnConfig,
+    CodexDriver, CollabMode, LeadSandbox, PriorTurns, SpawnConfig as CodexSpawnConfig,
     config_sets_developer_instructions,
 };
 use crate::error::{CoreError, Result};
@@ -34,12 +34,13 @@ use crate::store::{
     FirstTurnRecord, HeldMessage, LeadHandoff, LogCursor, NewSession, Session, SessionLogEntry,
     SessionStart, Workstream,
 };
-use hyprlayer_models::{ClientRef, RuntimeEvent, SessionRev, SessionTurns};
+use hyprlayer_models::{ClientRef, CutBy, RuntimeEvent, SessionRev, SessionTurns};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::SessionAttachment;
 use super::followup::{self, Followup, FollowupTurn};
+use super::forwarder::Halt;
 use super::goal_loop::is_idle;
 use super::recap;
 use super::registry::LeadLaunch;
@@ -261,6 +262,7 @@ pub struct SendContext {
     pub base_rev: Option<u64>,
     pub author: Option<ClientRef>,
     pub sender: Option<super::held::MessageSender>,
+    pub now: bool,
 }
 
 /// A turn the app sends on its own: a stage follow-up or a goal iteration.
@@ -441,6 +443,7 @@ impl SessionService<'_> {
             }
             return Err(e);
         }
+        let by_agent = ctx.author.as_ref().is_some_and(ClientRef::is_agent);
         // A desktop keeps its own copy and resends it; an agent's message has only this one.
         let held = match (&nonce, ctx.author) {
             (Some(nonce), Some(author)) if author.is_agent() => {
@@ -473,13 +476,22 @@ impl SessionService<'_> {
             &prompt,
             attached_docs,
         );
-        // A failure from here keeps the reservation: the driver broadcast its UserMessage first.
-        let sent = driver.send_user_turn(
-            &prompt,
-            None,
+        let message = Message {
+            text: &prompt,
             prompt_name,
-            nonce.as_deref().or(client_message_id),
-        );
+            client_message_id: nonce.as_deref().or(client_message_id),
+        };
+        let sent = if ctx.now {
+            self.runtime
+                .session_actors
+                .note_cut(session_id, CutBy::User)
+                .await;
+            driver.send_now(message)
+        } else if by_agent {
+            driver.send_user_turn(message.text, None, prompt_name, message.client_message_id)
+        } else {
+            driver.send_next_step(message)
+        };
         if sent.is_err() {
             self.runtime.session_actors.sent_docs.take(
                 session_id,
@@ -672,7 +684,18 @@ impl SessionService<'_> {
     }
 
     pub async fn interrupt(&self, session_id: &str) -> Result<()> {
-        self.interrupt_marking(session_id, None).await.map(|_| ())
+        self.interrupt_marking(session_id, CutBy::User, None)
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn send_queued_now(&self, session_id: &str) -> Result<()> {
+        let driver = self.require_live(session_id).await?;
+        self.runtime
+            .session_actors
+            .note_cut(session_id, CutBy::User)
+            .await;
+        driver.send_waiting_now()
     }
 
     /// `on_cut` hears the turn the interrupt cuts before the harness does; the cut turn's start
@@ -680,6 +703,7 @@ impl SessionService<'_> {
     pub(crate) async fn interrupt_marking(
         &self,
         session_id: &str,
+        by: CutBy,
         on_cut: Option<super::OnCut>,
     ) -> Result<Option<f64>> {
         tracing::info!("session {session_id}: interrupt requested");
@@ -687,7 +711,7 @@ impl SessionService<'_> {
         self.runtime.goals().note_user_interrupt(session_id).await;
         self.runtime
             .session_actors
-            .cut(session_id, driver, false, on_cut)
+            .cut(session_id, driver, Halt::Interrupt(by), on_cut)
             .await
     }
 
@@ -734,7 +758,7 @@ impl SessionService<'_> {
         self.runtime.goals().note_session_killed(session_id).await;
         self.runtime
             .session_actors
-            .cut(session_id, driver, true, on_cut)
+            .cut(session_id, driver, Halt::Kill, on_cut)
             .await
             .map(|_| ())
     }
@@ -1941,9 +1965,8 @@ impl SessionService<'_> {
         let first_send = {
             let _guard = op_lock.lock().await;
             let ctx = SendContext {
-                base_rev: None,
                 author: author.clone(),
-                sender: None,
+                ..SendContext::default()
             };
             let nonce = self
                 .reserve_turn(&session_id, Some(&client_message_id), &ctx, replay)
@@ -2600,12 +2623,12 @@ impl SessionService<'_> {
 
                 let resumed = resume_thread.is_some();
                 let instructions = developer_instructions.clone();
-                let prior_user_turns = if resume_thread.is_some() {
+                let prior_turns = if resume_thread.is_some() {
                     let db = self.runtime.db.clone();
                     let sid = session.id.clone();
-                    blocking(move || db.count_user_messages(&sid)).await?
+                    blocking(move || db.prior_turns(&sid)).await?
                 } else {
-                    0
+                    PriorTurns::default()
                 };
 
                 let (driver, rx) = CodexDriver::spawn(CodexSpawnConfig {
@@ -2615,7 +2638,7 @@ impl SessionService<'_> {
                     add_dirs,
                     skill_roots,
                     resume: resume_thread,
-                    prior_user_turns,
+                    prior_turns,
                     model,
                     effort,
                     ephemeral: false,

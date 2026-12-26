@@ -198,11 +198,24 @@ pub trait AgentDriver: Send + Sync {
         })
     }
 
+    fn send_next_step(&self, message: Message<'_>) -> Result<()>;
+
+    fn send_now(&self, message: Message<'_>) -> Result<()>;
+
+    fn send_waiting_now(&self) -> Result<()>;
+
     fn kill(&self);
 
     fn kill_detached(&self);
 
     fn pid(&self) -> Option<u32>;
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Message<'a> {
+    pub text: &'a str,
+    pub prompt_name: Option<&'a str>,
+    pub client_message_id: Option<&'a str>,
 }
 
 impl AgentDriver for ClaudeDriver {
@@ -256,6 +269,15 @@ impl AgentDriver for ClaudeDriver {
     fn set_permission_mode(&self, mode: PermissionMode) -> Result<()> {
         self.set_permission_mode(mode)
     }
+    fn send_next_step(&self, message: Message<'_>) -> Result<()> {
+        self.send_next_step(message)
+    }
+    fn send_now(&self, message: Message<'_>) -> Result<()> {
+        self.send_now(message)
+    }
+    fn send_waiting_now(&self) -> Result<()> {
+        self.send_waiting_now()
+    }
     fn rewind_to_ordinal<'a>(
         &'a self,
         ordinal: usize,
@@ -298,6 +320,21 @@ impl AgentDriver for CodexDriver {
         client_message_id: Option<&str>,
     ) -> Result<()> {
         self.send_user_turn(text, stage, prompt_name, client_message_id)
+    }
+    fn cancel_queued_message<'a>(
+        &'a self,
+        client_message_id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<bool>> + Send + 'a>> {
+        Box::pin(async move { Ok(self.cancel_queued_message(client_message_id)) })
+    }
+    fn send_next_step(&self, message: Message<'_>) -> Result<()> {
+        self.send_next_step(message)
+    }
+    fn send_now(&self, message: Message<'_>) -> Result<()> {
+        self.send_now(message)
+    }
+    fn send_waiting_now(&self) -> Result<()> {
+        self.send_waiting_now()
     }
     fn set_model(&self, model: Option<String>) {
         self.set_model(model)

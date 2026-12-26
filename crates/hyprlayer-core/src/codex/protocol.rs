@@ -128,6 +128,26 @@ struct ChildAgent {
     running: bool,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct PriorTurns {
+    pub messages: usize,
+    pub joined: Vec<usize>,
+}
+
+impl PriorTurns {
+    pub fn turns(&self) -> usize {
+        self.messages.saturating_sub(self.joined.len())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Steer {
+    pub client: String,
+    pub text: String,
+    pub echo: SessionEvent,
+    sent: bool,
+}
+
 #[derive(Default)]
 pub struct Translator {
     root_thread_id: Option<String>,
@@ -158,16 +178,19 @@ pub struct Translator {
     /// Ordinals of user messages that joined a running turn; codex reverts whole turns.
     pub steered: Vec<usize>,
     last_user_turn: Option<String>,
-    /// Steers codex has yet to commit, by client id, with the echo to emit when it does.
-    steering: Vec<(String, SessionEvent)>,
+    steering: Vec<Steer>,
+    open_tools: HashSet<String>,
+    pub restarts: bool,
+    joining: usize,
     // codex reports one failure as both `error` and a failed `turn/completed`.
     error_reported: bool,
 }
 
 impl Translator {
-    pub fn resumed(prior_user_turns: usize) -> Self {
+    pub fn resumed(prior: &PriorTurns) -> Self {
         Self {
-            user_turns: prior_user_turns,
+            user_turns: prior.messages,
+            steered: prior.joined.clone(),
             ..Self::default()
         }
     }
@@ -198,20 +221,95 @@ impl Translator {
         self.user_turns.saturating_sub(self.steered.len())
     }
 
-    pub fn steer_sent(&mut self, client_id: String, echo: SessionEvent) {
-        self.steering.push((client_id, echo));
+    pub fn hold(&mut self, client: String, text: String, echo: SessionEvent) {
+        self.steering.push(Steer {
+            client,
+            text,
+            echo,
+            sent: false,
+        });
     }
 
     pub fn take_steer(&mut self, client_id: &str) -> Option<SessionEvent> {
-        let at = self.steering.iter().position(|(id, _)| id == client_id)?;
-        Some(self.steering.remove(at).1)
+        let at = self.steering.iter().position(|s| s.client == client_id)?;
+        Some(self.steering.remove(at).echo)
     }
 
-    /// A turn that ends drops the steers it never committed; their senders resend them.
-    fn decline_steers(&mut self) -> Vec<SessionEvent> {
+    pub fn withdraw(&mut self, client_id: &str) -> bool {
+        let held = self
+            .steering
+            .iter()
+            .position(|s| s.client == client_id && !s.sent);
+        held.map(|at| self.steering.remove(at)).is_some()
+    }
+
+    pub fn root_thread_id(&self) -> &str {
+        self.root_thread_id.as_deref().unwrap_or_default()
+    }
+
+    fn track_tools_and_tell_step_end(&mut self, method: &str, p: &Value) -> bool {
+        let text = |key: &str| p.pointer(key).and_then(Value::as_str).unwrap_or_default();
+        let id = text("/item/id");
+        match (method, text("/item/type")) {
+            ("item/started", "userMessage" | "agentMessage" | "reasoning" | "plan") => false,
+            ("item/started", _) => {
+                self.open_tools.insert(id.to_string());
+                false
+            }
+            ("item/completed", kind) => {
+                self.open_tools.remove(id);
+                kind != "userMessage"
+            }
+            _ => false,
+        }
+    }
+
+    pub fn holds_any(&self) -> bool {
+        self.steering.iter().any(|s| !s.sent)
+    }
+
+    pub fn in_turn(&self) -> bool {
+        self.running_turn().is_some() || self.turn_starting()
+    }
+
+    pub fn release_after(&mut self, method: &str, p: &Value) -> Option<(String, Vec<Steer>)> {
+        if !self.accepts_notification(p) {
+            return None;
+        }
+        let step_ended = self.track_tools_and_tell_step_end(method, p);
+        self.release(step_ended)
+    }
+
+    // WHY: codex reads a steer only at its next step and cannot give one back, so a message is
+    // kept here until a step ends, or handed over at once while a tool holds the step open.
+    pub fn release(&mut self, step_ended: bool) -> Option<(String, Vec<Steer>)> {
+        let turn = self
+            .active_turn
+            .clone()
+            .filter(|_| !self.restarts && (step_ended || !self.open_tools.is_empty()))?;
+        let due: Vec<Steer> = self
+            .steering
+            .iter_mut()
+            .filter(|s| !s.sent)
+            .map(|s| {
+                s.sent = true;
+                s.clone()
+            })
+            .collect();
+        (!due.is_empty()).then_some((turn, due))
+    }
+
+    pub fn take_restart(&mut self) -> Option<Vec<Steer>> {
+        let cut = std::mem::take(&mut self.restarts);
+        let unread = std::mem::take(&mut self.steering);
+        self.joining = unread.len().saturating_sub(1);
+        (cut && !unread.is_empty()).then_some(unread)
+    }
+
+    pub fn decline_steers(&mut self) -> Vec<SessionEvent> {
         self.steering
             .drain(..)
-            .filter_map(|(_, echo)| declined_message(&echo))
+            .filter_map(|s| declined_message(&s.echo))
             .collect()
     }
 
@@ -225,10 +323,11 @@ impl Translator {
         {
             Ok(Some(turn)) => self.requested_turn = Some(turn.to_string()),
             Ok(None) => self.unnamed_turn_started = true,
-            Err(_) => {}
+            Err(_) => self.joining = 0,
         }
         if !self.turn_starting() && self.running_turn().is_none() {
             self.deferred_interrupt = None;
+            self.restarts = false;
         }
     }
 
@@ -246,8 +345,13 @@ impl Translator {
     }
 
     pub fn started_turn_interrupt(&mut self) -> Option<Value> {
-        let turn = self.active_turn.clone()?;
+        self.active_turn.as_ref()?;
         let id = self.deferred_interrupt.take()?;
+        self.interrupt_line(id)
+    }
+
+    pub fn interrupt_line(&self, id: u64) -> Option<Value> {
+        let turn = self.active_turn.as_deref()?;
         Some(json!({
             "id": id,
             "method": "turn/interrupt",
@@ -394,12 +498,17 @@ impl Translator {
                 self.active_turn = None;
                 self.requested_turn = None;
                 self.unnamed_turn_started = false;
+                self.open_tools.clear();
+                self.restarts &= !self.steering.is_empty();
                 let raw_status = p
                     .get("turn")
                     .and_then(|t| t.get("status"))
                     .and_then(Value::as_str);
                 let status = raw_status.unwrap_or("completed");
-                let mut out = self.decline_steers();
+                let mut out = match self.restarts {
+                    true => Vec::new(),
+                    false => self.decline_steers(),
+                };
                 let error = p.get("turn").and_then(|t| t.get("error"));
                 let msg = error.and_then(|e| e.get("message")).and_then(Value::as_str);
                 if let (true, false, Some(msg)) = (status == "failed", self.error_reported, msg) {
@@ -416,6 +525,7 @@ impl Translator {
                     context_tokens: None,
                     turn_status: raw_status.map(str::to_string),
                     thread_tokens: self.thread_tokens,
+                    cut_by: None,
                 });
                 out
             }
@@ -915,6 +1025,10 @@ impl Translator {
                     self.steered.push(self.user_turns);
                 }
                 self.last_user_turn = turn;
+                for _ in 0..std::mem::take(&mut self.joining) {
+                    self.user_turns += 1;
+                    self.steered.push(self.user_turns);
+                }
                 // A steer's echo waits for this commit, so it lands where codex read it.
                 item.get("clientId")
                     .and_then(Value::as_str)

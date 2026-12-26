@@ -9,7 +9,7 @@ use hyprlayer_client::session::transcript::{
     Attachment, ItemKind, PermissionDecision, ToolResult, TranscriptItem,
 };
 use hyprlayer_core::Stage;
-use hyprlayer_core::models::session::ExitOutcome;
+use hyprlayer_core::models::session::{CutBy, ExitOutcome};
 use regex::Regex;
 use serde::Serialize;
 
@@ -996,7 +996,10 @@ impl<'a> Fold<'a> {
                     remedy,
                 }
             }
-            ItemKind::Interrupted => Body::Interrupted,
+            ItemKind::Interrupted { cut_by } if cut_by.is_some_and(CutBy::is_noticed) => {
+                Body::Interrupted
+            }
+            ItemKind::Interrupted { .. } => return None,
         };
         Some(Row {
             id: item.id.clone(),

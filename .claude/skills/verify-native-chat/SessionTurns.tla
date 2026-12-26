@@ -11,6 +11,7 @@ CONSTANTS Composer,   \* messages the desktop's composer sends
           MaxProcs,   \* claude processes: the launch plus resumes
           MaxExits,
           MaxInterrupts,
+          MaxNows,    \* messages sent now, or waiting ones asked for now
           MaxRestarts  \* desktop reloads
 
 Msgs == Composer \cup Agent
@@ -20,6 +21,8 @@ VARIABLES
   alive, busy, turn, pipe, queue, cOpen, cRun, asked, out,
   \* ClaudeDriver; gone: asks claude withdrew whose tool result has not been read
   dBusy, lifecycle, waiting, pending, stdinOpen, bus, eofSeen, gone,
+  \* the waiting message a send now is for, while a command moves to the background
+  armed,
   \* SessionRegistry, the relay and the actor
   live, procs, exits, inTurn, stored,
   \* the desktop
@@ -35,15 +38,17 @@ VARIABLES
   resolves,
   \* SessionService::send past require_live and not yet sent: the message and the process it saw
   checking, checkProc,
-  restarts
+  restarts,
+  \* sends now, and whether one cut the turn that was already answering its own message
+  nows, cutOwn
 
 vars == <<alive, busy, turn, pipe, queue, cOpen, cRun, asked, out,
-          dBusy, lifecycle, waiting, pending, stdinOpen, bus, eofSeen, gone,
+          dBusy, lifecycle, waiting, pending, stdinOpen, bus, eofSeen, gone, armed,
           live, procs, exits, inTurn, stored,
           vLive, streaming, vOpen, clicked, chip, sends,
           held, resent, toldSet,
           accepted, failed, delivered, interrupts, droppedStop,
-          dropped, resendDue, stopped, resolves, checking, checkProc, restarts>>
+          dropped, resendDue, stopped, resolves, checking, checkProc, restarts, nows, cutOwn>>
 
 claudeVars == <<alive, busy, turn, pipe, queue, cOpen, cRun, asked, out>>
 driverVars == <<dBusy, lifecycle, waiting, pending, stdinOpen, bus, eofSeen, gone>>
@@ -59,7 +64,7 @@ Init ==
   /\ alive = TRUE /\ busy = FALSE /\ turn = 0 /\ pipe = <<>> /\ queue = <<>>
   /\ cOpen = {} /\ cRun = {} /\ asked = {} /\ out = <<>>
   /\ dBusy = FALSE /\ lifecycle = FALSE /\ waiting = {} /\ pending = {} /\ stdinOpen = TRUE /\ bus = <<>>
-  /\ eofSeen = FALSE /\ gone = {}
+  /\ eofSeen = FALSE /\ gone = {} /\ armed = {} /\ nows = 0 /\ cutOwn = FALSE
   /\ live = TRUE /\ procs = 1 /\ exits = 0 /\ inTurn = FALSE /\ stored = {}
   /\ vLive = TRUE /\ streaming = FALSE /\ vOpen = {} /\ clicked = {}
   /\ chip = [m \in Composer |-> "none"] /\ sends = [m \in Composer |-> 0]
@@ -102,13 +107,13 @@ Outcome(m, result, kept) ==
   /\ accepted' = IF result = "ok" THEN accepted \cup {m} ELSE accepted
   /\ failed' = IF result = "err" \/ (result = "gone" /\ ~kept) THEN failed \cup {m} ELSE failed
 
-(* ---- the desktop's sends: deliver_message (direct) and steer_message ---- *)
+(* ---- the desktop's sends: deliver_message (direct), steer_message, and send now ---- *)
 
 \* A first send, or a chip handed back on an exit or relaunch, flushed once the view is idle.
 \* Both keep a chip until the echo (a direct send's is unechoed, with its optimistic row);
-\* session_not_found puts the message back in the queue.
+\* session_not_found puts the message back in the queue. Enter waits for an open ask.
 ClientSend(m) ==
-  /\ m \in Composer /\ vLive /\ sends[m] < 2
+  /\ m \in Composer /\ vLive /\ sends[m] < 2 /\ vOpen = {}
   /\ \/ chip[m] = "none" /\ sends[m] = 0
      \/ chip[m] = "queued" /\ ~streaming
   /\ LET steer == streaming /\ chip[m] = "none" IN
@@ -126,6 +131,39 @@ ClientSend(m) ==
   /\ UNCHANGED <<heldVars, alive, busy, turn, queue, cOpen, cRun, asked, out, live, procs, exits,
                  inTurn, stored, vLive, vOpen, clicked, delivered,
                  interrupts, droppedStop>>
+
+\* Send now: a message claude holds is written first, and then, once no command it would kill is in
+\* the foreground, the interrupt naming it (DriverNow). One that opens its own turn needs none.
+ClientNow(m) ==
+  /\ m \in Composer /\ vLive /\ sends[m] = 0 /\ chip[m] = "none" /\ (streaming \/ vOpen /= {})
+  /\ nows < MaxNows /\ nows' = nows + 1
+  /\ \E result \in {"ok", "err", "gone"} :
+       /\ SendServer(m, result) /\ Outcome(m, result, TRUE)
+       /\ chip' = [chip EXCEPT ![m] = CASE result = "ok" -> "delivered" [] result = "gone" -> "queued"
+                                        [] OTHER -> "none"]
+  /\ armed' = IF m \in waiting' THEN {m} ELSE armed
+  /\ sends' = [sends EXCEPT ![m] = @ + 1] /\ streaming' = streaming
+  /\ stopped' = FALSE /\ UNCHANGED <<dropped, resendDue, resolves, checking, checkProc, restarts, cutOwn>>
+  /\ UNCHANGED <<heldVars, alive, busy, turn, queue, cOpen, cRun, asked, out, live, procs, exits,
+                 inTurn, stored, vLive, vOpen, clicked, delivered,
+                 interrupts, droppedStop>>
+
+\* Send now with an empty box, for one of the messages claude holds.
+ClientNowWaiting ==
+  /\ vLive /\ live /\ nows < MaxNows /\ nows' = nows + 1
+  /\ \E m \in waiting \cap Composer : armed' = {m}
+  /\ UNCHANGED <<dropped, resendDue, stopped, resolves, checking, checkProc, restarts, cutOwn>>
+  /\ UNCHANGED <<heldVars, claudeVars, driverVars, live, procs, exits, inTurn, stored, viewVars,
+                 accepted, failed, delivered, interrupts, droppedStop>>
+
+\* interrupt {send_now, message_uuid}: claude does nothing if it already took the message in.
+DriverNow ==
+  /\ armed /= {} /\ live
+  /\ \E m \in armed : WriteOk(<<"now", m>>)
+  /\ armed' = {}
+  /\ UNCHANGED <<heldVars, alive, busy, turn, queue, cOpen, cRun, asked, out, dBusy, lifecycle, waiting,
+                 pending, bus, eofSeen, gone, live, procs, exits, inTurn, stored, viewVars, accepted,
+                 failed, delivered, interrupts, droppedStop>>
 
 \* SessionService::send under the op lock: require_live, then the held_messages row and
 \* send_user_turn on the driver it found, which it removes again on Err. launch_driver takes no
@@ -210,8 +248,11 @@ Results(S) ==
 
 ClaudeRead ==
   /\ alive /\ pipe /= <<>>
-  /\ LET line == Head(pipe) IN
+  /\ LET line == Head(pipe)
+         stops == line[1] = "interrupt" \/ (line[1] = "now" /\ InSeq(line[2], queue))
+     IN
      /\ pipe' = Tail(pipe)
+     /\ cutOwn' = (cutOwn \/ (line[1] = "now" /\ busy /\ stops /\ delivered[line[2]] > 0))
      /\ droppedStop' = (droppedStop \/ (line[1] = "interrupt" /\ ~busy
                           /\ \E j \in 2..Len(pipe) : pipe[j][1] = "msg" /\ pipe[j][2] \in line[2]))
      /\ CASE line[1] = "msg" /\ ~busy ->
@@ -221,12 +262,12 @@ ClaudeRead ==
           [] line[1] = "msg" ->
                /\ queue' = Append(queue, line[2])
                /\ UNCHANGED <<busy, turn, out, cOpen, cRun, delivered>>
-          [] line[1] = "interrupt" /\ busy ->
+          [] stops /\ busy ->
                \* claude cancels its open asks (control_cancel_request), stops running tools, ends the turn
                /\ busy' = FALSE /\ cOpen' = {} /\ cRun' = {}
                /\ out' = out \o Withdraw(cOpen) \o Results(cRun) \o <<<<"result">>>>
                /\ UNCHANGED <<turn, queue, delivered>>
-          [] line[1] = "interrupt" ->
+          [] line[1] \in {"interrupt", "now"} ->
                UNCHANGED <<busy, turn, queue, cOpen, cRun, out, delivered>>
           [] line[1] = "answer" /\ line[2] \in cOpen ->
                \* the tool runs, or is denied: either way its result follows
@@ -345,6 +386,7 @@ DriverRead ==
   /\ Head(out)[1] /= "started" => lifecycle' = lifecycle
   /\ Head(out)[1] \notin {"cancel", "toolResult", "result", "eof"} => gone' = gone
   /\ eofSeen' = (eofSeen \/ Head(out)[1] = "eof")
+  /\ armed' = armed \cap waiting'
   /\ UNCHANGED <<heldVars, alive, busy, turn, pipe, queue, cOpen, cRun, asked, stdinOpen, live,
                  procs, exits, inTurn, stored, viewVars, accepted, failed,
                  delivered, interrupts, droppedStop>>
@@ -366,7 +408,7 @@ Relay ==
      \* on Exited the relay removes the driver from the registry and ends: later broadcasts reach no one
      /\ live' = IF ev[1] = "exited" THEN FALSE ELSE live
      /\ bus' = IF ev[1] = "exited" THEN <<>> ELSE Tail(bus)
-     \* apply_event; on exited, expire_pending_prompts and end_stream; handed_back_by on exited/relaunched
+     \* apply_event; on exited, expire_pending_prompts and end_stream; handed_back_by on exited
      \* settle_answered_prompt: a tool's result decides its open card and resumes the turn
      /\ streaming' = CASE ev[1] \in {"echo", "ask"} -> TRUE
                       [] ev[1] = "toolResult" /\ ev[2] \in vOpen -> TRUE
@@ -381,8 +423,7 @@ Relay ==
                  [] ev[1] = "declined" /\ ev[2] \in Composer /\ chip[ev[2]] \in {"delivered", "unechoed"} ->
                       [chip EXCEPT ![ev[2]] = back]
                  [] ev[1] = "exited" -> handBack({"delivered", "unechoed"})
-                 \* a live relaunch follows its exit; a direct send after it may be the resume's own
-                 [] ev[1] = "relaunched" -> handBack({"delivered"})
+                 \* a relaunch hands nothing back: its exit did, and what was sent since is the new process's
                  [] OTHER -> chip
      \* the relay releases a held message on its echo; after an exit it tells the senders it can
      \* (the model's exits are all crashes, never a detach) and keeps the rest for the next relaunch
@@ -452,7 +493,7 @@ ClientResume ==
   /\ pipe' = SetToSeq({<<"msg", m>> : m \in again})
   /\ out' = <<>>
   /\ dBusy' = (again /= {}) /\ lifecycle' = FALSE /\ waiting' = {} /\ pending' = {} /\ stdinOpen' = TRUE
-  /\ eofSeen' = FALSE /\ gone' = {}
+  /\ eofSeen' = FALSE /\ gone' = {} /\ armed' = {}
   /\ bus' = <<<<"relaunched">>>> \o SetToSeq({<<"echo", m>> : m \in again})
   /\ live' = TRUE /\ procs' = procs + 1 /\ vLive' = TRUE
   /\ held' = again /\ resent' = resent \cup again
@@ -469,17 +510,23 @@ Quiet ==
 
 Done == Quiet /\ UNCHANGED vars
 
+\* The steps that send nothing now.
+Same(A) == A /\ UNCHANGED <<nows, cutOwn>>
+Calm(A) == Same(A /\ UNCHANGED armed)
+
 \* The steps that leave the relay's resends and the desktop's Stop as they are.
 Frame(A) == A /\ UNCHANGED <<dropped, resendDue, stopped, resolves, checking, checkProc, restarts>>
 
 Next ==
-  \/ \E m \in Composer : ClientSend(m)
-  \/ \E m \in Agent : AgentCheck(m) \/ AgentHold(m)
-  \/ \E r \in Asks : Frame(ClientAnswer(r) \/ AgentAnswer(r) \/ ClaudeAsk(r) \/ ClaudeRemoteAnswer(r) \/ ClaudeToolDone(r))
-  \/ Interrupt
-  \/ Frame(ClaudeRead \/ ClaudeTakeQueued \/ ClaudeFinish \/ ClaudeStartQueued \/ ClaudeExit)
-  \/ Frame(DriverRead \/ ClientReload \/ ClientResume)
-  \/ Relay \/ RelayResend \/ ClientRestart \/ Done
+  \/ \E m \in Composer : Calm(ClientSend(m)) \/ ClientNow(m)
+  \/ ClientNowWaiting \/ Same(Frame(DriverNow))
+  \/ \E m \in Agent : Calm(AgentCheck(m) \/ AgentHold(m))
+  \/ \E r \in Asks : Calm(Frame(ClientAnswer(r) \/ AgentAnswer(r) \/ ClaudeAsk(r) \/ ClaudeRemoteAnswer(r) \/ ClaudeToolDone(r)))
+  \/ Calm(Interrupt)
+  \/ Frame(ClaudeRead) /\ UNCHANGED <<armed, nows>>
+  \/ Calm(Frame(ClaudeTakeQueued \/ ClaudeFinish \/ ClaudeStartQueued \/ ClaudeExit))
+  \/ Same(Frame(DriverRead \/ ClientResume)) \/ Calm(Frame(ClientReload))
+  \/ Calm(Relay \/ RelayResend \/ ClientRestart) \/ Done
 
 Spec == Init /\ [][Next]_vars
 
@@ -533,7 +580,11 @@ InterruptSafe ==
   (Quiet /\ interrupts > 0 /\ alive) =>
     /\ ~inTurn /\ ~streaming /\ ~dBusy /\ waiting = {} /\ vOpen = {}
 
+\* A send now never cuts the turn already answering its message: claude would not run it again.
+NowAnswered == ~cutOwn
+
 TypeOK ==
+  /\ armed \subseteq Composer /\ nows \in Nat /\ cutOwn \in BOOLEAN
   /\ alive \in BOOLEAN /\ busy \in BOOLEAN /\ turn \in Nat
   /\ cOpen \subseteq Asks /\ cRun \subseteq Asks /\ asked \subseteq Asks /\ pending \subseteq Asks /\ gone \subseteq Asks
   /\ waiting \subseteq Msgs /\ vOpen \subseteq Asks /\ stored \subseteq Msgs \cup Asks

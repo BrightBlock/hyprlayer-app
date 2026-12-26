@@ -23,6 +23,16 @@ pub struct Ctx<'a> {
     pub now: f64,
     pub self_id: Option<&'a str>,
     pub mint: &'a dyn Fn() -> String,
+    pub send_now: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Timing {
+    #[default]
+    TurnEnd,
+    NextStep,
+    Now,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42,6 +52,8 @@ pub struct QueuedMessage {
     /// Handed back by a harness that never took it in.
     #[serde(default)]
     pub undelivered: bool,
+    #[serde(default)]
+    pub timing: Timing,
     /// The `send_tracked` call it came from; a requeue keeps it.
     #[serde(skip)]
     pub ticket: Option<u64>,
@@ -59,6 +71,7 @@ impl QueuedMessage {
             client_message_id: None,
             held_after_seq: None,
             undelivered: false,
+            timing: Timing::TurnEnd,
             ticket: None,
             resume: None,
         }
@@ -74,6 +87,7 @@ impl QueuedMessage {
 
     fn unsent(&self) -> Self {
         Self {
+            timing: self.timing,
             ticket: self.ticket,
             resume: self.resume.clone(),
             ..Self::new(
@@ -160,12 +174,20 @@ pub enum Later {
     /// `queued`: a flush holds the slot for it.
     Deliver {
         front: bool,
-        steer: bool,
         queued: bool,
     },
-    Steer {
-        front: bool,
+    HandOver {
+        now: bool,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hold {
+    None,
+    AnsweredHere,
+    // WHY: OpenCode 2.6.7 never reads a message that arrives as an ask is refused.
+    AskSettled,
+    HandedBack,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,6 +211,7 @@ pub struct SessionEntry {
     pub permission_mode: Option<PermissionMode>,
     /// The harness's own plan mode, layered over `permission_mode`.
     pub planning: bool,
+    pub hold: Hold,
     pub queued: Vec<QueuedMessage>,
     pub unechoed: Vec<QueuedMessage>,
     pub send_receipts: HashMap<String, bool>,
@@ -253,7 +276,7 @@ pub fn unsent(entry: &SessionEntry) -> Unsent {
     let (front, back): (Vec<_>, Vec<_>) = entry.deferred.iter().partition(|d| {
         matches!(
             d.how,
-            Later::Deliver { front: true, .. } | Later::Steer { front: true }
+            Later::Deliver { front: true, .. } | Later::HandOver { .. }
         )
     });
     let queued = front
@@ -326,7 +349,9 @@ pub enum SendHow {
         base: SendBase,
         queued: bool,
     },
-    Steer,
+    HandOver {
+        now: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -395,6 +420,7 @@ pub enum Effect {
         user_turn: u32,
     },
     Send(Outgoing),
+    SendWaitingNow,
     Cancel {
         client_message_id: String,
     },
@@ -518,7 +544,7 @@ pub use controls::{
 };
 pub use delivery::{
     cancel_queued_message, cancelled, deliver_message, flush_queued_message, forwarded, hand_back,
-    handed_back_by, send_failed, send_message, settle_delivered, steer_message, steer_queued,
+    hand_over, handed_back_by, send_failed, send_message, send_waiting_now, settle_delivered,
 };
 pub use dispatch::{apply_event, apply_held, dispatch, trim_held};
 pub use restore::{

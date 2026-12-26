@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc};
 
-use hyprlayer_models::{ClientRef, RuntimeEvent, SessionGlance, SessionTurns};
+use hyprlayer_models::{ClientRef, CutBy, RuntimeEvent, SessionGlance, SessionTurns};
 
 use crate::agent::AgentDriver;
 use crate::claude::SessionEvent;
@@ -291,22 +291,29 @@ impl SessionActors {
         &self,
         session_id: &str,
         driver: Arc<dyn AgentDriver>,
-        kill: bool,
+        how: forwarder::Halt,
         on_cut: Option<forwarder::OnCut>,
     ) -> Result<Option<f64>> {
         let handles = self.handles.lock().await;
         if let Some(cut) = match handles.get(session_id) {
-            Some(handle) => handle.cut(driver.clone(), kill, on_cut).await,
+            Some(handle) => handle.cut(driver.clone(), how, on_cut).await,
             None => None,
         } {
             return cut;
         }
-        match kill {
-            true => {
+        match how {
+            forwarder::Halt::Kill => {
                 driver.kill();
                 Ok(None)
             }
-            false => driver.interrupt().map(|()| None),
+            forwarder::Halt::Interrupt(_) => driver.interrupt().map(|()| None),
+        }
+    }
+
+    pub(crate) async fn note_cut(&self, session_id: &str, by: CutBy) {
+        let handles = self.handles.lock().await;
+        if let Some(handle) = handles.get(session_id) {
+            handle.note_cut(by).await;
         }
     }
 

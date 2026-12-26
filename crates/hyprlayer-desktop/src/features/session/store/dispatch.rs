@@ -10,12 +10,18 @@ use super::super::sync::{
 };
 use super::controls::respond_permission;
 use super::delivery::{
-    flush_queued_message, hand_back, handed_back_by, settle_delivered, settle_unechoed,
+    flush_queued_message, hand_back, hand_over, handed_back_by, settle_delivered, settle_unechoed,
 };
 use super::sync::{pull_now, sync_input};
-use super::{Ctx, Effect, Link, Pull, SessionEntry, is_awaiting, stamp};
+use super::{Ctx, Effect, Hold, Link, Pull, SessionEntry, is_awaiting, stamp};
 
 pub fn dispatch(entry: &mut SessionEntry, frame: SessionFrame, ctx: &Ctx) -> Vec<Effect> {
+    let mut effects = receive(entry, frame, ctx);
+    effects.extend(hand_over(entry, ctx));
+    effects
+}
+
+pub(super) fn receive(entry: &mut SessionEntry, frame: SessionFrame, ctx: &Ctx) -> Vec<Effect> {
     // A server without sync sends no rev: everything applies as it arrives.
     let item = match frame {
         SessionFrame::Bare(event) => return apply_event(entry, &event, None, ctx),
@@ -159,6 +165,7 @@ pub fn apply_event(
         .view
         .note_time(event, synced.and_then(|i| i.created_at).unwrap_or(ctx.now));
     mode_fields(entry, event);
+    entry.hold = hold_after(entry.hold, event);
     if let SessionEvent::UserMessage {
         client_message_id: Some(id),
         ..
@@ -171,9 +178,11 @@ pub fn apply_event(
     let mut effects = Vec::new();
     let handed = handed_back_by(event);
     if let Some(which) = &handed {
-        // A live relaunch follows its exit, which already handed these back; a later one may be this send's own resume.
-        let unechoed = !matches!(event, SessionEvent::Relaunched { .. });
-        effects.extend(hand_back(entry, which, unechoed).1);
+        let (returned, back) = hand_back(entry, which, true);
+        effects.extend(back);
+        if returned && entry.view.streaming {
+            entry.hold = Hold::HandedBack;
+        }
     }
     if let Some(item) = synced {
         if let Some(seq) = seq.filter(|seq| *seq > entry.applied_seq) {
@@ -214,6 +223,20 @@ pub fn apply_event(
         }
     }
     effects
+}
+
+fn hold_after(hold: Hold, event: &SessionEvent) -> Hold {
+    match event {
+        SessionEvent::TurnDone { .. }
+        | SessionEvent::Exited { .. }
+        | SessionEvent::Relaunched { .. } => Hold::None,
+        _ if hold == Hold::HandedBack => Hold::HandedBack,
+        SessionEvent::PermissionResolved { allow: false, .. }
+        | SessionEvent::QuestionAnswered { .. } => Hold::AskSettled,
+        SessionEvent::PermissionResolved { .. } => Hold::None,
+        _ if hold == Hold::AskSettled => Hold::None,
+        _ => hold,
+    }
 }
 
 // Live-only: the server never persists mode events, so a replayed log has none.

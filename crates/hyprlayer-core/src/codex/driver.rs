@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex as StdMutex, MutexGuard, PoisonError};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -11,10 +11,11 @@ use tokio::process::Command;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use super::protocol::{
-    CodexPosture, CollabMode, Incoming, Translator, approval_reply, decode_line, question_reply,
+    CodexPosture, CollabMode, Incoming, PriorTurns, Steer, Translator, approval_reply, decode_line,
+    question_reply,
 };
 use crate::agent::{
-    AskReply, AskTaken, KillFlag, UsageSoFar, declined_message, rewind_unsupported,
+    AskReply, AskTaken, KillFlag, Message, UsageSoFar, declined_message, rewind_unsupported,
 };
 use crate::claude::events::{ExitOutcome, SessionEvent};
 use crate::error::{CoreError, Result};
@@ -81,7 +82,7 @@ pub struct SpawnConfig {
     pub add_dirs: Vec<PathBuf>,
     pub skill_roots: Vec<PathBuf>,
     pub resume: Option<String>,
-    pub prior_user_turns: usize,
+    pub prior_turns: PriorTurns,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub ephemeral: bool,
@@ -92,22 +93,31 @@ pub struct SpawnConfig {
     pub extra_args: Vec<String>,
 }
 
-type PendingReplies =
-    Arc<StdMutex<HashMap<u64, oneshot::Sender<std::result::Result<Value, String>>>>>;
+type RpcReply = std::result::Result<Value, String>;
+
+#[derive(Default)]
+struct TurnSettings {
+    model: Option<String>,
+    effort: Option<String>,
+    collab_mode: Option<CollabMode>,
+    thread_model: Option<String>,
+}
+
+struct Link {
+    stdin: mpsc::WeakUnboundedSender<String>,
+    events: broadcast::Sender<SessionEvent>,
+    rpc_seq: AtomicU64,
+    settings: StdMutex<TurnSettings>,
+    pending: StdMutex<HashMap<u64, oneshot::Sender<RpcReply>>>,
+    state: StdMutex<Translator>,
+}
 
 pub struct CodexDriver {
     thread_id: String,
     stdin_tx: mpsc::UnboundedSender<String>,
-    events: broadcast::Sender<SessionEvent>,
-    rpc_seq: AtomicU64,
-    model: StdMutex<Option<String>>,
-    effort: StdMutex<Option<String>>,
-    collab_mode: StdMutex<Option<CollabMode>>,
-    thread_model: StdMutex<Option<String>>,
+    link: Arc<Link>,
     stderr_ring: Arc<StdMutex<Vec<String>>>,
     kill_flag: Arc<KillFlag>,
-    pending: PendingReplies,
-    state: Arc<StdMutex<Translator>>,
     killer: Killer,
     paginated: bool,
     lead_write_roots: Option<Vec<PathBuf>>,
@@ -161,35 +171,35 @@ impl CodexDriver {
         let (stdin_tx, stdin_rx) = mpsc::unbounded_channel::<String>();
         let stderr_ring = Arc::new(StdMutex::new(Vec::<String>::new()));
         let kill_flag = Arc::new(KillFlag::default());
-        let pending = Arc::new(StdMutex::new(HashMap::new()));
-        let state = Arc::new(StdMutex::new(Translator::resumed(config.prior_user_turns)));
+        let link = Arc::new(Link {
+            stdin: stdin_tx.downgrade(),
+            events: events_tx,
+            rpc_seq: AtomicU64::new(1),
+            settings: StdMutex::new(TurnSettings {
+                model: config.model.clone(),
+                effort: config.effort.clone(),
+                ..TurnSettings::default()
+            }),
+            pending: StdMutex::new(HashMap::new()),
+            state: StdMutex::new(Translator::resumed(&config.prior_turns)),
+        });
 
         tokio::spawn(write_loop(stdin, stdin_rx));
         tokio::spawn(stderr_loop(stderr, stderr_ring.clone()));
         tokio::spawn(read_and_wait(
             child,
             stdout,
-            events_tx.clone(),
             stderr_ring.clone(),
             kill_flag.clone(),
-            pending.clone(),
-            state.clone(),
-            stdin_tx.downgrade(),
+            link.clone(),
         ));
 
         let driver = Self {
             thread_id: String::new(),
             stdin_tx,
-            events: events_tx,
-            rpc_seq: AtomicU64::new(1),
-            model: StdMutex::new(config.model.clone()),
-            effort: StdMutex::new(config.effort.clone()),
-            collab_mode: StdMutex::new(None),
-            thread_model: StdMutex::new(None),
+            link,
             stderr_ring,
             kill_flag,
-            pending,
-            state,
             killer: Killer { pid },
             paginated: false,
             lead_write_roots: config.lead.as_ref().map(|lead| lead.writable.clone()),
@@ -205,14 +215,14 @@ impl CodexDriver {
             }
         };
 
+        driver.link.settings().thread_model = model.clone();
         let driver = Self {
             thread_id,
-            thread_model: StdMutex::new(model.clone()),
             paginated,
             ..driver
         };
 
-        let _ = driver.events.send(SessionEvent::Init {
+        let _ = driver.link.events.send(SessionEvent::Init {
             provider_session_id: driver.thread_id.clone(),
             model,
             mcp_servers: None,
@@ -307,14 +317,8 @@ impl CodexDriver {
             params["config"] = self.trust_lead_guard(lead, &config.cwd).await?;
         }
 
-        let rpc_id = self.next_rpc_id();
-        self.state
-            .lock()
-            .map_err(|_| CoreError::OutputParse {
-                program: "codex".into(),
-                detail: "protocol state was poisoned during thread handshake".into(),
-            })?
-            .expect_root_thread_from(rpc_id);
+        let rpc_id = self.link.next_rpc_id();
+        self.link.state().expect_root_thread_from(rpc_id);
         let result = self.request_with_id(rpc_id, method, params).await?;
         let thread_id = result
             .get("thread")
@@ -337,11 +341,9 @@ impl CodexDriver {
         let paginated = is_paginated(&result);
         if paginated {
             let turn_ids = self
-                .thread_turn_ids(&thread_id, &result, config.prior_user_turns)
+                .thread_turn_ids(&thread_id, &result, &config.prior_turns)
                 .await;
-            if let Ok(mut s) = self.state.lock() {
-                s.turn_ids = turn_ids;
-            }
+            self.link.state().turn_ids = turn_ids;
         }
         Ok((thread_id, model, paginated))
     }
@@ -352,7 +354,7 @@ impl CodexDriver {
         &self,
         thread_id: &str,
         response: &Value,
-        prior_user_turns: usize,
+        prior: &PriorTurns,
     ) -> Option<Vec<String>> {
         let window = turn_ids_in(response.get("thread").and_then(|t| t.get("turns")));
         let mut seen: HashSet<String> = window.iter().cloned().collect();
@@ -388,19 +390,24 @@ impl CodexDriver {
         }
         older.reverse();
         older.extend(window);
-        if older.len() != prior_user_turns {
-            tracing::info!(
-                "codex thread {thread_id} holds {} turns but the session logged {prior_user_turns}; \
-                 a rewind will not reach the model",
-                older.len()
-            );
-            return None;
+        if older.len() == prior.turns() {
+            return Some(older);
         }
-        Some(older)
+        if older.len() == prior.messages {
+            self.link.state().steered.clear();
+            return Some(older);
+        }
+        tracing::info!(
+            "codex thread {thread_id} holds {} turns but the session logged {}; \
+             a rewind will not reach the model",
+            older.len(),
+            prior.turns()
+        );
+        None
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<SessionEvent> {
-        self.events.subscribe()
+        self.link.events.subscribe()
     }
 
     /// Mid-turn, the message steers the running turn, as codex's own Enter
@@ -412,6 +419,17 @@ impl CodexDriver {
         prompt_name: Option<&str>,
         client_message_id: Option<&str>,
     ) -> Result<()> {
+        self.send(text, stage, prompt_name, client_message_id, false)
+    }
+
+    fn send(
+        &self,
+        text: &str,
+        stage: Option<&str>,
+        prompt_name: Option<&str>,
+        client_message_id: Option<&str>,
+        now: bool,
+    ) -> Result<()> {
         let echo = SessionEvent::UserMessage {
             text: text.to_string(),
             stage: stage.map(str::to_string),
@@ -420,22 +438,23 @@ impl CodexDriver {
             author: None,
             attachments: Vec::new(),
         };
-        let running = self
-            .state
-            .lock()
-            .ok()
-            .and_then(|s| s.running_turn().map(str::to_string));
         let command = prompt_name
             .is_none()
             .then(|| slash::protocol(Harness::Codex, text))
             .flatten();
+        let mut state = self.link.state();
+        let in_turn = state.in_turn();
         if let Some((call, args)) = command {
             // Codex's TUI runs these only between turns: the sender resends it after this one.
-            if let (Some(_), Some(declined)) = (&running, declined_message(&echo)) {
-                let _ = self.events.send(declined);
+            if let (true, Some(declined)) = (in_turn, declined_message(&echo)) {
+                let stop = now.then(|| self.link.cut(&mut state, true)).flatten();
+                drop(state);
+                let _ = self.link.events.send(declined);
+                stop.into_iter().for_each(|stop| self.link.write(stop));
                 return Ok(());
             }
-            let _ = self.events.send(echo);
+            drop(state);
+            let _ = self.link.events.send(echo);
             return match call {
                 Protocol::Init => self.start_turn(slash::CODEX_INIT_PROMPT),
                 Protocol::Compact => self.command_turn(
@@ -447,113 +466,77 @@ impl CodexDriver {
                 }
             };
         }
-        if let (Some(turn), Some(client)) = (running, client_message_id) {
-            return self.steer(&turn, client, text, echo);
+        if let (true, Some(client)) = (in_turn, client_message_id) {
+            if self.stdin_tx.is_closed() {
+                return Err(stdin_closed());
+            }
+            state.hold(client.to_string(), text.to_string(), echo);
+            let stop = now.then(|| self.link.cut(&mut state, true)).flatten();
+            let released = state.release(false);
+            drop(state);
+            stop.into_iter().for_each(|stop| self.link.write(stop));
+            self.link.steer(released);
+            return Ok(());
         }
-        let _ = self.events.send(echo);
+        drop(state);
+        let _ = self.link.events.send(echo);
         self.start_turn(text)
     }
 
-    fn start_turn(&self, text: &str) -> Result<()> {
-        let model = self.model.lock().ok().and_then(|m| m.clone());
-        let effort = self.effort.lock().ok().and_then(|e| e.clone());
-        let collab_mode = self.collab_mode.lock().ok().and_then(|mut m| m.take());
-        let thread_model = self.thread_model.lock().ok().and_then(|m| m.clone());
-        let params = turn_params(
-            &self.thread_id,
-            text,
-            model.as_deref(),
-            effort.as_deref(),
-            collab_mode,
-            thread_model.as_deref(),
-        );
-
-        self.command_turn("turn/start", params)
+    pub fn send_next_step(&self, message: Message<'_>) -> Result<()> {
+        self.send_message(message, false)
     }
 
-    /// A request whose answer starts a turn: a failure ends the turn it never started.
-    fn command_turn(&self, method: &str, params: Value) -> Result<()> {
-        let rpc_id = self.next_rpc_id();
-        if let Ok(mut s) = self.state.lock() {
-            s.pending_turn_starts.insert(rpc_id);
-        }
-        let rx = self.open_request(rpc_id, method, params)?;
-        let events = self.events.clone();
-        tokio::spawn(async move {
-            if let Ok(Err(e)) = rx.await {
-                let _ = events.send(SessionEvent::AssistantText {
-                    text: format!("⚠ Codex request failed: {e}"),
-                    parent_id: None,
-                    injected: false,
-                    auth_required: false,
-                });
-                let _ = events.send(SessionEvent::TurnDone {
-                    cost_usd: None,
-                    num_turns: None,
-                    context_tokens: None,
-                    turn_status: Some("failed".into()),
-                    thread_tokens: None,
-                });
-            }
-        });
-        Ok(())
+    pub fn send_now(&self, message: Message<'_>) -> Result<()> {
+        self.send_message(message, true)
     }
 
-    fn steer(&self, turn: &str, client: &str, text: &str, echo: SessionEvent) -> Result<()> {
-        if let Ok(mut s) = self.state.lock() {
-            s.steer_sent(client.to_string(), echo);
-        }
-        let params = json!({
-            "threadId": self.thread_id,
-            "expectedTurnId": turn,
-            "clientUserMessageId": client,
-            "input": text_input(text),
-        });
-        let rx = match self.request_channel("turn/steer", params) {
-            Ok(rx) => rx,
-            Err(e) => {
-                if let Ok(mut s) = self.state.lock() {
-                    s.take_steer(client);
-                }
-                return Err(e);
-            }
+    fn send_message(&self, message: Message<'_>, now: bool) -> Result<()> {
+        let minted = uuid::Uuid::new_v4().to_string();
+        let client = message.client_message_id.unwrap_or(&minted);
+        self.send(message.text, None, message.prompt_name, Some(client), now)
+    }
+
+    pub fn send_waiting_now(&self) -> Result<()> {
+        let stop = {
+            let mut state = self.link.state();
+            (state.in_turn() && state.holds_any())
+                .then(|| self.link.cut(&mut state, true))
+                .flatten()
         };
-        let events = self.events.clone();
-        let state = self.state.clone();
-        let client = client.to_string();
-        tokio::spawn(async move {
-            // The turn ended first, isn't steerable, or this codex predates steering.
-            if let Ok(Err(e)) = rx.await {
-                tracing::debug!("codex refused a steer: {e}");
-                let echo = state.lock().ok().and_then(|mut s| s.take_steer(&client));
-                if let Some(declined) = echo.as_ref().and_then(declined_message) {
-                    let _ = events.send(declined);
-                }
-            }
-        });
-        Ok(())
+        stop.map_or(Ok(()), |stop| self.write(stop))
+    }
+
+    pub fn cancel_queued_message(&self, client_message_id: &str) -> bool {
+        self.link.state().withdraw(client_message_id)
+    }
+
+    fn start_turn(&self, text: &str) -> Result<()> {
+        self.command_turn(
+            "turn/start",
+            self.link.turn_params(&self.thread_id, text_input(&[text])),
+        )
+    }
+
+    fn command_turn(&self, method: &str, params: Value) -> Result<()> {
+        let rpc_id = self.link.expect_turn();
+        self.write(json!({ "id": rpc_id, "method": method, "params": params }))
     }
 
     pub fn set_model(&self, model: Option<String>) {
-        if let Ok(mut m) = self.model.lock() {
-            *m = model;
-        }
+        self.link.settings().model = model;
     }
 
     pub fn set_effort(&self, effort: Option<String>) {
-        if let Ok(mut e) = self.effort.lock() {
-            *e = effort;
-        }
+        self.link.settings().effort = effort;
     }
 
     pub fn set_collab_mode(&self, mode: Option<CollabMode>) {
-        if let Ok(mut m) = self.collab_mode.lock() {
-            *m = mode;
-        }
+        self.link.settings().collab_mode = mode;
     }
 
     pub fn observed_collab_mode(&self) -> Option<String> {
-        self.state.lock().ok().and_then(|s| s.collab_mode.clone())
+        self.link.state().collab_mode.clone()
     }
 
     pub fn respond_permission(
@@ -562,15 +545,11 @@ impl CodexDriver {
         allow: bool,
         message: Option<&str>,
     ) -> Result<()> {
-        let entry = self
-            .state
-            .lock()
-            .ok()
-            .and_then(|mut s| s.pending_approvals.remove(request_id));
+        let entry = self.link.state().pending_approvals.remove(request_id);
         let Some((rpc_id, kind)) = entry else {
             return Ok(());
         };
-        let _ = self.events.send(SessionEvent::PermissionResolved {
+        let _ = self.link.events.send(SessionEvent::PermissionResolved {
             request_id: request_id.to_string(),
             allow,
             withdrawn: false,
@@ -580,28 +559,20 @@ impl CodexDriver {
     }
 
     pub fn pending_requests(&self) -> Vec<String> {
-        self.state
-            .lock()
-            .map(|s| {
-                s.pending_approvals
-                    .keys()
-                    .chain(s.pending_questions.keys())
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default()
+        let s = self.link.state();
+        s.pending_approvals
+            .keys()
+            .chain(s.pending_questions.keys())
+            .cloned()
+            .collect()
     }
 
     pub fn answer_question(&self, request_id: &str, answers: QuestionAnswers) -> Result<()> {
-        let pending = self
-            .state
-            .lock()
-            .ok()
-            .and_then(|mut s| s.pending_questions.remove(request_id));
+        let pending = self.link.state().pending_questions.remove(request_id);
         let Some(pending) = pending else {
             return Ok(());
         };
-        let _ = self.events.send(SessionEvent::QuestionAnswered {
+        let _ = self.link.events.send(SessionEvent::QuestionAnswered {
             request_id: request_id.to_string(),
             withdrawn: false,
             by: None,
@@ -611,10 +582,7 @@ impl CodexDriver {
     }
 
     pub fn reply_as(&self, request_id: &str, reply: AskReply, by: ClientRef) -> Result<AskTaken> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.link.state();
         let request = request_id.to_string();
         let taken = match reply {
             AskReply::Permission { allow, message } => state
@@ -651,7 +619,7 @@ impl CodexDriver {
         drop(state);
         match taken {
             Ok((event, rpc_id, body)) => {
-                let _ = self.events.send(event);
+                let _ = self.link.events.send(event);
                 self.reply(rpc_id, body).map(|()| AskTaken::Answered)
             }
             Err(true) => Ok(AskTaken::OtherKind),
@@ -660,25 +628,13 @@ impl CodexDriver {
     }
 
     pub fn interrupt(&self) -> Result<()> {
-        let turn_id = self.state.lock().ok().and_then(|mut s| {
-            if s.active_turn.is_none() && s.turn_starting() {
-                s.deferred_interrupt = Some(self.next_rpc_id());
-            }
-            s.active_turn.clone()
-        });
-        let Some(turn_id) = turn_id else {
-            return Ok(());
-        };
-        drop(self.request_channel(
-            "turn/interrupt",
-            json!({ "threadId": self.thread_id, "turnId": turn_id }),
-        )?);
-        Ok(())
+        let stop = self.link.cut(&mut self.link.state(), false);
+        stop.map_or(Ok(()), |stop| self.write(stop))
     }
 
     pub async fn rewind_to_ordinal(&self, ordinal: usize) -> Result<()> {
         let (method, params) = {
-            let state = self.state.lock().map_err(|_| rewind_unsupported())?;
+            let state = self.link.state();
             rewind_request(&self.thread_id, self.paginated, ordinal, &state)?
         };
         match self.request(method, params).await {
@@ -691,9 +647,7 @@ impl CodexDriver {
             }
             result => result?,
         };
-        if let Ok(mut s) = self.state.lock() {
-            s.rewound_to(ordinal);
-        }
+        self.link.state().rewound_to(ordinal);
         Ok(())
     }
 
@@ -733,7 +687,7 @@ impl CodexDriver {
     pub fn usage_so_far(&self) -> UsageSoFar {
         UsageSoFar {
             cost_usd: None,
-            thread_tokens: self.state.lock().ok().and_then(|s| s.thread_tokens),
+            thread_tokens: self.link.state().thread_tokens,
         }
     }
 
@@ -745,7 +699,7 @@ impl CodexDriver {
     }
 
     async fn request(&self, method: &str, params: Value) -> Result<Value> {
-        let id = self.next_rpc_id();
+        let id = self.link.next_rpc_id();
         self.request_with_id(id, method, params).await
     }
 
@@ -771,28 +725,13 @@ impl CodexDriver {
         }
     }
 
-    fn next_rpc_id(&self) -> u64 {
-        self.rpc_seq.fetch_add(1, Ordering::SeqCst)
-    }
-
-    fn request_channel(
-        &self,
-        method: &str,
-        params: Value,
-    ) -> Result<oneshot::Receiver<std::result::Result<Value, String>>> {
-        self.open_request(self.next_rpc_id(), method, params)
-    }
-
     fn open_request(
         &self,
         id: u64,
         method: &str,
         params: Value,
-    ) -> Result<oneshot::Receiver<std::result::Result<Value, String>>> {
-        let (tx, rx) = oneshot::channel();
-        if let Ok(mut map) = self.pending.lock() {
-            map.insert(id, tx);
-        }
+    ) -> Result<oneshot::Receiver<RpcReply>> {
+        let rx = self.link.expect_reply(id);
         self.write(json!({ "id": id, "method": method, "params": params }))?;
         Ok(rx)
     }
@@ -808,12 +747,139 @@ impl CodexDriver {
     fn write(&self, value: Value) -> Result<()> {
         let mut line = value.to_string();
         line.push('\n');
-        self.stdin_tx
-            .send(line)
-            .map_err(|_| CoreError::OutputParse {
-                program: "codex".into(),
-                detail: "session stdin is closed".into(),
-            })
+        self.stdin_tx.send(line).map_err(|_| stdin_closed())
+    }
+}
+
+fn stdin_closed() -> CoreError {
+    CoreError::OutputParse {
+        program: "codex".into(),
+        detail: "session stdin is closed".into(),
+    }
+}
+
+fn lock<T>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Link {
+    fn state(&self) -> MutexGuard<'_, Translator> {
+        lock(&self.state)
+    }
+
+    fn settings(&self) -> MutexGuard<'_, TurnSettings> {
+        lock(&self.settings)
+    }
+
+    fn next_rpc_id(&self) -> u64 {
+        self.rpc_seq.fetch_add(1, Ordering::SeqCst)
+    }
+
+    fn cut(&self, state: &mut Translator, restarts: bool) -> Option<Value> {
+        state.restarts |= restarts;
+        let id = self.next_rpc_id();
+        if state.active_turn.is_none() && state.turn_starting() {
+            state.deferred_interrupt = Some(id);
+        }
+        state.interrupt_line(id)
+    }
+
+    fn write(&self, value: Value) {
+        if let Some(stdin) = self.stdin.upgrade() {
+            let _ = stdin.send(format!("{value}\n"));
+        }
+    }
+
+    fn expect_reply(&self, id: u64) -> oneshot::Receiver<RpcReply> {
+        let (tx, rx) = oneshot::channel();
+        lock(&self.pending).insert(id, tx);
+        rx
+    }
+
+    fn turn_params(&self, thread_id: &str, input: Value) -> Value {
+        turn_params(thread_id, input, &mut self.settings())
+    }
+
+    fn expect_turn(self: &Arc<Self>) -> u64 {
+        let id = self.next_rpc_id();
+        self.state().pending_turn_starts.insert(id);
+        self.watch_start(id);
+        id
+    }
+
+    fn watch_start(self: &Arc<Self>, id: u64) {
+        let rx = self.expect_reply(id);
+        let link = self.clone();
+        tokio::spawn(async move {
+            let Ok(Err(e)) = rx.await else {
+                return;
+            };
+            let unread = {
+                let mut s = link.state();
+                match s.in_turn() {
+                    true => Vec::new(),
+                    false => s.decline_steers(),
+                }
+            };
+            let failed = [
+                SessionEvent::AssistantText {
+                    text: format!("⚠ Codex request failed: {e}"),
+                    parent_id: None,
+                    injected: false,
+                    auth_required: false,
+                },
+                SessionEvent::TurnDone {
+                    cost_usd: None,
+                    num_turns: None,
+                    context_tokens: None,
+                    turn_status: Some("failed".into()),
+                    thread_tokens: None,
+                    cut_by: None,
+                },
+            ];
+            for event in unread.into_iter().chain(failed) {
+                let _ = link.events.send(event);
+            }
+        });
+    }
+
+    fn steer(self: &Arc<Self>, released: Option<(String, Vec<Steer>)>) {
+        let Some((turn, steers)) = released else {
+            return;
+        };
+        let thread = self.state().root_thread_id().to_string();
+        for Steer { client, text, .. } in steers {
+            let id = self.next_rpc_id();
+            let rx = self.expect_reply(id);
+            self.write(json!({
+                "id": id,
+                "method": "turn/steer",
+                "params": {
+                    "threadId": thread,
+                    "expectedTurnId": turn,
+                    "clientUserMessageId": client,
+                    "input": text_input(&[&text]),
+                },
+            }));
+            let link = self.clone();
+            tokio::spawn(async move {
+                if let Ok(Err(e)) = rx.await {
+                    tracing::debug!("codex refused a steer: {e}");
+                    let echo = link.state().take_steer(&client);
+                    if let Some(declined) = echo.as_ref().and_then(declined_message) {
+                        let _ = link.events.send(declined);
+                    }
+                }
+            });
+        }
+    }
+
+    fn restart(self: &Arc<Self>, id: u64, unread: Vec<Steer>) {
+        self.watch_start(id);
+        let texts: Vec<&str> = unread.iter().map(|s| s.text.as_str()).collect();
+        let thread = self.state().root_thread_id().to_string();
+        let params = self.turn_params(&thread, text_input(&texts));
+        self.write(json!({ "id": id, "method": "turn/start", "params": params }));
     }
 }
 
@@ -949,25 +1015,17 @@ pub fn config_sets_developer_instructions(config_toml: &str) -> bool {
     })
 }
 
-fn turn_params(
-    thread_id: &str,
-    text: &str,
-    model: Option<&str>,
-    effort: Option<&str>,
-    collab_mode: Option<CollabMode>,
-    thread_model: Option<&str>,
-) -> Value {
-    let mut params = json!({
-        "threadId": thread_id,
-        "input": text_input(text),
-    });
+fn turn_params(thread_id: &str, input: Value, settings: &mut TurnSettings) -> Value {
+    let mut params = json!({ "threadId": thread_id, "input": input });
+    let collab_mode = settings.collab_mode.take();
+    let model = settings.model.as_deref();
     if let Some(model) = model {
         params["model"] = json!(model);
     }
-    if let Some(effort) = effort {
+    if let Some(effort) = &settings.effort {
         params["effort"] = json!(effort);
     }
-    if let (Some(mode), Some(m)) = (collab_mode, model.or(thread_model)) {
+    if let (Some(mode), Some(m)) = (collab_mode, model.or(settings.thread_model.as_deref())) {
         params["collaborationMode"] = json!({
             "mode": mode.as_str(),
             "settings": { "model": m },
@@ -985,8 +1043,11 @@ fn review_params(thread_id: &str, instructions: &str) -> Value {
     json!({ "threadId": thread_id, "target": target, "delivery": "inline" })
 }
 
-fn text_input(text: &str) -> Value {
-    json!([{ "type": "text", "text": text, "text_elements": [] }])
+fn text_input(texts: &[&str]) -> Value {
+    texts
+        .iter()
+        .map(|text| json!({ "type": "text", "text": text, "text_elements": [] }))
+        .collect()
 }
 
 // A schema default: a thread without the field is legacy.
@@ -1086,16 +1147,12 @@ async fn stderr_loop(stderr: tokio::process::ChildStderr, ring: Arc<StdMutex<Vec
     }
 }
 
-#[expect(clippy::too_many_arguments)]
 async fn read_and_wait(
     mut child: crate::process::SupervisedChild,
     stdout: tokio::process::ChildStdout,
-    events: broadcast::Sender<SessionEvent>,
     stderr_ring: Arc<StdMutex<Vec<String>>>,
     kill_flag: Arc<KillFlag>,
-    pending: PendingReplies,
-    state: Arc<StdMutex<Translator>>,
-    stdin_tx: mpsc::WeakUnboundedSender<String>,
+    link: Arc<Link>,
 ) {
     let mut lines = BufReader::new(stdout).lines();
     let mut clean_exit = false;
@@ -1111,14 +1168,14 @@ async fn read_and_wait(
                             "codex sent a line that is not JSON-RPC ({} bytes)",
                             line.len()
                         );
-                        let _ = events.send(SessionEvent::ProtocolError {
+                        let _ = link.events.send(SessionEvent::ProtocolError {
                             detail: "codex sent output the app could not read".into(),
                             raw: line.chars().take(2000).collect(),
                         });
                     }
                     continue;
                 };
-                clean_exit |= route_incoming(incoming, &events, &pending, &state, &stdin_tx);
+                clean_exit |= route_incoming(incoming, &link);
             }
             Ok(None) => break,
             Err(e) => {
@@ -1128,10 +1185,8 @@ async fn read_and_wait(
         }
     }
 
-    if let Ok(mut map) = pending.lock() {
-        for (_, tx) in map.drain() {
-            let _ = tx.send(Err("codex app-server exited".into()));
-        }
+    for (_, tx) in lock(&link.pending).drain() {
+        let _ = tx.send(Err("codex app-server exited".into()));
     }
 
     let status = child.wait().await;
@@ -1144,67 +1199,71 @@ async fn read_and_wait(
         Err(_) => ExitOutcome::SpawnFailed,
     });
 
-    let _ = events.send(SessionEvent::Exited {
+    let _ = link.events.send(SessionEvent::Exited {
         outcome,
         code,
         stderr_tail,
     });
 }
 
-fn route_incoming(
-    incoming: Incoming,
-    events: &broadcast::Sender<SessionEvent>,
-    pending: &PendingReplies,
-    state: &Arc<StdMutex<Translator>>,
-    stdin_tx: &mpsc::WeakUnboundedSender<String>,
-) -> bool {
+fn route_incoming(incoming: Incoming, link: &Arc<Link>) -> bool {
     match incoming {
         Incoming::Response { id, result } => {
-            if let Ok(mut s) = state.lock() {
-                s.observe_response(id, &result);
-            }
-            let waiter = pending.lock().ok().and_then(|mut m| m.remove(&id));
+            link.state().observe_response(id, &result);
+            let waiter = lock(&link.pending).remove(&id);
             if let Some(tx) = waiter {
                 let _ = tx.send(result);
             }
             false
         }
         Incoming::Notification { method, params } => {
-            let (closes_root, out, stop) = match state.lock() {
-                Ok(mut s) => (
-                    method == "thread/closed" && !s.is_child_thread(&params),
-                    s.notification(&method, &params),
-                    s.started_turn_interrupt(),
-                ),
-                Err(_) => (method == "thread/closed", Vec::new(), None),
+            let (closes_root, mut out, stop, released, restart) = {
+                let mut s = link.state();
+                let closes_root = method == "thread/closed" && !s.is_child_thread(&params);
+                let out = s.notification(&method, &params);
+                let stop = s.started_turn_interrupt();
+                let released = s.release_after(&method, &params);
+                let restart = (method == "turn/completed" && s.accepts_notification(&params))
+                    .then(|| s.take_restart())
+                    .flatten()
+                    .map(|unread| {
+                        let id = link.next_rpc_id();
+                        s.pending_turn_starts.insert(id);
+                        (id, unread)
+                    });
+                (closes_root, out, stop, released, restart)
             };
             if let Some(stop) = stop {
-                write_line(stdin_tx, stop);
+                link.write(stop);
+            }
+            link.steer(released);
+            if let Some((_, unread)) = &restart {
+                out.extend(unread.iter().map(|steer| steer.echo.clone()));
             }
             for event in out {
-                let _ = events.send(event);
+                let _ = link.events.send(event);
+            }
+            if let Some((id, unread)) = restart {
+                link.restart(id, unread);
             }
             closes_root
         }
         Incoming::ServerRequest { id, method, params } => {
             // Child-thread requests must remain routable: their agent cannot
             // continue until an approval or user-input response is delivered.
-            let out = match state.lock() {
-                Ok(mut s) => s.server_request(&id, &method, &params),
-                Err(_) => Vec::new(),
-            };
+            let out = link.state().server_request(&id, &method, &params);
             if out.is_empty() {
-                auto_decline(stdin_tx, &id, &method);
+                auto_decline(link, &id, &method);
             }
             for event in out {
-                let _ = events.send(event);
+                let _ = link.events.send(event);
             }
             false
         }
     }
 }
 
-fn auto_decline(stdin_tx: &mpsc::WeakUnboundedSender<String>, id: &Value, method: &str) {
+fn auto_decline(link: &Link, id: &Value, method: &str) {
     tracing::warn!(
         "codex asked for {method} (request {id}), which the app does not handle; declined"
     );
@@ -1216,13 +1275,7 @@ fn auto_decline(stdin_tx: &mpsc::WeakUnboundedSender<String>, id: &Value, method
         }),
         _ => json!({}),
     };
-    write_line(stdin_tx, json!({ "id": id, "result": result }));
-}
-
-fn write_line(stdin_tx: &mpsc::WeakUnboundedSender<String>, value: Value) {
-    if let Some(tx) = stdin_tx.upgrade() {
-        let _ = tx.send(format!("{value}\n"));
-    }
+    link.write(json!({ "id": id, "result": result }));
 }
 
 struct Killer {

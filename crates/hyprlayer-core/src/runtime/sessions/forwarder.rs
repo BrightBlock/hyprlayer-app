@@ -6,11 +6,11 @@ use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use hyprlayer_models::{
-    ClientRef, GoalStatus, RevisedTurn, RuntimeEvent, SessionOrigin, SessionTurns, UiRequest,
+    ClientRef, CutBy, GoalStatus, RevisedTurn, RuntimeEvent, SessionOrigin, SessionTurns, UiRequest,
 };
 
 use crate::agent::AgentDriver;
-use crate::claude::{ExitOutcome, SessionEvent, SessionState};
+use crate::claude::{ExitOutcome, SessionEvent, SessionState, TurnStatus};
 use crate::error::{CoreError, Result};
 use crate::runtime::attribution::{self, DocAttribution};
 use crate::store::session_event_codec::encode_raw_event;
@@ -34,6 +34,12 @@ pub(crate) struct RewindOutcome {
 
 /// Told the turn an interrupt or kill is about to cut, before the harness hears of it.
 pub(crate) type OnCut = Box<dyn FnOnce(f64) + Send + Sync>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Halt {
+    Interrupt(CutBy),
+    Kill,
+}
 
 pub(crate) enum Control {
     Attach {
@@ -69,9 +75,13 @@ pub(crate) enum Control {
     /// Interrupts or kills the harness between events, so the turn it cuts is the one open now.
     Cut {
         driver: Arc<dyn AgentDriver>,
-        kill: bool,
+        how: Halt,
         on_cut: Option<OnCut>,
         reply: oneshot::Sender<Result<Option<f64>>>,
+    },
+    NoteCut {
+        by: CutBy,
+        reply: oneshot::Sender<()>,
     },
     SetWorkflow {
         workflow: WorkflowChannel,
@@ -209,19 +219,27 @@ impl ActorHandle {
     pub(crate) async fn cut(
         &self,
         driver: Arc<dyn AgentDriver>,
-        kill: bool,
+        how: Halt,
         on_cut: Option<OnCut>,
     ) -> Option<Result<Option<f64>>> {
         let (reply, reply_rx) = oneshot::channel();
         self.control
             .send(Control::Cut {
                 driver,
-                kill,
+                how,
                 on_cut,
                 reply,
             })
             .ok()?;
         reply_rx.await.ok()
+    }
+
+    pub(crate) async fn note_cut(&self, by: CutBy) {
+        let (reply, reply_rx) = oneshot::channel();
+        let noted = self.control.send(Control::NoteCut { by, reply });
+        if noted.is_ok() {
+            let _ = reply_rx.await;
+        }
     }
 
     pub(crate) async fn restore_after_failed_relaunch(
@@ -412,8 +430,12 @@ async fn run(
                     Some(Control::RestoreAfterFailedRelaunch { cutoff, removed, reply }) => {
                         let _ = reply.send(state.restore_after_failed_relaunch(cutoff, removed).await);
                     }
-                    Some(Control::Cut { driver, kill, on_cut, reply }) => {
-                        let _ = reply.send(state.cut(driver.as_ref(), kill, on_cut));
+                    Some(Control::Cut { driver, how, on_cut, reply }) => {
+                        let _ = reply.send(state.cut(driver.as_ref(), how, on_cut));
+                    }
+                    Some(Control::NoteCut { by, reply }) => {
+                        state.note_cut(by);
+                        let _ = reply.send(());
                     }
                     Some(Control::SetWorkflow { workflow, reply }) => {
                         state.set_workflow(workflow);
@@ -499,6 +521,7 @@ struct ActorState {
     /// A message that arrived mid-turn, and its author; opens the next turn on its first item.
     next_turn: Option<Option<ClientRef>>,
     unopened: Option<Unopened>,
+    cut_by: Option<CutBy>,
     /// Rows visible since the last announced revision; flushed onto it.
     riders: Vec<RevisedTurn>,
     reservations: HashMap<String, Reservation>,
@@ -608,6 +631,7 @@ impl ActorState {
             turn_author: None,
             next_turn: None,
             unopened: None,
+            cut_by: None,
             riders: Vec::new(),
             reservations: HashMap::new(),
             lapsed: VecDeque::new(),
@@ -1132,6 +1156,17 @@ impl ActorState {
                         .take(&self.session_id, client_message_id.as_deref(), text);
             }
         }
+        if let SessionEvent::TurnDone {
+            turn_status,
+            cut_by,
+            ..
+        } = &mut event
+        {
+            let status = turn_status.as_deref().map(TurnStatus::parse);
+            *cut_by = self
+                .cut_by
+                .filter(|_| status == Some(TurnStatus::Interrupted));
+        }
         let resumed = self.settles_last_ask(&event);
         let turn_kind = event.turn_kind();
         let closes_turn = exited || matches!(event, SessionEvent::TurnDone { .. });
@@ -1329,10 +1364,16 @@ impl ActorState {
         }
     }
 
+    fn note_cut(&mut self, by: CutBy) {
+        if self.in_turn || self.unopened.is_some() {
+            self.cut_by = Some(by);
+        }
+    }
+
     fn cut(
         &mut self,
         driver: &dyn AgentDriver,
-        kill: bool,
+        how: Halt,
         on_cut: Option<OnCut>,
     ) -> Result<Option<f64>> {
         let turn = self.turn_started_at();
@@ -1343,12 +1384,15 @@ impl ActorState {
                 (None, None) => {}
             }
         }
-        match kill {
-            true => {
+        match how {
+            Halt::Kill => {
                 driver.kill();
                 Ok(turn)
             }
-            false => driver.interrupt().map(|()| turn),
+            Halt::Interrupt(by) => {
+                self.note_cut(by);
+                driver.interrupt().map(|()| turn)
+            }
         }
     }
 
@@ -1366,6 +1410,7 @@ impl ActorState {
         self.turn_since = None;
         self.turn_author = None;
         self.unopened = None;
+        self.cut_by = None;
         if exited {
             self.next_turn = None;
             self.reservations.clear();

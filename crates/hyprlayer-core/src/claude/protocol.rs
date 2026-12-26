@@ -69,6 +69,9 @@ pub enum ParsedLine {
         tool_use_id: Option<String>,
         status: String,
     },
+    TaskStarted {
+        tool_use_id: String,
+    },
     CommandLifecycle {
         command_uuid: String,
         state: String,
@@ -151,6 +154,12 @@ pub fn parse_line(line: &str) -> ParsedLine {
                     },
                     None => ParsedLine::System {
                         subtype: "task_notification".into(),
+                    },
+                },
+                "task_started" => match str_field(&v, "tool_use_id") {
+                    Some(tool_use_id) => ParsedLine::TaskStarted { tool_use_id },
+                    None => ParsedLine::System {
+                        subtype: "task_started".into(),
                     },
                 },
                 "status" if v.get("status").and_then(Value::as_str) == Some("compacting") => {

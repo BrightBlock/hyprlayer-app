@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hyprlayer_models::session::{Question, QuestionAnswers, Session};
 use hyprlayer_models::{
-    AgentCaller, AgentSignal, GoalStatus, PendingPrompt, PtyAgentState, RuntimeEvent, SessionState,
+    AgentCaller, AgentSignal, CutBy, GoalStatus, PendingPrompt, PtyAgentState, RuntimeEvent,
+    SessionState,
 };
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::oneshot;
@@ -1593,7 +1594,10 @@ impl AgentControlService<'_> {
         });
         let sessions = rt.sessions();
         match cut {
-            Cut::Interrupt => sessions.interrupt_marking(child, on_cut).await.map(|_| ()),
+            Cut::Interrupt => sessions
+                .interrupt_marking(child, CutBy::Agent, on_cut)
+                .await
+                .map(|_| ()),
             Cut::Kill => sessions.kill_marking(child, on_cut).await,
         }
     }

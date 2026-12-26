@@ -22,6 +22,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::super::activity::{self, Activity};
 use super::super::background::{Task, TaskStatus};
+use super::super::store::Timing;
 use super::super::sync::{SyncPhase, SyncState};
 use super::super::tools::Naming;
 use super::super::transcript::harness_label;
@@ -570,7 +571,7 @@ impl Composer {
                                     .small()
                                     .ghost()
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.send(false, false, window, cx)
+                                        this.send(Timing::NextStep, false, window, cx)
                                     })),
                             )),
                     )

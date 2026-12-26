@@ -10,7 +10,7 @@ use hyprlayer_server::rpc::WatchedSession;
 use hyprlayer_server::streams::{SessionEvents, SessionFrame, StreamRequest, StreamResponse};
 
 use super::super::store::{
-    self, Attached, Effect, Fetched, Fold, QueuedMessage, ReadFor, Relaunch,
+    self, Attached, Effect, Fetched, Fold, QueuedMessage, ReadFor, Relaunch, SendHow,
 };
 #[cfg(feature = "test-support")]
 use super::HOLD_STOP_CHECKS;
@@ -109,13 +109,27 @@ impl SessionModel {
                 if let Some(t) = send.message.ticket {
                     self.sending.insert(t);
                 }
-                self.rpc(
+                let now = matches!(send.how, SendHow::HandOver { now: true });
+                self.rpc_in_order(
                     cx,
                     move |client| async move {
                         if let Some(error) = refused {
                             return Err(error);
                         }
                         let docs = message.attachments.into_iter().map(|a| a.path).collect();
+                        if now {
+                            // server-compat: gated on send_now
+                            return client
+                                .send_message_now(
+                                    id,
+                                    message.text,
+                                    docs,
+                                    message.prompt_name,
+                                    Some(cmid),
+                                    base_rev,
+                                )
+                                .await;
+                        }
                         client
                             .send_desktop_message(
                                 id,
@@ -130,9 +144,15 @@ impl SessionModel {
                     move |result| Msg::Sent(send, result),
                 );
             }
+            Effect::SendWaitingNow => self.fire_in_order(cx, move |client| async move {
+                // server-compat: gated on send_now
+                if let Err(e) = client.send_queued_now(id.clone()).await {
+                    log::warn!("sending {id}'s waiting messages now failed: {}", e.message);
+                }
+            }),
             Effect::Cancel { client_message_id } => {
                 let cmid = client_message_id.clone();
-                self.rpc(
+                self.rpc_in_order(
                     cx,
                     move |client| async move { client.cancel_queued_message(id, cmid).await },
                     move |result| {
@@ -144,7 +164,7 @@ impl SessionModel {
                     },
                 );
             }
-            Effect::Withdraw { client_message_ids } => self.rpc(
+            Effect::Withdraw { client_message_ids } => self.rpc_in_order(
                 cx,
                 move |client| async move {
                     let mut taken = Vec::new();

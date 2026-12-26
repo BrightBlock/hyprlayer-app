@@ -519,12 +519,12 @@ impl AgentControlService<'_> {
                 None,
                 None,
                 SendContext {
-                    base_rev: None,
                     author: Some(author(identity, label)),
                     sender: Some(MessageSender {
                         caller: identity.caller.clone(),
                         project_path: identity.project_path.clone(),
                     }),
+                    ..SendContext::default()
                 },
             )
             .await?;

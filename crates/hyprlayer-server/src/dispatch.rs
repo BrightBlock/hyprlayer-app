@@ -1791,7 +1791,7 @@ impl Dispatch for Server {
         let context = SendContext {
             base_rev,
             author: self.caller(),
-            sender: None,
+            ..SendContext::default()
         };
         if self.agent_token().is_none() {
             self.runtime.agent_control().note_human_turn(&session_id);
@@ -1830,9 +1830,45 @@ impl Dispatch for Server {
                 SendContext {
                     base_rev,
                     author: self.caller(),
-                    sender: None,
+                    ..SendContext::default()
                 },
             )
+            .await
+            .wire()
+    }
+
+    async fn send_message_now(
+        &self,
+        session_id: String,
+        text: String,
+        attached_docs: Vec<String>,
+        prompt_name: Option<String>,
+        client_message_id: Option<String>,
+        base_rev: Option<u64>,
+    ) -> Result<Option<String>, WireError> {
+        self.runtime
+            .agent_control()
+            .send_session_message(
+                &session_id,
+                &text,
+                &attached_docs,
+                prompt_name.as_deref(),
+                client_message_id.as_deref(),
+                SendContext {
+                    base_rev,
+                    author: self.caller(),
+                    now: true,
+                    ..SendContext::default()
+                },
+            )
+            .await
+            .wire()
+    }
+
+    async fn send_queued_now(&self, session_id: String) -> Result<(), WireError> {
+        self.runtime
+            .sessions()
+            .send_queued_now(&session_id)
             .await
             .wire()
     }

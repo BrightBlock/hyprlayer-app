@@ -1137,7 +1137,7 @@ fn gpui_session() {
 
     j.step("a question is answered from its card");
     run.act(|m, cx| {
-        m.send_message("ASK_QUESTION please".into(), vec![], None, false, cx);
+        m.send_message("ASK_QUESTION please".into(), vec![], None, cx);
     });
     let (asked, dump) = run.wait(SETTLE, |d| !d["session"]["pendingQuestion"].is_null());
     let question = &dump["session"]["pendingQuestion"];
@@ -1401,7 +1401,7 @@ fn gpui_session() {
 
     j.step("an MCP server's ask for input is declined");
     run.act(|m, cx| {
-        m.send_message("ELICIT".into(), vec![], None, false, cx);
+        m.send_message("ELICIT".into(), vec![], None, cx);
     });
     let elicited = run.settle(&s2, |s| {
         at_rest(s)
@@ -1441,7 +1441,7 @@ fn gpui_session() {
 
     j.step("the agent's ExitPlanMode is allowed through the model");
     run.act(|m, cx| {
-        m.send_message("EXIT_PLAN now".into(), vec![], None, false, cx);
+        m.send_message("EXIT_PLAN now".into(), vec![], None, cx);
     });
     let (asked, dump) = run.wait(SETTLE, |d| {
         d["session"]["pendingPermission"]["toolName"] == "ExitPlanMode"
@@ -1491,7 +1491,7 @@ fn gpui_session() {
 
     j.step("an inline plan takes the aside's Plan segment, with no affordance that names a file");
     run.act(|m, cx| {
-        m.send_message("PRESENT_PLAN now".into(), vec![], None, false, cx);
+        m.send_message("PRESENT_PLAN now".into(), vec![], None, cx);
     });
     run.settle(&s3, at_rest);
     // `usePlanKey` takes the inline key too, so the aside offers a Plan segment for it.
@@ -2573,7 +2573,7 @@ fn gpui_session() {
     )
     .expect("write the OpenCode stub's control");
     run.act(|m, cx| {
-        m.send_message("E2E_INTERLEAVED".into(), vec![], None, false, cx);
+        m.send_message("E2E_INTERLEAVED".into(), vec![], None, cx);
     });
     let plain = "model=stub-free earlier=[]";
     let (half, whole) = ("Reading the README.", "Reading the README. It says demo.");
@@ -2630,7 +2630,7 @@ fn gpui_session() {
     )
     .expect("write the OpenCode stub's control");
     run.act(|m, cx| {
-        m.send_message("E2E_UNCLOSED".into(), vec![], None, false, cx);
+        m.send_message("E2E_UNCLOSED".into(), vec![], None, cx);
     });
     let (failed, _) = run.until(|items| replies_and_streaming(items).len() == 5);
     let (rested, _) = run.wait(SETTLE, |d| at_rest(&d["session"]));

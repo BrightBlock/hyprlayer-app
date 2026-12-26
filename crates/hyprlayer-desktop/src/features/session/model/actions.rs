@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{AppContext as _, Context, Entity};
+use gpui::{App, AppContext as _, Context, Entity};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::session::transcript::Attachment;
 use hyprlayer_core::models::QuestionAnswers;
@@ -10,8 +10,10 @@ use hyprlayer_core::{Harness, PermissionMode};
 use hyprlayer_proto::WireError;
 
 use super::super::question::QuestionDraft;
-use super::super::store::{self, Ctx, Effect, Link, Logins, Outgoing, QueuedMessage, SessionEntry};
-use super::{AUTH_POLL, Ack, Delivery, Msg, SessionModel, SessionNotice, mint, now_ms};
+use super::super::store::{
+    self, Ctx, Effect, Link, Logins, Outgoing, QueuedMessage, SessionEntry, Timing,
+};
+use super::{AUTH_POLL, Ack, Delivery, Job, Msg, SessionModel, SessionNotice, mint, now_ms};
 use crate::error::UiError;
 use crate::navigation::{HarnessTab, SignIns};
 
@@ -28,23 +30,16 @@ impl SessionModel {
         text: String,
         attachments: Vec<Attachment>,
         prompt_name: Option<String>,
-        steer: bool,
         cx: &mut Context<Self>,
     ) -> Delivery {
-        let message = QueuedMessage::new(text, attachments, prompt_name);
-        self.send_queued(message, steer, cx)
+        self.send_queued(QueuedMessage::new(text, attachments, prompt_name), cx)
     }
 
-    fn send_queued(
-        &mut self,
-        message: QueuedMessage,
-        steer: bool,
-        cx: &mut Context<Self>,
-    ) -> Delivery {
+    fn send_queued(&mut self, message: QueuedMessage, cx: &mut Context<Self>) -> Delivery {
         if self.entry.is_none() {
             return Delivery::Dropped;
         }
-        self.step(cx, |e, ctx| store::send_message(e, message, steer, ctx));
+        self.step(cx, |e, ctx| store::send_message(e, message, ctx));
         match self.resumed() {
             Some(_) => Delivery::Taken,
             None => Delivery::Resuming,
@@ -70,7 +65,7 @@ impl SessionModel {
             ticket: Some(ticket),
             ..QueuedMessage::new(text, Vec::new(), prompt_name)
         };
-        self.send_queued(message, false, cx);
+        self.send_queued(message, cx);
         Some(ticket)
     }
 
@@ -108,12 +103,13 @@ impl SessionModel {
         text: String,
         attachments: Vec<Attachment>,
         prompt_name: Option<String>,
-        steer: bool,
+        timing: Timing,
         cx: &mut Context<Self>,
     ) -> Delivery {
         let ticket = self.ticket();
         let message = QueuedMessage {
             ticket: Some(ticket),
+            timing,
             resume: self.armed.take(),
             ..QueuedMessage::new(text, attachments, prompt_name)
         };
@@ -122,7 +118,7 @@ impl SessionModel {
             self.armed = message.resume;
             return Delivery::Dropped;
         }
-        let delivery = self.send_queued(message, steer, cx);
+        let delivery = self.send_queued(message, cx);
         let queued = self
             .entry
             .as_mut()
@@ -152,8 +148,8 @@ impl SessionModel {
         (!waiting).then_some(entry.link == Link::Attached)
     }
 
-    pub fn steer_queued(&mut self, cx: &mut Context<Self>) {
-        self.step(cx, store::steer_queued);
+    pub fn send_waiting_now(&mut self, cx: &mut Context<Self>) {
+        self.step(cx, store::send_waiting_now);
     }
 
     pub fn cancel_queued(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -382,6 +378,7 @@ impl SessionModel {
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut SessionEntry, &Ctx) -> Vec<Effect>,
     ) -> bool {
+        let send_now = self.sends_now(cx);
         let effects = {
             let Some(entry) = self.entry.as_mut() else {
                 return false;
@@ -390,6 +387,7 @@ impl SessionModel {
                 now: now_ms(),
                 self_id: Some(&self.self_id),
                 mint: &mint,
+                send_now,
             };
             f(entry, &ctx)
         };
@@ -507,6 +505,10 @@ impl SessionModel {
         self.connection.read(cx).client()
     }
 
+    pub fn sends_now(&self, cx: &App) -> bool {
+        (self.connection.read(cx).client()).is_some_and(|client| client.server_features().send_now)
+    }
+
     pub(super) fn synced(&self, cx: &Context<Self>) -> bool {
         self.connection.read(cx).transcript_sync()
     }
@@ -521,14 +523,43 @@ impl SessionModel {
         T: Send + 'static,
         Fut: Future<Output = Result<T, WireError>> + Send + 'static,
     {
+        if let Some(job) = self.job(cx, call, done) {
+            self.io.handle().spawn(job);
+        }
+    }
+
+    pub(super) fn rpc_in_order<T, Fut>(
+        &self,
+        cx: &Context<Self>,
+        call: impl FnOnce(Arc<RpcClient>) -> Fut + Send + 'static,
+        done: impl FnOnce(Result<T, WireError>) -> Msg + Send + 'static,
+    ) where
+        T: Send + 'static,
+        Fut: Future<Output = Result<T, WireError>> + Send + 'static,
+    {
+        if let Some(job) = self.job(cx, call, done) {
+            let _ = self.lane.send(job);
+        }
+    }
+
+    fn job<T, Fut>(
+        &self,
+        cx: &Context<Self>,
+        call: impl FnOnce(Arc<RpcClient>) -> Fut + Send + 'static,
+        done: impl FnOnce(Result<T, WireError>) -> Msg + Send + 'static,
+    ) -> Option<Job>
+    where
+        T: Send + 'static,
+        Fut: Future<Output = Result<T, WireError>> + Send + 'static,
+    {
         let tx = self.tx.clone();
         let Some(client) = self.client(cx) else {
             let _ = tx.send(done(Err(WireError::disconnected())));
-            return;
+            return None;
         };
-        self.io.handle().spawn(async move {
+        Some(Box::pin(async move {
             let _ = tx.send(done(call(client).await));
-        });
+        }))
     }
 
     /// `rpc` with nothing to report; a call with no client is dropped.
@@ -538,6 +569,18 @@ impl SessionModel {
     {
         if let Some(client) = self.client(cx) {
             self.io.handle().spawn(call(client));
+        }
+    }
+
+    pub(super) fn fire_in_order<Fut>(
+        &self,
+        cx: &Context<Self>,
+        call: impl FnOnce(Arc<RpcClient>) -> Fut,
+    ) where
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        if let Some(client) = self.client(cx) {
+            let _ = self.lane.send(Box::pin(call(client)));
         }
     }
 

@@ -41,7 +41,7 @@ pub(crate) fn apply(
 pub fn plan_tasks(items: &[TranscriptItem], working: bool) -> Vec<Task> {
     let last_end = items
         .iter()
-        .rposition(|i| matches!(i.kind, ItemKind::Interrupted | ItemKind::Exit { .. }));
+        .rposition(|i| matches!(i.kind, ItemKind::Interrupted { .. } | ItemKind::Exit { .. }));
     let mut tasks = Tracked::default();
     for (at, item) in items.iter().enumerate() {
         if let ItemKind::Tool {

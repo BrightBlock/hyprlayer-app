@@ -12,7 +12,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 
 use super::events::{ExitOutcome, SessionEvent};
 use super::protocol::{self, Block, ParsedLine};
-use crate::agent::{AskReply, AskTaken, KillFlag, UsageSoFar, declined_message};
+use crate::agent::{AskReply, AskTaken, KillFlag, Message, UsageSoFar, declined_message};
 use crate::error::{CoreError, Result};
 use crate::store::session_event_codec::questions_from_value;
 use hyprlayer_models::session::{ClientRef, QuestionAnswers, QuestionSubject};
@@ -69,10 +69,31 @@ const EVENT_CHANNEL_CAP: usize = 1024;
 const REWIND_TIMEOUT: Duration = Duration::from_secs(20);
 const REMOTE_CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
+const MOVE_TIMEOUT: Duration = Duration::from_secs(6);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pace {
+    Queued,
+    NextStep,
+    Now,
+}
 
 struct RewindOutcome {
     rewound: bool,
     error: Option<String>,
+}
+
+struct Waiting {
+    wire: String,
+    echo: SessionEvent,
+    next_step: bool,
+}
+
+struct Call {
+    id: String,
+    shell: bool,
+    started: bool,
+    moved: bool,
 }
 
 /// A message written mid-turn waits in claude's queue until its next step, so
@@ -82,8 +103,9 @@ struct Inbox {
     busy: bool,
     /// Claude has sent a lifecycle frame for one of our messages.
     lifecycle: bool,
-    /// Wire uuid and held echo, oldest first.
-    waiting: Vec<(String, SessionEvent)>,
+    waiting: Vec<Waiting>,
+    calls: Vec<Call>,
+    armed: Option<String>,
     /// Our messages claude has yet to settle; their frames are ours to swallow.
     own: HashSet<String>,
     /// Being withdrawn: claude's `cancelled` for these is the user's, not a drop.
@@ -99,14 +121,80 @@ impl Inbox {
     }
 
     fn take(&mut self, wire: &str) -> Option<SessionEvent> {
-        let at = self.waiting.iter().position(|(w, _)| w == wire)?;
-        Some(self.waiting.remove(at).1)
+        self.disarm(wire);
+        let at = self.waiting.iter().position(|w| w.wire == wire)?;
+        Some(self.waiting.remove(at).echo)
+    }
+
+    fn disarm(&mut self, wire: &str) {
+        self.armed = self.armed.take().filter(|armed| armed != wire);
+    }
+
+    fn turn_ended(&mut self) {
+        self.busy = false;
+        self.calls.clear();
+        self.armed = None;
+    }
+
+    // WHY: claude only moves a shell command to the background a few seconds in, once it has
+    // reported it as a task, and an interrupt kills one that has not moved.
+    fn due(&mut self, asking: &HashSet<String>) -> Vec<String> {
+        let armed = self.armed.is_some();
+        let next_step = self.waiting.iter().any(|w| w.next_step);
+        let moves: Vec<String> = self
+            .calls
+            .iter_mut()
+            .filter(|call| call.started && !call.moved && (armed || (call.shell && next_step)))
+            .map(|call| {
+                call.moved = true;
+                own_control("background_tasks", json!({ "tool_use_id": call.id }))
+            })
+            .collect();
+        let running = self.calls.iter().any(|call| !asking.contains(&call.id));
+        let cut = self.armed.take_if(|_| !running).map(|wire| cut_for(&wire));
+        moves.into_iter().chain(cut).collect()
+    }
+
+    fn follow(&mut self, line: &ParsedLine) {
+        match line {
+            ParsedLine::Assistant {
+                blocks,
+                parent_id: None,
+                ..
+            } => self
+                .calls
+                .extend(blocks.iter().filter_map(|block| match block {
+                    Block::ToolUse { id, name, .. } => movable(name).map(|shell| Call {
+                        id: id.clone(),
+                        shell,
+                        started: false,
+                        moved: false,
+                    }),
+                    _ => None,
+                })),
+            ParsedLine::User {
+                blocks,
+                parent_id: None,
+                ..
+            } => self.calls.retain(|call| {
+                !blocks.iter().any(
+                    |block| matches!(block, Block::ToolResult { tool_use_id, .. } if *tool_use_id == call.id),
+                )
+            }),
+            ParsedLine::TaskStarted { tool_use_id } => self
+                .calls
+                .iter_mut()
+                .filter(|call| call.id == *tool_use_id)
+                .for_each(|call| call.started = true),
+            ParsedLine::Result { .. } => self.turn_ended(),
+            _ => {}
+        }
     }
 
     fn wire_for(&self, client_message_id: &str) -> Option<String> {
-        self.waiting.iter().find_map(|(wire, echo)| {
-            matches!(echo, SessionEvent::UserMessage { client_message_id: Some(id), .. } if id == client_message_id)
-                .then(|| wire.clone())
+        self.waiting.iter().find_map(|waiting| {
+            matches!(&waiting.echo, SessionEvent::UserMessage { client_message_id: Some(id), .. } if id == client_message_id)
+                .then(|| waiting.wire.clone())
         })
     }
 
@@ -158,6 +246,33 @@ fn remove_launch_dir(dir: &Path) {
     {
         tracing::warn!("could not remove {}: {e}", dir.display());
     }
+}
+
+fn movable(tool: &str) -> Option<bool> {
+    match tool {
+        "Bash" | "PowerShell" => Some(true),
+        "Agent" | "Task" => Some(false),
+        _ => None,
+    }
+}
+
+fn own_control(subtype: &str, extra: Value) -> String {
+    let id = uuid::Uuid::new_v4().to_string();
+    protocol::control_request_json(&id, subtype, extra) + "\n"
+}
+
+fn cut_for(wire: &str) -> String {
+    own_control(
+        "interrupt",
+        json!({ "send_now": true, "message_uuid": wire }),
+    )
+}
+
+fn asking(pending: &StdMutex<HashMap<String, PendingAsk>>) -> HashSet<String> {
+    lock(pending)
+        .values()
+        .filter_map(|ask| ask.tool_use_id.clone())
+        .collect()
 }
 
 fn lock<T>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {
@@ -393,6 +508,65 @@ impl ClaudeDriver {
         prompt_name: Option<&str>,
         client_message_id: Option<&str>,
     ) -> Result<()> {
+        self.send(text, stage, prompt_name, client_message_id, Pace::Queued)
+    }
+
+    pub fn send_next_step(&self, message: Message<'_>) -> Result<()> {
+        self.send_message(message, Pace::NextStep)
+    }
+
+    pub fn send_now(&self, message: Message<'_>) -> Result<()> {
+        self.send_message(message, Pace::Now)
+    }
+
+    pub fn send_waiting_now(&self) -> Result<()> {
+        let mut inbox = lock(&self.inbox);
+        match inbox.waiting.last().map(|waiting| waiting.wire.clone()) {
+            Some(newest) => self.arm(&mut inbox, newest),
+            None => Ok(()),
+        }
+    }
+
+    fn send_message(&self, message: Message<'_>, pace: Pace) -> Result<()> {
+        let Message {
+            text,
+            prompt_name,
+            client_message_id,
+        } = message;
+        self.send(text, None, prompt_name, client_message_id, pace)
+    }
+
+    fn arm(&self, inbox: &mut Inbox, wire: String) -> Result<()> {
+        inbox.armed = Some(wire.clone());
+        self.write_due(inbox)?;
+        if inbox.armed.is_some() {
+            let (inbox, stdin) = (self.inbox.clone(), self.stdin_tx.downgrade());
+            tokio::spawn(async move {
+                tokio::time::sleep(MOVE_TIMEOUT).await;
+                let overdue = lock(&inbox).armed.take_if(|armed| *armed == wire);
+                if let Some((wire, stdin)) = overdue.zip(stdin.upgrade()) {
+                    let _ = stdin.send(cut_for(&wire));
+                }
+            });
+        }
+        Ok(())
+    }
+
+    fn write_due(&self, inbox: &mut Inbox) -> Result<()> {
+        inbox
+            .due(&asking(&self.pending_permissions))
+            .into_iter()
+            .try_for_each(|line| self.stdin_tx.send(line).map_err(|_| stdin_closed()))
+    }
+
+    fn send(
+        &self,
+        text: &str,
+        stage: Option<&str>,
+        prompt_name: Option<&str>,
+        client_message_id: Option<&str>,
+        pace: Pace,
+    ) -> Result<()> {
         let echo = SessionEvent::UserMessage {
             text: text.to_string(),
             stage: stage.map(str::to_string),
@@ -413,8 +587,15 @@ impl ClaudeDriver {
         inbox.own.insert(wire.clone());
         // Without lifecycle frames nothing would say when claude took it in: it still
         // waits in claude's queue, but echoes now.
-        if !inbox.idle() && inbox.lifecycle {
-            inbox.waiting.push((wire.clone(), echo));
+        let mid_turn = !inbox.idle();
+        if mid_turn && inbox.lifecycle {
+            inbox.waiting.push(Waiting {
+                wire: wire.clone(),
+                echo,
+                // WHY: claude runs a slash command only once the turn ends, so moving a shell
+                // command aside would not get it read any sooner.
+                next_step: pace == Pace::NextStep && !text.trim_start().starts_with('/'),
+            });
         } else {
             inbox.busy = true;
             let _ = self.events.send(echo);
@@ -423,8 +604,12 @@ impl ClaudeDriver {
         if written.is_err() {
             inbox.own.remove(&wire);
             inbox.take(&wire);
+            return written;
         }
-        written
+        match pace {
+            Pace::Now if mid_turn => self.arm(&mut inbox, wire),
+            _ => self.write_due(&mut inbox),
+        }
     }
 
     /// Withdraws a message still waiting for claude's next step; false once claude took it in.
@@ -568,6 +753,7 @@ impl ClaudeDriver {
     }
 
     pub fn interrupt(&self) -> Result<()> {
+        lock(&self.inbox).armed = None;
         let id = self.next_control_id();
         self.write_line(protocol::control_request_json(&id, "interrupt", json!({})))
     }
@@ -730,12 +916,7 @@ impl ClaudeDriver {
 
     fn write_line(&self, mut line: String) -> Result<()> {
         line.push('\n');
-        self.stdin_tx
-            .send(line)
-            .map_err(|_| CoreError::OutputParse {
-                program: "claude".into(),
-                detail: "session stdin is closed".into(),
-            })
+        self.stdin_tx.send(line).map_err(|_| stdin_closed())
     }
 
     fn next_control_id(&self) -> String {
@@ -743,6 +924,13 @@ impl ClaudeDriver {
             .control_seq
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         format!("app-{}-{n}", self.session_id)
+    }
+}
+
+fn stdin_closed() -> CoreError {
+    CoreError::OutputParse {
+        program: "claude".into(),
+        detail: "session stdin is closed".into(),
     }
 }
 
@@ -845,6 +1033,7 @@ async fn read_and_wait(
         match lines.next_line().await {
             Ok(Some(line)) => {
                 let parsed = protocol::parse_line(&line);
+                lock(&inbox).follow(&parsed);
                 match &parsed {
                     ParsedLine::Init { model: m, .. } => {
                         model = m.clone();
@@ -869,7 +1058,6 @@ async fn read_and_wait(
                         total_cost_usd,
                         ..
                     } => {
-                        lock(&inbox).busy = false;
                         withdrawn_tools.clear();
                         saw_result = true;
                         saw_error_result |= *is_error;
@@ -954,6 +1142,19 @@ async fn read_and_wait(
                     }
                     _ => {}
                 }
+                if matches!(
+                    parsed,
+                    ParsedLine::Assistant { .. }
+                        | ParsedLine::User { .. }
+                        | ParsedLine::TaskStarted { .. }
+                        | ParsedLine::CanUseTool { .. }
+                ) && let Some(stdin) = stdin.upgrade()
+                {
+                    let mut inbox = lock(&inbox);
+                    for line in inbox.due(&asking(&pending_permissions)) {
+                        let _ = stdin.send(line);
+                    }
+                }
                 for event in parsed_to_events(parsed) {
                     let settled = match &event {
                         SessionEvent::ToolResult {
@@ -986,7 +1187,7 @@ async fn read_and_wait(
         inbox
             .waiting
             .drain(..)
-            .filter_map(|(_, echo)| declined_message(&echo))
+            .filter_map(|waiting| declined_message(&waiting.echo))
             .collect()
     };
     for declined in dropped {
@@ -1119,6 +1320,7 @@ pub(crate) fn parsed_to_events(parsed: ParsedLine) -> Vec<SessionEvent> {
                 claude_turn_status(is_error, subtype.as_deref(), terminal_reason.as_deref()).into(),
             ),
             thread_tokens: None,
+            cut_by: None,
         }],
         ParsedLine::Compacting { active } => vec![SessionEvent::Compacting { active }],
         // A manual /compact's result carries no usage, so the boundary is the
@@ -1160,7 +1362,7 @@ pub(crate) fn parsed_to_events(parsed: ParsedLine) -> Vec<SessionEvent> {
         ParsedLine::ControlResponse { .. }
         | ParsedLine::ControlCancel { .. }
         | ParsedLine::Elicitation { .. } => Vec::new(),
-        ParsedLine::System { .. } => Vec::new(),
+        ParsedLine::System { .. } | ParsedLine::TaskStarted { .. } => Vec::new(),
     }
 }
 

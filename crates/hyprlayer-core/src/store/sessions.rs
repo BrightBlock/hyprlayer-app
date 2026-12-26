@@ -7,6 +7,7 @@ use super::session_event_codec::{decode_raw_event, encode_raw_event};
 use super::{Db, now_ms};
 use crate::agent::Harness;
 use crate::claude::{ExitOutcome, PermissionMode, SessionEvent, SessionState};
+use crate::codex::PriorTurns;
 use crate::error::{CoreError, Result};
 use crate::pipeline::{self, Stage};
 
@@ -1329,6 +1330,30 @@ impl Db {
             )?;
             Ok(n.max(0) as usize)
         })
+    }
+
+    pub fn prior_turns(&self, session_id: &str) -> Result<PriorTurns> {
+        let kinds: Vec<String> = self.with(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT kind FROM session_events
+                 WHERE session_id = ?1 AND kind IN ('userMessage', 'turnDone', 'exited')
+                 ORDER BY seq",
+            )?;
+            let kinds = stmt.query_map(params![session_id], |row| row.get(0))?;
+            kinds.collect::<rusqlite::Result<_>>()
+        })?;
+        let (prior, _) =
+            kinds
+                .iter()
+                .fold((PriorTurns::default(), false), |(mut prior, open), kind| {
+                    if kind != "userMessage" {
+                        return (prior, false);
+                    }
+                    prior.messages += 1;
+                    prior.joined.extend(open.then_some(prior.messages));
+                    (prior, true)
+                });
+        Ok(prior)
     }
 
     pub fn cut_session_events_from(

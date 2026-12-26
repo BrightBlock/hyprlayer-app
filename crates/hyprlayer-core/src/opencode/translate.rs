@@ -354,6 +354,7 @@ impl Translator {
             context_tokens: self.context_tokens,
             turn_status: Some(status.into()),
             thread_tokens: None,
+            cut_by: None,
         }
     }
 

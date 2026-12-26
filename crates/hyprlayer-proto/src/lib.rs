@@ -73,6 +73,8 @@ pub const SESSION_IMAGES: &str = "session_images";
 
 pub const PROJECT_ICONS: &str = "project_icons";
 
+pub const SEND_NOW: &str = "send_now";
+
 /// The hello features a peer announced.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Features {
@@ -95,6 +97,7 @@ pub struct Features {
     pub lead_restart: bool,
     pub session_images: bool,
     pub project_icons: bool,
+    pub send_now: bool,
 }
 
 impl Features {
@@ -118,6 +121,7 @@ impl Features {
         lead_restart: true,
         session_images: true,
         project_icons: true,
+        send_now: true,
     };
 
     /// Unknown names are a newer peer's, so they are ignored.
@@ -143,6 +147,7 @@ impl Features {
             lead_restart: has(LEAD_RESTART),
             session_images: has(SESSION_IMAGES),
             project_icons: has(PROJECT_ICONS),
+            send_now: has(SEND_NOW),
         }
     }
 
@@ -167,6 +172,7 @@ impl Features {
             (self.lead_restart, LEAD_RESTART),
             (self.session_images, SESSION_IMAGES),
             (self.project_icons, PROJECT_ICONS),
+            (self.send_now, SEND_NOW),
         ]
         .into_iter()
         .filter(|&(on, _)| on)

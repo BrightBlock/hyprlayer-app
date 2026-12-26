@@ -86,6 +86,7 @@ impl Transcript {
             .drawer
             .as_ref()
             .map(|spawned| subagents::lines(entry, spawned));
+        let sends_now = model.sends_now(cx);
         let ctx = rows::Ctx {
             self_id: Some(model.self_id()),
             // `busy={working}`: a pending ask stops the spinners.
@@ -143,7 +144,7 @@ impl Transcript {
         }
         self.divider_seq = divider_seq;
         self.queued = entry.queued.clone();
-        self.can_withdraw = entry.harness != Some(Harness::Codex);
+        self.can_withdraw = entry.harness != Some(Harness::Codex) || sends_now;
         let mounted = rows::mounted_ids(&built.rows);
         let queued_len = self.queued.len();
         let keep = |key: &str| {

@@ -713,7 +713,7 @@ impl ProviderService<'_> {
         let (driver, mut rx) = CodexDriver::spawn(CodexSpawnConfig {
             codex_bin: bin,
             cwd: std::env::temp_dir(),
-            prior_user_turns: 0,
+            prior_turns: Default::default(),
             posture: CodexPosture::from_permission_mode(claude::PermissionMode::Plan),
             add_dirs: Vec::new(),
             skill_roots: Vec::new(),

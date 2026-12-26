@@ -64,6 +64,8 @@ pub(crate) fn access(request: &Request) -> Access {
         Request::ListLeads { .. }
         | Request::MessageLead { .. }
         | Request::SendChatMessage { .. }
+        | Request::SendMessageNow { .. }
+        | Request::SendQueuedNow { .. }
         | Request::SetLeadHarness { .. }
         | Request::SetLeadRemoteControl { .. }
         | Request::RestartLead { .. } => Access::Excluded("the Lead is the user's own"),
