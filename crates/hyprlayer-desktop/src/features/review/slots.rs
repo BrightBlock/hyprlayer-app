@@ -3,17 +3,18 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, InteractiveElement as _, IntoElement,
+    AnyElement, App, ClickEvent, Context, Div, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     WeakEntity, Window, div,
 };
+use gpui_component::Sizable as _;
 use gpui_component::button::Button;
-use gpui_component::{Sizable as _, WindowExt as _};
 use hyprlayer_core::runtime::reviews::{ReviewComment, ReviewNote, ReviewView};
 use hyprlayer_models::review::{ReviewCommentState, ReviewNoteKind, ReviewSide};
 use hyprlayer_ui::badge::{Tone, soft as badge, tag};
 use hyprlayer_ui::button::{Variant, button, primary as primary_button};
-use hyprlayer_ui::dialog::{Size, sized};
+use hyprlayer_ui::cursor;
+use hyprlayer_ui::dialog::{Ask, ask};
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::input::{Escape, Textarea};
 use hyprlayer_ui::scale::zpx;
@@ -22,6 +23,7 @@ use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{PROSE, Type, Typed as _};
 
 use super::ReviewTab;
+use super::keyboard::Stop;
 use super::model::{Compose, Item, Thread};
 use hyprlayer_ui::diff::Side;
 
@@ -100,8 +102,54 @@ pub fn item(
             .thread_by_root(review, root, cx)
             .map(|thread| thread_card(tab, weak, &thread, *outdated, *context, false, window, cx))
             .unwrap_or_else(|| div().into_any_element()),
-        Item::Composer(c) => composer(tab, weak, c, cx),
+        Item::Composer(c) => composer(tab, weak, c, window, cx),
     }
+}
+
+fn stopped(
+    tab: &ReviewTab,
+    weak: &WeakEntity<ReviewTab>,
+    stop: Stop,
+    inset: f32,
+    el: impl IntoElement,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let t = tokens(cx);
+    let over = zpx(-inset.min(8.));
+    let high = zpx(if inset > 0. { -5. } else { 0. });
+    let mark = tab.mark(&stop, window, cx).map(|bright| {
+        div()
+            .absolute()
+            .inset_0()
+            .child(
+                div()
+                    .absolute()
+                    .left(over)
+                    .right(over)
+                    .top(high)
+                    .bottom(high)
+                    .rounded(zpx(4.))
+                    .when(bright, |d| d.bg(t.cursor.wash)),
+            )
+            .child(
+                cursor::bar(bright, &t)
+                    .left(zpx(-inset))
+                    .top(high)
+                    .bottom(high)
+                    .rounded(zpx(2.)),
+            )
+            .child(tab.chaser(weak))
+    });
+    let weak = weak.clone();
+    div()
+        .relative()
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            let stop = stop.clone();
+            let _ = weak.update(cx, |t, cx| t.point_at(stop, cx));
+        })
+        .child(el)
+        .children(mark)
 }
 
 fn card(t: &Tokens) -> Div {
@@ -271,8 +319,10 @@ fn thread_card(
     let root = thread.root;
     let count = crate::format::plural(thread.size(), "comment");
     let folds = root.resolved || outdated;
-    if folds && !tab.shown.contains(&root.id) {
-        return folded_bar(&root.id, root.resolved, outdated, count, weak, cx);
+    if tab.folds(&root.id, outdated, cx) {
+        let bar = folded_bar(&root.id, root.resolved, outdated, count, weak, cx);
+        let stop = Stop::Comment(root.id.clone());
+        return stopped(tab, weak, stop, 0., bar, window, cx).into_any_element();
     }
     let agent = tab.agent_label(cx);
     let header = folds.then(|| {
@@ -299,10 +349,14 @@ fn thread_card(
     });
     let bodies = std::iter::once(root)
         .chain(thread.replies.iter().copied())
-        .map(|c| comment_body(tab, weak, c, agent, cx));
+        .map(|c| {
+            let stop = Stop::Comment(c.id.clone());
+            let body = comment_body(tab, weak, c, agent, window, cx);
+            stopped(tab, weak, stop, 12., body, window, cx)
+        });
     let reply = Compose::Reply(root.id.clone());
     let footer = if tab.composers.contains_key(&reply) {
-        composer(tab, weak, &reply, cx)
+        composer(tab, weak, &reply, window, cx)
     } else {
         let (r1, r2) = (root.id.clone(), root.id.clone());
         let resolved = root.resolved;
@@ -357,6 +411,7 @@ fn comment_body(
     weak: &WeakEntity<ReviewTab>,
     c: &ReviewComment,
     agent: &str,
+    window: &Window,
     cx: &App,
 ) -> AnyElement {
     let t = tokens(cx);
@@ -410,7 +465,7 @@ fn comment_body(
                 .children(actions),
         )
         .child(if editing {
-            composer(tab, weak, &edit, cx)
+            composer(tab, weak, &edit, window, cx)
         } else {
             div()
                 .typed(Type::Body)
@@ -423,53 +478,36 @@ fn comment_body(
 }
 
 /// Delete asks first; only a pending or saved comment offers it.
-fn confirm_delete(tab: &WeakEntity<ReviewTab>, id: &str, window: &mut Window, cx: &mut App) {
+pub fn confirm_delete(tab: &WeakEntity<ReviewTab>, id: &str, window: &mut Window, cx: &mut App) {
     let (tab, id) = (tab.clone(), id.to_string());
-    hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
-        let confirm = {
-            let (tab, id) = (tab.clone(), id.clone());
-            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                window.close_dialog(cx);
-                let _ = tab.update(cx, |t, cx| t.delete(&id, cx));
-            }
-        };
-        sized(dialog, Size::Sm, window)
-            .title(hyprlayer_ui::dialog::title("Delete this comment?"))
-            .child(
-                div()
-                    .typed(Type::Body)
-                    .text_color(tokens(cx).ink_dim)
-                    .child("This can't be undone."),
-            )
-            .footer(
-                div()
-                    .w_full()
-                    .flex()
-                    .justify_end()
-                    .gap(zpx(8.))
-                    .child(
-                        button(
-                            "review-delete-cancel",
-                            "Cancel",
-                            Variant::Subtle,
-                            Ground::Panel,
-                            cx,
-                        )
-                        .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(tracked(
-                        "review-delete-confirm",
-                        button(
-                            "review-delete-confirm",
-                            "Delete",
-                            Variant::Danger,
-                            Ground::Panel,
-                            cx,
-                        )
-                        .on_click(confirm),
-                    )),
-            )
-    });
+    let words = Ask {
+        title: "Delete this comment?",
+        detail: "This can't be undone.",
+        cancel: ("review-delete-cancel", "Cancel"),
+        confirm: ("review-delete-confirm", "Delete"),
+    };
+    let delete = move |_: &mut Window, cx: &mut App| {
+        let _ = tab.update(cx, |t, cx| t.delete(&id, cx));
+    };
+    ask(words, delete, window, cx);
+}
+
+pub fn confirm_discard(
+    tab: WeakEntity<ReviewTab>,
+    compose: Compose,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let words = Ask {
+        title: "Discard this draft?",
+        detail: "This can't be undone.",
+        cancel: ("review-discard-cancel", "Keep it"),
+        confirm: ("review-discard-confirm", "Discard"),
+    };
+    let discard = move |_: &mut Window, cx: &mut App| {
+        let _ = tab.update(cx, |t, cx| t.close_composer(&compose, cx));
+    };
+    ask(words, discard, window, cx);
 }
 
 fn kind_tag(kind: ReviewNoteKind, t: &Tokens) -> Div {
@@ -508,13 +546,15 @@ fn note_conversation(
         ReviewNoteKind::Note => "Note",
         ReviewNoteKind::OutsidePlanScope => "Outside plan scope",
     };
-    if folds && !composing && !tab.shown.contains(&note.id) {
+    let stop = Stop::Note(note.id.clone());
+    if tab.note_folds(&note.id, outdated, cx) {
         let summary = if reply_count > 0 {
             format!("{kind} · {}", crate::format::plural(reply_count, "comment"))
         } else {
             kind.to_string()
         };
-        return folded_bar(&note.id, note.resolved, outdated, summary, weak, cx);
+        let bar = folded_bar(&note.id, note.resolved, outdated, summary, weak, cx);
+        return stopped(tab, weak, stop, 0., bar, window, cx).into_any_element();
     }
     let (n1, n2) = (note.id.clone(), note.id.clone());
     let resolved = note.resolved;
@@ -606,26 +646,25 @@ fn note_conversation(
             .relative()
             .flex()
             .flex_col()
-            .child(card_body)
+            .child(stopped(tab, weak, stop, 0., card_body, window, cx))
             .children(embedded)
             .when(composing, |d| {
                 d.child(
                     div()
                         .px(zpx(12.))
                         .pb(zpx(10.))
-                        .child(composer(tab, weak, &compose, cx)),
+                        .child(composer(tab, weak, &compose, window, cx)),
                 )
             }),
     )
     .into_any_element()
 }
 
-/// `CommentComposer`: Cmd/Ctrl+Enter sends, Escape cancels unless a send is in flight, and the
-/// text clears only once sent.
 fn composer(
     tab: &ReviewTab,
     weak: &WeakEntity<ReviewTab>,
     compose: &Compose,
+    window: &Window,
     cx: &App,
 ) -> AnyElement {
     let Some(c) = tab.composers.get(compose) else {
@@ -639,7 +678,7 @@ fn composer(
     let cancel_id = format!("review-compose-cancel:{key}");
     let send_id = format!("review-compose-send:{key}");
     let esc_tab = weak.clone();
-    tracked_with(
+    let el = tracked_with(
         || format!("review-compose:{key}"),
         div()
             .id(SharedString::from(format!("review-compose:{key}")))
@@ -654,9 +693,8 @@ fn composer(
                     .border_color(t.edge)
                     .bg(t.panel)
             })
-            .on_action(move |_: &Escape, _, cx| {
-                let esc = esc.clone();
-                let _ = esc_tab.update(cx, |tab, cx| tab.close_composer(&esc, cx));
+            .on_action(move |_: &Escape, window, cx| {
+                let _ = esc_tab.update(cx, |tab, cx| tab.leave_composer(&esc, window, cx));
             })
             .child(
                 div()
@@ -698,8 +736,8 @@ fn composer(
                         small(cancel_id, "Cancel", cx)
                             .when(c.sending, |b| b.opacity(0.5))
                             .when(!c.sending, |b| {
-                                b.on_click(act(weak, move |tab, _, cx| {
-                                    tab.close_composer(&cancel, cx)
+                                b.on_click(act(weak, move |tab, window, cx| {
+                                    tab.discard(&cancel, window, cx)
                                 }))
                             }),
                     ))
@@ -719,6 +757,10 @@ fn composer(
                         ),
                     )),
             ),
-    )
-    .into_any_element()
+    );
+    if editing {
+        return el.into_any_element();
+    }
+    let stop = Stop::Draft(compose.clone());
+    stopped(tab, weak, stop, 0., el, window, cx).into_any_element()
 }

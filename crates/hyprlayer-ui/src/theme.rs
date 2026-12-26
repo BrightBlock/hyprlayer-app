@@ -59,6 +59,24 @@ pub struct Tokens {
     pub nebula: Nebula,
     pub tints: Tints,
     pub critters: Critters,
+    pub cursor: Cursor,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Cursor {
+    pub bar: Hsla,
+    pub rest: Hsla,
+    pub wash: Hsla,
+}
+
+impl Cursor {
+    fn of(accent: Hsla, ink: Hsla, ink_4: Hsla) -> Self {
+        Self {
+            bar: accent,
+            rest: ink_4.opacity(0.5),
+            wash: ink.opacity(0.045),
+        }
+    }
 }
 
 /// `--color-nebula-*`: the knowledge graph's backdrop and its five hues.
@@ -305,6 +323,7 @@ impl Tokens {
                 background: c(0xa78bfa),
             },
             critters: Critters::set(CRITTERS_DARK),
+            cursor: Cursor::of(c(0xececee), c(0xececee), c(0x6f6f78)),
         }
     }
 
@@ -343,6 +362,7 @@ impl Tokens {
             nebula: Nebula::of(hex7(NEBULA_LIGHT)),
             tints: Tints::light(),
             critters: Critters::set(CRITTERS_LIGHT),
+            cursor: Cursor::of(c(0x111111), c(0x111111), c(0x8a8a8a)),
         }
     }
 
@@ -589,6 +609,11 @@ impl Tokens {
                     .map(|hue| rgb3(*hue)),
                 rgb3(p.panel),
                 rgb3(p.ink),
+            ),
+            cursor: Cursor::of(
+                rgb3(p.accent),
+                rgb3(p.ink),
+                rgb3(mix(p.ink_dim, p.panel, 0.725)),
             ),
             ..if light { Self::light() } else { Self::dark() }
         }

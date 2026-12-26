@@ -10,6 +10,7 @@ mod deliver;
 pub mod flow;
 mod goal_actions;
 mod handoff;
+mod keyboard;
 mod keys;
 mod lifecycle;
 mod model;
@@ -17,6 +18,7 @@ pub mod reads;
 pub(crate) mod ready;
 mod report;
 mod seams;
+mod shortcuts;
 mod slots;
 mod steps;
 mod submit;
@@ -30,7 +32,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyView, App, AppContext as _, Context, Entity, EntityId, Global, Subscription, Window,
+    AnyView, App, AppContext as _, Context, Entity, EntityId, FocusHandle, Focusable as _, Global,
+    Subscription, Window,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use hyprlayer_client::client::RpcClient;
@@ -64,6 +67,7 @@ use crate::plan_doc::{self, PlanDoc};
 use crate::query::{Query, fetch};
 use crate::state::DiffMode;
 
+use keyboard::{Area, Keyboard};
 use model::{Compose, Group, GroupBy, GroupKind, Item, Placement, Thread};
 use slots::Slot;
 use submit::Submit;
@@ -188,6 +192,11 @@ pub fn shown(nav: &Navigation) -> bool {
     nav.reviewing.is_some() && nav.reviewing.as_deref() == nav.route.item()
 }
 
+pub fn focus(nav: &Navigation, cx: &App) -> Option<FocusHandle> {
+    let review = nav.review.as_ref().filter(|_| shown(nav))?.read(cx);
+    (Some(review.ws.as_str()) == nav.reviewing.as_deref()).then(|| review.keys.focus.clone())
+}
+
 /// The review in the panes' and aside's place, built on its first show.
 pub fn workspace(
     nav: &mut Navigation,
@@ -276,9 +285,17 @@ struct Composer {
     input: Entity<TextareaState>,
     /// A new thread's line text, as the server re-anchors by it.
     anchor: String,
+    initial: String,
     sending: bool,
     error: Option<UiError>,
     _events: Subscription,
+}
+
+impl Composer {
+    fn untouched(&self, cx: &App) -> bool {
+        let text = self.input.read(cx).value();
+        text.trim().is_empty() || *text == *self.initial
+    }
 }
 
 type DocQuery = Query<String, Document>;
@@ -301,6 +318,8 @@ pub struct ReviewTab {
     /// Comment and note ids with a resolve or delete in flight.
     busy: HashSet<String>,
     submit: Option<Submit>,
+    kept: Option<Submit>,
+    keys: Keyboard,
     marking_all: bool,
     mode: DiffMode,
     goto: Option<Goto>,
@@ -500,6 +519,8 @@ impl ReviewTab {
             shown: HashSet::new(),
             busy: HashSet::new(),
             submit: None,
+            kept: None,
+            keys: Keyboard::new(cx),
             marking_all: false,
             mode: DiffMode::default(),
             goto: None,
@@ -542,6 +563,11 @@ impl ReviewTab {
         };
         if let Some(file) = goto.file {
             self.line = goto.line;
+            self.keys.area = match goto.line {
+                Some(_) => Area::Diff,
+                None => Area::Files,
+            };
+            self.showing = Showing::Files;
             self.select(&file, cx);
             self.scroll_to_line(cx);
         }
@@ -555,7 +581,10 @@ impl ReviewTab {
             return;
         };
         if let Some(line) = self.line.take() {
-            diff.update(cx, |d, cx| d.scroll_to(Side::Modified, line, cx));
+            diff.update(cx, |d, cx| {
+                d.scroll_to(Side::Modified, line, cx);
+                d.set_cursor_at(Side::Modified, line, cx);
+            });
         }
     }
 
@@ -1055,9 +1084,11 @@ impl ReviewTab {
         // Task groups reorder as the plan and transcript load, so the shown file is pinned.
         self.selected = Some(path.clone());
         if self.pane.as_ref().is_none_or(|p| p.path != path) {
-            self.drop_new_thread_composers();
+            self.drop_new_thread_composers(cx);
             self.pane = None;
+            self.keys.leave_file();
         }
+        let coasting = self.keys.coasting();
         let pane = self.pane.get_or_insert_with(|| Pane {
             path: path.clone(),
             oid: String::new(),
@@ -1067,7 +1098,7 @@ impl ReviewTab {
             blocked: None,
         });
         // Binary files are known from the list; their sides aren't read at all.
-        if !binary && pane.oid != oid {
+        if !binary && pane.oid != oid && !coasting {
             pane.oid = oid.clone();
             self.read_sides(path, oid, cx);
         }
@@ -1151,12 +1182,37 @@ impl ReviewTab {
                 let on_add: hyprlayer_ui::diff::OnAdd = Rc::new(move |side, line, window, cx| {
                     let _ = tab.update(cx, |t, cx| t.compose_line(side, line, window, cx));
                 });
-                diff.update(cx, |d, cx| d.set_on_add(Some(on_add), cx));
+                let tab = cx.weak_entity();
+                let on_pick: hyprlayer_ui::diff::OnPick = Rc::new(move |window, cx| {
+                    let _ = tab.update(cx, |t, cx| t.point_at_line(window, cx));
+                });
+                diff.update(cx, |d, cx| {
+                    d.set_on_add(Some(on_add), cx);
+                    d.set_on_pick(on_pick);
+                });
                 pane.diff = Some(diff);
             }
         }
         self.scroll_to_line(cx);
         self.place(cx);
+    }
+
+    fn no_diff(&self, cx: &App) -> bool {
+        self.pane.as_ref().is_some_and(|pane| {
+            pane.sides
+                .as_ref()
+                .is_some_and(|s| s.as_ref().map_or(true, |s| s.binary || s.too_large))
+                || self.data(cx).is_some_and(|r| {
+                    (r.files.files.iter()).any(|f| f.path == pane.path && f.binary)
+                })
+        })
+    }
+
+    fn one_sided(&self) -> bool {
+        self.pane
+            .as_ref()
+            .and_then(|p| p.sides.as_ref()?.as_ref().ok())
+            .is_some_and(|s| !s.original_exists || !s.modified_exists)
     }
 
     /// Recomputes where every note, thread and line composer goes, and hands the diff its blocks.
@@ -1173,16 +1229,7 @@ impl ReviewTab {
                     .iter()
                     .filter(|n| n.path == pane.path)
                     .collect();
-                // A file the list or its read calls binary keeps its last diff, unshown.
-                let no_diff = pane
-                    .sides
-                    .as_ref()
-                    .is_some_and(|s| s.as_ref().map_or(true, |s| s.binary || s.too_large))
-                    || review
-                        .files
-                        .files
-                        .iter()
-                        .any(|f| f.path == pane.path && f.binary);
+                let no_diff = self.no_diff(cx);
                 let lines = pane.diff.as_ref().filter(|_| !no_diff).map(|d| {
                     let diff = d.read(cx).diff();
                     [
@@ -1237,6 +1284,7 @@ impl ReviewTab {
                 slot.update(cx, |_, cx| cx.notify());
             }
         }
+        self.settle(cx);
         cx.notify();
     }
 
@@ -1262,23 +1310,7 @@ impl ReviewTab {
     }
 
     fn select(&mut self, path: &str, cx: &mut Context<Self>) {
-        self.selected = Some(path.to_string());
-        self.follow(cx);
-    }
-
-    fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let ordered = self.ordered(cx);
-        let Some((ix, _)) = self.current(cx) else {
-            return;
-        };
-        let n = ordered.len();
-        let to = if forward {
-            (ix + 1) % n
-        } else {
-            (ix + n - 1) % n
-        };
-        let path = ordered[to].path.clone();
-        self.select(&path, cx);
+        self.go(path, cx);
     }
 
     fn set_viewed(&mut self, path: &str, viewed: bool, cx: &mut Context<Self>) {
@@ -1360,16 +1392,12 @@ impl ReviewTab {
 
     /// "Mark viewed, next": marks the shown file, then moves to the next unviewed one.
     fn viewed_next(&mut self, cx: &mut Context<Self>) {
-        let Some((ix, file)) = self.current(cx) else {
+        let Some((_, file)) = self.current(cx).filter(|_| self.showing == Showing::Files) else {
             return;
         };
-        let viewed = self.viewed(cx);
-        let ordered = self.ordered(cx);
         let path = file.path.clone();
-        let next = model::next_unviewed(&ordered, ix, &viewed)
-            .or_else(|| (ordered.len() > 1).then(|| ordered[(ix + 1) % ordered.len()]))
-            .map(|f| f.path.clone());
-        if !viewed.contains(path.as_str()) {
+        let next = self.next_file(cx).map(|f| f.path.clone());
+        if !self.viewed(cx).contains(path.as_str()) {
             self.set_viewed(&path, true, cx);
         }
         if let Some(next) = next {
@@ -1387,40 +1415,36 @@ impl ReviewTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.composers.contains_key(&compose) {
+            return self.focus_draft(&compose, window, cx);
+        }
         let label = self.agent_label(cx);
-        let text = text.to_string();
+        let (text, initial) = (text.to_string(), text.to_string());
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(3, 12)
                 .placeholder(format!("Leave a comment for {label}…"))
                 .default_value(text)
         });
-        let key = compose.clone();
-        let events = cx.subscribe(&input, move |this, _, event: &InputEvent, cx| {
-            if matches!(
-                event,
-                InputEvent::PressEnter {
-                    secondary: true,
-                    ..
-                }
-            ) {
-                this.send_composer(&key, cx);
-            } else if matches!(event, InputEvent::Change) {
+        let events = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
                 cx.notify();
             }
         });
         input.update(cx, |s, cx| s.focus(window, cx));
         self.composers.insert(
-            compose,
+            compose.clone(),
             Composer {
                 input,
                 anchor,
+                initial,
                 sending: false,
                 error: None,
                 _events: events,
             },
         );
         self.place(cx);
+        self.point_at_draft(&compose, cx);
     }
 
     /// The gutter's "+".
@@ -1438,17 +1462,20 @@ impl ReviewTab {
             side,
             line,
         };
-        if let Some(c) = self.composers.get(&compose) {
-            c.input.update(cx, |s, cx| s.focus(window, cx));
-            return;
+        if !self.composers.contains_key(&compose) {
+            self.drop_new_thread_composers(cx);
         }
-        self.drop_new_thread_composers();
         self.open_composer(compose, anchor, "", window, cx);
     }
 
     fn compose_note_reply(&mut self, note: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.drop_new_thread_composers();
         self.shown.insert(note.to_string());
+        if !self
+            .composers
+            .contains_key(&Compose::Note(note.to_string()))
+        {
+            self.drop_new_thread_composers(cx);
+        }
         self.open_composer(
             Compose::Note(note.to_string()),
             String::new(),
@@ -1483,19 +1510,52 @@ impl ReviewTab {
         );
     }
 
-    /// One new-thread or note composer at a time, as the pane's `opened` is. One still sending
-    /// stays, so its text survives a failure and its success isn't a surprise.
-    fn drop_new_thread_composers(&mut self) {
-        self.composers
-            .retain(|c, s| s.sending || !matches!(c, Compose::Line { .. } | Compose::Note(_)));
+    fn drop_new_thread_composers(&mut self, cx: &App) {
+        let idle: Vec<Compose> = self
+            .composers
+            .iter()
+            .filter(|(c, s)| {
+                matches!(c, Compose::Line { .. } | Compose::Note(_))
+                    && !s.sending
+                    && s.untouched(cx)
+            })
+            .map(|(c, _)| c.clone())
+            .collect();
+        idle.iter().for_each(|c| self.remove_composer(c, cx));
+    }
+
+    fn remove_composer(&mut self, compose: &Compose, cx: &App) {
+        if let Some(c) = self.composers.remove(compose) {
+            self.keys.retire(c.input.read(cx).focus_handle(cx));
+        }
     }
 
     fn close_composer(&mut self, compose: &Compose, cx: &mut Context<Self>) {
         if self.composers.get(compose).is_some_and(|c| c.sending) {
             return;
         }
-        self.composers.remove(compose);
+        self.remove_composer(compose, cx);
         self.place(cx);
+    }
+
+    fn leave_composer(&mut self, compose: &Compose, window: &mut Window, cx: &mut Context<Self>) {
+        self.esc_taken(cx);
+        self.keys.focus.focus(window, cx);
+        if self.composers.get(compose).is_some_and(|c| c.untouched(cx)) {
+            self.close_composer(compose, cx);
+        }
+        cx.notify();
+    }
+
+    fn discard(&mut self, compose: &Compose, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(c) = self.composers.get(compose).filter(|c| !c.sending) else {
+            return;
+        };
+        if c.untouched(cx) {
+            return self.close_composer(compose, cx);
+        }
+        let (tab, compose) = (cx.weak_entity(), compose.clone());
+        slots::confirm_discard(tab, compose, window, cx);
     }
 
     /// Sends a composer's text; it closes, and its text clears, only once the send lands.
@@ -1556,7 +1616,7 @@ impl ReviewTab {
         let done = move |this: &mut Self, result: Result<(), UiError>, cx: &mut Context<Self>| {
             match result {
                 Ok(()) => {
-                    this.composers.remove(&key);
+                    this.remove_composer(&key, cx);
                     this.reread(cx);
                     this.place(cx);
                 }
@@ -1664,7 +1724,7 @@ impl ReviewTab {
                     if let Err(e) = result {
                         this.fail(&e, cx);
                     }
-                    this.composers.remove(&Compose::Edit(comment));
+                    this.remove_composer(&Compose::Edit(comment), cx);
                     this.reread(cx);
                 }
             },
@@ -1675,6 +1735,13 @@ impl ReviewTab {
     fn toggle_shown(&mut self, id: &str, cx: &mut Context<Self>) {
         if !self.shown.remove(id) {
             self.shown.insert(id.to_string());
+        } else {
+            let idle: Vec<Compose> = self
+                .thread_drafts(id, cx)
+                .into_iter()
+                .filter(|c| self.composers[c].untouched(cx) && !self.composers[c].sending)
+                .collect();
+            idle.iter().for_each(|c| self.remove_composer(c, cx));
         }
         self.place(cx);
     }
@@ -1779,6 +1846,7 @@ impl ReviewTab {
             "submit": self.submit.as_ref().map(|s| s.dump(self, cx)),
             "delivering": deliver::delivering(&self.ws, cx),
             "agent": self.agent_label(cx),
+            "keyboard": self.dump_keys(cx),
         })
     }
 
@@ -1787,7 +1855,37 @@ impl ReviewTab {
             .data(cx)
             .and_then(|r| r.comments.iter().find(|c| c.id == root))
             .is_some_and(|c| c.resolved);
-        (resolved || outdated) && !self.shown.contains(root)
+        (resolved || outdated)
+            && !self.shown.contains(root)
+            && self.thread_drafts(root, cx).is_empty()
+    }
+
+    fn thread_drafts(&self, root: &str, cx: &App) -> Vec<Compose> {
+        let comments = self
+            .data(cx)
+            .and_then(|r| self.thread_by_root(r, root, cx))
+            .map(|t| std::iter::once(t.root).chain(t.replies).collect::<Vec<_>>())
+            .unwrap_or_default();
+        comments
+            .into_iter()
+            .map(|c| Compose::Edit(c.id.clone()))
+            .chain([
+                Compose::Reply(root.to_string()),
+                Compose::Note(root.to_string()),
+            ])
+            .filter(|c| self.composers.contains_key(c))
+            .collect()
+    }
+
+    fn note_folds(&self, note: &str, outdated: bool, cx: &App) -> bool {
+        let resolved = self
+            .data(cx)
+            .is_some_and(|r| r.notes.iter().any(|n| n.id == note && n.resolved));
+        (resolved || outdated)
+            && !self.shown.contains(note)
+            && !self
+                .composers
+                .contains_key(&Compose::Note(note.to_string()))
     }
 
     fn chip(&self, cx: &App) -> Option<String> {

@@ -2,9 +2,9 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, WeakEntity, Window, div,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
 };
 use gpui_component::button::Button;
 use gpui_component::{Disableable as _, Sizable as _};
@@ -25,6 +25,7 @@ use crate::error::UiError;
 
 pub struct Submit {
     verdict: ReviewVerdict,
+    chosen: bool,
     summary: Entity<TextareaState>,
     sending: bool,
     error: Option<UiError>,
@@ -42,7 +43,7 @@ fn verdict_name(v: ReviewVerdict) -> &'static str {
 impl ReviewTab {
     pub(super) fn open_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.submit.is_some() {
-            self.close_submit(cx);
+            self.close_submit(window, cx);
             return;
         }
         let Some(review) = self.data(cx) else {
@@ -52,21 +53,28 @@ impl ReviewTab {
             return;
         }
         let verdict = model::default_verdict(model::unsent(review), self.agent_working(cx));
+        if let Some(mut kept) = self.kept.take() {
+            if !kept.chosen {
+                kept.verdict = verdict;
+            }
+            kept.summary.update(cx, |s, cx| s.focus(window, cx));
+            self.submit = Some(kept);
+            return cx.notify();
+        }
         let summary = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 8)
                 .placeholder("Summary (optional)")
         });
-        let events = cx.subscribe(&summary, |this, _, event: &InputEvent, cx| match event {
-            InputEvent::PressEnter {
-                secondary: true, ..
-            } => this.send_submit(cx),
-            InputEvent::Change => cx.notify(),
-            _ => {}
+        let events = cx.subscribe(&summary, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
         });
         summary.update(cx, |s, cx| s.focus(window, cx));
         self.submit = Some(Submit {
             verdict,
+            chosen: false,
             summary,
             sending: false,
             error: None,
@@ -75,24 +83,50 @@ impl ReviewTab {
         cx.notify();
     }
 
-    /// A round in flight keeps the popover, so its error has somewhere to show.
-    fn close_submit(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keys.focus.focus(window, cx);
         if self.submit.as_ref().is_some_and(|s| !s.sending) {
-            self.submit = None;
+            self.kept = self
+                .submit
+                .take()
+                .filter(|s| !s.summary.read(cx).value().trim().is_empty());
             cx.notify();
         }
+    }
+
+    pub(super) fn step_verdict(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(at) = self.submit.as_ref().map(|s| s.verdict) else {
+            return cx.propagate();
+        };
+        let busy = self.agent_working(cx);
+        let open: Vec<ReviewVerdict> = [
+            ReviewVerdict::Comment,
+            ReviewVerdict::RequestChanges,
+            ReviewVerdict::Approve,
+        ]
+        .into_iter()
+        .filter(|v| *v != ReviewVerdict::RequestChanges || !busy)
+        .collect();
+        let n = open.len();
+        let to = match (open.iter().position(|v| *v == at), forward) {
+            (Some(ix), true) => (ix + 1) % n,
+            (Some(ix), false) => (ix + n - 1) % n,
+            (None, _) => 0,
+        };
+        self.choose_verdict(open[to], cx);
     }
 
     fn choose_verdict(&mut self, verdict: ReviewVerdict, cx: &mut Context<Self>) {
         let blocked = verdict == ReviewVerdict::RequestChanges && self.agent_working(cx);
         if let Some(s) = self.submit.as_mut().filter(|_| !blocked) {
             s.verdict = verdict;
+            s.chosen = true;
         }
         cx.notify();
     }
 
     /// The popover closes only once the server took the round.
-    fn send_submit(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn send_submit(&mut self, cx: &mut Context<Self>) {
         let unsent = self.data(cx).map_or(0, model::unsent);
         let busy = self.agent_working(cx);
         let Some(s) = self.submit.as_mut() else {
@@ -117,7 +151,9 @@ impl ReviewTab {
             move |this, result, cx| {
                 match result {
                     Ok(result) => {
-                        this.submit = None;
+                        if let Some(sent) = this.submit.take() {
+                            this.keys.retire(sent.summary.read(cx).focus_handle(cx));
+                        }
                         match (verdict, result.message) {
                             (ReviewVerdict::RequestChanges, Some(message)) => {
                                 this.deliver(&result.round, message, false, cx)
@@ -144,6 +180,10 @@ impl ReviewTab {
 }
 
 impl Submit {
+    pub fn summary(&self, cx: &App) -> String {
+        self.summary.read(cx).value().to_string()
+    }
+
     pub fn dump(&self, tab: &ReviewTab, cx: &App) -> Value {
         let unsent = tab.data(cx).map_or(0, model::unsent);
         let summary = self.summary.read(cx).value().to_string();
@@ -272,8 +312,15 @@ impl Submit {
                 .flex()
                 .flex_col()
                 .gap(zpx(12.))
-                .on_action(move |_: &Escape, _, cx| {
-                    let _ = close.update(cx, |tab, cx| tab.close_submit(cx));
+                .on_action(move |_: &Escape, window, cx| {
+                    let _ = close.update(cx, |tab, cx| {
+                        tab.esc_taken(cx);
+                        tab.close_submit(window, cx)
+                    });
+                })
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
                 })
                 .when(unsent > 0, |d| {
                     d.child(div().typed(Type::Ui).text_color(t.ink_2).child(format!(
@@ -327,7 +374,9 @@ impl Submit {
                                 .outline()
                                 .label("Cancel")
                                 .disabled(self.sending)
-                                .on_click(act(weak, |tab, _, cx| tab.close_submit(cx))),
+                                .on_click(act(weak, |tab, window, cx| {
+                                    tab.close_submit(window, cx)
+                                })),
                         ))
                         .child(tracked(
                             "review-submit-send",

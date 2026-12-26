@@ -8,14 +8,14 @@ pub use workshop::OpenSettingsPage;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Global,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
-    SharedString, StyleRefinement, Styled as _, Subscription, Task, WeakEntity, Window, deferred,
-    div,
+    InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton,
+    ParentElement as _, Render, SharedString, StyleRefinement, Styled as _, Subscription, Task,
+    WeakEntity, Window, deferred, div,
 };
 use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
@@ -240,6 +240,8 @@ impl Route {
         }
     }
 }
+
+const ESC_REPEAT: Duration = Duration::from_secs(1);
 
 /// The shell layers Escape closes one at a time, newest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -475,6 +477,7 @@ pub struct Navigation {
     pub(crate) refocus: bool,
     /// The key going down is the OS repeating a held one; keystroke observers can't see that.
     pub(crate) key_held: bool,
+    esc_at: Option<Instant>,
     browsers: Result<Vec<EditorTarget>, UiError>,
     browsers_gen: u64,
     _detect_browsers: Option<Task<()>>,
@@ -857,6 +860,7 @@ impl Navigation {
             shown: None,
             refocus: false,
             key_held: false,
+            esc_at: None,
             browsers: Ok(Vec::new()),
             browsers_gen: 0,
             _detect_browsers: None,
@@ -1915,6 +1919,9 @@ impl Navigation {
     }
 
     fn on_archive_tab(&mut self, _: &TabArchive, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::features::review::shown(self) {
+            return crate::features::review::close(self, cx);
+        }
         self.archive_active_tab(window, cx);
     }
 
@@ -1962,6 +1969,9 @@ impl Navigation {
     }
 
     fn on_close_tab(&mut self, _: &TabClose, _: &mut Window, cx: &mut Context<Self>) {
+        if crate::features::review::shown(self) {
+            return;
+        }
         self.with_tabs(cx, |t, closed| {
             let Some(id) = t.active_tab().map(|tab| tab.id) else {
                 return false;
@@ -1993,11 +2003,20 @@ impl Navigation {
         self.tab_command(cx, |t| t.focus_side(side));
     }
 
+    fn on_cycle_tab(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if !crate::features::review::shown(self) {
+            self.tab_command(cx, |t| t.cycle(forward));
+        }
+    }
+
     fn on_select(&mut self, index: usize, cx: &mut Context<Self>) {
         self.tab_command(cx, |t| t.select(index));
     }
 
     fn on_cycle_stage(&mut self, _: &WsCycleStage, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::features::review::shown(self) {
+            return cx.propagate();
+        }
         // Only an agent tab with no session yet picks its stage.
         let fresh = self
             .current_tabs()
@@ -2131,6 +2150,24 @@ impl Navigation {
             self.popover_at = self.layer_seq;
         }
         self.popover = open;
+    }
+
+    pub(crate) fn layered(&mut self, cx: &App) -> bool {
+        self.follow_popovers(cx);
+        self.newest_layer().is_some()
+    }
+
+    pub(crate) fn esc_taken(&mut self, cx: &App) {
+        self.esc_at = Some(cx.background_executor().now());
+    }
+
+    pub(crate) fn esc_held(&mut self, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        let held = self
+            .esc_at
+            .is_some_and(|at| now.duration_since(at) < ESC_REPEAT);
+        self.esc_at = held.then_some(now);
+        held
     }
 
     /// `useEscape`: the layer opened last closes first, so an overlay raised over a drawer takes
@@ -2339,9 +2376,17 @@ impl Render for Navigation {
             // The shown tab takes focus back as it paints, after the shell's (defers run in order).
             self.shown = None;
         }
-        if refocus || window.focused(cx).is_none() {
-            let focus = self.focus.clone();
-            window.defer(cx, move |window, cx| focus.focus(window, cx));
+        let reviewing = crate::features::review::shown(self);
+        let stray = reviewing && self.overlay.is_none() && self.focus.is_focused(window);
+        if refocus || stray || window.focused(cx).is_none() {
+            let nav = cx.entity();
+            window.defer(cx, move |window, cx| {
+                let focus = crate::features::review::focus(nav.read(cx), cx)
+                    .unwrap_or_else(|| nav.read(cx).focus.clone());
+                if !focus.is_focused(window) {
+                    focus.focus(window, cx);
+                }
+            });
         }
         let t = tokens(cx);
         let page = self.render_page(window, cx).into_any_element();
@@ -2354,7 +2399,17 @@ impl Render for Navigation {
             .id("shell")
             .key_context(self.scopes().as_str())
             .track_focus(&self.focus)
-            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, _| this.key_held = e.is_held))
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                this.key_held = e.is_held;
+                if e.is_held && e.keystroke.key == "escape" && this.esc_held(cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_key_up(cx.listener(|this, e: &KeyUpEvent, _, _| {
+                if e.keystroke.key == "escape" {
+                    this.esc_at = None;
+                }
+            }))
             .size_full()
             .relative()
             .flex()
@@ -2406,6 +2461,9 @@ impl Render for Navigation {
             // newer layer keeps it, so the field's Escape runs and `Dismiss` reaches that layer.
             .capture_action(
                 cx.listener(|this, _: &gpui_component::input::Escape, _, cx| {
+                    if this.esc_held(cx) {
+                        return cx.stop_propagation();
+                    }
                     this.follow_popovers(cx);
                     if this.newest_layer() == Some(Layer::Drawer) {
                         this.set_drawer(None);
@@ -2469,14 +2527,8 @@ impl Render for Navigation {
                         this.on_focus_side(Side::Down, cx)
                     }),
                 )
-                .on_action(
-                    cx.listener(|this, _: &TabNext, _, cx| this.tab_command(cx, |t| t.cycle(true))),
-                )
-                .on_action(
-                    cx.listener(|this, _: &TabPrev, _, cx| {
-                        this.tab_command(cx, |t| t.cycle(false))
-                    }),
-                )
+                .on_action(cx.listener(|this, _: &TabNext, _, cx| this.on_cycle_tab(true, cx)))
+                .on_action(cx.listener(|this, _: &TabPrev, _, cx| this.on_cycle_tab(false, cx)))
                 .on_action(cx.listener(|this, _: &TabSelect1, _, cx| this.on_select(0, cx)))
                 .on_action(cx.listener(|this, _: &TabSelect2, _, cx| this.on_select(1, cx)))
                 .on_action(cx.listener(|this, _: &TabSelect3, _, cx| this.on_select(2, cx)))
@@ -2517,13 +2569,15 @@ impl Render for Navigation {
                     }
                 }))
                 .on_action(cx.listener(|this, _: &SessionClear, window, cx| {
-                    if let Some(tab) = this.active_session_tab() {
+                    let reviewing = crate::features::review::shown(this);
+                    if let Some(tab) = this.active_session_tab().filter(|_| !reviewing) {
                         tab.update(cx, |t, cx| t.clear_active(window, cx));
                     }
                 }))
                 // `historyNext` registers only while a walk runs, and then works wherever focus is.
                 .on_action(cx.listener(|this, _: &SessionHistoryNext, window, cx| {
-                    let walking = (this.active_session_tab())
+                    let reviewing = crate::features::review::shown(this);
+                    let walking = (this.active_session_tab().filter(|_| !reviewing))
                         .and_then(|tab| tab.read(cx).composer(cx))
                         .filter(|c| c.read(cx).walking());
                     match walking {

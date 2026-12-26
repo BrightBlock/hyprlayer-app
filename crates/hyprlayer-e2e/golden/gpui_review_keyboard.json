@@ -1,0 +1,278 @@
+{
+  "scenario": "gpui_review_keyboard",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "back": "README.md",
+            "files": 124,
+            "first": "README.md",
+            "last": "m/file_119.rs",
+            "third": "a/logo.bin",
+            "up": "m/file_117.rs"
+          },
+          "guard": "Down, j, End, k, Up, Home, Page Down and Page Up each land on their file with no click",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "painted": true,
+            "selected": "m/file_096.rs"
+          },
+          "guard": "a held Down moves one file per repeat, keeps the row on screen, and the diff it stops on loads",
+          "ok": true
+        }
+      ],
+      "step": "the chord opens the review, and the arrows walk its files"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "cleared": "",
+            "kept": "crexdvnpsmgto?/[] CREXDVNPSMGTO",
+            "selected": "README.md",
+            "typed": "crexdvnpsmgto?/[] CREXDVNPSMGTO"
+          },
+          "guard": "the letters land in the filter and nothing else moves; Esc leaves it with its text, then clears it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "matched": "m/file_041.rs",
+            "selected": "README.md",
+            "wrapped": "m/file_040.rs"
+          },
+          "guard": "Enter while an input method composes picks nothing; Down then goes to the first match, and file keys stay in the matches",
+          "ok": true
+        }
+      ],
+      "step": "the filter takes every review letter as text, and the arrows go from it to its matches"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "area": "diff",
+            "enter": "o:10",
+            "home": "collapsed:0",
+            "n": "o:40",
+            "p": "o:10",
+            "up": "m:9"
+          },
+          "guard": "the cursor starts on the first removed line, and each key lands where it says",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "after": 26,
+            "before": 21
+          },
+          "guard": "Enter on the hidden run shows its lines",
+          "ok": true
+        }
+      ],
+      "step": "Enter goes into the diff at its first change; n, p and the arrows move by change and line"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "composing": true,
+            "line": 10,
+            "written": "crexdvnpsmgto?/[] CREXDVNPSMGTO"
+          },
+          "guard": "the letters are only text, and the server holds one comment on the removed line",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "after": "o:10",
+            "below": "o:11",
+            "down": "comment:$COMMENT",
+            "up": "comment:$COMMENT"
+          },
+          "guard": "focus is back on the line, and the arrows stop on the comment between its line and the next",
+          "ok": true
+        }
+      ],
+      "step": "c comments on the line under the cursor, a removed one included, and Cmd/Ctrl+Enter sends"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "at": "comment:$REPLY",
+            "edited": true
+          },
+          "guard": "the reply joins the thread, and its edit is saved",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "at": "comment:$COMMENT",
+            "cancelled": true,
+            "stayed": true
+          },
+          "guard": "d asks; Esc and Cancel keep the reply, Enter deletes it, and the cursor falls to the comment above",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "reopened": true,
+            "resolved": true,
+            "shown": true
+          },
+          "guard": "x resolves and folds the thread, Enter shows it, and x reopens it",
+          "ok": true
+        }
+      ],
+      "step": "r, e, x and d reply to, edit, resolve and delete the comment under the cursor"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "found": "draft:line:o:40",
+            "kept": "Why 400?",
+            "left": "draft:line:o:40"
+          },
+          "guard": "Esc leaves the cursor on the draft, another file and back keep its text, and Next Comment finds it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "dropped": true,
+            "emptyGone": true,
+            "spared": true
+          },
+          "guard": "d asks before it drops text, keeps it on Keep it, and an empty box closes on Esc unasked",
+          "ok": true
+        }
+      ],
+      "step": "a draft survives Esc and a file change, and discarding it asks first"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "left": "o:10",
+            "left twice": "files",
+            "m": "unified",
+            "right": "m:10",
+            "y": "split"
+          },
+          "guard": "m no longer toggles the layout and y does; Left goes new side, old side, files",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "home": "collapsed:0"
+          },
+          "guard": "? lists the shortcuts, Esc closes the list, and the review has the keys again",
+          "ok": true
+        }
+      ],
+      "step": "the layout key is the one set in Settings; side by side, Left and Right pick the side"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "chip": "a/calc.rs",
+            "selected": "a/calc.rs"
+          },
+          "guard": "the plan's file is under the cursor, and Enter goes back to Files on it",
+          "ok": true
+        },
+        {
+          "evidence": {},
+          "guard": "g groups the files by plan task and back",
+          "ok": true
+        }
+      ],
+      "step": "t shows the plan; Enter on a file there opens it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "from": 1,
+            "last": 11999,
+            "rows": 12000,
+            "to": 201
+          },
+          "guard": "200 repeats move 200 rows with the cursor on screen, Page Down goes further, and End is the last row",
+          "ok": true
+        }
+      ],
+      "step": "a held arrow and Page Down go through a diff of 10,000 rows"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "all": true,
+            "next": "a/calc.rs"
+          },
+          "guard": "the server holds each mark",
+          "ok": true
+        }
+      ],
+      "step": "v marks the file viewed and moves on, Shift+V unmarks one, Shift+A marks them all"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "again": "comment",
+            "default": "request_changes",
+            "kept": "crexdvnpsmgto?/[] CREXDVNPSMGTO",
+            "picked": "comment"
+          },
+          "guard": "Esc keeps the summary and verdict for the next s",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "rounds": 1
+          },
+          "guard": "Cmd/Ctrl+Enter submits it once, with that verdict and summary",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "home": "README.md",
+            "runs": 0
+          },
+          "guard": "the review has the keys again, and a prompt whose shortcut is c never ran from it",
+          "ok": true
+        }
+      ],
+      "step": "s opens the submit box; its summary takes text, Alt+arrows pick the verdict"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "stepped": "files",
+            "survived": "files",
+            "typed": "crex"
+          },
+          "guard": "a held Esc leaves the diff and stops; the next press closes the review, and letters go to the chat",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "end": "m/file_119.rs",
+            "last": "Chord"
+          },
+          "guard": "a prompt's own shortcut runs it, and the review's chord still toggles the review",
+          "ok": true
+        }
+      ],
+      "step": "Esc goes back one step per press, however long it is held, and the chat gets its keys back"
+    }
+  ]
+}

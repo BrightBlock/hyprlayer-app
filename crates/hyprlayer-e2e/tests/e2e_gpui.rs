@@ -28,6 +28,7 @@ mod gpui_pty_close;
 mod gpui_quick_settings;
 mod gpui_ready_validate;
 mod gpui_review;
+mod gpui_review_keyboard;
 mod gpui_review_restore;
 mod gpui_session;
 mod gpui_session_followups;

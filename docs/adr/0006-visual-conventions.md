@@ -15,7 +15,8 @@ amended 2026-10-06 (`Dialog` gains `4xl`; the Agents editor's `Segmented` moved 
 amended 2026-10-08 (keyboard focus is a soft fill, never a ring; see "Focus") ·
 amended 2026-10-16 (no native alerts, and `useConfirm`; see "Native alerts") ·
 amended 2026-11-12 (a PTY tab has only the status bar; its Restart ends the session controls) ·
-amended 2026-12-26 (two-line sidebar rows with critters; see "Sidebar workstream rows")
+amended 2026-12-26 (two-line sidebar rows with critters; see "Sidebar workstream rows") ·
+amended 2026-12-26 (the keyboard cursor in a code review; see "Keyboard cursor")
 
 ## Decision
 
@@ -792,3 +793,19 @@ other animated property still repaints on the main thread each frame.
   the open workstream keeps its row until the user leaves it, also uncounted. A project with no
   workstreams shows no bar. The filter is never saved: a restart or opening another project clears
   it.
+
+### Keyboard cursor (2026-12-26)
+
+- **A 3px bar on the left edge, over a wash.** Where arrow keys move through rows or cards, the
+  current one carries `hyprlayer_ui::cursor::bar`. Its colours are `tokens(cx).cursor` (`bar`,
+  `rest`, `wash`) in `crates/hyprlayer-ui/src/theme.rs`; Omarchy themes derive them from their
+  palette. It is not a focus ring, so "Focus" above still holds.
+- **Only the pane with the keys is bright.** The other pane keeps its bar in `rest` with no wash,
+  so there is one bright bar on screen and it shows where the next key goes. A text box in the pane
+  counts as the pane having the keys.
+- **The mouse moves the same cursor.** A click puts it on the row or card it hit.
+- **Rows are full width**, so the bar meets the pane's edge.
+- **Scrolling follows the cursor** and leaves a margin of rows, through `cursor::reveal`, `page` and
+  `bring_into_view`. It is not animated, so a held key never runs ahead of the view.
+- **A dialog's first button takes focus**, arrows and Tab move between its buttons, and Enter
+  presses the focused one (`dialog::ask`, `dialog::Buttons`). Closing it returns focus to the pane.

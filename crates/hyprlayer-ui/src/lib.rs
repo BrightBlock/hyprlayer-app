@@ -10,6 +10,7 @@ pub mod checkbox;
 pub mod code;
 pub mod copy;
 pub mod critter;
+pub mod cursor;
 pub mod dialog;
 pub mod diff;
 pub mod dot;

@@ -11,16 +11,18 @@ use crate::scale::zpx;
 #[cfg(any(debug_assertions, feature = "drive-bridge"))]
 use gpui::canvas;
 use gpui::{
-    AnyElement, AnyView, App, Context, Div, ElementId, FontWeight, HighlightStyle, Hsla,
-    InteractiveElement as _, IntoElement, ListAlignment, ListOffset, ListState, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Window,
-    combine_highlights, div, list, prelude::FluentBuilder as _, transparent_black,
+    AnyElement, AnyView, App, Bounds, Context, Div, ElementId, EntityId, FontWeight,
+    HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ListAlignment, ListOffset,
+    ListState, MouseButton, ParentElement as _, Pixels, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Window, combine_highlights, div,
+    list, prelude::FluentBuilder as _, transparent_black,
 };
 use gpui_component::highlighter::SyntaxHighlighter;
 use gpui_component::{ActiveTheme as _, Rope};
 use serde_json::{Value, json};
 
 use super::model::{self, Diff, Kind, Line, Row, Side, SplitRow};
+use crate::cursor;
 use crate::editor::language_for_path;
 use crate::fonts;
 use crate::theme::{Ground, Tokens, tokens};
@@ -32,6 +34,8 @@ const TAB: usize = 4;
 const GUTTER: f32 = 16.;
 const BAR: f32 = 2.;
 const GROUP: &str = "diff-line";
+const LINE_HINT: Pixels = gpui::px(18.);
+const SCROLL_MARGIN: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -41,6 +45,20 @@ pub enum Mode {
 
 /// Called with the side and 1-based line whose gutter "+" was clicked.
 pub type OnAdd = Rc<dyn Fn(Side, u32, &mut Window, &mut App)>;
+
+pub type OnPick = Rc<dyn Fn(&mut Window, &mut App)>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spot {
+    Line(Side, u32),
+    Collapsed(u32),
+}
+
+#[derive(Clone, Copy)]
+struct Cursor {
+    row: usize,
+    side: Side,
+}
 
 enum Rows {
     Unified(Vec<Row>),
@@ -72,6 +90,9 @@ pub struct DiffView {
     rows: Rows,
     list: ListState,
     on_add: Option<OnAdd>,
+    on_pick: Option<OnPick>,
+    cursor: Option<Cursor>,
+    paint: Option<bool>,
     /// Per side, the last line offered a "+": the server anchors to `str::lines()`, which has no
     /// empty line after a final newline.
     commentable: [u32; 2],
@@ -140,6 +161,9 @@ impl DiffView {
             rows: Rows::Unified(Vec::new()),
             list: ListState::new(0, ListAlignment::Top, gpui::px(200.)),
             on_add: None,
+            on_pick: None,
+            cursor: None,
+            paint: None,
             commentable: prepared.commentable,
             blocks: Vec::new(),
             placed: BTreeMap::new(),
@@ -222,6 +246,160 @@ impl DiffView {
         cx.notify();
     }
 
+    pub fn set_on_pick(&mut self, on_pick: OnPick) {
+        self.on_pick = Some(on_pick);
+    }
+
+    pub fn paint_cursor(&mut self, focused: Option<bool>) {
+        self.paint = focused;
+    }
+
+    pub fn cursor_row(&self) -> Option<usize> {
+        self.cursor.map(|c| c.row)
+    }
+
+    pub fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn spot(&self) -> Option<Spot> {
+        self.cursor.and_then(|c| self.spot_at(c))
+    }
+
+    fn spot_at(&self, c: Cursor) -> Option<Spot> {
+        match &self.rows {
+            Rows::Unified(rows) => match rows.get(c.row)? {
+                Row::Line(l) if l.kind == Kind::Removed => l.old.map(|n| (Side::Original, n)),
+                Row::Line(l) => l.new.map(|n| (Side::Modified, n)),
+                Row::Collapsed { id, .. } => return Some(Spot::Collapsed(*id)),
+            },
+            Rows::Split(rows) => match rows.get(c.row)? {
+                SplitRow::Pair(p) => {
+                    let old = p.left.as_ref().and_then(|l| l.old);
+                    let new = p.right.as_ref().and_then(|l| l.new);
+                    let old = old.map(|n| (Side::Original, n));
+                    let new = new.map(|n| (Side::Modified, n));
+                    match c.side {
+                        Side::Original => old.or(new),
+                        Side::Modified => new.or(old),
+                    }
+                }
+                SplitRow::Collapsed { id, .. } => return Some(Spot::Collapsed(*id)),
+            },
+        }
+        .map(|(side, n)| Spot::Line(side, n))
+    }
+
+    pub fn takes_comment(&self, side: Side, line: u32) -> bool {
+        (1..=self.commentable[side_ix(side)]).contains(&line)
+    }
+
+    pub fn set_cursor(&mut self, row: usize, cx: &mut Context<Self>) {
+        let side = self.cursor.map_or(Side::Modified, |c| c.side);
+        self.cursor = (self.rows.len() > 0).then(|| Cursor {
+            row: row.min(self.rows.len() - 1),
+            side,
+        });
+        cx.notify();
+    }
+
+    pub fn set_cursor_at(&mut self, side: Side, line: u32, cx: &mut Context<Self>) {
+        if let Some(row) = self.row_of(side, line) {
+            self.cursor = Some(Cursor { row, side });
+            cx.notify();
+        }
+    }
+
+    pub fn cross(&mut self, side: Side, cx: &mut Context<Self>) -> bool {
+        let (Rows::Split(rows), Some(c)) = (&self.rows, self.cursor) else {
+            return false;
+        };
+        if matches!(self.spot(), Some(Spot::Line(on, _)) if on == side)
+            || (c.side == side && matches!(self.spot(), Some(Spot::Collapsed(_))))
+        {
+            return false;
+        }
+        let has = |ix: &usize| {
+            matches!(rows.get(*ix), Some(SplitRow::Pair(p)) if match side {
+                Side::Original => p.left.is_some(),
+                Side::Modified => p.right.is_some(),
+            })
+        };
+        let near = match self.spot() {
+            Some(Spot::Collapsed(_)) => Some(c.row),
+            _ => (0..rows.len())
+                .flat_map(|d| [c.row.checked_sub(d), c.row.checked_add(d)])
+                .flatten()
+                .find(has),
+        };
+        if let Some(row) = near {
+            self.cursor = Some(Cursor { row, side });
+            cx.notify();
+        }
+        near.is_some()
+    }
+
+    fn changed_row(&self, ix: usize) -> bool {
+        match &self.rows {
+            Rows::Unified(rows) => {
+                matches!(rows.get(ix), Some(Row::Line(l)) if l.kind != Kind::Context)
+            }
+            Rows::Split(rows) => matches!(rows.get(ix), Some(SplitRow::Pair(p))
+                if [&p.left, &p.right].into_iter().flatten().any(|l| l.kind != Kind::Context)),
+        }
+    }
+
+    fn starts_change(&self, ix: usize) -> bool {
+        self.changed_row(ix) && !ix.checked_sub(1).is_some_and(|ix| self.changed_row(ix))
+    }
+
+    pub fn change(&self, from: Option<usize>, forward: bool) -> Option<usize> {
+        let n = self.rows.len();
+        match forward {
+            true => (from.map_or(0, |ix| ix + 1)..n).find(|ix| self.starts_change(*ix)),
+            false => (0..from.unwrap_or(n))
+                .rev()
+                .find(|ix| self.starts_change(*ix)),
+        }
+    }
+
+    pub fn blocks_under(&self, row: usize) -> Vec<EntityId> {
+        let side = self.cursor.map_or(Side::Modified, |c| c.side);
+        let blocks = self.placed.get(&row).into_iter().flatten();
+        let split = matches!(self.rows, Rows::Split(_));
+        let (near, far): (Vec<_>, Vec<_>) = blocks.partition(|(on, _, _)| !split || *on == side);
+        near.into_iter()
+            .chain(far)
+            .map(|(_, _, view)| view.entity_id())
+            .collect()
+    }
+
+    pub fn rows_with_blocks(&self) -> impl DoubleEndedIterator<Item = usize> + '_ {
+        self.placed.keys().copied()
+    }
+
+    pub fn cursor_in_view(&self) -> bool {
+        let view = self.list.viewport_bounds();
+        self.cursor
+            .and_then(|c| self.list.bounds_for_item(c.row))
+            .is_some_and(|b| b.bottom() > view.top() && b.top() < view.bottom())
+    }
+
+    pub fn reveal(&self) {
+        if let Some(c) = self.cursor {
+            cursor::reveal(&self.list, c.row, SCROLL_MARGIN);
+        }
+    }
+
+    pub fn bring_into_view(&self, item: Bounds<Pixels>) {
+        cursor::bring_into_view(&self.list, item);
+    }
+
+    pub fn page(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let to = cursor::page(&self.list, forward, self.cursor_row().unwrap_or(0));
+        self.set_cursor(to, cx);
+    }
+
     /// Each view goes under its side's line, clamped to the side; one on a collapsed line opens it.
     pub fn set_blocks(&mut self, blocks: Vec<(Side, u32, AnyView)>, cx: &mut Context<Self>) {
         self.blocks = blocks;
@@ -279,13 +457,21 @@ impl DiffView {
                 Mode::Split => "split",
             },
             "rows": self.rows.len(),
+            "cursor": self.cursor.map(|c| json!({
+                "row": c.row,
+                "at": match self.spot_at(c) {
+                    Some(Spot::Line(side, line)) => format!("{}:{line}", side_tag(side)),
+                    Some(Spot::Collapsed(id)) => format!("collapsed:{id}"),
+                    None => String::new(),
+                },
+            })),
             "expanded": self.expanded,
             "painted": rows,
             "blocks": blocks,
         })
     }
 
-    fn expand(&mut self, id: u32, cx: &mut Context<Self>) {
+    pub fn expand(&mut self, id: u32, cx: &mut Context<Self>) {
         if self.expanded.insert(id) {
             self.rebuild(false);
             cx.notify();
@@ -298,6 +484,7 @@ impl DiffView {
 
     /// Rebuilds the rows, splicing only what changed into the list so the scroll position holds.
     fn rebuild(&mut self, reset: bool) {
+        let held = self.cursor.zip(self.spot());
         let opened: Vec<u32> = self
             .blocks
             .iter()
@@ -314,10 +501,27 @@ impl DiffView {
             _ => None,
         };
         match splice {
-            Some((range, count)) => self.list.splice(range, count),
-            None => self.list.reset(rows.len()),
+            Some((range, 0)) if range.is_empty() => {}
+            Some((range, count)) => {
+                self.list.splice(range, count);
+                // WHY: a spliced item has no height until painted, which would misplace a page turn.
+                let _ = self.list.clone().with_uniform_item_height(LINE_HINT);
+            }
+            None => self.list.reset_with_uniform_height(rows.len(), LINE_HINT),
         }
         self.rows = rows;
+        self.cursor = held
+            .and_then(|(c, spot)| match spot {
+                Spot::Line(side, line) => self
+                    .row_of(side, self.clamp(side, line))
+                    .map(|row| Cursor { row, side }),
+                Spot::Collapsed(_) => Some(c),
+            })
+            .filter(|_| self.rows.len() > 0)
+            .map(|c| Cursor {
+                row: c.row.min(self.rows.len() - 1),
+                ..c
+            });
         #[cfg(any(debug_assertions, feature = "drive-bridge"))]
         self.painted.borrow_mut().clear();
         self.place();
@@ -428,10 +632,10 @@ impl DiffView {
                     div()
                         .flex()
                         .flex_col()
-                        .child(self.cell(line, side, n.unwrap_or(0), &numbers, true, cx))
+                        .child(self.cell(ix, line, side, n.unwrap_or(0), &numbers, cx))
                         .child(under(None, width + self.gutter()))
                 }
-                Some(Row::Collapsed { id, count }) => self.collapsed(*id, *count, &t, cx),
+                Some(Row::Collapsed { id, count }) => self.collapsed(ix, *id, *count, &t, cx),
                 None => div(),
             },
             Rows::Split(rows) => match rows.get(ix) {
@@ -447,11 +651,11 @@ impl DiffView {
                                 };
                                 column
                                     .child(self.cell(
+                                        ix,
                                         line,
                                         side,
                                         n.unwrap_or(0),
                                         &[(n, width)],
-                                        false,
                                         cx,
                                     ))
                                     .child(under(Some(side), width + self.gutter()))
@@ -467,7 +671,7 @@ impl DiffView {
                         .child(div().flex_none().w(zpx(1.)).bg(t.edge))
                         .child(half(&pair.right, Side::Modified))
                 }
-                Some(SplitRow::Collapsed { id, count }) => self.collapsed(*id, *count, &t, cx),
+                Some(SplitRow::Collapsed { id, count }) => self.collapsed(ix, *id, *count, &t, cx),
                 None => div(),
             },
         };
@@ -495,14 +699,16 @@ impl DiffView {
     /// `side` and `n` are what the add gutter reports and the tracked ids name.
     fn cell(
         &self,
+        ix: usize,
         line: &Line,
         side: Side,
         n: u32,
         numbers: &[(Option<u32>, f32)],
-        unified: bool,
-        cx: &App,
+        cx: &Context<Self>,
     ) -> Div {
         let t = tokens(cx);
+        let unified = matches!(self.rows, Rows::Unified(_));
+        let cursor = self.cursor_paint(ix, Some(side));
         let tag = side_tag(side);
         let (bg, mark, bar) = match line.kind {
             Kind::Added => (
@@ -523,7 +729,10 @@ impl DiffView {
             ),
             Kind::Context => (None, transparent_black(), transparent_black()),
         };
-        let number_color = t.ink_dim.opacity(0.7);
+        let number_color = match cursor {
+            Some(true) => t.ink,
+            _ => t.ink_dim.opacity(0.7),
+        };
         let numbers = numbers.iter().map(|(number, width)| {
             div()
                 .flex_none()
@@ -535,7 +744,7 @@ impl DiffView {
                 .child(number.map(|n| n.to_string()).unwrap_or_default())
         });
         let (accent, accent_ink) = (t.accent, t.accent_ink);
-        let offered = n <= self.commentable[side_ix(side)] && !(unified && side == Side::Original);
+        let offered = self.takes_comment(side, n);
         let add = self.on_add.clone().map(|on_add| {
             if !offered {
                 return div().flex_none().w(zpx(GUTTER)).into_any_element();
@@ -579,6 +788,13 @@ impl DiffView {
                 .flex_row()
                 .w_full()
                 .min_h(Type::Meta.line_height())
+                .on_mouse_down(MouseButton::Left, self.pick(ix, Some(side), cx))
+                .children(
+                    cursor
+                        .filter(|on| *on)
+                        .map(|_| div().absolute().inset_0().bg(t.cursor.wash)),
+                )
+                .children(cursor.map(|on| cursor::bar(on, &t)))
                 .children(numbers)
                 .children(add)
                 .child(div().flex_none().w(zpx(BAR)).bg(bar))
@@ -593,8 +809,41 @@ impl DiffView {
         )
     }
 
-    fn collapsed(&self, id: u32, count: u32, t: &Tokens, cx: &Context<Self>) -> Div {
+    fn cursor_paint(&self, ix: usize, side: Option<Side>) -> Option<bool> {
+        let cursor = self.cursor.filter(|c| c.row == ix)?;
+        let here = match (self.spot_at(cursor)?, side) {
+            (Spot::Line(on, _), Some(side)) => on == side,
+            (Spot::Collapsed(_), None) => true,
+            _ => false,
+        };
+        self.paint.filter(|_| here)
+    }
+
+    fn pick(
+        &self,
+        ix: usize,
+        side: Option<Side>,
+        cx: &Context<Self>,
+    ) -> impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static {
+        let (on_pick, view) = (self.on_pick.clone(), cx.weak_entity());
+        move |_, window, cx| {
+            let Some(on_pick) = &on_pick else {
+                return;
+            };
+            let _ = view.update(cx, |this, cx| {
+                let side = side
+                    .or(this.cursor.map(|c| c.side))
+                    .unwrap_or(Side::Modified);
+                this.cursor = Some(Cursor { row: ix, side });
+                cx.notify();
+            });
+            on_pick(window, cx);
+        }
+    }
+
+    fn collapsed(&self, ix: usize, id: u32, count: u32, t: &Tokens, cx: &Context<Self>) -> Div {
         let (edge, ink) = (t.edge, t.ink);
+        let cursor = self.cursor_paint(ix, None);
         let row = div()
             .id(("diff-expand", id as usize))
             .relative()
@@ -608,6 +857,9 @@ impl DiffView {
             .text_color(t.ink_dim)
             .cursor_pointer()
             .hover(move |s| s.bg(edge).text_color(ink))
+            .when(cursor == Some(true), |d| d.text_color(ink))
+            .on_mouse_down(MouseButton::Left, self.pick(ix, None, cx))
+            .children(cursor.map(|on| cursor::bar(on, t)))
             .child(format!("{count} unchanged lines"))
             .on_click(cx.listener(move |this, _, _, cx| this.expand(id, cx)));
         div().child(tracked_with(|| format!("diff-expand:{id}"), row))
