@@ -198,16 +198,13 @@
       "guards": [
         {
           "evidence": {
-            "from": 1,
-            "last": 11999,
-            "rows": 12000,
-            "to": 201
+            "moved": 200
           },
           "guard": "200 repeats move 200 rows with the cursor on screen, Page Down goes further, and End is the last row",
           "ok": true
         }
       ],
-      "step": "a held arrow and Page Down go through a diff of 10,000 rows"
+      "step": "a held arrow and Page Down go through a diff of over 9,000 rows"
     },
     {
       "guards": [

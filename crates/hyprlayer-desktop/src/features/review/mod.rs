@@ -1431,7 +1431,11 @@ impl ReviewTab {
                 cx.notify();
             }
         });
-        input.update(cx, |s, cx| s.focus(window, cx));
+        input.update(cx, |s, cx| {
+            let end = s.value().len();
+            s.set_selected_range(end..end, cx);
+            s.focus(window, cx)
+        });
         self.composers.insert(
             compose.clone(),
             Composer {

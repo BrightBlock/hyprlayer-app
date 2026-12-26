@@ -460,11 +460,11 @@ fn gpui_review_keyboard() {
     j.alias(&reply_id, "$REPLY");
     let on_reply = keyboard(&presses(&mut shell, &["down"]))["at"].clone();
     press(&mut shell, "e");
-    press(&mut shell, if mac() { "mod+a" } else { "ctrl+a" });
-    shell.type_text("Fixed.");
+    shell.type_text(" Done.");
     press(&mut shell, "mod+enter");
     let (edited, _) = shell.wait(SETTLE, |_| {
-        by_body(&read(&io, &client, &ws), "Fixed.").is_some_and(|c| c.id == reply_id)
+        by_body(&read(&io, &client, &ws), "Fixed in review. Done.")
+            .is_some_and(|c| c.id == reply_id)
     });
     shell.wait(SETTLE, |d| review(d)["composers"] == json!([]));
     j.guard(
@@ -484,7 +484,7 @@ fn gpui_review_keyboard() {
     shell.wait(SETTLE, |d| painted(d, "review-delete-confirm"));
     presses(&mut shell, &["left", "enter"]);
     shell.wait(SETTLE, |d| !painted(d, "review-delete-confirm"));
-    let cancelled = by_body(&read(&io, &client, &ws), "Fixed.").is_some();
+    let cancelled = by_body(&read(&io, &client, &ws), "Fixed in review. Done.").is_some();
     press(&mut shell, "d");
     shell.wait(SETTLE, |d| painted(d, "review-delete-confirm"));
     press(&mut shell, "enter");
@@ -605,7 +605,7 @@ fn gpui_review_keyboard() {
         json!({}),
     );
 
-    j.step("a held arrow and Page Down go through a diff of 10,000 rows");
+    j.step("a held arrow and Page Down go through a diff of over 9,000 rows");
     presses(&mut shell, &["home", "down", "down", "down"]);
     shell.wait(SETTLE, |d| shows(d, BIG));
     press(&mut shell, "enter");
@@ -617,6 +617,7 @@ fn gpui_review_keyboard() {
     let at = line(&d).as_str().unwrap_or_default().to_string();
     let on_screen = painted(&d, &format!("diff-line:{at}"));
     j.note("held_down_big_diff_ms", walk);
+    j.note("big_diff_rows", json!(rows));
     let pages = held(&mut shell, "pagedown", 60);
     j.note("held_pagedown_big_diff_ms", pages);
     let d = shell.dump();
@@ -630,7 +631,7 @@ fn gpui_review_keyboard() {
             && rows > Some(9000)
             && paged > to
             && last == rows.map(|r| r - 1),
-        json!({ "from": from, "to": to, "rows": rows, "last": last }),
+        json!({ "moved": to.zip(from).map(|(to, from)| to - from) }),
     );
 
     j.step("v marks the file viewed and moves on, Shift+V unmarks one, Shift+A marks them all");
