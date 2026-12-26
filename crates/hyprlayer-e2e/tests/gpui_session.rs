@@ -2604,6 +2604,34 @@ fn gpui_session() {
         without_ids_and_origin(json!(shown)) == without_ids_and_origin(json!(expected)),
         json!({ "painted": shown.iter().map(Row::kind).collect::<Vec<_>>(), "reopened": expected.iter().map(Row::kind).collect::<Vec<_>>() }),
     );
+    j.guard(
+        "the text announcing a tool is logged ahead of its call, as OpenCode stores it",
+        kinds(&folded.items)[3..6] == ["thinking", "assistant", "tool"],
+        json!({ "log": kinds(&folded.items) }),
+    );
+
+    j.step("a turn that dies at a tool call, its text never closed, keeps the text and the call");
+    std::fs::write(
+        stub.join("control.json"),
+        json!({ "interleaved": true, "unclosed": true }).to_string(),
+    )
+    .expect("write the OpenCode stub's control");
+    run.act(|m, cx| {
+        m.send_message("E2E_UNCLOSED".into(), vec![], None, false, cx);
+    });
+    let (failed, _) = run.until(|items| replies_and_streaming(items).len() == 5);
+    let (rested, _) = run.wait(SETTLE, |d| at_rest(&d["session"]));
+    let (live, folded) = (run.items(), run.folded(&s12).items);
+    let last = &kinds(&live)[live.len().saturating_sub(5)..];
+    j.guard(
+        "the text and its call show in order ahead of the error, and the log folds to the same",
+        failed
+            && rested
+            && last == ["user", "thinking", "assistant", "tool", "assistant"]
+            && replies_and_streaming(&live)[3] == (half, false)
+            && without_ids_and_origin(json!(live)) == without_ids_and_origin(json!(folded)),
+        json!({ "live": kinds(&live), "log": kinds(&folded), "replies": replies_and_streaming(&live) }),
+    );
 
     j.step("shutdown");
     run.cx.update(|cx| cx.quit());

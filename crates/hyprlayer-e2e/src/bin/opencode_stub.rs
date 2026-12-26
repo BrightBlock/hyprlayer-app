@@ -521,7 +521,7 @@ impl Stub {
                 json!({ "ordinal": 0, "delta": INTERLEAVED[0] }),
             );
         };
-        let call = "call_interleaved";
+        let call = format!("call_stub{}", self.next());
         thinks(first);
         part(
             first,
@@ -538,6 +538,9 @@ impl Stub {
             "tool.called",
             json!({ "id": call, "input": { "command": "cat README.md" } }),
         );
+        if control.unclosed {
+            return false;
+        }
         part(
             first,
             "text.ended",
@@ -867,6 +870,7 @@ impl Stub {
             subagent: on("subagent"),
             late_ask: on("lateAsk"),
             interleaved: on("interleaved"),
+            unclosed: on("unclosed"),
             fail: control["fail"].as_str().map(str::to_string),
             cut: control["cut"].as_str().map(str::to_string),
         }
@@ -927,6 +931,7 @@ struct Control {
     subagent: bool,
     late_ask: bool,
     interleaved: bool,
+    unclosed: bool,
     fail: Option<String>,
     cut: Option<String>,
 }

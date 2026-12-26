@@ -1818,8 +1818,8 @@
               "assistant",
               "user",
               "thinking",
-              "tool",
               "assistant",
+              "tool",
               "assistant"
             ],
             "replies": [
@@ -1847,8 +1847,8 @@
               "assistant",
               "user",
               "thinking",
-              "tool",
               "assistant",
+              "tool",
               "thinking",
               "permission",
               "assistant"
@@ -1878,8 +1878,8 @@
               "assistant",
               "user",
               "thinking",
-              "tool",
               "assistant",
+              "tool",
               "thinking",
               "permission",
               "assistant"
@@ -1889,8 +1889,8 @@
               "assistant",
               "user",
               "thinking",
-              "tool",
               "assistant",
+              "tool",
               "thinking",
               "permission",
               "assistant"
@@ -1920,8 +1920,8 @@
               "assistant",
               "user",
               "thinking",
-              "group",
               "assistant",
+              "group",
               "thinking",
               "assistant"
             ],
@@ -1930,17 +1930,99 @@
               "assistant",
               "user",
               "thinking",
-              "group",
               "assistant",
+              "group",
               "thinking",
               "assistant"
             ]
           },
           "guard": "its transcript paints the rows a reopened tab does",
           "ok": true
+        },
+        {
+          "evidence": {
+            "log": [
+              "user",
+              "assistant",
+              "user",
+              "thinking",
+              "assistant",
+              "tool",
+              "thinking",
+              "permission",
+              "assistant"
+            ]
+          },
+          "guard": "the text announcing a tool is logged ahead of its call, as OpenCode stores it",
+          "ok": true
         }
       ],
       "step": "a reply that opens before its reasoning closes streams on below it, as the log has it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "live": [
+              "user",
+              "assistant",
+              "user",
+              "thinking",
+              "assistant",
+              "tool",
+              "thinking",
+              "permission",
+              "assistant",
+              "user",
+              "thinking",
+              "assistant",
+              "tool",
+              "assistant"
+            ],
+            "log": [
+              "user",
+              "assistant",
+              "user",
+              "thinking",
+              "assistant",
+              "tool",
+              "thinking",
+              "permission",
+              "assistant",
+              "user",
+              "thinking",
+              "assistant",
+              "tool",
+              "assistant"
+            ],
+            "replies": [
+              [
+                "model=stub-free earlier=[]",
+                false
+              ],
+              [
+                "Reading the README.",
+                false
+              ],
+              [
+                "Reading the README. It says demo.",
+                false
+              ],
+              [
+                "Reading the README.",
+                false
+              ],
+              [
+                "⚠ OpenCode error: no answer",
+                false
+              ]
+            ]
+          },
+          "guard": "the text and its call show in order ahead of the error, and the log folds to the same",
+          "ok": true
+        }
+      ],
+      "step": "a turn that dies at a tool call, its text never closed, keeps the text and the call"
     },
     {
       "guards": [
