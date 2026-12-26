@@ -144,6 +144,9 @@ impl Stub {
                 200,
                 &json!({ "version": VERSION, "pid": std::process::id(), "urls": [], "paths": { "tmp": "/tmp" } }),
             ),
+            ("GET", ["session", ..]) if self.control().deaf => {
+                respond(stream, 503, &json!({ "_tag": "ServiceUnavailableError" }))
+            }
             ("GET", ["event"]) if self.control().events == "never" => {
                 self.unanswered.lock().unwrap().push(stream);
             }
@@ -344,6 +347,9 @@ impl Stub {
             }
             ("POST", ["session", id, "interrupt"]) => self.interrupt(stream, id),
             ("GET", ["session", id, kind @ ("permission" | "form")]) => {
+                if self.load(id).is_none() {
+                    return not_found(stream, id);
+                }
                 let form = *kind == "form";
                 let asks = self.asks.lock().unwrap();
                 let open: Vec<&Value> = asks
@@ -671,7 +677,7 @@ impl Stub {
                     "source": { "type": "tool", "messageID": assistant,
                         "id": subagent.map_or_else(|| format!("call_{ask}"), |(_, call)| call.to_string()) } })
         };
-        let asked = request.clone();
+        let (asked, asker) = (request.clone(), self.file(&owner));
         self.asks.lock().unwrap().insert(
             ask.clone(),
             Ask {
@@ -699,7 +705,12 @@ impl Stub {
             Instant::now() + Duration::from_secs(if subagent.is_some() { 120 } else { 30 });
         loop {
             match answered.recv_timeout(Duration::from_millis(50)) {
-                Ok(true) => return Asked::Allowed,
+                Ok(true) => {
+                    if control.child_gone {
+                        let _ = std::fs::remove_file(&asker);
+                    }
+                    return Asked::Allowed;
+                }
                 // As 2.4.1: a refusal fails the tool and ends the run, interrupted.
                 Ok(false) => {
                     self.tell(session, "session.tool.failed", json!({ "sessionID": session, "assistantMessageID": assistant,
@@ -947,6 +958,7 @@ impl Stub {
             question: on("question"),
             aside: on("aside"),
             child: on("child"),
+            child_gone: on("childGone"),
             subagent: on("subagent"),
             late_ask: on("lateAsk"),
             fail: control["fail"].as_str().map(str::to_string),
@@ -954,6 +966,7 @@ impl Stub {
             mid_text: ms("midText"),
             partial: on("partial"),
             busy: on("busy"),
+            deaf: on("deaf"),
             idle_cut: on("idleCut"),
             lose_answer: on("loseAnswer"),
             agent: control["agent"].as_str().unwrap_or("build").to_string(),
@@ -1015,6 +1028,7 @@ struct Control {
     question: bool,
     aside: bool,
     child: bool,
+    child_gone: bool,
     subagent: bool,
     late_ask: bool,
     fail: Option<String>,
@@ -1022,6 +1036,7 @@ struct Control {
     mid_text: Duration,
     partial: bool,
     busy: bool,
+    deaf: bool,
     idle_cut: bool,
     lose_answer: bool,
     agent: String,

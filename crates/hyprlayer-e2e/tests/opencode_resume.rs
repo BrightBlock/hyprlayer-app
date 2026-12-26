@@ -469,6 +469,34 @@ async fn opencode_resume() {
         recalls(&whole) && replies == 1 && status_of(&seen).as_deref() == Some("completed"),
         json!({ "replied": recalls(&whole), "replies": replies, "turnStatus": status_of(&seen) }),
     );
+    stub_delays(
+        &sandbox,
+        json!({ "deaf": true, "cut": "session.execution.succeeded" }),
+    );
+    let outage = "Answer, then lose the end while no read is answered.";
+    send(&mut j, &client, &id, outage).await;
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    stub_delays(&sandbox, json!({}));
+    let (seen, reply) = turn(&mut events, outage).await;
+    j.guard(
+        "a gap OpenCode cannot answer for yet is read back once it can",
+        recalls(&reply) && status_of(&seen).as_deref() == Some("completed"),
+        json!({ "replied": recalls(&reply), "turnStatus": status_of(&seen) }),
+    );
+    stub_delays(
+        &sandbox,
+        json!({ "ask": true, "child": true, "childGone": true, "cut": "session.execution.succeeded" }),
+    );
+    let orphaned = "Have a subagent ask, delete its session, then lose the end.";
+    send(&mut j, &client, &id, orphaned).await;
+    let asked = permission_ask(&mut events).await.expect("an ask");
+    allow(&client, &id, &asked).await;
+    let ended = turn_status(&mut events).await;
+    j.guard(
+        "a gap after a subagent's session is deleted still ends the turn",
+        ended.as_deref() == Some("completed"),
+        json!({ "turnStatus": ended }),
+    );
     stub_delays(&sandbox, json!({ "ask": true, "loseAnswer": true }));
     let unsent = "Ask, and lose the answer.";
     send(&mut j, &client, &id, unsent).await;

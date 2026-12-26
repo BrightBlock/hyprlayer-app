@@ -262,6 +262,21 @@
         },
         {
           "evidence": {
+            "replied": true,
+            "turnStatus": "completed"
+          },
+          "guard": "a gap OpenCode cannot answer for yet is read back once it can",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "turnStatus": "completed"
+          },
+          "guard": "a gap after a subagent's session is deleted still ends the turn",
+          "ok": true
+        },
+        {
+          "evidence": {
             "shownAgain": true,
             "turnStatus": "completed"
           },

@@ -27,6 +27,8 @@ use crate::slash::{self, Protocol};
 const EVENT_CAP: usize = 1024;
 const RESYNC_MESSAGES: usize = 50;
 const RESYNC_WAIT: Duration = Duration::from_secs(5);
+// WHY: events wait behind a read-back, so a late answer costs a delay, and giving up costs what the gap held.
+const READ_BACK_WAIT: Duration = Duration::from_secs(30);
 const RESYNC_TRIES: u32 = 10;
 const RESYNC_PAUSE: Duration = Duration::from_millis(10);
 // WHY: read after the greatest sequence, the log route answers only where the log stands.
@@ -1227,7 +1229,7 @@ async fn read_back(
     family: Vec<String>,
     admitted: &HashSet<String>,
 ) -> Result<ReadBack, String> {
-    let deadline = tokio::time::Instant::now() + RESYNC_WAIT;
+    let deadline = tokio::time::Instant::now() + READ_BACK_WAIT;
     let mut last = Err("no answer in time".to_string());
     let mut moved = 0;
     while moved < RESYNC_TRIES {
@@ -1269,6 +1271,9 @@ impl ReadBack {
         for member in family {
             if member != root {
                 let seq = log_end(server, member).await;
+                if seq.is_none() && server.missing_session(member).await?.is_some() {
+                    continue;
+                }
                 covered.extend(seq.map(|seq| (member.clone(), seq)));
             }
             for (route, listed) in [
