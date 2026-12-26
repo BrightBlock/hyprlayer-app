@@ -61,6 +61,20 @@
       "guards": [
         {
           "evidence": {
+            "afterFailedRetry": "Couldn't open it in Zed",
+            "afterRetry": null,
+            "message": "Couldn't open it in Zed"
+          },
+          "guard": "the message stays while the retry fails and goes once it works",
+          "ok": true
+        }
+      ],
+      "step": "a failed open offers Try again, and the retry that works closes the message"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "detected": 0
           },
           "guard": "starting with no saved browser runs no browser detection before Settings opens",

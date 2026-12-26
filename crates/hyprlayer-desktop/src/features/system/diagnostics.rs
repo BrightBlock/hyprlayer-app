@@ -59,7 +59,7 @@ impl System {
                         let system = cx.entity().downgrade();
                         Toast::new("Couldn't copy diagnostics", Tone::Bad)
                             .body(e)
-                            .action("Try again", move |_, cx| {
+                            .retry(move |_, cx| {
                                 let _ = system.update(cx, |s, cx| s.copy_diagnostics(cx));
                             })
                     }
@@ -80,7 +80,7 @@ impl System {
             let system = cx.entity().downgrade();
             let toast = Toast::new("Couldn't reveal the logs", Tone::Bad)
                 .body(e)
-                .action("Try again", move |_, cx| {
+                .retry(move |_, cx| {
                     let _ = system.update(cx, |s, cx| s.reveal_logs(cx));
                 });
             self.toast(toast, cx);

@@ -426,7 +426,7 @@ impl OpenIn {
         let this = cx.entity().downgrade();
         let toast = toast.map(|t| {
             if failed {
-                t.action("Try again", move |window, cx| {
+                t.retry(move |window, cx| {
                     let _ = this.update(cx, |this, cx| this.activate(index, window, cx));
                 })
             } else {

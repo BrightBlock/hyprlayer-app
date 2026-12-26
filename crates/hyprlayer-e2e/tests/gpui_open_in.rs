@@ -13,6 +13,7 @@ use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json};
 
 const SETTLE: Duration = Duration::from_secs(30);
+const QUIET: Duration = Duration::from_secs(5);
 const URL: &str = "https://example.com/hyprlayer";
 const LISTED: [&str; 2] = ["vscode", "zed"];
 const UNLISTED: [&str; 3] = ["chrome", "cursor", "windsurf"];
@@ -660,6 +661,44 @@ fn gpui_open_in() {
         "a terminal opens in the project folder rather than running it",
         term_ok,
         verdict(term_ok, term_got),
+    );
+
+    j.step("a failed open offers Try again, and the retry that works closes the message");
+    let fail_opens = |shell: &mut Shell, on| {
+        shell.nav(move |_, _, cx| hyprlayer_desktop::effects::fail_opens(on, cx));
+    };
+    let opened = |d: &Value| {
+        (d["effects"].as_array().into_iter().flatten())
+            .filter(|e| e["op"] == json!("openPath"))
+            .count()
+    };
+    fail_opens(&mut shell, true);
+    let clicked = shell.click("open-in") && {
+        shell.wait(SETTLE, |d| painted(d, "open-in:item:zed"));
+        shell.click("open-in:item:zed")
+    };
+    let toast = |d: &Value| d["shell"]["toast"]["message"].clone();
+    let (told, d) = shell.wait(SETTLE, |d| painted(d, "toast:action"));
+    let (message, tries) = (toast(&d), opened(&d));
+    let again = shell.click("toast:action");
+    let (still, d) = shell.wait(SETTLE, |d| {
+        opened(d) == tries + 1 && painted(d, "toast:action")
+    });
+    let kept = toast(&d);
+    fail_opens(&mut shell, false);
+    let last = shell.click("toast:action");
+    let (closed, d) = shell.wait(QUIET, |d| toast(d).is_null());
+    j.guard(
+        "the message stays while the retry fails and goes once it works",
+        clicked
+            && told
+            && again
+            && still
+            && kept == message
+            && last
+            && closed
+            && opened(&d) == tries + 2,
+        json!({ "message": message, "afterFailedRetry": kept, "afterRetry": toast(&d) }),
     );
 
     j.step("Settings' Browser card offers the registered browsers");

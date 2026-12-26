@@ -159,6 +159,7 @@ pub struct ToastAction {
     /// The label while the action runs.
     pub busy_label: Option<SharedString>,
     pub run: Run,
+    pub closes_toast: bool,
 }
 
 #[derive(Clone)]
@@ -215,8 +216,20 @@ impl Toast {
                 label: label.into(),
                 busy_label: None,
                 run: Rc::new(run),
+                closes_toast: false,
             }),
             ..self
+        }
+    }
+
+    pub fn retry(self, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        let toast = self.action("Try again", run);
+        Self {
+            action: toast.action.map(|a| ToastAction {
+                closes_toast: true,
+                ..a
+            }),
+            ..toast
         }
     }
 
@@ -336,15 +349,16 @@ impl Navigation {
 
     /// A toast that replaced the acting one keeps its own state.
     fn end_toast_action(&mut self, run: &Run, cx: &mut Context<Self>) {
-        if let Some(shown) = self.toast.as_mut().filter(|s| {
-            s.toast
-                .action
-                .as_ref()
-                .is_some_and(|a| Rc::ptr_eq(&a.run, run))
-        }) {
-            shown.acting = false;
-            cx.notify();
+        let Some(shown) = self.toast.as_mut() else {
+            return;
+        };
+        let ended = shown.toast.action.as_ref();
+        match ended.filter(|a| Rc::ptr_eq(&a.run, run)) {
+            Some(a) if a.closes_toast => self.toast = None,
+            Some(_) => shown.acting = false,
+            None => return,
         }
+        cx.notify();
     }
 
     /// `useToast.hide`: the × and the timeout.
