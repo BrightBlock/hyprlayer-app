@@ -282,12 +282,42 @@ fn gpui_workstreams() {
     let clear = right(&mut shell, "titlebar-project")
         .zip(shell.bounds_of("titlebar-ahead-behind"))
         .is_some_and(|(name, counts)| name <= f32::from(counts.left()));
+    let long = "a-project-whose-name-is-much-longer-than-the-title-bar-has-room-for";
+    let long = sandbox.fixture_repo(long, &[("README.md", "# long\n")]);
+    let long = sandbox.as_given(&long).display().to_string();
+    let long = io
+        .handle()
+        .block_on(client.import_project(long, None, None, None, None, None))
+        .expect("import_project")
+        .path;
+    shell.nav(|n, _, cx| n.go(Route::Library, cx));
+    let (library, d) = shell.wait(SETTLE, |d| painted(d, "breadcrumb-library"));
+    let margin = 8.0 * d["zoom"]["factor"].as_f64().unwrap_or_default() as f32;
+    let start = shell.bounds_of("breadcrumb-library").map(|b| b.left());
+    shell.nav(|n, _, cx| n.go(Route::project(&long), cx));
+    let (named, _) = shell.wait(SETTLE, |d| {
+        painted(d, "titlebar-project") && painted(d, "open-in") && !painted(d, "breadcrumb-library")
+    });
+    shell.next_frames(2);
+    let name = shell.bounds_of("titlebar-project");
+    let indent = (name.zip(start)).map(|(name, start)| f32::from(name.left() - start) / margin);
+    let from_start = indent.is_some_and(|i| (0.0..=1.1).contains(&i));
+    let clear_of_actions = (name.zip(shell.bounds_of("open-in")))
+        .is_some_and(|(name, open_in)| name.right() <= open_in.left());
+    for _ in 0..2 {
+        shell.nav(|n, _, cx| n.go_back(cx));
+    }
     shell.chord("view.zoomReset");
     let (reset, _) = shell.wait(SETTLE, |d| painted(d, "projects") && painted(d, "changes"));
     j.guard(
         "at one step up with both sides docked, and at the largest zoom, nothing overlaps",
         counted && docked && inside && largest && clear && reset,
         json!({ "splitInPane": inside, "countsClearOfName": clear }),
+    );
+    j.guard(
+        "at the largest zoom a long name takes the room from the bar's start to its buttons",
+        library && named && from_start && clear_of_actions,
+        json!({ "fromStart": from_start, "clearOfActions": clear_of_actions }),
     );
 
     j.step("the scrim swallows the click, Escape closes the drawer, it follows the routes that keep it, and the rail opens it off a project page");

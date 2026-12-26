@@ -81,10 +81,10 @@ impl Navigation {
             .border_b_0()
             .on_close_window(|_, _, cx| crate::features::system::request_quit(cx))
             .child(bar)
-            .children(self.render_project_title(window, cx))
+            .children(self.render_project_title(cx))
     }
 
-    fn render_project_title(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_project_title(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = tokens(cx);
         let path = self.route.project_path()?;
         let (name, picture) = self.sidebar.read(cx).title_project(path, 20.0, t, cx)?;
@@ -98,7 +98,6 @@ impl Navigation {
             },
             |_, _, _, _| {},
         );
-        let side = |min: Pixels| div().flex_1().min_w(min);
         Some(
             div()
                 .absolute()
@@ -106,7 +105,7 @@ impl Navigation {
                 .flex()
                 .items_center()
                 .child(measure.absolute().inset_0())
-                .child(side(left_inset(self.appearance.zoom_factor(), window)))
+                .child(div().flex_1())
                 .child(tracked(
                     "titlebar-project",
                     div()
@@ -128,7 +127,7 @@ impl Navigation {
                                 .child(name),
                         ),
                 ))
-                .child(side(self.title_room.taken.get()))
+                .child(div().flex_1().min_w(self.title_room.taken.get()))
                 .into_any_element(),
         )
     }
