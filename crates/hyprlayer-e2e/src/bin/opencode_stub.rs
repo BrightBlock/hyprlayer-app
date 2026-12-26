@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 
 const VERSION: &str = "2.4.1";
 const MODELS: [&str; 2] = ["stub-free", "stub-other-free"];
+const INTERLEAVED: [&str; 2] = ["Reading the README.", " It says demo."];
 const KEYED_MODEL: &str = "stub-keyed";
 
 struct Request {
@@ -506,6 +507,14 @@ impl Stub {
                 self.step_failed(id, &assistant, &error);
                 return self.end(id, "failed", json!({ "sessionID": id, "error": error }));
             }
+            if control.interleaved || control.call_mid_text {
+                if !self.call_mid_text(id, &assistant, control, stop)
+                    || (control.interleaved && !self.reply_mid_thought(id, control, stop))
+                {
+                    return self.stopped(id, stop, Some(&assistant));
+                }
+                continue;
+            }
             for (on, form) in [(control.question, true), (control.ask, false)] {
                 match on.then(|| self.asked(id, &assistant, form, control, stop, None)) {
                     Some(Asked::Stopped) => return self.stopped(id, stop, Some(&assistant)),
@@ -523,11 +532,7 @@ impl Stub {
             if !pause(control.reply, stop) || !self.say(id, &assistant, &reply, control, stop) {
                 return self.stopped(id, stop, Some(&assistant));
             }
-            self.publish(id, "session.step.ended", |session, _| {
-                stored(session, &assistant)["time"]["completed"] = json!(now());
-                json!({ "sessionID": id, "assistantMessageID": assistant, "finish": "stop", "cost": 0.0,
-                    "tokens": { "input": 10, "output": 5, "reasoning": 0, "cache": { "read": 0, "write": 0 } } })
-            });
+            self.step_ended(id, &assistant, "stop");
         }
         self.end(id, "succeeded", json!({ "sessionID": id }));
     }
@@ -585,6 +590,149 @@ impl Stub {
             step["finish"] = json!("error");
             step["time"]["completed"] = json!(now());
             json!({ "sessionID": id, "assistantMessageID": assistant, "error": error })
+        });
+    }
+
+    // WHY: 2.6.7 opens a thinking model's text before it closes the reasoning, and reports a call before it
+    // closes the text; a text may go on while the call's input is written.
+    fn call_mid_text(&self, id: &str, step: &str, control: &Control, stop: &AtomicBool) -> bool {
+        let call = format!("call_stub{}", self.next());
+        let tool =
+            |state: Value| json!({ "type": "tool", "id": call, "name": "shell", "state": state });
+        let input = json!({ "command": "cat README.md" });
+        let result = json!([{ "type": "text", "text": "# demo" }]);
+        self.think_aloud(id, step);
+        self.part(
+            id,
+            step,
+            "tool.input.started",
+            (2, tool(json!({ "status": "streaming", "input": "" }))),
+            json!({ "id": call, "name": "shell" }),
+        );
+        let goes_on = !control.mid_text.is_zero();
+        if goes_on {
+            if !pause(control.mid_text, stop) {
+                return false;
+            }
+            self.write_on(id, step);
+        }
+        self.thought(id, step, "STUB_THOUGHT_1");
+        self.part(
+            id,
+            step,
+            "tool.called",
+            (2, tool(json!({ "status": "running", "input": input }))),
+            json!({ "id": call, "input": input }),
+        );
+        if control.unclosed {
+            return false;
+        }
+        self.written(
+            id,
+            step,
+            &INTERLEAVED[..if goes_on { 2 } else { 1 }].concat(),
+        );
+        self.part(
+            id,
+            step,
+            "tool.success",
+            (
+                2,
+                tool(json!({ "status": "completed", "input": input, "content": result })),
+            ),
+            json!({ "id": call, "content": result }),
+        );
+        self.step_ended(id, step, "tool-calls");
+        true
+    }
+
+    fn reply_mid_thought(&self, id: &str, control: &Control, stop: &AtomicBool) -> bool {
+        let step = format!("msg_stub{}", self.next());
+        self.publish(id, "session.step.started", |session, _| {
+            list(session, "messages")
+                .push(json!({ "id": step, "type": "assistant", "agent": "build",
+                "content": [], "time": { "created": now() } }));
+            json!({ "sessionID": id, "assistantMessageID": step, "agent": "build" })
+        });
+        self.think_aloud(id, &step);
+        let release = self.root.join("reply-release");
+        while !release.exists() {
+            if !pause(Duration::from_millis(50), stop) {
+                return false;
+            }
+        }
+        self.thought(id, &step, "STUB_THOUGHT_2");
+        if !matches!(
+            self.asked(id, &step, false, control, stop, None),
+            Asked::Allowed
+        ) {
+            return false;
+        }
+        self.write_on(id, &step);
+        self.written(id, &step, &INTERLEAVED.concat());
+        self.step_ended(id, &step, "stop");
+        true
+    }
+
+    fn think_aloud(&self, id: &str, step: &str) {
+        let first = json!({ "ordinal": 0 });
+        let empty = |kind: &str| json!({ "type": kind, "text": "" });
+        self.part(
+            id,
+            step,
+            "reasoning.started",
+            (0, empty("reasoning")),
+            first.clone(),
+        );
+        self.part(id, step, "text.started", (1, empty("text")), first);
+        self.write(id, step, INTERLEAVED[0], INTERLEAVED[0]);
+    }
+
+    fn write_on(&self, id: &str, step: &str) {
+        self.write(id, step, INTERLEAVED[1], &INTERLEAVED.concat());
+    }
+
+    fn write(&self, id: &str, step: &str, delta: &str, so_far: &str) {
+        self.edit(id, |session| {
+            list(stored(session, step), "content")[1]["text"] = json!(so_far);
+        });
+        self.emit(
+            "session.text.delta",
+            json!({ "sessionID": id, "assistantMessageID": step, "ordinal": 0, "delta": delta }),
+        );
+    }
+
+    fn thought(&self, id: &str, step: &str, text: &str) {
+        let stored = json!({ "type": "reasoning", "text": text });
+        let data = json!({ "ordinal": 0, "text": text });
+        self.part(id, step, "reasoning.ended", (0, stored), data);
+    }
+
+    fn written(&self, id: &str, step: &str, text: &str) {
+        let stored = json!({ "type": "text", "text": text });
+        let data = json!({ "ordinal": 0, "text": text });
+        self.part(id, step, "text.ended", (1, stored), data);
+    }
+
+    fn part(&self, id: &str, step: &str, kind: &str, (at, item): (usize, Value), more: Value) {
+        self.publish(id, &format!("session.{kind}"), |session, _| {
+            let content = list(stored(session, step), "content");
+            match content.get_mut(at) {
+                Some(slot) => *slot = item,
+                None => content.push(item),
+            }
+            let mut data = more;
+            data["sessionID"] = json!(id);
+            data["assistantMessageID"] = json!(step);
+            data
+        });
+    }
+
+    fn step_ended(&self, id: &str, step: &str, finish: &str) {
+        self.publish(id, "session.step.ended", |session, _| {
+            stored(session, step)["time"]["completed"] = json!(now());
+            json!({ "sessionID": id, "assistantMessageID": step, "finish": finish, "cost": 0.0,
+                "tokens": { "input": 10, "output": 5, "reasoning": 0, "cache": { "read": 0, "write": 0 } } })
         });
     }
 
@@ -961,6 +1109,9 @@ impl Stub {
             child_gone: on("childGone"),
             subagent: on("subagent"),
             late_ask: on("lateAsk"),
+            interleaved: on("interleaved"),
+            unclosed: on("unclosed"),
+            call_mid_text: on("callMidText"),
             fail: control["fail"].as_str().map(str::to_string),
             cut: control["cut"].as_str().map(str::to_string),
             mid_text: ms("midText"),
@@ -1031,6 +1182,9 @@ struct Control {
     child_gone: bool,
     subagent: bool,
     late_ask: bool,
+    interleaved: bool,
+    unclosed: bool,
+    call_mid_text: bool,
     fail: Option<String>,
     cut: Option<String>,
     mid_text: Duration,

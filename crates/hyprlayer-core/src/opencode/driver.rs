@@ -140,8 +140,6 @@ struct Core {
     posts: mpsc::UnboundedSender<Post>,
     // WHY: a read-back starts after the newest of these, the last stored message of each run that ended.
     settled: HashSet<String>,
-    // WHY: only an event past the end of a read-back proves that a reply it caught half-written had ended.
-    read_to: u64,
 }
 
 type Shared = Arc<StdMutex<Core>>;
@@ -306,8 +304,8 @@ impl Core {
     }
 
     fn execution_end(&mut self, outcome: Outcome, error: Option<&Value>) {
-        let held = self.xlate.release_held();
-        self.show(held);
+        let text = self.xlate.close_text(None);
+        self.show(text);
         self.turn.executing = false;
         self.settled.extend(self.turn.step.take());
         self.decline_owned(&self.root.clone(), |_| true);
@@ -561,10 +559,6 @@ impl Core {
             "session.step.started" => return,
             _ => {}
         }
-        if ev.seq.is_none_or(|seq| seq > read.max(self.read_to)) {
-            let held = self.xlate.past_held(ev);
-            self.show(held);
-        }
         let content = self.xlate.content(ev);
         self.show(content);
         if let Some(outcome) = outcome.filter(|_| !covered) {
@@ -596,7 +590,6 @@ impl Core {
     fn resync(&mut self, seen: ReadBack) {
         let ReadBack {
             covered,
-            read_to,
             idle,
             left_inbox,
             messages,
@@ -606,8 +599,7 @@ impl Core {
             let read = self.family.entry(session).or_default();
             *read = seq.max(*read);
         }
-        self.read_to = read_to;
-        self.xlate.forget_held();
+        self.xlate.forget_open_text();
         let new = messages
             .iter()
             .take_while(|message| !self.settled.contains(stored_id(message)))
@@ -715,7 +707,6 @@ enum Listed {
 
 struct ReadBack {
     covered: HashMap<String, u64>,
-    read_to: u64,
     idle: bool,
     left_inbox: Vec<String>,
     /// Newest first.
@@ -886,7 +877,6 @@ impl OpenCodeDriver {
             tx: events.clone(),
             posts,
             settled,
-            read_to: 0,
         }));
         if let (true, Some(model)) = (resumed, &model) {
             lock(&core).post(Post::Model {
@@ -1296,7 +1286,6 @@ impl ReadBack {
         let to = log_end(server, root).await;
         let seen = Self {
             covered,
-            read_to: to.unwrap_or_default(),
             idle: active.get(root).is_none(),
             left_inbox,
             messages,

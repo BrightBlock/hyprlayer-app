@@ -469,6 +469,36 @@ async fn opencode_resume() {
         recalls(&whole) && replies == 1 && status_of(&seen).as_deref() == Some("completed"),
         json!({ "replied": recalls(&whole), "replies": replies, "turnStatus": status_of(&seen) }),
     );
+    for (cut, during) in [
+        ("session.tool.input.started", "its call's input is written"),
+        ("session.text.ended", "it closes, its call just made"),
+    ] {
+        stub_delays(
+            &sandbox,
+            json!({ "callMidText": true, "midText": 1500, "cut": cut }),
+        );
+        let announced = format!("Announce a call, across a gap as {during}.");
+        send(&mut j, &client, &id, &announced).await;
+        let (seen, _) = turn(&mut events, &announced).await;
+        let said: Vec<&str> = seen
+            .iter()
+            .filter_map(|e| match e {
+                SessionEvent::AssistantText { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        let calls = seen
+            .iter()
+            .filter(|e| matches!(e, SessionEvent::ToolUse { .. }))
+            .count();
+        j.guard(
+            &format!("a text cut by a gap as {during} is logged whole, and no part of it twice"),
+            said.concat() == "Reading the README. It says demo."
+                && calls == 1
+                && status_of(&seen).as_deref() == Some("completed"),
+            json!({ "said": said, "calls": calls, "turnStatus": status_of(&seen) }),
+        );
+    }
     stub_delays(
         &sandbox,
         json!({ "deaf": true, "cut": "session.execution.succeeded" }),

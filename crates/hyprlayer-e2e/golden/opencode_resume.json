@@ -262,6 +262,29 @@
         },
         {
           "evidence": {
+            "calls": 1,
+            "said": [
+              "Reading the README.",
+              " It says demo."
+            ],
+            "turnStatus": "completed"
+          },
+          "guard": "a text cut by a gap as its call's input is written is logged whole, and no part of it twice",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "calls": 1,
+            "said": [
+              "Reading the README. It says demo."
+            ],
+            "turnStatus": "completed"
+          },
+          "guard": "a text cut by a gap as it closes, its call just made is logged whole, and no part of it twice",
+          "ok": true
+        },
+        {
+          "evidence": {
             "replied": true,
             "turnStatus": "completed"
           },

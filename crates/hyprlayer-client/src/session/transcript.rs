@@ -535,26 +535,6 @@ fn settle_answered_prompt(view: &mut SessionView, tool_name: &str, tool_use_id: 
     view.state = parked_state(view);
 }
 
-fn streamed_assistant_index(items: &[TranscriptItem], text: &str) -> Option<usize> {
-    if text.is_empty() {
-        return None;
-    }
-    for (i, it) in items.iter().enumerate().rev() {
-        match &it.kind {
-            ItemKind::Tool { .. } | ItemKind::Thinking { .. } => continue,
-            ItemKind::Assistant {
-                text: held,
-                parent_id,
-                ..
-            } if !truthy(parent_id) && !held.is_empty() && text.starts_with(held.as_str()) => {
-                return Some(i);
-            }
-            _ => return None,
-        }
-    }
-    None
-}
-
 const SKILL_LAUNCH_RESULT: &str = "Launching skill:";
 
 fn first_skill_tool_awaiting_body(items: &[TranscriptItem], parent: Option<&str>) -> Option<usize> {
@@ -626,12 +606,23 @@ fn append(view: &mut SessionView, kind: ItemKind, close_assistant: bool, seq: Op
     ) {
         view.open_assistant_idx = Some(view.items.len());
     }
-    view.items.push(TranscriptItem {
+    let item = TranscriptItem {
         id: format!("i{}", view.counter),
         seq,
         kind,
-    });
+    };
     view.counter += 1;
+    // WHY: a reply is logged whole once it ends, so every row logged while it streams comes before it.
+    match view
+        .open_assistant_idx
+        .filter(|open| *open < view.items.len())
+    {
+        Some(open) => {
+            view.items.insert(open, item);
+            view.open_assistant_idx = Some(open + 1);
+        }
+        None => view.items.push(item),
+    }
 }
 
 fn is_subagent_tool(items: &[TranscriptItem], tool_use_id: Option<&str>) -> bool {
@@ -839,7 +830,7 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
                     text: text.clone(),
                     parent_id: parent_id.clone(),
                 },
-                !truthy(parent_id),
+                false,
                 seq,
             );
             view.streaming = true;
@@ -862,7 +853,7 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
                     skill_body: None,
                     parent_id: parent_id.clone(),
                 },
-                !truthy(parent_id),
+                false,
                 seq,
             );
             view.streaming = true;
@@ -930,7 +921,7 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
                     tool_use_id: tool_use_id.clone(),
                     decision: None,
                 },
-                true,
+                false,
                 seq,
             );
             view.state = SessionState::AwaitingPermission;
@@ -960,7 +951,6 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
                 .collect();
             all.push(asked);
             set_questions(view, all);
-            close_open_assistant(view);
             view.state = SessionState::AwaitingQuestion;
             view.streaming = true;
             true
@@ -1245,8 +1235,7 @@ fn reduce_assistant_text(
     }
     let (reasoning, answer) = split_inline_thinking(text);
     if let Some(reasoning) = reasoning {
-        let open = view.open_assistant_idx.take();
-        let at = open.or_else(|| streamed_assistant_index(&view.items, text));
+        let at = view.open_assistant_idx.take();
         let mut built = vec![TranscriptItem {
             id: format!("i{}", view.counter),
             seq,
@@ -1295,19 +1284,6 @@ fn reduce_assistant_text(
     }
     if text.is_empty() {
         return false;
-    }
-    if let Some(i) = streamed_assistant_index(&view.items, text) {
-        if let ItemKind::Assistant {
-            text: held,
-            streaming,
-            ..
-        } = &mut view.items[i].kind
-        {
-            *held = text.to_string();
-            *streaming = false;
-        }
-        view.streaming = true;
-        return true;
     }
     append(
         view,
