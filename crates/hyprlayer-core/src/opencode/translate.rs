@@ -12,7 +12,7 @@ use crate::models::session::{Question, QuestionAnswers, QuestionOption};
 #[derive(Clone, Debug)]
 pub(crate) struct OcEvent {
     pub id: String,
-    pub created: Option<u64>,
+    pub seq: Option<u64>,
     pub kind: String,
     pub data: Value,
 }
@@ -50,7 +50,7 @@ pub(crate) fn parse_sse_record(record: &str) -> Option<OcEvent> {
     let id = v.get("id").and_then(Value::as_str).unwrap_or_default();
     Some(OcEvent {
         id: id.to_string(),
-        created: v.get("created").and_then(Value::as_u64),
+        seq: v.pointer("/durable/seq").and_then(Value::as_u64),
         kind,
         data: v.get_mut("data").map(Value::take).unwrap_or(Value::Null),
     })
@@ -90,6 +90,7 @@ pub(crate) struct Translator {
     shown: HashSet<String>,
     /// A background subagent's session, and the call that launched it.
     tasks: HashMap<String, String>,
+    held: Option<(String, u64, String)>,
     pub cost_total: f64,
     pub context_tokens: Option<u32>,
     planning: bool,
@@ -218,16 +219,30 @@ impl Translator {
             .get("id")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let mut out = Vec::new();
+        let mut out = self.agent(
+            message
+                .get("agent")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        );
+        out.extend(self.release_held());
+        let streamed = ["/time/streamed", "/time/completed"]
+            .iter()
+            .any(|at| message.pointer(at).is_some());
         let (mut texts, mut thoughts) = (0, 0);
-        for item in message
+        let mut items = message
             .get("content")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-        {
+            .peekable();
+        while let Some(item) = items.next() {
             let text = item.get("text").and_then(Value::as_str).unwrap_or_default();
             match item.get("type").and_then(Value::as_str) {
+                // WHY: OpenCode 2.6 stores a text while it streams, and nothing on it says whether it ended.
+                Some("text") if !streamed && items.peek().is_none() => {
+                    self.held = Some((id.to_string(), texts, text.to_string()));
+                }
                 Some("text") => {
                     out.extend(self.text(id, texts, text));
                     texts += 1;
@@ -241,6 +256,10 @@ impl Translator {
                     let name = item.get("name").and_then(Value::as_str).unwrap_or_default();
                     self.tool_names.insert(call.to_string(), name.to_string());
                     let state = item.get("state").unwrap_or(&Value::Null);
+                    // WHY: its input is still being written; the call follows as an event.
+                    if state.get("status").and_then(Value::as_str) == Some("streaming") {
+                        continue;
+                    }
                     let input = state.get("input").cloned().unwrap_or(json!({}));
                     out.extend(self.tool_use(call, name, input));
                     self.note_task(call, state.get("metadata"));
@@ -264,13 +283,22 @@ impl Translator {
         out
     }
 
-    pub fn stored_agent(&mut self, message: &Value) -> Vec<SessionEvent> {
-        self.agent(
-            message
-                .get("agent")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-        )
+    pub fn past_held(&mut self, ev: &OcEvent) -> Vec<SessionEvent> {
+        match ev.kind.as_str() {
+            "session.step.started"
+            | "session.tool.input.started"
+            | "session.step.streamed"
+            | "session.step.ended"
+            | "session.step.failed" => self.release_held(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn release_held(&mut self) -> Vec<SessionEvent> {
+        self.held
+            .take()
+            .map(|(message, ordinal, text)| self.text(&message, ordinal, &text))
+            .unwrap_or_default()
     }
 
     pub fn ended_as(&self, status: &str) -> SessionEvent {
