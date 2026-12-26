@@ -113,6 +113,14 @@ enum Item<'a> {
     CopyPath,
 }
 
+#[derive(Clone)]
+struct Attempt {
+    effect: Result<Effect, String>,
+    what: String,
+    worked: Option<Toast>,
+    failed: String,
+}
+
 impl Item<'_> {
     fn key(&self) -> &str {
         match self {
@@ -135,52 +143,36 @@ impl Item<'_> {
         }
     }
 
-    /// What the toast says once the row ran: Copy path confirms, an app shows for itself.
-    fn outcome(&self, dir: &str, result: Result<(), String>) -> Option<Toast> {
-        match (self, result) {
-            (Item::CopyPath, Ok(())) => {
-                Some(Toast::new("Path copied", Tone::Ok).body(dir.to_string()))
-            }
-            (Item::App(_), Ok(())) => None,
-            (Item::CopyPath, Err(e)) => {
-                Some(Toast::new("Couldn't copy the path", Tone::Bad).body(e))
-            }
-            (Item::App(app), Err(e)) => Some(
-                Toast::new(
-                    format!("Couldn't open it in {}", app.target.name),
-                    Tone::Bad,
-                )
-                .body(e),
-            ),
-        }
-    }
-
-    /// The effect on `dir`, and what a failure log calls it.
-    fn action(&self, dir: &str, host: Option<&SshDestination>) -> (Result<Effect, String>, String) {
-        match (self, host) {
-            (Item::App(app), None) => (
-                Ok(Effect::OpenPath {
-                    path: dir.into(),
-                    app: app.target.open_with.clone(),
-                }),
-                format!("opening in {}", app.target.name),
-            ),
-            (Item::App(app), Some(host)) => (
-                editors::launch_remote(&app.target, host, dir).map(|command| Effect::OpenRemote {
-                    program: command.get_program().to_string_lossy().into_owned(),
-                    args: command
-                        .get_args()
-                        .map(|a| a.to_string_lossy().into_owned())
-                        .collect(),
-                }),
-                format!("opening in {}", app.target.name),
-            ),
-            (Item::CopyPath, _) => (
-                Ok(Effect::Copy {
+    fn attempt(&self, dir: &str, host: Option<&SshDestination>) -> Attempt {
+        match self {
+            Item::App(app) => Attempt {
+                effect: match host {
+                    None => Ok(Effect::OpenPath {
+                        path: dir.into(),
+                        app: app.target.open_with.clone(),
+                    }),
+                    Some(host) => editors::launch_remote(&app.target, host, dir).map(|command| {
+                        Effect::OpenRemote {
+                            program: command.get_program().to_string_lossy().into_owned(),
+                            args: command
+                                .get_args()
+                                .map(|a| a.to_string_lossy().into_owned())
+                                .collect(),
+                        }
+                    }),
+                },
+                what: format!("opening in {}", app.target.name),
+                worked: None,
+                failed: format!("Couldn't open it in {}", app.target.name),
+            },
+            Item::CopyPath => Attempt {
+                effect: Ok(Effect::Copy {
                     text: dir.to_string(),
                 }),
-                "copying the path".into(),
-            ),
+                what: "copying the path".into(),
+                worked: Some(Toast::new("Path copied", Tone::Ok).body(dir.to_string())),
+                failed: "Couldn't copy the path".into(),
+            },
         }
     }
 }
@@ -404,38 +396,40 @@ impl OpenIn {
         let Some(dir) = self.dir(cx) else {
             return;
         };
-        let Some((effect, what)) = self
+        let Some(attempt) = self
             .items()
             .get(index)
-            .map(|item| item.action(&dir, self.host.as_ref()))
+            .map(|item| item.attempt(&dir, self.host.as_ref()))
         else {
             return;
         };
         self.close(window, cx);
-        let result = effect.and_then(|effect| effects::try_run(effect, cx));
+        self.run(attempt, cx);
+    }
+
+    fn run(&mut self, attempt: Attempt, cx: &mut Context<Self>) -> bool {
+        let result = (attempt.effect.clone()).and_then(|effect| effects::try_run(effect, cx));
+        let worked = result.is_ok();
         self.failed = result
             .as_ref()
             .err()
-            .map(|e| format!("{what} failed: {e}"))
+            .map(|e| format!("{} failed: {e}", attempt.what))
             .inspect(|failed| log::error!("{failed}"));
-        let failed = result.is_err();
-        let toast = self
-            .items()
-            .get(index)
-            .and_then(|item| item.outcome(&dir, result));
-        let this = cx.entity().downgrade();
-        let toast = toast.map(|t| {
-            if failed {
-                t.retry(move |window, cx| {
-                    let _ = this.update(cx, |this, cx| this.activate(index, window, cx));
-                })
-            } else {
-                t
+        let toast = match result {
+            Ok(()) => attempt.worked,
+            Err(e) => {
+                let this = cx.entity().downgrade();
+                let toast = Toast::new(attempt.failed.clone(), Tone::Bad).body(e);
+                Some(toast.retry(move |_, cx| {
+                    this.update(cx, |this, cx| this.run(attempt.clone(), cx))
+                        .unwrap_or(false)
+                }))
             }
-        });
+        };
         if let Some(toast) = toast {
             let _ = self.nav.update(cx, |n, cx| n.show_toast(toast, cx));
         }
+        worked
     }
 
     fn listen_for_digits(&self, cx: &mut Context<Self>) -> Subscription {

@@ -1,16 +1,16 @@
 //! `lib/diagnostics.ts` over `collect_diagnostics` and `reveal_logs`: the report goes to the
 //! clipboard and the logs to the file manager, each through the effects seam.
 
-use gpui::Context;
+use gpui::{Context, Task};
 use hyprlayer_client::diagnostics::{self, App, Connection, Report};
 
 use super::System;
 use crate::connection::Status;
 use crate::effects::{self, Effect};
-use crate::navigation::{Toast, Tone};
+use crate::navigation::toast::{After, Toast, Tone};
 
 impl System {
-    pub(super) fn copy_diagnostics(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn copy_diagnostics(&mut self, cx: &mut Context<Self>) -> Task<After> {
         let conn = self.connection.read(cx);
         let config = conn.config().clone();
         let client = conn.client();
@@ -59,31 +59,38 @@ impl System {
                         let system = cx.entity().downgrade();
                         Toast::new("Couldn't copy diagnostics", Tone::Bad)
                             .body(e)
-                            .retry(move |_, cx| {
-                                let _ = system.update(cx, |s, cx| s.copy_diagnostics(cx));
+                            .awaited_action("Try again", move |_, cx| {
+                                system
+                                    .update(cx, |s, cx| s.copy_diagnostics(cx))
+                                    .unwrap_or_else(|_| Task::ready(After::Keep))
                             })
                     }
                 };
                 this.toast(toast, cx);
             });
+            After::Keep
         })
-        .detach();
     }
 
     /// The client's log file, or its directory before the first line is written.
-    pub(super) fn reveal_logs(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reveal_logs(&mut self, cx: &mut Context<Self>) -> bool {
         let dir = self.connection.read(cx).config().paths.log.clone();
         let file = crate::logging::file(&dir);
         let path = if file.exists() { file } else { dir };
-        if let Err(e) = effects::try_run(Effect::Reveal { path }, cx) {
+        let revealed = effects::try_run(Effect::Reveal { path }, cx);
+        let worked = revealed.is_ok();
+        if let Err(e) = revealed {
             log::warn!("revealing the logs failed: {e}");
             let system = cx.entity().downgrade();
             let toast = Toast::new("Couldn't reveal the logs", Tone::Bad)
                 .body(e)
                 .retry(move |_, cx| {
-                    let _ = system.update(cx, |s, cx| s.reveal_logs(cx));
+                    system
+                        .update(cx, |s, cx| s.reveal_logs(cx))
+                        .unwrap_or(false)
                 });
             self.toast(toast, cx);
         }
+        worked
     }
 }

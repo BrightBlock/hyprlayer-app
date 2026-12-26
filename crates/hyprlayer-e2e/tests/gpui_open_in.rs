@@ -8,6 +8,7 @@ use hyprlayer_client::editors::{
 use hyprlayer_client::hosts::{Host, Target};
 use hyprlayer_client::ssh::{Ssh, SshSetup};
 use hyprlayer_desktop::config::{Config, Editors};
+use hyprlayer_desktop::navigation::Route;
 use hyprlayer_e2e::desktop::{Shell, painted};
 use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json};
@@ -700,6 +701,57 @@ fn gpui_open_in() {
             && opened(&d) == tries + 2,
         json!({ "message": message, "afterFailedRetry": kept, "afterRetry": toast(&d) }),
     );
+
+    j.step(
+        "Try again opens the failed folder in the chosen app from Home and from another project",
+    );
+    let second = sandbox.fixture_repo("second", &[("README.md", "# second\n")]);
+    let second = sandbox.as_given(&second).display().to_string();
+    let second = io
+        .handle()
+        .block_on(client.import_project(second, None, None, None, None, None))
+        .expect("import_project")
+        .path;
+    let second_row = format!("projects:{second}");
+    let (listed, _) = shell.wait(SETTLE, |d| painted(d, &second_row));
+    let retried = [Route::Home, Route::project(&second)].map(|elsewhere| {
+        fail_opens(&mut shell, true);
+        shell.click(&project_row);
+        shell.wait(SETTLE, |d| painted(d, "open-in"));
+        shell.click("open-in");
+        shell.wait(SETTLE, |d| painted(d, "open-in:item:zed"));
+        shell.click("open-in:item:zed");
+        let (_, d) = shell.wait(SETTLE, |d| painted(d, "toast:action"));
+        let tries = opened(&d);
+        fail_opens(&mut shell, false);
+        shell.nav(move |n, _, cx| n.go(elsewhere, cx));
+        shell.wait(SETTLE, |d| d["shell"]["route"]["project"] != json!(project));
+        shell.click("toast:action");
+        let (closed, d) = shell.wait(QUIET, |d| toast(d).is_null());
+        let last = (d["effects"].as_array().into_iter().flatten())
+            .rfind(|e| e["op"] == json!("openPath"))
+            .cloned()
+            .unwrap_or_default();
+        json!({
+            "page": d["shell"]["route"]["page"],
+            "opens": opened(&d) - tries,
+            "path": last["path"],
+            "app": last["app"],
+            "closed": closed,
+        })
+    });
+    j.guard(
+        "each retry opens the first project's folder in Zed, and only then closes the message",
+        listed
+            && retried.iter().all(|r| {
+                r["opens"] == 1
+                    && r["path"] == json!(project)
+                    && r["app"] == json!(target(&fixture, "zed"))
+                    && r["closed"] == true
+            }),
+        json!(retried),
+    );
+    shell.click(&project_row);
 
     j.step("Settings' Browser card offers the registered browsers");
     let before_settings = shell.nav(|n, _, _| n.browsers().ok().map(<[_]>::len));

@@ -74,6 +74,31 @@
     {
       "guards": [
         {
+          "evidence": [
+            {
+              "app": "$ZED",
+              "closed": true,
+              "opens": 1,
+              "page": "home",
+              "path": "$SANDBOX/home/code/demo"
+            },
+            {
+              "app": "$ZED",
+              "closed": true,
+              "opens": 1,
+              "page": "board",
+              "path": "$SANDBOX/home/code/demo"
+            }
+          ],
+          "guard": "each retry opens the first project's folder in Zed, and only then closes the message",
+          "ok": true
+        }
+      ],
+      "step": "Try again opens the failed folder in the chosen app from Home and from another project"
+    },
+    {
+      "guards": [
+        {
           "evidence": {
             "detected": 0
           },
