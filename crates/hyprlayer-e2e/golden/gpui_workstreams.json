@@ -173,6 +173,27 @@
       "guards": [
         {
           "evidence": {
+            "countsClearOfName": true,
+            "splitInPane": true
+          },
+          "guard": "at one step up with both sides docked, and at the largest zoom, nothing overlaps",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "clearOfActions": true,
+            "fromStart": true
+          },
+          "guard": "at the largest zoom a long name takes the room from the bar's start to its buttons",
+          "ok": true
+        }
+      ],
+      "step": "zoomed, the split button stays in its pane and the title bar's counts clear of the project's name"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "escaped": true,
             "fromRail": true,
             "held": "Agent 2",

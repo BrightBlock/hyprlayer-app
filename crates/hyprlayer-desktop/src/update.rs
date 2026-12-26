@@ -20,7 +20,7 @@ use crate::config::APP_VERSION;
 use crate::error::UiError;
 use crate::format::now_ms;
 use crate::io::Io;
-use crate::navigation::toast::{Toast, Tone};
+use crate::navigation::toast::{After, Toast, Tone};
 use crate::navigation::{Navigation, SettingsSection};
 
 const EVERY: Duration = Duration::from_secs(3 * 60 * 60);
@@ -495,6 +495,7 @@ fn restart_to_update(toast: Toast, updates: Entity<Updates>, nav: WeakEntity<Nav
                     let toast = open_settings(failure("The update didn’t install", e), nav.clone());
                     let _ = nav.update(cx, |n, cx| n.show_toast(toast, cx));
                 });
+                After::Keep
             })
         })
         .busy_label("Updating…")
