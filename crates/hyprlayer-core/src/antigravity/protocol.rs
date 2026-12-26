@@ -571,6 +571,30 @@ impl Translator {
         out
     }
 
+    pub fn on_prompt_response_killed(
+        &mut self,
+        rpc_id: u64,
+        result: std::result::Result<Value, RpcError>,
+    ) -> TranslatorOut {
+        let mut out = TranslatorOut::default();
+        let Some(slot) = self.remove_prompt_slot(rpc_id) else {
+            return out;
+        };
+        self.flush_buffers(&mut out.events);
+        let turn_tokens = match &result {
+            Ok(res) => extract_response_usage(res).unwrap_or(self.current_turn_tokens),
+            Err(_) => self.current_turn_tokens,
+        };
+        self.completed_thread_tokens = self.completed_thread_tokens.saturating_add(turn_tokens);
+        self.current_turn_tokens = 0;
+        if !slot.echoed
+            && let Some(declined) = slot.echo.as_ref().and_then(declined_message)
+        {
+            out.events.push(declined);
+        }
+        out
+    }
+
     pub fn respond_permission(
         &mut self,
         request_id: &str,
@@ -1766,6 +1790,48 @@ fn parse_schema_options(schema: &Value) -> Vec<(String, QuestionOption)> {
     Vec::new()
 }
 
+fn split_multi_select_answer(
+    raw: &str,
+    options: &[(String, String)],
+) -> (Vec<String>, Vec<String>) {
+    let mut selected = Vec::new();
+    let mut custom = Vec::new();
+    let mut rest = raw.trim();
+    while !rest.is_empty() {
+        let best = options
+            .iter()
+            .flat_map(|(val, label)| {
+                [label.as_str(), val.as_str()]
+                    .into_iter()
+                    .filter(|pat| !pat.is_empty())
+                    .filter_map(|pat| {
+                        let after = rest.strip_prefix(pat)?;
+                        let next = if after.is_empty() {
+                            Some("")
+                        } else {
+                            after.strip_prefix(", ").map(str::trim_start)
+                        }?;
+                        Some((pat.len(), val.as_str(), next))
+                    })
+            })
+            .max_by_key(|(len, _, _)| *len);
+        if let Some((_, val, next)) = best {
+            selected.push(val.to_string());
+            rest = next;
+        } else {
+            let (segment, next) = match rest.split_once(", ") {
+                Some((head, tail)) => (head.trim(), tail.trim_start()),
+                None => (rest.trim(), ""),
+            };
+            if !segment.is_empty() {
+                custom.push(segment.to_string());
+            }
+            rest = next;
+        }
+    }
+    (selected, custom)
+}
+
 fn elicitation_reply(
     rpc_id: &Value,
     fields: &[PendingQuestionField],
@@ -1797,15 +1863,7 @@ fn elicitation_reply(
                 .map(|(val, _)| val.as_str())
         };
         if field.multi_select {
-            let mut selected = Vec::new();
-            let mut custom = Vec::new();
-            for part in raw.split(", ").map(str::trim).filter(|s| !s.is_empty()) {
-                if let Some(val) = match_option(part) {
-                    selected.push(val.to_string());
-                } else {
-                    custom.push(part.to_string());
-                }
-            }
+            let (mut selected, custom) = split_multi_select_answer(raw, &field.options);
             if !custom.is_empty() {
                 if let Some(other_key) = &field.other_key {
                     content.insert(other_key.clone(), json!(custom.join(", ")));
