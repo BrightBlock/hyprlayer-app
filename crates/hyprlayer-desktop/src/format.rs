@@ -278,6 +278,7 @@ pub fn harness_label(harness: Option<Harness>) -> &'static str {
 pub fn harness_brand(key: &str) -> hyprlayer_ui::brand::Brand {
     match key {
         "codex" => hyprlayer_ui::brand::Brand::OpenAi,
+        "antigravity" | "agy" => hyprlayer_ui::brand::Brand::Antigravity,
         "opencode" => hyprlayer_ui::brand::Brand::OpenCode,
         "ollama" => hyprlayer_ui::brand::Brand::Ollama,
         _ => hyprlayer_ui::brand::Brand::Claude,
