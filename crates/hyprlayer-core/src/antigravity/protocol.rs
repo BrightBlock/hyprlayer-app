@@ -457,11 +457,20 @@ impl Translator {
             Ok(res) => {
                 let stop_reason = res.get("stopReason").and_then(Value::as_str);
                 let superseded = stop_reason == Some("end_turn")
-                    && res.get("usage").is_none()
-                    && self.active_prompts.len() > 1;
+                    && self.active_prompts.len() > 1
+                    && self
+                        .active_prompts
+                        .front()
+                        .is_some_and(|slot| slot.rpc_id == rpc_id);
                 if superseded {
                     self.flush_buffers(&mut out.events);
                     self.remove_prompt_slot(rpc_id);
+                    let turn_tokens =
+                        extract_response_usage(&res).unwrap_or(self.current_turn_tokens);
+                    self.completed_thread_tokens =
+                        self.completed_thread_tokens.saturating_add(turn_tokens);
+                    self.current_turn_tokens = 0;
+                    self.pending_deny_reasons.clear();
                     self.promote_head(&mut out.events);
                     return out;
                 }

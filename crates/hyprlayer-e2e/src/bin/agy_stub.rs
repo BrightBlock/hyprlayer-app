@@ -551,7 +551,13 @@ impl AcpState {
                 prompt_rpc_id,
                 first_text,
             }) => {
-                reply_ok(&prompt_rpc_id, json!({ "stopReason": "end_turn" }));
+                reply_ok(
+                    &prompt_rpc_id,
+                    json!({
+                        "stopReason": "end_turn",
+                        "usage": { "inputTokens": 120, "outputTokens": 30 },
+                    }),
+                );
                 let reply = format!("steered: {text}");
                 let msg_id = self.alloc_msg_id();
                 self.emit_message_chunk(&msg_id, &reply);
