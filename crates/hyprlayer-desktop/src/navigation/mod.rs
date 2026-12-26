@@ -388,6 +388,7 @@ pub struct Navigation {
     drawer_at: u32,
     /// This frame's width in CSS px, and whether it is narrow and compact.
     viewport: (f32, bool, bool),
+    title_room: titlebar::TitleRoom,
     /// The client frame's shadow insets and border, left plus right, in CSS px: zero when tiled.
     frame_sides: f32,
     page_scroll: gpui::ScrollHandle,
@@ -795,6 +796,7 @@ impl Navigation {
             drawer: None,
             drawer_at: 0,
             viewport: (f32::MAX, false, false),
+            title_room: Default::default(),
             frame_sides: 0.0,
             page_scroll: gpui::ScrollHandle::new(),
             route: Route::Home,

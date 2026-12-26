@@ -256,6 +256,40 @@ fn gpui_workstreams() {
         json!({ "narrow": narrow, "diff": diff, "dismissed": dismissed, "compact": compact, "project": project, "docked": docked }),
     );
 
+    j.step("zoomed, the split button stays in its pane and the title bar's counts clear of the project's name");
+    let views = io
+        .handle()
+        .block_on(client.list_workstreams(project_path.clone(), false))
+        .expect("list_workstreams");
+    let worktree = std::path::PathBuf::from(&views[0].item.worktree_path);
+    std::fs::write(worktree.join("ahead.md"), "ahead\n").expect("write a file");
+    sandbox.git(&worktree, &["add", "ahead.md"]);
+    sandbox.git(&worktree, &["commit", "-qm", "ahead"]);
+    let (counted, _) = shell.wait(SETTLE, |d| painted(d, "titlebar-ahead-behind"));
+    let right = |shell: &mut Shell, id: &str| shell.bounds_of(id).map(|b| f32::from(b.right()));
+    shell.chord("view.zoomIn");
+    let (docked, _) = shell.wait(SETTLE, |d| {
+        d["zoom"]["shown"] == 1 && painted(d, "projects") && painted(d, "changes")
+    });
+    let inside = right(&mut shell, "tab-split:1")
+        .zip(right(&mut shell, "pane:1"))
+        .is_some_and(|(split, pane)| split <= pane);
+    for _ in 0..3 {
+        shell.chord("view.zoomIn");
+    }
+    let (largest, _) = shell.wait(SETTLE, |d| d["shell"]["compact"] == true);
+    shell.next_frames(2);
+    let clear = right(&mut shell, "titlebar-project")
+        .zip(shell.bounds_of("titlebar-ahead-behind"))
+        .is_some_and(|(name, counts)| name <= f32::from(counts.left()));
+    shell.chord("view.zoomReset");
+    let (reset, _) = shell.wait(SETTLE, |d| painted(d, "projects") && painted(d, "changes"));
+    j.guard(
+        "at one step up with both sides docked, and at the largest zoom, nothing overlaps",
+        counted && docked && inside && largest && clear && reset,
+        json!({ "splitInPane": inside, "countsClearOfName": clear }),
+    );
+
     j.step("the scrim swallows the click, Escape closes the drawer, it follows the routes that keep it, and the rail opens it off a project page");
     // Narrow first: the Diff drawer's scrim lies over the tab strip, so a click there would
     // reach a pill without `.occlude()`.
