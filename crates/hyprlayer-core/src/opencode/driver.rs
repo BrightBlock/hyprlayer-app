@@ -18,7 +18,7 @@ use crate::claude::{ExitOutcome, SessionEvent};
 use crate::error::Result as CoreResult;
 use crate::models::Harness;
 use crate::models::session::{ClientRef, QuestionAnswers};
-use crate::opencode::runtime::OpenCodeServer;
+use crate::opencode::runtime::{OpenCodeServer, now_ms};
 use crate::opencode::translate::{
     OcEvent, Outcome, Translator, failure_text, form_answer, form_ask, form_fields, permission_ask,
 };
@@ -27,9 +27,12 @@ use crate::slash::{self, Protocol};
 const EVENT_CAP: usize = 1024;
 const RESYNC_MESSAGES: u32 = 50;
 const RESYNC_WAIT: Duration = Duration::from_secs(5);
+const READ_BACK_TRIES: u32 = 10;
+const READ_BACK_PAUSE: Duration = Duration::from_millis(10);
 /// Under the desktop's three seconds before a stop escalates to a kill.
 const STOP_WAIT: Duration = Duration::from_secs(2);
 
+#[derive(Clone)]
 enum AskKind {
     Permission,
     Form(Vec<Value>),
@@ -37,9 +40,12 @@ enum AskKind {
 
 /// A request OpenCode waits on, and the session that owns it: a subagent's ask is answered
 /// under the subagent's session.
+#[derive(Clone)]
 struct Ask {
     owner: String,
     kind: AskKind,
+    shown: SessionEvent,
+    answered: bool,
 }
 
 /// What the driver knows of its turn and of the run OpenCode has going.
@@ -76,7 +82,6 @@ struct Turn {
     /// Held messages the composer is taking back, and those OpenCode cancelled for it.
     withdrawing: HashSet<String>,
     withdrawn: HashSet<String>,
-    read_back_at: Option<u64>,
 }
 
 /// One POST, sent in order with every other.
@@ -133,11 +138,9 @@ struct Core {
     posts: mpsc::UnboundedSender<Post>,
     /// Unix ms at spawn: a read-back replays no stored message older.
     since: u64,
-    last_read: Option<String>,
-    ends_seen: HashSet<String>,
-    read_back_end: Option<String>,
-    parked_left_to_end: bool,
-    closed_asks: HashSet<String>,
+    // WHY: OpenCode stamps its events and stored messages in Unix ms, off this machine's clock.
+    read_back_at: u64,
+    settled_at: u64,
 }
 
 type Shared = Arc<StdMutex<Core>>;
@@ -173,7 +176,6 @@ impl Core {
     fn open_turn(&mut self) {
         self.turn.open = true;
         self.turn.delivered = false;
-        self.turn.read_back_at = None;
     }
 
     /// OpenCode answered the prompt that sent it.
@@ -225,7 +227,6 @@ impl Core {
         let Some(held) = self.take_undelivered(id) else {
             return;
         };
-        self.last_read = Some(id.to_string());
         self.turn.withdrawing.remove(id);
         self.turn.stop_cancels.remove(id);
         if let Some(echo) = held {
@@ -382,12 +383,11 @@ impl Core {
         let mut owners: Vec<String> = self.asks.values().map(|ask| ask.owner.clone()).collect();
         owners.sort();
         owners.dedup();
-        let mut asks: Vec<String> = self.asks.keys().cloned().collect();
+        let mut asks = self.open_asks();
         asks.sort();
         for id in asks {
-            if let Some(ask) = self.asks.remove(&id) {
+            if let Some(ask) = self.answering(&id) {
                 self.emit(withdrawal(&id, &ask));
-                self.closed_asks.insert(id);
             }
         }
         let undelivered: Vec<(String, bool)> = self
@@ -437,23 +437,57 @@ impl Core {
         }
     }
 
-    fn asked(&mut self, id: &str, owner: &str, kind: AskKind, ask: SessionEvent) {
-        let ended = self.read_back_end.as_deref();
-        let dropped = owner == self.root && ended.is_some_and(|end| made_before(id, end));
-        let known = self.asks.contains_key(id) || self.closed_asks.contains(id);
-        if id.is_empty() || dropped || known {
-            return;
-        }
-        let owner = owner.to_string();
-        self.asks.insert(id.to_string(), Ask { owner, kind });
-        self.emit(ask);
+    fn open_asks(&self) -> Vec<String> {
+        self.asks
+            .iter()
+            .filter(|(_, ask)| !ask.answered)
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
-    fn take_ask(&mut self, id: &str, allow: bool, by: Option<ClientRef>) -> Option<Ask> {
-        let ask = self.asks.remove(id)?;
-        self.closed_asks.insert(id.to_string());
+    fn asked(&mut self, id: &str, owner: &str, kind: AskKind, shown: SessionEvent) {
+        if id.is_empty() || self.asks.contains_key(id) {
+            return;
+        }
+        self.emit(shown.clone());
+        let ask = Ask {
+            owner: owner.to_string(),
+            kind,
+            shown,
+            answered: false,
+        };
+        self.asks.insert(id.to_string(), ask);
+    }
+
+    fn answering(&mut self, id: &str) -> Option<Ask> {
+        let ask = self.asks.get_mut(id).filter(|ask| !ask.answered)?;
+        ask.answered = true;
+        Some(ask.clone())
+    }
+
+    fn answer(&mut self, id: &str, allow: bool, by: Option<ClientRef>) -> Option<Ask> {
+        let ask = self.answering(id)?;
         self.emit(closing(id, &ask, allow, by));
         Some(ask)
+    }
+
+    // WHY: OpenCode still waits on an ask whose answer, or whose stop, never reached it.
+    fn reopen_asks(&mut self, unanswered: impl Fn(&str, &Ask) -> bool) {
+        let reopened: Vec<SessionEvent> = self
+            .asks
+            .iter_mut()
+            .filter(|(id, ask)| ask.answered && unanswered(id, ask))
+            .map(|(_, ask)| {
+                ask.answered = false;
+                ask.shown.clone()
+            })
+            .collect();
+        self.emit_all(reopened);
+    }
+
+    fn close_ask(&mut self, id: &str, allow: bool) {
+        self.answer(id, allow, None);
+        self.asks.remove(id);
     }
 
     fn reply_permission(&mut self, owner: String, id: &str, allow: bool) {
@@ -485,13 +519,11 @@ impl Core {
             .collect();
         gone.sort();
         for id in gone {
-            self.take_ask(&id, false, None);
+            self.close_ask(&id, false);
         }
     }
 
-    /// `older`: queued before the last read-back, which already covers what it says of asks
-    /// and of whether a run is going.
-    fn take(&mut self, ev: &OcEvent, older: bool) {
+    fn take(&mut self, ev: &OcEvent, asks_listed_since: bool) {
         let from = ev.session().unwrap_or_default().to_string();
         if ev.kind == "session.created" {
             let parent = ev.str("parentID");
@@ -503,12 +535,11 @@ impl Core {
             return;
         }
         let outcome = Outcome::of(&ev.kind);
-        if older && (ev.kind == "permission.asked" || ev.kind == "form.created") {
-            return;
-        }
-        // The read-back said whether a run is going.
-        let lifecycle = outcome.is_some() || ev.kind == "session.execution.started";
-        if older && lifecycle && from == self.root {
+        let made_at = ev.created.unwrap_or(u64::MAX);
+        let read_back = made_at <= self.read_back_at;
+        let is_ask = matches!(ev.kind.as_str(), "permission.asked" | "form.created");
+        let run_over = from == self.root && read_back && made_at < self.settled_at;
+        if is_ask && (asks_listed_since || run_over) {
             return;
         }
         match ev.kind.as_str() {
@@ -518,7 +549,7 @@ impl Core {
                 return;
             }
             "permission.replied" => {
-                self.take_ask(ev.str("requestID"), ev.str("reply") != "reject", None);
+                self.close_ask(ev.str("requestID"), ev.str("reply") != "reject");
                 return;
             }
             "form.created" => {
@@ -529,7 +560,7 @@ impl Core {
                 return;
             }
             "form.replied" | "form.cancelled" => {
-                self.take_ask(ev.str("id"), true, None);
+                self.close_ask(ev.str("id"), true);
                 return;
             }
             _ => {}
@@ -546,133 +577,120 @@ impl Core {
             "session.inbox.enqueued" => self.enqueued(ev),
             "session.inbox.delivered" => self.delivered(ev.str("inboxID")),
             "session.inbox.cancelled" => self.cancelled(ev.str("inboxID")),
-            "session.execution.started" => self.started(),
+            "session.execution.started" if !read_back => self.started(),
+            // WHY: a read-back that found no message of a run yet still covers its start.
+            "session.step.started" if !read_back && !self.turn.executing => self.started(),
             _ => {}
         }
         let content = self.xlate.content(ev);
         self.emit_all(content);
-        if let Some(outcome) = outcome {
-            let idle = ev.idle_message_id();
-            let first_seen = ev.id.is_empty() || self.ends_seen.insert(idle.clone());
-            if first_seen || self.parked_left_to_end {
-                self.wake_parked();
-            }
-            // WHY: a refused ask's end, stored nowhere, can follow a read-back that showed the next run's delivery.
-            let read_back_at = self.turn.read_back_at.filter(|_| !self.turn.stopping);
-            let predates = ev
-                .created
-                .zip(read_back_at)
-                .is_some_and(|(end, at)| end < at);
-            if first_seen && !predates {
-                self.execution_end(&ev.id, outcome, ev.data.get("error"));
-            } else {
-                self.turn.executing = false;
-                self.turn.foreign = false;
-                self.decline_owned(&self.root.clone(), &ev.id);
-            }
-            self.read_back_end.take_if(|end| *end == idle);
+        if let Some(outcome) = outcome.filter(|_| !read_back || made_at > self.settled_at) {
+            self.settled_at = self.settled_at.max(ev.created.unwrap_or_default());
+            self.wake_parked();
+            self.execution_end(&ev.id, outcome, ev.data.get("error"));
         }
     }
 
-    fn stored_since_spawn(&self, message: &Value) -> bool {
-        stored_at(message).is_some_and(|at| at >= self.since)
+    // WHY: once the clock is set back, a new event looks like one the read-back covered.
+    fn clock_reads(&mut self, now: u64) {
+        if now < self.read_back_at {
+            self.read_back_at = 0;
+        }
     }
 
     /// What OpenCode holds after a gap in the stream, folded in as the events it stands for.
     fn resync(&mut self, seen: ReadBack) {
         let ReadBack {
+            at,
             left_inbox,
             busy,
             messages,
             asks,
         } = seen;
-        if let Some(messages) = &messages {
-            self.read_back_end = None;
-            let stored: HashSet<&str> = messages.iter().map(stored_id).collect();
-            let (read, unread): (Vec<String>, Vec<String>) = self
-                .turn
-                .undelivered
-                .iter()
-                .map(|(id, _)| id.clone())
-                .partition(|id| stored.contains(id.as_str()));
-            let last_read = messages
-                .iter()
-                .position(|m| Some(stored_id(m)) == self.last_read.as_deref())
-                .unwrap_or(messages.len());
-            for (at, message) in messages.iter().enumerate().rev() {
-                let id = stored_id(message);
-                if read.iter().any(|read| read == id) {
-                    self.delivered(id);
-                    self.turn.foreign |= !self.turn.open;
-                    self.turn.read_back_at = stored_at(message).filter(|_| self.turn.delivered);
+        self.read_back_at = at;
+        let settled_before = self.settled_at;
+        let mut run_over = false;
+        for message in messages.iter().rev() {
+            let id = stored_id(message);
+            let at = stored_at(message).unwrap_or_default();
+            self.delivered(id);
+            match stored_type(message) {
+                "assistant" if at >= self.since => {
+                    let replayed = self.xlate.replay(message);
+                    self.turn.foreign |=
+                        !self.turn.open && at > settled_before && !replayed.is_empty();
+                    self.emit_all(replayed);
                 }
-                if !self.stored_since_spawn(message) {
-                    continue;
+                "idle" if at > settled_before => {
+                    let outcome = Outcome::of_idle(message);
+                    self.execution_end(id, outcome, message.get("error"));
+                    run_over = true;
                 }
-                match stored_type(message) {
-                    "assistant" => {
-                        let replayed = self.xlate.replay(message);
-                        self.turn.foreign |= !self.turn.open && !replayed.is_empty();
-                        self.emit_all(replayed);
-                    }
-                    "idle" if self.ends_seen.insert(id.to_string()) && at < last_read => {
-                        let outcome = message.get("outcome").and_then(Value::as_str);
-                        self.read_back_end = Some(id.to_string());
-                        self.execution_end(id, Outcome::of_idle(outcome.unwrap_or_default()), None);
-                    }
-                    _ => {}
-                }
-            }
-            for id in unread.iter().filter(|id| left_inbox.contains(*id)) {
-                self.cancelled(id);
-            }
-            // WHY: one read after the inbox was may be a run's that started once `busy` had answered; its events follow.
-            let read_late = read.iter().any(|id| !left_inbox.contains(id));
-            let over = busy == Some(false) && !read_late;
-            self.parked_left_to_end = !over;
-            if over {
-                self.wake_parked();
-                // WHY: OpenCode stores no `idle` for a run a `shutdown` interruption ended, a refused ask's included.
-                if self.turn.executing
-                    || self.turn.delivered
-                    || self.turn.stopping
-                    || self.turn.foreign
-                {
-                    self.execution_end("", Outcome::Interrupted, None);
-                }
+                _ => {}
             }
         }
-        if busy == Some(true) {
-            self.turn.executing = true;
-            // A run going with no turn open, its start lost in the gap: a subagent's result.
-            if !self.turn.open {
-                self.turn.foreign = true;
-            }
+        let newest = newest_of_a_run(&messages);
+        let settled = if busy {
+            newest.and_then(stored_at)
+        } else {
+            Some(at)
+        };
+        self.settled_at = settled_before.max(settled.unwrap_or_default());
+        for id in left_inbox {
+            self.cancelled(&id);
         }
-        if let Some(listed) = asks {
-            let gone: Vec<String> = self
-                .asks
-                .keys()
-                .filter(|id| !listed.iter().any(|(listed, _, _)| listed == *id))
-                .cloned()
-                .collect();
-            for id in gone {
-                self.take_ask(&id, false, None);
-            }
-            for (id, owner, ask) in listed {
-                match ask {
-                    Listed::Permission(data) => {
-                        let ask = permission_ask(&data);
-                        self.asked(&id, &owner, AskKind::Permission, ask);
-                    }
-                    Listed::Form(form) => {
-                        let kind = AskKind::Form(form_fields(&form));
-                        self.asked(&id, &owner, kind, form_ask(&form));
-                    }
+        let running = busy && newest.is_some_and(|m| stored_type(m) != "idle");
+        // WHY: OpenCode up to 2.4.2 stores no `idle` for a run a refused ask ended.
+        let unstored_end = !busy
+            && (self.turn.executing
+                || self.turn.foreign
+                || (self.turn.open && self.turn.delivered));
+        if run_over || unstored_end {
+            self.wake_parked();
+        }
+        if unstored_end {
+            self.execution_end("", Outcome::Interrupted, None);
+        }
+        self.turn.executing = running;
+        self.turn.foreign |= running && !self.turn.open;
+        if let Some(reply) = messages.iter().find(|m| stored_type(m) == "assistant") {
+            let mode = self.xlate.stored_agent(reply);
+            self.emit_all(mode);
+        }
+        let Some(asks) = asks else {
+            return;
+        };
+        let gone: Vec<String> = self
+            .asks
+            .keys()
+            .filter(|id| !asks.iter().any(|(listed, _, _)| listed == *id))
+            .cloned()
+            .collect();
+        for id in gone {
+            self.close_ask(&id, false);
+        }
+        for (id, owner, ask) in asks {
+            match ask {
+                Listed::Permission(data) => {
+                    let ask = permission_ask(&data);
+                    self.asked(&id, &owner, AskKind::Permission, ask);
+                }
+                Listed::Form(form) => {
+                    let kind = AskKind::Form(form_fields(&form));
+                    self.asked(&id, &owner, kind, form_ask(&form));
                 }
             }
         }
     }
+}
+
+fn newest_of_a_run(messages: &[Value]) -> Option<&Value> {
+    messages.iter().find(|message| {
+        matches!(
+            stored_type(message),
+            "user" | "synthetic" | "compaction" | "assistant" | "idle"
+        )
+    })
 }
 
 // WHY: OpenCode makes every id, whatever its prefix, from one clock and counter, so they sort by age.
@@ -706,12 +724,12 @@ enum Listed {
     Form(Value),
 }
 
-/// One read of OpenCode's state; `None` where a read failed, which then changes nothing.
 struct ReadBack {
-    left_inbox: HashSet<String>,
-    busy: Option<bool>,
+    at: u64,
+    left_inbox: Vec<String>,
+    busy: bool,
     /// Newest first.
-    messages: Option<Vec<Value>>,
+    messages: Vec<Value>,
     asks: Option<Vec<(String, String, Listed)>>,
 }
 
@@ -753,7 +771,7 @@ fn withdrawal(id: &str, ask: &Ask) -> SessionEvent {
 /// An id in OpenCode's ascending format: the low 48 bits of `ms * 0x1000 + counter`.
 fn message_id() -> String {
     static LAST: StdMutex<u64> = StdMutex::new(0);
-    let now = crate::opencode::runtime::now_ms().wrapping_mul(0x1000);
+    let now = now_ms().wrapping_mul(0x1000);
     let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
     *last = now.max(*last + 1);
     let suffix = uuid::Uuid::new_v4().simple().to_string();
@@ -860,6 +878,7 @@ impl OpenCodeDriver {
         }
 
         let (posts, queued) = mpsc::unbounded_channel();
+        let spawned = now_ms();
         let core = Arc::new(StdMutex::new(Core {
             root: session_id.clone(),
             family: HashSet::from([session_id.clone()]),
@@ -868,12 +887,9 @@ impl OpenCodeDriver {
             xlate: Translator::default(),
             tx: events.clone(),
             posts,
-            since: crate::opencode::runtime::now_ms(),
-            last_read: None,
-            ends_seen: HashSet::new(),
-            read_back_end: None,
-            parked_left_to_end: false,
-            closed_asks: HashSet::new(),
+            since: spawned,
+            read_back_at: 0,
+            settled_at: spawned,
         }));
         if let (true, Some(model)) = (resumed, &model) {
             lock(&core).post(Post::Model {
@@ -1050,6 +1066,11 @@ async fn send_post(
             .await
             .and_then(reqwest::Response::error_for_status)
     };
+    let answer_failed = |id: &str, e: &reqwest::Error| {
+        if e.status() != Some(reqwest::StatusCode::NOT_FOUND) {
+            with_core(&|c| c.reopen_asks(|ask, _| ask == id));
+        }
+    };
     let is_compact = matches!(post, Post::Compact { .. });
     match post {
         Post::Prompt { id, body } | Post::Compact { id, body } => {
@@ -1092,7 +1113,10 @@ async fn send_post(
                         with_core(&|c| c.stop_missed());
                     }
                 }
-                Err(e) => tracing::warn!("opencode interrupt of {target} failed: {e}"),
+                Err(e) => {
+                    tracing::warn!("opencode interrupt of {target} failed: {e}");
+                    with_core(&|c| c.reopen_asks(|_, ask| ask.owner == target));
+                }
             }
         }
         Post::CancelInbox { id } => {
@@ -1125,18 +1149,21 @@ async fn send_post(
             let path = format!("/session/{owner}/permission/{id}/reply");
             if let Err(e) = sent(post_json(path, json!({ "decision": decision }))).await {
                 tracing::warn!("opencode permission reply {id} failed: {e}");
+                answer_failed(&id, &e);
             }
         }
         Post::FormReply { owner, id, answer } => {
             let path = format!("/session/{owner}/form/{id}/reply");
             if let Err(e) = sent(post_json(path, json!({ "answer": answer }))).await {
                 tracing::warn!("opencode form reply {id} failed: {e}");
+                answer_failed(&id, &e);
             }
         }
         Post::FormCancel { owner, id } => {
             let path = format!("/session/{owner}/form/{id}");
             if let Err(e) = sent(server.request(reqwest::Method::DELETE, &path)).await {
                 tracing::warn!("opencode form cancel {id} failed: {e}");
+                answer_failed(&id, &e);
             }
         }
     }
@@ -1156,7 +1183,9 @@ fn spawn_filter(
         loop {
             match sse.recv().await {
                 Ok(ev) if ev.kind != "server.connected" => {
-                    lock(&core).take(&ev, older > 0);
+                    let mut core = lock(&core);
+                    core.clock_reads(now_ms());
+                    core.take(&ev, older > 0);
                     older = older.saturating_sub(1);
                 }
                 // OpenCode starts every event stream with it, so one here follows a gap.
@@ -1170,9 +1199,14 @@ fn spawn_filter(
                             core.turn.admitted.clone(),
                         )
                     };
-                    let seen = read_back(&reader, &root, &family, admitted).await;
-                    lock(&core).resync(seen);
                     older = queued;
+                    match read_back(&reader, &root, &family, &admitted).await {
+                        Some(seen) => lock(&core).resync(seen),
+                        None => {
+                            tracing::warn!("opencode session {root} could not be read back");
+                            older = 0;
+                        }
+                    }
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             }
@@ -1193,75 +1227,135 @@ fn spawn_filter(
     })
 }
 
+// WHY: OpenCode offers no snapshot, but what two reads in a row agree on held at the moment between them.
 async fn read_back(
     server: &OpenCodeServer,
     root: &str,
     family: &HashSet<String>,
-    admitted: HashSet<String>,
-) -> ReadBack {
-    let get = async |path: String| {
-        let response = server
-            .request(reqwest::Method::GET, &path)
-            .timeout(RESYNC_WAIT)
-            .send()
-            .await
-            .ok()?
-            .error_for_status()
-            .ok()?;
-        response.json::<Value>().await.ok()
-    };
-    let data = |v: Option<Value>| -> Option<Vec<Value>> {
-        v?.get("data").and_then(Value::as_array).cloned()
-    };
-    // WHY: in this order, each after the last has answered: a message gone from the inbox is then among the
-    // messages, and so is the whole reply of a run found over.
-    let inbox = data(get(format!("/session/{root}/inbox")).await);
-    let active = get("/session/active".to_string()).await;
-    let messages = get(format!(
-        "/session/{root}/message?limit={RESYNC_MESSAGES}&order=desc"
-    ))
-    .await;
-    let left_inbox = inbox.map_or_else(HashSet::new, |held| {
-        let held: HashSet<&str> = held.iter().map(stored_id).collect();
-        admitted
-            .into_iter()
-            .filter(|id| !held.contains(id.as_str()))
-            .collect()
-    });
-    let busy = active
-        .as_ref()
-        .and_then(|a| a.get("data"))
-        .map(|all| all.get(root).is_some());
-    let mut asks = Some(Vec::new());
-    for member in family {
-        let (permissions, forms) = tokio::join!(
-            get(format!("/session/{member}/permission")),
-            get(format!("/session/{member}/form")),
-        );
-        match (data(permissions), data(forms), asks.as_mut()) {
-            (Some(permissions), Some(forms), Some(listed)) => {
-                let id = |v: &Value| {
-                    v.get("id")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string()
-                };
-                for p in permissions {
-                    listed.push((id(&p), member.clone(), Listed::Permission(p)));
-                }
-                for f in forms {
-                    listed.push((id(&f), member.clone(), Listed::Form(f)));
-                }
-            }
-            _ => asks = None,
+    admitted: &HashSet<String>,
+) -> Option<ReadBack> {
+    let deadline = tokio::time::Instant::now() + RESYNC_WAIT;
+    let mut last: Option<(u64, Held)> = None;
+    let mut agreed = false;
+    for attempt in 0..READ_BACK_TRIES {
+        tokio::time::sleep(READ_BACK_PAUSE * attempt).await;
+        // WHY: an event made in this same millisecond may miss the read.
+        let at = now_ms().saturating_sub(1);
+        let read = tokio::time::timeout_at(deadline, Held::read(server, root)).await;
+        let Ok(Some(held)) = read else {
+            continue;
+        };
+        agreed = last
+            .as_ref()
+            .is_some_and(|(_, before)| before.shape() == held.shape());
+        last = Some((at, held));
+        if agreed {
+            break;
         }
     }
-    ReadBack {
-        left_inbox,
-        busy,
-        messages: data(messages),
-        asks,
+    let (at, held) = last?;
+    let asks = list_asks(server, family).await;
+    Some(held.into_read_back(at, agreed, admitted, asks))
+}
+
+struct Held {
+    inbox: Vec<Value>,
+    busy: bool,
+    messages: Vec<Value>,
+}
+
+impl Held {
+    async fn read(server: &OpenCodeServer, root: &str) -> Option<Self> {
+        let messages = format!("/session/{root}/message?limit={RESYNC_MESSAGES}&order=desc");
+        Some(Self {
+            inbox: list(server, &format!("/session/{root}/inbox")).await?,
+            busy: {
+                let active: Value = get(server, "/session/active").await?.json().await.ok()?;
+                active.get("data")?.get(root).is_some()
+            },
+            messages: list(server, &messages).await?,
+        })
     }
+
+    // WHY: a message's text may grow between two reads; its events add only what isn't shown.
+    fn shape(&self) -> (Vec<&str>, bool, Vec<&str>) {
+        (
+            self.inbox.iter().map(stored_id).collect(),
+            self.busy,
+            self.messages.iter().map(stored_id).collect(),
+        )
+    }
+
+    fn into_read_back(
+        self,
+        at: u64,
+        agreed: bool,
+        admitted: &HashSet<String>,
+        asks: Option<Vec<(String, String, Listed)>>,
+    ) -> ReadBack {
+        let kept: HashSet<&str> = self
+            .inbox
+            .iter()
+            .chain(&self.messages)
+            .map(stored_id)
+            .collect();
+        let left_inbox = admitted
+            .iter()
+            .filter(|id| !kept.contains(id.as_str()))
+            .cloned()
+            .collect();
+        // WHY: a lone read lists its messages last, so one made since shows a run its `active` may miss.
+        let newest = newest_of_a_run(&self.messages)
+            .and_then(stored_at)
+            .filter(|made_at| !agreed && *made_at > at);
+        ReadBack {
+            at: newest.unwrap_or(at),
+            left_inbox,
+            busy: self.busy || newest.is_some(),
+            messages: self.messages,
+            asks,
+        }
+    }
+}
+
+async fn get(server: &OpenCodeServer, path: &str) -> Option<reqwest::Response> {
+    server
+        .request(reqwest::Method::GET, path)
+        .timeout(RESYNC_WAIT)
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()
+}
+
+async fn list(server: &OpenCodeServer, path: &str) -> Option<Vec<Value>> {
+    let listed: Value = get(server, path).await?.json().await.ok()?;
+    listed.get("data")?.as_array().cloned()
+}
+
+async fn list_asks(
+    server: &OpenCodeServer,
+    family: &HashSet<String>,
+) -> Option<Vec<(String, String, Listed)>> {
+    let mut asks = Vec::new();
+    for member in family {
+        let (permissions, forms) = (
+            format!("/session/{member}/permission"),
+            format!("/session/{member}/form"),
+        );
+        let (permissions, forms) = tokio::join!(list(server, &permissions), list(server, &forms));
+        let listed = |ask: Value, kind: fn(Value) -> Listed| {
+            (stored_id(&ask).to_string(), member.clone(), kind(ask))
+        };
+        asks.extend(
+            permissions?
+                .into_iter()
+                .map(|p| listed(p, Listed::Permission)),
+        );
+        asks.extend(forms?.into_iter().map(|f| listed(f, Listed::Form)));
+    }
+    Some(asks)
 }
 
 impl AgentDriver for OpenCodeDriver {
@@ -1361,7 +1455,7 @@ impl AgentDriver for OpenCodeDriver {
         _message: Option<&str>,
     ) -> CoreResult<()> {
         let mut core = lock(&self.core);
-        let owner = match core.take_ask(request_id, allow, None) {
+        let owner = match core.answer(request_id, allow, None) {
             Some(ask) => ask.owner,
             None => core.root.clone(),
         };
@@ -1371,10 +1465,11 @@ impl AgentDriver for OpenCodeDriver {
 
     fn answer_question(&self, request_id: &str, answers: QuestionAnswers) -> CoreResult<()> {
         let mut core = lock(&self.core);
-        let (owner, fields) = match core.take_ask(request_id, true, None) {
+        let (owner, fields) = match core.answer(request_id, true, None) {
             Some(Ask {
                 owner,
                 kind: AskKind::Form(fields),
+                ..
             }) => (owner, fields),
             Some(Ask { owner, .. }) => (owner, Vec::new()),
             None => (core.root.clone(), Vec::new()),
@@ -1385,7 +1480,8 @@ impl AgentDriver for OpenCodeDriver {
 
     fn reply_as(&self, request_id: &str, reply: AskReply, by: ClientRef) -> CoreResult<AskTaken> {
         let mut core = lock(&self.core);
-        let form = match core.asks.get(request_id).map(|ask| &ask.kind) {
+        let open = core.asks.get(request_id).filter(|ask| !ask.answered);
+        let form = match open.map(|ask| &ask.kind) {
             None => return Ok(AskTaken::NotPending),
             Some(kind) => matches!(kind, AskKind::Form(_)),
         };
@@ -1396,7 +1492,7 @@ impl AgentDriver for OpenCodeDriver {
             AskReply::Permission { allow, .. } => *allow,
             AskReply::Answers(_) => true,
         };
-        let Some(Ask { owner, kind }) = core.take_ask(request_id, allow, Some(by)) else {
+        let Some(Ask { owner, kind, .. }) = core.answer(request_id, allow, Some(by)) else {
             return Ok(AskTaken::NotPending);
         };
         match (reply, kind) {
@@ -1409,7 +1505,7 @@ impl AgentDriver for OpenCodeDriver {
     }
 
     fn pending_requests(&self) -> Option<Vec<String>> {
-        Some(lock(&self.core).asks.keys().cloned().collect())
+        Some(lock(&self.core).open_asks())
     }
 
     fn interrupt(&self) -> CoreResult<()> {

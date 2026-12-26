@@ -26,10 +26,6 @@ impl OcEvent {
             .and_then(Value::as_str)
     }
 
-    pub fn idle_message_id(&self) -> String {
-        self.id.replacen("evt_", "msg_", 1)
-    }
-
     pub fn str(&self, key: &str) -> &str {
         self.data
             .get(key)
@@ -79,10 +75,10 @@ impl Outcome {
     }
 
     /// The `outcome` of a stored `idle` message.
-    pub fn of_idle(outcome: &str) -> Self {
-        match outcome {
-            "failed" => Self::Failed,
-            "interrupted" => Self::Interrupted,
+    pub fn of_idle(message: &Value) -> Self {
+        match message.get("outcome").and_then(Value::as_str) {
+            Some("failed") => Self::Failed,
+            Some("interrupted") => Self::Interrupted,
             _ => Self::Succeeded,
         }
     }
@@ -222,12 +218,7 @@ impl Translator {
             .get("id")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let mut out = self.agent(
-            message
-                .get("agent")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-        );
+        let mut out = Vec::new();
         let (mut texts, mut thoughts) = (0, 0);
         for item in message
             .get("content")
@@ -271,6 +262,15 @@ impl Translator {
             }
         }
         out
+    }
+
+    pub fn stored_agent(&mut self, message: &Value) -> Vec<SessionEvent> {
+        self.agent(
+            message
+                .get("agent")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        )
     }
 
     pub fn ended_as(&self, status: &str) -> SessionEvent {
