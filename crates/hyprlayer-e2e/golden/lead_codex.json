@@ -418,6 +418,29 @@
     {
       "guards": [
         {
+          "evidence": {
+            "back": "deny: in the checkout, use a full path of your own",
+            "chmod": "deny: the folder isn't there yet, use the full path",
+            "findDelete": "deny: the folder isn't there yet, use the full path",
+            "fullPath": "allow",
+            "fullPathRefusedToo": "deny: in the clone",
+            "intoAnothers": "deny: in the checkout, use a full path of your own",
+            "nextLine": "deny: the folder isn't there yet, use the full path",
+            "noCd": "deny: in the checkout, use a full path of your own",
+            "ownWorktree": "deny: the folder isn't there yet, use the full path",
+            "redirect": "deny: the folder isn't there yet, use the full path",
+            "subshell": "deny: the folder isn't there yet, use the full path",
+            "unresolved": "deny: in an unknown folder, use a full path of your own"
+          },
+          "guard": "a refused relative write names the folder it was judged in, or a `cd` into a folder that isn't there yet, and advises a full path only when that would pass",
+          "ok": true
+        }
+      ],
+      "step": "a claude Lead writes by relative paths from the checkout"
+    },
+    {
+      "guards": [
+        {
           "evidence": true,
           "guard": "the guard never runs a git the Lead could have written outside its own folders, so a fetch into shared branches is refused",
           "ok": true

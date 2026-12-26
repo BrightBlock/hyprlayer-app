@@ -932,8 +932,8 @@ const PATCH_HEADERS: [&str; 4] = [
 ];
 /// Under claude's 5 s hook timeout.
 const SCOPE_BUDGET: Duration = Duration::from_secs(3);
-// WHY: codex's hook has no 5 s timeout, and a slow host misses 3 s.
-const CODEX_SCOPE_BUDGET: Duration = Duration::from_secs(10);
+// WHY: a slow host misses 3 s, and codex blocks the call without a reason once its hook takes 5 s.
+const CODEX_SCOPE_BUDGET: Duration = Duration::from_secs(4);
 const UNREADABLE: &str = "The Lead's guard could not read this tool call, so it is refused.";
 /// Stands for what a word's expansion can't know; a bash string never holds a NUL.
 const UNKNOWN: char = '\0';
@@ -941,8 +941,9 @@ const UNKNOWN: char = '\0';
 const WILD: char = '\u{1}';
 // WHY: `find` runs its command on any path under the one before this mark.
 const BELOW: char = '\u{2}';
-const IN_A_GUESS: &str = "in a folder the guard can't tell: name the full path, or `cd` to the \
-folder's full path first";
+// WHY: from the hook's start, whose own 5 s timeout would block the call without a reason.
+#[cfg(unix)]
+const LINK_BUDGET: Duration = Duration::from_secs(4);
 
 /// `hyprlayer-server lead-guard <checkout> [--codex]`: the Lead's PreToolUse hook on claude, or on
 /// codex with `--codex`. The Lead writes only in the workstream worktrees it owns and its scratch
@@ -952,11 +953,12 @@ folder's full path first";
 /// commands, redirects, substitutions and paths through symlinks. Code run by an interpreter
 /// (`python -c`, `node -e`, `perl -e`) is not read, so the Lead's prompt rules that out.
 pub async fn run_lead_guard(checkout: &str, codex: bool) -> i32 {
+    let started = std::time::Instant::now();
     let env = |name: &str| std::env::var(name).ok();
     let checkout = Path::new(checkout);
     let raw = read_stdin().unwrap_or_default();
     // A call the strictest scope lets pass needs no round trip to the server.
-    let reason = match Guard::new(checkout, None, false, &env).refusal(&raw, codex) {
+    let reason = match Guard::new(checkout, None, started, false, &env).refusal(&raw, codex) {
         None => None,
         Some(_) => {
             let budget = match codex {
@@ -967,7 +969,7 @@ pub async fn run_lead_guard(checkout: &str, codex: bool) -> i32 {
                 .await
                 .ok()
                 .flatten();
-            Guard::new(checkout, scope.as_ref(), true, &env).refusal(&raw, codex)
+            Guard::new(checkout, scope.as_ref(), started, true, &env).refusal(&raw, codex)
         }
     };
     let answer = match reason {
@@ -1012,6 +1014,8 @@ struct Guard<'a> {
     checkout: PathBuf,
     /// `None` before the scope is known, when every path counts as shared.
     roots: Option<Roots>,
+    #[cfg_attr(windows, allow(dead_code))]
+    started: std::time::Instant,
     asked: bool,
     /// Folders where a write may name a file the guard can't know: scratch and the temp dirs.
     temp: Vec<PathBuf>,
@@ -1033,6 +1037,7 @@ struct Guard<'a> {
 struct LinkSearch {
     pending: Option<Vec<PathBuf>>,
     linked: std::collections::HashSet<(u64, u64)>,
+    out_of_time: bool,
 }
 
 struct OwnGit {
@@ -1069,7 +1074,13 @@ impl OwnGit {
 }
 
 impl<'a> Guard<'a> {
-    fn new(checkout: &Path, scope: Option<&LeadWriteScope>, asked: bool, env: &'a Env) -> Self {
+    fn new(
+        checkout: &Path,
+        scope: Option<&LeadWriteScope>,
+        started: std::time::Instant,
+        asked: bool,
+        env: &'a Env,
+    ) -> Self {
         let checkout = resolve(checkout);
         let known = |paths: Vec<PathBuf>| -> Vec<PathBuf> {
             paths
@@ -1132,6 +1143,7 @@ impl<'a> Guard<'a> {
             temp,
             scratch,
             personal,
+            started,
             asked,
             own_gits: Default::default(),
             planted_git: Default::default(),
@@ -2195,11 +2207,28 @@ treated every folder as the main checkout."
             Some(_) => "",
         };
         refused.map(|what| {
+            let slow = match self.links_out_of_time() {
+                true => {
+                    " The file has another hard link, and the guard ran out of time checking that \
+it isn't in a folder that isn't yours: remove or replace the whole folder it's in, or work on a copy."
+                }
+                false => "",
+            };
             format!(
                 "The Lead writes only in the workstream worktrees it owns and its scratch folder \
-(`$HYPRLAYER_LEAD_SCRATCH`). Refused {what}.{unscoped}"
+(`$HYPRLAYER_LEAD_SCRATCH`). Refused {what}.{unscoped}{slow}"
             )
         })
+    }
+
+    #[cfg(unix)]
+    fn links_out_of_time(&self) -> bool {
+        self.links.borrow().out_of_time
+    }
+
+    #[cfg(windows)]
+    fn links_out_of_time(&self) -> bool {
+        false
     }
 
     #[cfg(unix)]
@@ -2233,13 +2262,22 @@ treated every folder as the main checkout."
         use std::os::unix::fs::MetadataExt;
 
         let mut search = self.links.borrow_mut();
-        let LinkSearch { pending, linked } = &mut *search;
+        let LinkSearch {
+            pending,
+            linked,
+            out_of_time,
+        } = &mut *search;
         let pending = pending.get_or_insert_with(|| roots.shared.clone());
-        while !linked.contains(&file) {
+        while !*out_of_time && !linked.contains(&file) {
             let Some(folder) = pending.pop() else {
                 return false;
             };
             for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                // WHY: one folder can hold a million files itself.
+                if self.started.elapsed() > LINK_BUDGET {
+                    *out_of_time = true;
+                    return true;
+                }
                 match entry.metadata() {
                     Ok(meta) if meta.is_dir() => pending.push(entry.path()),
                     Ok(meta) if meta.nlink() > 1 => {
@@ -2292,6 +2330,8 @@ struct Walk<'g> {
     vars: HashMap<String, String>,
     linked: std::rc::Rc<std::cell::Cell<bool>>,
     guessed: bool,
+    // WHY: a `cd` to a folder that isn't there leaves the walk where it was, and a reason says so.
+    missing: Option<PathBuf>,
 }
 
 impl<'g> Walk<'g> {
@@ -2304,6 +2344,7 @@ impl<'g> Walk<'g> {
             vars: HashMap::new(),
             linked: Default::default(),
             guessed: false,
+            missing: None,
         }
     }
 
@@ -2342,13 +2383,12 @@ impl<'g> Walk<'g> {
             .find(|target| self.guard.write_refused(&self.at, &self.expand(target)))
         {
             let path = self.expand(target);
-            return Some(match (path.contains(UNKNOWN), self.guesses(&path)) {
-                (true, _) => format!(
+            return Some(match path.contains(UNKNOWN) {
+                true => format!(
                     "a shell redirect to `{}`, which the guard cannot resolve,",
                     target.text
                 ),
-                (_, true) => format!("a shell redirect {IN_A_GUESS}"),
-                _ => "a shell redirect".into(),
+                false => format!("a shell redirect{}", self.whereabouts(&path)),
             });
         }
         if let Some(refused) = simple
@@ -2419,6 +2459,7 @@ impl<'g> Walk<'g> {
                 None
             }
             "popd" if builtin => {
+                self.missing = None;
                 if let Some(to) = self.pushed.pop() {
                     self.previous = Some(std::mem::replace(&mut self.at, to));
                 }
@@ -2468,8 +2509,7 @@ impl<'g> Walk<'g> {
                     "`{program}` on a path the guard can't read: write the path out, starting with \
 `$HYPRLAYER_LEAD_SCRATCH` or your worktree's full path"
                 ),
-                (_, true) if self.guesses(top) => format!("`{program}` {IN_A_GUESS}"),
-                (_, true) => format!("`{program}`"),
+                (_, true) => format!("`{program}`{}", self.whereabouts(target)),
                 _ => format!(
                     "`{program}` on `{}`, which holds folders that aren't yours (the main checkout, \
 another agent's worktree or the user's own files): name only your own folder in it",
@@ -2481,6 +2521,30 @@ another agent's worktree or the user's own files): name only your own folder in 
 
     fn guesses(&self, target: &str) -> bool {
         self.guessed && !Path::new(target).has_root()
+    }
+
+    // WHY: a full path the guard would refuse too is no way out, so no reason advises one.
+    fn whereabouts(&self, target: &str) -> String {
+        if Path::new(target).has_root() {
+            return String::new();
+        }
+        let passes = |folder: &Path| !self.guard.change_refused(folder, target, false);
+        let real = resolve(&self.at);
+        let at = match self.guessed {
+            true => "in a folder the guard can't be sure of".to_string(),
+            false => format!("in `{}`", real.display()),
+        };
+        if self.missing.as_deref().is_some_and(passes) {
+            return format!(
+                " {at}, because the `cd` before it goes to a folder that isn't there yet: use the full path"
+            );
+        }
+        let elsewhere = (self.guessed || self.guard.place(&real) != Place::Owned)
+            && self.guard.scratch.iter().any(|scratch| passes(scratch));
+        match elsewhere {
+            true => format!(" {at}: to write in a folder of your own, use its full path"),
+            false => format!(" {at}"),
+        }
     }
 
     fn find_refused(&self, args: &[String]) -> Option<String> {
@@ -2646,6 +2710,10 @@ another agent's worktree or the user's own files): name only your own folder in 
         // An unknown directory may be the checkout.
         let resolved = dir.is_none_or(|dir| under_one(&self.at, dir).is_some());
         self.guessed = !resolved || self.guesses(dir.map_or("/", String::as_str));
+        let from = self.missing.take();
+        self.missing = (dir.filter(|dir| *dir != "-"))
+            .and_then(|dir| under_one(from.as_deref().unwrap_or(&self.at), dir))
+            .filter(|path| !path.is_dir());
         let to = match dir.map(String::as_str) {
             Some("-") => Some(
                 self.previous
