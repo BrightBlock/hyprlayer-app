@@ -10,6 +10,9 @@ use tokio::sync::{broadcast, mpsc};
 use crate::AgentControlEndpoint;
 use crate::agent::{AgentDriver, Harness};
 use crate::agents;
+use crate::antigravity::{
+    AgyDriver, AgyGuardPolicy, SpawnConfig as AgySpawnConfig, guard as agy_guard,
+};
 use crate::capability::{LaunchPolicy, launch_policy};
 use crate::claude::{
     ClaudeDriver, ExitOutcome, PermissionMode, SessionEvent, SessionState, SpawnConfig, memory,
@@ -827,11 +830,24 @@ impl SessionService<'_> {
             Some(mode) => mode,
             None => pipeline::policy_for(self.require_row(session_id).await?.stage).permission_mode,
         };
-        driver.set_permission_mode(mode)?;
+        let prev_mode = self
+            .runtime
+            .session_registry
+            .permission_mode(session_id)
+            .await;
         self.runtime
             .session_registry
             .set_permission_mode(session_id, mode)
             .await;
+        if let Err(err) = driver.set_permission_mode(mode) {
+            if let Some(prev) = prev_mode {
+                self.runtime
+                    .session_registry
+                    .set_permission_mode(session_id, prev)
+                    .await;
+            }
+            return Err(err);
+        }
         Ok(())
     }
 
@@ -2756,10 +2772,161 @@ impl SessionService<'_> {
                 let driver: Arc<dyn AgentDriver> = Arc::new(driver);
                 Ok((driver, rx, Some(permission_mode)))
             }
-            Harness::Antigravity => Err(CoreError::OutputParse {
-                program: "antigravity".into(),
-                detail: "Antigravity ACP driver is not implemented yet".into(),
-            }),
+            Harness::Antigravity => {
+                let bin = self
+                    .runtime
+                    .binaries
+                    .require(BinaryKind::Antigravity)
+                    .await?;
+                let mut add_dirs = self.thoughts_add_dirs(project_path).await?;
+                let thoughts_roots = add_dirs.clone();
+                let LaunchPolicy::Antigravity {
+                    permission_mode,
+                    posture,
+                    review_notes,
+                } = policy
+                else {
+                    unreachable!("antigravity harness yields an antigravity launch policy")
+                };
+
+                let mut guard_policy = AgyGuardPolicy {
+                    stage_guard: posture.stage_guard,
+                    dont_ask: posture.dont_ask,
+                    report_only: *report_only,
+                    thoughts_roots,
+                    protected_roots: Vec::new(),
+                };
+                let plugin_dir = endpoint.and_then(|e| e.plugin_dir.as_deref());
+                let launch_dir = if posture.needs_hook() {
+                    let ctl_endpoint =
+                        self.runtime
+                            .agent_control_endpoint
+                            .as_ref()
+                            .ok_or_else(|| CoreError::OutputParse {
+                                program: "antigravity".into(),
+                                detail:
+                                    "Antigravity stage guard requires the hyprlayer-server binary"
+                                        .into(),
+                            })?;
+                    let dir = self.runtime.pty_agents.chat_launch_dir();
+                    guard_policy.protected_roots.push(dir.clone());
+                    match agy_guard::write_stage_guard_dir(
+                        &dir,
+                        &ctl_endpoint.ctl,
+                        &guard_policy,
+                        plugin_dir,
+                    ) {
+                        Ok(agy_dir) => {
+                            add_dirs.push(agy_dir);
+                            Some(dir)
+                        }
+                        Err(e) => {
+                            let _ = std::fs::remove_dir_all(&dir);
+                            return Err(e);
+                        }
+                    }
+                } else if let Some(plugin_dir) = plugin_dir {
+                    let dir = self.runtime.pty_agents.chat_launch_dir();
+                    match agy_guard::write_plugin_dir(&dir, plugin_dir) {
+                        Ok(agy_dir) => {
+                            add_dirs.push(agy_dir);
+                            Some(dir)
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                "antigravity session {} launches without plugin dir: {e}",
+                                session.id
+                            );
+                            let _ = std::fs::remove_dir_all(&dir);
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+
+                let mcp_servers = endpoint
+                    .map(|endpoint| {
+                        vec![inject::antigravity_acp_mcp_server(
+                            &endpoint.ctl,
+                            &identity_env,
+                        )]
+                    })
+                    .unwrap_or_default();
+
+                let mut env = self.runtime.child_env().await;
+                env.extend(identity_env);
+
+                let resume_session = resume
+                    .then(|| session.provider_session_id.clone())
+                    .flatten();
+                if resume && resume_session.is_none() {
+                    tracing::warn!(
+                        "antigravity session {} has no recorded conversation id; starting a new one",
+                        session.id
+                    );
+                }
+                let prior_thread_tokens = if resume {
+                    let (db, sid) = (self.runtime.db.clone(), session.id.clone());
+                    blocking(move || db.session_last_thread_tokens(&sid))
+                        .await
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+
+                let on_title: Arc<dyn Fn(String) + Send + Sync> = {
+                    let db = self.runtime.db.clone();
+                    let events = self.runtime.events.clone();
+                    let session_id = session.id.clone();
+                    let workstream_id = session.workstream_id.clone();
+                    Arc::new(move |title: String| {
+                        let db = db.clone();
+                        let events = events.clone();
+                        let session_id = session_id.clone();
+                        let workstream_id = workstream_id.clone();
+                        tokio::spawn(async move {
+                            let written = blocking(move || {
+                                if !db.set_session_title_if_unset(&session_id, &title)? {
+                                    return Ok(None);
+                                }
+                                db.get_session(&session_id)
+                            })
+                            .await;
+                            if let Ok(Some(session)) = written {
+                                let _ = events.send(RuntimeEvent::SessionLifecycle {
+                                    session_id: session.id,
+                                    workstream_id,
+                                    state: session.state,
+                                });
+                            }
+                        });
+                    })
+                };
+
+                let (driver, rx) = AgyDriver::spawn(AgySpawnConfig {
+                    agy_bin: bin,
+                    cwd: PathBuf::from(&session.cwd),
+                    stage: session.stage,
+                    permission_mode,
+                    posture,
+                    policy: guard_policy,
+                    prior_thread_tokens,
+                    add_dirs,
+                    mcp_servers,
+                    resume: resume_session,
+                    model,
+                    effort,
+                    append_system_prompt: review_notes
+                        .then(|| pipeline::review_notes_instruction(&session.workstream_id)),
+                    env,
+                    launch_dir,
+                    on_title: Some(on_title),
+                })
+                .await?;
+                let driver: Arc<dyn AgentDriver> = Arc::new(driver);
+                Ok((driver, rx, Some(permission_mode)))
+            }
         }
     }
 

@@ -5,6 +5,10 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::Duration;
 
+use hyprlayer_core::antigravity::guard::{
+    AgyGuardPolicy, AgyStageGuard, GuardVerdict, command_base_name, denied_command,
+    evaluate_non_shell_tool,
+};
 use hyprlayer_core::lead::LEAD_SCRATCH_ENV;
 use hyprlayer_core::process::Exec;
 use hyprlayer_core::runtime::agent_control::truncate_last_reply;
@@ -1014,6 +1018,244 @@ pub async fn run_lead_guard(checkout: &str, codex: bool) -> i32 {
     };
     let _ = writeln!(std::io::stdout(), "{answer}");
     0
+}
+
+const STAGE_GUARD_SHELL_DEPTH: usize = 8;
+
+pub fn run_stage_guard(policy_path: &Path) -> i32 {
+    let policy: AgyGuardPolicy = match std::fs::read_to_string(policy_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+    {
+        Some(policy) => policy,
+        None => {
+            return emit_stage_guard_verdict(&GuardVerdict::Deny(
+                "Stage guard policy could not be read".into(),
+            ));
+        }
+    };
+    let payload: Value = match read_stdin().and_then(|raw| serde_json::from_slice(&raw).ok()) {
+        Some(payload) => payload,
+        None => {
+            return emit_stage_guard_verdict(&GuardVerdict::Deny(
+                "Stage guard could not read the hook payload".into(),
+            ));
+        }
+    };
+    let Some(tool_name) = payload
+        .pointer("/toolCall/name")
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+    else {
+        return emit_stage_guard_verdict(&GuardVerdict::Deny(
+            "Stage guard payload is missing toolCall.name".into(),
+        ));
+    };
+    let args = payload.pointer("/toolCall/args");
+    let cwd = payload
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+
+    let verdict = if tool_name == "run_command" {
+        match args
+            .and_then(|a| a.get("CommandLine").or_else(|| a.get("command")))
+            .and_then(Value::as_str)
+        {
+            Some(command) => stage_guard_command(&policy, command),
+            None => GuardVerdict::Deny("Stage guard could not read the shell command".into()),
+        }
+    } else {
+        evaluate_non_shell_tool(&policy, tool_name, args, &cwd)
+    };
+    emit_stage_guard_verdict(&verdict)
+}
+
+fn emit_stage_guard_verdict(verdict: &GuardVerdict) -> i32 {
+    let response = match verdict {
+        GuardVerdict::Allow => serde_json::json!({ "decision": "allow" }),
+        GuardVerdict::Deny(reason) => {
+            serde_json::json!({ "decision": "deny", "reason": reason })
+        }
+        GuardVerdict::ForceAsk(reason) => {
+            serde_json::json!({ "decision": "force_ask", "reason": reason })
+        }
+    };
+    let _ = writeln!(std::io::stdout(), "{response}");
+    0
+}
+
+fn stage_guard_command(policy: &AgyGuardPolicy, command: &str) -> GuardVerdict {
+    if policy.stage_guard != AgyStageGuard::None {
+        if let Some(reason) = stage_guard_raw_shell(policy, command, 0) {
+            return GuardVerdict::Deny(reason);
+        }
+        let reason = match policy.stage_guard {
+            AgyStageGuard::Validate => {
+                "Validate requires confirmation before running shell commands"
+            }
+            AgyStageGuard::Commit => "Commit requires confirmation before running shell commands",
+            AgyStageGuard::None => unreachable!(),
+        };
+        return GuardVerdict::ForceAsk(reason.into());
+    }
+    if policy.dont_ask {
+        return GuardVerdict::ForceAsk(
+            "dontAsk mode delegates permission evaluation to the driver".into(),
+        );
+    }
+    GuardVerdict::Allow
+}
+
+fn stage_guard_raw_shell(policy: &AgyGuardPolicy, command: &str, depth: usize) -> Option<String> {
+    if depth > STAGE_GUARD_SHELL_DEPTH {
+        return None;
+    }
+    if let Some(reason) = stage_guard_script(policy, &shell::parse(command), depth) {
+        return Some(reason);
+    }
+    if let Ok(steps) = powershell::read(command) {
+        for step in steps {
+            if let Step::Native(words) = step
+                && let Some(reason) = stage_guard_words(policy, &words, false, depth + 1)
+            {
+                return Some(reason);
+            }
+        }
+    }
+    None
+}
+
+fn stage_guard_script(policy: &AgyGuardPolicy, script: &Script, depth: usize) -> Option<String> {
+    if depth > STAGE_GUARD_SHELL_DEPTH {
+        return None;
+    }
+    let fed: Vec<usize> = script
+        .0
+        .iter()
+        .filter(|item| reads_script_from_stdin(&item.command))
+        .map(|item| item.pipeline)
+        .collect();
+    script.0.iter().find_map(|item| match &item.command {
+        Command::Subshell(inner) => stage_guard_script(policy, inner, depth + 1),
+        Command::Simple(simple) => {
+            stage_guard_simple(policy, simple, fed.contains(&item.pipeline), depth)
+        }
+    })
+}
+
+fn stage_guard_simple(
+    policy: &AgyGuardPolicy,
+    simple: &Simple,
+    fed: bool,
+    depth: usize,
+) -> Option<String> {
+    let all = simple
+        .words
+        .iter()
+        .chain(&simple.writes)
+        .chain(&simple.stdin)
+        .chain(&simple.other);
+    if let Some(reason) = all
+        .flat_map(Word::subs)
+        .find_map(|sub| stage_guard_script(policy, sub, depth + 1))
+    {
+        return Some(reason);
+    }
+    if fed
+        && let Some(reason) = simple
+            .stdin
+            .iter()
+            .find_map(|body| stage_guard_raw_shell(policy, &stage_word_text(body), depth + 1))
+    {
+        return Some(reason);
+    }
+    let words: Vec<String> = simple.words.iter().map(stage_word_text).collect();
+    if let Some(reason) = stage_guard_words(policy, &words, fed, depth) {
+        return Some(reason);
+    }
+    None
+}
+
+fn stage_guard_words(
+    policy: &AgyGuardPolicy,
+    words: &[String],
+    fed: bool,
+    depth: usize,
+) -> Option<String> {
+    if depth > STAGE_GUARD_SHELL_DEPTH {
+        return None;
+    }
+    let start = program_start(words);
+    if let Some(env_pos) = words[..start]
+        .iter()
+        .rposition(|word| prefix_name(word) == Some("env"))
+    {
+        let (_, options) = env_options(&words[env_pos + 1..]);
+        if let Some((_, split)) = options.iter().rfind(|(flag, _)| *flag == 'S')
+            && let Some(reason) = stage_guard_raw_shell(policy, split, depth + 1)
+        {
+            return Some(reason);
+        }
+    }
+    let (program, rest) = words.get(start..)?.split_first()?;
+    let refs: Vec<&str> = rest.iter().map(String::as_str).collect();
+    if let Some(reason) = denied_command(policy, program, &refs) {
+        return Some(reason);
+    }
+    let base = command_base_name(program);
+    if fed && matches!(base.as_str(), "echo" | "printf") {
+        let joined = rest.join(" ");
+        if let Some(reason) = stage_guard_raw_shell(policy, &joined, depth + 1) {
+            return Some(reason);
+        }
+    }
+    match base.as_str() {
+        "eval" => stage_guard_raw_shell(policy, &rest.join(" "), depth + 1),
+        "xargs" => {
+            let (taken, _) = xargs_options(rest);
+            stage_guard_words(policy, &rest[taken..], false, depth + 1)
+        }
+        sh if SHELLS.contains(&sh) => {
+            shell_command(rest).and_then(|inner| stage_guard_raw_shell(policy, inner, depth + 1))
+        }
+        "cmd" => {
+            let flag = rest
+                .iter()
+                .position(|a| a.eq_ignore_ascii_case("/c") || a.eq_ignore_ascii_case("/k"))?;
+            let tail = &rest[flag + 1..];
+            (!tail.is_empty())
+                .then(|| stage_guard_raw_shell(policy, &tail.join(" "), depth + 1))
+                .flatten()
+        }
+        "powershell" | "pwsh" => {
+            let flag = rest.iter().position(|a| {
+                a.eq_ignore_ascii_case("-c")
+                    || a.eq_ignore_ascii_case("-command")
+                    || a.eq_ignore_ascii_case("/c")
+                    || a.eq_ignore_ascii_case("/command")
+            })?;
+            let tail = &rest[flag + 1..];
+            (!tail.is_empty())
+                .then(|| stage_guard_raw_shell(policy, &tail.join(" "), depth + 1))
+                .flatten()
+        }
+        _ => None,
+    }
+}
+
+fn stage_word_text(word: &Word) -> String {
+    word.parts
+        .iter()
+        .map(|part| match part {
+            Part::Lit { text, .. } => text.clone(),
+            Part::Tilde(user) => format!("~{user}"),
+            Part::Var(name) => format!("${name}"),
+            Part::Digits => "0".into(),
+            Part::Opaque(_) | Part::Sub(_) => String::new(),
+        })
+        .collect()
 }
 
 /// The hook runs in the agent's environment, which its shell tool shares, so `env` stands in for

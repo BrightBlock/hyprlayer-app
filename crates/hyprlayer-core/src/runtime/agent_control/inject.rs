@@ -305,6 +305,21 @@ pub fn antigravity_mcp_allow_rules() -> Vec<String> {
         .collect()
 }
 
+pub fn antigravity_acp_mcp_server(
+    ctl: &Path,
+    identity_env: &[(String, String)],
+) -> serde_json::Value {
+    let env: Vec<serde_json::Value> = mcp_env(identity_env)
+        .map(|(k, v)| serde_json::json!({ "name": k, "value": v }))
+        .collect();
+    serde_json::json!({
+        "name": MCP_SERVER,
+        "command": ctl.to_string_lossy(),
+        "args": ["mcp"],
+        "env": env,
+    })
+}
+
 /// Antigravity's `.agents/mcp_config.json` for the `hyprlayer` stdio MCP server.
 pub fn antigravity_mcp_config(ctl: &Path, identity_env: &[(String, String)]) -> serde_json::Value {
     let env: serde_json::Map<String, serde_json::Value> = mcp_env(identity_env)

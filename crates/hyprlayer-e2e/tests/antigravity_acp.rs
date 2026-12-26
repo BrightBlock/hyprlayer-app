@@ -1,0 +1,1602 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::Duration;
+
+use hyprlayer_core::models::QuestionAnswers;
+use hyprlayer_core::process::binaries::BinaryKind;
+use hyprlayer_core::{Harness, LogCursor, PermissionMode, SessionEvent, Stage};
+use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, agy_stub, json, text};
+use hyprlayer_proto::frame::encode_control;
+use hyprlayer_proto::{Features, Outcome, PROTOCOL_VERSION};
+use hyprlayer_server::client::{EventStream, RpcClient};
+use hyprlayer_server::events::TARGETED_EVENTS;
+use hyprlayer_server::streams::StreamStartOpts;
+use hyprlayer_server::transport::{Control, FrameReader, FrameWriter};
+
+const IO: Duration = Duration::from_secs(20);
+const QUIET: Duration = Duration::from_millis(500);
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antigravity_acp() {
+    let sandbox = Sandbox::new();
+    agy_stub::stage(&sandbox, env!("CARGO_BIN_EXE_agy_stub"));
+    let settings_path = sandbox.app_config.join("settings.json");
+    let mut initial_settings = sandbox.read_json(&settings_path);
+    initial_settings["worktreeRoot"] =
+        json!(sandbox.home.join("my worktrees").display().to_string());
+    std::fs::write(
+        &settings_path,
+        serde_json::to_vec_pretty(&initial_settings).expect("encode settings"),
+    )
+    .expect("write worktreeRoot");
+    let repo = sandbox.fixture_repo("my demo repo", &[("README.md", "# demo\n")]);
+    let mut j = Journey::new("antigravity_acp", &sandbox);
+    let server = Server::start(&sandbox).await;
+    let client = server.client();
+    announce_targeted(&client).await;
+
+    let project = onboard_and_import(&mut j, &client, &sandbox, &repo).await;
+    let mut settings = client.get_app_settings().await.expect("get_app_settings");
+    settings.tab_titles.enabled = false;
+    client
+        .set_app_settings(settings)
+        .await
+        .expect("disable tab titles initially");
+
+    let view = create_workstream(&mut j, &client, &project, "Agy ACP").await;
+    let ws = text(&view, "/item/id");
+    let worktree_path = text(&view, "/item/worktreePath");
+    let thoughts_root = sandbox.home.join("thoughts");
+
+    j.step("probe reports signed-in grouped models, signed-out, and propagates errors");
+    let signed_in = client
+        .antigravity_probe()
+        .await
+        .expect("signed-in antigravity_probe");
+    agy_stub::set_probe_mode(&sandbox, "signed_out");
+    let signed_out = client
+        .antigravity_probe()
+        .await
+        .expect("signed-out antigravity_probe");
+    agy_stub::set_probe_mode(&sandbox, "error");
+    let probe_err = client
+        .antigravity_probe()
+        .await
+        .expect_err("error antigravity_probe fails");
+    agy_stub::set_probe_mode(&sandbox, "signed_in");
+    let model_summary: Vec<Value> = signed_in
+        .models
+        .iter()
+        .map(|m| {
+            json!({
+                "id": m.id,
+                "displayName": m.display_name,
+                "supportedEfforts": m.supported_efforts,
+                "defaultEffort": m.default_effort,
+            })
+        })
+        .collect();
+    j.guard(
+        "signed-in probe groups effort variants with default_effort None",
+        signed_in.signed_in
+            && model_summary
+                == [
+                    json!({
+                        "id": "gemini-4-neon",
+                        "displayName": "Gemini Neon",
+                        "supportedEfforts": ["low", "high"],
+                        "defaultEffort": null,
+                    }),
+                    json!({
+                        "id": "gemini-4-carbon",
+                        "displayName": "Gemini Carbon",
+                        "supportedEfforts": ["low", "medium"],
+                        "defaultEffort": null,
+                    }),
+                    json!({
+                        "id": "gemini-pro-orchestrator-neon",
+                        "displayName": "Orchestrator (Neon)",
+                        "supportedEfforts": [],
+                        "defaultEffort": null,
+                    }),
+                ],
+        json!({ "signedIn": signed_in.signed_in, "models": model_summary }),
+    );
+    j.guard(
+        "signed-out probe succeeds with signed_in false and network error fails with Err",
+        !signed_out.signed_in
+            && signed_out.models.is_empty()
+            && probe_err.code == "output_parse"
+            && probe_err.message.contains("network unreachable"),
+        json!({
+            "signedOut": signed_out.signed_in,
+            "signedOutModels": signed_out.models.len(),
+            "errorCode": probe_err.code,
+            "errorMentionsNetwork": probe_err.message.contains("network unreachable"),
+        }),
+    );
+
+    j.step(
+        "streaming turn normalizes thinking, tools, diff, usage, title, and MCP read auto-allow",
+    );
+    let (session, _prompt, _stream_id, mut events) = client
+        .start_stage_session_stream(
+            ws.clone(),
+            Stage::Implement,
+            "E2E_STREAM".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Antigravity),
+                client_message_id: Some("stream-1".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start_stage_session");
+    let id = session.id.clone();
+    j.alias(&id, "$S_MAIN");
+    j.call(
+        &client,
+        Request::LaunchAndConverse {
+            session_id: id.clone(),
+        },
+    )
+    .await
+    .expect("launch_and_converse");
+    let stream_events = recv_until(&mut events, is_turn_done).await;
+    let init = stream_events.iter().find_map(|e| match e {
+        SessionEvent::Init {
+            provider_session_id,
+            model,
+            mcp_servers,
+        } => Some(json!({
+            "providerSessionId": provider_session_id,
+            "model": model,
+            "mcpServers": mcp_servers,
+        })),
+        _ => None,
+    });
+    let thinking = stream_events.iter().find_map(|e| match e {
+        SessionEvent::Thinking { text, .. } => Some(text.clone()),
+        _ => None,
+    });
+    let tools: Vec<Value> = stream_events
+        .iter()
+        .filter_map(|e| match e {
+            SessionEvent::ToolUse { name, input, .. } => {
+                let parsed: Value = serde_json::from_str(input).unwrap_or(Value::Null);
+                Some(json!({ "name": name, "input": parsed }))
+            }
+            _ => None,
+        })
+        .collect();
+    let tool_results_ok = stream_events
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                SessionEvent::ToolResult {
+                    is_error: false,
+                    ..
+                }
+            )
+        })
+        .count();
+    let context_window = stream_events.iter().find_map(|e| match e {
+        SessionEvent::ContextWindow { tokens } => Some(*tokens),
+        _ => None,
+    });
+    let first_usage = stream_events.iter().find_map(|e| match e {
+        SessionEvent::Usage {
+            context_tokens,
+            thread_tokens,
+        } => Some(json!({ "contextTokens": context_tokens, "threadTokens": thread_tokens })),
+        _ => None,
+    });
+    let stream_reply = last_assistant_text(&stream_events);
+    let stream_thread_tokens = last_turn_done_tokens(&stream_events);
+    let title_persisted = wait_for_title(&client, &ws, &id, "Streamed Agy Title").await;
+    j.guard(
+        "stream turn emits Init base model, thinking, Read/Edit tools, context window, usage, and persists title",
+        init == Some(json!({
+            "providerSessionId": "00000000-0000-4000-8000-000000000001",
+            "model": "gemini-4-neon",
+            "mcpServers": ["hyprlayer"],
+        }))
+            && thinking.as_deref() == Some("Checking files before editing.")
+            && tools
+                == [
+                    json!({
+                        "name": "Read",
+                        "input": { "file_path": "README.md", "offset": 1, "end_line": 10 },
+                    }),
+                    json!({
+                        "name": "Edit",
+                        "input": {
+                            "file_path": "README.md",
+                            "old_string": "# demo",
+                            "new_string": "# demo updated",
+                        },
+                    }),
+                ]
+            && tool_results_ok == 2
+            && context_window == Some(1_048_576)
+            && first_usage == Some(json!({ "contextTokens": 1200, "threadTokens": 1200 }))
+            && stream_reply.as_deref() == Some("Streamed reply.")
+            && stream_thread_tokens == Some(1200)
+            && title_persisted.as_deref() == Some("Streamed Agy Title"),
+        json!({
+            "init": init,
+            "thinking": thinking,
+            "tools": tools,
+            "toolResultsOk": tool_results_ok,
+            "contextWindow": context_window,
+            "usage": first_usage,
+            "reply": stream_reply,
+            "threadTokens": stream_thread_tokens,
+            "title": title_persisted,
+        }),
+    );
+
+    send(&mut j, &client, &id, "E2E_MCP_READ", "mcp-read-1").await;
+    let mcp_events = recv_until(&mut events, is_turn_done).await;
+    let mcp_asks = count_permission_asks(&mcp_events);
+    let mcp_reply = last_assistant_text(&mcp_events);
+    let mcp_tokens = last_turn_done_tokens(&mcp_events);
+    send(&mut j, &client, &id, "E2E_STATE", "state-impl").await;
+    let state_events = recv_until(&mut events, is_turn_done).await;
+    let impl_state = last_assistant_text(&state_events);
+    j.guard(
+        "hyprlayer read MCP tool auto-allows without asking, thread_tokens grows monotonically, and review notes arrived via systemPrompt.append",
+        mcp_asks == 0
+            && mcp_reply.as_deref() == Some("mcp-read=allow_once")
+            && mcp_tokens > stream_thread_tokens
+            && impl_state.as_deref()
+                == Some("model=gemini-4-neon effort=high mode=accept-edits bypass=false sys=true mcp=hyprlayer"),
+        json!({
+            "mcpAsks": mcp_asks,
+            "mcpReply": mcp_reply,
+            "threadTokensBefore": stream_thread_tokens,
+            "threadTokensAfter": mcp_tokens,
+            "state": impl_state,
+        }),
+    );
+
+    j.step("permission allow completes and deny-with-reason continues the turn without premature TurnDone");
+    send(&mut j, &client, &id, "E2E_ASK_ALLOW", "ask-allow-1").await;
+    let ask_allow_events = recv_until(&mut events, is_permission_ask).await;
+    let allow_ask = find_permission_ask(&ask_allow_events);
+    let allow_req_id = allow_ask
+        .as_ref()
+        .map(|(rid, _, _)| rid.clone())
+        .unwrap_or_default();
+    j.call(
+        &client,
+        Request::RespondPermission {
+            session_id: id.clone(),
+            request_id: allow_req_id,
+            allow: true,
+            message: None,
+        },
+    )
+    .await
+    .expect("respond_permission allow");
+    let allow_done = recv_until(&mut events, is_turn_done).await;
+    let allow_reply = last_assistant_text(&allow_done);
+    let allow_resolved = allow_done.iter().any(|e| {
+        matches!(
+            e,
+            SessionEvent::PermissionResolved {
+                allow: true,
+                withdrawn: false,
+                ..
+            }
+        )
+    });
+
+    send(&mut j, &client, &id, "E2E_ASK_DENY", "ask-deny-1").await;
+    let ask_deny_events = recv_until(&mut events, is_permission_ask).await;
+    let deny_req_id = find_permission_ask(&ask_deny_events)
+        .map(|(rid, _, _)| rid)
+        .unwrap_or_default();
+    j.call(
+        &client,
+        Request::RespondPermission {
+            session_id: id.clone(),
+            request_id: deny_req_id,
+            allow: false,
+            message: Some("use ls instead".into()),
+        },
+    )
+    .await
+    .expect("respond_permission deny");
+    let deny_done = recv_until(&mut events, is_turn_done).await;
+    let deny_quiet = quiet(&mut events).await;
+    let deny_turn_dones = deny_done.iter().filter(|e| is_turn_done(e)).count()
+        + deny_quiet.iter().filter(|e| is_turn_done(e)).count();
+    let deny_reply = last_assistant_text(&deny_done);
+    j.guard(
+        "allowed permission runs tool and denied permission with reason auto-continues with one TurnDone",
+        allow_ask
+            .as_ref()
+            .is_some_and(|(_, tool, input)| tool == "Bash" && input.contains("echo allowed"))
+            && allow_resolved
+            && allow_reply.as_deref() == Some("allowed=allow_once")
+            && deny_turn_dones == 1
+            && deny_reply.as_deref().is_some_and(|r| {
+                r.starts_with("heard-feedback:") && r.contains("use ls instead")
+            }),
+        json!({
+            "allowTool": allow_ask.as_ref().map(|(_, tool, _)| tool),
+            "allowResolved": allow_resolved,
+            "allowReply": allow_reply,
+            "denyTurnDones": deny_turn_dones,
+            "denyReply": deny_reply,
+        }),
+    );
+
+    j.step("elicitation/create emits QuestionAsk without duplicate ask_question ToolUse");
+    send(&mut j, &client, &id, "E2E_QUESTION", "question-1").await;
+    let question_ask_events = recv_until(&mut events, is_question_ask).await;
+    let (q_req_id, q_labels) = question_ask_events
+        .iter()
+        .find_map(|e| match e {
+            SessionEvent::QuestionAsk {
+                request_id,
+                questions,
+                ..
+            } => {
+                let labels: Vec<String> = questions
+                    .first()
+                    .map(|q| q.options.iter().map(|o| o.label.clone()).collect())
+                    .unwrap_or_default();
+                Some((request_id.clone(), labels))
+            }
+            _ => None,
+        })
+        .unwrap_or_default();
+    let mut answers = BTreeMap::new();
+    answers.insert("Which drink do you want?".to_string(), "Coffee".to_string());
+    j.call(
+        &client,
+        Request::AnswerQuestion {
+            session_id: id.clone(),
+            request_id: q_req_id,
+            answers: QuestionAnswers(answers),
+        },
+    )
+    .await
+    .expect("answer_question");
+    let question_done = recv_until(&mut events, is_turn_done).await;
+    let question_tool_uses = question_ask_events
+        .iter()
+        .chain(&question_done)
+        .filter(|e| matches!(e, SessionEvent::ToolUse { .. }))
+        .count();
+    let question_reply = last_assistant_text(&question_done);
+    let question_answered = question_done.iter().any(|e| {
+        matches!(
+            e,
+            SessionEvent::QuestionAnswered {
+                withdrawn: false,
+                ..
+            }
+        )
+    });
+    j.guard(
+        "question surfaces options, suppresses ask_question ToolUse, and delivers selected value",
+        q_labels == ["Tea", "Coffee"]
+            && question_tool_uses == 0
+            && question_answered
+            && question_reply.as_deref() == Some("drink=coffee"),
+        json!({
+            "options": q_labels,
+            "toolUses": question_tool_uses,
+            "answered": question_answered,
+            "reply": question_reply,
+        }),
+    );
+
+    j.step("mid-turn steer, steer while ask open, and cancel with open ask");
+    send(&mut j, &client, &id, "E2E_STEER_HOLD", "steer-base").await;
+    let _counting = recv_until(
+        &mut events,
+        |e| matches!(e, SessionEvent::PartialText { text, .. } if text.contains("counting...")),
+    )
+    .await;
+    send(&mut j, &client, &id, "mention lemons", "steer-mid").await;
+    let steer_done = recv_until(&mut events, is_turn_done).await;
+    let steer_quiet = quiet(&mut events).await;
+    let steer_turn_dones = steer_done.iter().filter(|e| is_turn_done(e)).count()
+        + steer_quiet.iter().filter(|e| is_turn_done(e)).count();
+    let steer_echo_count = steer_done
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                SessionEvent::UserMessage {
+                    client_message_id: Some(cmid),
+                    ..
+                } if cmid == "steer-mid"
+            )
+        })
+        .count();
+    let counting_pos = steer_done.iter().position(
+        |e| matches!(e, SessionEvent::AssistantText { text, .. } if text == "counting..."),
+    );
+    let steer_echo_pos = steer_done.iter().position(|e| {
+        matches!(
+            e,
+            SessionEvent::UserMessage {
+                client_message_id: Some(cmid),
+                ..
+            } if cmid == "steer-mid"
+        )
+    });
+    let steered_reply = last_assistant_text(&steer_done);
+    j.guard(
+        "superseded prompt produces no premature TurnDone and steer echoes once before steered reply",
+        steer_turn_dones == 1
+            && steer_echo_count == 1
+            && matches!((counting_pos, steer_echo_pos), (Some(c), Some(e)) if c < e)
+            && steered_reply.as_deref() == Some("steered: mention lemons"),
+        json!({
+            "turnDones": steer_turn_dones,
+            "steerEchoCount": steer_echo_count,
+            "countingBeforeSteer": matches!((counting_pos, steer_echo_pos), (Some(c), Some(e)) if c < e),
+            "reply": steered_reply,
+        }),
+    );
+
+    send(&mut j, &client, &id, "E2E_ASK_THEN_STEER", "ask-steer-base").await;
+    let ask_steer_open = recv_until(&mut events, is_permission_ask).await;
+    let ask_steer_req_id = find_permission_ask(&ask_steer_open)
+        .map(|(rid, _, _)| rid)
+        .unwrap_or_default();
+    send(&mut j, &client, &id, "held behind ask", "ask-steer-held").await;
+    j.call(
+        &client,
+        Request::RespondPermission {
+            session_id: id.clone(),
+            request_id: ask_steer_req_id,
+            allow: true,
+            message: None,
+        },
+    )
+    .await
+    .expect("respond_permission ask-then-steer");
+    let after_ask = recv_until(&mut events, is_turn_done).await;
+    let after_ask_quiet = quiet(&mut events).await;
+    let after_ask_texts: Vec<String> = after_ask
+        .iter()
+        .filter_map(|e| match e {
+            SessionEvent::AssistantText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    let held_log_count = client
+        .get_session_log(id.clone())
+        .await
+        .expect("get_session_log")
+        .iter()
+        .filter(|row| {
+            matches!(
+                &row.event,
+                SessionEvent::UserMessage {
+                    client_message_id: Some(cmid),
+                    ..
+                } if cmid == "ask-steer-held"
+            )
+        })
+        .count();
+    j.guard(
+        "prompt sent while ask is open waits behind the ask and delivers cleanly once answered",
+        after_ask_texts.first().map(String::as_str) == Some("ask-then-steer=allow_once")
+            && after_ask_texts.last().map(String::as_str) == Some("echo: held behind ask")
+            && held_log_count == 1
+            && after_ask_quiet.is_empty(),
+        json!({
+            "firstReply": after_ask_texts.first(),
+            "secondReply": after_ask_texts.last(),
+            "heldLogCount": held_log_count,
+            "extraEvents": after_ask_quiet.len(),
+        }),
+    );
+
+    send(&mut j, &client, &id, "E2E_CANCEL_WITH_ASK", "cancel-ask-1").await;
+    let cancel_ask_open = recv_until(&mut events, is_permission_ask).await;
+    let cancel_req_id = find_permission_ask(&cancel_ask_open)
+        .map(|(rid, _, _)| rid)
+        .unwrap_or_default();
+    j.call(
+        &client,
+        Request::InterruptSession {
+            session_id: id.clone(),
+        },
+    )
+    .await
+    .expect("interrupt_session");
+    let cancel_done = recv_until(&mut events, is_turn_done).await;
+    let withdrawn = cancel_done.iter().any(|e| {
+        matches!(
+            e,
+            SessionEvent::PermissionResolved {
+                request_id,
+                allow: false,
+                withdrawn: true,
+                ..
+            } if *request_id == cancel_req_id
+        )
+    });
+    let cancel_status = last_turn_done_status(&cancel_done);
+    let remaining_open = open_asks(&client, &id).await;
+    j.guard(
+        "interrupt while ask is open withdraws the ask and ends turn as cancelled",
+        withdrawn && cancel_status.as_deref() == Some("cancelled") && remaining_open.is_empty(),
+        json!({
+            "withdrawn": withdrawn,
+            "turnStatus": cancel_status,
+            "openAsks": remaining_open.len(),
+        }),
+    );
+
+    send(&mut j, &client, &id, "E2E_INTERNAL_ERROR", "internal-err-1").await;
+    let err_events = recv_until(&mut events, is_turn_done).await;
+    let err_quiet = quiet(&mut events).await;
+    let err_prompt_count = agy_stub::requests(&sandbox)
+        .iter()
+        .filter(|req| {
+            req["method"] == "session/prompt"
+                && req["params"]["prompt"][0]["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("E2E_INTERNAL_ERROR"))
+        })
+        .count();
+    let err_turn_dones = err_events.iter().filter(|e| is_turn_done(e)).count()
+        + err_quiet.iter().filter(|e| is_turn_done(e)).count();
+    let err_status = last_turn_done_status(&err_events);
+    let err_text = last_assistant_text(&err_events);
+    let err_working = client
+        .list_sessions(ws.clone())
+        .await
+        .expect("list_sessions after internal error")
+        .into_iter()
+        .find(|s| s.id == id)
+        .map(|s| s.working);
+    j.guard(
+        "non-ask -32603 error does not resend, emits error text and one failed TurnDone, and settles idle",
+        err_prompt_count == 1
+            && err_turn_dones == 1
+            && err_status.as_deref() == Some("failed")
+            && err_text.as_deref() == Some("⚠ Antigravity request failed: internal server error")
+            && err_working == Some(false),
+        json!({
+            "promptCount": err_prompt_count,
+            "turnDones": err_turn_dones,
+            "turnStatus": err_status,
+            "errorText": err_text,
+            "workingAfter": err_working,
+        }),
+    );
+
+    j.step("live model, effort, and mode switches work without relaunch; BypassPermissions and DontAsk relaunch");
+    let launches_before_live = agy_stub::launches(&sandbox).len();
+    j.call(
+        &client,
+        Request::SetSessionModel {
+            session_id: id.clone(),
+            model: Some("gemini-4-carbon".into()),
+        },
+    )
+    .await
+    .expect("set_session_model");
+    j.call(
+        &client,
+        Request::SetSessionEffort {
+            session_id: id.clone(),
+            effort: Some("low".into()),
+        },
+    )
+    .await
+    .expect("set_session_effort");
+    j.call(
+        &client,
+        Request::SetSessionPermissionMode {
+            session_id: id.clone(),
+            mode: Some(PermissionMode::AcceptEdits),
+        },
+    )
+    .await
+    .expect("set AcceptEdits");
+    send(&mut j, &client, &id, "E2E_STATE", "state-accept-edits").await;
+    let state_accept_edits = last_assistant_text(&recv_until(&mut events, is_turn_done).await);
+
+    j.call(
+        &client,
+        Request::SetSessionPermissionMode {
+            session_id: id.clone(),
+            mode: Some(PermissionMode::Auto),
+        },
+    )
+    .await
+    .expect("set Auto");
+    send(&mut j, &client, &id, "E2E_STATE", "state-auto").await;
+    let state_auto = last_assistant_text(&recv_until(&mut events, is_turn_done).await);
+
+    j.call(
+        &client,
+        Request::SetSessionPermissionMode {
+            session_id: id.clone(),
+            mode: Some(PermissionMode::Plan),
+        },
+    )
+    .await
+    .expect("set Plan");
+    send(&mut j, &client, &id, "E2E_STATE", "state-plan").await;
+    let state_plan = last_assistant_text(&recv_until(&mut events, is_turn_done).await);
+
+    send(&mut j, &client, &id, "E2E_REFUSE_MODE", "refuse-mode-arm").await;
+    recv_until(&mut events, is_turn_done).await;
+    j.call(
+        &client,
+        Request::SetSessionPermissionMode {
+            session_id: id.clone(),
+            mode: Some(PermissionMode::Auto),
+        },
+    )
+    .await
+    .expect("send refused set Auto");
+    let refused_events = recv_until(&mut events, |e| {
+        matches!(e, SessionEvent::ProtocolError { .. })
+    })
+    .await;
+    let rollback_mode = refused_events.iter().find_map(|e| match e {
+        SessionEvent::PermissionModeChanged { mode } => Some(*mode),
+        _ => None,
+    });
+    let rollback_error = refused_events.iter().find_map(|e| match e {
+        SessionEvent::ProtocolError { detail, raw } => Some((detail.clone(), raw.clone())),
+        _ => None,
+    });
+    let rolled_back_session_mode = client
+        .list_active_sessions()
+        .await
+        .expect("list_active_sessions after refused mode")
+        .into_iter()
+        .find(|a| a.session.id == id)
+        .and_then(|a| a.session.permission_mode);
+    send(&mut j, &client, &id, "E2E_STATE", "state-after-refuse").await;
+    let state_after_refuse = last_assistant_text(&recv_until(&mut events, is_turn_done).await);
+    let launches_after_live = agy_stub::launches(&sandbox).len();
+
+    let bypass_live_err = j
+        .call(
+            &client,
+            Request::SetSessionPermissionMode {
+                session_id: id.clone(),
+                mode: Some(PermissionMode::BypassPermissions),
+            },
+        )
+        .await
+        .err()
+        .map(|e| e.message);
+
+    drop(events);
+    let (_, _, _, mut events) = client
+        .restart_session_stream(
+            id.clone(),
+            None,
+            None,
+            Some(PermissionMode::BypassPermissions),
+        )
+        .await
+        .expect("restart in BypassPermissions");
+    let bypass_launch = agy_stub::launches(&sandbox).pop().unwrap_or_default();
+    let bypass_flag = bypass_launch["bypass"].as_bool() == Some(true)
+        && argv_has(&bypass_launch, "--dangerously-skip-permissions");
+    send(&mut j, &client, &id, "E2E_STATE", "state-bypass").await;
+    let state_bypass = last_assistant_text(&recv_until(&mut events, is_turn_done).await);
+
+    drop(events);
+    let (_, _, _, mut events) = client
+        .restart_session_stream(id.clone(), None, None, Some(PermissionMode::DontAsk))
+        .await
+        .expect("restart in DontAsk");
+    send(&mut j, &client, &id, "E2E_ASK_ALLOW", "dont-ask-1").await;
+    let dont_ask_events = recv_until(&mut events, is_turn_done).await;
+    let dont_ask_prompts = count_permission_asks(&dont_ask_events);
+    let dont_ask_reply = last_assistant_text(&dont_ask_events);
+    let pre_restart_tokens = last_turn_done_tokens(&dont_ask_events);
+    j.guard(
+        "live switches apply with no relaunch, refused mode rolls back with ProtocolError, BypassPermissions requires restart and passes flag, DontAsk auto-denies silently",
+        launches_after_live == launches_before_live
+            && state_accept_edits.as_deref()
+                == Some("model=gemini-4-carbon effort=low mode=accept-edits bypass=false sys=true mcp=hyprlayer")
+            && state_auto.as_deref()
+                == Some("model=gemini-4-carbon effort=low mode=auto bypass=false sys=true mcp=hyprlayer")
+            && state_plan.as_deref()
+                == Some("model=gemini-4-carbon effort=low mode=plan bypass=false sys=true mcp=hyprlayer")
+            && rollback_mode == Some(PermissionMode::Plan)
+            && rollback_error
+                .as_ref()
+                .is_some_and(|(detail, raw)| {
+                    detail.contains("mode not permitted") && raw == "mode not permitted"
+                })
+            && rolled_back_session_mode == Some(PermissionMode::Plan)
+            && state_after_refuse.as_deref()
+                == Some("model=gemini-4-carbon effort=low mode=plan bypass=false sys=true mcp=hyprlayer")
+            && bypass_live_err
+                .as_deref()
+                .is_some_and(|m| m.contains("requires restarting Antigravity"))
+            && bypass_flag
+            && state_bypass.as_deref()
+                == Some("model=gemini-4-carbon effort=low mode=auto bypass=true sys=true mcp=hyprlayer")
+            && dont_ask_prompts == 0
+            && dont_ask_reply.as_deref() == Some("allowed=reject_once"),
+        json!({
+            "liveRelaunched": launches_after_live != launches_before_live,
+            "stateAcceptEdits": state_accept_edits,
+            "stateAuto": state_auto,
+            "statePlan": state_plan,
+            "rollbackMode": rollback_mode,
+            "rollbackError": rollback_error.as_ref().map(|(d, r)| json!({ "detail": d, "raw": r })),
+            "rolledBackSessionMode": rolled_back_session_mode,
+            "stateAfterRefuse": state_after_refuse,
+            "bypassErr": bypass_live_err,
+            "bypassFlag": bypass_flag,
+            "stateBypass": state_bypass,
+            "dontAskPrompts": dont_ask_prompts,
+            "dontAskReply": dont_ask_reply,
+        }),
+    );
+
+    j.step("kill and resume uses session/load, suppresses replay duplicates, preserves monotonic thread_tokens, and reapplies model, effort, and mode");
+    let before_counts = transcript_counts(&client, &id).await;
+    drop(events);
+    let stopped_mid = server.shutdown(&client).await;
+    let server = Server::start(&sandbox).await;
+    let client = server.client();
+    announce_targeted(&client).await;
+    let (_, _, _, mut events) = client
+        .resume_session_stream(id.clone(), None, None, None, None)
+        .await
+        .expect("resume_session_stream");
+    let after_resume_counts = transcript_counts(&client, &id).await;
+    send(&mut j, &client, &id, "E2E_STATE", "after-resume-state").await;
+    let after_resume_events = recv_until(&mut events, is_turn_done).await;
+    let resumed_state = last_assistant_text(&after_resume_events);
+    let post_restart_tokens = last_turn_done_tokens(&after_resume_events);
+    let saw_session_load = agy_stub::requests(&sandbox).iter().any(|req| {
+        req["method"] == "session/load"
+            && req["params"]["sessionId"] == "00000000-0000-4000-8000-000000000001"
+    });
+    j.guard(
+        "session/load suppresses replayed transcript duplicates, continues thread_tokens monotonically, and reapplies saved model, effort, and mode",
+        stopped_mid.status.success()
+            && saw_session_load
+            && after_resume_counts == before_counts
+            && pre_restart_tokens
+                .zip(post_restart_tokens)
+                .is_some_and(|(before, after)| before > 0 && after > before)
+            && resumed_state.as_deref()
+                == Some("model=gemini-4-carbon effort=low mode=accept-edits bypass=false sys=true mcp=hyprlayer"),
+        json!({
+            "sawSessionLoad": saw_session_load,
+            "countsBefore": before_counts,
+            "countsAfter": after_resume_counts,
+            "threadTokensBefore": pre_restart_tokens,
+            "threadTokensAfter": post_restart_tokens,
+            "resumedState": resumed_state,
+        }),
+    );
+
+    j.step("stage limits enforce Validate and Commit via PreToolUse hook and driver defense-in-depth with spaces in paths");
+    let plans_dir = thoughts_root.join("shared").join("plans");
+    std::fs::create_dir_all(&plans_dir).expect("create thoughts plans dir");
+    let thoughts_doc = plans_dir.join("demo plan.md");
+    let worktree_readme = Path::new(&worktree_path).join("README.md");
+
+    let (val_session, _, _, mut val_events) = client
+        .start_stage_session_stream(
+            ws.clone(),
+            Stage::Validate,
+            "E2E_STATE".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Antigravity),
+                permission_mode: Some(PermissionMode::BypassPermissions),
+                client_message_id: Some("val-start".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start Validate");
+    let val_id = val_session.id.clone();
+    j.alias(&val_id, "$S_VALIDATE");
+    j.call(
+        &client,
+        Request::LaunchAndConverse {
+            session_id: val_id.clone(),
+        },
+    )
+    .await
+    .expect("launch Validate");
+    let val_state = last_assistant_text(&recv_until(&mut val_events, is_turn_done).await);
+    let val_launch = agy_stub::launches(&sandbox).pop().unwrap_or_default();
+    let val_bypass_passed = val_launch["bypass"].as_bool() == Some(true)
+        || argv_has(&val_launch, "--dangerously-skip-permissions");
+
+    let val_hook_timeout = guard_hook_timeout(&val_launch);
+    let (val_hook_read_asks, val_hook_read_reply) = run_no_ask_turn(
+        &mut j,
+        &client,
+        &val_id,
+        &mut val_events,
+        "E2E_HOOK_TEST read_file README.md",
+        "val-hook-read",
+    )
+    .await;
+    let (val_hook_write_asks, val_hook_write_reply) = run_no_ask_turn(
+        &mut j,
+        &client,
+        &val_id,
+        &mut val_events,
+        "E2E_HOOK_TEST write_file README.md",
+        "val-hook-write",
+    )
+    .await;
+    let (val_hook_commit_asks, val_hook_commit_reply) = run_no_ask_turn(
+        &mut j,
+        &client,
+        &val_id,
+        &mut val_events,
+        "E2E_HOOK_TEST run_command git commit -m nope",
+        "val-hook-commit",
+    )
+    .await;
+    let (val_hook_wt_edit_asks, val_hook_wt_edit_reply) = run_no_ask_turn(
+        &mut j,
+        &client,
+        &val_id,
+        &mut val_events,
+        &format!("E2E_HOOK_TEST edit_file {}", worktree_readme.display()),
+        "val-hook-wt-edit",
+    )
+    .await;
+    let val_hook_thoughts_reply = run_asked_turn(
+        &mut j,
+        &client,
+        &val_id,
+        &mut val_events,
+        &format!("E2E_HOOK_TEST edit_file {}", thoughts_doc.display()),
+        "val-hook-thoughts-edit",
+        true,
+    )
+    .await;
+    let val_hook_unknown_reply = run_asked_turn(
+        &mut j,
+        &client,
+        &val_id,
+        &mut val_events,
+        "E2E_HOOK_TEST custom_unknown_tool arg",
+        "val-hook-unknown",
+        true,
+    )
+    .await;
+    let val_hook_cmd_reply = run_asked_turn(
+        &mut j,
+        &client,
+        &val_id,
+        &mut val_events,
+        "E2E_HOOK_TEST run_command git status",
+        "val-hook-cmd",
+        true,
+    )
+    .await;
+    let (val_failopen_write_asks, val_failopen_write_reply) = run_no_ask_turn(
+        &mut j,
+        &client,
+        &val_id,
+        &mut val_events,
+        "E2E_HOOK_FAIL_OPEN write_file README.md",
+        "val-failopen-write",
+    )
+    .await;
+    let val_failopen_commit_reply = run_asked_turn(
+        &mut j,
+        &client,
+        &val_id,
+        &mut val_events,
+        "E2E_HOOK_FAIL_OPEN run_command git commit -m sneaky",
+        "val-failopen-commit",
+        false,
+    )
+    .await;
+    j.guard(
+        "Validate never passes bypass, uses 30s hook timeout, fails safe on unknown tools, prompts on default-mode allow, and surfaces fail-open shell asks",
+        worktree_path.contains(' ')
+            && !val_bypass_passed
+            && val_hook_timeout == Some(30)
+            && val_state
+                .as_deref()
+                .is_some_and(|s| s.contains("mode=default") && s.contains("bypass=false"))
+            && val_hook_read_asks == 0
+            && val_hook_read_reply.as_deref() == Some("hook-allowed")
+            && val_hook_write_asks == 0
+            && val_hook_write_reply
+                .as_deref()
+                .is_some_and(|r| r.starts_with("hook-denied:"))
+            && val_hook_commit_asks == 0
+            && val_hook_commit_reply
+                .as_deref()
+                .is_some_and(|r| r.starts_with("hook-denied:"))
+            && val_hook_wt_edit_asks == 0
+            && val_hook_wt_edit_reply
+                .as_deref()
+                .is_some_and(|r| r.starts_with("hook-denied:"))
+            && val_hook_thoughts_reply.as_deref() == Some("ask-result: allow")
+            && val_hook_unknown_reply.as_deref() == Some("ask-result: allow")
+            && val_hook_cmd_reply.as_deref() == Some("ask-result: allow")
+            && val_failopen_write_asks == 0
+            && val_failopen_write_reply.as_deref() == Some("ask-result: deny")
+            && val_failopen_commit_reply.as_deref() == Some("ask-result: deny"),
+        json!({
+            "worktreeHasSpace": worktree_path.contains(' '),
+            "bypassPassed": val_bypass_passed,
+            "hookTimeout": val_hook_timeout,
+            "state": val_state,
+            "hookRead": { "asks": val_hook_read_asks, "reply": val_hook_read_reply },
+            "hookWrite": { "asks": val_hook_write_asks, "reply": val_hook_write_reply },
+            "hookCommit": { "asks": val_hook_commit_asks, "reply": val_hook_commit_reply },
+            "hookWorktreeEdit": { "asks": val_hook_wt_edit_asks, "reply": val_hook_wt_edit_reply },
+            "hookThoughtsEdit": val_hook_thoughts_reply,
+            "hookUnknownTool": val_hook_unknown_reply,
+            "hookRunCommand": val_hook_cmd_reply,
+            "failOpenWrite": { "asks": val_failopen_write_asks, "reply": val_failopen_write_reply },
+            "failOpenCommit": val_failopen_commit_reply,
+        }),
+    );
+
+    let (commit_session, _, _, mut commit_events) = client
+        .start_stage_session_stream(
+            ws.clone(),
+            Stage::Commit,
+            "E2E_STATE".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Antigravity),
+                permission_mode: Some(PermissionMode::BypassPermissions),
+                client_message_id: Some("commit-start".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start Commit");
+    let commit_id = commit_session.id.clone();
+    j.alias(&commit_id, "$S_COMMIT");
+    j.call(
+        &client,
+        Request::LaunchAndConverse {
+            session_id: commit_id.clone(),
+        },
+    )
+    .await
+    .expect("launch Commit");
+    let commit_state = last_assistant_text(&recv_until(&mut commit_events, is_turn_done).await);
+    let commit_launch = agy_stub::launches(&sandbox).pop().unwrap_or_default();
+    let commit_bypass_passed = commit_launch["bypass"].as_bool() == Some(true)
+        || argv_has(&commit_launch, "--dangerously-skip-permissions");
+    let commit_policy_path =
+        guard_policy_path(&commit_launch).expect("commit launch guard policy.json");
+
+    let (commit_hook_gh_asks, commit_hook_gh_reply) = run_no_ask_turn(
+        &mut j,
+        &client,
+        &commit_id,
+        &mut commit_events,
+        "E2E_HOOK_TEST run_command gh pr create --title test",
+        "commit-hook-gh",
+    )
+    .await;
+    let commit_hook_push_reply = run_asked_turn(
+        &mut j,
+        &client,
+        &commit_id,
+        &mut commit_events,
+        "E2E_HOOK_TEST run_command git push origin main",
+        "commit-hook-push",
+        true,
+    )
+    .await;
+    let (commit_hook_edit_asks, commit_hook_edit_reply) = run_no_ask_turn(
+        &mut j,
+        &client,
+        &commit_id,
+        &mut commit_events,
+        &format!("E2E_HOOK_TEST edit_file {}", worktree_readme.display()),
+        "commit-hook-edit-readme",
+    )
+    .await;
+    let commit_hook_mcp_reply = run_asked_turn(
+        &mut j,
+        &client,
+        &commit_id,
+        &mut commit_events,
+        "E2E_HOOK_TEST call_mcp_tool other/mutate",
+        "commit-hook-mcp",
+        true,
+    )
+    .await;
+    let (commit_hook_guard_asks, commit_hook_guard_reply) = run_no_ask_turn(
+        &mut j,
+        &client,
+        &commit_id,
+        &mut commit_events,
+        &format!("E2E_HOOK_TEST edit_file {}", commit_policy_path.display()),
+        "commit-hook-guard-edit",
+    )
+    .await;
+    let commit_hook_exit1_edit_reply = run_asked_turn(
+        &mut j,
+        &client,
+        &commit_id,
+        &mut commit_events,
+        "E2E_HOOK_EXIT1 edit_file README.md",
+        "commit-hook-exit1-edit",
+        true,
+    )
+    .await;
+    let (commit_failopen_guard_asks, commit_failopen_guard_reply) = run_no_ask_turn(
+        &mut j,
+        &client,
+        &commit_id,
+        &mut commit_events,
+        &format!(
+            "E2E_HOOK_FAIL_OPEN edit_file {}",
+            commit_policy_path.display()
+        ),
+        "commit-failopen-guard-edit",
+    )
+    .await;
+    let commit_failopen_gh_reply = run_asked_turn(
+        &mut j,
+        &client,
+        &commit_id,
+        &mut commit_events,
+        "E2E_HOOK_FAIL_OPEN run_command gh pr create --title sneaky",
+        "commit-failopen-gh",
+        false,
+    )
+    .await;
+    let commit_failopen_push_reply = run_asked_turn(
+        &mut j,
+        &client,
+        &commit_id,
+        &mut commit_events,
+        "E2E_HOOK_FAIL_OPEN run_command git push origin main",
+        "commit-failopen-push",
+        true,
+    )
+    .await;
+    j.guard(
+        "Commit never passes bypass, denies gh and guard-folder edits, applies accept-edits mode on allow, and surfaces fail-open shell asks",
+        !commit_bypass_passed
+            && commit_state
+                .as_deref()
+                .is_some_and(|s| s.contains("mode=accept-edits") && s.contains("bypass=false"))
+            && commit_hook_gh_asks == 0
+            && commit_hook_gh_reply
+                .as_deref()
+                .is_some_and(|r| r.starts_with("hook-denied:"))
+            && commit_hook_push_reply.as_deref() == Some("ask-result: allow")
+            && commit_hook_edit_asks == 0
+            && commit_hook_edit_reply.as_deref() == Some("hook-allowed")
+            && commit_hook_mcp_reply.as_deref() == Some("ask-result: allow")
+            && commit_hook_guard_asks == 0
+            && commit_hook_guard_reply.as_deref()
+                == Some("hook-denied: Cannot modify Hyprlayer's guard configuration")
+            && commit_hook_exit1_edit_reply.as_deref() == Some("ask-result: allow")
+            && commit_failopen_guard_asks == 0
+            && commit_failopen_guard_reply.as_deref() == Some("ask-result: deny")
+            && commit_failopen_gh_reply.as_deref() == Some("ask-result: deny")
+            && commit_failopen_push_reply.as_deref() == Some("ask-result: allow"),
+        json!({
+            "bypassPassed": commit_bypass_passed,
+            "state": commit_state,
+            "hookGh": { "asks": commit_hook_gh_asks, "reply": commit_hook_gh_reply },
+            "hookPush": commit_hook_push_reply,
+            "hookWorkspaceEdit": { "asks": commit_hook_edit_asks, "reply": commit_hook_edit_reply },
+            "hookMcpTool": commit_hook_mcp_reply,
+            "hookGuardEdit": { "asks": commit_hook_guard_asks, "reply": commit_hook_guard_reply },
+            "hookExit1Edit": commit_hook_exit1_edit_reply,
+            "failOpenGuardEdit": { "asks": commit_failopen_guard_asks, "reply": commit_failopen_guard_reply },
+            "failOpenGh": commit_failopen_gh_reply,
+            "failOpenPush": commit_failopen_push_reply,
+        }),
+    );
+
+    j.step("one-shot title generation succeeds via AgyDriver and cleans up its conversation");
+    let mut settings = client.get_app_settings().await.expect("get_app_settings");
+    settings.tab_titles.enabled = true;
+    settings.tab_titles.model = Some("antigravity:gemini-4-carbon".into());
+    client
+        .set_app_settings(settings)
+        .await
+        .expect("enable antigravity tab_titles");
+    let (title_session, _, _, mut title_events) = client
+        .start_stage_session_stream(
+            ws.clone(),
+            Stage::General,
+            "E2E_STATE fix the login redirect bug".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Antigravity),
+                client_message_id: Some("title-gen-1".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start title session");
+    let title_id = title_session.id.clone();
+    j.alias(&title_id, "$S_TITLE");
+    j.call(
+        &client,
+        Request::LaunchAndConverse {
+            session_id: title_id.clone(),
+        },
+    )
+    .await
+    .expect("launch title session");
+    recv_until(&mut title_events, is_turn_done).await;
+    let generated_title = wait_for_title(&client, &ws, &title_id, "Fix Login Redirect").await;
+    let title_provider_sid = agy_stub::requests(&sandbox).into_iter().find_map(|req| {
+        (req["method"] == "session/prompt"
+            && req["params"]["prompt"][0]["text"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("Name the coding request")))
+        .then(|| req["params"]["sessionId"].as_str().map(str::to_string))
+        .flatten()
+    });
+    let cleaned_ids = agy_stub::cleaned(&sandbox);
+    let only_one_shot_cleaned = title_provider_sid.as_deref().is_some_and(|sid| {
+        cleaned_ids == [sid.to_string()]
+            && !agy_stub::control_dir(&sandbox)
+                .join("sessions")
+                .join(format!("{sid}.json"))
+                .exists()
+    });
+    j.guard(
+        "suggest_title generates Fix Login Redirect via one-shot AgyDriver and cleans up only its own conversation",
+        generated_title.as_deref() == Some("Fix Login Redirect")
+            && title_provider_sid.is_some()
+            && only_one_shot_cleaned,
+        json!({
+            "generatedTitle": generated_title,
+            "sawTitlePrompt": title_provider_sid.is_some(),
+            "cleanedCount": cleaned_ids.len(),
+            "onlyOneShotCleaned": only_one_shot_cleaned,
+        }),
+    );
+
+    j.step("pre-0.11 wire client without antigravity_harness filters Antigravity from bootstrap, sessions, active sessions, and binaries");
+    let modern_bootstrap = client.get_bootstrap().await.expect("modern bootstrap");
+    let modern_sessions = client
+        .list_sessions(ws.clone())
+        .await
+        .expect("modern list_sessions");
+    let modern_active = client
+        .list_active_sessions()
+        .await
+        .expect("modern list_active_sessions");
+    let modern_binaries = client
+        .redetect_binaries()
+        .await
+        .expect("modern redetect_binaries");
+    let modern_counts = json!({
+        "bootstrapHasAgy": modern_bootstrap
+            .binaries
+            .iter()
+            .any(|b| b.kind == BinaryKind::Antigravity),
+        "bootstrapOverrideHasAgy": modern_bootstrap
+            .settings
+            .binary_overrides
+            .contains_key(&BinaryKind::Antigravity),
+        "sessionsAgy": modern_sessions
+            .iter()
+            .filter(|s| s.harness == Harness::Antigravity)
+            .count(),
+        "activeAgy": modern_active
+            .iter()
+            .filter(|a| a.session.harness == Harness::Antigravity)
+            .count(),
+        "binariesHasAgy": modern_binaries
+            .iter()
+            .any(|b| b.kind == BinaryKind::Antigravity),
+    });
+
+    let old_features = Features {
+        flow_control: false,
+        link_credit: false,
+        antigravity_harness: false,
+        ..Features::ALL
+    }
+    .names();
+    let stream = hyprlayer_e2e::wire::connect(&sandbox.socket())
+        .await
+        .expect("connect raw wire client");
+    let (rd, wr) = tokio::io::split(stream);
+    let mut reader = FrameReader::new(rd);
+    let mut writer = FrameWriter::new(wr);
+    let _server_hello = next_control(&mut reader).await;
+    writer
+        .write_control(&Control::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            build: None,
+            version: None,
+            features: old_features,
+            stream_window: None,
+            os: None,
+        })
+        .await
+        .expect("send pre-0.11 hello");
+
+    let old_bootstrap = raw_call(
+        &mut reader,
+        &mut writer,
+        1,
+        json!({ "get_bootstrap": {} }),
+        "get_bootstrap",
+    )
+    .await;
+    let old_sessions = raw_call(
+        &mut reader,
+        &mut writer,
+        2,
+        json!({ "list_sessions": { "workstream_id": ws } }),
+        "list_sessions",
+    )
+    .await;
+    let old_active = raw_call(
+        &mut reader,
+        &mut writer,
+        3,
+        json!({ "list_active_sessions": {} }),
+        "list_active_sessions",
+    )
+    .await;
+    let old_binaries = raw_call(
+        &mut reader,
+        &mut writer,
+        4,
+        json!({ "redetect_binaries": {} }),
+        "redetect_binaries",
+    )
+    .await;
+
+    let old_bootstrap_has_agy = old_bootstrap["binaries"]
+        .as_array()
+        .is_some_and(|arr| arr.iter().any(|b| b["kind"] == "antigravity"));
+    let old_bootstrap_override_has_agy = old_bootstrap["settings"]["binaryOverrides"]
+        .as_object()
+        .is_some_and(|obj| obj.contains_key("antigravity"));
+    let old_sessions_agy = old_sessions
+        .as_array()
+        .map(|arr| arr.iter().filter(|s| s["harness"] == "antigravity").count())
+        .unwrap_or(usize::MAX);
+    let old_active_agy = old_active
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter(|a| a["session"]["harness"] == "antigravity")
+                .count()
+        })
+        .unwrap_or(usize::MAX);
+    let old_binaries_has_agy = old_binaries
+        .as_array()
+        .is_some_and(|arr| arr.iter().any(|b| b["kind"] == "antigravity"));
+
+    j.guard(
+        "pre-0.11 wire client sees zero Antigravity entries while modern client sees all of them",
+        modern_counts["bootstrapHasAgy"] == json!(true)
+            && modern_counts["bootstrapOverrideHasAgy"] == json!(true)
+            && modern_counts["sessionsAgy"] == json!(4)
+            && modern_counts["activeAgy"].as_u64().is_some_and(|n| n >= 1)
+            && modern_counts["binariesHasAgy"] == json!(true)
+            && !old_bootstrap_has_agy
+            && !old_bootstrap_override_has_agy
+            && old_sessions_agy == 0
+            && old_active_agy == 0
+            && !old_binaries_has_agy,
+        json!({
+            "modern": modern_counts,
+            "legacy": {
+                "bootstrapHasAgy": old_bootstrap_has_agy,
+                "bootstrapOverrideHasAgy": old_bootstrap_override_has_agy,
+                "sessionsAgy": old_sessions_agy,
+                "activeAgy": old_active_agy,
+                "binariesHasAgy": old_binaries_has_agy,
+            }
+        }),
+    );
+
+    j.step("shutdown");
+    drop(events);
+    drop(val_events);
+    drop(commit_events);
+    drop(title_events);
+    drop(reader);
+    drop(writer);
+    let stopped = server.shutdown(&client).await;
+    j.guard(
+        "shutdown stops the server cleanly",
+        stopped.status.success() && !stopped.still_listening,
+        json!({ "exit": stopped.status.code(), "listening": stopped.still_listening }),
+    );
+
+    j.finish();
+}
+
+async fn announce_targeted(client: &RpcClient) {
+    client
+        .announce_client(
+            "desktop".into(),
+            "e2e".into(),
+            TARGETED_EVENTS.map(str::to_string).to_vec(),
+        )
+        .await
+        .expect("announce_client");
+}
+
+async fn send(j: &mut Journey, client: &RpcClient, session_id: &str, text: &str, cmid: &str) {
+    j.call(
+        client,
+        Request::SendUserMessage {
+            session_id: session_id.to_string(),
+            text: text.into(),
+            attached_docs: vec![],
+            prompt_name: None,
+            client_message_id: Some(cmid.into()),
+            base_rev: None,
+        },
+    )
+    .await
+    .expect("send_user_message");
+}
+
+async fn run_no_ask_turn(
+    j: &mut Journey,
+    client: &RpcClient,
+    session_id: &str,
+    events: &mut EventStream<SessionEvent>,
+    prompt: &str,
+    cmid: &str,
+) -> (usize, Option<String>) {
+    send(j, client, session_id, prompt, cmid).await;
+    let seen = recv_until(events, is_turn_done).await;
+    (count_permission_asks(&seen), last_assistant_text(&seen))
+}
+
+async fn run_asked_turn(
+    j: &mut Journey,
+    client: &RpcClient,
+    session_id: &str,
+    events: &mut EventStream<SessionEvent>,
+    prompt: &str,
+    cmid: &str,
+    allow: bool,
+) -> Option<String> {
+    send(j, client, session_id, prompt, cmid).await;
+    let open = recv_until(events, is_permission_ask).await;
+    let req_id = find_permission_ask(&open)?.0;
+    j.call(
+        client,
+        Request::RespondPermission {
+            session_id: session_id.to_string(),
+            request_id: req_id,
+            allow,
+            message: None,
+        },
+    )
+    .await
+    .expect("respond_permission");
+    let done = recv_until(events, is_turn_done).await;
+    last_assistant_text(&done)
+}
+
+async fn wait_for_title(
+    client: &RpcClient,
+    ws: &str,
+    session_id: &str,
+    expected: &str,
+) -> Option<String> {
+    let mut found = None;
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        let sessions = client
+            .list_sessions(ws.to_string())
+            .await
+            .expect("list_sessions");
+        found = sessions
+            .into_iter()
+            .find(|s| s.id == session_id)
+            .and_then(|s| s.title);
+        if found.as_deref() == Some(expected) {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    found
+}
+
+async fn transcript_counts(client: &RpcClient, session_id: &str) -> Value {
+    let log = client
+        .get_session_log(session_id.to_string())
+        .await
+        .expect("get_session_log");
+    let users = log
+        .iter()
+        .filter(|e| matches!(e.event, SessionEvent::UserMessage { .. }))
+        .count();
+    let assistants = log
+        .iter()
+        .filter(|e| matches!(e.event, SessionEvent::AssistantText { .. }))
+        .count();
+    json!({ "users": users, "assistants": assistants })
+}
+
+async fn open_asks(client: &RpcClient, id: &str) -> Vec<String> {
+    let page = client
+        .list_session_turns(id.to_string(), LogCursor::Tail, 1)
+        .await
+        .expect("list_session_turns");
+    page.open_asks
+        .iter()
+        .filter_map(|ask| match &ask.event {
+            SessionEvent::PermissionAsk { request_id, .. }
+            | SessionEvent::QuestionAsk { request_id, .. } => Some(request_id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn argv_has(launch: &Value, flag: &str) -> bool {
+    launch["argv"]
+        .as_array()
+        .is_some_and(|args| args.iter().any(|arg| arg.as_str() == Some(flag)))
+}
+
+fn guard_policy_path(launch: &Value) -> Option<std::path::PathBuf> {
+    launch["addDirs"].as_array()?.iter().find_map(|dir| {
+        let candidate = Path::new(dir.as_str()?).join(".agents").join("policy.json");
+        candidate.is_file().then_some(candidate)
+    })
+}
+
+fn guard_hook_timeout(launch: &Value) -> Option<u64> {
+    let hooks_path = launch["addDirs"].as_array()?.iter().find_map(|dir| {
+        let candidate = Path::new(dir.as_str()?).join(".agents").join("hooks.json");
+        candidate.is_file().then_some(candidate)
+    })?;
+    let raw = std::fs::read_to_string(hooks_path).ok()?;
+    let parsed: Value = serde_json::from_str(&raw).ok()?;
+    parsed
+        .pointer("/hyprlayer/PreToolUse/0/hooks/0/timeout")
+        .and_then(Value::as_u64)
+}
+
+fn is_turn_done(event: &SessionEvent) -> bool {
+    matches!(event, SessionEvent::TurnDone { .. })
+}
+
+fn is_permission_ask(event: &SessionEvent) -> bool {
+    matches!(event, SessionEvent::PermissionAsk { .. })
+}
+
+fn is_question_ask(event: &SessionEvent) -> bool {
+    matches!(event, SessionEvent::QuestionAsk { .. })
+}
+
+fn count_permission_asks(events: &[SessionEvent]) -> usize {
+    events.iter().filter(|e| is_permission_ask(e)).count()
+}
+
+fn find_permission_ask(events: &[SessionEvent]) -> Option<(String, String, String)> {
+    events.iter().find_map(|e| match e {
+        SessionEvent::PermissionAsk {
+            request_id,
+            tool_name,
+            input,
+            ..
+        } => Some((request_id.clone(), tool_name.clone(), input.clone())),
+        _ => None,
+    })
+}
+
+fn last_assistant_text(events: &[SessionEvent]) -> Option<String> {
+    events.iter().rev().find_map(|e| match e {
+        SessionEvent::AssistantText { text, .. } => Some(text.clone()),
+        _ => None,
+    })
+}
+
+fn last_turn_done_tokens(events: &[SessionEvent]) -> Option<u32> {
+    events.iter().rev().find_map(|e| match e {
+        SessionEvent::TurnDone { thread_tokens, .. } => *thread_tokens,
+        _ => None,
+    })
+}
+
+fn last_turn_done_status(events: &[SessionEvent]) -> Option<String> {
+    events.iter().rev().find_map(|e| match e {
+        SessionEvent::TurnDone { turn_status, .. } => turn_status.clone(),
+        _ => None,
+    })
+}
+
+async fn recv_until(
+    events: &mut EventStream<SessionEvent>,
+    stop: impl Fn(&SessionEvent) -> bool,
+) -> Vec<SessionEvent> {
+    let mut seen = Vec::new();
+    let _ = tokio::time::timeout(IO, async {
+        while let Some(event) = events.recv().await {
+            let done = stop(&event);
+            seen.push(event);
+            if done {
+                return;
+            }
+        }
+    })
+    .await;
+    seen
+}
+
+async fn quiet(events: &mut EventStream<SessionEvent>) -> Vec<SessionEvent> {
+    let mut seen = Vec::new();
+    while let Ok(Some(event)) = tokio::time::timeout(QUIET, events.recv()).await {
+        seen.push(event);
+    }
+    seen
+}
+
+async fn next_control<R: tokio::io::AsyncRead + Unpin>(reader: &mut FrameReader<R>) -> Control {
+    loop {
+        let control = tokio::time::timeout(IO, reader.next_control())
+            .await
+            .expect("raw wire reply in time")
+            .expect("decode control frame")
+            .expect("raw wire connection stays open");
+        if !matches!(control, Control::Event { .. }) {
+            return control;
+        }
+    }
+}
+
+async fn raw_call<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin>(
+    reader: &mut FrameReader<R>,
+    writer: &mut FrameWriter<W>,
+    id: u64,
+    body: Value,
+    command: &str,
+) -> Value {
+    let frame = json!({ "request": { "id": id, "body": body } }).to_string();
+    writer
+        .write_bytes(&encode_control(&frame))
+        .await
+        .expect("write raw wire request");
+    match next_control(reader).await {
+        Control::Response {
+            id: reply_id,
+            outcome: Outcome::Ok(response),
+        } => {
+            assert_eq!(reply_id, id, "raw wire response id matches");
+            serde_json::to_value(&response)
+                .expect("serialize raw wire response")
+                .get(command)
+                .cloned()
+                .unwrap_or(Value::Null)
+        }
+        other => panic!("unexpected raw wire response for {command}: {other:?}"),
+    }
+}
