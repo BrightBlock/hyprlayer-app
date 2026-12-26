@@ -350,15 +350,10 @@ impl SessionImageService<'_> {
             Ok(open_image(&resolved, store.as_deref()))
         })
         .await?;
-        let (file, len) = match opened {
-            Opened::Answered(lookup) => return Ok(lookup),
-            Opened::File(file, len) => (file, len),
-        };
-        let Some(hold) = SCALES.hold(len).await else {
-            return Ok(SessionImageLookup::TooLarge { bytes: len });
-        };
-        let (source, bytes) = Source::File(file, len).read().await?;
-        fitted(source, bytes, hold, fit).await
+        match opened {
+            Opened::Answered(lookup) => Ok(lookup),
+            Opened::File(file, len) => from_file(file, len, fit).await,
+        }
     }
 
     pub async fn read_tool(
@@ -374,6 +369,11 @@ impl SessionImageService<'_> {
         let Some(wanted) = self.wanted(session_id, tool_use_id, path).await? else {
             return Ok(SessionImageLookup::Unreferenced);
         };
+        if fit.is_none()
+            && let Some(file) = file_as_read(&wanted).await
+        {
+            return Ok(file);
+        }
         let Some(kept) = kept_of(wanted).await? else {
             return Ok(SessionImageLookup::Missing);
         };
@@ -469,6 +469,37 @@ fn read_call_in_log(
             _ => return Ok(read),
         }
     }
+}
+
+pub fn changed_since(meta: &std::fs::Metadata, read_at: Option<f64>) -> bool {
+    let modified = (meta.modified().ok())
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|at| at.as_secs_f64() * 1000.);
+    (read_at.zip(modified)).is_some_and(|(read, modified)| modified > read)
+}
+
+async fn file_as_read(wanted: &Wanted) -> Option<SessionImageLookup> {
+    let path = resolve(&wanted.cwd, &wanted.read.path);
+    let landed = wanted.read.landed;
+    let opened = blocking(move || {
+        Ok(match open_image(&path, None) {
+            Opened::File(file, len) if !changed_since(&file.metadata()?, landed) => {
+                Some((file, len))
+            }
+            _ => None,
+        })
+    });
+    let (file, len) = opened.await.ok()??;
+    (from_file(file, len, None).await.ok())
+        .filter(|lookup| matches!(lookup, SessionImageLookup::Found { .. }))
+}
+
+async fn from_file(file: File, len: u64, fit: Option<ImageFit>) -> Result<SessionImageLookup> {
+    let Some(hold) = SCALES.hold(len).await else {
+        return Ok(SessionImageLookup::TooLarge { bytes: len });
+    };
+    let (source, bytes) = Source::File(file, len).read().await?;
+    fitted(source, bytes, hold, fit).await
 }
 
 async fn kept_of(wanted: Wanted) -> Result<Option<Kept>> {

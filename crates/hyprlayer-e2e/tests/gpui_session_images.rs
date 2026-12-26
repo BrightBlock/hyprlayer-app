@@ -4,9 +4,12 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
+use hyprlayer_client::hosts::{Host, Target};
+use hyprlayer_client::ssh::Ssh;
 use hyprlayer_core::{Harness, Stage};
+use hyprlayer_desktop::config::Config;
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{Shell, painted};
+use hyprlayer_e2e::desktop::{Shell, painted, relayed_ssh};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
@@ -1089,6 +1092,59 @@ fn gpui_session_images_kept() {
         "both cards show the file, and after it changes each thumbnail and opened view show it as it is now",
         old_loaded && old_seen == [own(GOLD), own(GOLD)],
         json!({ "loaded": old_loaded, "seen": old_seen }),
+    );
+    shell.quit();
+
+    j.step("on a remote host, Open externally gets the file at full size while it is as the agent read it, and the picture the agent saw once it changed or is too large to send");
+    let relay = env!("CARGO_BIN_EXE_relay_ssh");
+    let ssh = Ssh::new(relayed_ssh(&sandbox, relay, "far", "Host *\n"));
+    let mut shell = Shell::open_as(&io, &sandbox, "far", |c| Config {
+        target: Target::Remote(Host {
+            destination: "build@box".into(),
+            label: "Build box".into(),
+        }),
+        ssh,
+        ..c
+    });
+    shell.resize(1400., 3000.);
+    shell.wait(SETTLE, |d| painted(d, &project_row));
+    shell.click(&project_row);
+    shell.open_session(&ws, &session.id, SETTLE);
+    let far = shots.join("far.png").display().to_string();
+    let vast = shots.join("vast.png").display().to_string();
+    std::fs::write(&far, SHOT).expect("write the full-size shot");
+    let padded = [SHOT, &vec![0; 11 * 1024 * 1024]].concat();
+    std::fs::write(&vast, padded).expect("write a shot over the limit");
+    log.keep("toolu_far", &far, GREEN.png);
+    log.keep("toolu_vast", &vast, GOLD.png);
+    let reads = read_lines("toolu_far", &far) + &read_lines("toolu_vast", &vast);
+    turn(&mut shell, &sandbox, "E2E_READ_FAR", &reads);
+    shell.wait(SETTLE, |d| {
+        color(d, &far, "toolu_far", "thumb") == GREEN.hex
+            && color(d, &vast, "toolu_vast", "thumb") == GOLD.hex
+    });
+    let far_thumb = thumbs_of(&mut shell, &far).remove(0);
+    let vast_thumb = thumbs_of(&mut shell, &vast).remove(0);
+    let viewed = open_thumb(&mut shell, &far_thumb, &far, "toolu_far");
+    let mut holds = |thumb: &str| {
+        let copy = opened_from_lightbox(&mut shell, thumb)?;
+        let held = std::fs::read(&copy).expect("read the temp copy");
+        drop_temp_copy(&copy);
+        Some(match &*held {
+            held if held == SHOT => "the file",
+            held if held == GREEN.png || held == GOLD.png => "the picture the agent saw",
+            _ => "something else",
+        })
+    };
+    let unchanged = holds(&far_thumb);
+    let too_large = holds(&vast_thumb);
+    write(&far, BLUE);
+    let changed = holds(&far_thumb);
+    let seen = Some("the picture the agent saw");
+    j.guard(
+        "the card and its opened view show the picture the agent saw, and the copy opened holds the unchanged file, or that picture",
+        viewed == own(GREEN) && unchanged == Some("the file") && too_large == seen && changed == seen,
+        json!({ "viewed": viewed, "unchanged": unchanged, "tooLarge": too_large, "changed": changed }),
     );
 
     shell.quit();

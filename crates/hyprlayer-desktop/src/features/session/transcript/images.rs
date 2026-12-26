@@ -17,6 +17,7 @@ use gpui_component::tooltip::Tooltip;
 use hyprlayer_core::runtime::image_format::ImageFormat;
 use hyprlayer_core::runtime::image_paths;
 use hyprlayer_core::runtime::image_scale::{ImageFit, ScaleError};
+use hyprlayer_core::runtime::session_images::changed_since;
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::SessionImage;
 use hyprlayer_ui::dialog::{Size as DialogSize, sized};
@@ -1326,13 +1327,7 @@ async fn decode_all(
 }
 
 fn unchanged(file: &Path, read_at: Option<f64>) -> bool {
-    let Ok(meta) = std::fs::metadata(file) else {
-        return false;
-    };
-    let modified = (meta.modified().ok())
-        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|at| at.as_secs_f64() * 1000.);
-    meta.is_file() && !(read_at.zip(modified)).is_some_and(|(read, modified)| modified > read)
+    std::fs::metadata(file).is_ok_and(|meta| meta.is_file() && !changed_since(&meta, read_at))
 }
 
 fn named_as(name: &str, bytes: &[u8]) -> String {

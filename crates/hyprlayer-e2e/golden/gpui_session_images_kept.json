@@ -200,6 +200,24 @@
         }
       ],
       "step": "against a server from before kept pictures, a thumbnail and its opened view still agree"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "changed": "the picture the agent saw",
+            "tooLarge": "the picture the agent saw",
+            "unchanged": "the file",
+            "viewed": [
+              "14a03c",
+              "14a03c"
+            ]
+          },
+          "guard": "the card and its opened view show the picture the agent saw, and the copy opened holds the unchanged file, or that picture",
+          "ok": true
+        }
+      ],
+      "step": "on a remote host, Open externally gets the file at full size while it is as the agent read it, and the picture the agent saw once it changed or is too large to send"
     }
   ]
 }
