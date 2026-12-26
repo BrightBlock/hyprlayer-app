@@ -168,6 +168,11 @@ impl Connection {
         self.client.clone()
     }
 
+    pub fn antigravity_supported(&self) -> bool {
+        self.client()
+            .is_some_and(|client| client.server_features().antigravity_harness)
+    }
+
     /// The generation reads must match to count as current; `None` unless connected.
     pub fn live_generation(&self) -> Option<u64> {
         self.client.as_ref().map(|_| self.generation)

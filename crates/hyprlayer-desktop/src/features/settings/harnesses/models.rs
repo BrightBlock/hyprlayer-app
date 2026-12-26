@@ -37,3 +37,10 @@ pub fn codex_efforts(supported: &[String]) -> Vec<Choice> {
         .map(|t| Choice::new(t.key, t.label))
         .collect()
 }
+
+pub fn antigravity_efforts(supported: &[String]) -> Vec<Choice> {
+    catalog::antigravity_efforts(supported)
+        .into_iter()
+        .map(|t| Choice::new(t.key, t.label))
+        .collect()
+}

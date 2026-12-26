@@ -194,6 +194,7 @@ impl GoalForm {
         run_in: RunIn,
         validation: Option<&str>,
         settings: Option<&AppSettings>,
+        antigravity_supported: bool,
     ) -> Self {
         let has = |kind: fn(&GoalCheck) -> bool| spec.checks.iter().any(kind);
         let evaluator = (!has(|c| matches!(c, GoalCheck::Evaluator { .. })))
@@ -217,6 +218,10 @@ impl GoalForm {
             })
             .collect();
         let launch = Launch::from_settings(settings);
+        let harness = match launch.harness {
+            Harness::Antigravity if !antigravity_supported => Harness::Claude,
+            harness => harness,
+        };
         let goals = settings.map(|s| &s.goals);
         Self {
             condition: spec.condition.clone(),
@@ -238,8 +243,8 @@ impl GoalForm {
                 .to_string(),
             active_minutes: round2(f64::from(spec.limits.max_active_secs) / 60.0).to_string(),
             run_in,
-            harness: launch.harness,
-            model: default_model(settings, launch.harness),
+            harness,
+            model: default_model(settings, harness),
             permission: launch.permission,
         }
     }

@@ -577,6 +577,17 @@ async fn logins(client: &RpcClient, harness: Harness) -> Result<Logins, WireErro
             .filter(|e| e.remedy.is_none())
             .map(|e| e.provider)
             .collect(),
-        Harness::Antigravity => Logins::new(),
+        Harness::Antigravity => {
+            if !client.server_features().antigravity_harness {
+                return Ok(Logins::new());
+            }
+            // server-compat: gated on antigravity_harness
+            let probe = client.antigravity_probe().await?;
+            probe
+                .signed_in
+                .then(|| "antigravity".to_string())
+                .into_iter()
+                .collect()
+        }
     })
 }

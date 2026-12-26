@@ -49,12 +49,21 @@ use crate::workshop_state::Section as WorkshopSection;
 use ui::Menus;
 
 /// `DEFAULT_HARNESS_OPTIONS`: General's radio row and quick settings' dropdown.
-pub const DEFAULT_HARNESSES: [(&str, &str); 4] = [
+pub const DEFAULT_HARNESSES: [(&str, &str); 5] = [
     ("claude", "Claude Code"),
     ("codex", "Codex"),
+    ("antigravity", "Antigravity"),
     ("opencode", "OpenCode"),
     ("ollama", "Ollama"),
 ];
+
+pub fn default_harnesses(
+    antigravity_supported: bool,
+) -> impl Iterator<Item = (&'static str, &'static str)> {
+    DEFAULT_HARNESSES
+        .into_iter()
+        .filter(move |(key, _)| antigravity_supported || *key != "antigravity")
+}
 
 pub use crate::navigation::SettingsSection as Section;
 

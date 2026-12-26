@@ -14,6 +14,7 @@ use gpui::{
 use gpui_component::WindowExt as _;
 use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
+use hyprlayer_core::antigravity::AntigravityProbe;
 use hyprlayer_core::claude::ClaudeProbe;
 use hyprlayer_core::codex::CodexProbe;
 use hyprlayer_core::opencode::catalog::OpencodeCatalog;
@@ -63,6 +64,7 @@ pub struct ControlsState {
     focus: Option<FocusHandle>,
     claude: Option<Entity<Query<(), ClaudeProbe>>>,
     codex: Option<Entity<Query<(), CodexProbe>>>,
+    antigravity: Option<Entity<Query<(), AntigravityProbe>>>,
     opencode: Option<Entity<Query<(), OpencodeCatalog>>>,
     /// The chat tab or terminal agent the open menu belongs to.
     owner: Option<String>,
@@ -701,6 +703,19 @@ impl SessionControls {
                 cx,
             ));
         }
+        let antigravity = self.services.connection.read(cx).antigravity_supported()
+            && (self.services.settings.read(cx).bootstrap.read(cx).last()).is_some_and(|b| {
+                (b.binaries.iter()).any(|b| {
+                    b.kind == BinaryKind::Antigravity && matches!(b.state, BinaryState::Ok)
+                })
+            });
+        if antigravity && self.controls.antigravity.is_none() {
+            self.controls.antigravity = Some(catalog::antigravity_probe(
+                &self.services.connection,
+                &self.services.io,
+                cx,
+            ));
+        }
         let opencode = self
             .services
             .app_settings(cx)
@@ -732,6 +747,9 @@ impl SessionControls {
         let codex = (self.controls.codex.as_ref())
             .and_then(|q| q.read(cx).last())
             .map_or(&[][..], |p| p.models.as_slice());
+        let antigravity = (self.controls.antigravity.as_ref())
+            .and_then(|q| q.read(cx).last())
+            .map_or(&[][..], |p| p.models.as_slice());
         let opencode = (self.controls.opencode.as_ref())
             .and_then(|q| q.read(cx).last())
             .map_or(&[][..], |c| c.providers.as_slice());
@@ -750,8 +768,10 @@ impl SessionControls {
             settings: settings.as_ref(),
             claude: &claude,
             codex,
+            antigravity,
             opencode,
             binaries: bootstrap.map_or(&[][..], |b| b.binaries.as_slice()),
+            antigravity_supported: self.services.connection.read(cx).antigravity_supported(),
         };
         f(t.picks(), facts, sources)
     }
@@ -846,6 +866,7 @@ impl SessionControls {
         let probes = [
             ("claude", self.controls.claude.is_some()),
             ("codex", self.controls.codex.is_some()),
+            ("antigravity", self.controls.antigravity.is_some()),
             ("opencode", self.controls.opencode.is_some()),
         ];
         dump["probes"] = json!(
@@ -1171,6 +1192,7 @@ impl SessionControls {
         let plain = || {
             div()
                 .id("status:ctx")
+                .relative()
                 .h(zpx(24.))
                 .flex_none()
                 .flex()
@@ -1178,14 +1200,15 @@ impl SessionControls {
                 .px(zpx(4.))
         };
         let Some(percent) = usage.percent() else {
-            let figures = div().text_color(t.ink_dim).children(usage.figures());
+            let amount = usage.figures().unwrap_or_default();
             return tracked(
                 "status:ctx",
                 plain()
                     .gap(zpx(6.))
                     .typed(Type::UiSm)
+                    .tooltip(tracked_tip(format!("Context {amount} tokens")))
                     .child(div().text_color(t.ink_4).child("ctx"))
-                    .child(figures),
+                    .child(div().text_color(t.ink_dim).child(amount)),
             )
             .into_any_element();
         };

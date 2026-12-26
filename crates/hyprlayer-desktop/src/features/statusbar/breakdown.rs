@@ -1,5 +1,3 @@
-//! The status bar's context pop-up on a chat that measured its own context.
-
 use std::collections::HashSet;
 
 use gpui::prelude::FluentBuilder as _;
@@ -26,7 +24,6 @@ use crate::status_controls::{ContextUse, of_window};
 
 type Read = Entity<Query<String, Option<ContextBreakdown>>>;
 
-/// One open pop-up: its read lives and dies with it.
 pub(super) struct Breakdown {
     session: String,
     read: Read,
@@ -103,7 +100,6 @@ struct Line {
     share: Option<String>,
     kind: ContextKind,
     depth: usize,
-    /// `None` on a row with nothing under it.
     open: Option<bool>,
 }
 
@@ -186,7 +182,6 @@ impl Sheet {
         }
     }
 
-    /// The meter's own figures, for the frames before the first read lands.
     pub(super) fn unread(usage: ContextUse) -> Option<Self> {
         let ContextUse::Measured {
             tokens,

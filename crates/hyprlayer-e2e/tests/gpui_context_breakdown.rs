@@ -386,7 +386,7 @@ fn gpui_context_breakdown() {
     };
     j.alias(&old_ws, "$OLD_WS");
     let old = start(&io, &client, &mut j, &old_ws, "$OLD_SESSION");
-    let plain = json!({ "percent": null, "figures": "53.9k" });
+    let plain = json!({ "tokens": 53_900 });
     show(&mut shell, &project, &old_ws, &old);
     let (tokens_only, d) = shell.wait(SETTLE, |d| *context(d) == plain);
     shell.click("status:ctx");
@@ -397,7 +397,7 @@ fn gpui_context_breakdown() {
         "its meter and the board show tokens only, a click opens nothing, and claude was never asked",
         tokens_only
             && !opened
-            && tips == ["Context 53,900 tokens"]
+            && tips == ["53,900 tokens used"]
             && asks(&sandbox, &old) == 0,
         json!({ "context": context(&d), "opened": opened, "tips": tips, "asked": asks(&sandbox, &old) }),
     );

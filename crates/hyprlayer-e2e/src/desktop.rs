@@ -487,7 +487,6 @@ impl Shell {
         moved
     }
 
-    /// The tooltip copy painted after hovering `id` past the tooltip delay, from a spot that shows none.
     pub fn hover_tips(&mut self, id: &str) -> Vec<String> {
         self.move_to(gpui::point(gpui::px(600.0), gpui::px(300.0)));
         self.advance_clock(Duration::from_millis(400));

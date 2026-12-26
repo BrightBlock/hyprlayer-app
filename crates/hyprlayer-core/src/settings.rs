@@ -146,6 +146,8 @@ pub const DEFAULT_TAB_TITLE_MODEL: &str = "claude:haiku";
 
 pub const DEFAULT_CODEX_TAB_TITLE_MODEL: &str = "codex:gpt-5.4-mini";
 
+pub const DEFAULT_ANTIGRAVITY_TAB_TITLE_MODEL: &str = "antigravity:gemini-helium";
+
 impl Default for TabTitleSettings {
     fn default() -> Self {
         Self {
@@ -159,6 +161,7 @@ impl TabTitleSettings {
     pub fn default_model_for(default_harness: Option<&str>) -> &'static str {
         match default_harness {
             Some("codex") => DEFAULT_CODEX_TAB_TITLE_MODEL,
+            Some("antigravity") => DEFAULT_ANTIGRAVITY_TAB_TITLE_MODEL,
             _ => DEFAULT_TAB_TITLE_MODEL,
         }
     }

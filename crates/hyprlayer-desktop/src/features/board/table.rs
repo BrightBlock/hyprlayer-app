@@ -99,24 +99,26 @@ fn grouped(n: u32) -> String {
 fn context_exact(context: ContextUse) -> String {
     match context {
         ContextUse::Percent(percent) => format!("{percent}%"),
-        ContextUse::Tokens(tokens) => format!("{} tokens", grouped(tokens)),
         ContextUse::Share { tokens, window } | ContextUse::Measured { tokens, window, .. } => {
             format!(
                 "{} of {} tokens ({}%)",
                 grouped(tokens),
                 grouped(window.get()),
-                context.percent().unwrap_or_default(),
+                context.percent().unwrap_or(0),
             )
         }
+        ContextUse::Tokens(tokens) => format!("{} tokens", grouped(tokens)),
     }
 }
 
 fn context_tip(context: ContextUse) -> String {
-    match (context, context.percent()) {
-        (ContextUse::Share { .. } | ContextUse::Measured { .. }, Some(percent)) => {
-            format!("{percent}% of the context window used")
-        }
-        _ => format!("Context {}", context_exact(context)),
+    match context {
+        ContextUse::Percent(percent) => format!("Context {percent}%"),
+        ContextUse::Share { .. } | ContextUse::Measured { .. } => format!(
+            "{}% of the context window used",
+            context.percent().unwrap_or(0)
+        ),
+        ContextUse::Tokens(tokens) => format!("{} tokens used", grouped(tokens)),
     }
 }
 
@@ -341,11 +343,14 @@ fn context_cell(key: &str, context: Option<ContextUse>, p: Palette, t: &Tokens) 
     let Some(context) = context else {
         return cell(width::CONTEXT).child(blank(t));
     };
-    let shown = match context.percent() {
-        Some(percent) => div().child(meter(percent as f32, None, Fill::Gradient, p).w_full()),
-        None => mono(div())
-            .text_color(t.ink_dim)
-            .children(context.figures()),
+    let (shown, ink) = match context.percent() {
+        Some(percent) => (
+            div()
+                .w(zpx(CONTEXT_METER_W))
+                .child(meter(percent as f32, None, Fill::Gradient, p).w_full()),
+            t.ink,
+        ),
+        None => (mono(div()).children(context.figures()), t.ink_2),
     };
     let id = SharedString::from(format!("table-context:{key}"));
     cell(width::CONTEXT).child(tracked(
@@ -354,7 +359,7 @@ fn context_cell(key: &str, context: Option<ContextUse>, p: Palette, t: &Tokens) 
             .id(id)
             .relative()
             .flex_none()
-            .w(zpx(CONTEXT_METER_W))
+            .text_color(ink)
             .tooltip(tip(context_tip(context)))
             .child(shown),
     ))

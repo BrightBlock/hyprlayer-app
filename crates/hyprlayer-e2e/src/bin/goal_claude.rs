@@ -662,13 +662,6 @@ fn read_number(path: &Path) -> i64 {
     read_trimmed(path).map_or(0, |n| n.trim().parse().unwrap_or(0))
 }
 
-fn request_id(line: &str) -> &str {
-    line.split(r#""request_id":""#)
-        .nth(1)
-        .and_then(|rest| rest.split('"').next())
-        .unwrap_or_default()
-}
-
 /// Remote Control's reply between turns: `REMOTE_URL` while it is on.
 fn remote_control(line: &str) {
     let id = request_id(line);
@@ -680,6 +673,13 @@ fn remote_control(line: &str) {
     emit(&format!(
         r#"{{"type":"control_response","response":{{"subtype":"success","request_id":"{id}","response":{response}}}}}"#
     ));
+}
+
+fn request_id(line: &str) -> &str {
+    line.split(r#""request_id":""#)
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or_default()
 }
 
 fn emit(line: &str) {

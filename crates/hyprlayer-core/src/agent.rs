@@ -7,6 +7,7 @@ use hyprlayer_models::ContextBreakdown;
 pub use hyprlayer_models::agent::Harness;
 use hyprlayer_models::session::{ClientRef, QuestionAnswers};
 
+use crate::antigravity::AgyDriver;
 use crate::claude::{ClaudeDriver, ExitOutcome, PermissionMode, SessionEvent};
 use crate::codex::{CodexDriver, CollabMode};
 use crate::error::{CoreError, Result};
@@ -346,6 +347,62 @@ impl AgentDriver for CodexDriver {
         ordinal: usize,
     ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
         Box::pin(self.rewind_to_ordinal(ordinal))
+    }
+    fn kill(&self) {
+        self.kill()
+    }
+    fn kill_detached(&self) {
+        self.kill_detached()
+    }
+    fn pid(&self) -> Option<u32> {
+        self.pid()
+    }
+}
+
+impl AgentDriver for AgyDriver {
+    fn subscribe(&self) -> broadcast::Receiver<SessionEvent> {
+        self.subscribe()
+    }
+    fn send_user_turn(
+        &self,
+        text: &str,
+        stage: Option<&str>,
+        prompt_name: Option<&str>,
+        client_message_id: Option<&str>,
+    ) -> Result<()> {
+        self.send_user_turn(text, stage, prompt_name, client_message_id)
+    }
+    fn set_model(&self, model: Option<String>) {
+        self.set_model(model)
+    }
+    fn set_effort(&self, effort: Option<String>) {
+        self.set_effort(effort)
+    }
+    fn set_permission_mode(&self, mode: PermissionMode) -> Result<()> {
+        self.set_permission_mode(mode)
+    }
+    fn usage_so_far(&self) -> UsageSoFar {
+        self.usage_so_far()
+    }
+    fn respond_permission(
+        &self,
+        request_id: &str,
+        allow: bool,
+        message: Option<&str>,
+    ) -> Result<()> {
+        self.respond_permission(request_id, allow, message)
+    }
+    fn answer_question(&self, request_id: &str, answers: QuestionAnswers) -> Result<()> {
+        self.answer_question(request_id, answers)
+    }
+    fn reply_as(&self, request_id: &str, reply: AskReply, by: ClientRef) -> Result<AskTaken> {
+        self.reply_as(request_id, reply, by)
+    }
+    fn pending_requests(&self) -> Option<Vec<String>> {
+        Some(self.pending_requests())
+    }
+    fn interrupt(&self) -> Result<()> {
+        self.interrupt()
     }
     fn kill(&self) {
         self.kill()

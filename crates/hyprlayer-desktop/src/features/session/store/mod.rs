@@ -184,7 +184,6 @@ pub struct SessionEntry {
     /// Known once a stream attaches; it decides how a message sent mid-turn travels.
     pub harness: Option<Harness>,
     pub opened_as: Harness,
-    /// Tokens, window and percent from one answer of the harness's own.
     pub measured: Option<SessionContext>,
     pub auto_allow: Vec<String>,
     pub live: bool,
@@ -192,6 +191,7 @@ pub struct SessionEntry {
     /// Set only while `Resuming`.
     pub owed: Option<Owed>,
     pub permission_mode: Option<PermissionMode>,
+    pub confirmed_permission_mode: Option<PermissionMode>,
     /// The harness's own plan mode, layered over `permission_mode`.
     pub planning: bool,
     pub queued: Vec<QueuedMessage>,

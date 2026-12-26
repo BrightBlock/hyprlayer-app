@@ -2,6 +2,7 @@
 //! `SettingsPage.harness` so `Navigation::open_settings` can land on it. Each sub-tab is built on
 //! first show, since their reads spawn the harness CLIs.
 
+mod antigravity;
 mod claude;
 mod codex;
 mod login;
@@ -43,9 +44,10 @@ use crate::events::Topic;
 use crate::query::{Query, fetch};
 use crate::settings_store::disconnected;
 
-const TABS: [(HarnessTab, &str, &str); 4] = [
+const TABS: [(HarnessTab, &str, &str); 5] = [
     (HarnessTab::Claude, "claude", "Claude Code"),
     (HarnessTab::Codex, "codex", "Codex"),
+    (HarnessTab::Antigravity, "antigravity", "Antigravity"),
     (HarnessTab::Opencode, "opencode", "OpenCode"),
     (HarnessTab::Ollama, "ollama", "Ollama"),
 ];
@@ -54,6 +56,7 @@ pub struct Harnesses {
     ctx: Ctx,
     claude: Option<Entity<claude::ClaudeTab>>,
     codex: Option<Entity<codex::CodexTab>>,
+    antigravity: Option<Entity<antigravity::AntigravityTab>>,
     opencode: Option<Entity<opencode::OpenCodeTab>>,
     ollama: Option<Entity<ollama::OllamaTab>>,
 }
@@ -67,6 +70,7 @@ impl Harnesses {
             ctx: ctx.clone(),
             claude: None,
             codex: None,
+            antigravity: None,
             opencode: None,
             ollama: None,
         }
@@ -116,6 +120,13 @@ impl Harnesses {
                 .get_or_insert_with(|| cx.new(|cx| codex::CodexTab::new(ctx, window, cx)))
                 .clone()
                 .into(),
+            HarnessTab::Antigravity => self
+                .antigravity
+                .get_or_insert_with(|| {
+                    cx.new(|cx| antigravity::AntigravityTab::new(ctx, window, cx))
+                })
+                .clone()
+                .into(),
             HarnessTab::Opencode => self
                 .opencode
                 .get_or_insert_with(|| cx.new(|cx| opencode::OpenCodeTab::new(ctx, window, cx)))
@@ -133,59 +144,69 @@ impl Harnesses {
 impl Render for Harnesses {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
-        let active = self.tab(cx);
+        let antigravity_supported = self.ctx.connection.read(cx).antigravity_supported();
+        let active = match self.tab(cx) {
+            HarnessTab::Antigravity if !antigravity_supported => HarnessTab::Claude,
+            tab => tab,
+        };
         let strip = div()
             .flex()
             .items_center()
             .gap(zpx(20.0))
             .border_b_1()
             .border_color(t.edge)
-            .children(TABS.iter().map(|&(tab, slug, label)| {
-                let selected = tab == active;
-                let id: SharedString = format!("settings:harness:{slug}").into();
-                let page = self.ctx.page.clone();
-                tracked(
-                    id.clone(),
-                    div()
-                        .id(ElementId::Name(id))
-                        .relative()
-                        .flex()
-                        .items_center()
-                        .gap(zpx(6.0))
-                        .px(zpx(2.0))
-                        .pb(zpx(10.0))
-                        .border_b_2()
-                        .typed(Type::Body)
-                        .cursor_pointer()
-                        .map(|el| {
-                            if selected {
-                                el.border_color(t.accent).text_color(t.ink)
-                            } else {
-                                el.border_color(gpui::transparent_black())
-                                    .text_color(t.ink_dim)
-                                    .hover(move |s| s.text_color(t.ink))
-                            }
-                        })
-                        .child(label)
-                        .when(tab == HarnessTab::Codex, |el| {
-                            el.child(
-                                div()
-                                    .px(zpx(4.0))
-                                    .py(zpx(2.0))
-                                    .rounded(zpx(4.0))
-                                    .bg(t.accent.opacity(0.15))
-                                    .typed(Type::Tag)
-                                    .text_color(t.accent)
-                                    .child("NEW"),
-                            )
-                        })
-                        .on_click(move |_, _, cx| {
-                            if let Some(page) = page.upgrade() {
-                                page.update(cx, |p, cx| p.show(Section::Harnesses, Some(tab), cx));
-                            }
-                        }),
-                )
-            }));
+            .children(
+                TABS.iter()
+                    .filter(|&&(tab, ..)| antigravity_supported || tab != HarnessTab::Antigravity)
+                    .map(|&(tab, slug, label)| {
+                        let selected = tab == active;
+                        let id: SharedString = format!("settings:harness:{slug}").into();
+                        let page = self.ctx.page.clone();
+                        tracked(
+                            id.clone(),
+                            div()
+                                .id(ElementId::Name(id))
+                                .relative()
+                                .flex()
+                                .items_center()
+                                .gap(zpx(6.0))
+                                .px(zpx(2.0))
+                                .pb(zpx(10.0))
+                                .border_b_2()
+                                .typed(Type::Body)
+                                .cursor_pointer()
+                                .map(|el| {
+                                    if selected {
+                                        el.border_color(t.accent).text_color(t.ink)
+                                    } else {
+                                        el.border_color(gpui::transparent_black())
+                                            .text_color(t.ink_dim)
+                                            .hover(move |s| s.text_color(t.ink))
+                                    }
+                                })
+                                .child(label)
+                                .when(tab == HarnessTab::Antigravity, |el| {
+                                    el.child(
+                                        div()
+                                            .px(zpx(4.0))
+                                            .py(zpx(2.0))
+                                            .rounded(zpx(4.0))
+                                            .bg(t.accent.opacity(0.15))
+                                            .typed(Type::Tag)
+                                            .text_color(t.accent)
+                                            .child("NEW"),
+                                    )
+                                })
+                                .on_click(move |_, _, cx| {
+                                    if let Some(page) = page.upgrade() {
+                                        page.update(cx, |p, cx| {
+                                            p.show(Section::Harnesses, Some(tab), cx)
+                                        });
+                                    }
+                                }),
+                        )
+                    }),
+            );
         let body = self.body(active, window, cx);
         div()
             .flex()
@@ -203,6 +224,7 @@ impl Tab for Harnesses {
             "tab": self.tab(cx),
             "claude": self.claude.as_ref().map(|e| e.read(cx).dump(cx)),
             "codex": self.codex.as_ref().map(|e| e.read(cx).dump(cx)),
+            "antigravity": self.antigravity.as_ref().map(|e| e.read(cx).dump(cx)),
             "opencode": self.opencode.as_ref().map(|e| e.read(cx).dump(cx)),
             "ollama": self.ollama.as_ref().map(|e| e.read(cx).dump(cx)),
         })
@@ -801,6 +823,7 @@ fn auth_section(choices: [Stateful<Div>; 2], panel: Div, cx: &App) -> Div {
 fn default_harness(ctx: &Ctx, cx: &App) -> HarnessTab {
     match providers(ctx, cx).default_harness.as_deref() {
         Some("codex") => HarnessTab::Codex,
+        Some("antigravity") => HarnessTab::Antigravity,
         Some("opencode") => HarnessTab::Opencode,
         Some("ollama") => HarnessTab::Ollama,
         _ => HarnessTab::Claude,

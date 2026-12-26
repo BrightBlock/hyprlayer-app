@@ -74,7 +74,6 @@ impl Proxy {
             features.iter().map(|f| f.to_string()).collect();
     }
 
-    /// Renames `key` in every reply and event, as a server that has never heard of it.
     pub fn hide_key(&self, key: &str) {
         *self.unnamed.lock().expect("the unnamed key") = Some(key.to_string());
     }
@@ -103,7 +102,6 @@ struct Edits {
     key: Option<String>,
 }
 
-/// Blanks a JSON key in a byte stream, keeping every frame's length.
 struct Blank {
     key: Vec<u8>,
     held: Vec<u8>,

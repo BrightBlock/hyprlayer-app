@@ -146,6 +146,7 @@ pub fn restore(meta: Meta, read: &Read, live: bool, ctx: &Ctx) -> (SessionEntry,
         link: Link::Detached,
         owed: None,
         permission_mode: meta.permission_mode,
+        confirmed_permission_mode: meta.permission_mode,
         planning: false,
         queued: meta.unsent.queued,
         unechoed: meta.unsent.unechoed,
@@ -365,6 +366,7 @@ pub(super) fn adopt_running_mode(entry: &mut SessionEntry, running: Option<Permi
     if let (Some(running), Some(_)) = (running, entry.permission_mode) {
         entry.permission_mode = Some(running);
     }
+    entry.confirmed_permission_mode = entry.permission_mode;
 }
 
 /// The server runs a session this tab holds detached: read past the cursor and attach.

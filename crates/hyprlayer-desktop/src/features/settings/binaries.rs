@@ -289,10 +289,11 @@ impl Binaries {
         let Some(bootstrap) = settings.bootstrap.read(cx).last() else {
             return Vec::new();
         };
+        let antigravity_supported = self.ctx.connection.read(cx).antigravity_supported();
         bootstrap
             .binaries
             .iter()
-            .filter(|b| b.kind != BinaryKind::Antigravity)
+            .filter(|b| b.kind != BinaryKind::Antigravity || antigravity_supported)
             .filter_map(|b| {
                 self.cards
                     .iter()

@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 use crate::agent::AgentDriver;
-use crate::antigravity;
+use crate::antigravity::{
+    self, AgyDriver, AgyGuardPolicy, AgyPosture, SpawnConfig as AgySpawnConfig, guard as agy_guard,
+};
 use crate::claude::{self, SessionEvent};
 use crate::codex::{self, CodexDriver, CodexPosture, SpawnConfig as CodexSpawnConfig};
 use crate::error::{CoreError, Result};
@@ -16,6 +18,7 @@ use crate::opencode::config::{
 };
 use crate::opencode::runtime::{OpenCodeDriver, OpenCodeServer, OpenCodeServerConfig};
 use crate::opencode::support::{opencode_model_is_supported, opencode_provider_is_supported};
+use crate::pipeline::Stage;
 
 /// Under the app data dir: the providers signed in through hyprlayer's OpenCode server, and
 /// those with a sign-in begun whose outcome it has not read.
@@ -591,10 +594,7 @@ impl ProviderService<'_> {
             TitleModel::Claude(flag) => self.generate_title_claude(flag, &prompt).await,
             TitleModel::OpenCode(model) => self.generate_title_opencode(model, &prompt).await,
             TitleModel::Codex(model) => self.generate_title_codex(model, &prompt).await,
-            TitleModel::Antigravity(_) => Err(CoreError::OutputParse {
-                program: "antigravity".into(),
-                detail: "Antigravity one-shot generation is not implemented yet".into(),
-            }),
+            TitleModel::Antigravity(model) => self.generate_title_antigravity(model, &prompt).await,
         }?;
         let title = sanitize_title(&raw);
         Ok((!title.is_empty()).then_some(title))
@@ -614,10 +614,10 @@ impl ProviderService<'_> {
             TitleModel::OpenCode(model) => {
                 self.opencode_one_shot(model, system, prompt, timeout).await
             }
-            TitleModel::Antigravity(_) => Err(CoreError::OutputParse {
-                program: "antigravity".into(),
-                detail: "Antigravity one-shot generation is not implemented yet".into(),
-            }),
+            TitleModel::Antigravity(model) => {
+                self.antigravity_one_shot(model, system, prompt, timeout)
+                    .await
+            }
         }
     }
 
@@ -757,6 +757,91 @@ impl ProviderService<'_> {
         driver.kill();
         Ok(OneShot {
             text: collected.unwrap_or_default(),
+            cost_usd: None,
+        })
+    }
+
+    pub async fn generate_title_antigravity(&self, model: &str, prompt: &str) -> Result<String> {
+        let reply = self
+            .antigravity_one_shot(model, "", prompt, TITLE_TIMEOUT)
+            .await?;
+        non_empty_title(reply, "Antigravity")
+    }
+
+    async fn antigravity_one_shot(
+        &self,
+        model: &str,
+        system: &str,
+        prompt: &str,
+        timeout: Duration,
+    ) -> Result<OneShot> {
+        ensure_running(self.runtime)?;
+        let bin = self
+            .runtime
+            .binaries
+            .require(BinaryKind::Antigravity)
+            .await?;
+        let path = self.runtime.binaries.augmented_path().await;
+        let posture = AgyPosture::for_stage(Stage::General, claude::PermissionMode::DontAsk);
+        let mut policy = AgyGuardPolicy {
+            stage_guard: posture.stage_guard,
+            dont_ask: posture.dont_ask,
+            report_only: false,
+            thoughts_roots: Vec::new(),
+            protected_roots: Vec::new(),
+        };
+        let mut add_dirs = Vec::new();
+        let launch_dir = self
+            .runtime
+            .agent_control_endpoint
+            .as_ref()
+            .and_then(|endpoint| {
+                let dir = self.runtime.pty_agents.chat_launch_dir();
+                policy.protected_roots.push(dir.clone());
+                match agy_guard::write_stage_guard_dir(&dir, &endpoint.ctl, &policy, None) {
+                    Ok(agy_dir) => {
+                        add_dirs.push(agy_dir);
+                        Some(dir)
+                    }
+                    Err(_) => {
+                        policy.protected_roots.pop();
+                        let _ = std::fs::remove_dir_all(&dir);
+                        None
+                    }
+                }
+            });
+
+        let (driver, mut rx) = AgyDriver::spawn(AgySpawnConfig {
+            agy_bin: bin.clone(),
+            cwd: std::env::temp_dir(),
+            stage: Stage::General,
+            permission_mode: claude::PermissionMode::DontAsk,
+            posture,
+            policy,
+            prior_thread_tokens: 0,
+            add_dirs,
+            mcp_servers: Vec::new(),
+            resume: None,
+            model: (!model.is_empty()).then(|| model.to_string()),
+            effort: None,
+            append_system_prompt: (!system.is_empty()).then(|| system.to_string()),
+            env: vec![("PATH".to_string(), path.to_string_lossy().into_owned())],
+            launch_dir,
+            on_title: None,
+        })
+        .await?;
+
+        let provider_sid = driver.provider_session_id().to_string();
+        let collected = match driver.send_user_turn(prompt, None, None, None) {
+            Ok(()) => Ok(drain_title(&mut rx, timeout).await),
+            Err(e) => Err(e),
+        };
+        driver.kill();
+        drop(driver);
+        wait_driver_exit(&mut rx, Duration::from_secs(3)).await;
+        cleanup_antigravity_conversation(&bin, &path, &provider_sid).await;
+        Ok(OneShot {
+            text: collected?.unwrap_or_default(),
             cost_usd: None,
         })
     }
@@ -1024,5 +1109,54 @@ impl ProviderService<'_> {
             &self.runtime.paths.opencode_config_file,
             model.as_deref(),
         )
+    }
+}
+
+async fn wait_driver_exit(rx: &mut broadcast::Receiver<SessionEvent>, timeout: Duration) {
+    let deadline = tokio::time::sleep(timeout);
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            _ = &mut deadline => break,
+            ev = rx.recv() => match ev {
+                Ok(SessionEvent::Exited { .. })
+                | Err(broadcast::error::RecvError::Closed) => break,
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            }
+        }
+    }
+}
+
+fn is_canonical_uuid(id: &str) -> bool {
+    id.len() == 36
+        && uuid::Uuid::try_parse(id)
+            .is_ok_and(|parsed| parsed.hyphenated().to_string().eq_ignore_ascii_case(id))
+}
+
+async fn cleanup_antigravity_conversation(
+    bin: &std::path::Path,
+    path: &std::ffi::OsStr,
+    sid: &str,
+) {
+    // WHY: `agy conversations clean` prefix-matches short ids, so only a full canonical UUID
+    // returned by this one-shot's own `session/new` may be passed after `--`.
+    if !is_canonical_uuid(sid) {
+        tracing::debug!("skipping antigravity cleanup for non-UUID session id {sid:?}");
+        return;
+    }
+    match Exec::new(bin)
+        .args(["conversations", "clean", "--yes", "--", sid])
+        .env("PATH", path)
+        .timeout(Duration::from_secs(10))
+        .run_unchecked()
+        .await
+    {
+        Ok(out) if out.exit_code == Some(0) => {}
+        Ok(out) => tracing::debug!(
+            "antigravity conversations clean {sid} exited {:?}: {}",
+            out.exit_code,
+            out.stderr.trim()
+        ),
+        Err(e) => tracing::debug!("antigravity conversations clean {sid} failed: {e}"),
     }
 }
