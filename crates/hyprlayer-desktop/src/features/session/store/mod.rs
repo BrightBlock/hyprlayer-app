@@ -234,7 +234,7 @@ impl SessionEntry {
                 percent: None,
             })
         })?;
-        ContextUse::of_chat(self.harness.unwrap_or(self.opened_as), context)
+        ContextUse::of_session(self.harness.unwrap_or(self.opened_as), context)
     }
 }
 

@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{Harness, PermissionMode, Stage};
+use crate::agent_control::ActionCount;
 use crate::goal::GoalBrief;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -454,6 +455,9 @@ pub struct SessionGlance {
     pub turn_started_at: Option<f64>,
     /// The open turn's latest tool call, `Tool target` as a PTY agent's `activity` reads.
     pub activity: Option<String>,
+    // WHY: absent beside an `activity` means the server predates it; empty means nothing to count.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actions: Option<Vec<ActionCount>>,
     pub context: Option<SessionContext>,
     /// `None` until the agent keeps a task list.
     pub tasks: Option<TaskProgress>,

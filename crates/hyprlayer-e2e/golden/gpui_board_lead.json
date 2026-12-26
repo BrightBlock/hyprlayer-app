@@ -339,6 +339,81 @@
         }
       ],
       "step": "the Lead's chat lists the agent it spawned in the composer's drawer, and its row opens that agent"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "chat": "Running 4 shell commands, reading 1 file… (5 rows)",
+            "table": {
+              "$NOW_AGY": {
+                "brand": "Antigravity",
+                "now": "Running 1 shell command, reading 1 file…"
+              },
+              "$NOW_ASK": {
+                "brand": "Claude",
+                "now": "Fetch · https://e2e.invalid/first second line"
+              },
+              "$NOW_CHAT": {
+                "brand": "Claude",
+                "now": "Running 4 shell commands, reading 1 file…"
+              },
+              "$NOW_TERMINAL": {
+                "brand": "Claude",
+                "now": "Running 2 shell commands, searching for 1 pattern, calling quarterly_planning_and_forecasting, calling engineering_incident_history_archive…"
+              }
+            }
+          },
+          "guard": "each row counts its turn's actions in the chat's words, the open question stays, and Antigravity shows its mark",
+          "ok": true
+        }
+      ],
+      "step": "the Agents table's NOW reads as the chat's live row does, on one line, for a chat and for a terminal"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "fits": {
+              "largest text": {
+                "fullWidth": true,
+                "linedUp": true,
+                "oneLine": true
+              },
+              "middle": {
+                "fullWidth": true,
+                "linedUp": true,
+                "oneLine": true
+              },
+              "smallest": {
+                "fullWidth": true,
+                "linedUp": true,
+                "oneLine": true
+              },
+              "smallest, detail open": {
+                "fullWidth": true,
+                "linedUp": true,
+                "oneLine": true
+              },
+              "wide": {
+                "fullWidth": true,
+                "linedUp": true,
+                "oneLine": true
+              },
+              "wide, detail open": {
+                "fullWidth": true,
+                "linedUp": true,
+                "oneLine": true
+              }
+            },
+            "grew": true,
+            "shared": true
+          },
+          "guard": "from 2560 to 1180 wide and at the largest text",
+          "ok": true
+        }
+      ],
+      "step": "the table's columns fill any width under their headings, and every row stays one line"
     }
   ]
 }

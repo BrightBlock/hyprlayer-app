@@ -1,0 +1,216 @@
+{
+  "scenario": "gpui_context_breakdown",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "context": {
+              "figures": "21.4k / 1.0M",
+              "percent": 2
+            }
+          },
+          "guard": "the meter shows claude's own percent of the window claude reports",
+          "ok": true
+        }
+      ],
+      "step": "a first turn whose claude reports a 1M window"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "asked": 1,
+            "context": {
+              "figures": "21.4k / 1.0M",
+              "percent": 2
+            }
+          },
+          "guard": "six calls cost one request while it goes unanswered, and the turn ends without it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "asked": 2,
+            "context": {
+              "figures": "53.9k / 400.0k",
+              "percent": 13
+            }
+          },
+          "guard": "the answer moves the meter to 13% of 400k, and one more request covers the calls it missed",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "breakdown": null
+          },
+          "guard": "no breakdown is read while the pop-up is shut",
+          "ok": true
+        }
+      ],
+      "step": "the next turn's answer says 400k, where the turn's result still says 1M"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "header": {
+              "figures": "53.9k / 400.0k",
+              "percent": 13
+            },
+            "rows": [
+              "System prompt | 3.2k | 0.8% | used",
+              "System tools | 14.3k | 3.6% | used",
+              "> MCP tools | 2.4k | 0.6% | used",
+              "> Memory files | 5.0k | 1.3% | used",
+              "Skills | 4.0k | 1.0% | used",
+              "Borrowed notes | 1.0k | 0.3% | used",
+              "Messages | 24.0k | 6.0% | used",
+              "Free space | 313.1k | 78.3% | free",
+              "Autocompact buffer | 33.0k | 8.3% | buffer",
+              "> MCP tools (deferred) | 9.0k | - | deferred"
+            ]
+          },
+          "guard": "every row claude counts shows under its own name, the header agrees with the meter, and only rows whose items add up can open",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "rows": [
+              "System prompt | 3.2k | 0.8% | used",
+              "System tools | 14.3k | 3.6% | used",
+              "v MCP tools | 2.4k | 0.6% | used",
+              "  v calendar | 2.0k | 0.5% | used",
+              "    list_events | 1.5k | 0.4% | used",
+              "    find_time | 500 | 0.1% | used",
+              "  > tracker | 400 | 0.1% | used",
+              "v Memory files | 5.0k | 1.3% | used",
+              "  CLAUDE.md | 3.5k | 0.9% | used",
+              "  /elsewhere/notes.md | 1.5k | 0.4% | used",
+              "Skills | 4.0k | 1.0% | used",
+              "Borrowed notes | 1.0k | 0.3% | used",
+              "Messages | 24.0k | 6.0% | used",
+              "Free space | 313.1k | 78.3% | free",
+              "Autocompact buffer | 33.0k | 8.3% | buffer",
+              "> MCP tools (deferred) | 9.0k | - | deferred"
+            ]
+          },
+          "guard": "a row opens onto its items, and a server onto its tools",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "rows": [
+              "System prompt | 3.2k | 0.8% | used",
+              "System tools | 14.3k | 3.6% | used",
+              "> MCP tools | 2.4k | 0.6% | used",
+              "v Memory files | 5.0k | 1.3% | used",
+              "  CLAUDE.md | 3.5k | 0.9% | used",
+              "  /elsewhere/notes.md | 1.5k | 0.4% | used",
+              "Skills | 4.0k | 1.0% | used",
+              "Borrowed notes | 1.0k | 0.3% | used",
+              "Messages | 24.0k | 6.0% | used",
+              "Free space | 313.1k | 78.3% | free",
+              "Autocompact buffer | 33.0k | 8.3% | buffer",
+              "> MCP tools (deferred) | 9.0k | - | deferred"
+            ]
+          },
+          "guard": "a click shuts an open row, and does nothing to a row whose items don't add up",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "breakdown": null
+          },
+          "guard": "shutting the pop-up drops its breakdown",
+          "ok": true
+        }
+      ],
+      "step": "the meter opens the breakdown"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "tips": [
+              "13% of the context window used"
+            ]
+          },
+          "guard": "the table's context cell says 13% too",
+          "ok": true
+        }
+      ],
+      "step": "the board reads the same answer"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "card": 13,
+            "context": {
+              "figures": "53.9k / 400.0k",
+              "percent": 13
+            },
+            "ended": true,
+            "rows": 10
+          },
+          "guard": "the card's bar, the meter and the pop-up agree mid-turn, and the interrupt still ends the turn",
+          "ok": true
+        }
+      ],
+      "step": "a turn left running shows on the dashboard, and is interrupted while claude owes an answer"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "context": {
+              "figures": "53.9k / 400.0k",
+              "percent": 13
+            },
+            "rows": 10
+          },
+          "guard": "a chat with no process keeps its last answer, breakdown and all",
+          "ok": true
+        }
+      ],
+      "step": "the server restarts and the desktop with it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "asked": 0,
+            "context": {
+              "figures": "53.9k",
+              "percent": null
+            },
+            "opened": false,
+            "tips": [
+              "Context 53,900 tokens"
+            ]
+          },
+          "guard": "its meter and the board show tokens only, a click opens nothing, and claude was never asked",
+          "ok": true
+        }
+      ],
+      "step": "a chat on a claude too old to be asked"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "context": {
+              "figures": "53.9k",
+              "percent": null
+            },
+            "opened": false
+          },
+          "guard": "the measured chat falls back to tokens only, never a percent of the model's window",
+          "ok": true
+        }
+      ],
+      "step": "a server too old to measure"
+    }
+  ]
+}

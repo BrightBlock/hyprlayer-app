@@ -2261,7 +2261,7 @@ impl SessionService<'_> {
         // opencode's one shared server has no per-session identity to attach a token to.
         let identity = match session.harness {
             Harness::Opencode => None,
-            Harness::Claude | Harness::Codex => {
+            Harness::Claude | Harness::Codex | Harness::Antigravity => {
                 let control = self.runtime.agent_control();
                 let (parent, depth) = control.session_lineage(session).await;
                 control
@@ -2776,6 +2776,10 @@ impl SessionService<'_> {
                 let driver: Arc<dyn AgentDriver> = Arc::new(driver);
                 Ok((driver, rx, Some(permission_mode)))
             }
+            Harness::Antigravity => Err(CoreError::OutputParse {
+                program: "antigravity".into(),
+                detail: "Antigravity ACP driver is not implemented yet".into(),
+            }),
         }
     }
 

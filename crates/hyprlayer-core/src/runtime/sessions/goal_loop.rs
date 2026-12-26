@@ -25,7 +25,7 @@ use crate::runtime::HyprlayerRuntime;
 use crate::runtime::goals::checks::{CheckContext, CheckRun, run_checks};
 use crate::runtime::goals::decide::{
     Boundary, BoundaryInput, StallKey, decide_boundary, remaining_active, spend_limit,
-    spend_reached, stall_count_after, token_cap_reached, usage_delta,
+    spend_reached, stall_count_after, token_cap_reached, usage_delta, uses_token_budget,
 };
 use crate::runtime::goals::{Conclusion, Lease, RunnerControl, announce};
 use crate::store::{
@@ -814,7 +814,7 @@ impl Run {
 
     /// `thread/resume` re-reports codex's thread total shortly after a relaunch; other harnesses have none.
     async fn restored_tokens(&self) -> Option<u32> {
-        if self.session.harness != Harness::Codex {
+        if !uses_token_budget(self.session.harness) {
             return None;
         }
         let deadline = Instant::now() + RESTORE_WAIT;
@@ -1153,7 +1153,7 @@ impl Run {
             .goal
             .limits
             .max_tokens
-            .filter(|_| self.session.harness == Harness::Codex)?;
+            .filter(|_| uses_token_budget(self.session.harness))?;
         Some(TokenCap {
             spent: self.row.goal.spent_tokens,
             baseline: self.row.token_baseline.unwrap_or(0),

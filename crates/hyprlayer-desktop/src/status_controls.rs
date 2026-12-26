@@ -113,20 +113,27 @@ impl ContextUse {
     }
 
     // WHY: claude compacts at a limit below its model's window, so a share of that window contradicts its own percent.
-    pub fn of_chat(harness: Harness, context: SessionContext) -> Option<Self> {
-        let window = context.window.and_then(NonZeroU32::new);
-        match (context.percent, window) {
-            (Some(percent), Some(window)) => Some(Self::Measured {
-                tokens: context.tokens,
+    pub fn of_chat(harness: Harness, tokens: u32, window: Option<u32>) -> Option<Self> {
+        match harness {
+            Harness::Claude => Some(Self::Tokens(tokens)),
+            _ => Self::share(tokens, window?),
+        }
+    }
+
+    pub fn of_session(harness: Harness, context: SessionContext) -> Option<Self> {
+        let SessionContext {
+            tokens,
+            window,
+            percent,
+        } = context;
+        percent
+            .zip(window.and_then(NonZeroU32::new))
+            .map(|(percent, window)| Self::Measured {
+                tokens,
                 window,
                 percent,
-            }),
-            _ if harness == Harness::Claude => Some(Self::Tokens(context.tokens)),
-            (_, window) => window.map(|window| Self::Share {
-                tokens: context.tokens,
-                window,
-            }),
-        }
+            })
+            .or_else(|| Self::of_chat(harness, tokens, window))
     }
 
     /// `meterPercent`.

@@ -171,6 +171,30 @@ const OPENCODE: &[Builtin] = &[
     ),
 ];
 
+const ANTIGRAVITY: &[Builtin] = &[
+    aka(
+        "clear",
+        &["new"],
+        "Start a new conversation and clear history",
+        Clear,
+    ),
+    cmd(
+        "compact",
+        "Summarize conversation to free up context",
+        Passthrough,
+    ),
+    cmd("effort", "Set the effort level for the model", Effort),
+    cmd("goal", "Set a goal to keep working toward", Goal),
+    cmd("model", "Set the AI model for Antigravity", Model),
+    cmd(
+        "permissions",
+        "Choose what Antigravity is allowed to do",
+        Permissions,
+    ),
+    cmd("plan", "Switch to Plan mode", Plan),
+    cmd("usage", "Show usage limits and session stats", Passthrough),
+];
+
 const CLAUDE_TERMINAL: &[&str] = &[
     "add-dir",
     "agents",
@@ -325,11 +349,41 @@ const OPENCODE_TERMINAL: &[&str] = &[
     "worktrees",
 ];
 
+const ANTIGRAVITY_TERMINAL: &[&str] = &[
+    "agent",
+    "agents",
+    "agentview",
+    "artifact",
+    "changelog",
+    "config",
+    "conversations",
+    "copy",
+    "exit",
+    "help",
+    "hooks",
+    "login",
+    "logout",
+    "mcp",
+    "plugin",
+    "plugins",
+    "quit",
+    "remote-control",
+    "resume",
+    "schedule",
+    "server",
+    "settings",
+    "skills",
+    "status",
+    "theme",
+    "update",
+];
+
 pub fn builtins(harness: Harness) -> &'static [Builtin] {
     match harness {
         Harness::Claude => CLAUDE,
         Harness::Codex => CODEX,
         Harness::Opencode => OPENCODE,
+        Harness::Antigravity => ANTIGRAVITY,
     }
 }
 
@@ -346,6 +400,7 @@ pub fn terminal_only(harness: Harness, name: &str) -> bool {
         Harness::Claude => CLAUDE_TERMINAL,
         Harness::Codex => CODEX_TERMINAL,
         Harness::Opencode => OPENCODE_TERMINAL,
+        Harness::Antigravity => ANTIGRAVITY_TERMINAL,
     };
     names.contains(&name)
 }
@@ -356,6 +411,7 @@ pub fn tui_name(harness: Harness) -> &'static str {
         Harness::Claude => "Claude Code",
         Harness::Codex => "Codex",
         Harness::Opencode => "OpenCode",
+        Harness::Antigravity => "Antigravity",
     }
 }
 

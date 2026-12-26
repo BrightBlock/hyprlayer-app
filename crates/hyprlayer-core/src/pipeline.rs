@@ -280,7 +280,7 @@ pub fn commit_prompt_default(harness: Harness) -> &'static str {
     match harness {
         Harness::Claude => COMMIT_PROMPT_DEFAULT,
         Harness::Codex => COMMIT_PROMPT_CODEX_PLAN,
-        Harness::Opencode => COMMIT_PROMPT_NO_ASK_TOOL,
+        Harness::Opencode | Harness::Antigravity => COMMIT_PROMPT_NO_ASK_TOOL,
     }
 }
 
@@ -427,15 +427,20 @@ pub fn recompose_first_turn(
 ) -> String {
     let composed = |h| stage_prompt(h, stage, input, base_branch, bodies, workstream_id);
     // The longest match: codex's plan prompt extends claude's.
-    [Harness::Claude, Harness::Codex, Harness::Opencode]
-        .into_iter()
-        .map(composed)
-        .filter(|p| text.starts_with(p.as_str()))
-        .max_by_key(String::len)
-        .map_or_else(
-            || text.to_string(),
-            |p| composed(harness) + &text[p.len()..],
-        )
+    [
+        Harness::Claude,
+        Harness::Codex,
+        Harness::Opencode,
+        Harness::Antigravity,
+    ]
+    .into_iter()
+    .map(composed)
+    .filter(|p| text.starts_with(p.as_str()))
+    .max_by_key(String::len)
+    .map_or_else(
+        || text.to_string(),
+        |p| composed(harness) + &text[p.len()..],
+    )
 }
 
 pub const PTY_SHIP_DESCRIBE: &str = "Once the pull request is open, run /describe_pr to write \

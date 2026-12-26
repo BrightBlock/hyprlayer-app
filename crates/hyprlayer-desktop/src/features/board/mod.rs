@@ -958,6 +958,7 @@ impl BoardView {
             "leadCard": self.lead_wait(project, &frame, cx).map(|w| json!({ "line": w.line(), "answer": w.answer() })),
             "blank": blank.then(|| self.blank_dump(project, cx)),
             "picker": self.picker_dump(project),
+            "table": self.table_dump(project, &frame, cx),
         })
     }
 }

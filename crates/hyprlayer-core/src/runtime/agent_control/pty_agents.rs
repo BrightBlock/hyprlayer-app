@@ -7,8 +7,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use hyprlayer_models::{
-    AgentCaller, AgentSignal, AgentStatusReport, AgentTask, PermissionDecision, PermissionMode,
-    PlanStep, PtyAgent, PtyAgentState, PtyAgentStatus, RuntimeEvent, TaskProgress, UiRequest,
+    ActionKind, AgentCaller, AgentSignal, AgentStatusReport, AgentTask, PermissionDecision,
+    PermissionMode, PlanStep, PtyAgent, PtyAgentState, PtyAgentStatus, RuntimeEvent, TaskProgress,
+    UiRequest,
 };
 use tokio::sync::broadcast;
 
@@ -27,6 +28,7 @@ use crate::store::{Db, PtyAgentRow, PtyAgentSync, now_ms};
 use crate::task_list::EventFold;
 use crate::terminal::screen::Screen;
 use crate::terminal::{PtySession, RingReader};
+use crate::tool_actions::ActionRun;
 
 pub(crate) const CLAUDE_ENGINE: &str = "claude-code";
 pub(crate) const CODEX_ENGINE: &str = "codex";
@@ -106,6 +108,7 @@ struct Entry {
     reply: Option<String>,
     /// The tools whose asks are open, so only one of their own `PostToolUse`s ends an ask.
     asks: Vec<ToolKey>,
+    run: ActionRun,
     /// `Some` while a settle task runs; each input re-arms it rather than spawning another.
     settle: Option<SettleArm>,
     emitted_at: Option<Instant>,
@@ -514,6 +517,7 @@ impl PtyAgents {
                 ask: 0,
                 reply: None,
                 asks: Vec::new(),
+                run: ActionRun::default(),
                 settle: None,
                 emitted_at: None,
                 trailing: false,
@@ -1117,6 +1121,7 @@ impl PtyAgents {
             // label is a fresh run; transcript task ids stay retired because they are unique.
             entry.dead_task_ids.retain(|id| !id.starts_with("screen:"));
         }
+        fold_actions(&mut entry.agent, &mut entry.run, signal);
         let hook_mode = remote.as_ref().is_none_or(|r| !r.mode_reported());
         fold_status(&mut entry.agent, signal, hook_mode);
         let transcript = signal.transcript_path.as_ref().filter(|_| own);
@@ -1395,8 +1400,17 @@ impl PtyAgents {
             entry.ask += 1;
             self.notify_asking(&entry.agent);
         }
+        // WHY: a count alone waits for the next change, so counting adds no events.
+        let counted_only = PtyAgent {
+            actions: before.actions.clone(),
+            ..entry.agent.clone()
+        } == *before;
+        if counted_only {
+            return;
+        }
         let quiet_only = PtyAgent {
             activity: before.activity.clone(),
+            actions: before.actions.clone(),
             status: before.status.clone(),
             ..entry.agent.clone()
         } == *before;
@@ -2032,6 +2046,28 @@ fn fold(
             })
             .cloned()
             .collect();
+    }
+}
+
+// WHY: no hook reports the reply's text, so a run goes on until an edit, a skill, a subagent, a
+// question or the turn's end.
+fn fold_actions(agent: &mut PtyAgent, run: &mut ActionRun, signal: &AgentSignal) {
+    match (signal.event.as_str(), &signal.action) {
+        ("UserPromptSubmit" | "SessionStart", _) => run.clear(),
+        ("PreToolUse", Some(action)) if action.kind == ActionKind::Agent => {
+            run.batch(action.clone())
+        }
+        ("PreToolUse", Some(action)) => run.call(action.clone()),
+        ("PreToolUse", None) if signal.tool_name.as_deref() == Some("AskUserQuestion") => run.end(),
+        _ => {}
+    }
+    let calling = matches!(signal.event.as_str(), "PreToolUse" | "PostToolUse")
+        && agent.state == PtyAgentState::Working;
+    if calling {
+        agent.actions = Some(run.counts());
+    }
+    if agent.activity.is_none() || matches!(signal.event.as_str(), "StopFailure" | "SessionEnd") {
+        agent.actions = None;
     }
 }
 

@@ -7,6 +7,7 @@ pub enum Harness {
     Claude,
     Opencode,
     Codex,
+    Antigravity,
 }
 
 impl Harness {
@@ -15,6 +16,7 @@ impl Harness {
             Harness::Claude => "claude",
             Harness::Opencode => "opencode",
             Harness::Codex => "codex",
+            Harness::Antigravity => "antigravity",
         }
     }
 
@@ -22,6 +24,7 @@ impl Harness {
         match s {
             "opencode" => Harness::Opencode,
             "codex" => Harness::Codex,
+            "antigravity" | "agy" => Harness::Antigravity,
             _ => Harness::Claude,
         }
     }

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 use crate::agent::AgentDriver;
+use crate::antigravity;
 use crate::claude::{self, SessionEvent};
 use crate::codex::{self, CodexDriver, CodexPosture, SpawnConfig as CodexSpawnConfig};
 use crate::error::{CoreError, Result};
@@ -181,6 +182,7 @@ pub enum TitleModel<'a> {
     Claude(&'a str),
     OpenCode(&'a str),
     Codex(&'a str),
+    Antigravity(&'a str),
 }
 
 pub fn parse_model_tag(tag: &str) -> TitleModel<'_> {
@@ -188,6 +190,11 @@ pub fn parse_model_tag(tag: &str) -> TitleModel<'_> {
         TitleModel::OpenCode(rest)
     } else if let Some(rest) = tag.strip_prefix("codex:") {
         TitleModel::Codex(rest)
+    } else if let Some(rest) = tag
+        .strip_prefix("antigravity:")
+        .or_else(|| tag.strip_prefix("agy:"))
+    {
+        TitleModel::Antigravity(rest)
     } else {
         TitleModel::Claude(tag.trim_prefix("claude:"))
     }
@@ -370,6 +377,15 @@ impl ProviderService<'_> {
         };
         let path = self.runtime.binaries.augmented_path().await;
         codex::probe::probe(&bin, &path).await
+    }
+
+    pub async fn antigravity_probe(&self) -> Result<antigravity::AntigravityProbe> {
+        ensure_running(self.runtime)?;
+        let Some(bin) = self.runtime.binaries.resolve(BinaryKind::Antigravity).await else {
+            return Ok(antigravity::AntigravityProbe::default());
+        };
+        let path = self.runtime.binaries.augmented_path().await;
+        antigravity::probe::probe(&bin, &path).await
     }
 
     pub async fn codex_login_with_api_key(&self, api_key: String) -> Result<codex::CodexProbe> {
@@ -575,6 +591,10 @@ impl ProviderService<'_> {
             TitleModel::Claude(flag) => self.generate_title_claude(flag, &prompt).await,
             TitleModel::OpenCode(model) => self.generate_title_opencode(model, &prompt).await,
             TitleModel::Codex(model) => self.generate_title_codex(model, &prompt).await,
+            TitleModel::Antigravity(_) => Err(CoreError::OutputParse {
+                program: "antigravity".into(),
+                detail: "Antigravity one-shot generation is not implemented yet".into(),
+            }),
         }?;
         let title = sanitize_title(&raw);
         Ok((!title.is_empty()).then_some(title))
@@ -594,6 +614,10 @@ impl ProviderService<'_> {
             TitleModel::OpenCode(model) => {
                 self.opencode_one_shot(model, system, prompt, timeout).await
             }
+            TitleModel::Antigravity(_) => Err(CoreError::OutputParse {
+                program: "antigravity".into(),
+                detail: "Antigravity one-shot generation is not implemented yet".into(),
+            }),
         }
     }
 

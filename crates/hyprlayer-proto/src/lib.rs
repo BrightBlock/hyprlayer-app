@@ -73,6 +73,7 @@ pub const SESSION_IMAGES: &str = "session_images";
 
 pub const PROJECT_ICONS: &str = "project_icons";
 
+pub const ANTIGRAVITY_HARNESS: &str = "antigravity_harness";
 pub const SESSION_CONTEXT: &str = "session_context";
 
 /// The hello features a peer announced.
@@ -97,6 +98,7 @@ pub struct Features {
     pub lead_restart: bool,
     pub session_images: bool,
     pub project_icons: bool,
+    pub antigravity_harness: bool,
     pub session_context: bool,
 }
 
@@ -121,6 +123,7 @@ impl Features {
         lead_restart: true,
         session_images: true,
         project_icons: true,
+        antigravity_harness: true,
         session_context: true,
     };
 
@@ -147,6 +150,7 @@ impl Features {
             lead_restart: has(LEAD_RESTART),
             session_images: has(SESSION_IMAGES),
             project_icons: has(PROJECT_ICONS),
+            antigravity_harness: has(ANTIGRAVITY_HARNESS),
             session_context: has(SESSION_CONTEXT),
         }
     }
@@ -172,6 +176,7 @@ impl Features {
             (self.lead_restart, LEAD_RESTART),
             (self.session_images, SESSION_IMAGES),
             (self.project_icons, PROJECT_ICONS),
+            (self.antigravity_harness, ANTIGRAVITY_HARNESS),
             (self.session_context, SESSION_CONTEXT),
         ]
         .into_iter()

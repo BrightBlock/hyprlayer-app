@@ -165,7 +165,7 @@ pub enum HarnessTab {
 impl From<hyprlayer_core::Harness> for HarnessTab {
     fn from(h: hyprlayer_core::Harness) -> Self {
         match h {
-            hyprlayer_core::Harness::Claude => Self::Claude,
+            hyprlayer_core::Harness::Claude | hyprlayer_core::Harness::Antigravity => Self::Claude,
             hyprlayer_core::Harness::Codex => Self::Codex,
             hyprlayer_core::Harness::Opencode => Self::Opencode,
         }

@@ -1037,8 +1037,10 @@ async fn reap_orphans(db: &Db, orphans: &[(i64, String, f64)]) -> HashSet<i64> {
             .chain(row.provider_session_id.as_deref())
             .any(|id| orphan::harness_orphan_matches(&line, row.harness, id));
         // A codex argv names no thread, so a pid that started after its record was reused.
-        let reused = row.harness == crate::agent::Harness::Codex
-            && !orphan::started_by(orphan::started_at_ms(*pid as u32), *spawned_at);
+        let reused = matches!(
+            row.harness,
+            crate::agent::Harness::Codex | crate::agent::Harness::Antigravity
+        ) && !orphan::started_by(orphan::started_at_ms(*pid as u32), *spawned_at);
         if !ours || reused {
             continue;
         }

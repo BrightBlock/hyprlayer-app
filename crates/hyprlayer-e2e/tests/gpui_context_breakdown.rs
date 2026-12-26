@@ -11,6 +11,7 @@ use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
 
 const SETTLE: Duration = Duration::from_secs(30);
+const QUIET: Duration = Duration::from_secs(1);
 const POPOVER: &str = "status:ctx:popover";
 
 fn category(id: Option<&str>, name: &str, tokens: u32, kind: &str) -> Value {
@@ -161,6 +162,14 @@ fn say(shell: &mut Shell, text: &str) {
     shell.key("enter");
 }
 
+fn show(shell: &mut Shell, project: &str, ws: &str, session: &str) {
+    shell.nav(|nav, _, cx| {
+        nav.go(Route::workstream(project, ws), cx);
+        nav.select_agent_tab(ws, session, "Agent", cx);
+    });
+    shell.wait(SETTLE, |d| d["session"]["id"] == session);
+}
+
 fn at_rest(d: &Value, users: usize) -> bool {
     let s = &d["session"];
     let sent = (s["kinds"].as_array().into_iter().flatten())
@@ -176,13 +185,9 @@ fn board_tip(shell: &mut Shell, project: &str, session: &str) -> Vec<String> {
     shell.wait(SETTLE, |d| painted(d, "table-rows-agents"));
     shell.click("table-rows-agents");
     let (_, d) = shell.wait(SETTLE, |d| {
-        painted_with(d, "table-context:").is_some_and(|id| id.contains(session))
-            || painted_with(d, "table-context:").is_some()
+        painted_like(d, "table-context:", session).is_some()
     });
-    match painted_like(&d, "table-context:", session) {
-        Some(id) => shell.hover_tips(&id),
-        None => vec![format!("none of {:?}", painted_with(&d, "table-context:"))],
-    }
+    painted_like(&d, "table-context:", session).map_or_else(Vec::new, |id| shell.hover_tips(&id))
 }
 
 fn painted_like(d: &Value, prefix: &str, needle: &str) -> Option<String> {
@@ -190,10 +195,6 @@ fn painted_like(d: &Value, prefix: &str, needle: &str) -> Option<String> {
         .filter_map(Value::as_str)
         .find(|id| id.starts_with(prefix) && id.contains(needle))
         .map(str::to_string)
-}
-
-fn painted_with(d: &Value, prefix: &str) -> Option<String> {
-    painted_like(d, prefix, "")
 }
 
 #[test]
@@ -244,15 +245,26 @@ fn gpui_context_breakdown() {
         })
         .collect();
     goal_stub::control(&sandbox, "script", &calls.join("\n"));
+    goal_stub::control(&sandbox, "hold-context", "");
     let before = asks(&sandbox, &sid);
     say(&mut shell, "E2E_SECOND");
-    let second = json!({ "percent": 13, "figures": "53.9k / 400.0k" });
-    let (metered, d) = shell.wait(SETTLE, |d| at_rest(d, 2) && *context(d) == second);
-    std::thread::sleep(Duration::from_secs(1));
-    let asked = asks(&sandbox, &sid) - before;
-    goal_stub::clear(&sandbox, "script");
+    let (ended, d) = shell.wait(SETTLE, |d| at_rest(d, 2) && asks(&sandbox, &sid) > before);
+    std::thread::sleep(QUIET);
+    let in_flight = asks(&sandbox, &sid) - before;
     j.guard(
-        "the meter moves to 13% of 400k, and six calls in one turn cost two requests, one in flight and one after it",
+        "six calls cost one request while it goes unanswered, and the turn ends without it",
+        ended && in_flight == 1 && *context(&d) == first,
+        json!({ "context": context(&d), "asked": in_flight }),
+    );
+    goal_stub::clear(&sandbox, "script");
+    goal_stub::clear(&sandbox, "hold-context");
+    goal_stub::control(&sandbox, "release", "");
+    let second = json!({ "percent": 13, "figures": "53.9k / 400.0k" });
+    let (metered, d) = shell.wait(SETTLE, |d| *context(d) == second);
+    std::thread::sleep(QUIET);
+    let asked = asks(&sandbox, &sid) - before;
+    j.guard(
+        "the answer moves the meter to 13% of 400k, and one more request covers the calls it missed",
         metered && asked == 2,
         json!({ "context": context(&d), "asked": asked }),
     );
@@ -316,7 +328,7 @@ fn gpui_context_breakdown() {
     );
 
     j.step("a turn left running shows on the dashboard, and is interrupted while claude owes an answer");
-    shell.open_session(&ws, &sid, SETTLE);
+    show(&mut shell, &project, &ws, &sid);
     goal_stub::control(&sandbox, "slow", "");
     say(&mut shell, "E2E_SLOW");
     let (working, _) = shell.wait(SETTLE, |d| {
@@ -329,7 +341,7 @@ fn gpui_context_breakdown() {
     };
     let (carded, d) = shell.wait(SETTLE, |d| card(d).is_some());
     let meter = card(&d);
-    shell.open_session(&ws, &sid, SETTLE);
+    show(&mut shell, &project, &ws, &sid);
     shell.click("status:ctx");
     let (opened, d) = shell.wait(SETTLE, |d| painted(d, POPOVER) && rows(d).len() > 5);
     let mid_turn = rows(&d).len();
@@ -349,15 +361,13 @@ fn gpui_context_breakdown() {
     let mut restarted = None;
     shell = shell.reopen_after(&io, &sandbox, |_| {
         let killed = io.handle().block_on(server.kill());
+        goal_stub::control(&sandbox, "version", "2.1.256 (Claude Code)\n");
         restarted = Some((killed, io.handle().block_on(Server::start(&sandbox))));
     });
     let (killed, next) = restarted.expect("the server restarted");
     server = next;
     shell.wait(SETTLE, |d| d["connection"]["state"] == "connected");
-    shell.nav(|nav, _, cx| {
-        nav.go(Route::workstream(&project, &ws), cx);
-        nav.select_agent_tab(&ws, &sid, "Measured", cx);
-    });
+    show(&mut shell, &project, &ws, &sid);
     let (kept, d) = shell.wait(SETTLE, |d| *context(d) == second);
     shell.click("status:ctx");
     let (opened, open) = shell.wait(SETTLE, |d| painted(d, POPOVER) && rows(d).len() > 5);
@@ -370,7 +380,6 @@ fn gpui_context_breakdown() {
 
     j.step("a chat on a claude too old to be asked");
     let client = server.client();
-    goal_stub::control(&sandbox, "version", "2.1.256 (Claude Code)\n");
     let old_ws = {
         let view = rt.block_on(create_workstream(&mut j, &client, &project, "Older claude"));
         text(&view, "/item/id")
@@ -378,7 +387,7 @@ fn gpui_context_breakdown() {
     j.alias(&old_ws, "$OLD_WS");
     let old = start(&io, &client, &mut j, &old_ws, "$OLD_SESSION");
     let plain = json!({ "percent": null, "figures": "53.9k" });
-    shell.open_session(&old_ws, &old, SETTLE);
+    show(&mut shell, &project, &old_ws, &old);
     let (tokens_only, d) = shell.wait(SETTLE, |d| *context(d) == plain);
     shell.click("status:ctx");
     shell.next_frames(1);
@@ -398,10 +407,7 @@ fn gpui_context_breakdown() {
     shell.link().hide_key("percent");
     shell = shell.reopen(&io, &sandbox);
     shell.wait(SETTLE, |d| d["connection"]["state"] == "connected");
-    shell.nav(|nav, _, cx| {
-        nav.go(Route::workstream(&project, &ws), cx);
-        nav.select_agent_tab(&ws, &sid, "Measured", cx);
-    });
+    show(&mut shell, &project, &ws, &sid);
     let (tokens_only, d) = shell.wait(SETTLE, |d| *context(d) == plain);
     shell.click("status:ctx");
     shell.next_frames(1);

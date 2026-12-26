@@ -243,6 +243,9 @@ impl Session {
     }
 
     fn context(&self, line: &str) {
+        if self.ctl("hold-context") {
+            await_release(&self.base);
+        }
         let context = self.setting("context").replace('\n', "");
         let answer = match (context.trim(), self.fill()) {
             ("", None) => r#""subtype":"error","error":"no context""#.to_string(),
@@ -348,6 +351,9 @@ impl Session {
         }
         self.ask(stdin);
         self.script();
+        if self.ctl("script-hold") {
+            await_release(&self.base);
+        }
         self.answer();
         self.tick_plan();
         let mut turns = 1;
