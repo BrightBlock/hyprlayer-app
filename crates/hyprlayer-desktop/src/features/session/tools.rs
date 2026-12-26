@@ -7,30 +7,15 @@ use std::hash::{Hash, Hasher};
 use std::sync::LazyLock;
 
 use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
-use hyprlayer_core::Harness;
 use hyprlayer_core::docs::vocab::DocType;
+use hyprlayer_core::models::{ActionCount, ActionKind};
+use hyprlayer_core::tool_actions::{
+    Call, TOKEN, classify, command_name, is_bookkeeping, mcp_parts, shell_command,
+};
+pub use hyprlayer_core::tool_actions::{Naming, base_name, parse_input};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{Map, Value};
-
-/// `ToolNaming`: the session's harness, its MCP servers and its worktree.
-#[derive(Clone, Copy, Default)]
-pub struct Naming<'a> {
-    pub harness: Option<Harness>,
-    pub mcp_servers: &'a [String],
-    pub cwd: Option<&'a str>,
-}
-
-fn codex(naming: Naming) -> bool {
-    naming.harness == Some(Harness::Codex)
-}
-
-pub fn parse_input(input: &str) -> Option<Map<String, Value>> {
-    match serde_json::from_str(input).ok()? {
-        Value::Object(map) => Some(map),
-        _ => None,
-    }
-}
 
 /// JS `String(value)` for scalars, else empty.
 fn text(value: Option<&Value>) -> String {
@@ -97,47 +82,6 @@ fn args_summary(obj: &Map<String, Value>) -> String {
     }
 }
 
-fn mcp_id_segment(server: &str) -> String {
-    let id: String = server
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if !server.starts_with("claude.ai ") {
-        return id;
-    }
-    let mut squeezed = String::new();
-    for c in id.chars() {
-        if !(c == '_' && squeezed.ends_with('_')) {
-            squeezed.push(c);
-        }
-    }
-    squeezed.trim_matches('_').to_string()
-}
-
-fn mcp_parts(name: &str, naming: Naming) -> Option<(String, String)> {
-    let mut parts = name.split("__");
-    let (prefix, server) = (parts.next()?, parts.next()?);
-    let tool = parts.collect::<Vec<_>>().join("__");
-    if prefix != "mcp" || server.is_empty() || tool.is_empty() {
-        return None;
-    }
-    if codex(naming) {
-        return Some((server.into(), tool));
-    }
-    let named = naming
-        .mcp_servers
-        .iter()
-        .find(|s| mcp_id_segment(s) == server)
-        .cloned();
-    Some((named.unwrap_or_else(|| server.into()), tool))
-}
-
 /// Claude Code 2.1.300's `userFacingName` for its built-in tools.
 const DISPLAY_NAMES: [(&str, &str); 8] = [
     ("Grep", "Search"),
@@ -152,7 +96,7 @@ const DISPLAY_NAMES: [(&str, &str); 8] = [
 
 pub fn display_name(name: &str, naming: Naming) -> String {
     match mcp_parts(name, naming) {
-        Some((server, tool)) if codex(naming) => format!("{server}.{tool}"),
+        Some((server, tool)) if naming.codex() => format!("{server}.{tool}"),
         Some((server, tool)) => format!("{server} - {tool} (MCP)"),
         None => DISPLAY_NAMES
             .iter()
@@ -162,19 +106,9 @@ pub fn display_name(name: &str, naming: Naming) -> String {
     }
 }
 
-const BOOKKEEPING: [&str; 7] = [
-    "ToolSearch",
-    "ScheduleWakeup",
-    "TodoWrite",
-    "TaskCreate",
-    "TaskGet",
-    "TaskUpdate",
-    "TaskList",
-];
-
 /// Calls Claude Code leaves out of its transcript unless they fail.
 pub fn is_hidden(name: &str, failed: bool) -> bool {
-    BOOKKEEPING.contains(&name) && !failed
+    is_bookkeeping(name) && !failed
 }
 
 fn relative_path(path: &str, cwd: Option<&str>) -> String {
@@ -194,72 +128,8 @@ fn relative_path(path: &str, cwd: Option<&str>) -> String {
     }
 }
 
-/// One shell word with its quotes removed; `None` if anything follows it.
-fn shell_word(text: &str) -> Option<String> {
-    let chars: Vec<char> = text.chars().collect();
-    let (mut out, mut i) = (String::new(), 0);
-    while i < chars.len() && !chars[i].is_whitespace() {
-        match chars[i] {
-            '\'' => {
-                let end = chars[i + 1..].iter().position(|&c| c == '\'')? + i + 1;
-                out.extend(&chars[i + 1..end]);
-                i = end + 1;
-            }
-            '"' => {
-                i += 1;
-                while i < chars.len() && chars[i] != '"' {
-                    if chars[i] == '\\' && chars.get(i + 1).is_some_and(|c| "\"\\$`\n".contains(*c))
-                    {
-                        i += 1;
-                    }
-                    out.push(chars[i]);
-                    i += 1;
-                }
-                if i >= chars.len() {
-                    return None;
-                }
-                i += 1;
-            }
-            '\\' => {
-                if let Some(c) = chars.get(i + 1) {
-                    out.push(*c);
-                }
-                i += 2;
-            }
-            c => {
-                out.push(c);
-                i += 1;
-            }
-        }
-    }
-    let rest: String = chars.get(i..).unwrap_or_default().iter().collect();
-    rest.trim().is_empty().then_some(out)
-}
-
-// codex reports a command as one shlex-joined `bash -lc <script>` string.
-static SHELL_WRAPPER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(?:\S*/)?(?:ba|z)?sh\s+-l?c\s+").expect("a valid pattern"));
-
-fn shell_command(obj: &Map<String, Value>, naming: Naming) -> String {
-    let command = field(obj, "command");
-    if !codex(naming) {
-        return command;
-    }
-    SHELL_WRAPPER
-        .find(&command)
-        .and_then(|m| shell_word(&command[m.end()..]))
-        .filter(|w| !w.is_empty())
-        .unwrap_or(command)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Explore {
-    Read,
-    Search,
-    List,
-    Mcp(String),
-    Command,
-    Other,
+fn shell_input(obj: &Map<String, Value>, naming: Naming) -> String {
+    shell_command(field(obj, "command"), naming)
 }
 
 pub fn is_ask(name: &str) -> bool {
@@ -270,109 +140,14 @@ pub fn is_edit(name: &str) -> bool {
     ["Write", "Edit", "MultiEdit", "NotebookEdit"].contains(&name)
 }
 
-pub fn run_kind(name: &str, input: &str, naming: Naming) -> Explore {
-    explore_kind(name, input, naming).unwrap_or(match name {
-        "Bash" | "BashOutput" => Explore::Command,
-        _ => Explore::Other,
-    })
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Class {
-    List,
-    Read,
-    Search,
-    Ignore,
-}
-
-// Claude Code's read-only command classes for collapsing Bash; codex's `sed -n`/`nl`/`cd` reads join them.
-fn command_class(name: &str) -> Option<Class> {
-    Some(match name {
-        "find" | "grep" | "rg" | "ag" | "ack" | "locate" | "which" | "whereis" => Class::Search,
-        "cat" | "head" | "tail" | "less" | "more" | "wc" | "stat" | "file" | "strings" | "jq"
-        | "awk" | "cut" | "sort" | "uniq" | "tr" | "sed" | "nl" => Class::Read,
-        "ls" | "tree" | "du" => Class::List,
-        "echo" | "printf" | "true" | "false" | ":" | "cd" | "pwd" => Class::Ignore,
-        _ => return None,
-    })
-}
-
-fn rank(class: Class) -> u8 {
-    match class {
-        Class::List => 1,
-        Class::Read => 2,
-        Class::Search => 3,
-        Class::Ignore => 0,
-    }
-}
-
-static WRITING_FLAGS: LazyLock<[(&str, Regex); 3]> = LazyLock::new(|| {
-    let re = |p: &str| Regex::new(p).expect("a valid pattern");
-    [
-        ("find", re(r"^-(exec|execdir|ok|okdir|delete|fprint)")),
-        ("sed", re(r"^(-i|--in-place)")),
-        ("sort", re(r"^(-o|--output)")),
-    ]
-});
-static SAFE_REDIRECT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\d?>&\d|\d?>\s*/dev/null").expect("a valid pattern"));
-static UNSAFE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[`<>]|\$\(").expect("a valid pattern"));
-static SEPARATOR: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"&&|\|\||[;|\n]").expect("a valid pattern"));
-static TOKEN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"'[^']*'|"[^"]*"|\S+"#).expect("a valid pattern"));
-
-fn command_name(token: &str) -> &str {
-    let bare = token.trim_start_matches(['\'', '"']);
-    let bare = bare.trim_suffix(['\'', '"']);
-    base_name(bare)
-}
-
-fn shell_explore(command: &str) -> Option<Explore> {
-    if UNSAFE.is_match(&SAFE_REDIRECT.replace_all(command, "")) {
-        return None;
-    }
-    let mut kind: Option<Class> = None;
-    for part in SEPARATOR.split(command) {
-        let tokens: Vec<&str> = TOKEN.find_iter(part).map(|m| m.as_str()).collect();
-        let Some(first) = tokens.first() else {
-            continue;
-        };
-        let name = command_name(first);
-        let class = command_class(name)?;
-        let writes = WRITING_FLAGS
-            .iter()
-            .find(|(n, _)| *n == name)
-            .is_some_and(|(_, re)| tokens.iter().any(|t| re.is_match(t)));
-        if writes {
-            return None;
-        }
-        if class != Class::Ignore && kind.is_none_or(|k| rank(class) > rank(k)) {
-            kind = Some(class);
-        }
-    }
-    match kind? {
-        Class::Read => Some(Explore::Read),
-        Class::Search => Some(Explore::Search),
-        Class::List => Some(Explore::List),
-        Class::Ignore => None,
-    }
-}
-
-/// How a read-only call counts toward a collapsed run, or `None` when it can't fold.
-pub fn explore_kind(name: &str, input: &str, naming: Naming) -> Option<Explore> {
-    match name {
-        "Read" => Some(Explore::Read),
-        "Grep" | "Glob" => Some(Explore::Search),
-        "Bash" => {
-            let obj = parse_input(input)?;
-            if obj.get("run_in_background") == Some(&Value::Bool(true)) {
-                return None;
-            }
-            shell_explore(&shell_command(&obj, naming))
-        }
-        _ => mcp_parts(name, naming).map(|(server, _)| Explore::Mcp(server)),
+pub fn run_kind(name: &str, input: &str, naming: Naming) -> ActionCount {
+    match classify(name, parse_input(input).as_ref(), naming) {
+        Call::Action(action) if action.kind != ActionKind::Agent => action,
+        _ => ActionCount {
+            kind: ActionKind::Other,
+            server: None,
+            count: 1,
+        },
     }
 }
 
@@ -380,51 +155,67 @@ fn count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-pub fn explore_label(kinds: &[Explore], active: bool) -> String {
-    let mut tally: Vec<(&Explore, usize)> = Vec::new();
-    for kind in kinds {
-        match tally.iter_mut().find(|(seen, _)| *seen == kind) {
-            Some((_, n)) => *n += 1,
-            None => tally.push((kind, 1)),
-        }
-    }
-    let alone = tally.len() == 1;
+pub fn explore_label(actions: &[ActionCount], active: bool) -> String {
+    let alone = actions.len() == 1;
     let verb = |now: &'static str, done: &'static str| if active { now } else { done };
-    let parts: Vec<String> = tally
-        .into_iter()
-        .map(|(kind, n)| match kind {
-            Explore::Command => format!(
-                "{} {}",
-                verb("running", "ran"),
-                count(n, "shell command", "shell commands")
-            ),
-            Explore::Read => format!("{} {}", verb("reading", "read"), count(n, "file", "files")),
-            Explore::Search => format!(
-                "{} for {}",
-                verb("searching", "searched"),
-                count(n, "pattern", "patterns")
-            ),
-            Explore::List => format!(
-                "{} {}",
-                verb("listing", "listed"),
-                count(n, "directory", "directories")
-            ),
-            Explore::Mcp(server) => format!(
-                "{} {server}{}",
-                verb("calling", "called"),
-                match n {
-                    1 => String::new(),
-                    _ => format!(" {n} times"),
+    let parts: Vec<String> = actions
+        .iter()
+        .map(|action| {
+            let n = action.count as usize;
+            match (action.kind, &action.server) {
+                (ActionKind::Command, _) => format!(
+                    "{} {}",
+                    verb("running", "ran"),
+                    count(n, "shell command", "shell commands")
+                ),
+                (ActionKind::Read, _) => {
+                    format!("{} {}", verb("reading", "read"), count(n, "file", "files"))
                 }
-            ),
-            Explore::Other => format!(
-                "{} {}",
-                verb("using", "used"),
-                match alone {
-                    true => count(n, "tool", "tools"),
-                    false => count(n, "other tool", "other tools"),
+                (ActionKind::Search, _) => format!(
+                    "{} for {}",
+                    verb("searching", "searched"),
+                    count(n, "pattern", "patterns")
+                ),
+                (ActionKind::List, _) => format!(
+                    "{} {}",
+                    verb("listing", "listed"),
+                    count(n, "directory", "directories")
+                ),
+                (ActionKind::Mcp, Some(server)) => format!(
+                    "{} {server}{}",
+                    verb("calling", "called"),
+                    match n {
+                        1 => String::new(),
+                        _ => format!(" {n} times"),
+                    }
+                ),
+                (ActionKind::Edit, _) => {
+                    format!(
+                        "{} {}",
+                        verb("editing", "edited"),
+                        count(n, "file", "files")
+                    )
                 }
-            ),
+                (ActionKind::Write, _) => {
+                    format!("{} {}", verb("writing", "wrote"), count(n, "file", "files"))
+                }
+                (ActionKind::Skill, _) => {
+                    format!("{} {}", verb("using", "used"), count(n, "skill", "skills"))
+                }
+                (ActionKind::Agent, _) => format!(
+                    "{} {}",
+                    verb("running", "ran"),
+                    count(n, "subagent", "subagents")
+                ),
+                (ActionKind::Mcp | ActionKind::Other, _) => format!(
+                    "{} {}",
+                    verb("using", "used"),
+                    match alone {
+                        true => count(n, "tool", "tools"),
+                        false => count(n, "other tool", "other tools"),
+                    }
+                ),
+            }
         })
         .collect();
     let text = parts.join(", ");
@@ -442,7 +233,7 @@ pub fn summary(name: &str, input: &str, naming: Naming) -> String {
     };
     let f = |key| field(&obj, key);
     match name {
-        "Bash" | "BashOutput" => command_summary(&shell_command(&obj, naming)),
+        "Bash" | "BashOutput" => command_summary(&shell_input(&obj, naming)),
         "Read" | "Write" | "NotebookEdit" => {
             first_non_empty([f("file_path"), f("path"), f("notebook_path")])
         }
@@ -929,13 +720,6 @@ pub fn edit_diff(name: &str, input: &str) -> Option<EditDiff> {
     })
 }
 
-pub fn base_name(path: &str) -> &str {
-    let trimmed = path.trim_end_matches(['/', '\\']);
-    let cut = trimmed.rfind(['/', '\\']).map_or(0, |i| i + 1);
-    let base = &trimmed[cut..];
-    if base.is_empty() { trimmed } else { base }
-}
-
 fn result_preview(content: &str, is_error: bool) -> String {
     let fallback = if is_error { "(error)" } else { "(no output)" };
     let Some(line) = content.split('\n').find(|l| !l.trim().is_empty()) else {
@@ -1035,8 +819,8 @@ pub fn pretty_input(name: &str, input: &str, naming: Naming) -> String {
     value
         .as_ref()
         .and_then(Value::as_object)
-        .filter(|_| name == "Bash" && codex(naming))
-        .map(|obj| display_script(&shell_command(obj, naming)))
+        .filter(|_| name == "Bash" && naming.codex())
+        .map(|obj| display_script(&shell_input(obj, naming)))
         .filter(|script| !script.is_empty())
         .or_else(|| {
             value

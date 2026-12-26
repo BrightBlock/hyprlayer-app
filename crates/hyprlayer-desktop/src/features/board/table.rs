@@ -504,6 +504,7 @@ impl BoardView {
                     .as_ref()
                     .and_then(|a| time_text(a.turn_started_at, now));
                 let agent = r.agent.as_ref();
+                let doing = r.now();
                 tracked(
                     key.clone(),
                     row(SharedString::from(key), Tier::Standard, cx)
@@ -551,8 +552,8 @@ impl BoardView {
                         .child(
                             mono(now_cell())
                                 .text_color(t.ink_dim)
-                                .when_some(r.now(), |el, now| el.child(now.to_string()))
-                                .when(r.now().is_none(), |el| el.child(blank(&t))),
+                                .when(doing.is_none(), |el| el.child(blank(&t)))
+                                .children(doing),
                         ),
                 )
             }));
@@ -678,7 +679,7 @@ impl BoardView {
                     ))
                     .children(detail(
                         "NOW",
-                        row.now().map(|now| mono_text(now.to_string())),
+                        row.now_detail().map(|now| mono_text(now.to_string())),
                         &t,
                     ))
                     .children(detail(
