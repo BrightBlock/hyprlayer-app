@@ -6,7 +6,8 @@ use crate::skills::SkillHome;
 
 use super::lock::{LockEntry, SkillLock};
 use super::{
-    SkillConflict, SkillConflictReason, SkillLockState, content_hash, content_hash_without,
+    SkillConflict, SkillConflictReason, SkillLockState, committed_hash_without, content_hash,
+    content_hash_without, matches_whatever_eol,
 };
 
 pub const MAX_LINK_TEXT: u64 = 1024;
@@ -100,24 +101,28 @@ pub fn link_state(link: &Path, store: &Path, folder: &str, lock: &SkillLock) -> 
         let Ok(hash) = content_hash_without(link, Some(COPY_MARKER)) else {
             return LinkState::Foreign;
         };
-        if lock
-            .skills
-            .get(folder)
-            .is_some_and(|entry| entry.hash == hash)
-        {
-            return LinkState::Healthy;
-        }
         let marked = std::fs::read_to_string(link.join(COPY_MARKER)).is_ok_and(|m| m == hash);
-        return if marked {
-            LinkState::Stale
-        } else {
-            LinkState::Foreign
+        let healthy = lock.skills.get(folder).is_some_and(|entry| {
+            entry.hash == hash
+                || committed_hash_without(link, Some(COPY_MARKER)).as_ref() == Some(&entry.hash)
+                || (marked && copies_store(&hash, &store.join(folder), &entry.hash))
+        });
+        return match (healthy, marked) {
+            (true, _) => LinkState::Healthy,
+            (false, true) => LinkState::Stale,
+            (false, false) => LinkState::Foreign,
         };
     }
     if text_link_dir(link, store, folder).is_some() {
         return LinkState::TextFile;
     }
     LinkState::Foreign
+}
+
+// WHY: a copy of a store checked out with CRLF holds CRLF too, and git may not track the copy.
+fn copies_store(copy_hash: &str, store_dir: &Path, locked: &str) -> bool {
+    content_hash(store_dir).is_ok_and(|hash| hash == copy_hash)
+        && matches_whatever_eol(store_dir, locked)
 }
 
 pub fn text_link_dir(link: &Path, store: &Path, folder: &str) -> Option<PathBuf> {
@@ -278,7 +283,7 @@ impl Layout {
     }
 
     pub fn store_matches(&self, folder: &str, entry: &LockEntry) -> bool {
-        content_hash(&self.store_dir(folder)).is_ok_and(|hash| hash == entry.hash)
+        matches_whatever_eol(&self.store_dir(folder), &entry.hash)
     }
 
     pub fn sweep_store(&self) {

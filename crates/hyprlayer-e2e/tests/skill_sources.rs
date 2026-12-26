@@ -3380,6 +3380,155 @@ async fn skill_sources() {
         json!({ "followsVolume": nonascii_ok }),
     );
 
+    j.step("committed skills checked out with core.autocrlf=true, Git for Windows' default");
+    let origin = sandbox.fixture_repo("endings-origin", &[("README.md", "# app\n")]);
+    sandbox.git(&origin, &["config", "core.autocrlf", "false"]);
+    let kept = [
+        "mixed",
+        "edited",
+        "committed",
+        "binary",
+        "script",
+        "copied",
+        "recopied",
+    ];
+    for name in kept {
+        let store = origin.join(".agents/hyprlayer/skills").join(name);
+        write_skill(&store, name);
+        std::fs::write(store.join("run.bat"), "@echo off\r\necho hi\r\n").expect("a CRLF file");
+        std::fs::write(store.join("data.bin"), b"\0one\ntwo\n").expect("a binary");
+    }
+    let copy = |checkout: &Path, name: &str| {
+        let to = checkout.join(".claude/skills").join(name);
+        copy_tree(&checkout.join(".agents/hyprlayer/skills").join(name), &to);
+        hyprlayer_core::skill_sources::layout::mark_copy(&to).expect("mark the copy");
+    };
+    copy(&origin, "copied");
+    write_project_lock(
+        &origin,
+        &kept.map(|name| match name {
+            "copied" | "recopied" => (name, &["claude"][..]),
+            _ => (name, &[][..]),
+        }),
+    );
+    sandbox.git(&origin, &["add", "--all"]);
+    sandbox.git(&origin, &["commit", "--quiet", "--message", "Skills"]);
+    let checkout = origin.with_file_name("endings");
+    let (from, to) = (origin.display().to_string(), checkout.display().to_string());
+    sandbox.git(&origin, &["config", "--global", "core.autocrlf", "true"]);
+    sandbox.git(&origin, &["clone", "--quiet", &from, &to]);
+    [&origin, &checkout]
+        .iter()
+        .for_each(|dir| copy(dir, "recopied"));
+    let store = checkout.join(".agents/hyprlayer/skills");
+    let has_crlf = std::fs::read(store.join("mixed/SKILL.md"))
+        .is_ok_and(|text| text.windows(2).any(|pair| pair == b"\r\n"));
+    let states = async |j: &mut Journey, dir: &Path| -> BTreeMap<String, String> {
+        j.call(
+            &client,
+            Request::ListSkillLocks {
+                project_path: Some(dir.display().to_string()),
+            },
+        )
+        .await
+        .expect("list_skill_locks")
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| text(row, "/scope") == "project")
+        .map(|row| (text(row, "/name"), text(row, "/state")))
+        .collect()
+    };
+    let fresh = states(&mut j, &checkout).await;
+    let report = j
+        .call(
+            &client,
+            Request::RestoreSkills {
+                project_path: Some(to.clone()),
+                scope: SkillScope::Project,
+            },
+        )
+        .await
+        .expect("restore the checkout's skills");
+    let outcomes: BTreeMap<String, String> = report
+        .pointer("/entries")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|entry| (text(entry, "/name"), text(entry, "/outcome")))
+        .collect();
+    let dirty = sandbox.git(&checkout, &["status", "--porcelain"]);
+    let all_ok = |found: &BTreeMap<String, String>| {
+        kept.len() == found.len() && found.values().all(|state| state == "ok")
+    };
+    j.guard(
+        "they read as installed, copies of them included, and Restore changes nothing",
+        has_crlf
+            && all_ok(&fresh)
+            && all_ok(&outcomes)
+            && dirty.trim() == "?? .claude/skills/recopied/",
+        json!({ "crlf": has_crlf, "states": fresh, "restore": outcomes, "gitStatus": dirty.trim() }),
+    );
+
+    let replace = |rel: &str, from: &[u8], to: &[u8]| {
+        let file = store.join(rel);
+        let bytes = std::fs::read(&file).expect("read a skill file");
+        let at = bytes
+            .windows(from.len())
+            .position(|window| window == from)
+            .expect("the bytes to replace");
+        let edited = [&bytes[..at], to, &bytes[at + from.len()..]].concat();
+        std::fs::write(&file, edited).expect("edit a skill file");
+    };
+    replace("edited/SKILL.md", b"Body.", b"Changed.");
+    replace("committed/SKILL.md", b"Body.", b"Changed.");
+    sandbox.git(
+        &checkout,
+        &[
+            "commit",
+            "--quiet",
+            "--message",
+            "Edit",
+            "--",
+            ".agents/hyprlayer/skills/committed",
+        ],
+    );
+    replace("binary/data.bin", b"one\ntwo\n", b"one\r\ntwo\r\n");
+    replace("script/run.bat", b"off\r\n", b"off\n");
+    let after = states(&mut j, &checkout).await;
+    let converted = origin.join(".agents/hyprlayer/skills/mixed/SKILL.md");
+    let lf = std::fs::read_to_string(&converted).expect("read an LF file");
+    std::fs::write(&converted, lf.replace('\n', "\r\n")).expect("convert it by hand");
+    let by_hand = states(&mut j, &origin).await;
+    j.guard(
+        "an edit, committed or not, a binary's changed line ending, a CRLF file turned to LF, and a conversion git didn't make each still read as missing",
+        ["edited", "committed", "binary", "script"]
+            .iter()
+            .all(|name| after.get(*name).is_some_and(|state| state == "missing"))
+            && after.values().filter(|state| *state == "ok").count() == 3
+            && by_hand.values().filter(|state| *state != "ok").count() == 1
+            && by_hand["mixed"] == "missing",
+        json!({ "checkout": after, "convertedByHand": by_hand }),
+    );
+
+    let removed = j
+        .call(
+            &client,
+            Request::RemoveSkill {
+                project_path: Some(to),
+                scope: SkillScope::Project,
+                name: "copied".into(),
+            },
+        )
+        .await;
+    let left =
+        [checkout.join(".claude/skills/copied"), store.join("copied")].map(|dir| dir.exists());
+    j.guard(
+        "Remove takes a committed copy git checked out with CRLF",
+        removed.is_ok() && left == [false, false],
+        json!({ "removed": removed.err().map(|e| e.code), "left": left }),
+    );
+
     j.step("shutdown");
     let stopped = server.shutdown(&client).await;
     j.guard(

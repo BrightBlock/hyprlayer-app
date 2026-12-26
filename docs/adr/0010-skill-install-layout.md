@@ -1,6 +1,6 @@
 # ADR 0010: Installed skills live in app-owned stores reached by per-skill links
 
-**Status:** proposed · 2026-10-05 · amended 2026-11-11 (the server's embedded orchestration plugin is per-launch, not an installed skill) · amended 2026-11-22 (copy-fallback links carry an ownership marker) · amended 2026-12-22 (committed links checked out as text files are repaired in place; Restore and updates leave them to that repair) · amended 2026-12-23 (every write beside a link is recorded, atomically and only in the git dir or the global store, and only recorded swaps are swept; Remove ends with the repair; per-case hints; any flagged index spelling keeps a link path) · amended 2026-12-24 (one manifest per repair; a live server's records are locked; entries behind a linked folder don't hold back the real one) · amended 2026-12-25 (a record the sweep can't open or lock is left alone; a skill that doesn't load through a junction is reported)
+**Status:** proposed · 2026-10-05 · amended 2026-11-11 (the server's embedded orchestration plugin is per-launch, not an installed skill) · amended 2026-11-22 (copy-fallback links carry an ownership marker) · amended 2026-12-22 (committed links checked out as text files are repaired in place; Restore and updates leave them to that repair) · amended 2026-12-23 (every write beside a link is recorded, atomically and only in the git dir or the global store, and only recorded swaps are swept; Remove ends with the repair; per-case hints; any flagged index spelling keeps a link path) · amended 2026-12-24 (one manifest per repair; a live server's records are locked; entries behind a linked folder don't hold back the real one) · amended 2026-12-25 (a record the sweep can't open or lock is left alone; a skill that doesn't load through a junction is reported) · amended 2026-12-26 (a store or copy git checked out with CRLF line endings still matches its lock)
 
 ## Decision
 
@@ -24,8 +24,8 @@ key and the remove/update key, and an update never changes it.
 **Ownership.** A link path is owned in exactly three cases: it is a link whose target
 `agents::link_targets_store` places under that scope's store; it is a real directory
 (the copy fallback) whose folder name has a lock entry and whose content hash equals the
-lock's, or that holds a `.hyprlayer-copy` marker equal to the content hash of the rest of
-it; or it is a small regular file whose trimmed content resolves to that skill's store
+lock's (whatever line endings git checked it out with, see Trust and portability), or that
+holds a `.hyprlayer-copy` marker equal to the content hash of the rest of it; or it is a small regular file whose trimmed content resolves to that skill's store
 dir (a Windows checkout of a committed symlink). `installed` on a row, the collision test and `remove_skill` share this one
 predicate. Listing and reading follow an owned text file to that store dir, and only when the dir
 canonicalizes inside the store; they never repair it. Nothing else is ever deleted.
@@ -185,7 +185,16 @@ submodules are never copied. The content hash is
 `sha256(for each file in byte order of its "/"-joined path: path ‖ 0x00 ‖ u64 BE length ‖ bytes)`.
 The mode bit is excluded so a Windows checkout and the lock agree. Every git run disables
 prompts and user hooks, and sets `core.autocrlf=false`, `core.eol=lf` and no LFS smudge, so
-bytes land exactly as committed on every host. Caps: 500 files, checked on trees before any
+bytes land exactly as committed on every host.
+
+A person's own git may still check a committed store out with CRLF (`core.autocrlf=true`, Git for
+Windows' default). A store or a link's copy whose bytes don't hash to the lock's is hashed once more
+with the index's bytes for each file that git reports unchanged and that is its blob with only the
+line endings turned to CRLF. The lock's hash is always over the bytes as fetched. So an edit, a
+binary, or a conversion git didn't make still differs, and Restore leaves a matching store alone. A
+copy made from such a store matches while its marker holds and it equals the store.
+
+Caps: 500 files, checked on trees before any
 blob moves, and 20 MiB, checked after the batched checkout.
 
 ## Test knobs
