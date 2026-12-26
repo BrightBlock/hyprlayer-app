@@ -212,6 +212,18 @@
 
 # every scenario that runs a session in the server
 "crates/hyprlayer-core/src/runtime/sessions/forwarder.rs" = ["agent_breadth", "agent_child_notices", "agent_control_read", "agent_person_stop", "agent_spawn_and_message", "agent_spawn_in_cli", "archive_ends_sessions", "connection_backpressure", "context_resets", "crash_respawn", "doc_status_lifecycle", "failed_start", "goal_check_processes", "goal_met", "goal_server_restart", "lead_codex", "lead_stage_spawn", "library_mail", "liveness", "long_session_open", "mid_turn_messages", "opencode_key_edited_outside", "opencode_resume", "parallel_permission_asks", "pr_branch_drift", "project_management", "pty_ask_cancelled", "pty_child_mode", "pty_folder_trust", "pty_hook_signals", "reload_mid_turn", "resume_keeps_model", "review_lifecycle", "session_lifecycle", "session_stream_payload", "session_working", "ship_reports_after_describe", "stale_session_rows", "streaming_attach", "transcript_revisions", "transcript_sync", "gpui_action_starts", "gpui_agent_tab", "gpui_board_lead", "gpui_dashboard", "gpui_goal_card", "gpui_goal_start", "gpui_lead_ask", "gpui_plan", "gpui_pr_status", "gpui_prompt_run", "gpui_ready_validate", "gpui_review", "gpui_review_restore", "gpui_session", "gpui_session_followups", "gpui_session_images", "gpui_session_restart", "gpui_status_bar", "gpui_tour", "gpui_transcript", "gpui_workspace_extras", "gpui_worktree"]
+# what an agent is doing: its counted calls, its glance and its place in a listing
+"crates/hyprlayer-core/src/tool_actions.rs" = ["pty_hook_signals", "pty_status_bar", "pty_folder_trust", "session_working", "gpui_board_lead", "gpui_dashboard", "gpui_review", "gpui_session", "gpui_session_followups", "gpui_transcript"]
+"crates/hyprlayer-core/src/runtime/sessions/glance.rs" = ["agent_control_read", "context_resets", "session_lifecycle", "session_working", "gpui_board_lead", "gpui_dashboard", "gpui_session", "gpui_session_followups", "gpui_transcript"]
+"crates/hyprlayer-models/src/session.rs" = ["agent_control_read", "context_resets", "session_lifecycle", "session_stream_payload", "session_working", "transcript_revisions", "transcript_sync", "gpui_board_lead", "gpui_dashboard", "gpui_session", "gpui_session_followups", "gpui_transcript"]
+"crates/hyprlayer-core/src/runtime/agent_control/spawn.rs" = ["@child_notices"]
+"crates/hyprlayer-core/src/runtime/agent_control/resume.rs" = ["agent_breadth", "agent_child_notices", "agent_control_read", "agent_person_stop", "agent_spawn_in_cli", "restart_window", "terminal_resume"]
+"crates/hyprlayer-core/src/runtime/terminals.rs" = ["agent_breadth", "agent_control_read", "agent_spawn_in_cli", "archive_ends_sessions", "library_mail", "outlives_the_client", "pty_action_prompt", "pty_folder_trust", "pty_hook_signals", "pty_status_bar", "restart_window", "shared_terminal_screen", "shared_terminal_size", "terminal_resume", "gpui_agent_tab", "gpui_board_lead", "gpui_pty_close", "gpui_terminal"]
+"crates/hyprlayer-server/src/mcp.rs" = ["agent_breadth", "agent_child_notices", "agent_control_read", "agent_spawn_and_message", "agent_spawn_in_cli", "lead_codex", "lead_stage_spawn", "library_mail", "pty_child_mode", "gpui_board_lead", "gpui_lead_ask"]
+# module lists and re-exports: the compile gate covers them
+"crates/hyprlayer-core/src/lib.rs" = []
+"crates/hyprlayer-models/src/lib.rs" = []
+
 # an agent's child, its asks and cuts, its wakes, and a Ship session's owed follow-up
 "crates/hyprlayer-core/src/runtime/agent_control/notices.rs" = ["@child_notices"]
 "crates/hyprlayer-core/src/runtime/agent_control/wake.rs" = ["@child_notices"]

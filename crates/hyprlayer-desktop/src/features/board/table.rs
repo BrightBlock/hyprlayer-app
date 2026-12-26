@@ -19,29 +19,25 @@ use hyprlayer_ui::rows::{Tier, row};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{bordered, segment};
 use hyprlayer_ui::theme::{Ground, Tokens, tokens};
-use hyprlayer_ui::track::{tip, tracked};
+use hyprlayer_ui::track::{tip, tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
+use serde_json::{Map, Value, json};
 
 use super::row::{Inputs, RowState, TableRow, Ws, agent_rows, workstream_rows};
 use super::{BoardFrame, BoardView, TableRows};
 use crate::format::{Hour, clock_time, now_ms, running_elapsed};
 use crate::status_controls::ContextUse;
 
-/// Column widths in px, in the order the table shows them. The heading and every row take the same
-/// flex inputs, never sized from a cell's content, so cells line up under their headings: fixed
-/// columns hold their width, Workstream and Agent shrink alike from one basis, and Now takes what's
-/// left. Each fixed width fits its widest realistic value or its heading, whichever is wider: mono
-/// glyphs are 0.6em, headings add +70 tracking.
+// WHY: these are least widths in px, in the order the table shows them, and the heading and every
+// row grow from them by the same shares, never from a cell's content, so cells line up under their
+// headings. Each fits its widest realistic value or its heading: mono glyphs are 0.6em, headings
+// add +70 tracking.
 mod width {
     /// The dot and "Needs you".
     pub const STATE: f32 = 80.0;
     /// "59m 59s"; an hour reads "1h 03m".
     pub const TIME: f32 = 50.0;
-    /// Workstream's and Agent's basis, about 30 characters of a title; they shrink alike to
-    /// `FREE_MIN` and grow alike to `FREE_MAX`, truncating.
-    pub const FREE: f32 = 220.0;
     pub const FREE_MIN: f32 = 120.0;
-    pub const FREE_MAX: f32 = 360.0;
 
     /// The task meter and "12/12".
     pub const TASKS: f32 = 96.0;
@@ -161,12 +157,7 @@ fn state_label(state: RowState, t: &Tokens) -> Div {
 }
 
 fn cell(width: f32) -> Div {
-    div()
-        .w(zpx(width))
-        .flex_none()
-        .flex()
-        .items_center()
-        .overflow_hidden()
+    column(width, share::REST).flex().items_center()
 }
 
 /// Which columns the table shows. State, Time, Workstream, Harness and Now always show; on a
@@ -241,32 +232,32 @@ impl Columns {
     }
 }
 
-/// Workstream's and Agent's share of spare width against Now's 1: Now takes most of it, and
-/// once both reach `FREE_MAX` all of it.
-const FREE_GROW: f32 = 0.2;
-const _: () = assert!(width::FREE_MIN < width::FREE && width::FREE < width::FREE_MAX);
-const _: () = assert!(FREE_GROW > 0.0 && FREE_GROW < 1.0);
+mod share {
+    pub const FREE: f32 = 1.0;
+    pub const NOW: f32 = 1.6;
+    pub const REST: f32 = 0.15;
+}
 
-/// Workstream and Agent, on the heading and every row: one basis, shrinking alike to the least.
-fn free_cell() -> Div {
+fn column(width: f32, share: f32) -> Div {
     div()
-        .flex_basis(zpx(width::FREE))
-        .flex_grow(FREE_GROW)
-        .flex_shrink_1()
-        .min_w(zpx(width::FREE_MIN))
-        .max_w(zpx(width::FREE_MAX))
-        .flex()
-        .items_center()
+        .relative()
+        .flex_basis(zpx(width))
+        .flex_grow(share)
+        .flex_shrink_0()
+        .min_w(zpx(width))
         .overflow_hidden()
+}
+
+fn free_cell() -> Div {
+    column(width::FREE_MIN, share::FREE).flex().items_center()
 }
 
 fn free_text_cell(text: impl Into<SharedString>) -> Div {
     free_cell().child(div().min_w_0().truncate().child(text.into()))
 }
 
-/// Now: the rest of the row, on one line, truncated at its right edge.
 fn now_cell() -> Div {
-    div().flex_1().min_w(zpx(width::NOW_MIN)).truncate()
+    column(width::NOW_MIN, share::NOW).truncate()
 }
 
 fn text_cell(width: f32, text: impl Into<SharedString>) -> Div {
@@ -413,14 +404,19 @@ fn head_row(columns: Columns, rows: TableRows, t: &Tokens) -> Div {
         .text_color(t.ink_4)
         .child(head(width::STATE, "STATE"))
         .child(head(width::TIME, "TIME"))
-        .child(free_text_cell("WORKSTREAM"))
-        .when(columns.agent, |el| el.child(free_text_cell(agent)))
+        .child(tracked(
+            "table-head:workstream",
+            free_text_cell("WORKSTREAM"),
+        ))
+        .when(columns.agent, |el| {
+            el.child(tracked("table-head:agent", free_text_cell(agent)))
+        })
         .when(columns.tasks, |el| el.child(head(width::TASKS, "TASKS")))
         .when(columns.context, |el| {
             el.child(head(width::CONTEXT, "CONTEXT"))
         })
         .child(head(width::HARNESS, "HARNESS"))
-        .child(now_cell().child("NOW"))
+        .child(tracked("table-head:now", now_cell().child("NOW")))
 }
 
 /// One label and its value in the detail column; nothing when there's no value.
@@ -486,6 +482,18 @@ impl BoardView {
         }
     }
 
+    pub(super) fn table_dump(&self, project: &str, frame: &BoardFrame, cx: &App) -> Value {
+        self.table_rows(project, frame, cx)
+            .iter()
+            .map(|row| {
+                let brand = row.agent.as_ref().and_then(|a| a.brand);
+                let shown = json!({ "now": row.now(), "brand": brand.map(|b| format!("{b:?}")) });
+                (row.key.clone(), shown)
+            })
+            .collect::<Map<_, _>>()
+            .into()
+    }
+
     pub(super) fn render_table(
         &mut self,
         project: &str,
@@ -531,6 +539,7 @@ impl BoardView {
                     .as_ref()
                     .and_then(|a| time_text(a.turn_started_at, now));
                 let agent = r.agent.as_ref();
+                let doing = r.now();
                 tracked(
                     key.clone(),
                     row(SharedString::from(key), Tier::Standard, cx)
@@ -557,12 +566,18 @@ impl BoardView {
                                 .when(time.is_none(), |el| el.child(blank(&t)))
                                 .children(time),
                         )
-                        .child(
+                        .child(tracked_with(
+                            || format!("table-workstream:{}", r.key),
                             free_text_cell(r.workstream.clone())
                                 .text_color(t.ink)
                                 .when(r.lead, |el| el.font_weight(FontWeight::SEMIBOLD)),
-                        )
-                        .when(columns.agent, |el| el.child(agent_cell(r, &t)))
+                        ))
+                        .when(columns.agent, |el| {
+                            el.child(tracked_with(
+                                || format!("table-agent:{}", r.key),
+                                agent_cell(r, &t),
+                            ))
+                        })
                         .when(columns.tasks, |el| {
                             el.child(tasks_cell(agent.and_then(|a| a.tasks.as_ref()), meters, &t))
                         })
@@ -575,12 +590,13 @@ impl BoardView {
                             ))
                         })
                         .child(harness_cell(r, &t))
-                        .child(
+                        .child(tracked_with(
+                            || format!("table-now:{}", r.key),
                             mono(now_cell())
                                 .text_color(t.ink_dim)
-                                .when_some(r.now(), |el, now| el.child(now.to_string()))
-                                .when(r.now().is_none(), |el| el.child(blank(&t))),
-                        ),
+                                .when(doing.is_none(), |el| el.child(blank(&t)))
+                                .children(doing),
+                        )),
                 )
             }));
         div()
@@ -705,7 +721,7 @@ impl BoardView {
                     ))
                     .children(detail(
                         "NOW",
-                        row.now().map(|now| mono_text(now.to_string())),
+                        row.now_detail().map(|now| mono_text(now.to_string())),
                         &t,
                     ))
                     .children(detail(
