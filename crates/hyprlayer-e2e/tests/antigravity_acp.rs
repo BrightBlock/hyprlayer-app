@@ -466,9 +466,15 @@ async fn antigravity_acp() {
     )
     .await
     .expect("respond_permission ask-then-steer");
-    let first_after_ask = recv_until(&mut events, is_turn_done).await;
-    let second_after_ask = recv_until(&mut events, is_turn_done).await;
+    let after_ask = recv_until(&mut events, is_turn_done).await;
     let after_ask_quiet = quiet(&mut events).await;
+    let after_ask_texts: Vec<String> = after_ask
+        .iter()
+        .filter_map(|e| match e {
+            SessionEvent::AssistantText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
     let held_log_count = client
         .get_session_log(id.clone())
         .await
@@ -486,13 +492,13 @@ async fn antigravity_acp() {
         .count();
     j.guard(
         "prompt sent while ask is open waits behind the ask and delivers cleanly once answered",
-        last_assistant_text(&first_after_ask).as_deref() == Some("ask-then-steer=allow_once")
-            && last_assistant_text(&second_after_ask).as_deref() == Some("echo: held behind ask")
+        after_ask_texts.first().map(String::as_str) == Some("ask-then-steer=allow_once")
+            && after_ask_texts.last().map(String::as_str) == Some("echo: held behind ask")
             && held_log_count == 1
             && after_ask_quiet.is_empty(),
         json!({
-            "firstReply": last_assistant_text(&first_after_ask),
-            "secondReply": last_assistant_text(&second_after_ask),
+            "firstReply": after_ask_texts.first(),
+            "secondReply": after_ask_texts.last(),
             "heldLogCount": held_log_count,
             "extraEvents": after_ask_quiet.len(),
         }),

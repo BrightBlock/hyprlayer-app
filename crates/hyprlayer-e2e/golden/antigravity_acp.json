@@ -226,8 +226,8 @@
             },
             "resumedState": "model=gemini-4-carbon effort=low mode=accept-edits bypass=false sys=true mcp=hyprlayer",
             "sawSessionLoad": true,
-            "threadTokensAfter": 4090,
-            "threadTokensBefore": 3950
+            "threadTokensAfter": 4240,
+            "threadTokensBefore": 4100
           },
           "guard": "session/load suppresses replayed transcript duplicates, continues thread_tokens monotonically, and reapplies saved model, effort, and mode",
           "ok": true
