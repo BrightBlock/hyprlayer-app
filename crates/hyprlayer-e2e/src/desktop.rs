@@ -487,6 +487,23 @@ impl Shell {
         moved
     }
 
+    /// The tooltip copy painted after hovering `id` past the tooltip delay, from a spot that shows none.
+    pub fn hover_tips(&mut self, id: &str) -> Vec<String> {
+        self.move_to(gpui::point(gpui::px(600.0), gpui::px(300.0)));
+        self.advance_clock(Duration::from_millis(400));
+        let Some(at) = self.bounds_of(id).map(|b| b.center()) else {
+            return Vec::new();
+        };
+        self.move_to(at);
+        self.advance_clock(Duration::from_millis(700));
+        self.dump()["painted"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p.as_str()?.strip_prefix("tooltip:").map(str::to_string))
+            .collect()
+    }
+
     /// Advances GPUI's test clock and settles any timers or animations that wake.
     pub fn advance_clock(&mut self, duration: Duration) {
         self.cx.executor().advance_clock(duration);

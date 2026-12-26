@@ -5,7 +5,7 @@ use std::num::NonZeroU32;
 
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_core::{Harness, PermissionMode};
-use hyprlayer_models::PtyAgentContext;
+use hyprlayer_models::{PtyAgentContext, SessionContext};
 use hyprlayer_ui::brand::Brand;
 use serde_json::{Value, json};
 
@@ -79,7 +79,16 @@ pub struct Permission {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContextUse {
     Percent(u32),
-    Share { tokens: u32, window: NonZeroU32 },
+    Tokens(u32),
+    Share {
+        tokens: u32,
+        window: NonZeroU32,
+    },
+    Measured {
+        tokens: u32,
+        window: NonZeroU32,
+        percent: u32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -103,13 +112,48 @@ impl ContextUse {
         }
     }
 
+    // WHY: claude compacts at a limit below its model's window, so a share of that window contradicts its own percent.
+    pub fn of_chat(harness: Harness, context: SessionContext) -> Option<Self> {
+        let window = context.window.and_then(NonZeroU32::new);
+        match (context.percent, window) {
+            (Some(percent), Some(window)) => Some(Self::Measured {
+                tokens: context.tokens,
+                window,
+                percent,
+            }),
+            _ if harness == Harness::Claude => Some(Self::Tokens(context.tokens)),
+            (_, window) => window.map(|window| Self::Share {
+                tokens: context.tokens,
+                window,
+            }),
+        }
+    }
+
     /// `meterPercent`.
-    pub fn percent(self) -> u32 {
+    pub fn percent(self) -> Option<u32> {
         match self {
-            Self::Percent(percent) => percent,
+            Self::Percent(percent) | Self::Measured { percent, .. } => Some(percent),
+            Self::Tokens(_) => None,
             Self::Share { tokens, window } => {
                 let (tokens, window) = (u64::from(tokens), u64::from(window.get()));
-                ((tokens * 100 + window / 2) / window).min(100) as u32
+                Some(((tokens * 100 + window / 2) / window).min(100) as u32)
+            }
+        }
+    }
+
+    pub fn fraction(self) -> Option<f64> {
+        match self {
+            Self::Share { tokens, window } => Some(f64::from(tokens) / f64::from(window.get())),
+            _ => self.percent().map(|percent| f64::from(percent) / 100.),
+        }
+    }
+
+    pub fn figures(self) -> Option<String> {
+        match self {
+            Self::Percent(_) => None,
+            Self::Tokens(tokens) => Some(format_tokens(tokens)),
+            Self::Share { tokens, window } | Self::Measured { tokens, window, .. } => {
+                Some(of_window(tokens, window.get()))
             }
         }
     }
@@ -120,16 +164,16 @@ impl ContextUse {
         };
         let share = (tokens as f32 / window.get() as f32).min(1.0);
         Some(ContextDetail {
-            tokens: format!(
-                "{} / {}",
-                format_tokens(tokens),
-                format_tokens(window.get())
-            ),
+            tokens: of_window(tokens, window.get()),
             share,
             used: format!("{:.1}%", share * 100.),
             free: format!("{:.1}%", (1. - share) * 100.),
         })
     }
+}
+
+pub fn of_window(tokens: u32, window: u32) -> String {
+    format!("{} / {}", format_tokens(tokens), format_tokens(window))
 }
 
 /// `SessionControlsSnapshot`.
@@ -158,15 +202,21 @@ impl Controls {
         json!({
             "harness": self.harness.map(Harness::as_str),
             "interactive": self.interactive,
-            "context": self.context.map(|c| json!({
-                "percent": c.percent(),
-                "detail": c.detail().map(|d| json!({
-                    "tokens": d.tokens,
-                    "share": (f64::from(d.share) * 1000.).round() / 10.,
-                    "used": d.used,
-                    "free": d.free,
-                })),
-            })),
+            "context": self.context.map(|c| match c {
+                ContextUse::Tokens(_) | ContextUse::Measured { .. } => json!({
+                    "percent": c.percent(),
+                    "figures": c.figures(),
+                }),
+                ContextUse::Percent(_) | ContextUse::Share { .. } => json!({
+                    "percent": c.percent(),
+                    "detail": c.detail().map(|d| json!({
+                        "tokens": d.tokens,
+                        "share": (f64::from(d.share) * 1000.).round() / 10.,
+                        "used": d.used,
+                        "free": d.free,
+                    })),
+                }),
+            }),
             "permission": self.permission.map(|p| json!({ "mode": p.mode, "planning": p.planning })),
             "model": self.model.as_ref().map(|m| json!({ "label": m.label, "active": m.active })),
             "effort": self.effort.as_ref().map(|(c, _)| json!({ "label": c.label, "active": c.active })),

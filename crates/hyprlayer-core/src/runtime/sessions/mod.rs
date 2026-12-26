@@ -1,3 +1,4 @@
+mod context;
 pub mod delivery;
 mod followup;
 mod forwarder;
@@ -233,9 +234,10 @@ impl SessionActors {
         }
     }
 
-    pub(crate) async fn set_workflow(
+    pub(crate) async fn launched(
         &self,
         session_id: &str,
+        driver: &Arc<dyn AgentDriver>,
         workflow: workflow_bridge::WorkflowChannel,
     ) -> Result<()> {
         let mut handles = self.handles.lock().await;
@@ -243,7 +245,13 @@ impl SessionActors {
             handles.insert(session_id.to_string(), self.spawn_actor(session_id));
         }
         let handle = handles.get(session_id).expect("just inserted above");
-        handle.set_workflow(workflow).await
+        handle.launched(Arc::downgrade(driver), workflow).await
+    }
+
+    pub(crate) async fn refresh_context(&self, session_id: &str) {
+        if let Some(handle) = self.handles.lock().await.get(session_id) {
+            handle.refresh_context();
+        }
     }
 
     pub(crate) async fn reserve_user_turn(

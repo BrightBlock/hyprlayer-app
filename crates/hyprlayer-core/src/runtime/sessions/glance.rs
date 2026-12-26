@@ -30,6 +30,12 @@ fn activity(name: &str, input: &str) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ContextFate {
+    Kept,
+    Forgotten,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct GlanceFold {
     tasks: EventFold,
@@ -43,22 +49,25 @@ pub(crate) struct GlanceFold {
 impl GlanceFold {
     pub(crate) fn from_log<'a>(events: impl IntoIterator<Item = &'a SessionEvent>) -> Self {
         events.into_iter().fold(Self::default(), |mut fold, event| {
-            fold.apply(event);
+            let _ = fold.apply(event);
             fold
         })
     }
 
     /// The transcript's own rules: a new model forgets the window, a new harness session and a
     /// compaction forget the fill until the next usage report. A turn's end clears its activity.
-    pub(super) fn apply(&mut self, event: &SessionEvent) {
+    #[must_use]
+    pub(super) fn apply(&mut self, event: &SessionEvent) -> ContextFate {
+        self.tasks.apply(event);
         match event {
             SessionEvent::Init {
                 provider_session_id,
                 model,
                 ..
             } => {
-                let new_model = model.as_deref().filter(|m| !m.is_empty());
-                if new_model.is_some() && *model != self.model {
+                let new_model =
+                    model.as_deref().is_some_and(|m| !m.is_empty()) && *model != self.model;
+                if new_model {
                     self.window = None;
                 }
                 if model.is_some() {
@@ -75,6 +84,9 @@ impl GlanceFold {
                 if !provider_session_id.is_empty() {
                     self.provider_session_id = Some(provider_session_id.clone());
                 }
+                if new_model || fresh {
+                    return ContextFate::Forgotten;
+                }
             }
             SessionEvent::Usage { context_tokens, .. } => self.tokens = Some(*context_tokens),
             SessionEvent::ContextWindow { tokens } => self.window = Some(*tokens),
@@ -82,7 +94,10 @@ impl GlanceFold {
                 self.tokens = context_tokens.or(self.tokens);
                 self.activity = None;
             }
-            SessionEvent::CompactBoundary { .. } => self.tokens = None,
+            SessionEvent::CompactBoundary { .. } => {
+                self.tokens = None;
+                return ContextFate::Forgotten;
+            }
             SessionEvent::UserMessage { .. } | SessionEvent::Exited { .. } => self.activity = None,
             SessionEvent::ToolUse {
                 name,
@@ -92,16 +107,23 @@ impl GlanceFold {
             } => self.activity = Some(activity(name, input)),
             _ => {}
         }
-        self.tasks.apply(event);
+        ContextFate::Kept
     }
 
-    pub(crate) fn glance(&self, turn_started_at: Option<f64>) -> SessionGlance {
+    pub(crate) fn glance(
+        &self,
+        turn_started_at: Option<f64>,
+        measured: Option<SessionContext>,
+    ) -> SessionGlance {
         SessionGlance {
             turn_started_at,
             activity: self.activity.clone().filter(|_| turn_started_at.is_some()),
-            context: self.tokens.map(|tokens| SessionContext {
-                tokens,
-                window: self.window,
+            context: measured.or_else(|| {
+                self.tokens.map(|tokens| SessionContext {
+                    tokens,
+                    window: self.window,
+                    percent: None,
+                })
             }),
             tasks: self.tasks.tasks().progress(),
         }

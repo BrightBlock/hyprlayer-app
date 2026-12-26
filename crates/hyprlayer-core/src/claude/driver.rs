@@ -10,9 +10,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
+use super::context::{self, Places};
 use super::events::{ExitOutcome, SessionEvent};
 use super::protocol::{self, Block, ParsedLine};
-use crate::agent::{AskReply, AskTaken, KillFlag, UsageSoFar, declined_message};
+use crate::agent::{AskReply, AskTaken, ContextReply, KillFlag, UsageSoFar, declined_message};
 use crate::error::{CoreError, Result};
 use crate::store::session_event_codec::questions_from_value;
 use hyprlayer_models::session::{ClientRef, QuestionAnswers, QuestionSubject};
@@ -46,6 +47,7 @@ pub struct SpawnConfig {
     pub fresh_system_prompt: bool,
     pub env: Vec<(String, String)>,
     pub claude_config_dir: Option<PathBuf>,
+    pub home_dir: Option<PathBuf>,
     /// `--mcp-config` JSON; variadic, which is safe here because `-p` stream-json takes no positional.
     pub mcp_config: Option<String>,
     pub plugin_dir: Option<PathBuf>,
@@ -61,6 +63,8 @@ const AGENTS_FILE_MIN: [u64; 3] = [2, 1, 281];
 const AUTOCOMPACT_FLAG_MIN: [u64; 3] = [2, 1, 221];
 /// The first claude that takes `--system-prompt-snapshot`.
 const SYSTEM_PROMPT_SNAPSHOT_FLAG_MIN: [u64; 3] = [2, 1, 267];
+// WHY: `get_context_usage` takes `detail` from this claude on.
+const CONTEXT_DETAIL_MIN: [u64; 3] = [2, 1, 257];
 /// Leaves room under cmd.exe's cap for the other args and batch quoting.
 const INLINE_AGENTS_MAX: usize = 4096;
 
@@ -69,6 +73,7 @@ const EVENT_CHANNEL_CAP: usize = 1024;
 const REWIND_TIMEOUT: Duration = Duration::from_secs(20);
 const REMOTE_CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
+const CONTEXT_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct RewindOutcome {
     rewound: bool,
@@ -172,14 +177,43 @@ pub struct ClaudeDriver {
     stderr_ring: Arc<StdMutex<Vec<String>>>,
     kill_flag: Arc<KillFlag>,
     pending_permissions: Arc<StdMutex<HashMap<String, PendingAsk>>>,
-    pending_controls: Arc<StdMutex<HashMap<String, oneshot::Sender<Value>>>>,
+    pending_controls: PendingControls,
     inbox: Arc<StdMutex<Inbox>>,
     /// The process's cumulative `total_cost_usd` as of its last `result`.
     cost_so_far: Arc<StdMutex<Option<f64>>>,
     budget_cap: Option<f64>,
     killer: Killer,
     claude_config_dir: Option<PathBuf>,
+    home_dir: Option<PathBuf>,
     cwd: PathBuf,
+    reports_context: bool,
+}
+
+type PendingControls = Arc<StdMutex<HashMap<String, oneshot::Sender<Value>>>>;
+
+struct ControlReply {
+    id: String,
+    subtype: &'static str,
+    pending: PendingControls,
+    reply: oneshot::Receiver<Value>,
+}
+
+impl ControlReply {
+    async fn within(mut self, timeout: Duration) -> Result<Value> {
+        match tokio::time::timeout(timeout, &mut self.reply).await {
+            Ok(Ok(payload)) => Ok(payload),
+            _ => Err(CoreError::OutputParse {
+                program: "claude".into(),
+                detail: format!("{} got no reply", self.subtype),
+            }),
+        }
+    }
+}
+
+impl Drop for ControlReply {
+    fn drop(&mut self) {
+        lock(&self.pending).remove(&self.id);
+    }
 }
 
 impl ClaudeDriver {
@@ -374,7 +408,11 @@ impl ClaudeDriver {
                 budget_cap: config.max_budget_usd,
                 killer: Killer { pid },
                 claude_config_dir: config.claude_config_dir,
+                home_dir: config.home_dir,
                 cwd: config.cwd,
+                reports_context: config
+                    .claude_version
+                    .is_none_or(|v| v >= CONTEXT_DETAIL_MIN),
             },
             primary_rx,
         ))
@@ -701,31 +739,45 @@ impl ClaudeDriver {
     }
 
     /// A control request whose reply carries a payload.
-    async fn control(&self, subtype: &str, extra: Value, timeout: Duration) -> Result<Value> {
+    async fn control(
+        &self,
+        subtype: &'static str,
+        extra: Value,
+        timeout: Duration,
+    ) -> Result<Value> {
+        self.request(subtype, extra)?.within(timeout).await
+    }
+
+    fn request(&self, subtype: &'static str, extra: Value) -> Result<ControlReply> {
         let id = self.next_control_id();
-        let (tx, rx) = oneshot::channel::<Value>();
-        if let Ok(mut map) = self.pending_controls.lock() {
-            map.insert(id.clone(), tx);
-        }
-        let forget = || {
-            if let Ok(mut map) = self.pending_controls.lock() {
-                map.remove(&id);
-            }
+        let (tx, reply) = oneshot::channel::<Value>();
+        lock(&self.pending_controls).insert(id.clone(), tx);
+        let line = protocol::control_request_json(&id, subtype, extra);
+        let reply = ControlReply {
+            id,
+            subtype,
+            pending: self.pending_controls.clone(),
+            reply,
         };
-        if let Err(e) = self.write_line(protocol::control_request_json(&id, subtype, extra)) {
-            forget();
-            return Err(e);
+        self.write_line(line).map(|()| reply)
+    }
+
+    pub fn context_usage(&self) -> Option<ContextReply> {
+        if !self.reports_context {
+            return None;
         }
-        match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(payload)) => Ok(payload),
-            _ => {
-                forget();
-                Err(CoreError::OutputParse {
-                    program: "claude".into(),
-                    detail: format!("{subtype} got no reply"),
-                })
-            }
-        }
+        let reply = self
+            .request("get_context_usage", json!({ "detail": "full" }))
+            .ok()?;
+        let (cwd, home) = (self.cwd.clone(), self.home_dir.clone());
+        Some(Box::pin(async move {
+            let payload = reply.within(CONTEXT_TIMEOUT).await.ok()?;
+            let places = Places {
+                cwd: &cwd,
+                home: home.as_deref(),
+            };
+            context::breakdown(payload, &places)
+        }))
     }
 
     fn write_line(&self, mut line: String) -> Result<()> {
@@ -828,7 +880,7 @@ async fn read_and_wait(
     stderr_ring: Arc<StdMutex<Vec<String>>>,
     kill_flag: Arc<KillFlag>,
     pending_permissions: Arc<StdMutex<HashMap<String, PendingAsk>>>,
-    pending_controls: Arc<StdMutex<HashMap<String, oneshot::Sender<Value>>>>,
+    pending_controls: PendingControls,
     inbox: Arc<StdMutex<Inbox>>,
     cost_so_far: Arc<StdMutex<Option<f64>>>,
     stdin: mpsc::WeakUnboundedSender<String>,

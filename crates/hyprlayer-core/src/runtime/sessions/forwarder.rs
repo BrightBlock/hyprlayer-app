@@ -1,12 +1,13 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use hyprlayer_models::{
-    ClientRef, GoalStatus, RevisedTurn, RuntimeEvent, SessionOrigin, SessionTurns, UiRequest,
+    ClientRef, ContextBreakdown, GoalStatus, RevisedTurn, RuntimeEvent, SessionOrigin,
+    SessionTurns, UiRequest,
 };
 
 use crate::agent::AgentDriver;
@@ -19,8 +20,9 @@ use crate::store::{
     SessionRowMutation, StoredEvent,
 };
 
+use super::context::ContextMeter;
 use super::delivery::{INGRESS_CAPACITY, LiveAttachment, SessionAttachment, SessionDelivery};
-use super::glance::{GlanceFold, Glances};
+use super::glance::{ContextFate, GlanceFold, Glances};
 use super::sent_docs::SentDocs;
 use super::service::blocking;
 use super::workflow_bridge::{self, WorkflowChannel};
@@ -73,10 +75,12 @@ pub(crate) enum Control {
         on_cut: Option<OnCut>,
         reply: oneshot::Sender<Result<Option<f64>>>,
     },
-    SetWorkflow {
+    Launched {
+        driver: Weak<dyn AgentDriver>,
         workflow: WorkflowChannel,
         reply: oneshot::Sender<()>,
     },
+    RefreshContext,
     KeepStreamsAcrossExit {
         reply: oneshot::Sender<()>,
     },
@@ -240,12 +244,24 @@ impl ActorHandle {
         reply_rx.await.map_err(|_| actor_gone())?
     }
 
-    pub(crate) async fn set_workflow(&self, workflow: WorkflowChannel) -> Result<()> {
+    pub(crate) async fn launched(
+        &self,
+        driver: Weak<dyn AgentDriver>,
+        workflow: WorkflowChannel,
+    ) -> Result<()> {
         let (reply, reply_rx) = oneshot::channel();
         self.control
-            .send(Control::SetWorkflow { workflow, reply })
+            .send(Control::Launched {
+                driver,
+                workflow,
+                reply,
+            })
             .map_err(|_| actor_gone())?;
         reply_rx.await.map_err(|_| actor_gone())
+    }
+
+    pub(crate) fn refresh_context(&self) {
+        let _ = self.control.send(Control::RefreshContext);
     }
 
     pub(crate) async fn keep_streams_across_exit(&self) -> Result<()> {
@@ -386,6 +402,8 @@ async fn run(
 ) {
     let mut last_use = tokio::time::Instant::now();
     loop {
+        let expiry = state.next_expiry();
+        let reserved = !state.reservations.is_empty();
         tokio::select! {
             biased;
             ctrl = control_rx.recv() => {
@@ -415,10 +433,12 @@ async fn run(
                     Some(Control::Cut { driver, kill, on_cut, reply }) => {
                         let _ = reply.send(state.cut(driver.as_ref(), kill, on_cut));
                     }
-                    Some(Control::SetWorkflow { workflow, reply }) => {
+                    Some(Control::Launched { driver, workflow, reply }) => {
+                        state.context.launched(driver);
                         state.set_workflow(workflow);
                         let _ = reply.send(());
                     }
+                    Some(Control::RefreshContext) => state.context.ask(),
                     Some(Control::KeepStreamsAcrossExit { reply }) => {
                         state.keep_streams = true;
                         let _ = reply.send(());
@@ -453,6 +473,9 @@ async fn run(
                     None => break,
                 }
             }
+            answer = state.context.reply(), if state.context.asking() => {
+                state.context_answered(answer).await;
+            }
             event = ingress_rx.recv() => {
                 last_use = tokio::time::Instant::now();
                 match event {
@@ -460,7 +483,7 @@ async fn run(
                     None => break,
                 }
             }
-            _ = tokio::time::sleep_until(state.next_expiry()), if !state.reservations.is_empty() => {
+            _ = tokio::time::sleep_until(expiry), if reserved => {
                 state.expire_reservations();
             }
             _ = tokio::time::sleep_until(last_use + ACTOR_IDLE) => {
@@ -520,6 +543,7 @@ struct ActorState {
     server_stopping: Arc<AtomicBool>,
     reaper: mpsc::UnboundedSender<String>,
     glance: GlanceFold,
+    context: ContextMeter,
     glances: Glances,
     sent_docs: SentDocs,
 }
@@ -565,7 +589,7 @@ impl ActorState {
         let glance = read_glance(&db, &session_id).await;
         let sid = session_id.clone();
         let handle = db.clone();
-        let (seq, workstream_id, agent_spawned, rev, reset_rev, snapshot) = blocking(move || {
+        let read = blocking(move || {
             let seq = handle.next_session_seq(&sid)?;
             let (workstream_id, agent_spawned) = handle
                 .get_session(&sid)?
@@ -573,10 +597,20 @@ impl ActorState {
                 .unwrap_or_default();
             let (rev, reset_rev) = handle.session_rev(&sid)?;
             let snapshot = handle.session_actor_state(&sid)?;
-            Ok((seq, workstream_id, agent_spawned, rev, reset_rev, snapshot))
+            let context = handle.session_context(&sid)?;
+            Ok((
+                seq,
+                workstream_id,
+                agent_spawned,
+                rev,
+                reset_rev,
+                snapshot,
+                context,
+            ))
         })
-        .await
-        .unwrap_or((0, String::new(), false, 0, 0, None));
+        .await;
+        let (seq, workstream_id, agent_spawned, rev, reset_rev, snapshot, context) =
+            read.unwrap_or((0, String::new(), false, 0, 0, None, None));
         let snapshot = snapshot
             .and_then(|json| serde_json::from_str::<RevSnapshot>(&json).ok())
             .filter(|snapshot| snapshot.rev == rev)
@@ -622,6 +656,7 @@ impl ActorState {
             server_stopping,
             reaper,
             glance,
+            context: ContextMeter::holding(context),
             glances,
             sent_docs,
         }
@@ -866,6 +901,8 @@ impl ActorState {
             }
         }
 
+        let before = self.take_breakdown().await;
+        self.context.rewound(before, live_rewound);
         self.reseed_glance().await;
         Ok(RewindOutcome {
             live_rewound,
@@ -891,6 +928,9 @@ impl ActorState {
         .await?;
         self.seq = cutoff + removed.len() as i64;
         self.bump_and_reset().await;
+        if let Some(breakdown) = self.context.restore() {
+            self.store_breakdown(breakdown).await;
+        }
         self.reseed_glance().await;
         Ok(())
     }
@@ -993,14 +1033,56 @@ impl ActorState {
     }
 
     async fn handle_event(&mut self, event: SessionEvent) {
-        self.glance.apply(&event);
+        if self.glance.apply(&event) == ContextFate::Forgotten {
+            self.context.forget();
+            self.take_breakdown().await;
+        }
+        self.context.heard(&event);
         self.handle_event_inner(event).await;
         self.publish_glance();
     }
 
+    async fn context_answered(&mut self, answer: Option<ContextBreakdown>) {
+        if let Some(breakdown) = self.context.settle(answer) {
+            self.store_breakdown(breakdown).await;
+            self.announce_glance(true);
+        }
+    }
+
+    async fn store_breakdown(&self, breakdown: ContextBreakdown) {
+        let (db, sid) = (self.db.clone(), self.session_id.clone());
+        if let Err(e) = blocking(move || db.set_context_breakdown(&sid, &breakdown)).await {
+            tracing::warn!("session {}: its context was not kept: {e}", self.session_id);
+        }
+    }
+
+    async fn take_breakdown(&self) -> Option<ContextBreakdown> {
+        let (db, sid) = (self.db.clone(), self.session_id.clone());
+        let taken = blocking(move || {
+            let breakdown = db.context_breakdown(&sid)?;
+            if breakdown.is_some() {
+                db.clear_session_context(&sid)?;
+            }
+            Ok(breakdown)
+        })
+        .await;
+        taken
+            .inspect_err(|e| {
+                tracing::warn!("session {}: its old context stays: {e}", self.session_id)
+            })
+            .ok()
+            .flatten()
+    }
+
     /// Stores the glance and announces it when it changed.
     fn publish_glance(&self) {
-        let glance = self.glance.glance(self.turn_started_at());
+        self.announce_glance(false);
+    }
+
+    fn announce_glance(&self, unchanged_too: bool) {
+        let glance = self
+            .glance
+            .glance(self.turn_started_at(), self.context.held());
         let changed = {
             let mut glances = self
                 .glances
@@ -1012,7 +1094,7 @@ impl ActorState {
             }
             stale
         };
-        if changed {
+        if changed || unchanged_too {
             let _ = self.events.send(RuntimeEvent::SessionGlance {
                 session_id: self.session_id.clone(),
                 workstream_id: self.workstream_id.clone(),

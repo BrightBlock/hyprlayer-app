@@ -10,10 +10,12 @@ use hyprlayer_client::session::transcript::{
 };
 use hyprlayer_core::models::{LogCursor, QuestionAnswers, SessionLogEntry};
 use hyprlayer_core::{Harness, PermissionMode, SessionState, Stage};
+use hyprlayer_models::SessionContext;
 use hyprlayer_proto::WireError;
 use serde::{Deserialize, Serialize};
 
 use super::sync::{Arrival, SyncState, TurnAuthor};
+use crate::status_controls::ContextUse;
 
 /// Withdrawn chips must land before the interrupt, or claude starts them as it lands.
 pub const STOP_ESCALATION: Duration = Duration::from_secs(3);
@@ -181,6 +183,9 @@ pub struct SessionEntry {
     pub stage: Stage,
     /// Known once a stream attaches; it decides how a message sent mid-turn travels.
     pub harness: Option<Harness>,
+    pub opened_as: Harness,
+    /// Tokens, window and percent from one answer of the harness's own.
+    pub measured: Option<SessionContext>,
     pub auto_allow: Vec<String>,
     pub live: bool,
     pub link: Link,
@@ -220,6 +225,19 @@ pub struct SessionEntry {
     pub divider: Option<Divider>,
 }
 
+impl SessionEntry {
+    pub fn context_use(&self) -> Option<ContextUse> {
+        let context = self.measured.or_else(|| {
+            self.view.context_tokens.map(|tokens| SessionContext {
+                tokens,
+                window: self.view.context_window,
+                percent: None,
+            })
+        })?;
+        ContextUse::of_chat(self.harness.unwrap_or(self.opened_as), context)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Divider {
     pub seq: i64,
@@ -231,6 +249,7 @@ pub struct Meta {
     pub id: String,
     pub workstream_id: String,
     pub stage: Stage,
+    pub harness: Harness,
     pub permission_mode: Option<PermissionMode>,
     pub unsent: Unsent,
 }

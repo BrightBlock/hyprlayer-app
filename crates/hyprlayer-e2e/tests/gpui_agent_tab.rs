@@ -7,7 +7,6 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use gpui::{point, px};
 use hyprlayer_core::models::{
     AgentControlLevel, AgentStatusReport, LogCursor, PtyAgentContext, PtyAgentState,
     PtyLaunchSession,
@@ -319,23 +318,6 @@ fn wrote(path: &str) -> String {
     .join("\n")
 }
 
-/// The tooltip copy painted after hovering `id` past the tooltip delay, from a spot that shows none.
-fn hover_tips(shell: &mut Shell, id: &str) -> Vec<String> {
-    shell.move_to(point(px(600.0), px(300.0)));
-    shell.advance_clock(Duration::from_millis(400));
-    let Some(at) = shell.bounds_of(id).map(|b| b.center()) else {
-        return Vec::new();
-    };
-    shell.move_to(at);
-    shell.advance_clock(Duration::from_millis(700));
-    shell.dump()["painted"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|p| p.as_str()?.strip_prefix("tooltip:").map(str::to_string))
-        .collect()
-}
-
 fn report_context(io: &Io, client: &RpcClient, sandbox: &Sandbox, terminal: &str, percent: u32) {
     let token = poll(START, || {
         let env = agent_env(sandbox, terminal);
@@ -362,7 +344,7 @@ fn percent_alone(shell: &mut Shell, percent: u32) -> (bool, Value) {
     let (metered, d) = shell.wait(SETTLE, |d| {
         painted(d, "status:ctx") && context(d)["percent"] == json!(percent)
     });
-    let tips = hover_tips(shell, "status:ctx");
+    let tips = shell.hover_tips("status:ctx");
     shell.click("status:ctx");
     shell.next_frames(1);
     let after = shell.dump();
@@ -729,7 +711,7 @@ fn gpui_agent_tab() {
     shell.wait(SETTLE, |d| {
         d["session"]["id"] == started.as_str() && d["session"]["link"] == "attached"
     });
-    let tips = hover_tips(&mut shell, "composer:mode");
+    let tips = shell.hover_tips("composer:mode");
     let opened = shell.click("composer:mode")
         && shell.wait(SETTLE, |d| painted(d, "composer:mode:locked")).0;
     let tried = shell.click("composer:mode:plan");
@@ -1706,7 +1688,7 @@ fn gpui_agent_tab() {
     poll(START, || hooked.exists().then_some(())).expect("the codex's SessionStart hook");
     io.handle().block_on(type_line(&client, &codex, "rollout"));
     shell.wait(SETTLE, |d| painted(d, "status:ctx"));
-    let tips = hover_tips(&mut shell, "status:ctx");
+    let tips = shell.hover_tips("status:ctx");
     let opened =
         shell.click("status:ctx") && shell.wait(SETTLE, |d| painted(d, "status:ctx:popover")).0;
     let shown = shell.dump()["shell"]["controls"]["context"].clone();

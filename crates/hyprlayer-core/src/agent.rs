@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use tokio::sync::broadcast;
 
+use hyprlayer_models::ContextBreakdown;
 pub use hyprlayer_models::agent::Harness;
 use hyprlayer_models::session::{ClientRef, QuestionAnswers};
 
@@ -94,6 +95,8 @@ pub struct UsageSoFar {
     pub thread_tokens: Option<u32>,
 }
 
+pub type ContextReply = Pin<Box<dyn Future<Output = Option<ContextBreakdown>> + Send + Sync>>;
+
 pub trait AgentDriver: Send + Sync {
     fn subscribe(&self) -> broadcast::Receiver<SessionEvent>;
 
@@ -178,6 +181,10 @@ pub trait AgentDriver: Send + Sync {
 
     fn interrupt(&self) -> Result<()>;
 
+    fn context_usage(&self) -> Option<ContextReply> {
+        None
+    }
+
     fn rewind_to_ordinal<'a>(
         &'a self,
         _ordinal: usize,
@@ -246,6 +253,9 @@ impl AgentDriver for ClaudeDriver {
     }
     fn interrupt(&self) -> Result<()> {
         self.interrupt()
+    }
+    fn context_usage(&self) -> Option<ContextReply> {
+        self.context_usage()
     }
     fn usage_so_far(&self) -> UsageSoFar {
         self.usage_so_far()

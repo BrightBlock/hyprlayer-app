@@ -13,6 +13,7 @@ use hyprlayer_client::session::replay::snapshot;
 use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
 use hyprlayer_core::models::{ClientRef, LogCursor, Session, SessionTurns};
 use hyprlayer_core::{Harness, PermissionMode, SessionState};
+use hyprlayer_models::SessionContext;
 use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::{SessionEvents, SessionFrame};
 use serde_json::{Value, json};
@@ -186,6 +187,8 @@ pub(super) enum Msg {
     Unflash(String),
     AuthChecked(u64, Result<Logins, WireError>),
     AuthDue(u64),
+    /// `contexts_heard` as the read went out.
+    ContextRead(u64, Result<Option<SessionContext>, WireError>),
 }
 
 /// A live stream already opened by `StartStageSession`, handed directly to `SessionModel` so it
@@ -209,6 +212,7 @@ pub struct SessionModel {
     watch: Entity<Watch>,
     self_id: String,
     viewers: Viewers,
+    contexts_heard: u64,
     /// Bumped per attach and detach; frames from an older stream are dropped.
     epoch: u64,
     stream: Option<Stream>,
@@ -372,6 +376,7 @@ impl SessionModel {
                 id: session.id.clone(),
                 workstream_id: session.workstream_id.clone(),
                 stage: session.stage,
+                harness: session.harness,
                 permission_mode: session.requested_permission_mode,
                 unsent: unsent.clone(),
             }),
@@ -381,6 +386,7 @@ impl SessionModel {
             watch,
             self_id,
             viewers: Viewers::default(),
+            contexts_heard: 0,
             epoch: 0,
             stream: None,
             pre_opened: None,

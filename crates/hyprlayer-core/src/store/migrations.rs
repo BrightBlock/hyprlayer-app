@@ -405,6 +405,15 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE held_messages ADD COLUMN attachments TEXT;",
     "ALTER TABLE projects ADD COLUMN icon TEXT;",
     "CREATE INDEX idx_workstream_docs_path ON workstream_docs(doc_path);",
+    "
+    CREATE TABLE session_context (
+        session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+        tokens INTEGER NOT NULL,
+        window INTEGER NOT NULL,
+        percent INTEGER NOT NULL,
+        rows TEXT NOT NULL
+    );
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
