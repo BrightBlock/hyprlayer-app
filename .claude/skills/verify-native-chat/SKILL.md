@@ -1024,13 +1024,16 @@ attachment together).
   app-server processes (one exit and one resume), one interrupt, one other
   tool result; `CodexTurns-compact.cfg` and `-agentcompact.cfg` the same with
   the composer's or the agent's message a `/compact`. `OpenCodeTurns`: one composer and one agent message, one ask
-  id, one interrupt, one lost event, one server death, one run a subagent's
-  result starts, one failed run; a driver exits only when that death is
+  id, one interrupt, one lost event, one run a subagent's
+  result starts, one failed run; a driver exits only when a server death is
   reported, and there is no resume. `OpenCodeTurns-stop.cfg` checks the same
   rules on one composer and one agent message, one ask, one stop and one
   failed run, with no lost event, no death and no wake: the steer, stop and
-  ask paths. `OpenCodeTurns-death.cfg` has one composer message, one ask and
-  one server death, and nothing else. `OpenCodeTurns-gap.cfg` has one composer
+  ask paths. `OpenCodeTurns-death.cfg` has one composer and one agent
+  message, one ask, one stop, one lost event and one server death. The main config
+  with that death too passed in 1,566 M distinct states (1 h 45 min on the Linux host,
+  at 3d8040b37, but for a slip in `TypeOK` fixed since), so rerun it with `MaxDowns = 1` only after a change to
+  what a death does. `OpenCodeTurns-gap.cfg` has one composer
   and one agent message, one ask, one lost event, one failed run, a refused
   ask's run and one answer that never arrives. `OpenCodeTurns-moved.cfg` is the
   same without the lost answer, with a read-back past its bound: its requests
