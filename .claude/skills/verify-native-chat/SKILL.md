@@ -63,9 +63,9 @@ names, so each rule is checked per provider.
   `respond_permission` / `answer_question` (flushes `queued_behind_ask` once
   the last ask closes unless a stop was pressed), `interrupt` (declines
   `queued_behind_ask`, marks `stop_requested` and writes `session/cancel`),
-  and `Translator`'s `on_prompt_response` (superseded `end_turn` without
-  usage pops the prior slot and promotes the steer's echo without emitting
-  `TurnDone`; ask-open `-32603` on an unechoed slot with another prompt active
+  and `Translator`'s `on_prompt_response` (a head `end_turn` while another
+  prompt is active, with or without `usage`, pops the prior slot, accumulates
+  its tokens and promotes the steer's echo without emitting `TurnDone`; ask-open `-32603` on an unechoed slot with another prompt active
   requeues behind pending asks or retries up to `MAX_ASK_RESENDS`; generic
   internal prompt errors fail the turn cleanly and withdraw open asks; EOF
   marks `ended` and declines every unechoed prompt before `Exited`); `agy acp`
@@ -957,7 +957,7 @@ open asks or settles `queued_behind_ask`, or when `stop_requested` ends a turn.
 | `AgentAnswer` | `AgyDriver::reply_as`, driver.rs:482 -> `Translator::reply_as`, protocol.rs:594 (takes the ask only while pending and flushes `queued_behind_ask` the same way) |
 | `Interrupt` | `AgyDriver::interrupt`, driver.rs:499 -> `Translator::on_interrupt`, protocol.rs:630 (declines every message in `queued_behind_ask`, marks `stop_requested`, and writes `session/cancel` when `active_prompts` is non-empty) |
 | `AgyRead`, `AgyAsk`, `AgyOtherTool`, `AgyFinish`, `AgyPromptErr`, `AgyExit` | `agy acp` 1.6.4 behaviour on ACP v1 stdio JSON-RPC (see the assumptions below) |
-| `DriverRead` | `route_incoming`, driver.rs:751 -> `Translator::on_prompt_response`, protocol.rs:449 (superseded `end_turn` without usage removes the prior slot and runs `promote_head`, 792, without `TurnDone`; ask-open `-32603` on an unechoed slot with another prompt active declines under `stop_requested`, requeues behind pending asks, or resends up to `MAX_ASK_RESENDS`; generic prompt errors decline an unechoed steer when a head remains and otherwise run `finish_prompt_turn`, 671, which calls `withdraw_open_asks`, 725, declines `queued_behind_ask` under `stop_requested` or flushes it after `TurnDone`, and clears `stop_requested`), `on_server_request`, 426 (`handle_permission_request`, 940), `on_notification`, 338 (`handle_tool_update`, 835), and `on_eof`, 652 (marks `ended`, declines unechoed `active_prompts` and `queued_behind_ask`, then emits `Exited`) |
+| `DriverRead` | `route_incoming`, driver.rs:751 -> `Translator::on_prompt_response`, protocol.rs:449 (a head `end_turn` while `active_prompts.len() > 1`, with or without `usage`, accumulates its tokens, removes the prior slot and runs `promote_head`, 801, without `TurnDone`; ask-open `-32603` on an unechoed slot with another prompt active declines under `stop_requested`, requeues behind pending asks, or resends up to `MAX_ASK_RESENDS`; generic prompt errors decline an unechoed steer when a head remains and otherwise run `finish_prompt_turn`, 671, which calls `withdraw_open_asks`, 725, declines `queued_behind_ask` under `stop_requested` or flushes it after `TurnDone`, and clears `stop_requested`), `on_server_request`, 426 (`handle_permission_request`, 940), `on_notification`, 338 (`handle_tool_update`, 835), and `on_eof`, 652 (marks `ended`, declines unechoed `active_prompts` and `queued_behind_ask`, then emits `Exited`) |
 | `ClientResume` | `session/load` in a fresh `agy acp` process and driver (reapplying model, effort and mode), then `held::resend` |
 
 `RestartWake.tla`:
@@ -1153,8 +1153,10 @@ attachment together).
   `MaxAskResends = 2`).
 - Assumptions about `agy acp` 1.6.4 (measured live on ACP v1 over stdio): a
   second `session/prompt` sent while a turn runs with no ask open steers the
-  running turn and replies `stopReason: "end_turn"` with no `usage` to the prior
-  prompt immediately while the turn continues under the new prompt id; a
+  running turn and replies `stopReason: "end_turn"` (without `usage` before the
+  first LLM step finishes, or with step-1 `usage` while a tool call runs) to
+  the prior prompt immediately while the turn continues under the new prompt
+  id; a
   `session/prompt` sent while an ask is open is refused with `-32603` without
   taking the message; denying an ask (`reject_once`) fails the tool call and
   ends the turn immediately; `session/cancel` fails open tool calls and ends the
