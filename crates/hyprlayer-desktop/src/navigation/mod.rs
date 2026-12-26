@@ -55,6 +55,7 @@ use crate::features::quick_settings::QuickSettings;
 use crate::features::scripts::Scripts;
 use crate::features::search::SearchPalette;
 use crate::features::session::drawer as subagents;
+use crate::features::session::subagents::Ask;
 use crate::features::session::tab::SessionTab;
 use crate::features::session::tasks;
 use crate::features::session_extras;
@@ -288,12 +289,13 @@ pub(crate) struct TabScroll {
 }
 pub type PtyAgents = Entity<Query<String, Vec<PtyAgent>>>;
 
-/// What a tab pill and sidebar dot read from a session tab: bound model, state/activity, and stage.
-type Pill = (
-    Option<gpui::EntityId>,
-    Option<(SessionState, bool, Option<dashboard::fleet::Activity>)>,
-    Option<hyprlayer_models::Stage>,
-);
+#[derive(PartialEq)]
+struct Pill {
+    model: Option<gpui::EntityId>,
+    dot: Option<(SessionState, bool, Option<dashboard::fleet::Activity>)>,
+    ask: Option<Ask>,
+    stage: Option<hyprlayer_models::Stage>,
+}
 
 /// What a tab kind's view reaches the server and the shell through: `TabKind::open` runs while
 /// `Navigation` renders, so it can't read it.
@@ -1728,22 +1730,25 @@ impl Navigation {
             cx.observe(&session, move |this, session, cx| {
                 let tab = session.read(cx);
                 let model = tab.model();
-                let model_id = model.map(Entity::entity_id);
-                let dot = model.and_then(|m| {
-                    m.read(cx).entry().map(|e| {
+                let entry = model.and_then(|m| m.read(cx).entry());
+                let pill = Pill {
+                    model: model.map(Entity::entity_id),
+                    dot: entry.map(|e| {
                         (
                             e.view.state,
                             e.view.streaming,
                             dashboard::fleet::classify(e, None),
                         )
-                    })
-                });
-                let pill = (model_id, dot, tab.composer(cx).map(|c| c.read(cx).stage()));
-                let prev = this.tab_pills.insert(at.clone(), pill);
-                if prev != Some(pill) {
-                    if prev.map(|(m, _, _)| m) != Some(model_id) {
+                    }),
+                    ask: entry.and_then(dashboard::fleet::entry_ask),
+                    stage: tab.composer(cx).map(|c| c.read(cx).stage()),
+                };
+                let prev = this.tab_pills.get(&at);
+                if prev != Some(&pill) {
+                    if prev.map(|p| p.model) != Some(pill.model) {
                         this.tabs_rev += 1;
                     }
+                    this.tab_pills.insert(at.clone(), pill);
                     this.tab_activity_rev += 1;
                     cx.notify();
                 }

@@ -1,6 +1,6 @@
 //! The sidebar (`Root.tsx`'s rail and project panel) and Open Project.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -23,7 +23,7 @@ use hyprlayer_core::worktree::thoughts_links::LinkStatus;
 use hyprlayer_models::{LeadView, ProjectIcon, ProjectSource, WorktreeMode};
 use hyprlayer_proto::{Features, WireError};
 use hyprlayer_server::rpc::WorkstreamView;
-use hyprlayer_ui::dot;
+use hyprlayer_ui::critter;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::rows::header_height;
 use hyprlayer_ui::scale::zpx;
@@ -34,8 +34,10 @@ use hyprlayer_ui::track::{
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::connection::Status;
+use crate::features::board::{place, pr_number};
 use crate::features::dashboard::{self, fleet::Activity};
 use crate::features::library::{ThoughtsSync, rail_badge, rail_card, rail_glyph};
+use crate::features::session::subagents::{self, Ask};
 use crate::features::session::tab::SessionTab;
 use crate::features::workstreams;
 use crate::keymap::Dismiss;
@@ -47,8 +49,10 @@ use crate::services::Services;
 pub(crate) mod add;
 pub mod browse;
 pub(crate) mod face;
+mod filter;
 pub mod path;
 pub(crate) mod remove;
+mod row;
 pub(crate) mod settings;
 
 pub use add::Mode;
@@ -142,6 +146,7 @@ pub struct Sidebar {
     icons: HashMap<IconKey, (IconImage, Subscription)>,
     features: Features,
     props: SidebarProps,
+    filter: Option<filter::Filter>,
     renders: u64,
     hovered_tile: Option<SharedString>,
     library_focus: FocusHandle,
@@ -191,6 +196,7 @@ enum PanelRow {
         children: usize,
     },
     Hint,
+    NoMatch(Activity),
 }
 
 /// `WorkstreamGitChip`: unreadable, then the diff, then dirty, then unpushed; only the diff is meta.
@@ -248,7 +254,6 @@ const SLOT_H: f32 = 40.0;
 const TILE: f32 = 40.0;
 const TILE_RADIUS: f32 = 10.0;
 pub const BOX_RADIUS: f32 = 12.0;
-const PANEL_ROW_H: f32 = 32.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum TileState {
@@ -423,23 +428,54 @@ fn git_chip_view(t: Tokens, view: &WorkstreamView) -> Option<AnyElement> {
 /// The size asked of the server, drawn at both 16 and 22 so one read serves every row.
 pub(crate) const AVATAR_PX: u32 = 128;
 
-/// The location icon: a worktree's branch, the main checkout, or the main checkout branched off base.
-fn location_icon(w: &WorkstreamView, t: Tokens) -> impl IntoElement {
-    let item = &w.item;
-    let base = item.base_branch.trim_start_matches("origin/");
-    let off_base = !item.branch.is_empty() && item.branch != base;
-    let detached = w.git.exists && w.git.branch.is_none();
-    let (key, color) = match item.worktree_mode {
-        WorktreeMode::Inplace if off_base && !detached => (Key::Worktree, t.accent),
-        WorktreeMode::Inplace | WorktreeMode::Folder => (Key::MainCheckout, t.ink_dim.opacity(0.7)),
-        _ => (Key::Branch, t.ink_dim.opacity(0.7)),
-    };
+fn main_checkout_mark(key: Key, color: Hsla) -> AnyElement {
     div()
         .flex_none()
         .flex()
         .items_center()
         .text_color(color)
         .child(icon(key, Size::Xs))
+        .into_any_element()
+}
+
+fn location_mark(w: &WorkstreamView, t: Tokens) -> Option<AnyElement> {
+    let item = &w.item;
+    let base = item.base_branch.trim_start_matches("origin/");
+    let off_base = !item.branch.is_empty() && item.branch != base;
+    let detached = w.git.exists && w.git.branch.is_none();
+    match item.worktree_mode {
+        WorktreeMode::Inplace if off_base && !detached => {
+            Some(main_checkout_mark(Key::Worktree, t.accent))
+        }
+        WorktreeMode::Inplace | WorktreeMode::Folder => Some(main_checkout_mark(
+            Key::MainCheckout,
+            t.ink_dim.opacity(0.7),
+        )),
+        _ => None,
+    }
+}
+
+fn branch_line(w: &WorkstreamView) -> String {
+    let branch = Some(place(w)).filter(|b| !b.is_empty());
+    let pr = pr_number(w).map(|n| format!("#{n}"));
+    branch.into_iter().chain(pr).collect::<Vec<_>>().join(" · ")
+}
+
+fn hidden_ask(needy: usize) -> String {
+    match needy {
+        1 => "1 child".to_string(),
+        n => format!("{n} children"),
+    }
+}
+
+fn short_ask(ask: &Ask) -> String {
+    if *ask == Ask::question() {
+        "Question".to_string()
+    } else if *ask == Ask::any_permission() {
+        "Permission".to_string()
+    } else {
+        ask.line()
+    }
 }
 
 impl Sidebar {
@@ -469,6 +505,7 @@ impl Sidebar {
             icons: HashMap::new(),
             features: Features::default(),
             props: SidebarProps::default(),
+            filter: None,
             renders: 0,
             hovered_tile: None,
             library_focus: cx.focus_handle().tab_stop(true),
@@ -487,6 +524,7 @@ impl Sidebar {
                     .as_ref()
                     .map(|sync| cx.observe(sync, |_, _, cx| cx.notify()));
             }
+            self.leave_filtered_project(props.route.project_path());
             self.props = props;
             cx.notify();
         }
@@ -652,6 +690,18 @@ impl Sidebar {
             .and_then(|n| n.read(cx).row_activity(workstream, cx))
     }
 
+    fn status(&self, workstream: &str, cx: &App) -> Option<row::Status> {
+        let nav = self.nav.upgrade()?;
+        let nav = nav.read(cx);
+        nav.row_activity(workstream, cx)
+            .map(|activity| row::Status {
+                activity,
+                ask: (activity == Activity::NeedsYou)
+                    .then(|| nav.row_ask(workstream, cx))
+                    .flatten(),
+            })
+    }
+
     pub(crate) fn render_panel(
         &mut self,
         width: f32,
@@ -679,6 +729,7 @@ impl Sidebar {
             .project_path()
             .and_then(|path| projects.iter().flatten().find(|p| p.path == path).cloned());
         let header = self.panel_header(selected.as_ref(), cx);
+        let filter_bar = selected.as_ref().and_then(|p| self.filter_bar(&p.path, cx));
         let column = |child: AnyElement| {
             div()
                 .id("projects-rows")
@@ -714,7 +765,7 @@ impl Sidebar {
                     sidebar_entity.update(cx, |this, cx| {
                         div()
                             .w_full()
-                            .pb(zpx(2.0))
+                            .pb(zpx(row::GAP))
                             .child(this.render_panel_row(row, &project, &all, cx))
                             .into_any_element()
                     })
@@ -745,6 +796,7 @@ impl Sidebar {
                         .rounded_tl(zpx(BOX_RADIUS))
                 })
                 .child(header)
+                .children(filter_bar)
                 .child(body)
                 // The aside's `border-r` draws over its content, which keeps the full width.
                 .child(
@@ -847,6 +899,7 @@ impl Sidebar {
                 let (nav, path) = (nav.clone(), path.clone());
                 move |menu, window, _| project_menu(sized_menu(menu, window), &nav, &path, false)
             });
+        let filter = self.filter_button(&path, cx);
         let add_id = SharedString::from(format!("projects-new:{path}"));
         let add = tracked(
             add_id.clone(),
@@ -873,6 +926,7 @@ impl Sidebar {
             div().relative().min_w_0().child(name),
         ))
         .child(div().flex_1())
+        .child(filter)
         .child(add)
         .into_any_element()
     }
@@ -890,55 +944,65 @@ impl Sidebar {
             .collect();
         let lead_ws = self.lead_for(path, cx).and_then(|l| l.workstream_id);
         let ordered = pinned_first(tree(path, all, lead_ws.as_deref()), &self.props.pins);
+        let row_of = |depth: usize, w: &WorkstreamView, children: usize| {
+            let ws_idx = *ws_by_id.get(w.item.id.as_str())?;
+            Some((
+                format!("ws:{}:{depth}", w.item.id),
+                PanelRow::Workstream {
+                    ws_idx,
+                    depth,
+                    children,
+                },
+            ))
+        };
+        let lead = (format!("lead:{path}"), PanelRow::Lead);
+        if let Some(state) = self.filter_for(path).filter(|_| !ordered.is_empty()) {
+            let open = self.props.route.item();
+            let kept: Vec<(String, PanelRow)> = ordered
+                .iter()
+                .filter(|(_, w)| open == Some(w.item.id.as_str()) || self.matches(w, state, cx))
+                .filter_map(|(_, w)| row_of(0, w, 0))
+                .collect();
+            let none = kept
+                .is_empty()
+                .then(|| ("no-match".to_string(), PanelRow::NoMatch(state)));
+            return std::iter::once(lead)
+                .chain(kept)
+                .chain(none)
+                .map(|(key, row)| (row, key))
+                .unzip();
+        }
+        let parent = |id: &str| {
+            (ws_by_id.get(id))
+                .and_then(|&idx| all[idx].item.parent_workstream_id.as_deref())
+                .filter(|p| lead_ws.as_deref() != Some(*p))
+        };
+        let ancestors = |w: &WorkstreamView| {
+            let mut seen = HashSet::from([w.item.id.clone()]);
+            std::iter::successors(parent(&w.item.id), |id| parent(id))
+                .take_while(move |id| seen.insert(id.to_string()))
+        };
         let child_counts: HashMap<&str, usize> = ordered
             .iter()
-            .filter_map(|(_, w)| w.item.parent_workstream_id.as_deref())
+            .flat_map(|(_, w)| ancestors(w))
             .fold(HashMap::new(), |mut counts, p| {
                 *counts.entry(p).or_default() += 1;
                 counts
             });
-        let hidden_parent = |w: &WorkstreamView| {
-            let mut p = w
-                .item
-                .parent_workstream_id
-                .as_deref()
-                .filter(|p| lead_ws.as_deref() != Some(*p));
-            let mut seen = vec![w.item.id.as_str()];
-            while let Some(id) = p {
-                if self.props.collapsed_parents.contains(id) {
-                    return true;
-                }
-                if seen.contains(&id) {
-                    return false;
-                }
-                seen.push(id);
-                p = ws_by_id
-                    .get(id)
-                    .and_then(|&idx| all[idx].item.parent_workstream_id.as_deref())
-                    .filter(|p| lead_ws.as_deref() != Some(*p));
-            }
-            false
-        };
+        let hidden_parent =
+            |w: &WorkstreamView| ancestors(w).any(|id| self.props.collapsed_parents.contains(id));
         let workstreams = ordered
             .iter()
             .filter(|(_, w)| !hidden_parent(w))
             .filter_map(|(depth, w)| {
-                let ws_idx = *ws_by_id.get(w.item.id.as_str())?;
                 let children = child_counts.get(w.item.id.as_str()).copied().unwrap_or(0);
-                Some((
-                    format!("ws:{}:{depth}", w.item.id),
-                    PanelRow::Workstream {
-                        ws_idx,
-                        depth: *depth,
-                        children,
-                    },
-                ))
+                row_of(*depth, w, children)
             });
         let workstreams: Vec<(String, PanelRow)> = workstreams.collect();
         let hint = workstreams
             .is_empty()
             .then(|| ("hint".to_string(), PanelRow::Hint));
-        std::iter::once((format!("lead:{path}"), PanelRow::Lead))
+        std::iter::once(lead)
             .chain(workstreams)
             .chain(hint)
             .map(|(key, row)| (row, key))
@@ -954,24 +1018,21 @@ impl Sidebar {
     ) -> AnyElement {
         match *row {
             PanelRow::Lead => self.render_lead_row(project, cx),
-            PanelRow::Hint => div()
-                .mx(zpx(12.0))
-                .mt(zpx(8.0))
-                .typed(Type::Ui)
-                .text_color(tokens(cx).ink_4)
-                .child("No workstreams yet. The + above starts one.")
-                .into_any_element(),
+            PanelRow::Hint => note("No workstreams yet. The + above starts one.", tokens(cx)),
+            PanelRow::NoMatch(state) => note(filter::nothing(state), tokens(cx)),
             PanelRow::Workstream {
                 ws_idx,
                 depth,
                 children,
             } => match all.get(ws_idx) {
                 Some(w) => {
-                    let hidden_needs = all
+                    let needy = all
                         .iter()
+                        .filter(|_| children > 0)
                         .filter(|d| descends_from(d, &w.item.id, all))
-                        .any(|d| self.activity(&d.item.id, cx) == Some(Activity::NeedsYou));
-                    self.render_workstream_row(depth, w, children, hidden_needs, cx)
+                        .filter(|d| self.activity(&d.item.id, cx) == Some(Activity::NeedsYou))
+                        .count();
+                    self.render_workstream_row(depth, w, children, needy, cx)
                 }
                 None => div().into_any_element(),
             },
@@ -985,36 +1046,35 @@ impl Sidebar {
             && self.props.route.item().is_none();
         let key = format!("projects-lead:{path}");
         let nav = self.nav.clone();
-        let needs = (self.lead_for(&path, cx).and_then(|l| l.workstream_id))
-            .is_some_and(|ws| self.activity(&ws, cx) == Some(Activity::NeedsYou));
-        let needs_dot = needs.then(|| {
-            activity_dot(
-                format!("projects-lead-dot:{path}"),
-                Some(Activity::NeedsYou),
-                &t,
-            )
+        let seat = self.lead_for(&path, cx).and_then(|l| l.workstream_id);
+        let status = seat.as_deref().and_then(|ws| self.status(ws, cx));
+        let branch = seat
+            .and_then(|ws| self.services.workstream(&ws, cx))
+            .map(|w| place(&w))
+            .unwrap_or_default();
+        let place = row::Place {
+            mark: Some(main_checkout_mark(
+                Key::MainCheckout,
+                t.ink_dim.opacity(0.7),
+            )),
+            text: branch,
+        };
+        let lambda = div()
+            .text_color(t.ink)
+            .child(icon(Key::Lead, Size::Rail))
+            .into_any_element();
+        let lines = row::lines(
+            "lead",
+            "Lead Engineer",
+            row::Marks::default(),
+            status,
+            place,
+            t,
+        );
+        let id = SharedString::from(key.clone());
+        let el = row::row(id, t.ink, active, lambda, lines, t).on_click(move |_, _, cx| {
+            let _ = nav.update(cx, |this, cx| this.open_lead(&path, cx));
         });
-        let el = panel_row(SharedString::from(key.clone()), active, t)
-            .on_click(move |_, _, cx| {
-                let _ = nav.update(cx, |this, cx| this.open_lead(&path, cx));
-            })
-            .child(
-                div()
-                    .w(zpx(14.0))
-                    .flex_none()
-                    .flex()
-                    .justify_center()
-                    .text_color(t.ink_dim)
-                    .child(icon(Key::Lead, Size::Xs)),
-            )
-            .child(div().flex_1().min_w_0().truncate().child("Lead Engineer"))
-            .children(needs_dot)
-            .child(
-                div()
-                    .flex_none()
-                    .text_color(t.ink_dim.opacity(0.7))
-                    .child(icon(Key::MainCheckout, Size::Xs)),
-            );
         tracked(key.clone(), anchor(key, el, cx)).into_any_element()
     }
 
@@ -1023,7 +1083,7 @@ impl Sidebar {
         depth: usize,
         w: &WorkstreamView,
         children: usize,
-        hidden_needs: bool,
+        needy: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
@@ -1038,7 +1098,7 @@ impl Sidebar {
             div()
                 .id(SharedString::from(format!("workstreams-toggle:{id}")))
                 .flex_none()
-                .h(zpx(20.0))
+                .h(zpx(18.0))
                 .w(zpx(16.0))
                 .rounded(zpx(4.0))
                 .flex()
@@ -1075,8 +1135,65 @@ impl Sidebar {
                 ))
         });
         let nav = self.nav.clone();
-        let el = panel_row(SharedString::from(key.clone()), active, t)
-            .pl(zpx(12.0 + 16.0 * depth as f32))
+        let seed = critter::seed(&id);
+        let hue = t.critters.pick(seed);
+        let role = row::role_of(w.item.stage);
+        let own = self.status(&id, cx);
+        let asks = |s: &row::Status| s.activity == Activity::NeedsYou;
+        let status = match own {
+            _ if archiving => None,
+            own if collapsed && needy > 0 && !own.as_ref().is_some_and(asks) => Some(row::Status {
+                activity: Activity::NeedsYou,
+                ask: Some(hidden_ask(needy)),
+            }),
+            own => own,
+        };
+        let figure = match status.as_ref().map(|s| s.activity) {
+            _ if archiving => Navigation::archiving_mark(format!("archiving:{id}"), Size::Rail, &t),
+            Some(activity) if activity.running() => {
+                critter::busy(format!("workstreams-critter:{id}"), role, hue, seed, &t, cx)
+            }
+            _ => critter::critter(role, hue, &t),
+        };
+        let count = (collapsed && children > 0).then(|| {
+            div()
+                .typed(Type::Meta)
+                .text_color(t.ink_dim)
+                .child(children.to_string())
+        });
+        let marks = row::Marks {
+            git: git_chip_view(t, w),
+            pin: pinned.then(|| {
+                div()
+                    .flex_none()
+                    .text_color(t.ink_dim.opacity(0.7))
+                    .child(icon(Key::Pin, Size::Xs))
+                    .into_any_element()
+            }),
+            fold: toggle.map(|toggle| {
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .children(count)
+                    .child(toggle)
+                    .into_any_element()
+            }),
+        };
+        let place = row::Place {
+            mark: location_mark(w, t),
+            text: branch_line(w),
+        };
+        let lines = row::lines(&id, w.item.title.clone(), marks, status, place, t);
+        let el =
+            row::row(
+                SharedString::from(key.clone()),
+                hue,
+                active,
+                figure,
+                lines,
+                t,
+            )
             .when(archiving, |el| el.opacity(0.5))
             .on_click({
                 let (nav, id) = (nav.clone(), id.clone());
@@ -1084,49 +1201,6 @@ impl Sidebar {
                     let _ = nav.update(cx, |this, cx| this.open_workstream(&id, cx));
                 }
             })
-            .child(
-                div()
-                    .w(zpx(14.0))
-                    .flex_none()
-                    .flex()
-                    .justify_center()
-                    .child(if archiving {
-                        Navigation::archiving_mark(format!("archiving:{id}"), &t)
-                    } else {
-                        let activity = match collapsed && hidden_needs {
-                            true => Some(Activity::NeedsYou),
-                            false => self.activity(&id, cx),
-                        };
-                        activity_dot(format!("workstreams-dot:{id}"), activity, &t)
-                    }),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(w.item.title.clone()),
-            )
-            .when(collapsed && children > 0, |el| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .typed(Type::Meta)
-                        .text_color(t.ink_dim.opacity(0.7))
-                        .child(children.to_string()),
-                )
-            })
-            .children(toggle)
-            .when(pinned, |el| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .text_color(t.ink_dim.opacity(0.7))
-                        .child(icon(Key::Pin, Size::Xs)),
-                )
-            })
-            .child(location_icon(w, t))
-            .children(git_chip_view(t, w))
             .context_menu({
                 let id = id.clone();
                 let title = w.item.title.clone();
@@ -1185,43 +1259,22 @@ impl Sidebar {
                     )
                 }
             });
-        tracked(key, el).into_any_element()
+        div()
+            .w_full()
+            .pl(zpx(row::INDENT * depth as f32))
+            .child(tracked(key, el))
+            .into_any_element()
     }
 }
 
-fn panel_row(id: SharedString, active: bool, t: Tokens) -> Stateful<Div> {
+fn note(text: &'static str, t: Tokens) -> AnyElement {
     div()
-        .id(id)
-        .relative()
-        .w_full()
-        .h(zpx(PANEL_ROW_H))
-        .rounded(zpx(8.0))
-        .overflow_hidden()
-        .flex()
-        .items_center()
-        .gap(zpx(10.0))
-        .pl(zpx(12.0))
-        .pr(zpx(8.0))
-        .typed(Type::Body)
-        .when_else(
-            active,
-            |el| {
-                el.text_color(t.ink).bg(t.accent_soft).child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .bottom_0()
-                        .w(zpx(3.0))
-                        .bg(t.accent),
-                )
-            },
-            |el| {
-                el.cursor_pointer()
-                    .text_color(t.ink_dim)
-                    .hover(move |s| s.bg(t.edge.opacity(0.5)).text_color(t.ink))
-            },
-        )
+        .mx(zpx(12.0))
+        .mt(zpx(8.0))
+        .typed(Type::Ui)
+        .text_color(t.ink_4)
+        .child(text)
+        .into_any_element()
 }
 
 fn pinned_first<'a>(
@@ -1666,6 +1719,36 @@ impl Navigation {
             .max_by_key(|a| a.priority())
     }
 
+    pub(crate) fn row_ask(&self, workstream: &str, cx: &App) -> Option<String> {
+        let sessions: Vec<_> = (self.sessions.read(cx).last().into_iter().flatten())
+            .map(|a| &a.session)
+            .filter(|s| s.workstream_id == workstream)
+            .collect();
+        let open = || {
+            (self.tab_views().into_iter())
+                .filter_map(SessionTab::of)
+                .find_map(|tab| {
+                    (tab.read(cx).model()?.read(cx).entry())
+                        .filter(|e| e.workstream_id == workstream)
+                        .and_then(dashboard::fleet::entry_ask)
+                })
+        };
+        let hooked = || {
+            (dashboard::ptys(self, cx).iter())
+                .filter(|a| a.hooked && a.workstream_id == workstream)
+                .find_map(|a| subagents::pty_ask(a.state))
+        };
+        let listed = || sessions.iter().find_map(|s| subagents::state_ask(s.state));
+        let goal = || {
+            (sessions.iter().filter_map(|s| s.goal.as_ref())).find_map(dashboard::fleet::goal_ask)
+        };
+        open()
+            .or_else(hooked)
+            .or_else(listed)
+            .map(|ask| short_ask(&ask))
+            .or_else(goal)
+    }
+
     /// A non-git folder imports as a folder project; git setup stays AddProjectDialog's opt-in.
     pub fn import_project(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         self.rpc(
@@ -1686,12 +1769,6 @@ impl Navigation {
             cx,
         );
     }
-}
-
-/// `ActivityDot idle="dot"`'s colour.
-fn activity_dot(key: String, activity: Option<Activity>, t: &Tokens) -> AnyElement {
-    let fill = activity_fill(activity, t);
-    dot::pulsing(key, 6.0, fill, activity.is_some_and(Activity::running))
 }
 
 fn descends_from(w: &WorkstreamView, ancestor: &str, all: &[WorkstreamView]) -> bool {
