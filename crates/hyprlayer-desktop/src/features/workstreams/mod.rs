@@ -160,7 +160,11 @@ impl Navigation {
     }
 
     /// The spinner standing in for an archiving row's status dot, tracked as `key`.
-    pub fn archiving_mark(key: String, t: &hyprlayer_ui::theme::Tokens) -> AnyElement {
+    pub fn archiving_mark(
+        key: String,
+        size: hyprlayer_ui::icon::Size,
+        t: &hyprlayer_ui::theme::Tokens,
+    ) -> AnyElement {
         tracked(
             key,
             div()
@@ -168,7 +172,7 @@ impl Navigation {
                 .text_color(t.ink_dim)
                 .child(hyprlayer_ui::icon::icon(
                     hyprlayer_ui::icon::Key::Loading,
-                    hyprlayer_ui::icon::Size::Xs,
+                    size,
                 )),
         )
         .into_any_element()

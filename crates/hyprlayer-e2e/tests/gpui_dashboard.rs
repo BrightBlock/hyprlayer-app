@@ -11,7 +11,7 @@ use hyprlayer_core::index::indexer::ThoughtQuery;
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::claude_stubs;
-use hyprlayer_e2e::desktop::{Shell, page, painted};
+use hyprlayer_e2e::desktop::{Shell, page, painted, sidebar_line};
 use hyprlayer_e2e::fake_gh::{self, FakePr, set_pr};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::plans::shared_thoughts;
@@ -701,10 +701,9 @@ fn gpui_dashboard() {
         json!({ "detail": home(&d)["panels"]["live"][0]["detail"] }),
     );
 
-    j.step("answered, its turn ends and the card waits for review");
-    io.handle().block_on(async {
-        for request_id in ["req-a", "req-b"] {
-            j.call(
+    let allow = |j: &mut Journey, request_id: &str| {
+        io.handle()
+            .block_on(j.call(
                 &client,
                 Request::RespondPermission {
                     session_id: session.clone(),
@@ -712,11 +711,26 @@ fn gpui_dashboard() {
                     allow: true,
                     message: None,
                 },
-            )
-            .await
+            ))
             .expect("respond_permission");
-        }
-    });
+    };
+    j.step("with two permissions pending, its sidebar row moves on when another client answers the one it shows");
+    shell.click(&card_id);
+    let asks = |d: &Value, key: &str| {
+        sidebar_line(d, &beta).is_some_and(|line| line.ends_with(&format!("key: \"{key}\"")))
+    };
+    let (shown, _) = shell.wait(SETTLE, |d| page(d) == "workstream" && asks(d, "b"));
+    allow(&mut j, "req-b");
+    let (moved_on, d) = shell.wait(SETTLE, |d| asks(d, "a"));
+    j.guard(
+        "the row names the permission still pending",
+        shown && moved_on,
+        json!({ "line": sidebar_line(&d, &beta) }),
+    );
+    shell.chord("nav.back");
+
+    j.step("answered, its turn ends and the card waits for review");
+    allow(&mut j, "req-a");
     let (review, d) = shell.wait(SETTLE, |d| {
         home(d)["status"]["text"] == json!("1 in review")
     });

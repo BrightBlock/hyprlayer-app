@@ -819,6 +819,12 @@ pub fn painted(dump: &Value, id: &str) -> bool {
         .is_some_and(|ids| ids.iter().any(|p| p.as_str() == Some(id)))
 }
 
+pub fn sidebar_line(dump: &Value, workstream: &str) -> Option<String> {
+    let prefix = format!("sidebar-line:{workstream}:");
+    (dump["painted"].as_array()?.iter())
+        .find_map(|id| id.as_str()?.strip_prefix(&prefix).map(str::to_string))
+}
+
 pub fn shell(dump: &Value) -> &Value {
     &dump["shell"]
 }
