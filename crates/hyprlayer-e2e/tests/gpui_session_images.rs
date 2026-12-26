@@ -552,22 +552,27 @@ fn gpui_session_images() {
     j.finish();
 }
 
-fn solid(color: [u8; 3]) -> Vec<u8> {
-    let mut png = std::io::Cursor::new(Vec::new());
-    image::RgbImage::from_pixel(64, 48, image::Rgb(color))
-        .write_to(&mut png, image::ImageFormat::Png)
-        .expect("encode a solid png");
-    png.into_inner()
+struct Solid {
+    png: &'static [u8],
+    hex: &'static str,
 }
 
-const RED: [u8; 3] = [200, 30, 30];
-const BLUE: [u8; 3] = [30, 60, 200];
-const GREEN: [u8; 3] = [20, 160, 60];
-const GOLD: [u8; 3] = [220, 170, 20];
-
-fn hex([r, g, b]: [u8; 3]) -> String {
-    format!("{r:02x}{g:02x}{b:02x}")
-}
+const RED: Solid = Solid {
+    png: include_bytes!("../fixtures/images/solid-red.png"),
+    hex: "c81e1e",
+};
+const BLUE: Solid = Solid {
+    png: include_bytes!("../fixtures/images/solid-blue.png"),
+    hex: "1e3cc8",
+};
+const GREEN: Solid = Solid {
+    png: include_bytes!("../fixtures/images/solid-green.png"),
+    hex: "14a03c",
+};
+const GOLD: Solid = Solid {
+    png: include_bytes!("../fixtures/images/solid-gold.png"),
+    hex: "dcaa14",
+};
 
 fn read_lines(id: &str, path: &str) -> String {
     let call = json!({
@@ -780,20 +785,18 @@ fn gpui_session_images_kept() {
 
     j.step("an agent reads an image, overwrites the file with another one and reads it again: each card shows and opens its own picture");
     let shot = shots.join("_t.png").display().to_string();
-    let write = |path: &str, color| std::fs::write(path, solid(color)).expect("write a shot");
+    let write = |path: &str, color: Solid| std::fs::write(path, color.png).expect("write a shot");
     write(&shot, RED);
-    log.keep("toolu_red", &solid(RED));
+    log.keep("toolu_red", RED.png);
     turn(
         &mut shell,
         &sandbox,
         "E2E_READ_ONE",
         &read_lines("toolu_red", &shot),
     );
-    let (first, _) = shell.wait(SETTLE, |d| {
-        color(d, &shot, "toolu_red", "thumb") == hex(RED)
-    });
+    let (first, _) = shell.wait(SETTLE, |d| color(d, &shot, "toolu_red", "thumb") == RED.hex);
     write(&shot, BLUE);
-    log.keep("toolu_blue", &solid(BLUE));
+    log.keep("toolu_blue", BLUE.png);
     turn(
         &mut shell,
         &sandbox,
@@ -801,7 +804,7 @@ fn gpui_session_images_kept() {
         &read_lines("toolu_blue", &shot),
     );
     shell.wait(SETTLE, |d| {
-        color(d, &shot, "toolu_blue", "thumb") == hex(BLUE)
+        color(d, &shot, "toolu_blue", "thumb") == BLUE.hex
     });
     let thumbs = thumbs_of(&mut shell, &shot);
     let reads = ["toolu_red", "toolu_blue"];
@@ -810,7 +813,7 @@ fn gpui_session_images_kept() {
         .zip(reads)
         .map(|(thumb, read)| open_thumb(&mut shell, thumb, &shot, read))
         .collect();
-    let own = |color| (hex(color), hex(color));
+    let own = |color: Solid| (color.hex.to_string(), color.hex.to_string());
     j.guard(
         "the first card is red and opens red, the second is blue and opens blue",
         first && seen == [own(RED), own(BLUE)],
@@ -820,13 +823,13 @@ fn gpui_session_images_kept() {
     j.step("two reads of one path in one step show two pictures");
     let pair = shots.join("pair.png").display().to_string();
     write(&pair, GOLD);
-    log.keep("toolu_green", &solid(GREEN));
-    log.keep("toolu_gold", &solid(GOLD));
+    log.keep("toolu_green", GREEN.png);
+    log.keep("toolu_gold", GOLD.png);
     let both = read_lines("toolu_green", &pair) + &read_lines("toolu_gold", &pair);
     turn(&mut shell, &sandbox, "E2E_READ_PAIR", &both);
     shell.wait(SETTLE, |d| {
-        color(d, &pair, "toolu_green", "thumb") == hex(GREEN)
-            && color(d, &pair, "toolu_gold", "thumb") == hex(GOLD)
+        color(d, &pair, "toolu_green", "thumb") == GREEN.hex
+            && color(d, &pair, "toolu_gold", "thumb") == GOLD.hex
     });
     let pair_thumbs = thumbs_of(&mut shell, &pair);
     let pair_reads = ["toolu_green", "toolu_gold"];
@@ -846,7 +849,7 @@ fn gpui_session_images_kept() {
     let earlier = opened_from_lightbox(&mut shell, &thumbs[0]);
     let copy = earlier.filter(|path| path.display().to_string() != shot);
     let holds_red =
-        (copy.as_ref()).is_some_and(|copy| std::fs::read(copy).ok() == Some(solid(RED)));
+        (copy.as_ref()).is_some_and(|copy| std::fs::read(copy).is_ok_and(|held| held == RED.png));
     if let Some(copy) = &copy {
         drop_temp_copy(copy);
     }
@@ -861,8 +864,8 @@ fn gpui_session_images_kept() {
     std::fs::remove_file(&shot).expect("delete the shot");
     let see_both = |shell: &mut Shell| -> Vec<(String, String)> {
         shell.wait(SETTLE, |d| {
-            color(d, &shot, "toolu_red", "thumb") == hex(RED)
-                && color(d, &shot, "toolu_blue", "thumb") == hex(BLUE)
+            color(d, &shot, "toolu_red", "thumb") == RED.hex
+                && color(d, &shot, "toolu_blue", "thumb") == BLUE.hex
         });
         thumbs_of(shell, &shot)
             .iter()
@@ -893,7 +896,7 @@ fn gpui_session_images_kept() {
         &read_lines("toolu_lost", &lost),
     );
     let (lost_shown, _) = shell.wait(SETTLE, |d| {
-        color(d, &lost, "toolu_lost", "thumb") == hex(RED)
+        color(d, &lost, "toolu_lost", "thumb") == RED.hex
     });
     write(&lost, BLUE);
     let lost_thumbs = thumbs_of(&mut shell, &lost);
@@ -910,15 +913,15 @@ fn gpui_session_images_kept() {
     j.step("a repeated tool id shows its picture while every copy agrees, and the file when they differ");
     let twin = shots.join("twin.png").display().to_string();
     write(&twin, BLUE);
-    log.keep("toolu_copied", &solid(GREEN));
-    log.keep("toolu_copied", &solid(GREEN));
-    log.keep("toolu_reused", &solid(GREEN));
-    log.keep("toolu_reused", &solid(GOLD));
+    log.keep("toolu_copied", GREEN.png);
+    log.keep("toolu_copied", GREEN.png);
+    log.keep("toolu_reused", GREEN.png);
+    log.keep("toolu_reused", GOLD.png);
     let twins = read_lines("toolu_copied", &twin) + &read_lines("toolu_reused", &twin);
     turn(&mut shell, &sandbox, "E2E_READ_TWIN", &twins);
     let (agreed, _) = shell.wait(SETTLE, |d| {
-        color(d, &twin, "toolu_copied", "thumb") == hex(GREEN)
-            && color(d, &twin, "toolu_reused", "thumb") == hex(BLUE)
+        color(d, &twin, "toolu_copied", "thumb") == GREEN.hex
+            && color(d, &twin, "toolu_reused", "thumb") == BLUE.hex
     });
     j.guard(
         "the agreeing copies show green, and the reused id shows the file, never another call's picture",
@@ -937,7 +940,7 @@ fn gpui_session_images_kept() {
     };
     turn(&mut shell, &sandbox, "E2E_NAMED_ONE", &says(1));
     let (named_shown, d) = shell.wait(SETTLE, |d| {
-        color(d, &named, "", "preview") == hex(GREEN) && reply_row(d, "Take 1").is_some()
+        color(d, &named, "", "preview") == GREEN.hex && reply_row(d, "Take 1").is_some()
     });
     let row = reply_row(&d, "Take 1").unwrap_or_default();
     let preview = format!("image:{row}:{named}#preview");
@@ -945,14 +948,14 @@ fn gpui_session_images_kept() {
     shell.wait(SETTLE, |d| painted(d, &preview));
     shell.click(&preview);
     let (followed, _) = shell.wait(SETTLE, |d| {
-        color(d, &named, "", "full") == hex(GOLD) && color(d, &named, "", "preview") == hex(GOLD)
+        color(d, &named, "", "full") == GOLD.hex && color(d, &named, "", "preview") == GOLD.hex
     });
     shell.key("escape");
     shell.wait(SETTLE, |d| !painted(d, "image-lightbox"));
     write(&named, RED);
     turn(&mut shell, &sandbox, "E2E_NAMED_TWO", &says(2));
     let (renamed, _) = shell.wait(SETTLE, |d| {
-        reply_row(d, "Take 2").is_some() && color(d, &named, "", "preview") == hex(RED)
+        reply_row(d, "Take 2").is_some() && color(d, &named, "", "preview") == RED.hex
     });
     goal_stub::clear(&sandbox, "script");
     j.guard(
@@ -989,7 +992,7 @@ fn gpui_session_images_kept() {
     shell.click(&project_row);
     shell.open_session(&ws, &session.id, SETTLE);
     let (old_loaded, _) = shell.wait(SETTLE, |d| {
-        color(d, &shot, "toolu_red", "thumb") == hex(GREEN)
+        color(d, &shot, "toolu_red", "thumb") == GREEN.hex
     });
     write(&shot, GOLD);
     let old_seen: Vec<(String, String)> = thumbs_of(&mut shell, &shot)
