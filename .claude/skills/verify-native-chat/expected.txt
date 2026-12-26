@@ -128,6 +128,7 @@ PASS AgyTurns.AskResolution
 PASS AgyTurns.AskVisible
 PASS AgyTurns.InterruptSafe
 PASS AgyTurns.InterruptHonored
+PASS AgyTurns.NoEarlyTurnEnd
 PASS RestartWake.TypeOK
 PASS RestartWake.WakeBounded
 PASS RestartWake.NoWakeWhenArchived
