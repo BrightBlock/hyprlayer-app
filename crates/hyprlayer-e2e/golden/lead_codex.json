@@ -419,70 +419,24 @@
       "guards": [
         {
           "evidence": {
-            "back": "allow",
-            "chain": "allow",
-            "chmod": "allow",
-            "envFolder": "allow",
-            "findDelete": "allow",
-            "heredoc": "allow",
-            "madeBefore": "allow",
-            "nextLine": "allow",
-            "ownWorktree": "allow",
-            "redirect": "allow",
-            "subshell": "allow",
-            "subshellAfter": "allow",
-            "thenElsewhere": "allow",
-            "touch": "allow",
-            "unpacked": "allow",
-            "variable": "allow"
+            "back": "deny: in the checkout, use a full path of your own",
+            "chmod": "deny: the folder isn't there yet, use the full path",
+            "findDelete": "deny: the folder isn't there yet, use the full path",
+            "fullPath": "allow",
+            "fullPathRefusedToo": "deny: in the clone",
+            "intoAnothers": "deny: in the checkout, use a full path of your own",
+            "nextLine": "deny: the folder isn't there yet, use the full path",
+            "noCd": "deny: in the checkout, use a full path of your own",
+            "ownWorktree": "deny: the folder isn't there yet, use the full path",
+            "redirect": "deny: the folder isn't there yet, use the full path",
+            "subshell": "deny: the folder isn't there yet, use the full path",
+            "unresolved": "deny: in an unknown folder, use a full path of your own"
           },
-          "guard": "what follows `mkdir <new folder> && cd <it> &&` writes in that folder when it's the Lead's own",
-          "ok": true
-        },
-        {
-          "evidence": {
-            "back": "deny",
-            "background": "deny",
-            "cdOnFailure": "deny",
-            "chainThenAnyway": "deny",
-            "chmod": "deny",
-            "condition": "deny",
-            "failureCounted": "deny",
-            "failureHidden": "deny",
-            "findDelete": "deny",
-            "groupThenCdOnFailure": "deny",
-            "intoCheckout": "deny",
-            "laterCdOnFailure": "deny",
-            "laterCdThenAnyway": "deny",
-            "linkCopied": "deny",
-            "negated": "deny",
-            "neverMade": "deny",
-            "nextLine": "deny",
-            "onFailure": "deny",
-            "other": "deny",
-            "piped": "deny",
-            "popped": "deny",
-            "redirect": "deny",
-            "subshell": "deny",
-            "thenAnyway": "deny",
-            "unresolved": "deny"
-          },
-          "guard": "a write that could run in the checkout, as the folder may not be made, entered or the Lead's, is refused and told to use the full path",
-          "ok": true
-        },
-        {
-          "evidence": {
-            "climbsOut": "deny",
-            "madeInAnothers": "deny",
-            "madeInCheckout": "deny",
-            "madeThroughLink": "deny",
-            "throughLink": "deny"
-          },
-          "guard": "a new folder in the checkout or another agent's worktree, by its name or through a link, is refused",
+          "guard": "a refused relative write names the folder it was judged in, or a `cd` into a folder that isn't there yet, and advises a full path only when that would pass",
           "ok": true
         }
       ],
-      "step": "a claude Lead makes a folder and works in it, in one call from the checkout"
+      "step": "a claude Lead writes by relative paths from the checkout"
     },
     {
       "guards": [

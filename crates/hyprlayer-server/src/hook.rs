@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use crate::client::RpcClient;
 use crate::powershell::{self, Step, Verb};
-use crate::shell::{self, After, Command, Item, KEYWORDS, Part, Script, Simple, Word, is_name};
+use crate::shell::{self, Command, Item, KEYWORDS, Part, Script, Simple, Word, is_name};
 
 /// A slow or hung server must never stall the agent's turn.
 const REPORT_BUDGET: Duration = Duration::from_millis(500);
@@ -932,11 +932,8 @@ const PATCH_HEADERS: [&str; 4] = [
 ];
 /// Under claude's 5 s hook timeout.
 const SCOPE_BUDGET: Duration = Duration::from_secs(3);
-// WHY: codex's hook has no 5 s timeout, and a slow host misses 3 s.
-const CODEX_SCOPE_BUDGET: Duration = Duration::from_secs(10);
-// WHY: from the hook's start, whose own 5 s timeout would block the call without a reason.
-#[cfg(unix)]
-const LINK_BUDGET: Duration = Duration::from_secs(4);
+// WHY: a slow host misses 3 s, and codex blocks the call without a reason once its hook takes 5 s.
+const CODEX_SCOPE_BUDGET: Duration = Duration::from_secs(4);
 const UNREADABLE: &str = "The Lead's guard could not read this tool call, so it is refused.";
 /// Stands for what a word's expansion can't know; a bash string never holds a NUL.
 const UNKNOWN: char = '\0';
@@ -944,12 +941,9 @@ const UNKNOWN: char = '\0';
 const WILD: char = '\u{1}';
 // WHY: `find` runs its command on any path under the one before this mark.
 const BELOW: char = '\u{2}';
-const IN_A_GUESS: &str = "in a folder the guard can't be sure of: name the full path, or join the \
-command to its `cd` with `&&` (`mkdir -p <full path> && cd <full path> && …`)";
-const LINK_CARRIERS: [&str; 9] = [
-    "mv", "cp", "rsync", "tar", "bsdtar", "ditto", "unzip", "cpio", "xargs",
-];
-const REMOVERS: [&str; 7] = ["mv", "rm", "rmdir", "unlink", "trash", "find", "xargs"];
+// WHY: from the hook's start, whose own 5 s timeout would block the call without a reason.
+#[cfg(unix)]
+const LINK_BUDGET: Duration = Duration::from_secs(4);
 
 /// `hyprlayer-server lead-guard <checkout> [--codex]`: the Lead's PreToolUse hook on claude, or on
 /// codex with `--codex`. The Lead writes only in the workstream worktrees it owns and its scratch
@@ -2232,7 +2226,7 @@ it isn't in a folder that isn't yours: remove or replace the whole folder it's i
         self.links.borrow().out_of_time
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     fn links_out_of_time(&self) -> bool {
         false
     }
@@ -2274,16 +2268,16 @@ it isn't in a folder that isn't yours: remove or replace the whole folder it's i
             out_of_time,
         } = &mut *search;
         let pending = pending.get_or_insert_with(|| roots.shared.clone());
-        while !linked.contains(&file) {
+        while !*out_of_time && !linked.contains(&file) {
             let Some(folder) = pending.pop() else {
                 return false;
             };
-            if self.started.elapsed() > LINK_BUDGET {
-                pending.push(folder);
-                *out_of_time = true;
-                return true;
-            }
             for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                // WHY: one folder can hold a million files itself.
+                if self.started.elapsed() > LINK_BUDGET {
+                    *out_of_time = true;
+                    return true;
+                }
                 match entry.metadata() {
                     Ok(meta) if meta.is_dir() => pending.push(entry.path()),
                     Ok(meta) if meta.nlink() > 1 => {
@@ -2336,23 +2330,8 @@ struct Walk<'g> {
     vars: HashMap<String, String>,
     linked: std::rc::Rc<std::cell::Cell<bool>>,
     guessed: bool,
-    made: std::rc::Rc<std::cell::RefCell<MadeFolders>>,
-    // WHY: a later `cd` moves this one too, as the guard takes one to a folder that's there as run.
-    if_cd_failed: Option<Box<Walk<'g>>>,
-}
-
-// WHY: with the `cd` failed, nothing `&&` joins to it runs, a later `cd` among them.
-struct Stayed<'g> {
-    walk: Walk<'g>,
-    depth: usize,
-}
-
-#[derive(Clone, Default)]
-struct MadeFolders {
-    folders: Vec<PathBuf>,
-    // WHY: `mkdir -p` keeps a link to a folder that an earlier command put there.
-    links: bool,
-    removed: bool,
+    // WHY: a `cd` to a folder that isn't there leaves the walk where it was, and a reason says so.
+    missing: Option<PathBuf>,
 }
 
 impl<'g> Walk<'g> {
@@ -2365,98 +2344,25 @@ impl<'g> Walk<'g> {
             vars: HashMap::new(),
             linked: Default::default(),
             guessed: false,
-            made: Default::default(),
-            if_cd_failed: None,
+            missing: None,
         }
     }
 
-    fn script(&self, script: &Script) -> Option<String> {
+    fn script(&mut self, script: &Script) -> Option<String> {
         let fed: Vec<usize> = script
             .0
             .iter()
             .filter(|item| reads_script_from_stdin(&item.command))
             .map(|item| item.pipeline)
             .collect();
-        let mut walks = vec![Walk {
-            if_cd_failed: None,
-            ..self.clone()
-        }];
-        let mut stayed: Vec<Stayed> = Vec::new();
-        let mut depth = 0;
         script.0.iter().find_map(|item| {
             let fed = fed.contains(&item.pipeline);
-            let (opens, closes) = nesting(&item.command);
-            if item.after != After::Success {
-                walks.iter_mut().for_each(Walk::fall_back);
+            match &item.command {
+                Command::Subshell(inner) => self.clone().script(inner),
+                Command::Simple(simple) if item.forked => self.clone().simple(simple, fed),
+                Command::Simple(simple) => self.simple(simple, fed),
             }
-            // WHY: a `;` in `cd x && { a; b; } && c` doesn't end what the `cd` decides.
-            if item.after != After::Success && closes == 0 {
-                let vars = walks[0].vars.clone();
-                for ended in stayed.extract_if(.., |stayed| stayed.depth >= depth) {
-                    if !walks.iter().any(|walk| walk.same_place(&ended.walk)) {
-                        walks.push(ended.walk.apart(vars.clone()));
-                    }
-                }
-            }
-            depth = depth.saturating_sub(closes);
-            for stayed in &mut stayed {
-                stayed.depth = stayed.depth.min(depth);
-            }
-            depth += opens;
-            let refused =
-                walks.iter_mut().find_map(|walk| {
-                    let before = walk.if_cd_failed.is_none().then(|| walk.clone());
-                    let refused = walk.item(item, fed);
-                    stayed.extend(before.filter(|_| walk.if_cd_failed.is_some()).map(|walk| {
-                        Stayed {
-                            walk: Walk {
-                                guessed: true,
-                                ..walk
-                            },
-                            depth,
-                        }
-                    }));
-                    refused
-                });
-            // WHY: in `a || cd x && b`, `b` also runs with the `cd` skipped.
-            if item.after == After::Failure {
-                walks.iter_mut().for_each(Walk::fall_back);
-            }
-            refused
         })
-    }
-
-    fn item(&mut self, item: &Item, fed: bool) -> Option<String> {
-        match &item.command {
-            Command::Subshell(inner) => self.script(inner),
-            Command::Simple(simple) if item.forked => self.clone().simple(simple, fed),
-            Command::Simple(simple) => self.simple(simple, fed),
-        }
-    }
-
-    fn fall_back(&mut self) {
-        if let Some(moved_on) = self.if_cd_failed.take() {
-            *self = Walk {
-                vars: std::mem::take(&mut self.vars),
-                ..*moved_on
-            };
-        }
-    }
-
-    // WHY: a command judged in two places runs once, so one place must not see it as an earlier one.
-    fn apart(self, vars: HashMap<String, String>) -> Self {
-        Walk {
-            vars,
-            linked: std::rc::Rc::new((*self.linked).clone()),
-            made: std::rc::Rc::new((*self.made).clone()),
-            ..self
-        }
-    }
-
-    fn same_place(&self, other: &Self) -> bool {
-        self.if_cd_failed.is_none()
-            && (&self.at, &self.previous, &self.pushed)
-                == (&other.at, &other.previous, &other.pushed)
     }
 
     /// `fed` when a shell in its pipeline runs what it sends to stdin.
@@ -2465,7 +2371,10 @@ impl<'g> Walk<'g> {
             .chain(&simple.writes)
             .chain(&simple.stdin)
             .chain(&simple.other);
-        if let Some(refused) = all.flat_map(Word::subs).find_map(|sub| self.script(sub)) {
+        if let Some(refused) = all
+            .flat_map(Word::subs)
+            .find_map(|sub| self.clone().script(sub))
+        {
             return Some(refused);
         }
         if let Some(target) = simple
@@ -2486,7 +2395,7 @@ impl<'g> Walk<'g> {
             .stdin
             .iter()
             .filter(|_| fed)
-            .find_map(|body| self.script(&shell::parse(&self.expand(body))))
+            .find_map(|body| self.clone().script(&shell::parse(&self.expand(body))))
         {
             return Some(refused);
         }
@@ -2544,19 +2453,16 @@ impl<'g> Walk<'g> {
         if matches!(program, "ln" | "cp") && args.iter().any(symbolic) {
             self.linked.set(true);
         }
-        self.note_made(program, args);
         match program {
             "cd" | "pushd" if builtin => {
                 self.cd(program, args);
-                // WHY: after `! cd x &&` the shell never moved.
-                let plain_cd = |word: &String| word != "!" && KEYWORDS.contains(&word.as_str());
-                if !plain[..start].iter().all(plain_cd) {
-                    self.fall_back();
-                }
                 None
             }
             "popd" if builtin => {
-                self.popd();
+                self.missing = None;
+                if let Some(to) = self.pushed.pop() {
+                    self.previous = Some(std::mem::replace(&mut self.at, to));
+                }
                 None
             }
             "git" => {
@@ -2567,9 +2473,11 @@ impl<'g> Walk<'g> {
             }
             "find" => self.find_refused(args),
             "xargs" => self.xargs_refused(args),
-            "eval" => self.script(&shell::parse(&text(args))),
-            sh if SHELLS.contains(&sh) => shell_command(args)
-                .and_then(|command| self.script(&shell::parse(&command.replace(WILD, "")))),
+            "eval" => self.clone().script(&shell::parse(&text(args))),
+            sh if SHELLS.contains(&sh) => shell_command(args).and_then(|command| {
+                self.clone()
+                    .script(&shell::parse(&command.replace(WILD, "")))
+            }),
             "cmd" | "powershell" | "pwsh" | "wsl" | "fsutil" | "subst" | "mountvol"
             | "diskpart" => Some(format!(
                 "`{program}`, whose commands the guard doesn't read (run them directly)"
@@ -2601,7 +2509,7 @@ impl<'g> Walk<'g> {
                     "`{program}` on a path the guard can't read: write the path out, starting with \
 `$HYPRLAYER_LEAD_SCRATCH` or your worktree's full path"
                 ),
-                (_, true) => format!("`{program}`{}", self.whereabouts(top)),
+                (_, true) => format!("`{program}`{}", self.whereabouts(target)),
                 _ => format!(
                     "`{program}` on `{}`, which holds folders that aren't yours (the main checkout, \
 another agent's worktree or the user's own files): name only your own folder in it",
@@ -2615,14 +2523,27 @@ another agent's worktree or the user's own files): name only your own folder in 
         self.guessed && !Path::new(target).has_root()
     }
 
+    // WHY: a full path the guard would refuse too is no way out, so no reason advises one.
     fn whereabouts(&self, target: &str) -> String {
-        match (Path::new(target).has_root(), self.guessed) {
-            (true, _) => String::new(),
-            (false, true) => format!(" {IN_A_GUESS}"),
-            (false, false) => format!(
-                " in `{}`: name the full path to write in a folder of your own",
-                self.at.display()
-            ),
+        if Path::new(target).has_root() {
+            return String::new();
+        }
+        let passes = |folder: &Path| !self.guard.change_refused(folder, target, false);
+        let real = resolve(&self.at);
+        let at = match self.guessed {
+            true => "in a folder the guard can't be sure of".to_string(),
+            false => format!("in `{}`", real.display()),
+        };
+        if self.missing.as_deref().is_some_and(passes) {
+            return format!(
+                " {at}, because the `cd` before it goes to a folder that isn't there yet: use the full path"
+            );
+        }
+        let elsewhere = (self.guessed || self.guard.place(&real) != Place::Owned)
+            && self.guard.scratch.iter().any(|scratch| passes(scratch));
+        match elsewhere {
+            true => format!(" {at}: to write in a folder of your own, use its full path"),
+            false => format!(" {at}"),
         }
     }
 
@@ -2784,53 +2705,15 @@ another agent's worktree or the user's own files): name only your own folder in 
             && place(target).is_none_or(|p| p == Place::Owned)
     }
 
-    fn note_made(&self, program: &str, args: &[String]) {
-        let mut made = self.made.borrow_mut();
-        let carries = LINK_CARRIERS.contains(&program);
-        if carries && made.removed {
-            made.folders.clear();
-        }
-        made.links |= carries;
-        made.removed |= REMOVERS.contains(&program);
-        if program == "mkdir" && !made.links {
-            let folders = (positionals(args, &[]).into_iter())
-                .filter(|folder| !self.guesses(folder))
-                .filter_map(|folder| under_one(&self.at, folder))
-                .map(|folder| resolve(&folder))
-                .filter(|folder| self.guard.authored(folder) && !dangling(folder));
-            made.folders.extend(folders);
-        }
-    }
-
-    fn made_folder(&self, args: &[String], dir: &str, path: &Path) -> Option<PathBuf> {
-        let real = resolve(path);
-        let lone = args.iter().filter(|arg| !arg.starts_with('-')).count() == 1;
-        let cdpath = (self.vars.get("CDPATH").cloned()).or_else(|| (self.guard.env)("CDPATH"));
-        let searched = !Path::new(dir).has_root() && cdpath.is_some_and(|path| !path.is_empty());
-        let made = (self.made.borrow().folders.iter()).any(|made| made.starts_with(&real))
-            || (self.if_cd_failed.is_some() && real.is_dir());
-        (lone && !searched && !self.guesses(dir) && made).then_some(real)
-    }
-
-    fn popd(&mut self) {
-        if let Some(moved_on) = &mut self.if_cd_failed {
-            moved_on.popd();
-        }
-        if let Some(to) = self.pushed.pop() {
-            self.previous = Some(std::mem::replace(&mut self.at, to));
-        }
-    }
-
     fn cd(&mut self, program: &str, args: &[String]) {
-        if let Some(moved_on) = &mut self.if_cd_failed {
-            moved_on.vars.clone_from(&self.vars);
-            moved_on.cd(program, args);
-            moved_on.fall_back();
-        }
         let dir = args.iter().find(|a| *a == "-" || !a.starts_with('-'));
         // An unknown directory may be the checkout.
         let resolved = dir.is_none_or(|dir| under_one(&self.at, dir).is_some());
         self.guessed = !resolved || self.guesses(dir.map_or("/", String::as_str));
+        let from = self.missing.take();
+        self.missing = (dir.filter(|dir| *dir != "-"))
+            .and_then(|dir| under_one(from.as_deref().unwrap_or(&self.at), dir))
+            .filter(|path| !path.is_dir());
         let to = match dir.map(String::as_str) {
             Some("-") => Some(
                 self.previous
@@ -2838,24 +2721,7 @@ another agent's worktree or the user's own files): name only your own folder in 
                     .unwrap_or_else(|| self.guard.checkout.clone()),
             ),
             Some(dir) => match under_one(&self.at, dir) {
-                Some(path) if path.is_dir() => Some(path),
-                Some(path) => {
-                    let made = self.made_folder(args, dir, &path);
-                    match &made {
-                        Some(_) if self.if_cd_failed.is_some() => {}
-                        Some(_) => {
-                            self.if_cd_failed = Some(Box::new(Walk {
-                                guessed: true,
-                                ..self.clone()
-                            }));
-                        }
-                        None => {
-                            self.fall_back();
-                            self.guessed = true;
-                        }
-                    }
-                    made
-                }
+                Some(path) => Some(path).filter(|d| d.is_dir()),
                 None => Some(self.guard.checkout.clone()),
             },
             None => Some(self.lookup("HOME"))
@@ -3180,26 +3046,6 @@ fn short_name(raw: &str) -> bool {
         part.split_once('~')
             .is_some_and(|(_, tail)| tail.starts_with(|c: char| c.is_ascii_digit()))
     })
-}
-
-fn nesting(command: &Command) -> (usize, usize) {
-    let Command::Simple(simple) = command else {
-        return (0, 0);
-    };
-    (simple.words.iter())
-        .map_while(Word::literal)
-        .map_while(|word| match word.as_str() {
-            "{" | "if" | "while" | "until" | "for" | "case" | "select" => Some((1, 0)),
-            "}" | "fi" | "done" | "esac" => Some((0, 1)),
-            word => KEYWORDS.contains(&word).then_some((0, 0)),
-        })
-        .fold((0, 0), |(opens, closes), (open, close)| {
-            (opens + open, closes + close)
-        })
-}
-
-fn dangling(path: &Path) -> bool {
-    (path.ancestors()).any(|part| std::fs::symlink_metadata(part).is_ok() && !part.exists())
 }
 
 fn into_folder(destination: &str, source: &str) -> String {
