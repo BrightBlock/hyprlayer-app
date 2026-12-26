@@ -9,6 +9,7 @@ use std::sync::Arc;
 use gpui::{App, AppContext as _, Context, Entity, Global, WeakEntity, Window};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::Session;
+use hyprlayer_core::antigravity::AntigravityProbe;
 use hyprlayer_core::claude::ClaudeProbe;
 use hyprlayer_core::codex::CodexProbe;
 use hyprlayer_core::opencode::catalog::OpencodeCatalog;
@@ -31,6 +32,7 @@ use crate::settings_store::Settings;
 struct SharedCache {
     claude_probe: Option<Entity<Query<(), ClaudeProbe>>>,
     codex_probe: Option<Entity<Query<(), CodexProbe>>>,
+    antigravity_probe: Option<Entity<Query<(), AntigravityProbe>>>,
     opencode_catalog: Option<Entity<Query<(), OpencodeCatalog>>>,
     workstream_sessions: HashMap<String, WeakEntity<Query<String, Vec<Session>>>>,
 }
@@ -175,6 +177,32 @@ impl Services {
             q
         });
         self.cache.borrow_mut().codex_probe = Some(query.clone());
+        query
+    }
+
+    pub fn antigravity_probe(&self, cx: &mut App) -> Entity<Query<(), AntigravityProbe>> {
+        if let Some(existing) = self.cache.borrow().antigravity_probe.clone() {
+            existing.update(cx, |q, cx| {
+                if q.settled() {
+                    q.invalidate(cx);
+                }
+            });
+            return existing;
+        }
+        let (connection, io) = (self.connection.clone(), self.io.clone());
+        let read = fetch(|c: Arc<RpcClient>, ()| async move {
+            if !c.server_features().antigravity_harness {
+                return Ok(AntigravityProbe::default());
+            }
+            // server-compat: gated on antigravity_harness
+            c.antigravity_probe().await
+        });
+        let query = cx.new(|cx| {
+            let mut q = Query::new((), &[], read, connection, io, cx);
+            q.reread_on_focus(catalog::antigravity_stale, cx);
+            q
+        });
+        self.cache.borrow_mut().antigravity_probe = Some(query.clone());
         query
     }
 

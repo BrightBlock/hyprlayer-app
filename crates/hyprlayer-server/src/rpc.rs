@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use hyprlayer_core::agents::{
     AgentContextFile, AgentFile, AgentMcpServer, AgentOverlay, HarnessCounts,
 };
+use hyprlayer_core::antigravity::AntigravityProbe;
 use hyprlayer_core::branch_prefix::{BranchPrefix, PrefixSource};
 use hyprlayer_core::claude::{ClaudeProbe, PermissionMode};
 use hyprlayer_core::codex::CodexProbe;
@@ -389,6 +390,7 @@ hyprlayer_proto::commands! {
     ClaudeAuthStatus: claude_auth_status() -> ClaudeAuthStatus;
     ClaudeProbe: claude_probe() -> ClaudeProbe;
     CodexProbe: codex_probe() -> CodexProbe;
+    AntigravityProbe: antigravity_probe() -> AntigravityProbe;
     CodexLoginWithApiKey: codex_login_with_api_key(api_key: String) -> CodexProbe;
     CodexLogout: codex_logout() -> CodexProbe;
     OllamaStatus: ollama_status() -> OllamaStatus;

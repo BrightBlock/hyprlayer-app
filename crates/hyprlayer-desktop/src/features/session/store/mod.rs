@@ -209,6 +209,7 @@ pub struct SessionEntry {
     /// Set only while `Resuming`.
     pub owed: Option<Owed>,
     pub permission_mode: Option<PermissionMode>,
+    pub confirmed_permission_mode: Option<PermissionMode>,
     /// The harness's own plan mode, layered over `permission_mode`.
     pub planning: bool,
     pub hold: Hold,
@@ -544,7 +545,8 @@ pub use controls::{
 };
 pub use delivery::{
     cancel_queued_message, cancelled, deliver_message, flush_queued_message, forwarded, hand_back,
-    hand_over, handed_back_by, send_failed, send_message, send_waiting_now, settle_delivered,
+    hand_over, handed_back_by, reads_at_next_step, send_failed, send_message, send_waiting_now,
+    settle_delivered,
 };
 pub use dispatch::{apply_event, apply_held, dispatch, trim_held};
 pub use restore::{

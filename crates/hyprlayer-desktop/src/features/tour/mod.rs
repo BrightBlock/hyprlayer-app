@@ -138,7 +138,10 @@ pub fn has_engine(binaries: Option<&[BinaryStatus]>) -> bool {
         list.iter().any(|b| {
             matches!(
                 b.kind,
-                BinaryKind::Claude | BinaryKind::Codex | BinaryKind::OpenCode
+                BinaryKind::Claude
+                    | BinaryKind::Codex
+                    | BinaryKind::OpenCode
+                    | BinaryKind::Antigravity
             ) && b.state == BinaryState::Ok
         })
     })

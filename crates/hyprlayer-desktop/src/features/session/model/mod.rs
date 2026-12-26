@@ -140,6 +140,10 @@ pub enum SessionNotice {
     Failed(UiError),
     /// An earlier session failure cleared once the session attached or started a turn.
     ErrorCleared,
+    PermissionModeRolledBack {
+        rejected: PermissionMode,
+        confirmed: Option<PermissionMode>,
+    },
 }
 
 impl EventEmitter<SessionNotice> for SessionModel {}
@@ -176,6 +180,10 @@ pub(super) enum Msg {
     Ended(u64),
     Page(Result<SessionTurns, WireError>),
     Sent(Outgoing, Result<Option<String>, WireError>),
+    PermissionModeSet {
+        mode: PermissionMode,
+        result: Result<(), WireError>,
+    },
     /// The toast title a failed answer shows.
     Answered(Undo, &'static str, Result<(), WireError>),
     Cancelled(String, bool),

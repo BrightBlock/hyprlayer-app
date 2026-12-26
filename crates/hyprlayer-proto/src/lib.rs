@@ -75,6 +75,8 @@ pub const PROJECT_ICONS: &str = "project_icons";
 
 pub const SEND_NOW: &str = "send_now";
 
+pub const ANTIGRAVITY_HARNESS: &str = "antigravity_harness";
+
 /// The hello features a peer announced.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Features {
@@ -98,6 +100,7 @@ pub struct Features {
     pub session_images: bool,
     pub project_icons: bool,
     pub send_now: bool,
+    pub antigravity_harness: bool,
 }
 
 impl Features {
@@ -122,6 +125,7 @@ impl Features {
         session_images: true,
         project_icons: true,
         send_now: true,
+        antigravity_harness: true,
     };
 
     /// Unknown names are a newer peer's, so they are ignored.
@@ -148,6 +152,7 @@ impl Features {
             session_images: has(SESSION_IMAGES),
             project_icons: has(PROJECT_ICONS),
             send_now: has(SEND_NOW),
+            antigravity_harness: has(ANTIGRAVITY_HARNESS),
         }
     }
 
@@ -173,6 +178,7 @@ impl Features {
             (self.session_images, SESSION_IMAGES),
             (self.project_icons, PROJECT_ICONS),
             (self.send_now, SEND_NOW),
+            (self.antigravity_harness, ANTIGRAVITY_HARNESS),
         ]
         .into_iter()
         .filter(|&(on, _)| on)

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use hyprlayer_client::session::transcript::{ItemKind, add_user_message};
-use hyprlayer_core::{SessionEvent, SessionState};
+use hyprlayer_core::{Harness, SessionEvent, SessionState};
 use hyprlayer_proto::WireError;
 
 use super::super::sync::{SyncInput, SyncState, TurnAuthor, author_of};
@@ -205,6 +205,11 @@ fn steers_into(entry: &SessionEntry) -> bool {
         && entry.turn_author != TurnAuthor::Other
 }
 
+// WHY: agy's chat keeps its queue for the turn's end; Cmd+Enter alone joins a running turn.
+pub fn reads_at_next_step(entry: &SessionEntry) -> bool {
+    entry.harness != Some(Harness::Antigravity)
+}
+
 pub fn send_message(entry: &mut SessionEntry, message: QueuedMessage, ctx: &Ctx) -> Vec<Effect> {
     entry.stopped = false;
     // WHY: once the server stops relaunching a failing harness, only a restart retries it.
@@ -305,9 +310,12 @@ fn first_waiting(entry: &SessionEntry) -> Option<usize> {
 }
 
 fn hand_over_first(entry: &mut SessionEntry, now: bool, ctx: &Ctx) -> Vec<Effect> {
-    let Some(at) = first_waiting(entry) else {
-        return Vec::new();
-    };
+    first_waiting(entry)
+        .map(|at| hand_over_at(entry, at, now, ctx))
+        .unwrap_or_default()
+}
+
+fn hand_over_at(entry: &mut SessionEntry, at: usize, now: bool, ctx: &Ctx) -> Vec<Effect> {
     if entry.sync.as_ref().is_some_and(|s| !s.can_send()) {
         let message = entry.queued.remove(at);
         return defer_pulled(entry, message, Later::HandOver { now }, ctx);
@@ -333,6 +341,7 @@ pub fn hand_over(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
     let takes = entry.link == Link::Attached
         && entry.hold == Hold::None
         && is_working(&entry.view)
+        && reads_at_next_step(entry)
         && steers_into(entry);
     let due = |entry: &SessionEntry| {
         first_waiting(entry).is_some_and(|at| entry.queued[at].timing != Timing::TurnEnd)
@@ -346,9 +355,12 @@ pub fn hand_over(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
 
 fn deliver_waiting(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
     let now = |m: &QueuedMessage| !m.delivered() && m.timing == Timing::Now;
-    match entry.queued.iter().any(now) {
-        true => send_waiting_now(entry, ctx),
-        false => hand_over(entry, ctx),
+    match entry.queued.iter().position(now) {
+        Some(at) if !reads_at_next_step(entry) && steers_into(entry) => {
+            hand_over_at(entry, at, false, ctx)
+        }
+        Some(_) => send_waiting_now(entry, ctx),
+        None => hand_over(entry, ctx),
     }
 }
 

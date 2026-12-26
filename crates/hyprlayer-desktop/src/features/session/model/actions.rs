@@ -506,7 +506,9 @@ impl SessionModel {
     }
 
     pub fn sends_now(&self, cx: &App) -> bool {
-        (self.connection.read(cx).client()).is_some_and(|client| client.server_features().send_now)
+        (self.entry.as_ref()).is_none_or(store::reads_at_next_step)
+            && (self.connection.read(cx).client())
+                .is_some_and(|client| client.server_features().send_now)
     }
 
     pub(super) fn synced(&self, cx: &Context<Self>) -> bool {
@@ -620,5 +622,17 @@ async fn logins(client: &RpcClient, harness: Harness) -> Result<Logins, WireErro
             .filter(|e| e.remedy.is_none())
             .map(|e| e.provider)
             .collect(),
+        Harness::Antigravity => {
+            if !client.server_features().antigravity_harness {
+                return Ok(Logins::new());
+            }
+            // server-compat: gated on antigravity_harness
+            let probe = client.antigravity_probe().await?;
+            probe
+                .signed_in
+                .then(|| "antigravity".to_string())
+                .into_iter()
+                .collect()
+        }
     })
 }

@@ -325,6 +325,9 @@ impl Session {
         }
         self.ask(stdin);
         self.script();
+        if self.ctl("script-hold") {
+            await_release(&self.base);
+        }
         self.answer();
         self.tick_plan();
         let mut turns = 1;

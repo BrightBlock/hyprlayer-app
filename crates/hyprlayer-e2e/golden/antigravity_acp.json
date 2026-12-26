@@ -1,0 +1,362 @@
+{
+  "scenario": "antigravity_acp",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "models": [
+              {
+                "defaultEffort": null,
+                "displayName": "Gemini Neon",
+                "id": "gemini-4-neon",
+                "supportedEfforts": [
+                  "low",
+                  "high"
+                ]
+              },
+              {
+                "defaultEffort": null,
+                "displayName": "Gemini Carbon",
+                "id": "gemini-4-carbon",
+                "supportedEfforts": [
+                  "low",
+                  "medium"
+                ]
+              },
+              {
+                "defaultEffort": null,
+                "displayName": "Orchestrator (Neon)",
+                "id": "gemini-pro-orchestrator-neon",
+                "supportedEfforts": []
+              }
+            ],
+            "signedIn": true
+          },
+          "guard": "signed-in probe groups effort variants with default_effort None",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "errorCode": "output_parse",
+            "errorMentionsNetwork": true,
+            "signedOut": false,
+            "signedOutModels": 0
+          },
+          "guard": "signed-out probe succeeds with signed_in false and network error fails with Err",
+          "ok": true
+        }
+      ],
+      "step": "probe reports signed-in grouped models, signed-out, and propagates errors"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "contextWindow": null,
+            "init": {
+              "mcpServers": [
+                "hyprlayer"
+              ],
+              "model": "gemini-4-neon",
+              "providerSessionId": "00000000-0000-4000-8000-000000000001"
+            },
+            "reply": "Streamed reply.",
+            "thinking": "Checking files before editing.",
+            "threadTokens": 1200,
+            "title": "Streamed Agy Title",
+            "toolResultsOk": 2,
+            "tools": [
+              {
+                "input": {
+                  "end_line": 10,
+                  "file_path": "README.md",
+                  "offset": 1
+                },
+                "name": "Read"
+              },
+              {
+                "input": {
+                  "file_path": "README.md",
+                  "new_string": "# demo updated",
+                  "old_string": "# demo"
+                },
+                "name": "Edit"
+              }
+            ],
+            "usage": {
+              "contextTokens": 1200,
+              "threadTokens": 1200
+            }
+          },
+          "guard": "stream turn emits Init base model, thinking, Read/Edit tools, usage without context window, and persists title",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "mcpAsks": 0,
+            "mcpReply": "mcp-read=allow_once",
+            "state": "model=gemini-4-neon effort=high mode=accept-edits bypass=false sys=true mcp=hyprlayer",
+            "threadTokensAfter": 1325,
+            "threadTokensBefore": 1200
+          },
+          "guard": "hyprlayer read MCP tool auto-allows without asking, thread_tokens grows monotonically, and review notes arrived via systemPrompt.append",
+          "ok": true
+        }
+      ],
+      "step": "streaming turn normalizes thinking, tools, diff, usage, title, and MCP read auto-allow"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "allowReply": "allowed=allow_once",
+            "allowResolved": true,
+            "allowTool": "Bash",
+            "denyReply": "heard-feedback: The user denied the previous tool call with this feedback: use ls instead",
+            "denyTurnDones": 1
+          },
+          "guard": "allowed permission runs tool and denied permission with reason auto-continues with one TurnDone",
+          "ok": true
+        }
+      ],
+      "step": "permission allow completes and deny-with-reason continues the turn without premature TurnDone"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": true,
+            "options": [
+              "Tea",
+              "Coffee"
+            ],
+            "reply": "drink=coffee",
+            "toolUses": 0
+          },
+          "guard": "question surfaces options, suppresses ask_question ToolUse, and delivers selected value",
+          "ok": true
+        }
+      ],
+      "step": "elicitation/create emits QuestionAsk without duplicate ask_question ToolUse"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "countingBeforeSteer": true,
+            "reply": "steered: mention lemons",
+            "steerEchoCount": 1,
+            "turnDones": 1
+          },
+          "guard": "superseded prompt produces no premature TurnDone and steer echoes once before steered reply",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "extraEvents": 0,
+            "firstReply": "ask-then-steer=allow_once",
+            "heldLogCount": 1,
+            "secondReply": "echo: held behind ask"
+          },
+          "guard": "prompt sent while ask is open waits behind the ask and delivers cleanly once answered",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "openAsks": 0,
+            "turnStatus": "cancelled",
+            "withdrawn": true
+          },
+          "guard": "interrupt while ask is open withdraws the ask and ends turn as cancelled",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "errorText": "⚠ Antigravity request failed: internal server error",
+            "promptCount": 1,
+            "turnDones": 1,
+            "turnStatus": "failed",
+            "workingAfter": false
+          },
+          "guard": "non-ask -32603 error does not resend, emits error text and one failed TurnDone, and settles idle",
+          "ok": true
+        }
+      ],
+      "step": "mid-turn steer, steer while ask open, and cancel with open ask"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "afterBypassErrMode": "plan",
+            "afterBypassErrRequested": "plan",
+            "bypassErr": "failed to parse output of `antigravity`: changing this permission mode requires restarting Antigravity",
+            "bypassFlag": true,
+            "dontAskPrompts": 0,
+            "dontAskReply": "allowed=reject_once",
+            "liveRelaunched": false,
+            "rollbackError": {
+              "detail": "Antigravity refused permission mode change: mode not permitted",
+              "raw": "mode not permitted"
+            },
+            "rollbackMode": "plan",
+            "rolledBackSessionMode": "plan",
+            "stateAcceptEdits": "model=gemini-4-carbon effort=low mode=accept-edits bypass=false sys=true mcp=hyprlayer",
+            "stateAfterRefuse": "model=gemini-4-carbon effort=low mode=plan bypass=false sys=true mcp=hyprlayer",
+            "stateAuto": "model=gemini-4-carbon effort=low mode=auto bypass=false sys=true mcp=hyprlayer",
+            "stateBypass": "model=gemini-4-carbon effort=low mode=auto bypass=true sys=true mcp=hyprlayer",
+            "statePlan": "model=gemini-4-carbon effort=low mode=plan bypass=false sys=true mcp=hyprlayer"
+          },
+          "guard": "live switches apply with no relaunch, refused mode rolls back with ProtocolError, BypassPermissions requires restart and passes flag, DontAsk auto-denies silently",
+          "ok": true
+        }
+      ],
+      "step": "live model, effort, and mode switches work without relaunch; BypassPermissions and DontAsk relaunch"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "countsAfter": {
+              "assistants": 18,
+              "users": 19
+            },
+            "countsBefore": {
+              "assistants": 18,
+              "users": 19
+            },
+            "resumedState": "model=gemini-4-carbon effort=low mode=accept-edits bypass=false sys=true mcp=hyprlayer",
+            "sawSessionLoad": true,
+            "threadTokensAfter": 4240,
+            "threadTokensBefore": 4100
+          },
+          "guard": "session/load suppresses replayed transcript duplicates, continues thread_tokens monotonically, and reapplies saved model, effort, and mode",
+          "ok": true
+        }
+      ],
+      "step": "kill and resume uses session/load, suppresses replay duplicates, preserves monotonic thread_tokens, and reapplies model, effort, and mode"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "bypassPassed": false,
+            "failOpenCommit": "ask-result: deny",
+            "failOpenWrite": {
+              "asks": 0,
+              "reply": "ask-result: deny"
+            },
+            "hookCommit": {
+              "asks": 0,
+              "reply": "hook-denied: git commit is disabled in Validate"
+            },
+            "hookRead": {
+              "asks": 0,
+              "reply": "hook-allowed"
+            },
+            "hookRunCommand": "ask-result: allow",
+            "hookThoughtsEdit": "ask-result: allow",
+            "hookTimeout": 30,
+            "hookUnknownTool": "ask-result: allow",
+            "hookWorktreeEdit": {
+              "asks": 0,
+              "reply": "hook-denied: Validate can only edit thoughts documents, not files in the worktree"
+            },
+            "hookWrite": {
+              "asks": 0,
+              "reply": "hook-denied: Validate is read-only and cannot create or overwrite files"
+            },
+            "state": "model=gemini-4-neon effort=high mode=default bypass=false sys=false mcp=hyprlayer",
+            "worktreeHasSpace": true
+          },
+          "guard": "Validate never passes bypass, uses 30s hook timeout, fails safe on unknown tools, prompts on default-mode allow, and surfaces fail-open shell asks",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "bypassPassed": false,
+            "failOpenGh": "ask-result: deny",
+            "failOpenGuardEdit": {
+              "asks": 0,
+              "reply": "ask-result: deny"
+            },
+            "failOpenPush": "ask-result: allow",
+            "hookExit1Edit": "ask-result: allow",
+            "hookGh": {
+              "asks": 0,
+              "reply": "hook-denied: gh is disabled in Commit"
+            },
+            "hookGuardEdit": {
+              "asks": 0,
+              "reply": "hook-denied: Cannot modify Hyprlayer's guard configuration"
+            },
+            "hookMcpTool": "ask-result: allow",
+            "hookPush": "ask-result: allow",
+            "hookWorkspaceEdit": {
+              "asks": 0,
+              "reply": "hook-allowed"
+            },
+            "state": "model=gemini-4-neon effort=high mode=accept-edits bypass=false sys=false mcp=hyprlayer"
+          },
+          "guard": "Commit never passes bypass, denies gh and guard-folder edits, applies accept-edits mode on allow, and surfaces fail-open shell asks",
+          "ok": true
+        }
+      ],
+      "step": "stage limits enforce Validate and Commit via PreToolUse hook and driver defense-in-depth with spaces in paths"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "cleanedCount": 1,
+            "generatedTitle": "Fix Login Redirect",
+            "onlyOneShotCleaned": true,
+            "sawTitlePrompt": true
+          },
+          "guard": "suggest_title generates Fix Login Redirect via one-shot AgyDriver and cleans up only its own conversation",
+          "ok": true
+        }
+      ],
+      "step": "one-shot title generation succeeds via AgyDriver and cleans up its conversation"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "legacy": {
+              "activeAgy": 0,
+              "binariesHasAgy": false,
+              "bootstrapHasAgy": false,
+              "bootstrapOverrideHasAgy": false,
+              "sessionsAgy": 0
+            },
+            "modern": {
+              "activeAgy": 4,
+              "binariesHasAgy": true,
+              "bootstrapHasAgy": true,
+              "bootstrapOverrideHasAgy": true,
+              "sessionsAgy": 4
+            }
+          },
+          "guard": "pre-0.11 wire client sees zero Antigravity entries while modern client sees all of them",
+          "ok": true
+        }
+      ],
+      "step": "pre-0.11 wire client without antigravity_harness filters Antigravity from bootstrap, sessions, active sessions, and binaries"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "exit": 0,
+            "listening": false
+          },
+          "guard": "shutdown stops the server cleanly",
+          "ok": true
+        }
+      ],
+      "step": "shutdown"
+    }
+  ]
+}

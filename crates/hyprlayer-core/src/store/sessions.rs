@@ -1356,6 +1356,27 @@ impl Db {
         Ok(prior)
     }
 
+    pub fn session_last_thread_tokens(&self, id: &str) -> Result<u64> {
+        self.with(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT payload FROM session_events
+                  WHERE session_id = ?1 AND kind IN ('turnDone', 'usage')
+                  ORDER BY seq DESC",
+            )?;
+            let mut rows = stmt.query(params![id])?;
+            while let Some(row) = rows.next()? {
+                let payload: String = row.get(0)?;
+                if let Some(tokens) = serde_json::from_str::<serde_json::Value>(&payload)
+                    .ok()
+                    .and_then(|v| v.get("threadTokens")?.as_u64())
+                {
+                    return Ok(tokens);
+                }
+            }
+            Ok(0)
+        })
+    }
+
     pub fn cut_session_events_from(
         &self,
         session_id: &str,

@@ -293,7 +293,12 @@ impl Composer {
                 let launch = self.launch.as_ref()?;
                 launch(self.stage, cx).map(|l| l.harness)
             })
-            .unwrap_or_else(|| default_harness(self.settings.read(cx).last()))
+            .unwrap_or_else(|| match default_harness(self.settings.read(cx).last()) {
+                Harness::Antigravity if !self.connection.read(cx).antigravity_supported() => {
+                    Harness::Claude
+                }
+                harness => harness,
+            })
     }
 
     fn commands(&self, cx: &App) -> Vec<Command> {

@@ -21,7 +21,7 @@ use super::{GoalView, NavItem};
 use crate::features::goals::checks::{LimitField, hit_limit};
 use crate::features::goals::sheet::{self, ManualItem, RunIn, SheetPhase, Unit, model_choices};
 use crate::features::goals::{
-    GoalRequest, HARNESSES, PERMISSIONS, Target, harness_label, permission_label, stage_permission,
+    GoalRequest, PERMISSIONS, Target, harness_label, harnesses, permission_label, stage_permission,
 };
 use crate::plan_doc as doc;
 
@@ -149,7 +149,12 @@ impl GoalView {
             return div().into_any_element();
         };
         let settings = self.services.app_settings(cx);
-        let choices = model_choices(settings.as_ref(), form.harness);
+        let antigravity_supported = self.services.connection.read(cx).antigravity_supported();
+        let harness = match form.harness {
+            Harness::Antigravity if !antigravity_supported => Harness::Claude,
+            harness => harness,
+        };
+        let choices = model_choices(settings.as_ref(), harness);
         let mut col = div().flex().flex_col().gap(zpx(8.0));
         let can_use_this = matches!(
             self.start().map(|s| &s.target),
@@ -191,24 +196,26 @@ impl GoalView {
             );
             col = col.child(div().typed(Type::Ui).text_color(t.ink_2).child(line));
         } else {
-            let harness = form.harness;
-            let harnesses = HARNESSES.map(|h| {
-                segment(
-                    format!("goal-harness:{}", h.as_str()),
-                    harness_label(h),
-                    harness == h,
-                    Ground::Surface,
-                    cx,
-                )
-                .typed(Type::Body)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let settings = this.services.app_settings(cx);
-                    this.edit_form(cx, |f| {
-                        f.harness = h;
-                        f.model = sheet::default_model(settings.as_ref(), h);
-                    })
-                }))
-            });
+            let harness_segments: Vec<_> = harnesses(antigravity_supported)
+                .into_iter()
+                .map(|h| {
+                    segment(
+                        format!("goal-harness:{}", h.as_str()),
+                        harness_label(h),
+                        harness == h,
+                        Ground::Surface,
+                        cx,
+                    )
+                    .typed(Type::Body)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let settings = this.services.app_settings(cx);
+                        this.edit_form(cx, |f| {
+                            f.harness = h;
+                            f.model = sheet::default_model(settings.as_ref(), h);
+                        })
+                    }))
+                })
+                .collect();
             let model = form.model.clone();
             let mut models = vec![
                 segment(
@@ -234,7 +241,7 @@ impl GoalView {
                 );
             }
             col = col
-                .child(div().flex().child(segmented(harnesses, cx)))
+                .child(div().flex().child(segmented(harness_segments, cx)))
                 .child(div().flex().flex_wrap().child(segmented(models, cx)));
             if harness != Harness::Opencode {
                 let shown = form

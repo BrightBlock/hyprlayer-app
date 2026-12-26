@@ -1,0 +1,485 @@
+use std::path::{Component, Path, PathBuf};
+
+use hyprlayer_models::agent::{PermissionMode, Stage};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::error::Result;
+use crate::runtime::agent_control::inject;
+use crate::runtime::terminals::sh_quote;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgyStageGuard {
+    #[default]
+    None,
+    Validate,
+    Commit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgyPosture {
+    pub acp_mode: &'static str,
+    pub bypass: bool,
+    pub dont_ask: bool,
+    pub stage_guard: AgyStageGuard,
+}
+
+impl AgyPosture {
+    pub fn from_permission_mode(mode: PermissionMode) -> Self {
+        match mode {
+            PermissionMode::Default => Self {
+                acp_mode: "default",
+                bypass: false,
+                dont_ask: false,
+                stage_guard: AgyStageGuard::None,
+            },
+            PermissionMode::AcceptEdits => Self {
+                acp_mode: "accept-edits",
+                bypass: false,
+                dont_ask: false,
+                stage_guard: AgyStageGuard::None,
+            },
+            PermissionMode::Auto => Self {
+                acp_mode: "auto",
+                bypass: false,
+                dont_ask: false,
+                stage_guard: AgyStageGuard::None,
+            },
+            PermissionMode::Plan => Self {
+                acp_mode: "plan",
+                bypass: false,
+                dont_ask: false,
+                stage_guard: AgyStageGuard::None,
+            },
+            PermissionMode::DontAsk => Self {
+                acp_mode: "default",
+                bypass: false,
+                dont_ask: true,
+                stage_guard: AgyStageGuard::None,
+            },
+            PermissionMode::BypassPermissions => Self {
+                acp_mode: "auto",
+                bypass: true,
+                dont_ask: false,
+                stage_guard: AgyStageGuard::None,
+            },
+        }
+    }
+
+    pub fn for_stage(stage: Stage, mode: PermissionMode) -> Self {
+        match stage {
+            Stage::Validate => Self {
+                acp_mode: if mode == PermissionMode::Plan {
+                    "plan"
+                } else {
+                    "default"
+                },
+                bypass: false,
+                dont_ask: mode == PermissionMode::DontAsk,
+                stage_guard: AgyStageGuard::Validate,
+            },
+            Stage::Commit => Self {
+                acp_mode: match mode {
+                    PermissionMode::Plan => "plan",
+                    PermissionMode::AcceptEdits
+                    | PermissionMode::Auto
+                    | PermissionMode::BypassPermissions => "accept-edits",
+                    PermissionMode::Default | PermissionMode::DontAsk => "default",
+                },
+                bypass: false,
+                dont_ask: mode == PermissionMode::DontAsk,
+                stage_guard: AgyStageGuard::Commit,
+            },
+            _ => Self::from_permission_mode(mode),
+        }
+    }
+
+    pub fn needs_hook(&self) -> bool {
+        self.stage_guard != AgyStageGuard::None || self.dont_ask
+    }
+
+    pub fn needs_relaunch(self, next: Self) -> bool {
+        self.bypass != next.bypass
+            || self.needs_hook() != next.needs_hook()
+            || self.stage_guard != next.stage_guard
+            || self.dont_ask != next.dont_ask
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyGuardPolicy {
+    pub stage_guard: AgyStageGuard,
+    pub dont_ask: bool,
+    pub report_only: bool,
+    pub thoughts_roots: Vec<PathBuf>,
+    #[serde(default)]
+    pub protected_roots: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GuardVerdict {
+    Allow,
+    Deny(String),
+    ForceAsk(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskAction {
+    AutoAllow,
+    AutoDeny(String),
+    AskUser,
+}
+
+const HOOK_TIMEOUT_SECS: u32 = 30;
+
+const VALIDATE_READ_ONLY_TOOLS: &[&str] = &[
+    "read_file",
+    "list_dir",
+    "find_by_name",
+    "grep_search",
+    "glob",
+    "view_file",
+    "view_file_outline",
+    "view_code_item",
+    "search_web",
+    "read_url_content",
+    "ask_question",
+    "update_steps",
+    "list_resources",
+    "read_resource",
+    "invoke_subagent",
+];
+
+pub fn is_hyprlayer_read_mcp(tool_name: &str, args: Option<&Value>) -> bool {
+    if let Some(tool) = tool_name.strip_prefix("mcp__hyprlayer__") {
+        return inject::READ_TOOLS.contains(&tool);
+    }
+    if tool_name != "call_mcp_tool" {
+        return false;
+    }
+    let Some(args) = args else {
+        return false;
+    };
+    let server = ["ServerName", "server_name", "serverName"]
+        .iter()
+        .find_map(|key| args.get(key)?.as_str());
+    let tool = ["ToolName", "tool_name", "toolName"]
+        .iter()
+        .find_map(|key| args.get(key)?.as_str());
+    server == Some("hyprlayer") && tool.is_some_and(|name| inject::READ_TOOLS.contains(&name))
+}
+
+pub fn evaluate_non_shell_tool(
+    policy: &AgyGuardPolicy,
+    tool_name: &str,
+    args: Option<&Value>,
+    cwd: &Path,
+) -> GuardVerdict {
+    if is_hyprlayer_read_mcp(tool_name, args) {
+        return GuardVerdict::Allow;
+    }
+    if !policy.protected_roots.is_empty()
+        && !is_read_only_file_tool(tool_name)
+        && target_file_arg(args)
+            .is_some_and(|path| path_within_roots(path, cwd, &policy.protected_roots))
+    {
+        return GuardVerdict::Deny("Cannot modify Hyprlayer's guard configuration".into());
+    }
+    match policy.stage_guard {
+        AgyStageGuard::Validate => match tool_name {
+            "write_file" | "write_to_file" => {
+                return GuardVerdict::Deny(
+                    "Validate is read-only and cannot create or overwrite files".into(),
+                );
+            }
+            "run_workflow" => {
+                return GuardVerdict::Deny("Workflows are disabled in Validate".into());
+            }
+            "edit_file" | "replace_file_content" | "multi_replace_file_content" => {
+                if policy.report_only {
+                    return GuardVerdict::Deny(
+                        "Validate is report-only and cannot edit files".into(),
+                    );
+                }
+                let target = target_file_arg(args);
+                if !target.is_some_and(|path| path_within_roots(path, cwd, &policy.thoughts_roots))
+                {
+                    return GuardVerdict::Deny(
+                        "Validate can only edit thoughts documents, not files in the worktree"
+                            .into(),
+                    );
+                }
+            }
+            other if !VALIDATE_READ_ONLY_TOOLS.contains(&other) => {
+                return GuardVerdict::ForceAsk(
+                    "Validate requires confirmation for tools outside the read-only allowlist"
+                        .into(),
+                );
+            }
+            _ => {}
+        },
+        AgyStageGuard::Commit => {
+            if tool_name == "run_workflow" {
+                return GuardVerdict::Deny("Workflows are disabled in Commit".into());
+            }
+        }
+        AgyStageGuard::None => {}
+    }
+    if policy.dont_ask && is_mutating_tool(tool_name) {
+        return GuardVerdict::ForceAsk(
+            "dontAsk mode delegates permission evaluation to the driver".into(),
+        );
+    }
+    GuardVerdict::Allow
+}
+
+pub fn evaluate_permission_ask(
+    policy: &AgyGuardPolicy,
+    tool_name: &str,
+    args: Option<&Value>,
+    cwd: &Path,
+) -> AskAction {
+    if is_hyprlayer_read_mcp(tool_name, args) {
+        return AskAction::AutoAllow;
+    }
+    if tool_name != "run_command"
+        && let GuardVerdict::Deny(reason) = evaluate_non_shell_tool(policy, tool_name, args, cwd)
+    {
+        return AskAction::AutoDeny(reason);
+    }
+    if policy.dont_ask {
+        return AskAction::AutoDeny("Permission denied in dontAsk mode".into());
+    }
+    AskAction::AskUser
+}
+
+pub fn denied_command(policy: &AgyGuardPolicy, program: &str, args: &[&str]) -> Option<String> {
+    let base = command_base_name(program);
+    match policy.stage_guard {
+        AgyStageGuard::Validate => match base.as_str() {
+            "git" => match git_subcommand(args) {
+                Some("commit") => Some("git commit is disabled in Validate".into()),
+                Some("push") => Some("git push is disabled in Validate".into()),
+                _ => None,
+            },
+            "hyprlayer" if policy.report_only && is_thoughts_sync(args) => {
+                Some("hyprlayer thoughts sync is disabled in report-only Validate".into())
+            }
+            _ => None,
+        },
+        AgyStageGuard::Commit => (base == "gh").then(|| "gh is disabled in Commit".into()),
+        AgyStageGuard::None => None,
+    }
+}
+
+pub fn command_base_name(program: &str) -> String {
+    let name = program
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(program)
+        .to_ascii_lowercase();
+    let stripped = [".exe", ".com", ".bat", ".cmd"]
+        .iter()
+        .find_map(|ext| name.strip_suffix(ext))
+        .map(str::to_string);
+    stripped.unwrap_or(name)
+}
+
+pub fn git_subcommand<'a>(args: &[&'a str]) -> Option<&'a str> {
+    let mut i = 0;
+    while let Some(&arg) = args.get(i) {
+        if arg == "--" {
+            return args.get(i + 1).copied();
+        }
+        if !arg.starts_with('-') {
+            return Some(arg);
+        }
+        if matches!(
+            arg,
+            "-C" | "-c"
+                | "--git-dir"
+                | "--work-tree"
+                | "--namespace"
+                | "--super-prefix"
+                | "--config-env"
+        ) {
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn is_thoughts_sync(args: &[&str]) -> bool {
+    let mut positionals = args.iter().copied().filter(|arg| !arg.starts_with('-'));
+    matches!(
+        (positionals.next(), positionals.next()),
+        (Some("thoughts"), Some("sync"))
+    )
+}
+
+fn is_read_only_file_tool(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "read_file" | "view_file" | "view_file_outline" | "view_code_item" | "list_dir"
+    )
+}
+
+fn is_file_write_tool(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "write_file"
+            | "write_to_file"
+            | "edit_file"
+            | "replace_file_content"
+            | "multi_replace_file_content"
+    )
+}
+
+fn is_mutating_tool(tool_name: &str) -> bool {
+    is_file_write_tool(tool_name) || matches!(tool_name, "run_workflow" | "call_mcp_tool")
+}
+
+fn target_file_arg(args: Option<&Value>) -> Option<&str> {
+    let args = args?;
+    ["Path", "TargetFile", "file_path"]
+        .iter()
+        .find_map(|key| args.get(key)?.as_str())
+        .filter(|path| !path.is_empty())
+}
+
+fn path_within_roots(target: &str, cwd: &Path, roots: &[PathBuf]) -> bool {
+    let raw = Path::new(target);
+    let joined = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        cwd.join(raw)
+    };
+    let resolved = resolve_path(&joined);
+    roots
+        .iter()
+        .map(|root| resolve_path(root))
+        .any(|root| resolved.starts_with(&root))
+}
+
+fn resolve_path(path: &Path) -> PathBuf {
+    let mut normal = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                // WHY: unix evaluates `..` from a symlink's target before walking up.
+                if let Some(real) = cfg!(unix).then(|| normal.canonicalize().ok()).flatten() {
+                    normal = real;
+                }
+                normal.pop();
+            }
+            Component::CurDir => {}
+            other => normal.push(other),
+        }
+    }
+    let mut missing = Vec::new();
+    let mut base = normal.as_path();
+    loop {
+        if let Ok(real) = base.canonicalize() {
+            return missing.iter().rev().fold(real, |acc, part| acc.join(part));
+        }
+        match (base.parent(), base.file_name()) {
+            (Some(parent), Some(name)) => {
+                missing.push(name.to_os_string());
+                base = parent;
+            }
+            _ => return normal,
+        }
+    }
+}
+
+const FALLBACK_ASK_JSON: &str =
+    "{\"decision\":\"force_ask\",\"reason\":\"The stage check could not run\"}\n";
+
+pub fn write_stage_guard_dir(
+    launch_dir: &Path,
+    ctl: &Path,
+    policy: &AgyGuardPolicy,
+    plugin_dir: Option<&Path>,
+) -> Result<PathBuf> {
+    let agy_dir = launch_dir.join("agy");
+    let agents_dir = agy_dir.join(".agents");
+    let policy_json = serde_json::to_string(policy).map_err(std::io::Error::other)?;
+    write_private_file(&agents_dir, "policy.json", policy_json.as_bytes())?;
+    write_private_file(&agents_dir, "ask.json", FALLBACK_ASK_JSON.as_bytes())?;
+
+    // WHY: `agy` runs hook commands through a shell with cwd at `.agents/`. Keeping the
+    // fallback in `ask.json` holds the command to two quotes around `<ctl>` and ends in
+    // `ask.json`, so Windows `cmd /c` preserves the quotes even when paths contain spaces,
+    // and a missing, crashing, or signal-killed server still answers `force_ask` with exit 0.
+    let fallback = if cfg!(windows) {
+        "type ask.json"
+    } else {
+        "cat ask.json"
+    };
+    let command = format!("{} stage-guard policy.json || {fallback}", quoted_ctl(ctl));
+    let hooks = json!({
+        "hyprlayer": {
+            "PreToolUse": [{
+                "matcher": "*",
+                "hooks": [{
+                    "type": "command",
+                    "command": command,
+                    "timeout": HOOK_TIMEOUT_SECS,
+                }]
+            }]
+        }
+    })
+    .to_string();
+    write_private_file(&agents_dir, "hooks.json", hooks.as_bytes())?;
+
+    if let Some(plugin_dir) = plugin_dir {
+        let _ = write_plugin_into(&agents_dir, plugin_dir);
+    }
+
+    Ok(agy_dir)
+}
+
+pub fn write_plugin_dir(launch_dir: &Path, plugin_dir: &Path) -> Result<PathBuf> {
+    let agy_dir = launch_dir.join("agy");
+    let agents_dir = agy_dir.join(".agents");
+    write_plugin_into(&agents_dir, plugin_dir)?;
+    Ok(agy_dir)
+}
+
+fn write_plugin_into(agents_dir: &Path, plugin_dir: &Path) -> Result<()> {
+    let skill = std::fs::read(plugin_dir.join("skills/orchestrate/SKILL.md"))?;
+    let plugin_root = agents_dir.join("plugins/hyprlayer");
+    write_private_file(&plugin_root, "plugin.json", br#"{"name":"hyprlayer"}"#)?;
+    write_private_file(&plugin_root.join("skills/orchestrate"), "SKILL.md", &skill)?;
+    Ok(())
+}
+
+fn quoted_ctl(ctl: &Path) -> String {
+    let ctl = ctl.to_string_lossy();
+    if cfg!(windows) {
+        format!("\"{}\"", ctl.replace('"', "\"\""))
+    } else {
+        sh_quote(&ctl)
+    }
+}
+
+fn write_private_file(dir: &Path, name: &str, contents: &[u8]) -> std::io::Result<PathBuf> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        builder.mode(0o700);
+        options.mode(0o600);
+    }
+    builder.create(dir)?;
+    let path = dir.join(name);
+    std::io::Write::write_all(&mut options.open(&path)?, contents)?;
+    Ok(path)
+}

@@ -9,14 +9,16 @@ use hyprlayer_client::session::transcript::{
     Attachment, ItemKind, PermissionDecision, ToolResult, TranscriptItem,
 };
 use hyprlayer_core::Stage;
+use hyprlayer_core::models::ActionCount;
 use hyprlayer_core::models::session::{CutBy, ExitOutcome};
+use hyprlayer_core::tool_actions::tally;
 use regex::Regex;
 use serde::Serialize;
 
 use super::background;
 use super::subagents::Left;
 use super::subagents::Lines;
-use super::tools::{self, Explore, Naming, ResultLine};
+use super::tools::{self, Naming, ResultLine};
 
 /// `TAIL_ITEMS` in `TranscriptView.tsx`: the newest top-level items a session opens on.
 pub const TAIL_ITEMS: usize = 120;
@@ -513,7 +515,7 @@ enum Unit<'a> {
     Single(&'a TranscriptItem),
     Group {
         items: Vec<&'a TranscriptItem>,
-        explored: Option<Vec<Explore>>,
+        explored: Option<Vec<ActionCount>>,
     },
 }
 
@@ -632,9 +634,9 @@ impl<'a> Fold<'a> {
     fn explored_units(&self, items: &[&'a TranscriptItem]) -> Vec<Unit<'a>> {
         let mut units = Vec::new();
         let mut run: Vec<&TranscriptItem> = Vec::new();
-        let mut kinds: Vec<Explore> = Vec::new();
+        let mut kinds: Vec<ActionCount> = Vec::new();
         let flush = |run: &mut Vec<&'a TranscriptItem>,
-                     kinds: &mut Vec<Explore>,
+                     kinds: &mut Vec<ActionCount>,
                      units: &mut Vec<Unit<'a>>| {
             let end = run
                 .iter()
@@ -667,7 +669,7 @@ impl<'a> Fold<'a> {
             };
             if let Some(kind) = kind {
                 run.push(item);
-                kinds.push(kind);
+                tally(&mut kinds, kind);
             } else if matches!(item.kind, ItemKind::Thinking { .. }) && !run.is_empty() {
                 run.push(item);
             } else {

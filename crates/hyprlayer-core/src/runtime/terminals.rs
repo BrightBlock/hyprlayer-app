@@ -782,6 +782,7 @@ impl TerminalService<'_> {
                 state: PtyAgentState::Starting,
                 provider_session_id: provider_session_id.clone(),
                 activity: None,
+                actions: None,
                 last_reply,
                 last_reply_stale,
                 spawned_by,

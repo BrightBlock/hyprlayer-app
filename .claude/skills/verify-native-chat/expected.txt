@@ -212,6 +212,16 @@ PASS OpenCodeTurns-twogaps.EndIsItsRuns
 PASS OpenCodeTurns-twogaps.EndClosesSomething
 PASS OpenCodeTurns-twogaps.NowAnswered
 PASS OpenCodeTurns-twogaps.NowSettles
+PASS AgyTurns.TypeOK
+PASS AgyTurns.NoLostUserMessage
+PASS AgyTurns.NoLostAgentMessage
+PASS AgyTurns.SenderTold
+PASS AgyTurns.NoDoubleSend
+PASS AgyTurns.TurnProgress
+PASS AgyTurns.AskResolution
+PASS AgyTurns.AskVisible
+PASS AgyTurns.InterruptSafe
+PASS AgyTurns.InterruptHonored
 PASS RestartWake.TypeOK
 PASS RestartWake.WakeBounded
 PASS RestartWake.NoWakeWhenArchived

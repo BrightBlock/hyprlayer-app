@@ -144,7 +144,12 @@ impl Transcript {
         }
         self.divider_seq = divider_seq;
         self.queued = entry.queued.clone();
-        self.can_withdraw = entry.harness != Some(Harness::Codex) || sends_now;
+        self.can_withdraw = match entry.harness {
+            Some(Harness::Antigravity) => false,
+            Some(Harness::Codex) => sends_now,
+            _ => true,
+        };
+        self.can_rewind = entry.harness != Some(Harness::Antigravity);
         let mounted = rows::mounted_ids(&built.rows);
         let queued_len = self.queued.len();
         let keep = |key: &str| {

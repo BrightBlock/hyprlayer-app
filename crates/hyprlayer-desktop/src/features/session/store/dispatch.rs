@@ -242,7 +242,10 @@ fn hold_after(hold: Hold, event: &SessionEvent) -> Hold {
 // Live-only: the server never persists mode events, so a replayed log has none.
 fn mode_fields(entry: &mut SessionEntry, event: &SessionEvent) {
     match event {
-        SessionEvent::PermissionModeChanged { mode } => entry.permission_mode = Some(*mode),
+        SessionEvent::PermissionModeChanged { mode } => {
+            entry.permission_mode = Some(*mode);
+            entry.confirmed_permission_mode = Some(*mode);
+        }
         SessionEvent::PlanModeChanged { active } => entry.planning = *active,
         SessionEvent::Relaunched { .. } | SessionEvent::Exited { .. } => entry.planning = false,
         _ => {}

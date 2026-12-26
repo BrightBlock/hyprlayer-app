@@ -378,6 +378,7 @@ pub(crate) fn access(request: &Request) -> Access {
         | Request::ClaudeAuthStatus { .. }
         | Request::ClaudeProbe { .. }
         | Request::CodexProbe { .. }
+        | Request::AntigravityProbe { .. }
         | Request::CodexLoginWithApiKey { .. }
         | Request::CodexLogout { .. }
         | Request::OllamaStatus { .. }
