@@ -4,10 +4,12 @@
 pub mod toast;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{App, Context, Entity};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::agents::AgentFile;
+use hyprlayer_core::skill_sources::SkillLockStatus;
 use hyprlayer_core::skills::{AgentSkill, SkillFile};
 use hyprlayer_ui::icon::Key;
 
@@ -74,6 +76,7 @@ impl Section {
 
 pub type AgentFiles = Entity<Query<Option<String>, Vec<AgentFile>>>;
 pub type SkillFiles = Entity<Query<Option<String>, Vec<SkillFile>>>;
+pub type Locks = Entity<Query<Option<String>, Vec<SkillLockStatus>>>;
 pub type AgentSkills = Entity<Query<Option<String>, Vec<AgentSkill>>>;
 
 /// One scope's file lists, shared by the rail's counts and the sections that list them.
@@ -85,6 +88,7 @@ pub struct Scope {
     pub skills: SkillFiles,
     /// The agent editor's skill picker, which a skill write makes stale as it does `skills`.
     pub agent_skills: AgentSkills,
+    pub locks: Locks,
     /// The page's toast; it outlives a scope change.
     pub toast: Entity<Toast>,
 }
@@ -118,11 +122,21 @@ impl Scope {
             fetch(|c: Arc<RpcClient>, p: Option<String>| async move { c.agent_skills(p).await }),
             cx,
         );
+        let locks = services.query(
+            project.clone(),
+            &[],
+            fetch(
+                |c: Arc<RpcClient>, p: Option<String>| async move { c.list_skill_locks(p).await },
+            ),
+            cx,
+        );
+        locks.update(cx, |q, cx| q.reread_on_focus(|_| Duration::ZERO, cx));
         Self {
             project,
             agents,
             skills,
             agent_skills,
+            locks,
             toast,
         }
     }
@@ -142,6 +156,7 @@ impl Scope {
         again(&self.agents, cx);
         again(&self.skills, cx);
         again(&self.agent_skills, cx);
+        again(&self.locks, cx);
     }
 }
 

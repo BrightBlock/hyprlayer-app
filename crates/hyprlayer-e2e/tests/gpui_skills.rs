@@ -530,6 +530,54 @@ fn gpui_skills() {
         }),
     );
 
+    j.step("a link broken while the page is away is named on its row until it is mended");
+    let flagged = ".claude/skills/demo";
+    unlink(&repo.join(flagged));
+    sandbox.git(
+        &repo,
+        &["-c", "core.symlinks=false", "checkout", "--", flagged],
+    );
+    sandbox.git(&repo, &["update-index", "--skip-worktree", "--", flagged]);
+    shell.nav(|n, _, cx| {
+        n.open_settings(
+            hyprlayer_desktop::features::settings::Section::General,
+            None,
+            cx,
+        )
+    });
+    shell.wait(SETTLE, |d| !painted(d, "skill-library"));
+    let back = project.clone();
+    shell.nav(move |n, _, cx| n.open_workshop(Section::Skills, Some(back), cx));
+    let broken = format!("skill-broken:{stub_row}");
+    let (offered, d) = shell.wait(SETTLE, |d| {
+        painted(d, "skills-restore") && painted(d, &broken)
+    });
+    let named = (d["painted"].as_array().into_iter().flatten())
+        .filter(|p| p.as_str().is_some_and(|p| p.starts_with("skill-broken:")))
+        .count();
+    j.guard(
+        "Restore is offered, and only the broken skill's row is badged",
+        offered && named == 1,
+        json!({ "badged": named }),
+    );
+    shell.set_active(false);
+    sandbox.git(
+        &repo,
+        &["update-index", "--no-skip-worktree", "--", flagged],
+    );
+    io.handle()
+        .block_on(client.restore_skills(Some(project.clone()), SkillScope::Project))
+        .expect("restore_skills");
+    shell.set_active(true);
+    let (healed, _) = shell.wait(SETTLE, |d| {
+        !painted(d, "skills-restore") && !painted(d, &broken)
+    });
+    j.guard(
+        "a link mended outside the app clears both once the window is back",
+        healed && resolves(),
+        json!({ "healed": healed }),
+    );
+
     j.step("when the branch tip moves, Check for updates finds both and Update all applies them");
     std::fs::write(src.join("skills/demo/SKILL.md"), DEMO_V2).expect("change demo");
     sandbox.git(

@@ -29,7 +29,7 @@ use crate::features::agents::{AgentLibrary, AgentTab, visible_agents};
 use crate::features::prompts::{BUILTIN_PROMPTS, PromptLibrary, custom_prompts};
 use crate::services::Services;
 pub use crate::workshop_state::{
-    AgentFiles, AgentSkills, Scope, Section, SkillFiles, WorkshopRequest,
+    AgentFiles, AgentSkills, Locks, Scope, Section, SkillFiles, WorkshopRequest,
 };
 
 #[derive(Clone)]
@@ -114,7 +114,6 @@ impl WorkshopPage {
     }
 
     pub fn show(&mut self, section: Section, project: Option<String>, cx: &mut Context<Self>) {
-        self.scope.reread(cx);
         self.set_section(section, cx);
         self.set_project(project, cx);
     }
@@ -122,8 +121,8 @@ impl WorkshopPage {
     pub fn set_section(&mut self, section: Section, cx: &mut Context<Self>) {
         if section != self.section {
             self.view = None;
-            self.scope.reread(cx);
         }
+        self.scope.reread(cx);
         self.section = section;
         self.scope_open = false;
         cx.notify();

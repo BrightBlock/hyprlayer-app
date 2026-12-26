@@ -44,12 +44,11 @@ use super::chrome::{
     nav_group_label, text_input,
 };
 use super::toast::Toast;
-use super::{AgentSkills, Scope, SkillFiles, WorkshopRequest};
+use super::{AgentSkills, Locks, Scope, SkillFiles, WorkshopRequest};
 use crate::error::UiError;
 use crate::features::agents::{AgentTab, is_system};
 use crate::format::compact_count;
 use crate::list::changed_span;
-use crate::query::{Query, fetch};
 use crate::services::Services;
 
 /// `SkillFilter`.
@@ -428,8 +427,6 @@ pub(super) fn call_in<V: 'static, T: Send + 'static, Fut>(
     .detach();
 }
 
-pub type Locks = Entity<Query<Option<String>, Vec<SkillLockStatus>>>;
-
 /// Ticks after every skill write, for views that drop what a write made stale.
 pub struct Written;
 
@@ -520,7 +517,6 @@ pub struct SkillLibrary {
     pub scope: Scope,
     place: Place,
     refresh: Refresh,
-    locks: Locks,
     filter: SkillFilter,
     browse: Option<Entity<SkillSourceBrowse>>,
     selected: Option<String>,
@@ -548,19 +544,6 @@ pub struct SkillLibrary {
 
 impl EventEmitter<WorkshopRequest> for SkillLibrary {}
 
-fn read_locks<V: 'static>(
-    services: &Services,
-    project: Option<String>,
-    cx: &mut Context<V>,
-) -> Locks {
-    services.query(
-        project,
-        &[],
-        fetch(|c: Arc<RpcClient>, p: Option<String>| async move { c.list_skill_locks(p).await }),
-        cx,
-    )
-}
-
 impl SkillLibrary {
     pub fn new(
         services: Services,
@@ -569,12 +552,11 @@ impl SkillLibrary {
         cx: &mut Context<Self>,
     ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter…"));
-        let locks = read_locks(&services, scope.project.clone(), cx);
         let written = cx.new(|_| Written);
         let refresh = Refresh {
             skills: scope.skills.clone(),
             agent_skills: scope.agent_skills.clone(),
-            locks: locks.clone(),
+            locks: scope.locks.clone(),
             written: written.clone(),
             toast: scope.toast.clone(),
         };
@@ -593,7 +575,7 @@ impl SkillLibrary {
         ];
         let scope_subscriptions = vec![
             cx.observe(&scope.skills, |this, _, cx| this.select_added(cx)),
-            cx.observe(&locks, |_, _, cx| cx.notify()),
+            cx.observe(&scope.locks, |_, _, cx| cx.notify()),
             cx.observe(&scope.agents, |_, _, cx| cx.notify()),
         ];
         Self {
@@ -601,7 +583,6 @@ impl SkillLibrary {
             services,
             scope,
             refresh,
-            locks,
             filter: SkillFilter::All,
             browse: None,
             selected: None,
@@ -627,14 +608,13 @@ impl SkillLibrary {
 
     /// The scope changed: `onProject` clears the selected skill and its tab.
     pub fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
-        self.locks = read_locks(&self.services, scope.project.clone(), cx);
         self.refresh.skills = scope.skills.clone();
         self.refresh.agent_skills = scope.agent_skills.clone();
-        self.refresh.locks = self.locks.clone();
+        self.refresh.locks = scope.locks.clone();
         self.place = place(&self.services, scope.project.clone(), cx);
         self._scope_subscriptions = vec![
             cx.observe(&scope.skills, |this, _, cx| this.select_added(cx)),
-            cx.observe(&self.locks, |_, _, cx| cx.notify()),
+            cx.observe(&scope.locks, |_, _, cx| cx.notify()),
             cx.observe(&scope.agents, |_, _, cx| cx.notify()),
         ];
         self.scope = scope;
@@ -697,11 +677,16 @@ impl SkillLibrary {
         self.updating || self.review.is_some()
     }
 
-    fn needs_restore(&self, cx: &App) -> bool {
-        self.locks
-            .read(cx)
-            .last()
-            .is_some_and(|l| l.iter().any(|l| l.state != SkillLockState::Ok))
+    fn broken<'a>(&self, cx: &'a App) -> impl Iterator<Item = &'a SkillLockStatus> {
+        (self.scope.locks.read(cx).last().into_iter().flatten())
+            .filter(|l| l.state != SkillLockState::Ok)
+    }
+
+    fn is_broken(&self, s: &SkillFile, cx: &App) -> bool {
+        s.installed
+            && self
+                .broken(cx)
+                .any(|l| l.scope == skill_scope(s) && l.name == skill_folder(s))
     }
 
     /// `onSelect`: a new skill opens on its last tab, none clears it.
@@ -1013,13 +998,9 @@ impl SkillLibrary {
         }
         let mut seen = BTreeSet::new();
         let scopes: Vec<SkillScope> = self
-            .locks
-            .read(cx)
-            .last()
-            .into_iter()
-            .flatten()
-            .filter(|l| l.state != SkillLockState::Ok && seen.insert(l.scope))
+            .broken(cx)
             .map(|l| l.scope)
+            .filter(|scope| seen.insert(*scope))
             .collect();
         self.restoring = true;
         self.restore_run += 1;
@@ -1174,7 +1155,7 @@ impl SkillLibrary {
                     )
                     .into_any_element()
             }),
-            self.needs_restore(cx).then(|| {
+            self.broken(cx).next().is_some().then(|| {
                 Btn::new("skills-restore", "Restore")
                     .small()
                     .busy(self.restoring)
@@ -1239,10 +1220,11 @@ impl SkillLibrary {
         }
         for (i, s) in visible.iter().enumerate() {
             keys.push(format!(
-                "s:{}:{}:{}",
+                "s:{}:{}:{}:{}",
                 s.path,
                 s.description.len(),
-                s.targets.len()
+                s.targets.len(),
+                self.is_broken(s, cx)
             ));
             items.push(SkillItem::Skill(i));
         }
@@ -1325,12 +1307,19 @@ impl SkillLibrary {
             .chain(
                 self.has_update(s)
                     .then(|| badge("Update", Tone::Accent, cx)),
-            );
+            )
+            .chain(self.is_broken(s, cx).then(|| {
+                tracked(
+                    format!("skill-broken:{}", s.path),
+                    badge("Broken", Tone::Warn, cx).relative(),
+                )
+            }));
         let card = Card {
             title: s.name.clone().into(),
             badges: Some(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap(zpx(4.0))
                     .children(badges)
                     .into_any_element(),

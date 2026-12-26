@@ -201,6 +201,25 @@
       "guards": [
         {
           "evidence": {
+            "badged": 1
+          },
+          "guard": "Restore is offered, and only the broken skill's row is badged",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "healed": true
+          },
+          "guard": "a link mended outside the app clears both once the window is back",
+          "ok": true
+        }
+      ],
+      "step": "a link broken while the page is away is named on its row until it is mended"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "moved": true,
             "outdated": [
               "project:demo",
