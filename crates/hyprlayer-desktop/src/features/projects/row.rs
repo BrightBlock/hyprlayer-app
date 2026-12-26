@@ -1,0 +1,198 @@
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, Div, FontWeight, Hsla, InteractiveElement as _, ParentElement as _, SharedString,
+    Stateful, Styled as _, div,
+};
+use hyprlayer_models::Stage;
+use hyprlayer_ui::critter::{self, Role};
+use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::theme::{Critters, Tokens};
+use hyprlayer_ui::type_scale::{Type, Typed as _};
+
+use crate::features::dashboard::fleet::Activity;
+
+const HEIGHT: f32 = 50.0;
+const RADIUS: f32 = 8.0;
+pub(super) const GAP: f32 = 4.0;
+pub(super) const INDENT: f32 = 16.0;
+const TITLE_BESIDE_GIT: f32 = 100.0;
+const TITLE_BESIDE_PIN: f32 = 60.0;
+const CHIP_LEADING: f32 = 1.7;
+
+pub(super) struct Status {
+    pub(super) activity: Activity,
+    pub(super) ask: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct Place {
+    pub(super) mark: Option<AnyElement>,
+    pub(super) text: String,
+}
+
+#[derive(Default)]
+pub(super) struct Marks {
+    pub(super) git: Option<AnyElement>,
+    pub(super) pin: Option<AnyElement>,
+    pub(super) fold: Option<AnyElement>,
+}
+
+pub(super) fn role_of(stage: Stage) -> Role {
+    match stage {
+        Stage::Research => Role::Explorer,
+        Stage::Validate => Role::Validator,
+        Stage::Revise => Role::Reviewer,
+        Stage::Plan | Stage::Implement | Stage::Commit | Stage::Ship | Stage::General => {
+            Role::Implementer
+        }
+    }
+}
+
+pub(super) fn row(
+    id: SharedString,
+    tint: Hsla,
+    selected: bool,
+    figure: AnyElement,
+    lines: Div,
+    t: Tokens,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .relative()
+        .w_full()
+        .h(zpx(HEIGHT))
+        .rounded(zpx(RADIUS))
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .gap(zpx(10.0))
+        .px(zpx(10.0))
+        .when_else(
+            selected,
+            |el| {
+                el.bg(tint.opacity(Critters::SELECTED)).child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(zpx(RADIUS))
+                        .border(zpx(1.5))
+                        .border_color(tint),
+                )
+            },
+            |el| el.cursor_pointer().hover(move |s| s.bg(t.accent_soft)),
+        )
+        .child(
+            div()
+                .flex_none()
+                .size(zpx(critter::SIZE))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(figure),
+        )
+        .child(lines)
+}
+
+pub(super) fn lines(
+    title: impl Into<SharedString>,
+    marks: Marks,
+    status: Option<Status>,
+    place: Place,
+    t: Tokens,
+) -> Div {
+    let bare = status.is_none() && place.text.is_empty();
+    let (beside_title, below) = match bare {
+        true => (place.mark, None),
+        false => (None, Some(below(status, place, t))),
+    };
+    let title = div()
+        .truncate()
+        .typed(Type::Body)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(t.ink)
+        .child(title.into());
+    let title = yielding(title, TITLE_BESIDE_GIT, marks.git);
+    let title = yielding(title, TITLE_BESIDE_PIN, marks.pin);
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(zpx(2.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(zpx(6.0))
+                .child(title)
+                .children(marks.fold)
+                .children(beside_title),
+        )
+        .children(below)
+}
+
+fn yielding(title: Div, width: f32, mark: Option<AnyElement>) -> Div {
+    // WHY: a mark that would leave the title under `width` wraps below the clip, so it hides whole.
+    div()
+        .flex_1()
+        .min_w_0()
+        .h(Type::Body.line_height())
+        .overflow_hidden()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(zpx(6.0))
+        .child(title.flex_1().flex_basis(zpx(width)).min_w_0())
+        .children(mark)
+}
+
+fn below(status: Option<Status>, place: Place, t: Tokens) -> Div {
+    let (activity, ask) = status.map_or((None, None), |s| (Some(s.activity), s.ask));
+    let (mark, text, ink) = match ask {
+        Some(ask) => (None, ask, t.tints.q_label),
+        None => (place.mark, place.text, t.ink_dim),
+    };
+    div()
+        .h(Type::Tag.leading(CHIP_LEADING))
+        .flex()
+        .items_center()
+        .gap(zpx(6.0))
+        .children(activity.map(|a| chip(a, t)))
+        .children(mark)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .typed(Type::Meta)
+                .text_color(ink)
+                .child(text),
+        )
+}
+
+fn chip(activity: Activity, t: Tokens) -> Div {
+    let (word, ink, fill) = match activity {
+        Activity::Working => ("WORKING", t.ink, t.ink.opacity(0.10)),
+        Activity::Background => (
+            "BACKGROUND",
+            t.tints.background,
+            t.tints.background.opacity(0.14),
+        ),
+        Activity::NeedsYou => ("NEEDS YOU", t.tints.q_label, t.warn.opacity(0.14)),
+        Activity::Error => ("FAILED", t.bad_ink, t.bad.opacity(0.14)),
+        Activity::Review => ("FINISHED", t.tints.diff_add, t.ok.opacity(0.14)),
+    };
+    div()
+        .flex_none()
+        .h(Type::Tag.leading(CHIP_LEADING))
+        .px(zpx(5.0))
+        .rounded(zpx(3.0))
+        .flex()
+        .items_center()
+        .bg(fill)
+        .typed(Type::UiSm)
+        .text_size(Type::Tag.size())
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(ink)
+        .child(word)
+}

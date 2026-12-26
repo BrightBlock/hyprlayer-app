@@ -276,7 +276,7 @@ pub fn greeting(hour: u32, user: Option<&str>) -> String {
     }
 }
 
-fn capitalized(user: &str) -> Option<String> {
+pub(crate) fn capitalized(user: &str) -> Option<String> {
     let mut chars = user.chars();
     let first = chars.next()?;
     Some(first.to_uppercase().chain(chars).collect())

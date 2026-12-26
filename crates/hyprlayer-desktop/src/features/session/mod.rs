@@ -18,7 +18,7 @@ pub(crate) mod question;
 pub mod rows;
 mod saved;
 pub mod store;
-mod subagents;
+pub(crate) mod subagents;
 mod sync;
 pub mod tab;
 pub(crate) mod tasks;

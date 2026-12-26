@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
-use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem, is_terminal};
+use hyprlayer_client::session::transcript::{ItemKind, SessionView, TranscriptItem, is_terminal};
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::{
     GoalBrief, GoalPauseReason, GoalStatus, GoalStep, PtyAgent, PtyAgentState, Session,
@@ -16,7 +16,10 @@ use regex::Regex;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::features::dashboard::model::capitalized;
+use crate::features::goals::display::{pause_label, step_label};
 use crate::features::session::store::{self, SessionEntry};
+use crate::features::session::subagents::{Ask, state_ask};
 use crate::features::session::tools::{self, Naming};
 
 /// `WorkstreamActivity` less idle, which is `None`. The order is `RANK`, so `max` is the most urgent.
@@ -150,14 +153,30 @@ pub use crate::features::session::tools::{naming, working_line};
 
 use crate::format::truthy;
 
-/// `pendingLine`: what the session waits on the user for.
-pub fn pending_line(entry: &SessionEntry, naming: Naming) -> String {
-    let view = &entry.view;
+pub fn goal_ask(brief: &GoalBrief) -> Option<String> {
+    goal_activity(Some(brief)).filter(|a| *a == Activity::NeedsYou)?;
+    let words = match brief
+        .pause_reason
+        .filter(|_| brief.status == GoalStatus::Paused)
+    {
+        Some(reason) => pause_label(reason),
+        None => step_label(GoalStep::Waiting),
+    };
+    capitalized(words)
+}
+
+pub fn entry_ask(entry: &SessionEntry) -> Option<Ask> {
+    let view = Some(&entry.view).filter(|v| store::is_awaiting(v))?;
     if view.pending_question.is_some() {
-        return "waiting on an answer".into();
+        return Some(Ask::question());
     }
-    let ask = view
-        .pending_permission
+    pending_tool(view)
+        .map(|(tool, input)| Ask::permission(tool, input, naming(entry)))
+        .or_else(|| state_ask(view.state))
+}
+
+fn pending_tool(view: &SessionView) -> Option<(&str, &str)> {
+    view.pending_permission
         .as_ref()
         .map(|p| (p.tool_name.as_str(), p.input.as_str()))
         .or_else(|| {
@@ -170,8 +189,16 @@ pub fn pending_line(entry: &SessionEntry, naming: Naming) -> String {
                 } => Some((tool_name.as_str(), input.as_str())),
                 _ => None,
             })
-        });
-    let Some((tool, input)) = ask else {
+        })
+}
+
+/// `pendingLine`: what the session waits on the user for.
+pub fn pending_line(entry: &SessionEntry, naming: Naming) -> String {
+    let view = &entry.view;
+    if view.pending_question.is_some() {
+        return "waiting on an answer".into();
+    }
+    let Some((tool, input)) = pending_tool(view) else {
         return "waiting on a permission".into();
     };
     let summary = tools::summary(tool, input, naming);

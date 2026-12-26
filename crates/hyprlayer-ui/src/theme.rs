@@ -58,6 +58,7 @@ pub struct Tokens {
     pub stages: Stages,
     pub nebula: Nebula,
     pub tints: Tints,
+    pub critters: Critters,
 }
 
 /// `--color-nebula-*`: the knowledge graph's backdrop and its five hues.
@@ -96,6 +97,80 @@ const fn hex7(v: [u32; 7]) -> [[u8; 3]; 7] {
         hex3(v[5]),
         hex3(v[6]),
     ]
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Critters {
+    hues: [Hsla; 8],
+    len: usize,
+}
+
+const CRITTERS_DARK: [u32; 8] = [
+    0x3fd3b6, 0x5ad1ff, 0x8b8cff, 0xb38cff, 0xe879d9, 0xff7ac6, 0xff8f7a, 0x9aa4b2,
+];
+const CRITTERS_LIGHT: [u32; 8] = [
+    0x1f8f7b, 0x2f8fb5, 0x5556c9, 0x7a56c9, 0xa94a9c, 0xc24f93, 0xc9604c, 0x6b7686,
+];
+
+impl Critters {
+    pub const SELECTED: f32 = 0.16;
+    const CONTRAST: f32 = 3.0;
+
+    fn of(hues: impl IntoIterator<Item = Hsla>, panel: Hsla, ink: Hsla) -> Self {
+        let distinct = hues
+            .into_iter()
+            .map(|hue| Self::legible(hue, panel, ink))
+            .fold(Vec::<Hsla>::new(), |mut kept, hue| {
+                if !kept.iter().any(|k| near(*k, hue)) {
+                    kept.push(hue);
+                }
+                kept
+            });
+        let len = distinct.len().clamp(1, 8);
+        Self {
+            hues: std::array::from_fn(|i| distinct.get(i % len).copied().unwrap_or(ink)),
+            len,
+        }
+    }
+
+    fn legible(hue: Hsla, panel: Hsla, ink: Hsla) -> Hsla {
+        let end = if panel.l > ink.l { 0.0 } else { 1.0 };
+        (0..=100)
+            .map(|n| Hsla {
+                l: hue.l + (end - hue.l) * n as f32 / 100.0,
+                ..hue
+            })
+            .find(|c| {
+                let selected = panel.blend(c.opacity(Self::SELECTED));
+                [panel, selected]
+                    .iter()
+                    .all(|ground| contrast(*c, *ground) >= Self::CONTRAST)
+            })
+            .unwrap_or(ink)
+    }
+
+    pub fn pick(&self, seed: usize) -> Hsla {
+        self.hues[seed % self.len]
+    }
+}
+
+fn near(a: Hsla, b: Hsla) -> bool {
+    let (a, b) = (a.to_rgb(), b.to_rgb());
+    (a.r - b.r).powi(2) + (a.g - b.g).powi(2) + (a.b - b.b).powi(2) < 0.01
+}
+
+fn luminance(c: Hsla) -> f32 {
+    let c = c.to_rgb();
+    let linear = |v: f32| match v <= 0.04045 {
+        true => v / 12.92,
+        false => ((v + 0.055) / 1.055).powf(2.4),
+    };
+    0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+}
+
+fn contrast(a: Hsla, b: Hsla) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 /// The status tints and diff inks `index.css` derives with `color-mix()`.
@@ -214,6 +289,7 @@ impl Tokens {
                 radio_border: c(0x48484f),
                 background: c(0xa78bfa),
             },
+            critters: Critters::of(CRITTERS_DARK.map(c), c(ground::DARK.panel), c(0xececee)),
         }
     }
 
@@ -251,7 +327,12 @@ impl Tokens {
             stages: Stages::light(),
             nebula: Nebula::of(hex7(NEBULA_LIGHT)),
             tints: Tints::light(),
+            critters: Critters::of(CRITTERS_LIGHT.map(c), c(ground::LIGHT.panel), c(0x111111)),
         }
+    }
+
+    pub fn is_light(&self) -> bool {
+        self.panel.l > self.ink.l
     }
 
     pub fn shade(&self, shade: Shade) -> Hsla {
@@ -486,6 +567,14 @@ impl Tokens {
             } else {
                 Tints::derived(p)
             },
+            critters: Critters::of(
+                p.nebula[2..]
+                    .iter()
+                    .chain([&p.brand, &p.brand_soft])
+                    .map(|hue| rgb3(*hue)),
+                rgb3(p.panel),
+                rgb3(p.ink),
+            ),
             ..if light { Self::light() } else { Self::dark() }
         }
     }
