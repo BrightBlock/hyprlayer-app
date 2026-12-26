@@ -1213,6 +1213,12 @@ async fn antigravity_acp() {
             .binaries
             .iter()
             .any(|b| b.kind == BinaryKind::Antigravity),
+        "bootstrapHasAgyPath": modern_bootstrap
+            .settings
+            .providers
+            .antigravity
+            .binary_path
+            .is_some(),
         "bootstrapOverrideHasAgy": modern_bootstrap
             .settings
             .binary_overrides
@@ -1314,7 +1320,8 @@ async fn antigravity_acp() {
     j.guard(
         "pre-0.11 wire client sees zero Antigravity entries while modern client sees all of them",
         modern_counts["bootstrapHasAgy"] == json!(true)
-            && modern_counts["bootstrapOverrideHasAgy"] == json!(true)
+            && modern_counts["bootstrapHasAgyPath"] == json!(true)
+            && modern_counts["bootstrapOverrideHasAgy"] == json!(false)
             && modern_counts["sessionsAgy"] == json!(4)
             && modern_counts["activeAgy"].as_u64().is_some_and(|n| n >= 1)
             && modern_counts["binariesHasAgy"] == json!(true)
@@ -1335,14 +1342,109 @@ async fn antigravity_acp() {
         }),
     );
 
-    j.step("shutdown");
+    j.step("settings file stays compatible with older servers");
+    let settings_path = sandbox.app_config.join("settings.json");
+    let agy_bin_path = modern_bootstrap
+        .settings
+        .providers
+        .antigravity
+        .binary_path
+        .clone()
+        .expect("antigravity binary_path");
+    let _ = client
+        .set_binary_override(BinaryKind::Antigravity, Some(agy_bin_path.clone()))
+        .await
+        .expect("set_binary_override antigravity");
+    let mut bad_lead = client.get_app_settings().await.expect("get_app_settings");
+    let keep_root = sandbox.home.join("kept-worktrees").display().to_string();
+    bad_lead.worktree_root = Some(keep_root.clone());
+    if let Some(lead) = bad_lead.agent_control.lead.as_mut() {
+        lead.harness = Some(Harness::Antigravity);
+        lead.project_harnesses
+            .insert("/tmp/p".into(), Harness::Antigravity);
+    }
+    let saved = client
+        .set_app_settings(bad_lead)
+        .await
+        .expect("set_app_settings");
+    let on_disk = sandbox.read_json(&settings_path);
+    let disk_has_override_key = on_disk["binaryOverrides"]
+        .as_object()
+        .is_some_and(|obj| obj.contains_key("antigravity"));
+    let disk_has_binary_path =
+        on_disk["providers"]["antigravity"]["binaryPath"] == json!(agy_bin_path);
+    let lead_harness_cleared = saved
+        .agent_control
+        .lead
+        .as_ref()
+        .is_some_and(|l| l.harness.is_none() && l.project_harnesses.is_empty());
+    let disk_lead_clean = on_disk["agentControl"]["lead"]["harness"].is_null()
+        && on_disk["agentControl"]["lead"]["projectHarnesses"]
+            .as_object()
+            .is_some_and(|m| m.is_empty());
+
     drop(events);
     drop(val_events);
     drop(commit_events);
     drop(title_events);
     drop(reader);
     drop(writer);
-    let stopped = server.shutdown(&client).await;
+    let stopped_first = server.shutdown(&client).await;
+
+    let mut legacy_json = sandbox.read_json(&settings_path);
+    legacy_json["providers"]["antigravity"]
+        .as_object_mut()
+        .expect("antigravity object")
+        .remove("binaryPath");
+    legacy_json["binaryOverrides"]["antigravity"] = json!(agy_bin_path);
+    legacy_json["binaryOverrides"]["futureTool"] = json!("/opt/tools/future");
+    std::fs::write(
+        &settings_path,
+        serde_json::to_vec_pretty(&legacy_json).expect("encode legacy settings"),
+    )
+    .expect("write legacy settings");
+
+    let server2 = Server::start(&sandbox).await;
+    let client2 = server2.client();
+    let migrated = client2
+        .get_app_settings()
+        .await
+        .expect("get_app_settings after migration");
+    let migrated_disk = sandbox.read_json(&settings_path);
+    let unreadable_files = std::fs::read_dir(&sandbox.app_config)
+        .expect("read app_config")
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains(".unreadable-"))
+        .count();
+    let migrated_ok = migrated.worktree_root.as_deref() == Some(keep_root.as_str())
+        && migrated.providers.antigravity.binary_path.as_deref() == Some(agy_bin_path.as_str())
+        && !migrated
+            .binary_overrides
+            .contains_key(&BinaryKind::Antigravity)
+        && migrated_disk["binaryOverrides"]
+            .as_object()
+            .is_some_and(|m| !m.contains_key("antigravity") && !m.contains_key("futureTool"))
+        && unreadable_files == 0;
+    j.guard(
+        "antigravity override stays out of binaryOverrides, Lead fields strip non-Claude/Codex, and legacy/unknown keys migrate cleanly",
+        stopped_first.status.success()
+            && !disk_has_override_key
+            && disk_has_binary_path
+            && lead_harness_cleared
+            && disk_lead_clean
+            && migrated_ok,
+        json!({
+            "diskHasOverrideKey": disk_has_override_key,
+            "diskHasBinaryPath": disk_has_binary_path,
+            "leadHarnessCleared": lead_harness_cleared,
+            "diskLeadClean": disk_lead_clean,
+            "migratedOk": migrated_ok,
+            "unreadableFiles": unreadable_files,
+        }),
+    );
+
+    j.step("shutdown");
+    let stopped = server2.shutdown(&client2).await;
     j.guard(
         "shutdown stops the server cleanly",
         stopped.status.success() && !stopped.still_listening,
