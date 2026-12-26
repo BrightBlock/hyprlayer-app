@@ -573,48 +573,20 @@
       "guards": [
         {
           "evidence": {
-            "reported": [
-              {
-                "context": {
-                  "detail": {
-                    "free": "10%",
-                    "share": 90.0,
-                    "tokens": "461.0k / 1.0M",
-                    "used": "90%"
-                  },
-                  "percent": 90,
-                  "tokens": 461035,
-                  "window": 1048576
-                },
-                "opened": true,
-                "tips": [
-                  "Context 461.0k / 1.0M"
-                ]
-              },
-              {
-                "context": {
-                  "detail": {
-                    "free": "0%",
-                    "share": 100.0,
-                    "tokens": "461.0k / 1.0M",
-                    "used": "100%"
-                  },
-                  "percent": 100,
-                  "tokens": 461035,
-                  "window": 1048576
-                },
-                "opened": true,
-                "tips": [
-                  "Context 461.0k / 1.0M"
-                ]
-              }
+            "context": {
+              "detail": null,
+              "percent": 90
+            },
+            "opened": false,
+            "tips": [
+              "Context 90%"
             ]
           },
-          "guard": "the bar, Used and Free space read 90 and 10, and a report over 100 reads 100 and 0",
+          "guard": "claude's meter reads its own 90%, with that alone in its tooltip, and a click opens nothing",
           "ok": true
         }
       ],
-      "step": "the context pop-up shows the percent claude reported, as its meter does"
+      "step": "a claude terminal shows only the percent claude reported"
     },
     {
       "guards": [
@@ -636,10 +608,32 @@
         {
           "evidence": {
             "context": {
+              "detail": {
+                "free": "93.8%",
+                "share": 6.2,
+                "tokens": "16.0k / 258.4k",
+                "used": "6.2%"
+              },
+              "percent": 6
+            },
+            "opened": true,
+            "tips": [
+              "Context 16.0k / 258.4k"
+            ]
+          },
+          "guard": "16042 of 258400, which codex calls 2%, reads 6% on the meter, and 6.2% used, 93.8% free and a 6.2% bar in the pop-up",
+          "ok": true
+        }
+      ],
+      "step": "a codex terminal shows the exact share of its token pair"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "context": {
               "detail": null,
-              "percent": 90,
-              "tokens": 461035,
-              "window": 1048576
+              "percent": 90
             },
             "opened": false,
             "tips": [

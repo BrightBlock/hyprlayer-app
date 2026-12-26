@@ -22,9 +22,10 @@ use hyprlayer_ui::theme::{Ground, Tokens, tokens};
 use hyprlayer_ui::track::{tip, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
-use super::row::{ContextUse, Inputs, RowState, TableRow, Ws, agent_rows, workstream_rows};
+use super::row::{Inputs, RowState, TableRow, Ws, agent_rows, workstream_rows};
 use super::{BoardFrame, BoardView, TableRows};
 use crate::format::{Hour, clock_time, now_ms, running_elapsed};
+use crate::status_controls::ContextUse;
 
 /// Column widths in px, in the order the table shows them. The heading and every row take the same
 /// flex inputs, never sized from a cell's content, so cells line up under their headings: fixed
@@ -100,21 +101,22 @@ fn grouped(n: u32) -> String {
 
 /// `259,059 of 1,000,000 tokens (26%)`.
 fn context_exact(context: ContextUse) -> String {
-    if context.percent_only {
-        return format!("{}%", context.percent);
+    let percent = context.percent();
+    match context {
+        ContextUse::Percent(_) => format!("{percent}%"),
+        ContextUse::Share { tokens, window } => format!(
+            "{} of {} tokens ({percent}%)",
+            grouped(tokens),
+            grouped(window.get()),
+        ),
     }
-    format!(
-        "{} of {} tokens ({}%)",
-        grouped(context.tokens),
-        grouped(context.window),
-        context.percent
-    )
 }
 
 fn context_tip(context: ContextUse) -> String {
-    match context.percent_only {
-        true => format!("Context {}%", context.percent),
-        false => format!("{}% of the context window used", context.percent),
+    let percent = context.percent();
+    match context {
+        ContextUse::Percent(_) => format!("Context {percent}%"),
+        ContextUse::Share { .. } => format!("{percent}% of the context window used"),
     }
 }
 
@@ -350,7 +352,7 @@ fn context_cell(key: &str, context: Option<ContextUse>, p: Palette, t: &Tokens) 
             .flex_none()
             .w(zpx(CONTEXT_METER_W))
             .tooltip(tip(context_tip(context)))
-            .child(meter(context.percent as f32, None, Fill::Gradient, p).w_full()),
+            .child(meter(context.percent() as f32, None, Fill::Gradient, p).w_full()),
     )
 }
 

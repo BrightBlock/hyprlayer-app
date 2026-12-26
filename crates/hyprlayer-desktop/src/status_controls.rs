@@ -1,8 +1,11 @@
 //! Pure status-bar session control snapshot and menu types shared between the status bar
 //! cluster and terminal-agent controls.
 
+use std::num::NonZeroU32;
+
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_core::{Harness, PermissionMode};
+use hyprlayer_models::PtyAgentContext;
 use hyprlayer_ui::brand::Brand;
 use serde_json::{Value, json};
 
@@ -74,12 +77,9 @@ pub struct Permission {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ContextUse {
-    pub tokens: u32,
-    pub window: u32,
-    /// The CLI's own rounded figure, which wins over `meterPercent`.
-    pub reported: Option<u32>,
-    pub percent_only: bool,
+pub enum ContextUse {
+    Percent(u32),
+    Share { tokens: u32, window: NonZeroU32 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -91,52 +91,45 @@ pub struct ContextDetail {
 }
 
 impl ContextUse {
+    pub fn share(tokens: u32, window: u32) -> Option<Self> {
+        NonZeroU32::new(window).map(|window| Self::Share { tokens, window })
+    }
+
+    // WHY: claude and agy measure their percent against a compaction limit they don't report, so their token pair contradicts it.
+    pub fn of_terminal(engine_id: &str, context: &PtyAgentContext) -> Option<Self> {
+        match engine_id {
+            "claude-code" | "antigravity" => context.percent.map(|p| Self::Percent(p.min(100))),
+            _ => Self::share(context.tokens, context.window),
+        }
+    }
+
     /// `meterPercent`.
     pub fn percent(self) -> u32 {
-        self.reported.map_or_else(
-            || {
-                let (tokens, window) = (u64::from(self.tokens), u64::from(self.window));
+        match self {
+            Self::Percent(percent) => percent,
+            Self::Share { tokens, window } => {
+                let (tokens, window) = (u64::from(tokens), u64::from(window.get()));
                 ((tokens * 100 + window / 2) / window).min(100) as u32
-            },
-            |reported| reported.min(100),
-        )
+            }
+        }
     }
 
     pub fn detail(self) -> Option<ContextDetail> {
-        let (share, used, free) = match self.reported {
-            Some(_) => {
-                let used = self.percent();
-                (
-                    used as f32 / 100.,
-                    format!("{used}%"),
-                    format!("{}%", 100 - used),
-                )
-            }
-            None => {
-                let share = (self.tokens as f32 / self.window as f32).clamp(0.0, 1.0);
-                (
-                    share,
-                    format!("{:.1}%", share * 100.),
-                    format!("{:.1}%", (1. - share) * 100.),
-                )
-            }
+        let Self::Share { tokens, window } = self else {
+            return None;
         };
-        (!self.percent_only).then(|| ContextDetail {
+        let share = (tokens as f32 / window.get() as f32).min(1.0);
+        Some(ContextDetail {
             tokens: format!(
                 "{} / {}",
-                format_tokens(self.tokens),
-                format_tokens(self.window)
+                format_tokens(tokens),
+                format_tokens(window.get())
             ),
             share,
-            used,
-            free,
+            used: format!("{:.1}%", share * 100.),
+            free: format!("{:.1}%", (1. - share) * 100.),
         })
     }
-}
-
-// WHY: agy measures its percent against a compaction limit it never reports, so its raw window contradicts it.
-pub fn context_percent_only(engine_id: &str) -> bool {
-    engine_id == "antigravity"
 }
 
 /// `SessionControlsSnapshot`.
@@ -166,12 +159,10 @@ impl Controls {
             "harness": self.harness.map(Harness::as_str),
             "interactive": self.interactive,
             "context": self.context.map(|c| json!({
-                "tokens": c.tokens,
-                "window": c.window,
                 "percent": c.percent(),
                 "detail": c.detail().map(|d| json!({
                     "tokens": d.tokens,
-                    "share": (d.share * 100.).round(),
+                    "share": (f64::from(d.share) * 1000.).round() / 10.,
                     "used": d.used,
                     "free": d.free,
                 })),
