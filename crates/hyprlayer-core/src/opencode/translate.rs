@@ -79,10 +79,18 @@ impl Outcome {
     }
 }
 
+struct OpenText {
+    message: String,
+    key: String,
+    unlogged: String,
+}
+
 #[derive(Default)]
 pub(crate) struct Translator {
     tool_names: HashMap<String, String>,
     shown: HashSet<String>,
+    writing: Option<OpenText>,
+    logged_before_calls: HashMap<String, String>,
     /// A background subagent's session, and the call that launched it.
     tasks: HashMap<String, String>,
     pub cost_total: f64,
@@ -99,10 +107,22 @@ impl Translator {
         let ordinal = d.get("ordinal").and_then(Value::as_u64).unwrap_or(0);
         match ev.kind.as_str() {
             "session.step.started" => self.agent(ev.str("agent")),
+            "session.text.started" => {
+                self.writing = Some(OpenText {
+                    message: message.to_string(),
+                    key: text_key(message, ordinal),
+                    unlogged: String::new(),
+                });
+                Vec::new()
+            }
             "session.text.delta" => {
                 let delta = ev.str("delta");
-                if delta.is_empty() || self.shown.contains(&text_key(message, ordinal)) {
+                let key = text_key(message, ordinal);
+                if delta.is_empty() || self.shown.contains(&key) {
                     return Vec::new();
+                }
+                if let Some(open) = self.writing.as_mut().filter(|w| w.key == key) {
+                    open.unlogged.push_str(delta);
                 }
                 vec![SessionEvent::PartialText {
                     text: delta.to_string(),
@@ -119,7 +139,9 @@ impl Translator {
             "session.tool.called" => {
                 let id = ev.str("id");
                 let name = self.tool_names.get(id).cloned().unwrap_or_default();
-                self.tool_use(id, &name, d.get("input").cloned().unwrap_or(json!({})))
+                let mut out = self.text_before_call(message);
+                out.extend(self.tool_use(id, &name, d.get("input").cloned().unwrap_or(json!({}))));
+                out
             }
             "session.tool.progress" => {
                 self.note_task(ev.str("id"), d.get("metadata"));
@@ -209,6 +231,7 @@ impl Translator {
 
     /// A stored assistant message, as a read-back after a gap in the stream sees it.
     pub fn replay(&mut self, message: &Value) -> Vec<SessionEvent> {
+        self.writing = None;
         let id = message
             .get("id")
             .and_then(Value::as_str)
@@ -287,16 +310,33 @@ impl Translator {
         vec![SessionEvent::PlanModeChanged { active: planning }]
     }
 
+    // WHY: OpenCode reports a call just before it closes the text announcing it, and stores the text first.
+    fn text_before_call(&mut self, message: &str) -> Vec<SessionEvent> {
+        let Some(open) =
+            (self.writing.as_mut()).filter(|w| w.message == message && !w.unlogged.is_empty())
+        else {
+            return Vec::new();
+        };
+        let text = std::mem::take(&mut open.unlogged);
+        self.logged_before_calls
+            .entry(open.key.clone())
+            .or_default()
+            .push_str(&text);
+        vec![assistant_text(&text)]
+    }
+
     fn text(&mut self, message: &str, ordinal: u64, text: &str) -> Vec<SessionEvent> {
-        if text.is_empty() || !self.shown.insert(text_key(message, ordinal)) {
+        self.writing = None;
+        let key = text_key(message, ordinal);
+        let rest = match self.logged_before_calls.get(&key) {
+            Some(held) if held.starts_with(text) => "",
+            Some(held) => text.strip_prefix(held.as_str()).unwrap_or(text),
+            None => text,
+        };
+        if rest.is_empty() || !self.shown.insert(key) {
             return Vec::new();
         }
-        vec![SessionEvent::AssistantText {
-            text: text.to_string(),
-            parent_id: None,
-            injected: false,
-            auth_required: false,
-        }]
+        vec![assistant_text(rest)]
     }
 
     fn reasoning(&mut self, message: &str, ordinal: u64, text: &str) -> Vec<SessionEvent> {
@@ -406,6 +446,15 @@ impl Translator {
                 status: status.to_string(),
             }])
             .collect()
+    }
+}
+
+fn assistant_text(text: &str) -> SessionEvent {
+    SessionEvent::AssistantText {
+        text: text.to_string(),
+        parent_id: None,
+        injected: false,
+        auth_required: false,
     }
 }
 

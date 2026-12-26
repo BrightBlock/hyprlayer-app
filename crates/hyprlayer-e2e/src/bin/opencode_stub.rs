@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 
 const VERSION: &str = "2.4.1";
 const MODELS: [&str; 2] = ["stub-free", "stub-other-free"];
+const INTERLEAVED: [&str; 2] = ["Reading the README.", " It says demo."];
 const KEYED_MODEL: &str = "stub-keyed";
 
 struct Request {
@@ -464,6 +465,12 @@ impl Stub {
                 json!({ "sessionID": id, "assistantMessageID": assistant,
                 "agent": "build", "model": model, "started": now() }),
             );
+            if control.interleaved {
+                if !self.interleaved(id, &assistant, &control, stop) {
+                    return self.stopped(id, stop);
+                }
+                continue;
+            }
             for (on, form) in [(control.question, true), (control.ask, false)] {
                 match on.then(|| self.asked(id, &assistant, form, &control, stop, None)) {
                     Some(Asked::Stopped) => return self.stopped(id, stop),
@@ -494,6 +501,90 @@ impl Stub {
         if control.subagent {
             self.subagent(id, &control, stop);
         }
+    }
+
+    // WHY: 2.6.7 opens a thinking model's text before it closes the reasoning, and a tool call before the text.
+    fn interleaved(&self, id: &str, first: &str, control: &Control, stop: &AtomicBool) -> bool {
+        let part = |message: &str, kind: &str, more: Value| {
+            let mut data = json!({ "sessionID": id, "assistantMessageID": message });
+            data.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            self.emit(&format!("session.{kind}"), data);
+        };
+        let thinks = |message: &str| {
+            part(message, "reasoning.started", json!({ "ordinal": 0 }));
+            part(message, "text.started", json!({ "ordinal": 0 }));
+            part(
+                message,
+                "text.delta",
+                json!({ "ordinal": 0, "delta": INTERLEAVED[0] }),
+            );
+        };
+        let call = format!("call_stub{}", self.next());
+        thinks(first);
+        part(
+            first,
+            "tool.input.started",
+            json!({ "id": call, "name": "shell" }),
+        );
+        part(
+            first,
+            "reasoning.ended",
+            json!({ "ordinal": 0, "text": "STUB_THOUGHT_1" }),
+        );
+        part(
+            first,
+            "tool.called",
+            json!({ "id": call, "input": { "command": "cat README.md" } }),
+        );
+        if control.unclosed {
+            return false;
+        }
+        part(
+            first,
+            "text.ended",
+            json!({ "ordinal": 0, "text": INTERLEAVED[0] }),
+        );
+        part(
+            first,
+            "tool.success",
+            json!({ "id": call, "content": [{ "type": "text", "text": "# demo" }] }),
+        );
+        part(first, "step.ended", json!({ "finish": "tool-calls" }));
+
+        let second = format!("msg_stub{}", self.next());
+        part(&second, "step.started", json!({ "agent": "build" }));
+        thinks(&second);
+        let release = self.root.join("reply-release");
+        while !release.exists() {
+            if !pause(Duration::from_millis(50), stop) {
+                return false;
+            }
+        }
+        part(
+            &second,
+            "reasoning.ended",
+            json!({ "ordinal": 0, "text": "STUB_THOUGHT_2" }),
+        );
+        if !matches!(
+            self.asked(id, &second, false, control, stop, None),
+            Asked::Allowed
+        ) {
+            return false;
+        }
+        part(
+            &second,
+            "text.delta",
+            json!({ "ordinal": 0, "delta": INTERLEAVED[1] }),
+        );
+        part(
+            &second,
+            "text.ended",
+            json!({ "ordinal": 0, "text": INTERLEAVED.concat() }),
+        );
+        part(&second, "step.ended", json!({ "finish": "stop" }));
+        true
     }
 
     fn subagent(&self, id: &str, control: &Control, stop: &AtomicBool) {
@@ -778,6 +869,8 @@ impl Stub {
             child: on("child"),
             subagent: on("subagent"),
             late_ask: on("lateAsk"),
+            interleaved: on("interleaved"),
+            unclosed: on("unclosed"),
             fail: control["fail"].as_str().map(str::to_string),
             cut: control["cut"].as_str().map(str::to_string),
         }
@@ -837,6 +930,8 @@ struct Control {
     child: bool,
     subagent: bool,
     late_ask: bool,
+    interleaved: bool,
+    unclosed: bool,
     fail: Option<String>,
     cut: Option<String>,
 }

@@ -151,17 +151,17 @@ impl Run {
     }
 
     /// The rows an independent fold gives, for a desktop at rest with this client's id.
-    fn expected(&self, id: &str, folded: &SessionView) -> Vec<Row> {
+    fn expected(&self, id: &str, folded: &SessionView, harness: Harness) -> Vec<Row> {
         let cwd = self.worktrees.get(id).map(String::as_str);
         let ctx = rows::Ctx {
             self_id: Some(&self.desktop_id),
             busy: false,
             naming: Naming {
-                harness: Some(Harness::Claude),
+                harness: Some(harness),
                 mcp_servers: &folded.mcp_servers,
                 cwd,
             },
-            harness_label: harness_label(Some(Harness::Claude)),
+            harness_label: harness_label(Some(harness)),
             auth_open: store::open_auth_prompt(folded),
             compacting: false,
             agents: None,
@@ -537,7 +537,7 @@ impl Run {
                 let settled = Settled {
                     live: self.items(),
                     painted: self.painted(),
-                    expected: self.expected(id, &folded),
+                    expected: self.expected(id, &folded, Harness::Claude),
                     folded: folded.items,
                     dump,
                 };
@@ -559,6 +559,18 @@ impl Run {
         input: &str,
         mode: Option<PermissionMode>,
     ) -> String {
+        self.start_on(j, ws, stage, input, mode, (Harness::Claude, None))
+    }
+
+    fn start_on(
+        &mut self,
+        j: &mut Journey,
+        ws: &str,
+        stage: Stage,
+        input: &str,
+        mode: Option<PermissionMode>,
+        (harness, model): (Harness, Option<&str>),
+    ) -> String {
         let client = self.client.clone();
         self.io.handle().block_on(async {
             let (session, _prompt, _stream, events) = client
@@ -568,7 +580,8 @@ impl Run {
                     input.into(),
                     vec![],
                     StreamStartOpts {
-                        harness: Some(Harness::Claude),
+                        harness: Some(harness),
+                        model: model.map(str::to_string),
                         permission_mode: mode,
                         ..Default::default()
                     },
@@ -745,6 +758,31 @@ fn projection(items: &[TranscriptItem]) -> Vec<String> {
                 map.remove(key);
             }
             canon(&value)
+        })
+        .collect()
+}
+
+fn without_ids_and_origin(rows: Value) -> Value {
+    match rows {
+        Value::Array(rows) => rows.into_iter().map(without_ids_and_origin).collect(),
+        Value::Object(row) => row
+            .into_iter()
+            .filter(|(key, _)| !["id", "seq", "createdAt", "author"].contains(&key.as_str()))
+            .map(|(key, value)| (key, without_ids_and_origin(value)))
+            .collect::<serde_json::Map<_, _>>()
+            .into(),
+        value => value,
+    }
+}
+
+fn replies_and_streaming(items: &[TranscriptItem]) -> Vec<(&str, bool)> {
+    items
+        .iter()
+        .filter_map(|it| match &it.kind {
+            ItemKind::Assistant {
+                text, streaming, ..
+            } => Some((text.as_str(), *streaming)),
+            _ => None,
         })
         .collect()
 }
@@ -953,6 +991,11 @@ fn gpui_session() {
     let sandbox = Sandbox::new();
     let mut j = Journey::new("gpui_session", &sandbox);
     let claude = sandbox.stage_tool("claude", claude_stubs::SESSION_LIFECYCLE);
+    let opencode = env!("CARGO_BIN_EXE_opencode_stub");
+    sandbox.stage_tool(
+        "opencode",
+        &format!("#!/bin/sh\nexec '{opencode}' \"$@\"\n"),
+    );
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let server = io.handle().block_on(Server::start(&sandbox));
     let client = server.client();
@@ -2493,6 +2536,101 @@ fn gpui_session() {
         "the inline Plan panel's steps attach to the session that presented it",
         shown && mounted,
         json!({ "title": panel["title"], "stage": panel["lifecycle"]["stage"], "badge": panel["badge"] }),
+    );
+
+    j.step("a reply that opens before its reasoning closes streams on below it, as the log has it");
+    let (ws, worktree) = run.workstream(&mut j, &project, "Interleaved parts");
+    let s12 = run.start_on(
+        &mut j,
+        &ws,
+        Stage::General,
+        "E2E_PLAIN",
+        None,
+        (Harness::Opencode, Some("opencode/stub-free")),
+    );
+    run.worktrees.insert(s12.clone(), worktree);
+    j.alias(&s12, "$SESSION_12");
+    let (opened, _) = run.open(&s12);
+    let (answered, _) = run.wait(SETTLE, |d| at_rest(&d["session"]));
+    let stub = sandbox.app_data.join("opencode/opencode-stub");
+    std::fs::create_dir_all(&stub).expect("the OpenCode stub's dir");
+    std::fs::write(
+        stub.join("control.json"),
+        json!({ "interleaved": true, "child": true }).to_string(),
+    )
+    .expect("write the OpenCode stub's control");
+    run.act(|m, cx| {
+        m.send_message("E2E_INTERLEAVED".into(), vec![], None, false, cx);
+    });
+    let plain = "model=stub-free earlier=[]";
+    let (half, whole) = ("Reading the README.", "Reading the README. It says demo.");
+    let half_way = [(plain, false), (half, false), (half, true)];
+    let (streamed, _) = run.until(|items| replies_and_streaming(items) == half_way);
+    let before = run.items();
+    j.guard(
+        "the reply shows while its reasoning is still open",
+        opened && answered && streamed && kinds(&before).last() == Some(&"assistant"),
+        json!({ "kinds": kinds(&before), "replies": replies_and_streaming(&before) }),
+    );
+    std::fs::write(stub.join("reply-release"), "").expect("let the reply go on");
+    let (asked, dump) = run.wait(SETTLE, |d| !d["session"]["pendingPermission"].is_null());
+    let during = run.items();
+    j.guard(
+        "its thinking and a subagent's ask land above it, and it stays the same open row",
+        asked
+            && kinds(&during).ends_with(&["thinking", "permission", "assistant"])
+            && replies_and_streaming(&during) == half_way
+            && during.last().map(|it| &it.id) == before.last().map(|it| &it.id),
+        json!({ "kinds": kinds(&during), "replies": replies_and_streaming(&during) }),
+    );
+    let request = text(&dump, "/session/pendingPermission/requestId");
+    let allowed = run.press(&format!("permission:{request}:allow"));
+    let (rested, _) = run.wait(SETTLE, |d| at_rest(&d["session"]));
+    run.draw();
+    let folded = run.folded(&s12);
+    let live = run.items();
+    j.guard(
+        "the finished turn has each reply once and whole, item for item what the log folds to",
+        allowed
+            && rested
+            && replies_and_streaming(&live) == [(plain, false), (half, false), (whole, false)]
+            && without_ids_and_origin(json!(live)) == without_ids_and_origin(json!(folded.items)),
+        json!({ "live": kinds(&live), "log": kinds(&folded.items), "replies": replies_and_streaming(&live) }),
+    );
+    let expected = run.expected(&s12, &folded, Harness::Opencode);
+    let shown = run.painted().unwrap_or_default();
+    j.guard(
+        "its transcript paints the rows a reopened tab does",
+        without_ids_and_origin(json!(shown)) == without_ids_and_origin(json!(expected)),
+        json!({ "painted": shown.iter().map(Row::kind).collect::<Vec<_>>(), "reopened": expected.iter().map(Row::kind).collect::<Vec<_>>() }),
+    );
+    j.guard(
+        "the text announcing a tool is logged ahead of its call, as OpenCode stores it",
+        kinds(&folded.items)[3..6] == ["thinking", "assistant", "tool"],
+        json!({ "log": kinds(&folded.items) }),
+    );
+
+    j.step("a turn that dies at a tool call, its text never closed, keeps the text and the call");
+    std::fs::write(
+        stub.join("control.json"),
+        json!({ "interleaved": true, "unclosed": true }).to_string(),
+    )
+    .expect("write the OpenCode stub's control");
+    run.act(|m, cx| {
+        m.send_message("E2E_UNCLOSED".into(), vec![], None, false, cx);
+    });
+    let (failed, _) = run.until(|items| replies_and_streaming(items).len() == 5);
+    let (rested, _) = run.wait(SETTLE, |d| at_rest(&d["session"]));
+    let (live, folded) = (run.items(), run.folded(&s12).items);
+    let last = &kinds(&live)[live.len().saturating_sub(5)..];
+    j.guard(
+        "the text and its call show in order ahead of the error, and the log folds to the same",
+        failed
+            && rested
+            && last == ["user", "thinking", "assistant", "tool", "assistant"]
+            && replies_and_streaming(&live)[3] == (half, false)
+            && without_ids_and_origin(json!(live)) == without_ids_and_origin(json!(folded)),
+        json!({ "live": kinds(&live), "log": kinds(&folded), "replies": replies_and_streaming(&live) }),
     );
 
     j.step("shutdown");
