@@ -586,16 +586,40 @@ fn gpui_antigravity() {
     let reads_as_sent = has_row(&d_after_stop, "user", "stays in the chat")
         && queued(&d_after_stop).is_empty()
         && d_after_stop["session"]["composer"]["text"] == json!("");
-    shell.fill("composer:input", "next after stop");
+    let launches = agy_stub::launches(&sandbox).len();
+    shell.fill("composer:input", "E2E_COMMAND_RUNNING after stop");
     shell.key("enter");
-    let (next_ran, _) = shell.wait(SETTLE, |d| {
-        has_row(d, "assistant", "echo: next after stop")
-            && d["session"]["streaming"] == json!(false)
+    let (next_started, _) =
+        shell.wait(SETTLE, |d| painted(d, "composer:stop") && sent().len() == 3);
+    let escalation = hyprlayer_desktop::features::session::store::STOP_ESCALATION;
+    std::thread::sleep(escalation + Duration::from_secs(1));
+    shell.next_frames(2);
+    let next_left_alone = shell.dump()["session"]["streaming"] == json!(true)
+        && agy_stub::launches(&sandbox).len() == launches;
+    agy_stub::release_command(&sandbox);
+    let (next_answered, _) = shell.wait(SETTLE, |d| {
+        has_row(
+            d,
+            "assistant",
+            "command done, answering: E2E_COMMAND_RUNNING after stop",
+        ) && d["session"]["streaming"] == json!(false)
     });
     j.guard(
-        "A message sent mid-turn stays in the chat as sent after Stop, and the next message is answered",
-        second_running && sent_row && stopped && reads_as_sent && next_ran && sent().len() == 3,
-        json!({ "readsAsSent": reads_as_sent, "nextRan": next_ran, "sent": sent() }),
+        "A message sent mid-turn stays in the chat as sent after Stop, and the next message runs past Stop's check",
+        second_running
+            && sent_row
+            && stopped
+            && reads_as_sent
+            && next_started
+            && next_left_alone
+            && next_answered
+            && sent().len() == 3,
+        json!({
+            "readsAsSent": reads_as_sent,
+            "nextLeftAlone": next_left_alone,
+            "nextAnswered": next_answered,
+            "sent": sent(),
+        }),
     );
 
     j.step("Antigravity transcript hides rewind and slash autocomplete omits /rewind");

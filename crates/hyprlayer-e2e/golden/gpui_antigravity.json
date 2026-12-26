@@ -160,15 +160,16 @@
       "guards": [
         {
           "evidence": {
-            "nextRan": true,
+            "nextAnswered": true,
+            "nextLeftAlone": true,
             "readsAsSent": true,
             "sent": [
               "E2E_COMMAND_RUNNING again",
               "stays in the chat",
-              "next after stop"
+              "E2E_COMMAND_RUNNING after stop"
             ]
           },
-          "guard": "A message sent mid-turn stays in the chat as sent after Stop, and the next message is answered",
+          "guard": "A message sent mid-turn stays in the chat as sent after Stop, and the next message runs past Stop's check",
           "ok": true
         }
       ],

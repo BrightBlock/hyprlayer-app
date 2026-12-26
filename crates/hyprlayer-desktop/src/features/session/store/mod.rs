@@ -234,6 +234,7 @@ pub struct SessionEntry {
     pub draft: bool,
     /// Set by Stop until the user sends again: what comes back meanwhile is theirs to edit.
     pub stopped: bool,
+    pub stop_unsettled: bool,
     pub pull: Pull,
     /// TS's `reloads`: a whole re-read after a rewind is running.
     pub reloading: bool,

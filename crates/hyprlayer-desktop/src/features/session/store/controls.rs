@@ -187,6 +187,7 @@ pub fn withdrawn(entry: &mut SessionEntry, taken: &[String], ctx: &Ctx) -> Vec<E
 }
 
 fn stop_interrupt(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
+    entry.stop_unsettled = true;
     let mut declines = Vec::new();
     if is_busy(&entry.view) && !is_working(&entry.view) {
         let question = entry
@@ -218,7 +219,7 @@ fn stop_interrupt(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
 
 /// `STOP_ESCALATION` after Stop's interrupt.
 pub fn stop_check(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
-    if !is_working(&entry.view) {
+    if !entry.stop_unsettled || !is_working(&entry.view) {
         return Vec::new();
     }
     log::info!("{} did not stop after an interrupt; killing it", entry.id);
