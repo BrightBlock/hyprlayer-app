@@ -18,6 +18,15 @@
       "guards": [
         {
           "evidence": {
+            "contextTokens": [
+              23630
+            ]
+          },
+          "guard": "a codex chat's context counts the last call's reply as well as its input",
+          "ok": true
+        },
+        {
+          "evidence": {
             "approvalPolicy": "never",
             "home": [
               {
