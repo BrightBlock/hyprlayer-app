@@ -112,6 +112,21 @@
       "guards": [
         {
           "evidence": {
+            "antigravityAfterClearMode": "plan",
+            "antigravityStatusPlan": true,
+            "claudeAfterClearMode": "acceptEdits",
+            "claudeStatusAcceptEdits": true
+          },
+          "guard": "Clear preserves mid-chat permission mode picks on relaunch for Antigravity and Claude",
+          "ok": true
+        }
+      ],
+      "step": "Clear keeps mid-chat permission mode picks for Antigravity and Claude"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "afterHarness": "antigravity",
             "afterUnit": "tokens",
             "beforeUnit": "usd",

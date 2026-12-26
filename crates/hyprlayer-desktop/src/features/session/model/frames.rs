@@ -309,8 +309,13 @@ impl SessionModel {
                 if let Some(entry) = self.entry.as_mut()
                     && entry.permission_mode == Some(mode)
                 {
-                    entry.permission_mode = entry.confirmed_permission_mode;
+                    let confirmed = entry.confirmed_permission_mode;
+                    entry.permission_mode = confirmed;
                     self.structural_rev += 1;
+                    cx.emit(SessionNotice::PermissionModeRolledBack {
+                        rejected: mode,
+                        confirmed,
+                    });
                     cx.notify();
                 }
             }

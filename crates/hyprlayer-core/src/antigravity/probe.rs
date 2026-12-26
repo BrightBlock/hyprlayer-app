@@ -57,6 +57,7 @@ pub async fn probe(bin: &Path, path_env: &OsString) -> Result<AntigravityProbe> 
     let status_cmd = Exec::new(bin)
         .arg("login")
         .arg("--status")
+        .stdin(Vec::new())
         .env("PATH", path_env)
         .timeout(PROBE_TIMEOUT);
     let (models_res, status_res) =

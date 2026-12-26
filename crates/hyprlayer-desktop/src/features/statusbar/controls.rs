@@ -607,11 +607,7 @@ impl Resolved {
                         action: "Restart",
                     }),
                     picks: Picks {
-                        permission: if started {
-                            picks.permission
-                        } else {
-                            Some(mode)
-                        },
+                        permission: Some(mode),
                         ..picks.clone()
                     },
                     // A session that isn't live takes the mode to its next launch.

@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use hyprlayer_core::{Harness, PermissionMode};
 use hyprlayer_desktop::features::settings::{HarnessTab, Section};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{Shell, painted};
@@ -50,7 +51,7 @@ fn gpui_antigravity() {
     let io = Io::start();
     let sandbox = Sandbox::new();
     agy_stub::stage(&sandbox, env!("CARGO_BIN_EXE_agy_stub"));
-    sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+    let claude = sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
     let mut j = Journey::new("gpui_antigravity", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let server = io.handle().block_on(Server::start(&sandbox));
@@ -389,6 +390,153 @@ fn gpui_antigravity() {
             "confirmShown": confirm_shown,
             "relaunched": launches_after != launches_before,
             "liveState": state_line,
+        }),
+    );
+
+    j.step("Clear keeps mid-chat permission mode picks for Antigravity and Claude");
+    let agy_session_before = d_state["session"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let agy_clear_clicked = shell.click("composer:clear");
+    let (agy_confirm_shown, _) = shell.wait(PAINT, |d| painted(d, "clear-context-confirm"));
+    let agy_confirmed = !agy_confirm_shown || shell.click("clear-context-confirm");
+    let (agy_unbound, _) = shell.wait(SETTLE, |d| {
+        d["session"].is_null()
+            && painted(d, "composer:input")
+            && controls(d)["permission"]["mode"] == json!("plan")
+    });
+    shell.fill("composer:input", "after clear agy");
+    shell.click("composer:send");
+    let (agy_restarted, d_agy_restarted) = shell.wait(SETTLE, |d| {
+        d["session"]["link"] == json!("attached")
+            && d["session"]["id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty() && id != agy_session_before)
+            && d["session"]["rows"].as_array().is_some_and(|rows| {
+                rows.iter().any(|r| {
+                    r["kind"] == "assistant"
+                        && r["text"]
+                            .as_str()
+                            .is_some_and(|t| t.contains("echo: after clear agy"))
+                })
+            })
+    });
+    let agy_session_after = d_agy_restarted["session"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let agy_after_mode = io
+        .handle()
+        .block_on(client.list_sessions(ws.clone()))
+        .ok()
+        .and_then(|rows| {
+            rows.into_iter()
+                .find(|r| r.id == agy_session_after && r.harness == Harness::Antigravity)
+        })
+        .and_then(|r| r.requested_permission_mode);
+    let agy_status_plan = controls(&d_agy_restarted)["permission"]["mode"] == json!("plan");
+
+    sandbox.restage_script(&claude, hyprlayer_e2e::claude_stubs::PLAN_MODE);
+    let pane = d_agy_restarted["shell"]["tabs"]["focused"]
+        .as_u64()
+        .unwrap_or(1);
+    let claude_tab_opened = shell.click(&format!("tab-new:{pane}"))
+        && shell
+            .wait(SETTLE, |d| {
+                d["session"].is_null()
+                    && painted(d, "composer:input")
+                    && controls(d)["harness"] == json!("claude")
+            })
+            .0;
+    shell.fill("composer:input", "hello claude");
+    shell.click("composer:send");
+    let (claude_started, d_claude_started) = shell.wait(SETTLE, |d| {
+        d["session"]["link"] == json!("attached")
+            && controls(d)["harness"] == json!("claude")
+            && d["session"]["rows"].as_array().is_some_and(|rows| {
+                rows.iter().any(|r| {
+                    r["kind"] == "assistant"
+                        && r["text"]
+                            .as_str()
+                            .is_some_and(|t| t.contains("E2E_REPLY_1"))
+                })
+            })
+    });
+    let claude_session_before = d_claude_started["session"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    shell.click("status:permission");
+    let (claude_perm_menu, _) = shell.wait(PAINT, |d| painted(d, "status:permission:acceptEdits"));
+    shell.click("status:permission:acceptEdits");
+    let (claude_accept_edits, _) = shell.wait(SETTLE, |d| {
+        controls(d)["permission"]["mode"] == json!("acceptEdits")
+    });
+
+    let claude_clear_clicked = shell.click("composer:clear");
+    let (claude_confirm_shown, _) = shell.wait(PAINT, |d| painted(d, "clear-context-confirm"));
+    let claude_confirmed = !claude_confirm_shown || shell.click("clear-context-confirm");
+    let (claude_unbound, _) = shell.wait(SETTLE, |d| {
+        d["session"].is_null()
+            && painted(d, "composer:input")
+            && controls(d)["permission"]["mode"] == json!("acceptEdits")
+    });
+    shell.fill("composer:input", "after clear claude");
+    shell.click("composer:send");
+    let (claude_restarted, d_claude_restarted) = shell.wait(SETTLE, |d| {
+        d["session"]["link"] == json!("attached")
+            && d["session"]["id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty() && id != claude_session_before)
+            && d["session"]["rows"].as_array().is_some_and(|rows| {
+                rows.iter().any(|r| {
+                    r["kind"] == "assistant"
+                        && r["text"]
+                            .as_str()
+                            .is_some_and(|t| t.contains("E2E_REPLY_1"))
+                })
+            })
+    });
+    let claude_session_after = d_claude_restarted["session"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let claude_after_mode = io
+        .handle()
+        .block_on(client.list_sessions(ws.clone()))
+        .ok()
+        .and_then(|rows| {
+            rows.into_iter()
+                .find(|r| r.id == claude_session_after && r.harness == Harness::Claude)
+        })
+        .and_then(|r| r.requested_permission_mode);
+    let claude_status_accept_edits =
+        controls(&d_claude_restarted)["permission"]["mode"] == json!("acceptEdits");
+    j.guard(
+        "Clear preserves mid-chat permission mode picks on relaunch for Antigravity and Claude",
+        agy_clear_clicked
+            && agy_confirmed
+            && agy_unbound
+            && agy_restarted
+            && agy_after_mode == Some(PermissionMode::Plan)
+            && agy_status_plan
+            && claude_tab_opened
+            && claude_started
+            && claude_perm_menu
+            && claude_accept_edits
+            && claude_clear_clicked
+            && claude_confirmed
+            && claude_unbound
+            && claude_restarted
+            && claude_after_mode == Some(PermissionMode::AcceptEdits)
+            && claude_status_accept_edits,
+        json!({
+            "antigravityAfterClearMode": agy_after_mode,
+            "antigravityStatusPlan": agy_status_plan,
+            "claudeAfterClearMode": claude_after_mode,
+            "claudeStatusAcceptEdits": claude_status_accept_edits,
         }),
     );
 

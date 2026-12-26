@@ -139,6 +139,10 @@ pub enum SessionNotice {
     Failed(UiError),
     /// An earlier session failure cleared once the session attached or started a turn.
     ErrorCleared,
+    PermissionModeRolledBack {
+        rejected: PermissionMode,
+        confirmed: Option<PermissionMode>,
+    },
 }
 
 impl EventEmitter<SessionNotice> for SessionModel {}
