@@ -1,7 +1,10 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Pixels, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
-    div,
+    canvas, div,
 };
 use gpui_component::TitleBar;
 use gpui_component::tooltip::Tooltip;
@@ -44,6 +47,12 @@ fn control(id: &'static str, t: Tokens) -> Stateful<Div> {
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 }
 
+#[derive(Clone, Default)]
+pub(super) struct TitleRoom {
+    actions_left: Rc<Cell<Pixels>>,
+    taken: Rc<Cell<Pixels>>,
+}
+
 impl Navigation {
     pub fn render_title_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> TitleBar {
         let t = tokens(cx);
@@ -79,17 +88,30 @@ impl Navigation {
         let t = tokens(cx);
         let path = self.route.project_path()?;
         let (name, picture) = self.sidebar.read(cx).title_project(path, 20.0, t, cx)?;
+        let room = self.title_room.clone();
+        let measure = canvas(
+            move |bar, _, cx| {
+                let taken = (bar.right() - room.actions_left.get()).max(gpui::px(0.0));
+                if room.taken.replace(taken) != taken {
+                    cx.refresh_windows();
+                }
+            },
+            |_, _, _, _| {},
+        );
         Some(
             div()
                 .absolute()
                 .inset_0()
                 .flex()
                 .items_center()
-                .justify_center()
+                .child(measure.absolute().inset_0())
+                .child(div().flex_1())
                 .child(tracked(
                     "titlebar-project",
                     div()
                         .relative()
+                        .min_w_0()
+                        .mx(zpx(8.0))
                         .max_w(zpx(400.0))
                         .flex()
                         .items_center()
@@ -105,6 +127,7 @@ impl Navigation {
                                 .child(name),
                         ),
                 ))
+                .child(div().flex_1().min_w(self.title_room.taken.get()))
                 .into_any_element(),
         )
     }
@@ -283,6 +306,7 @@ impl Navigation {
             .map(|(ahead, behind)| {
                 let tone = |n: u32, on| if n > 0 { on } else { t.ink_dim.opacity(0.6) };
                 div()
+                    .relative()
                     .flex()
                     .items_center()
                     .gap(zpx(8.0))
@@ -333,12 +357,19 @@ impl Navigation {
                         .child(icon(Key::Panels, Size::Md)),
                 )
             });
+        let left = self.title_room.actions_left.clone();
+        let measure = canvas(
+            move |actions, _, _| left.set(actions.left()),
+            |_, _, _, _| {},
+        );
         div()
+            .relative()
             .flex_none()
             .flex()
             .items_center()
             .gap(zpx(8.0))
-            .children(ahead_behind)
+            .child(measure.absolute().inset_0())
+            .children(ahead_behind.map(|counts| tracked("titlebar-ahead-behind", counts)))
             .children(self.settings_meta(cx))
             .child(self.open_in.clone())
             // "View on GitHub" and `LibrarySyncButton`, ahead of the gear as in `Root.tsx`.

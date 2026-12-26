@@ -221,6 +221,19 @@
       "guards": [
         {
           "evidence": {
+            "activity": "error",
+            "failures": 2
+          },
+          "guard": "the workstream reads as failed after the first failure and after the second",
+          "ok": true
+        }
+      ],
+      "step": "a Retry that fails again still shows the failure"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "tabs": [
               "terminal",
               "terminal"

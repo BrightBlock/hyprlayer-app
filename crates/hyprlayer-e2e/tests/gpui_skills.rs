@@ -21,6 +21,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 const SETTLE: Duration = Duration::from_secs(30);
+const LINE: f32 = 18.2;
+const STEP_PADDING: f32 = 16.0;
 const LINK_BASE: &str = "https://github.com/code/skill-src/tree/main/skills";
 const DEMO: &str = "---\nname: demo\ndescription: Demo skill.\nallowed-tools: Bash(git:*), Read\n---\n\nDemo body.\n";
 const DEMO_V2: &str = "---\nname: demo\ndescription: Demo skill.\nallowed-tools: Bash(git:*), Read\n---\n\nDemo body, version two.\n";
@@ -527,6 +529,107 @@ fn gpui_skills() {
             "escaped": escaped,
             "painted": shown,
             "restored": resolves(),
+        }),
+    );
+
+    j.step("a link broken while the page is away is named on its row until it is mended");
+    let flagged = ".claude/skills/demo";
+    let break_link = || {
+        unlink(&repo.join(flagged));
+        sandbox.git(
+            &repo,
+            &["-c", "core.symlinks=false", "checkout", "--", flagged],
+        );
+        sandbox.git(&repo, &["update-index", "--skip-worktree", "--", flagged]);
+    };
+    let mend_link = || {
+        sandbox.git(
+            &repo,
+            &["update-index", "--no-skip-worktree", "--", flagged],
+        );
+        io.handle()
+            .block_on(client.restore_skills(Some(project.clone()), SkillScope::Project))
+            .expect("restore_skills");
+    };
+    let leave = |shell: &mut Shell| {
+        shell.nav(|n, _, cx| {
+            n.open_settings(
+                hyprlayer_desktop::features::settings::Section::General,
+                None,
+                cx,
+            )
+        });
+        shell.wait(SETTLE, |d| !painted(d, "skill-library"));
+    };
+    break_link();
+    leave(&mut shell);
+    let back = project.clone();
+    shell.nav(move |n, _, cx| n.open_workshop(Section::Skills, Some(back), cx));
+    let broken = format!("skill-broken:{stub_row}");
+    let (offered, d) = shell.wait(SETTLE, |d| {
+        painted(d, "skills-restore") && painted(d, &broken)
+    });
+    let named = (d["painted"].as_array().into_iter().flatten())
+        .filter(|p| p.as_str().is_some_and(|p| p.starts_with("skill-broken:")))
+        .count();
+    j.guard(
+        "Restore is offered, and only the broken skill's row is badged",
+        offered && named == 1,
+        json!({ "badged": named }),
+    );
+    shell.click("skills-restore");
+    let (reported, d) = shell.wait(SETTLE, |d| painted(d, "skill-step:project:demo"));
+    let outcome = view(&d)["restore"]["reports"][0]["entries"][0]["outcome"].clone();
+    let lines = shell
+        .bounds_of("skill-step:project:demo")
+        .map(|b| (f32::from(b.size.height) - STEP_PADDING) / LINE);
+    j.guard(
+        "Restore shows the whole hint for why it was left",
+        reported && outcome == "skipped" && lines.is_some_and(|n| n > 2.9),
+        json!({ "outcome": outcome, "wraps": lines.is_some_and(|n| n > 2.9) }),
+    );
+    shell.click("skills-restore-done");
+    shell.wait(SETTLE, |d| !painted(d, "skills-restore-dialog"));
+    shell.wait(Duration::from_millis(500), |_| false);
+    shell.set_active(false);
+    mend_link();
+    shell.set_active(true);
+    let (healed, _) = shell.wait(SETTLE, |d| {
+        !painted(d, "skills-restore") && !painted(d, &broken)
+    });
+    j.guard(
+        "a link mended outside the app clears both once the window is back",
+        healed && resolves(),
+        json!({ "healed": healed }),
+    );
+
+    j.step("off the Workshop a window focus hashes no skills, and going back reads them again");
+    let reads = |d: &Value| d["shell"]["workshop"]["lockReads"].as_u64();
+    shell.wait(Duration::from_millis(500), |_| false);
+    leave(&mut shell);
+    let before = reads(&shell.dump());
+    for _ in 0..2 {
+        shell.set_active(false);
+        shell.set_active(true);
+        shell.wait(Duration::from_millis(500), |_| false);
+    }
+    let after = reads(&shell.dump());
+    break_link();
+    shell.nav(|n, _, cx| n.go_back(cx));
+    let (fresh, _) = shell.wait(SETTLE, |d| painted(d, &broken));
+    leave(&mut shell);
+    mend_link();
+    shell.nav(|n, _, cx| n.go_back(cx));
+    let (unfocused, _) = shell.wait(SETTLE, |d| {
+        painted(d, "skill-library") && !painted(d, &broken)
+    });
+    j.guard(
+        "the locks are read when the page is shown, not while it is away",
+        before.is_some() && before == after && fresh && unfocused,
+        json!({
+            "readWhileAway": after.zip(before).map(|(a, b)| a - b),
+            "freshOnBack": fresh,
+            "freshWithNoFocusChange": unfocused,
         }),
     );
 

@@ -581,48 +581,63 @@ impl Transcript {
                     &format!("{label} couldn't sign in"),
                     cx,
                 ))
-                .child(self.auth_actions(id, cx)),
+                .child(self.auth_actions(id, false, cx)),
         )
         .into_any_element()
     }
 
     /// `AuthActions`.
-    pub(super) fn auth_actions(&self, id: &str, cx: &mut Context<Self>) -> gpui::Div {
+    pub(super) fn auth_actions(
+        &self,
+        id: &str,
+        retry_first: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let retry = format!("auth:{id}:retry");
         let settings = format!("auth:{id}:settings");
         let model = self.model.clone();
         let harness = model.read(cx).entry().and_then(|e| e.harness);
         let retrying = self.retrying(cx);
+        let (settings_look, retry_look) = match retry_first {
+            true => (Look::Ghost, Look::Primary),
+            false => (Look::Primary, Look::Ghost),
+        };
+        let settings = tracked(
+            settings.clone(),
+            web_button_state(
+                settings,
+                format!("Open {} settings", harness_label(harness)),
+                settings_look,
+                Scale::Md,
+                false,
+                retrying,
+                cx,
+            )
+            .when(!retrying, |el| {
+                el.on_click(
+                    cx.listener(move |_, _, _, cx| cx.emit(TranscriptEvent::OpenSettings(harness))),
+                )
+            }),
+        );
+        let retry = tracked(
+            retry.clone(),
+            web_button_state(retry, "Retry", retry_look, Scale::Md, retrying, false, cx)
+                .when(!retrying, |el| {
+                    el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.retry_auth(cx)))
+                }),
+        );
+        let [first, second] = match retry_first {
+            true => [retry, settings],
+            false => [settings, retry],
+        };
         div()
             .relative()
             .mt(zpx(10.))
             .flex()
             .flex_wrap()
             .gap(zpx(8.))
-            .child(tracked(
-                settings.clone(),
-                web_button_state(
-                    settings,
-                    format!("Open {} settings", harness_label(harness)),
-                    Look::Primary,
-                    Scale::Md,
-                    false,
-                    retrying,
-                    cx,
-                )
-                .when(!retrying, |el| {
-                    el.on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(TranscriptEvent::OpenSettings(harness))
-                    }))
-                }),
-            ))
-            .child(tracked(
-                retry.clone(),
-                web_button_state(retry, "Retry", Look::Ghost, Scale::Md, retrying, false, cx)
-                    .when(!retrying, |el| {
-                        el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.retry_auth(cx)))
-                    }),
-            ))
+            .child(first)
+            .child(second)
     }
 
     /// `ProtocolErrorBlock`.

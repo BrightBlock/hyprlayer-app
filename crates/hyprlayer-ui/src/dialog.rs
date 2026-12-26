@@ -52,6 +52,7 @@ pub fn open(
     build: impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
 ) -> DialogId {
     crate::popover::note_dialog_opened(cx);
+    crate::popover::focus_under_popup(window, cx);
     window.open_dialog(cx, build)
 }
 

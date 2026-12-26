@@ -129,6 +129,7 @@ pub enum Body {
         remedy: Option<String>,
         stderr: Option<String>,
         auth_prompt: bool,
+        cut_off: bool,
     },
     Interrupted,
 }
@@ -991,6 +992,7 @@ impl<'a> Fold<'a> {
                     stderr: (bad && remedy.is_none() && !stderr_tail.is_empty())
                         .then(|| stderr_tail.clone()),
                     auth_prompt: self.ctx.auth_open == Some(item.id.as_str()),
+                    cut_off: stderr_tail.starts_with(CUT_OFF_START),
                     remedy,
                 }
             }
@@ -1019,6 +1021,8 @@ pub fn exit_label(outcome: ExitOutcome) -> &'static str {
         ExitOutcome::SpawnFailed => "Failed to start session",
     }
 }
+
+const CUT_OFF_START: &str = "The server stopped before the agent reported";
 
 pub fn is_auth_exit(stderr: &str) -> bool {
     static AUTH: LazyLock<Regex> = LazyLock::new(|| {

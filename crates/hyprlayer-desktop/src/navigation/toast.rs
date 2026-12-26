@@ -150,7 +150,13 @@ impl Tone {
     }
 }
 
-pub type Run = Rc<dyn Fn(&mut Window, &mut App) -> Task<()>>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum After {
+    Keep,
+    Close,
+}
+
+pub type Run = Rc<dyn Fn(&mut Window, &mut App) -> Task<After>>;
 pub type Dismissed = Rc<dyn Fn(&mut App)>;
 
 #[derive(Clone)]
@@ -200,7 +206,7 @@ impl Toast {
     ) -> Self {
         self.awaited_action(label, move |window, cx| {
             run(window, cx);
-            Task::ready(())
+            Task::ready(After::Keep)
         })
     }
 
@@ -208,7 +214,7 @@ impl Toast {
     pub fn awaited_action(
         self,
         label: impl Into<SharedString>,
-        run: impl Fn(&mut Window, &mut App) -> Task<()> + 'static,
+        run: impl Fn(&mut Window, &mut App) -> Task<After> + 'static,
     ) -> Self {
         Self {
             action: Some(ToastAction {
@@ -218,6 +224,15 @@ impl Toast {
             }),
             ..self
         }
+    }
+
+    pub fn retry(self, worked: impl Fn(&mut Window, &mut App) -> bool + 'static) -> Self {
+        self.awaited_action("Try again", move |window, cx| {
+            Task::ready(match worked(window, cx) {
+                true => After::Close,
+                false => After::Keep,
+            })
+        })
     }
 
     pub fn busy_label(self, label: impl Into<SharedString>) -> Self {
@@ -335,16 +350,19 @@ impl Navigation {
     }
 
     /// A toast that replaced the acting one keeps its own state.
-    fn end_toast_action(&mut self, run: &Run, cx: &mut Context<Self>) {
-        if let Some(shown) = self.toast.as_mut().filter(|s| {
-            s.toast
-                .action
-                .as_ref()
-                .is_some_and(|a| Rc::ptr_eq(&a.run, run))
-        }) {
-            shown.acting = false;
-            cx.notify();
+    fn end_toast_action(&mut self, run: &Run, after: After, cx: &mut Context<Self>) {
+        let Some(shown) = self.toast.as_mut() else {
+            return;
+        };
+        let action = shown.toast.action.as_ref();
+        if !action.is_some_and(|a| Rc::ptr_eq(&a.run, run)) {
+            return;
         }
+        match after {
+            After::Keep => shown.acting = false,
+            After::Close => self.toast = None,
+        }
+        cx.notify();
     }
 
     /// `useToast.hide`: the × and the timeout.
@@ -383,8 +401,8 @@ impl Navigation {
                 let task = run(window, cx);
                 let nav = nav.clone();
                 cx.spawn(async move |cx| {
-                    task.await;
-                    let _ = nav.update(cx, |n, cx| n.end_toast_action(&run, cx));
+                    let after = task.await;
+                    let _ = nav.update(cx, |n, cx| n.end_toast_action(&run, after, cx));
                 })
                 .detach();
             };

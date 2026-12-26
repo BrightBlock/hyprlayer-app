@@ -340,6 +340,8 @@ impl DiffTab {
     }
 }
 
+const PATH_BASIS: f32 = 120.0;
+
 impl Render for DiffTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
@@ -377,23 +379,30 @@ impl Render for DiffTab {
             )
         });
         let header = div()
-            .h(zpx(36.0))
+            .min_h(zpx(36.0))
             .flex_none()
             .px(zpx(16.0))
+            .py(zpx(4.0))
             .flex()
+            .flex_wrap()
             .items_center()
-            .gap(zpx(8.0))
+            .gap_x(zpx(8.0))
+            .gap_y(zpx(4.0))
             .border_b_1()
             .border_color(t.edge)
-            .child(
+            .child(tracked(
+                "diff-path",
                 div()
-                    .flex_1()
+                    .relative()
+                    .flex_grow(1.0)
+                    .flex_shrink(1.0)
+                    .flex_basis(zpx(PATH_BASIS))
                     .min_w_0()
                     .truncate()
                     .typed(Type::Meta)
                     .text_color(t.ink_dim)
                     .child(self.heading().unwrap_or_default()),
-            )
+            ))
             .children(self.key.as_ref().map(|k| {
                 div()
                     .px(zpx(6.0))

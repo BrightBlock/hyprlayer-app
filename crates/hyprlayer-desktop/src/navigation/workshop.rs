@@ -34,8 +34,11 @@ impl Navigation {
     }
 
     pub(super) fn workshop_page(&mut self, cx: &mut Context<Self>) -> Entity<WorkshopPage> {
+        let visible = self.route == Route::Workshop;
         self.workshop
-            .get_or_insert_with(|| cx.new(|cx| WorkshopPage::new(self.services.clone(), cx)))
+            .get_or_insert_with(|| {
+                cx.new(|cx| WorkshopPage::new(self.services.clone(), visible, cx))
+            })
             .clone()
     }
 

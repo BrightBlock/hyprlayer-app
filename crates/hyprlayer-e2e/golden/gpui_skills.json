@@ -201,6 +201,47 @@
       "guards": [
         {
           "evidence": {
+            "badged": 1
+          },
+          "guard": "Restore is offered, and only the broken skill's row is badged",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "outcome": "skipped",
+            "wraps": true
+          },
+          "guard": "Restore shows the whole hint for why it was left",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "healed": true
+          },
+          "guard": "a link mended outside the app clears both once the window is back",
+          "ok": true
+        }
+      ],
+      "step": "a link broken while the page is away is named on its row until it is mended"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "freshOnBack": true,
+            "freshWithNoFocusChange": true,
+            "readWhileAway": 0
+          },
+          "guard": "the locks are read when the page is shown, not while it is away",
+          "ok": true
+        }
+      ],
+      "step": "off the Workshop a window focus hashes no skills, and going back reads them again"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "moved": true,
             "outdated": [
               "project:demo",

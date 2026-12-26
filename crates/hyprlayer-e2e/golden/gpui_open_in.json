@@ -61,6 +61,45 @@
       "guards": [
         {
           "evidence": {
+            "afterFailedRetry": "Couldn't open it in Zed",
+            "afterRetry": null,
+            "message": "Couldn't open it in Zed"
+          },
+          "guard": "the message stays while the retry fails and goes once it works",
+          "ok": true
+        }
+      ],
+      "step": "a failed open offers Try again, and the retry that works closes the message"
+    },
+    {
+      "guards": [
+        {
+          "evidence": [
+            {
+              "app": "$ZED",
+              "closed": true,
+              "opens": 1,
+              "page": "home",
+              "path": "$SANDBOX/home/code/demo"
+            },
+            {
+              "app": "$ZED",
+              "closed": true,
+              "opens": 1,
+              "page": "board",
+              "path": "$SANDBOX/home/code/demo"
+            }
+          ],
+          "guard": "each retry opens the first project's folder in Zed, and only then closes the message",
+          "ok": true
+        }
+      ],
+      "step": "Try again opens the failed folder in the chosen app from Home and from another project"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "detected": 0
           },
           "guard": "starting with no saved browser runs no browser detection before Settings opens",
