@@ -285,6 +285,9 @@ impl Session {
         if self.tripped {
             return self.result("error_max_budget_usd", true, 1, TRIP);
         }
+        if self.ctl("lifecycle") {
+            lifecycle(line, "started");
+        }
         if self.ctl("hold") {
             await_release(&self.base);
         }

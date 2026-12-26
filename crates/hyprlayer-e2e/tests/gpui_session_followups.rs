@@ -350,6 +350,7 @@ fn gpui_session_followups() {
 
     j.step("a send queued behind a held turn, and a draft typed just before quitting, survive a relaunch");
     goal_stub::control(&sandbox, "hold", "3");
+    goal_stub::control(&sandbox, "lifecycle", "");
     shell.key("enter");
     let (holding, _) = shell.wait(START, |d| {
         users(d) == 3 && d["session"]["streaming"] == true
@@ -412,6 +413,7 @@ fn gpui_session_followups() {
         flushed && lines == ["E2E_ONE", "E2E_TWO", "E2E_TWO more", "E2E_QUEUED"] && cleared,
         json!({ "flushed": flushed, "users": users(&d), "lines": lines, "cleared": cleared }),
     );
+    goal_stub::clear(&sandbox, "lifecycle");
 
     j.step("the tasks panel shows the tracked tasks, and session.togglePlan folds and unfolds it");
     let expected = [

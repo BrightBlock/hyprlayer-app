@@ -5,7 +5,7 @@ Every capture here gets [the visual checklist](README.md#visual-checklist).
 **Stub controls.** These are files in `<gc>` ([board-lead.md](board-lead.md)). `<gc>/<sid>/<name>` limits one to a session. An empty file applies to every turn; a number, to that turn only. Remove each after its step. <!-- src: crates/hyprlayer-e2e/src/bin/goal_claude.rs:169 -->
 - **Asks.** `ask` is a Bash permission request plus an Edit and a Task tool call. `ask-question` asks "Ship it?" with Yes and No; a `questions` file replaces it.
 - **Failures.** `crash`, `crash-once`, `crash-after`, `fail-turn`.
-- **Holds.** `slow` waits for an interrupt, and `deaf` makes it ignore one. `hold` waits until a `release` file exists.
+- **Holds.** `slow` waits for an interrupt, and `deaf` makes it ignore one. `hold` waits until a `release` file exists; with `lifecycle` too, a message sent meanwhile stays "Queued" until the stub reads it, as with a real claude.
 - **Queueing.** `queue`, `queue-drop`.
 - **Telemetry.** `usage` (`<tokens> <window>`), `models` (a JSON array), `cost`.
 - **`script`.** Raw stream-json lines emitted before the reply, with `{sid}` substituted. The stub never emits TodoWrite, TaskCreate or ExitPlanMode by itself, so use `script` for those:
