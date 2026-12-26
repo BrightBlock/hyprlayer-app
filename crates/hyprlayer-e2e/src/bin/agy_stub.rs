@@ -2,7 +2,8 @@ use std::fs::{self, OpenOptions};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -125,8 +126,12 @@ fn run_acp(args: &[String]) {
     });
 
     let mut state = AcpState::new(control, bypass, add_dirs);
-    while let Ok(msg) = rx.recv() {
-        state.handle_message(msg);
+    loop {
+        match rx.recv_timeout(Duration::from_millis(25)) {
+            Ok(msg) => state.handle_message(msg),
+            Err(RecvTimeoutError::Timeout) => state.finish_released_command(),
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
     }
 }
 
@@ -226,6 +231,11 @@ enum ActiveTurn {
     SteerHold {
         prompt_rpc_id: Value,
         first_text: String,
+    },
+    CommandRunning {
+        prompt_rpc_id: Value,
+        call_id: String,
+        prompt_text: String,
     },
     WaitingPermission {
         prompt_rpc_id: Value,
@@ -572,6 +582,19 @@ impl AcpState {
                     }),
                 );
             }
+            Some(ActiveTurn::CommandRunning {
+                prompt_rpc_id,
+                call_id,
+                prompt_text,
+            }) => {
+                reply_ok(&prompt_rpc_id, json!({ "stopReason": "end_turn" }));
+                self.turns.push((prompt_text, String::new()));
+                self.active_turn = Some(ActiveTurn::CommandRunning {
+                    prompt_rpc_id: id,
+                    call_id,
+                    prompt_text: text,
+                });
+            }
             Some(
                 waiting @ (ActiveTurn::WaitingPermission { .. }
                 | ActiveTurn::WaitingQuestion { .. }),
@@ -657,6 +680,22 @@ impl AcpState {
             self.active_turn = Some(ActiveTurn::SteerHold {
                 prompt_rpc_id: id,
                 first_text: text,
+            });
+            return;
+        }
+        if text.contains("E2E_COMMAND_RUNNING") || text == "/compact" {
+            let call_id = self.alloc_call_id("call");
+            self.emit_update(json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": call_id,
+                "name": "run_command",
+                "status": "in_progress",
+                "rawInput": { "CommandLine": "sleep 30 && echo slept" },
+            }));
+            self.active_turn = Some(ActiveTurn::CommandRunning {
+                prompt_rpc_id: id,
+                call_id,
+                prompt_text: text,
             });
             return;
         }
@@ -1002,6 +1041,31 @@ impl AcpState {
         });
     }
 
+    fn finish_released_command(&mut self) {
+        if !matches!(self.active_turn, Some(ActiveTurn::CommandRunning { .. }))
+            || fs::remove_file(self.control.join("release-command")).is_err()
+        {
+            return;
+        }
+        if let Some(ActiveTurn::CommandRunning {
+            prompt_rpc_id,
+            call_id,
+            prompt_text,
+        }) = self.active_turn.take()
+        {
+            self.emit_update(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": call_id,
+                "status": "completed",
+                "rawOutput": { "output": "slept", "exit_code": 0 },
+            }));
+            let reply = format!("command done, answering: {prompt_text}");
+            let msg_id = self.alloc_msg_id();
+            self.emit_message_chunk(&msg_id, &reply);
+            self.finish_simple_turn(&prompt_rpc_id, prompt_text, reply, 120, 20);
+        }
+    }
+
     fn handle_cancel(&mut self) {
         match self.active_turn.take() {
             Some(ActiveTurn::SteerHold { prompt_rpc_id, .. }) => {
@@ -1013,7 +1077,12 @@ impl AcpState {
                     }),
                 );
             }
-            Some(ActiveTurn::WaitingPermission {
+            Some(ActiveTurn::CommandRunning {
+                prompt_rpc_id,
+                call_id,
+                ..
+            })
+            | Some(ActiveTurn::WaitingPermission {
                 prompt_rpc_id,
                 call_id,
                 ..

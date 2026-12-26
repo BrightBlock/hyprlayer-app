@@ -108,6 +108,76 @@
       "guards": [
         {
           "evidence": {
+            "compactAlone": true,
+            "log": [
+              {
+                "user": "E2E_COMMAND_RUNNING"
+              },
+              {
+                "user": "mention limes"
+              },
+              {
+                "commandFailed": false
+              },
+              {
+                "turnDone": "completed"
+              },
+              {
+                "user": "/compact"
+              },
+              {
+                "commandFailed": false
+              },
+              {
+                "turnDone": "completed"
+              },
+              {
+                "user": "after compact"
+              },
+              {
+                "turnDone": "completed"
+              }
+            ],
+            "sent": [
+              "E2E_COMMAND_RUNNING",
+              "mention limes",
+              "/compact",
+              "after compact"
+            ],
+            "sentMidTurn": [
+              "E2E_COMMAND_RUNNING",
+              "mention limes"
+            ],
+            "stillRunning": true
+          },
+          "guard": "Enter reaches agy once while its command runs on, and /compact runs alone in its own turn after it",
+          "ok": true
+        }
+      ],
+      "step": "Enter joins the running turn beside its command, and a slash command waits for the end"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "nextRan": true,
+            "readsAsSent": true,
+            "sent": [
+              "E2E_COMMAND_RUNNING again",
+              "stays in the chat",
+              "next after stop"
+            ]
+          },
+          "guard": "A message sent mid-turn stays in the chat as sent after Stop, and the next message is answered",
+          "ok": true
+        }
+      ],
+      "step": "Stop after Enter leaves the message sent, and the next one runs"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "builtinsPresent": true,
             "copyPainted": true,
             "hasRewindCommand": false,

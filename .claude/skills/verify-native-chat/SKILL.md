@@ -264,10 +264,18 @@ driver holds the message:
 - `send_waiting_now` (Cmd+Enter with an empty box): the same for a person's
   messages the driver still holds; `Ok` with nothing to do when none is.
 
-Antigravity does not follow these yet (`reads_at_next_step` in store/delivery.rs):
-Enter waits on the desktop for the turn's end, one turn each, and Cmd+Enter joins
-the running turn. `AgyDriver`'s `send_next_step` and `send_now` are both
-`send_user_turn`, and its `send_waiting_now` does nothing.
+Antigravity has Enter but no send now, since its `session/cancel` kills running
+commands, background ones too (agy 1.6.4). Its Cmd+Enter does what Enter does
+(`can_cut_to_send` in store/delivery.rs), and `send_waiting_now` does nothing. Its
+differences:
+
+- agy takes a prompt in as it arrives, so the echo comes at once, and the message
+  stays in the chat when Esc follows. Don't send it again: agy keeps it. In the run
+  measured it answered once the command passed the 10 s wait the model gave it, and
+  the command's result still reached the model.
+- The desktop holds a message that starts with `/` for the turn's end, and every
+  later one behind it, and sends nothing into a turn a built-in (`/compact`,
+  `/usage`) opened: nobody has checked that agy runs a command sent mid-turn.
 
 All four keep these rules:
 

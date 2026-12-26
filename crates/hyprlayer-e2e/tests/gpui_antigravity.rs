@@ -41,6 +41,23 @@ fn menu_rows(d: &Value) -> Vec<String> {
         .collect()
 }
 
+fn queued(d: &Value) -> Vec<(String, bool)> {
+    d["session"]["queued"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| (text(m, "/text"), m["clientMessageId"].is_string()))
+        .collect()
+}
+
+fn has_row(d: &Value, kind: &str, wanted: &str) -> bool {
+    d["session"]["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|r| r["kind"] == kind && r["text"] == json!(wanted))
+}
+
 fn settings_idle(d: &Value) -> bool {
     d["shell"]["settings"]["store"]["pending"] == json!(0)
         && d["shell"]["settings"]["store"]["sending"] == json!(false)
@@ -356,10 +373,15 @@ fn gpui_antigravity() {
             && d["session"]["streaming"] == json!(false)
             && !painted(d, "composer:stop")
             && d["session"]["queued"].as_array().is_some_and(Vec::is_empty)
-            && d["session"]["rows"]
+            && d["session"]["kinds"]
                 .as_array()
-                .is_some_and(|rows| rows.iter().any(|r| r["kind"] == "interrupted"))
+                .is_some_and(|kinds| kinds.contains(&json!("interrupted")))
     });
+    let own_stop_quiet = !d_stopped["session"]["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|r| r["kind"] == "interrupted");
     let returned_to_composer = d_stopped["session"]["returned"]
         .as_array()
         .is_some_and(|rows| rows.iter().any(|r| r["text"] == json!("queued behind ask")))
@@ -420,6 +442,7 @@ fn gpui_antigravity() {
             && steer_queued
             && stop_clicked
             && stop_settled
+            && own_stop_quiet
             && stop_ask_withdrawn
             && stop_cancelled_turn
             && stop_queued_declined
@@ -436,6 +459,143 @@ fn gpui_antigravity() {
             "returnedToComposer": returned_to_composer,
             "queuedLeaked": stop_queued_leaked,
         }),
+    );
+
+    j.step(
+        "Enter joins the running turn beside its command, and a slash command waits for the end",
+    );
+    let before = agy_stub::prompts(&sandbox).len();
+    let sent = || agy_stub::prompts(&sandbox).split_off(before);
+    let log_before = io
+        .handle()
+        .block_on(client.get_session_log(stop_sid.clone()))
+        .expect("get_session_log before the command")
+        .len();
+    shell.fill("composer:input", "E2E_COMMAND_RUNNING");
+    shell.key("enter");
+    let (command_running, _) = shell.wait(SETTLE, |d| {
+        painted(d, "composer:stop") && sent() == ["E2E_COMMAND_RUNNING"]
+    });
+    shell.fill("composer:input", "mention limes");
+    shell.key("enter");
+    let (joined, d_joined) = shell.wait(PAINT, |d| {
+        sent().last().is_some_and(|t| t == "mention limes")
+            && has_row(d, "user", "mention limes")
+            && queued(d).is_empty()
+    });
+    let still_running = d_joined["session"]["streaming"] == json!(true);
+    shell.fill("composer:input", "/compact");
+    shell.click("composer:send");
+    shell.fill("composer:input", "after compact");
+    shell.key("enter");
+    shell.fill("composer:input", "");
+    shell.key(if hyprlayer_e2e::desktop::mac() {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    });
+    let waiting = [
+        ("/compact".to_string(), false),
+        ("after compact".to_string(), false),
+    ];
+    let (slash_waits, _) = shell.wait(PAINT, |d| queued(d) == waiting);
+    std::thread::sleep(Duration::from_millis(500));
+    shell.next_frames(2);
+    let d_waiting = shell.dump();
+    let sent_mid_turn = sent();
+    let slash_held = queued(&d_waiting) == waiting && sent_mid_turn.len() == 2;
+    agy_stub::release_command(&sandbox);
+    let (compacting, _) = shell.wait(SETTLE, |d| {
+        sent().last().is_some_and(|t| t == "/compact") && d["session"]["streaming"] == json!(true)
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    shell.next_frames(2);
+    let compact_alone = queued(&shell.dump()) == waiting[1..] && sent().len() == 3;
+    agy_stub::release_command(&sandbox);
+    let (drained, d_drained) = shell.wait(SETTLE, |d| {
+        has_row(d, "assistant", "echo: after compact")
+            && d["session"]["streaming"] == json!(false)
+            && queued(d).is_empty()
+    });
+    let answered = has_row(
+        &d_drained,
+        "assistant",
+        "command done, answering: mention limes",
+    );
+    let command_log: Vec<Value> = io
+        .handle()
+        .block_on(client.get_session_log(stop_sid.clone()))
+        .expect("get_session_log after the command")
+        .split_off(log_before)
+        .into_iter()
+        .filter_map(|row| match row.event {
+            hyprlayer_core::SessionEvent::UserMessage { text, .. } => Some(json!({ "user": text })),
+            hyprlayer_core::SessionEvent::ToolResult { is_error, .. } => {
+                Some(json!({ "commandFailed": is_error }))
+            }
+            hyprlayer_core::SessionEvent::TurnDone { turn_status, .. } => {
+                Some(json!({ "turnDone": turn_status }))
+            }
+            _ => None,
+        })
+        .collect();
+    j.guard(
+        "Enter reaches agy once while its command runs on, and /compact runs alone in its own turn after it",
+        command_running
+            && joined
+            && still_running
+            && slash_waits
+            && slash_held
+            && compacting
+            && compact_alone
+            && drained
+            && answered
+            && sent()
+                == [
+                    "E2E_COMMAND_RUNNING",
+                    "mention limes",
+                    "/compact",
+                    "after compact",
+                ],
+        json!({
+            "stillRunning": still_running,
+            "sentMidTurn": sent_mid_turn,
+            "compactAlone": compact_alone,
+            "sent": sent(),
+            "log": command_log,
+        }),
+    );
+
+    j.step("Stop after Enter leaves the message sent, and the next one runs");
+    let before = agy_stub::prompts(&sandbox).len();
+    let sent = || agy_stub::prompts(&sandbox).split_off(before);
+    shell.fill("composer:input", "E2E_COMMAND_RUNNING again");
+    shell.key("enter");
+    let (second_running, _) = shell.wait(SETTLE, |d| {
+        painted(d, "composer:stop") && sent() == ["E2E_COMMAND_RUNNING again"]
+    });
+    shell.fill("composer:input", "stays in the chat");
+    shell.key("enter");
+    let (sent_row, _) = shell.wait(PAINT, |d| {
+        has_row(d, "user", "stays in the chat") && queued(d).is_empty()
+    });
+    shell.click("composer:stop");
+    let (stopped, d_after_stop) = shell.wait(SETTLE, |d| {
+        d["session"]["streaming"] == json!(false) && !painted(d, "composer:stop")
+    });
+    let reads_as_sent = has_row(&d_after_stop, "user", "stays in the chat")
+        && queued(&d_after_stop).is_empty()
+        && d_after_stop["session"]["composer"]["text"] == json!("");
+    shell.fill("composer:input", "next after stop");
+    shell.key("enter");
+    let (next_ran, _) = shell.wait(SETTLE, |d| {
+        has_row(d, "assistant", "echo: next after stop")
+            && d["session"]["streaming"] == json!(false)
+    });
+    j.guard(
+        "A message sent mid-turn stays in the chat as sent after Stop, and the next message is answered",
+        second_running && sent_row && stopped && reads_as_sent && next_ran && sent().len() == 3,
+        json!({ "readsAsSent": reads_as_sent, "nextRan": next_ran, "sent": sent() }),
     );
 
     j.step("Antigravity transcript hides rewind and slash autocomplete omits /rewind");
