@@ -415,6 +415,18 @@
       "guards": [
         {
           "evidence": {
+            "line": "Wants claude.ai Atlassian Rovo - getJiraIssue (MCP) key: \"a\""
+          },
+          "guard": "the row names the permission still pending",
+          "ok": true
+        }
+      ],
+      "step": "with two permissions pending, its sidebar row moves on when another client answers the one it shows"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "card": {
               "activity": "review",
               "badge": {
