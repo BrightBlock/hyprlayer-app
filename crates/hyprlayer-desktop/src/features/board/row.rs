@@ -16,6 +16,7 @@ use crate::features::session::subagents::{Ask, pty_ask, state_ask};
 use crate::features::session::tools::explore_label;
 use crate::features::terminal::engine_label;
 use crate::format::{harness_brand, harness_short_name};
+use crate::status_controls::ContextUse;
 use hyprlayer_ui::brand::Brand;
 
 #[derive(Clone, Copy, Debug)]
@@ -217,28 +218,6 @@ fn agents_in(inputs: &Inputs<'_>, ws: &Ws<'_>) -> Vec<TableRow> {
         .collect()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ContextUse {
-    pub(super) tokens: u32,
-    pub(super) window: u32,
-    pub(super) percent: u32,
-}
-
-impl ContextUse {
-    /// The CLI's own percent when it gave one, else the share of the window, rounded.
-    fn new(tokens: u32, window: u32, reported: Option<u32>) -> Self {
-        let share = || {
-            let (tokens, window) = (u64::from(tokens), u64::from(window.max(1)));
-            ((tokens * 100 + window / 2) / window) as u32
-        };
-        Self {
-            tokens,
-            window,
-            percent: reported.unwrap_or_else(share),
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct RowAgent {
     /// What the agent named its work: its first prompt's title.
@@ -295,11 +274,8 @@ impl RowAgent {
                 activity: (agent.activity.clone()).filter(|_| agent.turn_started_at.is_some()),
                 turn_started_at: agent.turn_started_at,
                 tasks: agent.tasks.clone(),
-                context: agent
-                    .status
-                    .context
-                    .as_ref()
-                    .map(|c| ContextUse::new(c.tokens, c.window, c.percent)),
+                context: (agent.status.context.as_ref())
+                    .and_then(|c| ContextUse::of_terminal(&agent.engine_id, c)),
             },
             Source::Session(active) => {
                 let session = &active.session;
@@ -316,10 +292,9 @@ impl RowAgent {
                     ask: state_ask(session.state).as_ref().map(Ask::line),
                     turn_started_at: glance.and_then(|g| g.turn_started_at),
                     tasks: glance.and_then(|g| g.tasks.clone()),
-                    context: glance.and_then(|g| g.context).and_then(|c| {
-                        let window = c.window.filter(|w| *w > 0)?;
-                        Some(ContextUse::new(c.tokens, window, None))
-                    }),
+                    context: glance
+                        .and_then(|g| g.context)
+                        .and_then(|c| ContextUse::share(c.tokens, c.window?)),
                 }
             }
         }
