@@ -246,6 +246,10 @@ config is unchanged at 4.62 M).
 With finding 36's split read-back, all nine models take 51 min on the 32-core Linux
 host with 16 workers. `OpenCodeTurns` is 24 min and 441.2 M distinct states (two
 bookkeeping variables went), `-stop` 4.62 M, `-gap` 11.7 M, `-main` 29.2 M.
+With finding 37's log position, the nine models take 80 min there, at 916a71046.
+`OpenCodeTurns` is 52 min and 835.6 M distinct states, `-death` 92 s and 34.2 M,
+`-moved` 39 s and 13.9 M, `-stop` 31 s and 10.4 M, `-twogaps` 27 s and 8.1 M,
+`-gap` 7 s and 2.5 M.
 TLC's `-metadir` sits under `$OUT`; the big models write over 16 GB there, so
 point `OUT` at a disk with room (not a quota'd temp dir). `OUT=dir` keeps the logs:
 `$OUT/<Model>.<Rule>/tlc.out` for each FAIL, `$OUT/<Model>.pass/tlc.out` for the
@@ -631,16 +635,16 @@ the subagent's (`Ask.owner`); OpenCode answers 404 to a reply under another.
 
 36. **Fixed (reproduced by `opencode_resume`; the rest found by the model): OpenCode `ReplyBeforeEnd`, `NoDoubleSend`, `TurnProgress`: a read-back mixed two moments.**
     The read-back asked for the inbox, `/session/active` and the messages at
-    once and took the answers for one moment. `OpenCodeTurns-main.cfg`
-    (`Reads = "together"`) breaks three rules. A run that ended between the
+    once and took the answers for one moment. The model of that (`Reads =
+    "together"`, gone since finding 37) broke three rules. A run that ended between the
     messages' answer and `active`'s ended its turn without its reply, which
     then arrived outside any turn. A message delivered between the messages'
     answer and the inbox's was in neither and was handed back as withdrawn
     while OpenCode answered it. A first turn can hit both with no lost event:
     `spawn_sse` connects on its own, so the first `server.connected` can
     arrive after the driver subscribed. Now each read follows the last one's
-    answer, inbox, `active`, messages, asks (`Reads = "ordered"`,
-    `OpenCodeTurns-gap.cfg`), and the messages are folded in oldest first, an
+    answer, inbox, `active`, messages, asks (then `Reads =
+    "ordered"`), and the messages are folded in oldest first, an
     `idle` ending its own turn. The model found four faults in the first
     version of that: a streamed end the read-back had already shown steered no
     parked message again (13 steps), closed a later run's ask (21 steps); a run
