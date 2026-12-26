@@ -56,6 +56,18 @@ fn gpui_antigravity() {
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let server = io.handle().block_on(Server::start(&sandbox));
     let client = server.client();
+    io.handle().block_on(async {
+        client
+            .announce_client(
+                "e2e".into(),
+                "e2e".into(),
+                hyprlayer_server::events::TARGETED_EVENTS
+                    .map(str::to_string)
+                    .to_vec(),
+            )
+            .await
+            .expect("announce_client");
+    });
     let project = io
         .handle()
         .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
@@ -299,6 +311,130 @@ fn gpui_antigravity() {
             "context": controls(&d_ctx)["context"],
             "openAfterClick": controls(&d_ctx_after)["open"],
             "popoverPainted": painted(&d_ctx_after, "status:ctx:popover"),
+        }),
+    );
+
+    j.step("Desktop Stop cancels open ask without releasing message waiting behind ask");
+    let stop_sid = d_started["session"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    shell.fill("composer:input", "E2E_CANCEL_WITH_ASK");
+    shell.click("composer:send");
+    let (ask_open_for_stop, _) = shell.wait(SETTLE, |d| {
+        painted(d, "composer:stop") && !d["session"]["pendingPermission"].is_null()
+    });
+    shell.fill("composer:input", "queued behind ask");
+    shell.key(if hyprlayer_e2e::desktop::mac() {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    });
+    let (steer_queued, d_queued) = shell.wait(SETTLE, |d| {
+        d["session"]["queued"].as_array().is_some_and(|rows| {
+            rows.iter().any(|r| {
+                r["text"] == json!("queued behind ask")
+                    && r["clientMessageId"]
+                        .as_str()
+                        .is_some_and(|id| !id.is_empty())
+            })
+        })
+    });
+    let queued_cmid = d_queued["session"]["queued"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|r| r["text"] == json!("queued behind ask"))
+        .and_then(|r| r["clientMessageId"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    io.handle()
+        .block_on(async { tokio::time::sleep(Duration::from_millis(50)).await });
+    let stop_clicked = shell.click("composer:stop");
+    let (stop_settled, d_stopped) = shell.wait(SETTLE, |d| {
+        d["session"]["pendingPermission"].is_null()
+            && d["session"]["streaming"] == json!(false)
+            && !painted(d, "composer:stop")
+            && d["session"]["queued"].as_array().is_some_and(Vec::is_empty)
+            && d["session"]["rows"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|r| r["kind"] == "interrupted"))
+    });
+    let returned_to_composer = d_stopped["session"]["returned"]
+        .as_array()
+        .is_some_and(|rows| rows.iter().any(|r| r["text"] == json!("queued behind ask")))
+        || d_stopped["session"]["composer"]["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("queued behind ask"));
+    let stop_log = io
+        .handle()
+        .block_on(client.get_session_log(stop_sid.clone()))
+        .expect("get_session_log after stop");
+    let stop_ask_withdrawn = stop_log.iter().any(|row| {
+        matches!(
+            &row.event,
+            hyprlayer_core::SessionEvent::PermissionResolved {
+                withdrawn: true,
+                ..
+            }
+        )
+    });
+    let stop_cancelled_turn = stop_log.iter().any(|row| {
+        matches!(
+            &row.event,
+            hyprlayer_core::SessionEvent::TurnDone {
+                turn_status: Some(status),
+                ..
+            } if status == "cancelled"
+        )
+    });
+    let stop_queued_declined = !queued_cmid.is_empty()
+        && stop_log.iter().any(|row| {
+            matches!(
+                &row.event,
+                hyprlayer_core::SessionEvent::CommandLifecycle {
+                    command_uuid,
+                    state,
+                } if command_uuid == &queued_cmid && state == "cancelled"
+            )
+        });
+    let stop_queued_leaked = stop_log.iter().any(|row| match &row.event {
+        hyprlayer_core::SessionEvent::UserMessage {
+            client_message_id: Some(cmid),
+            ..
+        } => cmid == &queued_cmid,
+        hyprlayer_core::SessionEvent::AssistantText { text, .. } => {
+            text.contains("queued behind ask")
+        }
+        _ => false,
+    }) || agy_stub::requests(&sandbox).iter().any(|req| {
+        req["method"] == "session/prompt"
+            && req
+                .pointer("/params/prompt/0/text")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.contains("queued behind ask"))
+    });
+    j.guard(
+        "Desktop Stop withdraws the open ask, cancels the turn, and returns the waiting message without sending it",
+        ask_open_for_stop
+            && steer_queued
+            && stop_clicked
+            && stop_settled
+            && stop_ask_withdrawn
+            && stop_cancelled_turn
+            && stop_queued_declined
+            && returned_to_composer
+            && !stop_queued_leaked,
+        json!({
+            "askOpen": ask_open_for_stop,
+            "steerQueued": steer_queued,
+            "stopClicked": stop_clicked,
+            "settled": stop_settled,
+            "askWithdrawn": stop_ask_withdrawn,
+            "cancelledTurn": stop_cancelled_turn,
+            "queuedDeclined": stop_queued_declined,
+            "returnedToComposer": returned_to_composer,
+            "queuedLeaked": stop_queued_leaked,
         }),
     );
 

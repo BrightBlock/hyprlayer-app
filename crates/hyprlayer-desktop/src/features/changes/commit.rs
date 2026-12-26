@@ -23,7 +23,7 @@ pub fn live_session(nav: &Navigation, workstream: &str, cx: &gpui::App) -> Optio
 }
 
 /// `actionAgentDefaults`, without the model catalog's availability checks.
-pub(super) fn launch_opts(settings: &AppSettings) -> StreamStartOpts {
+pub(super) fn launch_opts(settings: &AppSettings, antigravity_supported: bool) -> StreamStartOpts {
     let p = &settings.providers;
     let first = |models: &[String]| models.first().cloned();
     let (harness, model, effort) = match p.default_harness.as_deref() {
@@ -59,7 +59,7 @@ pub(super) fn launch_opts(settings: &AppSettings) -> StreamStartOpts {
                     .unwrap_or_else(|| "medium".into()),
             ),
         ),
-        Some("antigravity") => (
+        Some("antigravity") if antigravity_supported => (
             Harness::Antigravity,
             p.antigravity
                 .commit_model
@@ -158,7 +158,7 @@ pub async fn launch(
             stage,
             String::new(),
             vec![],
-            launch_opts(&settings),
+            launch_opts(&settings, client.server_features().antigravity_harness),
         )
         .await?;
     let (tx, launched) = oneshot::channel();

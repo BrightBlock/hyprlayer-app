@@ -479,7 +479,10 @@ impl Navigation {
             .detach();
             return;
         }
-        let launch = Launch::from_settings(self.services.settings.read(cx).view().as_ref());
+        let launch = Launch::from_settings(
+            self.services.settings.read(cx).view().as_ref(),
+            self.services.connection.read(cx).antigravity_supported(),
+        );
         let (named, workstream) = (title.clone(), ws.clone());
         self.rpc(
             move |c| async move {

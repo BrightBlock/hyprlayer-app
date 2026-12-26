@@ -229,10 +229,11 @@ impl PlanView {
         let Some(settings) = self.services.app_settings(cx) else {
             return;
         };
+        let antigravity_supported = self.services.connection.read(cx).antigravity_supported();
         let request = DeriveGoalRequest {
             workstream_id: self.place.workstream.clone(),
             source: GoalSource::Plan,
-            harness: Some(Launch::from_settings(Some(&settings)).harness),
+            harness: Some(Launch::from_settings(Some(&settings), antigravity_supported).harness),
             text: None,
             plan_path: Some(self.path.clone()),
             phases: self.scope_phases(&tracked),

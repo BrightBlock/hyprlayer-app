@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -811,7 +811,8 @@ impl ProviderService<'_> {
                 }
             });
 
-        let (driver, mut rx) = AgyDriver::spawn(AgySpawnConfig {
+        let created_session_id = Arc::new(StdMutex::new(None));
+        let (driver, mut rx) = match AgyDriver::spawn(AgySpawnConfig {
             agy_bin: bin.clone(),
             cwd: std::env::temp_dir(),
             stage: Stage::General,
@@ -828,8 +829,18 @@ impl ProviderService<'_> {
             env: vec![("PATH".to_string(), path.to_string_lossy().into_owned())],
             launch_dir,
             on_title: None,
+            created_session_id: Some(created_session_id.clone()),
         })
-        .await?;
+        .await
+        {
+            Ok(started) => started,
+            Err(e) => {
+                if let Some(sid) = created_session_id.lock().ok().and_then(|mut g| g.take()) {
+                    cleanup_antigravity_conversation(&bin, &path, &sid).await;
+                }
+                return Err(e);
+            }
+        };
 
         let provider_sid = driver.provider_session_id().to_string();
         let collected = match driver.send_user_turn(prompt, None, None, None) {
