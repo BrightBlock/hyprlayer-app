@@ -28,6 +28,7 @@ use crate::opencode::translate::{OcEvent, parse_sse_record};
 const EVENT_CAP: usize = 1024;
 const EXIT_POLL: Duration = Duration::from_millis(250);
 const MODEL_WAIT_TRIES: u32 = 40;
+const STREAM_OPEN_WAIT: Duration = Duration::from_secs(5);
 /// OpenCode 2's Basic-auth username; only the password can change.
 const SERVER_USER: &str = "opencode";
 /// The labels of the credentials hyprlayer stores; the sync leaves every other one alone.
@@ -372,7 +373,15 @@ impl OpenCodeServer {
         if server.model_context.is_empty() {
             tracing::warn!("opencode serve on port {port} listed no models in time");
         }
+        let mut opening = server.events.subscribe();
         spawn_sse(&server);
+        // WHY: a session's first prompt sent before the stream opens takes that opening for a gap in the stream.
+        if tokio::time::timeout(STREAM_OPEN_WAIT, opening.recv())
+            .await
+            .is_err()
+        {
+            tracing::warn!("opencode event stream on port {port} did not open in time");
+        }
         let server = Arc::new(server);
         server.watch_exit(stderr);
         Ok(server)
