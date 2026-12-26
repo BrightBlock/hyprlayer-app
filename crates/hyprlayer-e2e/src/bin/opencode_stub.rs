@@ -20,14 +20,14 @@
 //! stores a credential under the label the sign-in asked for. A `DELETE` of the attempt closes it,
 //! and a closed attempt reads as not found.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -54,19 +54,22 @@ struct Ask {
 
 #[derive(Default)]
 struct Live {
-    inbox: VecDeque<(String, String)>,
     running: bool,
+    pending: bool,
     stop: Arc<AtomicBool>,
 }
 
 struct Stub {
     root: PathBuf,
     subscribers: Mutex<Vec<TcpStream>>,
+    unanswered: Mutex<Vec<TcpStream>>,
+    publishing: Mutex<()>,
     live: Mutex<HashMap<String, Live>>,
     ended: Condvar,
     asks: Mutex<HashMap<String, Ask>>,
     cut: Mutex<Option<String>>,
     ids: AtomicU64,
+    answer_lost: AtomicBool,
     /// Sign-in attempts: their label and how often their status was read.
     attempts: Mutex<HashMap<String, (String, u32)>>,
 }
@@ -92,11 +95,14 @@ fn main() {
     let stub = Arc::new(Stub {
         root,
         subscribers: Mutex::new(Vec::new()),
+        unanswered: Mutex::new(Vec::new()),
+        publishing: Mutex::new(()),
         live: Mutex::new(HashMap::new()),
         ended: Condvar::new(),
         asks: Mutex::new(HashMap::new()),
         cut: Mutex::new(None),
         ids: AtomicU64::new(0),
+        answer_lost: AtomicBool::new(false),
         attempts: Mutex::new(HashMap::new()),
     });
     let auth = format!("Basic {}", base64(&format!("opencode:{password}")));
@@ -138,6 +144,13 @@ impl Stub {
                 200,
                 &json!({ "version": VERSION, "pid": std::process::id(), "urls": [], "paths": { "tmp": "/tmp" } }),
             ),
+            ("GET", ["event"]) if self.control().events == "never" => {
+                self.unanswered.lock().unwrap().push(stream);
+            }
+            ("GET", ["event"]) if self.control().events == "exit" => {
+                eprintln!("the stub gives up");
+                std::process::exit(3);
+            }
             ("GET", ["event"]) => {
                 let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
                 let connected = "data: {\"type\":\"server.connected\",\"data\":{}}\n\n";
@@ -232,15 +245,16 @@ impl Stub {
                 let session = json!({
                     "model": model.map(|m| json!({ "id": m, "providerID": provider })),
                     "directory": request.body.pointer("/location/directory"),
-                    "prompts": [], "messages": [],
+                    "prompts": [], "messages": [], "inbox": [], "seq": 0,
                 });
                 replace(&self.file(&id), &session);
                 respond(stream, 200, &json!({ "data": { "id": id } }))
             }
             ("GET", ["session", "active"]) => {
-                let live = self.live_once(!self.control().active_waits_for_end, |live| {
-                    !live.values().any(|l| l.running)
+                self.wait_until(!self.control().active_waits_for_end, || {
+                    !self.live.lock().unwrap().values().any(|l| l.running)
                 });
+                let live = self.live.lock().unwrap();
                 let active: serde_json::Map<String, Value> = live
                     .iter()
                     .filter(|(_, l)| l.running)
@@ -287,48 +301,46 @@ impl Stub {
                     .to_string();
                 let entry = json!({ "id": message, "sessionID": id, "type": "user",
                     "payload": { "text": text }, "delivery": "steer" });
-                respond(stream, 200, &json!({ "data": entry }));
-                self.emit(
-                    "session.inbox.enqueued",
+                self.publish(id, "session.inbox.enqueued", |session, _| {
+                    list(session, "inbox").push(json!({ "id": message, "type": "user", "text": text }));
                     json!({ "sessionID": id, "inboxID": message,
-                    "item": { "type": "user", "payload": { "text": text }, "delivery": "steer" } }),
+                        "item": { "type": "user", "payload": { "text": text }, "delivery": "steer" } })
+                });
+                self.wake(id);
+                respond(stream, 200, &json!({ "data": entry }));
+            }
+            ("GET", ["experimental", "session", id, "log"]) => {
+                let Some(session) = self.load(id) else {
+                    return not_found(stream, id);
+                };
+                let synced =
+                    json!({ "type": "log.synced", "aggregateID": id, "seq": session["seq"] });
+                let body = format!("data: {synced}\n\n");
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
                 );
-                self.admit(id, message, text);
             }
             ("GET", ["session", id, "inbox"]) => {
-                let live = self.live_once(!self.control().inbox_waits_for_delivery, |live| {
-                    live.get(*id).is_none_or(|l| l.inbox.is_empty())
+                let inbox = || self.load(id).map_or(json!([]), |s| s["inbox"].clone());
+                self.wait_until(!self.control().inbox_waits_for_delivery, || {
+                    inbox() == json!([])
                 });
-                let inbox: Vec<Value> = live
-                    .get(*id)
-                    .map(|l| {
-                        l.inbox
-                            .iter()
-                            .map(|(m, _)| json!({ "id": m, "type": "user" }))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                respond(stream, 200, &json!({ "data": inbox }))
+                respond(stream, 200, &json!({ "data": inbox() }))
             }
             ("DELETE", ["session", id, "inbox", message]) => {
-                let removed = {
-                    let mut live = self.live.lock().unwrap();
-                    let inbox = &mut live.entry(id.to_string()).or_default().inbox;
-                    let before = inbox.len();
-                    inbox.retain(|(m, _)| m != message);
-                    before != inbox.len()
-                };
+                self.publish_if(id, "session.inbox.cancelled", |session, _| {
+                    let inbox = list(session, "inbox");
+                    let at = inbox.iter().position(|m| m["id"] == *message)?;
+                    inbox.remove(at);
+                    Some((json!({ "sessionID": id, "inboxID": message }), ()))
+                });
                 respond_empty(stream);
-                if removed {
-                    self.emit(
-                        "session.inbox.cancelled",
-                        json!({ "sessionID": id, "inboxID": message }),
-                    );
-                }
             }
             ("PATCH", ["session", id, "inbox", _]) => {
-                respond_empty(stream);
                 self.wake(id);
+                respond_empty(stream);
             }
             ("POST", ["session", id, "interrupt"]) => self.interrupt(stream, id),
             ("GET", ["session", id, kind @ ("permission" | "form")]) => {
@@ -380,112 +392,119 @@ impl Stub {
         }
     }
 
-    fn live_once(
-        &self,
-        at_once: bool,
-        ready: impl Fn(&HashMap<String, Live>) -> bool,
-    ) -> MutexGuard<'_, HashMap<String, Live>> {
+    fn wait_until(&self, at_once: bool, ready: impl Fn() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(4);
-        loop {
-            let live = self.live.lock().unwrap();
-            if at_once || ready(&live) || Instant::now() > deadline {
-                return live;
-            }
-            drop(live);
+        while !at_once && !ready() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
 
-    /// Admitted into an idle session, a message starts its run at once.
-    fn admit(self: &Arc<Self>, id: &str, message: String, text: String) {
+    // WHY: as 2.4.1, a wake during a run is remembered: the run drains the inbox again, or another follows it.
+    fn wake(self: &Arc<Self>, id: &str) {
         let start = {
             let mut live = self.live.lock().unwrap();
             let session = live.entry(id.to_string()).or_default();
-            session.inbox.push_back((message, text));
-            !std::mem::replace(&mut session.running, true)
+            session.pending = session.running;
+            !session.running && self.waiting(id) && !std::mem::replace(&mut session.running, true)
         };
         if start {
             self.start(id);
         }
     }
 
-    fn wake(self: &Arc<Self>, id: &str) {
-        let start = {
-            let mut live = self.live.lock().unwrap();
-            let session = live.entry(id.to_string()).or_default();
-            !session.inbox.is_empty() && !std::mem::replace(&mut session.running, true)
-        };
-        if start {
-            self.start(id);
-        }
+    fn waiting(&self, id: &str) -> bool {
+        self.load(id).is_some_and(|s| s["inbox"] != json!([]))
     }
 
     fn start(self: &Arc<Self>, id: &str) {
         let stop = Arc::new(AtomicBool::new(false));
         self.live.lock().unwrap().get_mut(id).unwrap().stop = stop.clone();
-        self.emit("session.execution.started", json!({ "sessionID": id }));
+        self.tell(id, "session.execution.started", json!({ "sessionID": id }));
         let (stub, id) = (self.clone(), id.to_string());
-        std::thread::spawn(move || stub.run(&id, &stop));
+        std::thread::spawn(move || {
+            let control = stub.control();
+            let ended = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                if control.busy {
+                    scope.spawn(|| stub.chatter(&id, &ended));
+                }
+                stub.run(&id, &stop, &control);
+                ended.store(true, Ordering::SeqCst);
+            });
+            if control.idle_cut {
+                stub.drop_streams();
+            }
+            if control.subagent {
+                stub.subagent(&id, &control, &stop);
+            }
+        });
+    }
+
+    fn chatter(&self, id: &str, ended: &AtomicBool) {
+        while !ended.load(Ordering::SeqCst) {
+            self.tell(id, "session.step.first-token", json!({ "sessionID": id }));
+            std::thread::sleep(Duration::from_micros(200));
+        }
     }
 
     /// Reads the inbox until it is empty, answering each message, then ends.
-    fn run(&self, id: &str, stop: &AtomicBool) {
+    fn run(self: &Arc<Self>, id: &str, stop: &AtomicBool, control: &Control) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while self.subscribers.lock().unwrap().is_empty() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
-        let control = self.control();
         self.cut.lock().unwrap().clone_from(&control.cut);
         loop {
             if !pause(control.start, stop) {
-                return self.stopped(id, stop);
+                return self.stopped(id, stop, None);
             }
-            // WHY: as 2.4.1, one step moves a message from the inbox to the stored ones, so no read finds it in neither.
-            let mut live = self.live.lock().unwrap();
-            let next = live.get_mut(id).and_then(|l| l.inbox.pop_front());
-            let Some((message, text)) = next else {
+            let Some((model, prompts)) =
+                self.publish_if(id, "session.inbox.delivered", |session, _| {
+                    let inbox = list(session, "inbox");
+                    let read = (!inbox.is_empty()).then(|| inbox.remove(0))?;
+                    let prompts: Vec<String> =
+                        serde_json::from_value(session["prompts"].clone()).unwrap_or_default();
+                    list(session, "prompts").push(read["text"].clone());
+                    list(session, "messages").push(json!({ "id": read["id"], "type": "user",
+                        "text": read["text"], "time": { "created": now() } }));
+                    let delivered = json!({ "sessionID": id, "inboxID": read["id"] });
+                    Some((delivered, (session["model"].clone(), prompts)))
+                })
+            else {
+                let mut live = self.live.lock().unwrap();
+                if live
+                    .get_mut(id)
+                    .is_some_and(|l| std::mem::take(&mut l.pending))
+                {
+                    continue;
+                }
                 break;
             };
-            let taken = self.edit(id, |session| {
-                let prompts: Vec<String> =
-                    serde_json::from_value(session["prompts"].clone()).unwrap_or_default();
-                let all: Vec<&String> = prompts.iter().chain([&text]).collect();
-                session["prompts"] = json!(all);
-                push(
-                    session,
-                    json!({ "id": message, "type": "user", "text": text, "time": { "created": now() } }),
-                );
-                (session["model"].clone(), prompts)
-            });
-            drop(live);
-            let Some((model, prompts)) = taken else {
-                break;
-            };
-            self.emit(
-                "session.inbox.delivered",
-                json!({ "sessionID": id, "inboxID": message }),
-            );
             let reply = format!(
                 "model={} earlier=[{}]",
                 model["id"].as_str().unwrap_or("default"),
                 prompts.join(" | ")
             );
+            let assistant = format!("msg_stub{}", self.next());
+            self.publish(id, "session.step.started", |session, _| {
+                list(session, "messages").push(
+                    json!({ "id": assistant, "type": "assistant", "agent": control.agent,
+                    "content": [], "time": { "created": now() } }),
+                );
+                json!({ "sessionID": id, "assistantMessageID": assistant, "agent": control.agent,
+                    "model": model, "started": now() })
+            });
             let failure = control.fail.clone().or_else(|| self.unknown_model(&model));
             if let Some(failure) = failure {
                 let error = json!({ "type": "provider.unknown", "message": failure });
-                self.end(id, "failed", json!({ "sessionID": id, "error": error }));
-                return;
+                self.step_failed(id, &assistant, &error);
+                return self.end(id, "failed", json!({ "sessionID": id, "error": error }));
             }
-            let assistant = format!("msg_stub{}", self.next());
-            self.emit(
-                "session.step.started",
-                json!({ "sessionID": id, "assistantMessageID": assistant,
-                "agent": "build", "model": model, "started": now() }),
-            );
             for (on, form) in [(control.question, true), (control.ask, false)] {
-                match on.then(|| self.asked(id, &assistant, form, &control, stop, None)) {
-                    Some(Asked::Stopped) => return self.stopped(id, stop),
+                match on.then(|| self.asked(id, &assistant, form, control, stop, None)) {
+                    Some(Asked::Stopped) => return self.stopped(id, stop, Some(&assistant)),
                     Some(Asked::Refused) => {
+                        self.step_failed(id, &assistant, &aborted());
                         return self.end(
                             id,
                             "interrupted",
@@ -495,23 +514,72 @@ impl Stub {
                     _ => {}
                 }
             }
-            if !pause(control.reply, stop) {
-                return self.stopped(id, stop);
+            if !pause(control.reply, stop) || !self.say(id, &assistant, &reply, control, stop) {
+                return self.stopped(id, stop, Some(&assistant));
             }
-            let content = json!([{ "type": "text", "text": reply }]);
-            self.edit(id, |session| push(
-                session,
-                json!({ "id": assistant, "type": "assistant", "agent": "build", "content": content, "time": { "created": now() } }),
-            ));
-            self.emit("session.text.delta", json!({ "sessionID": id, "assistantMessageID": assistant, "ordinal": 0, "delta": reply }));
-            self.emit("session.text.ended", json!({ "sessionID": id, "assistantMessageID": assistant, "ordinal": 0, "text": reply }));
-            self.emit("session.step.ended", json!({ "sessionID": id, "assistantMessageID": assistant, "finish": "stop",
-                "cost": 0.0, "tokens": { "input": 10, "output": 5, "reasoning": 0, "cache": { "read": 0, "write": 0 } } }));
+            self.publish(id, "session.step.ended", |session, _| {
+                stored(session, &assistant)["time"]["completed"] = json!(now());
+                json!({ "sessionID": id, "assistantMessageID": assistant, "finish": "stop", "cost": 0.0,
+                    "tokens": { "input": 10, "output": 5, "reasoning": 0, "cache": { "read": 0, "write": 0 } } })
+            });
         }
         self.end(id, "succeeded", json!({ "sessionID": id }));
-        if control.subagent {
-            self.subagent(id, &control, stop);
+    }
+
+    fn say(
+        &self,
+        id: &str,
+        assistant: &str,
+        text: &str,
+        control: &Control,
+        stop: &AtomicBool,
+    ) -> bool {
+        let ordinal = self.publish_if(id, "session.text.started", |session, _| {
+            let content = list(stored(session, assistant), "content");
+            let ordinal = content.iter().filter(|c| c["type"] == "text").count();
+            content.push(json!({ "type": "text", "text": "" }));
+            Some((
+                json!({ "sessionID": id, "assistantMessageID": assistant, "ordinal": ordinal }),
+                ordinal,
+            ))
+        });
+        let write = |session: &mut Value, text: &str| {
+            if let Some(last) = list(stored(session, assistant), "content").last_mut() {
+                last["text"] = json!(text);
+            }
+        };
+        let delta = |delta: &str| {
+            self.emit(
+                "session.text.delta",
+                json!({ "sessionID": id, "assistantMessageID": assistant,
+                    "ordinal": ordinal, "delta": delta }),
+            );
+        };
+        let (first, rest) = text.split_at("model=".len());
+        delta(first);
+        // WHY: 2.6 stores a text while it streams; 2.4 stores it empty until it ends.
+        if control.partial {
+            self.edit(id, |session| write(session, first));
         }
+        if !pause(control.mid_text, stop) {
+            return false;
+        }
+        delta(rest);
+        self.publish(id, "session.text.ended", |session, _| {
+            write(session, text);
+            json!({ "sessionID": id, "assistantMessageID": assistant, "ordinal": ordinal, "text": text })
+        });
+        true
+    }
+
+    fn step_failed(&self, id: &str, assistant: &str, error: &Value) {
+        self.publish(id, "session.step.failed", |session, _| {
+            let step = stored(session, assistant);
+            step["error"] = error.clone();
+            step["finish"] = json!("error");
+            step["time"]["completed"] = json!(now());
+            json!({ "sessionID": id, "assistantMessageID": assistant, "error": error })
+        });
     }
 
     fn subagent(&self, id: &str, control: &Control, stop: &AtomicBool) {
@@ -519,11 +587,13 @@ impl Stub {
         let launch = "call_sub";
         let child = format!("ses_stubchild{}", self.next());
         let called = |session: &str, call: &str, name: &str, input: Value| {
-            self.emit(
+            self.tell(
+                session,
                 "session.tool.input.started",
                 json!({ "sessionID": session, "assistantMessageID": assistant, "id": call, "name": name }),
             );
-            self.emit(
+            self.tell(
+                session,
                 "session.tool.called",
                 json!({ "sessionID": session, "assistantMessageID": assistant, "id": call, "input": input }),
             );
@@ -534,11 +604,9 @@ impl Stub {
             "subagent",
             json!({ "agent": "general", "description": "Read the config", "prompt": "read it" }),
         );
-        self.emit(
-            "session.created",
-            json!({ "sessionID": child, "parentID": id }),
-        );
-        self.emit(
+        self.born(&child, id);
+        self.tell(
+            id,
             "session.tool.success",
             json!({ "sessionID": id, "assistantMessageID": assistant, "id": launch,
             "content": [{ "type": "text", "text": "working" }],
@@ -563,7 +631,8 @@ impl Stub {
         while !release.exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
         }
-        self.emit(
+        self.tell(
+            id,
             "session.inbox.enqueued",
             json!({ "sessionID": id, "inboxID": format!("msg_stub{}", self.next()), "item": { "type": "synthetic", "payload": { "text": format!(
                 "<background-result kind=\"subagent\" sessionID=\"{child}\" state=\"completed\" description=\"Read the config\">\nSTUB_CHILD_RESULT\n</background-result>"
@@ -586,10 +655,7 @@ impl Stub {
             child.to_string()
         } else if control.child {
             let child = format!("ses_stubchild{}", self.next());
-            self.emit(
-                "session.created",
-                json!({ "sessionID": child, "parentID": session }),
-            );
+            self.born(&child, session);
             child
         } else {
             session.to_string()
@@ -621,10 +687,12 @@ impl Stub {
             self.emit("permission.asked", asked);
         }
         if control.aside {
-            self.emit(
-                "session.text.ended",
-                json!({ "sessionID": session, "assistantMessageID": assistant,
-                "ordinal": self.next(), "text": format!("waiting on {ask}") }),
+            self.say(
+                session,
+                assistant,
+                &format!("waiting on {ask}"),
+                control,
+                stop,
             );
         }
         let deadline =
@@ -634,7 +702,7 @@ impl Stub {
                 Ok(true) => return Asked::Allowed,
                 // As 2.4.1: a refusal fails the tool and ends the run, interrupted.
                 Ok(false) => {
-                    self.emit("session.tool.failed", json!({ "sessionID": session, "assistantMessageID": assistant,
+                    self.tell(session, "session.tool.failed", json!({ "sessionID": session, "assistantMessageID": assistant,
                         "id": format!("call_{ask}"), "error": { "type": "aborted", "message": "The user declined this tool call" } }));
                     return Asked::Refused;
                 }
@@ -660,6 +728,10 @@ impl Stub {
         kind: &str,
         event: Value,
     ) {
+        if self.control().lose_answer && !self.answer_lost.swap(true, Ordering::SeqCst) {
+            respond(stream, 503, &json!({ "_tag": "UnavailableError" }));
+            return self.drop_streams();
+        }
         let waiting = {
             let mut asks = self.asks.lock().unwrap();
             match asks.get(ask) {
@@ -671,8 +743,8 @@ impl Stub {
             let body = json!({ "_tag": "NotFoundError", "message": format!("No pending request {ask} in {owner}") });
             return respond(stream, 404, &body);
         };
-        respond_empty(stream);
         self.emit(kind, event);
+        respond_empty(stream);
         let _ = waiting.answer.send(allowed);
     }
 
@@ -682,8 +754,10 @@ impl Stub {
         let control = self.control();
         std::thread::sleep(control.abort_delay);
         let stop = {
-            let live = self.live.lock().unwrap();
-            live.get(id).filter(|l| l.running).map(|l| l.stop.clone())
+            let mut live = self.live.lock().unwrap();
+            let session = live.entry(id.to_string()).or_default();
+            session.pending = false;
+            session.running.then(|| session.stop.clone())
         };
         let Some(stop) = stop else {
             return respond(stream, 200, &json!({ "interrupted": false }));
@@ -708,9 +782,12 @@ impl Stub {
         respond(stream, 200, &json!({ "interrupted": true }))
     }
 
-    fn stopped(&self, id: &str, stop: &AtomicBool) {
+    fn stopped(self: &Arc<Self>, id: &str, stop: &AtomicBool, step: Option<&str>) {
         if stop.load(Ordering::SeqCst) {
             self.asks.lock().unwrap().retain(|_, ask| ask.owner != id);
+            if let Some(step) = step {
+                self.step_failed(id, step, &aborted());
+            }
             self.end(
                 id,
                 "interrupted",
@@ -725,43 +802,111 @@ impl Stub {
         }
     }
 
-    fn end(&self, id: &str, outcome: &str, event: Value) {
-        let end = self.next().to_string();
-        // WHY: as 2.4.1, an end is stored as an `idle` message under its event's id, but a `shutdown` one is not.
-        if event["reason"] != "shutdown" {
-            self.edit(id, |session| push(
-                session,
-                json!({ "id": format!("msg_{end}"), "type": "idle", "outcome": outcome, "time": { "created": now() } }),
-            ));
-        }
-        {
-            let mut live = self.live.lock().unwrap();
-            if let Some(l) = live.get_mut(id) {
-                l.running = false;
+    fn end(self: &Arc<Self>, id: &str, outcome: &str, event: Value) {
+        let kind = format!("session.execution.{outcome}");
+        let order = self.publishing.lock().unwrap();
+        let committed = self.commit(id, |session, end| {
+            // WHY: as 2.4.1, an end is stored as an `idle` message under its event's id, but a `shutdown` one is not.
+            if event["reason"] != "shutdown" {
+                let mut idle = json!({ "id": format!("msg_{end}"), "type": "idle", "outcome": outcome,
+                    "time": { "created": now() } });
+                if !event["error"].is_null() {
+                    idle["error"] = event["error"].clone();
+                }
+                list(session, "messages").push(idle);
             }
+            Some((event, ()))
+        });
+        let again = {
+            let mut live = self.live.lock().unwrap();
+            let session = live.entry(id.to_string()).or_default();
+            session.running = false;
+            std::mem::take(&mut session.pending)
+        };
+        if let Some((record, ())) = committed {
+            self.send(&kind, record);
         }
-        self.emit_as(&end, &format!("session.execution.{outcome}"), event);
+        drop(order);
         self.ended.notify_all();
+        if again {
+            self.wake(id);
+        }
+    }
+
+    fn born(&self, child: &str, parent: &str) {
+        replace(
+            &self.file(child),
+            &json!({ "prompts": [], "messages": [], "inbox": [], "seq": 0 }),
+        );
+        self.tell(
+            child,
+            "session.created",
+            json!({ "sessionID": child, "parentID": parent }),
+        );
+    }
+
+    fn tell(&self, session: &str, kind: &str, data: Value) {
+        self.publish(session, kind, |_, _| data);
+    }
+
+    fn publish(&self, session: &str, kind: &str, change: impl FnOnce(&mut Value, &str) -> Value) {
+        self.publish_if(session, kind, |stored, event| {
+            Some((change(stored, event), ()))
+        });
+    }
+
+    // WHY: as 2.4.1, one step stores an event's effect and its sequence, and only then does the event go out,
+    // one at a time.
+    fn publish_if<T>(
+        &self,
+        session: &str,
+        kind: &str,
+        change: impl FnOnce(&mut Value, &str) -> Option<(Value, T)>,
+    ) -> Option<T> {
+        let _order = self.publishing.lock().unwrap();
+        let (record, out) = self.commit(session, change)?;
+        self.send(kind, record);
+        Some(out)
+    }
+
+    fn commit<T>(
+        &self,
+        session: &str,
+        change: impl FnOnce(&mut Value, &str) -> Option<(Value, T)>,
+    ) -> Option<(Value, T)> {
+        let event = self.next().to_string();
+        self.edit(session, |stored| {
+            let (data, out) = change(stored, &event)?;
+            let seq = stored["seq"].as_u64().unwrap_or(0) + 1;
+            stored["seq"] = json!(seq);
+            let durable = json!({ "aggregateID": session, "seq": seq, "version": 1 });
+            let record = json!({ "id": format!("evt_{event}"), "created": now(), "data": data, "durable": durable });
+            Some((record, out))
+        })?
     }
 
     fn emit(&self, kind: &str, data: Value) {
-        self.emit_as(&self.next().to_string(), kind, data);
+        let record =
+            json!({ "id": format!("evt_{}", self.next()), "created": now(), "data": data });
+        self.send(kind, record);
     }
 
-    fn emit_as(&self, id: &str, kind: &str, data: Value) {
-        let record = format!(
-            "data: {}\n\n",
-            json!({ "id": format!("evt_{id}"), "created": now(), "type": kind, "data": data })
-        );
+    fn drop_streams(&self) {
+        for stream in self.subscribers.lock().unwrap().drain(..) {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    fn send(&self, kind: &str, mut record: Value) {
+        record["type"] = json!(kind);
         let mut subscribers = self.subscribers.lock().unwrap();
         let mut cut = self.cut.lock().unwrap();
         if cut.as_deref() == Some(kind) {
             *cut = None;
-            for stream in subscribers.drain(..) {
-                let _ = stream.shutdown(std::net::Shutdown::Both);
-            }
-            return;
+            drop(subscribers);
+            return self.drop_streams();
         }
+        let record = format!("data: {record}\n\n");
         subscribers.retain_mut(|s| s.write_all(record.as_bytes()).is_ok());
     }
 
@@ -806,6 +951,13 @@ impl Stub {
             late_ask: on("lateAsk"),
             fail: control["fail"].as_str().map(str::to_string),
             cut: control["cut"].as_str().map(str::to_string),
+            mid_text: ms("midText"),
+            partial: on("partial"),
+            busy: on("busy"),
+            idle_cut: on("idleCut"),
+            lose_answer: on("loseAnswer"),
+            agent: control["agent"].as_str().unwrap_or("build").to_string(),
+            events: control["events"].as_str().unwrap_or_default().to_string(),
             active_waits_for_end: on("activeWaitsForEnd"),
             inbox_waits_for_delivery: on("inboxWaitsForDelivery"),
         }
@@ -867,6 +1019,13 @@ struct Control {
     late_ask: bool,
     fail: Option<String>,
     cut: Option<String>,
+    mid_text: Duration,
+    partial: bool,
+    busy: bool,
+    idle_cut: bool,
+    lose_answer: bool,
+    agent: String,
+    events: String,
     active_waits_for_end: bool,
     inbox_waits_for_delivery: bool,
 }
@@ -885,10 +1044,19 @@ fn stub_integration() -> Value {
     ] })
 }
 
-fn push(session: &mut Value, message: Value) {
-    if let Some(messages) = session["messages"].as_array_mut() {
-        messages.push(message);
-    }
+fn aborted() -> Value {
+    json!({ "type": "aborted", "message": "Step interrupted" })
+}
+
+fn list<'a>(stored: &'a mut Value, key: &str) -> &'a mut Vec<Value> {
+    stored[key].as_array_mut().expect("a stored list")
+}
+
+fn stored<'a>(session: &'a mut Value, message: &str) -> &'a mut Value {
+    list(session, "messages")
+        .iter_mut()
+        .find(|m| m["id"] == message)
+        .expect("a stored message")
 }
 
 /// Sleeps unless the run is stopped first; false once stopped.
@@ -981,6 +1149,7 @@ fn respond(mut stream: TcpStream, status: u16, body: &Value) {
     let reason = match status {
         200 => "OK",
         401 => "Unauthorized",
+        503 => "Service Unavailable",
         _ => "Not Found",
     };
     let _ = write!(

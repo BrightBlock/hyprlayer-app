@@ -294,6 +294,10 @@ impl Translator {
         }
     }
 
+    pub fn forget_held(&mut self) {
+        self.held = None;
+    }
+
     pub fn release_held(&mut self) -> Vec<SessionEvent> {
         self.held
             .take()

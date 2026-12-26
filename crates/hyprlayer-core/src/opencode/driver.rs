@@ -138,6 +138,8 @@ struct Core {
     posts: mpsc::UnboundedSender<Post>,
     // WHY: a read-back starts after the newest of these, the last stored message of each run that ended.
     settled: HashSet<String>,
+    // WHY: only an event past the end of a read-back proves that a reply it caught half-written had ended.
+    read_to: u64,
 }
 
 type Shared = Arc<StdMutex<Core>>;
@@ -535,31 +537,39 @@ impl Core {
             "session.inbox.enqueued" => self.enqueued(ev),
             "session.inbox.delivered" => self.delivered(ev.str("inboxID")),
             "session.inbox.cancelled" => self.cancelled(ev.str("inboxID")),
-            "session.execution.started" if !covered => self.turn.executing = true,
-            "session.step.started" if !covered => {
+            "session.execution.started" if !covered => {
+                self.turn.executing = true;
+                self.turn.step = None;
+            }
+            "session.step.started" | "session.step.failed" if !covered => {
                 // WHY: a read-back shows no run until it has read a message, yet covers its start.
-                if !self.turn.executing {
-                    self.turn.executing = true;
-                }
+                self.turn.executing = true;
                 self.turn.step = Some(ev.str("assistantMessageID").to_string());
             }
             "session.step.started" => return,
             _ => {}
         }
-        if !covered {
+        if ev.seq.is_none_or(|seq| seq > read.max(self.read_to)) {
             let held = self.xlate.past_held(ev);
             self.show(held);
         }
         let content = self.xlate.content(ev);
         self.show(content);
         if let Some(outcome) = outcome.filter(|_| !covered) {
-            if self.settled.insert(idle_id(&ev.id)) {
+            let folded = !self.settled.insert(idle_id(&ev.id))
+                || (outcome == Outcome::Interrupted && self.step_settled());
+            if folded {
+                self.end_folded();
+            } else {
                 self.wake_parked();
                 self.execution_end(outcome, ev.data.get("error"));
-            } else {
-                self.end_folded();
             }
         }
+    }
+
+    fn step_settled(&self) -> bool {
+        let step = self.turn.step.as_ref();
+        step.is_some_and(|step| self.settled.contains(step))
     }
 
     fn end_folded(&mut self) {
@@ -572,6 +582,7 @@ impl Core {
     fn resync(&mut self, seen: ReadBack) {
         let ReadBack {
             covered,
+            read_to,
             idle,
             left_inbox,
             messages,
@@ -581,6 +592,8 @@ impl Core {
             let read = self.family.entry(session).or_default();
             *read = seq.max(*read);
         }
+        self.read_to = read_to;
+        self.xlate.forget_held();
         let new = messages
             .iter()
             .take_while(|message| !self.settled.contains(stored_id(message)))
@@ -598,7 +611,7 @@ impl Core {
             self.cancelled(&id);
         }
         let mut ended = false;
-        for (at, message) in messages[..new].iter().enumerate().rev() {
+        for message in messages[..new].iter().rev() {
             let id = stored_id(message);
             match stored_type(message) {
                 "user" | "synthetic" | "compaction" => {
@@ -610,9 +623,10 @@ impl Core {
                     let content = self.xlate.replay(message);
                     self.show(content);
                     self.turn.step = Some(id.to_string());
-                    let next = at.checked_sub(1).map(|newer| &messages[newer]);
-                    if step_aborted(message) && next.is_some_and(|next| !interrupted_end(next)) {
+                    // WHY: a run ends with the step it aborts, and OpenCode up to 2.4.2 may store no end.
+                    if step_aborted(message) {
                         self.execution_end(Outcome::Interrupted, None);
+                        self.turn.step = Some(id.to_string());
                         ended = true;
                     }
                 }
@@ -679,10 +693,6 @@ fn step_aborted(message: &Value) -> bool {
     message.pointer("/error/type").and_then(Value::as_str) == Some("aborted")
 }
 
-fn interrupted_end(message: &Value) -> bool {
-    stored_type(message) == "idle" && Outcome::of_idle(message) == Outcome::Interrupted
-}
-
 // WHY: OpenCode stores a run's end as an `idle` message under its event's id, the prefix swapped.
 fn idle_id(event: &str) -> String {
     event.replacen("evt_", "msg_", 1)
@@ -695,6 +705,7 @@ enum Listed {
 
 struct ReadBack {
     covered: HashMap<String, u64>,
+    read_to: u64,
     idle: bool,
     left_inbox: Vec<String>,
     /// Newest first.
@@ -865,6 +876,7 @@ impl OpenCodeDriver {
             tx: events.clone(),
             posts,
             settled,
+            read_to: 0,
         }));
         if let (true, Some(model)) = (resumed, &model) {
             lock(&core).post(Post::Model {
@@ -1171,9 +1183,9 @@ fn spawn_filter(
             let seen = read_back(&reader, &root, family, &admitted).await;
             let mut core = lock(&core);
             match seen {
-                Some(seen) => core.resync(seen),
-                None => {
-                    tracing::warn!("opencode session {root} could not be read back");
+                Ok(seen) => core.resync(seen),
+                Err(e) => {
+                    tracing::warn!("opencode session {root} could not be read back: {e}");
                     core.not_read_back();
                 }
             }
@@ -1204,21 +1216,26 @@ async fn read_back(
     root: &str,
     family: Vec<String>,
     admitted: &HashSet<String>,
-) -> Option<ReadBack> {
+) -> Result<ReadBack, String> {
     let deadline = tokio::time::Instant::now() + RESYNC_WAIT;
-    let mut last = None;
-    for attempt in 0..RESYNC_TRIES {
-        tokio::time::sleep(RESYNC_PAUSE * attempt).await;
+    let mut last = Err("no answer in time".to_string());
+    let mut moved = 0;
+    while moved < RESYNC_TRIES {
         let read = ReadBack::read(server, root, &family, admitted);
         match tokio::time::timeout_at(deadline, read).await {
-            Ok(Ok((seen, true))) => return Some(seen),
+            Ok(Ok((seen, true))) => return Ok(seen),
             Ok(Ok((seen, false))) => {
-                last = Some(ReadBack {
+                last = Ok(ReadBack {
                     idle: false,
                     ..seen
-                })
+                });
+                moved += 1;
+                tokio::time::sleep(RESYNC_PAUSE * moved).await;
             }
-            Ok(Err(e)) => tracing::warn!("opencode read-back of {root} failed: {e}"),
+            Ok(Err(e)) => {
+                last = last.or(Err(e));
+                tokio::time::sleep(RESYNC_PAUSE * RESYNC_TRIES).await;
+            }
             Err(_) => break,
         }
     }
@@ -1261,16 +1278,16 @@ impl ReadBack {
             .filter(|id| !kept.contains(id.as_str()))
             .cloned()
             .collect();
+        let to = log_end(server, root).await;
         let seen = Self {
             covered,
+            read_to: to.unwrap_or_default(),
             idle: active.get(root).is_none(),
             left_inbox,
             messages,
             asks,
         };
-        // WHY: a run ends right after a step it aborts, and OpenCode up to 2.4.2 stores no such end.
-        let ending = !seen.idle && seen.messages.first().is_some_and(step_aborted);
-        let stood_still = from.is_some() && log_end(server, root).await == from && !ending;
+        let stood_still = from.is_some() && to == from;
         Ok((seen, stood_still))
     }
 }

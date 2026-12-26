@@ -424,6 +424,85 @@ async fn opencode_resume() {
                 "turnEnds": steered.turn_ends }),
     );
 
+    stub_delays(
+        &sandbox,
+        json!({ "fail": "model gone", "cut": "session.execution.failed" }),
+    );
+    let failing = "Fail, and lose the end.";
+    send(&mut j, &client, &id, failing).await;
+    let (seen, said) = turn(&mut events, failing).await;
+    let extra = turn_ends(&mut events, Duration::from_millis(1500)).await;
+    j.guard(
+        "a failure read back ends the turn once, with its own error",
+        status_of(&seen).as_deref() == Some("failed")
+            && said.as_deref() == Some("⚠ OpenCode error: model gone")
+            && extra == 0,
+        json!({ "said": said, "turnStatus": status_of(&seen), "laterTurnEnds": extra }),
+    );
+    stub_delays(&sandbox, json!({ "agent": "plan" }));
+    let planned = "Answer as the plan agent.";
+    send(&mut j, &client, &id, planned).await;
+    turn(&mut events, planned).await;
+    stub_delays(&sandbox, json!({ "idleCut": true }));
+    let built = "Answer as the build agent, then lose the stream.";
+    send(&mut j, &client, &id, built).await;
+    let (seen, _) = turn(&mut events, built).await;
+    let extra = turn_ends(&mut events, Duration::from_millis(2000)).await;
+    j.guard(
+        "a gap after the last turn ended adds no end",
+        status_of(&seen).as_deref() == Some("completed") && extra == 0,
+        json!({ "turnStatus": status_of(&seen), "laterTurnEnds": extra }),
+    );
+    stub_delays(
+        &sandbox,
+        json!({ "partial": true, "midText": 1500, "cut": "session.text.delta" }),
+    );
+    let halfway = "Answer across a gap.";
+    send(&mut j, &client, &id, halfway).await;
+    let (seen, whole) = turn(&mut events, halfway).await;
+    let replies = seen
+        .iter()
+        .filter(|e| matches!(e, SessionEvent::AssistantText { .. }))
+        .count();
+    j.guard(
+        "a reply caught half-written shows once, whole",
+        recalls(&whole) && replies == 1 && status_of(&seen).as_deref() == Some("completed"),
+        json!({ "replied": recalls(&whole), "replies": replies, "turnStatus": status_of(&seen) }),
+    );
+    stub_delays(&sandbox, json!({ "ask": true, "loseAnswer": true }));
+    let unsent = "Ask, and lose the answer.";
+    send(&mut j, &client, &id, unsent).await;
+    let first = permission_ask(&mut events).await.expect("an ask");
+    allow(&client, &id, &first).await;
+    let again = permission_ask(&mut events).await;
+    if let Some(again) = &again {
+        allow(&client, &id, again).await;
+    }
+    let status = turn_status(&mut events).await;
+    j.guard(
+        "an ask whose answer never arrived shows again, and answering it finishes the turn",
+        again.as_ref() == Some(&first) && status.as_deref() == Some("completed"),
+        json!({ "shownAgain": again == Some(first), "turnStatus": status }),
+    );
+    stub_delays(
+        &sandbox,
+        json!({ "ask": true, "busy": true, "cut": "permission.asked" }),
+    );
+    let busy = "Ask while the session never rests.";
+    send(&mut j, &client, &id, busy).await;
+    let ask = permission_ask(&mut events).await;
+    if let Some(ask) = &ask {
+        allow(&client, &id, ask).await;
+    }
+    let status = turn_status(&mut events).await;
+    let extra = turn_ends(&mut events, Duration::from_millis(1000)).await;
+    stub_delays(&sandbox, json!({}));
+    j.guard(
+        "a session too busy to read at rest is read back all the same",
+        ask.is_some() && status.as_deref() == Some("completed") && extra == 0,
+        json!({ "askShown": ask.is_some(), "turnStatus": status, "laterTurnEnds": extra }),
+    );
+
     j.step("a stop OpenCode gets before its prompt starts, or ahead of a newer prompt, stops only its own turn");
     stub_delays(&sandbox, json!({ "start": 1000, "reply": 2000 }));
     let early = "A turn stopped before OpenCode starts it.";
@@ -766,8 +845,49 @@ async fn opencode_resume() {
                 "listed": listed.iter().map(|e| e.provider.clone()).collect::<Vec<_>>() }),
     );
 
-    j.step("an OpenCode 1 binary is refused before it runs, with how to fix it");
+    j.step("a server whose event stream never opens, or that exits first, fails the launch and says why");
+    let deadline = kill_serve(&sandbox) + Duration::from_secs(5);
+    exit_by(&mut events, deadline).await;
     drop(events);
+    let mut failures = Vec::new();
+    for events in ["exit", "never"] {
+        stub_delays(&sandbox, json!({ "events": events }));
+        let (unopened, _, _, _unopened_events) = client
+            .start_stage_session_stream(
+                ws.clone(),
+                Stage::General,
+                format!("Start with an event stream that answers {events}."),
+                vec![],
+                StreamStartOpts {
+                    harness: Some(Harness::Opencode),
+                    model: Some("opencode/stub-free".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("start_stage_session");
+        j.alias(&unopened.id, format!("$UNOPENED_{events}"));
+        let failed = j
+            .call(
+                &client,
+                Request::LaunchAndConverse {
+                    session_id: unopened.id,
+                },
+            )
+            .await
+            .err();
+        failures.push(failed.map(|e| e.message).unwrap_or_default());
+    }
+    stub_delays(&sandbox, json!({}));
+    j.guard(
+        "each launch fails with its own reason",
+        failures[0].contains("exited during startup")
+            && failures[0].contains("the stub gives up")
+            && failures[1].contains("did not open its event stream in time"),
+        json!({ "exit": failures[0].contains("the stub gives up"), "never": failures[1] }),
+    );
+
+    j.step("an OpenCode 1 binary is refused before it runs, with how to fix it");
     sandbox.stage_tool("opencode", "#!/bin/sh\necho 1.19.6\n");
     let statuses = client.redetect_binaries().await.expect("redetect_binaries");
     let opencode = statuses
@@ -885,6 +1005,13 @@ async fn send_steer(j: &mut Journey, client: &RpcClient, id: &str, text: &str, c
     )
     .await
     .expect("send_user_message");
+}
+
+async fn allow(client: &RpcClient, id: &str, ask: &str) {
+    client
+        .respond_permission(id.to_string(), ask.to_string(), true, None)
+        .await
+        .expect("respond_permission");
 }
 
 struct Steered {
