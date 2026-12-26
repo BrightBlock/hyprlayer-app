@@ -7,6 +7,7 @@ use hyprlayer_models::Stage;
 use hyprlayer_ui::critter::{self, Role};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Critters, Tokens};
+use hyprlayer_ui::track::tracked_with;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::features::dashboard::fleet::Activity;
@@ -94,6 +95,7 @@ pub(super) fn row(
 }
 
 pub(super) fn lines(
+    row: &str,
     title: impl Into<SharedString>,
     marks: Marks,
     status: Option<Status>,
@@ -103,7 +105,7 @@ pub(super) fn lines(
     let bare = status.is_none() && place.text.is_empty();
     let (beside_title, below) = match bare {
         true => (place.mark, None),
-        false => (None, Some(below(status, place, t))),
+        false => (None, Some(below(row, status, place, t))),
     };
     let title = div()
         .truncate()
@@ -146,7 +148,7 @@ fn yielding(title: Div, width: f32, mark: Option<AnyElement>) -> Div {
         .children(mark)
 }
 
-fn below(status: Option<Status>, place: Place, t: Tokens) -> Div {
+fn below(row: &str, status: Option<Status>, place: Place, t: Tokens) -> Div {
     let (activity, ask) = status.map_or((None, None), |s| (Some(s.activity), s.ask));
     let (mark, text, ink) = match ask {
         Some(ask) => (None, ask, t.tints.q_label),
@@ -159,15 +161,17 @@ fn below(status: Option<Status>, place: Place, t: Tokens) -> Div {
         .gap(zpx(6.0))
         .children(activity.map(|a| chip(a, t)))
         .children(mark)
-        .child(
+        .child(tracked_with(
+            || format!("sidebar-line:{row}:{text}"),
             div()
+                .relative()
                 .flex_1()
                 .min_w_0()
                 .truncate()
                 .typed(Type::Meta)
                 .text_color(ink)
-                .child(text),
-        )
+                .child(SharedString::from(text.clone())),
+        ))
 }
 
 #[derive(Clone, Copy)]

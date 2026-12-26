@@ -144,7 +144,7 @@ pub fn board_columns(
 }
 
 /// `workstreamPlace`.
-fn place(view: &WorkstreamView) -> String {
+pub fn place(view: &WorkstreamView) -> String {
     match view.item.worktree_mode {
         WorktreeMode::Folder => "folder".into(),
         _ if detached(view) => "detached HEAD".into(),

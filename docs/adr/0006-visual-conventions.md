@@ -769,8 +769,14 @@ other animated property still repaints on the main thread each frame.
 ### Sidebar workstream rows (2026-12-26)
 
 - **Size.** Workstream and Lead rows are 50px and two-line, outside the tiers: the title and its
-  marks, then a status chip and the branch and PR, or what the row wants from the user. The chip's
+  marks, then a status chip and the branch and PR, or what the row wants from the user. The branch
+  is the one checked out, or "detached HEAD" or "folder", as on the board's card. The chip's
   height follows the text size; the row's does not.
+- **Narrow.** The title keeps 100px beside the git chip and 60px beside the pin. A row too narrow
+  for that, as at the sidebar's 180px minimum, hides the mark whole rather than cutting the title.
+- **Status.** The chip, the critter, the ask and the filter all read the workstream's one activity,
+  where needs-you outranks failed. A collapsed parent also reads needs-you when a workstream under
+  it does, and its number counts every workstream under it, as its "2 children" does.
 - **Selected.** The row hue at 16% fill with a 1.5px ring in that hue, and no accent bar. The Lead
   row uses `ink` as its hue. **Hover** is `accent_soft`.
 - **Critter hues** are `Critters` in `crates/hyprlayer-ui/src/theme.rs`, and a hash of the
@@ -783,5 +789,6 @@ other animated property still repaints on the main thread each frame.
   counts. One state is on at a time; choosing it again clears it. While it is on, the button takes
   that chip's colours and a 32px bar under the header shows the chip, "3 of 11" and an ×. Matches
   sit at the top level, without their parents. The Lead row always stays and is not counted, and
-  the open workstream keeps its row until the user leaves it, also uncounted. The filter is never
-  saved: a restart or opening another project clears it.
+  the open workstream keeps its row until the user leaves it, also uncounted. A project with no
+  workstreams shows no bar. The filter is never saved: a restart or opening another project clears
+  it.

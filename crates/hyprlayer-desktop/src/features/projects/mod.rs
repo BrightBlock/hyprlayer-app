@@ -1,6 +1,6 @@
 //! The sidebar (`Root.tsx`'s rail and project panel) and Open Project.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -34,7 +34,7 @@ use hyprlayer_ui::track::{
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::connection::Status;
-use crate::features::board::pr_number;
+use crate::features::board::{place, pr_number};
 use crate::features::dashboard::{self, fleet::Activity};
 use crate::features::library::{ThoughtsSync, rail_badge, rail_card, rail_glyph};
 use crate::features::session::subagents::{self, Ask};
@@ -456,7 +456,7 @@ fn location_mark(w: &WorkstreamView, t: Tokens) -> Option<AnyElement> {
 }
 
 fn branch_line(w: &WorkstreamView) -> String {
-    let branch = Some(w.item.branch.clone()).filter(|b| !b.is_empty());
+    let branch = Some(place(w)).filter(|b| !b.is_empty());
     let pr = pr_number(w).map(|n| format!("#{n}"));
     branch.into_iter().chain(pr).collect::<Vec<_>>().join(" · ")
 }
@@ -972,35 +972,25 @@ impl Sidebar {
                 .map(|(key, row)| (row, key))
                 .unzip();
         }
+        let parent = |id: &str| {
+            (ws_by_id.get(id))
+                .and_then(|&idx| all[idx].item.parent_workstream_id.as_deref())
+                .filter(|p| lead_ws.as_deref() != Some(*p))
+        };
+        let ancestors = |w: &WorkstreamView| {
+            let mut seen = HashSet::from([w.item.id.clone()]);
+            std::iter::successors(parent(&w.item.id), |id| parent(id))
+                .take_while(move |id| seen.insert(id.to_string()))
+        };
         let child_counts: HashMap<&str, usize> = ordered
             .iter()
-            .filter_map(|(_, w)| w.item.parent_workstream_id.as_deref())
+            .flat_map(|(_, w)| ancestors(w))
             .fold(HashMap::new(), |mut counts, p| {
                 *counts.entry(p).or_default() += 1;
                 counts
             });
-        let hidden_parent = |w: &WorkstreamView| {
-            let mut p = w
-                .item
-                .parent_workstream_id
-                .as_deref()
-                .filter(|p| lead_ws.as_deref() != Some(*p));
-            let mut seen = vec![w.item.id.as_str()];
-            while let Some(id) = p {
-                if self.props.collapsed_parents.contains(id) {
-                    return true;
-                }
-                if seen.contains(&id) {
-                    return false;
-                }
-                seen.push(id);
-                p = ws_by_id
-                    .get(id)
-                    .and_then(|&idx| all[idx].item.parent_workstream_id.as_deref())
-                    .filter(|p| lead_ws.as_deref() != Some(*p));
-            }
-            false
-        };
+        let hidden_parent =
+            |w: &WorkstreamView| ancestors(w).any(|id| self.props.collapsed_parents.contains(id));
         let workstreams = ordered
             .iter()
             .filter(|(_, w)| !hidden_parent(w))
@@ -1060,7 +1050,7 @@ impl Sidebar {
         let status = seat.as_deref().and_then(|ws| self.status(ws, cx));
         let branch = seat
             .and_then(|ws| self.services.workstream(&ws, cx))
-            .map(|w| w.git.branch.unwrap_or(w.item.branch))
+            .map(|w| place(&w))
             .unwrap_or_default();
         let place = row::Place {
             mark: Some(main_checkout_mark(
@@ -1073,7 +1063,14 @@ impl Sidebar {
             .text_color(t.ink)
             .child(icon(Key::Lead, Size::Rail))
             .into_any_element();
-        let lines = row::lines("Lead Engineer", row::Marks::default(), status, place, t);
+        let lines = row::lines(
+            "lead",
+            "Lead Engineer",
+            row::Marks::default(),
+            status,
+            place,
+            t,
+        );
         let id = SharedString::from(key.clone());
         let el = row::row(id, t.ink, active, lambda, lines, t).on_click(move |_, _, cx| {
             let _ = nav.update(cx, |this, cx| this.open_lead(&path, cx));
@@ -1187,7 +1184,7 @@ impl Sidebar {
             mark: location_mark(w, t),
             text: branch_line(w),
         };
-        let lines = row::lines(w.item.title.clone(), marks, status, place, t);
+        let lines = row::lines(&id, w.item.title.clone(), marks, status, place, t);
         let el =
             row::row(
                 SharedString::from(key.clone()),

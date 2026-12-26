@@ -30,11 +30,11 @@ pub(super) struct Filter {
 
 pub(super) fn nothing(state: Activity) -> &'static str {
     match state {
-        Activity::NeedsYou => "Nothing needs you.",
-        Activity::Error => "Nothing has failed.",
-        Activity::Review => "Nothing has finished.",
-        Activity::Working => "Nothing is working.",
-        Activity::Background => "Nothing is running in the background.",
+        Activity::NeedsYou => "No workstreams need you.",
+        Activity::Error => "No workstreams have failed.",
+        Activity::Review => "No workstreams have finished.",
+        Activity::Working => "No workstreams are working.",
+        Activity::Background => "No workstreams are running in the background.",
     }
 }
 
@@ -111,11 +111,9 @@ impl Sidebar {
 
     pub(super) fn filter_bar(&self, project: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let state = self.filter_for(project)?;
+        let total = Some(self.count(project, None, cx)).filter(|total| *total > 0)?;
+        let shown = self.count(project, Some(state), cx);
         let t = tokens(cx);
-        let (shown, total) = (
-            self.count(project, Some(state), cx),
-            self.count(project, None, cx),
-        );
         let path = project.to_string();
         let clear = tracked(
             "projects-filter-clear",
