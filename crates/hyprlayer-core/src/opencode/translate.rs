@@ -11,6 +11,8 @@ use crate::models::session::{Question, QuestionAnswers, QuestionOption};
 
 #[derive(Clone, Debug)]
 pub(crate) struct OcEvent {
+    pub id: String,
+    pub created: Option<u64>,
     pub kind: String,
     pub data: Value,
 }
@@ -22,6 +24,10 @@ impl OcEvent {
             .get("sessionID")
             .or_else(|| self.data.pointer("/form/sessionID"))
             .and_then(Value::as_str)
+    }
+
+    pub fn idle_message_id(&self) -> String {
+        self.id.replacen("evt_", "msg_", 1)
     }
 
     pub fn str(&self, key: &str) -> &str {
@@ -45,7 +51,10 @@ pub(crate) fn parse_sse_record(record: &str) -> Option<OcEvent> {
     }
     let mut v: Value = serde_json::from_str(&data).ok()?;
     let kind = v.get("type")?.as_str()?.to_string();
+    let id = v.get("id").and_then(Value::as_str).unwrap_or_default();
     Some(OcEvent {
+        id: id.to_string(),
+        created: v.get("created").and_then(Value::as_u64),
         kind,
         data: v.get_mut("data").map(Value::take).unwrap_or(Value::Null),
     })

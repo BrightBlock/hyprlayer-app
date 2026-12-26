@@ -217,6 +217,30 @@
       "guards": [
         {
           "evidence": {
+            "laterTurnEnds": 0,
+            "replied": true,
+            "turnStatus": "completed",
+            "working": false
+          },
+          "guard": "the turn ends once, completed, with its reply, and leaves nothing working",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "echoAfterFirstReply": true,
+            "steerReplied": true,
+            "turnEnds": 1
+          },
+          "guard": "the steer is echoed after the first reply and answered, and the turn ends once",
+          "ok": true
+        }
+      ],
+      "step": "a read-back that straddles the end of a run, or the delivery of a steer, loses neither"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "afterReplied": true,
             "afterStatus": "completed",
             "repliesAfterTheStop": 0,

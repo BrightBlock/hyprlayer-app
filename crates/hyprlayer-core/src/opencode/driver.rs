@@ -76,6 +76,7 @@ struct Turn {
     /// Held messages the composer is taking back, and those OpenCode cancelled for it.
     withdrawing: HashSet<String>,
     withdrawn: HashSet<String>,
+    read_back_at: Option<u64>,
 }
 
 /// One POST, sent in order with every other.
@@ -132,6 +133,11 @@ struct Core {
     posts: mpsc::UnboundedSender<Post>,
     /// Unix ms at spawn: a read-back replays no stored message older.
     since: u64,
+    last_read: Option<String>,
+    ends_seen: HashSet<String>,
+    read_back_end: Option<String>,
+    parked_left_to_end: bool,
+    closed_asks: HashSet<String>,
 }
 
 type Shared = Arc<StdMutex<Core>>;
@@ -167,6 +173,7 @@ impl Core {
     fn open_turn(&mut self) {
         self.turn.open = true;
         self.turn.delivered = false;
+        self.turn.read_back_at = None;
     }
 
     /// OpenCode answered the prompt that sent it.
@@ -218,6 +225,7 @@ impl Core {
         let Some(held) = self.take_undelivered(id) else {
             return;
         };
+        self.last_read = Some(id.to_string());
         self.turn.withdrawing.remove(id);
         self.turn.stop_cancels.remove(id);
         if let Some(echo) = held {
@@ -297,10 +305,9 @@ impl Core {
         }
     }
 
-    fn execution_end(&mut self, outcome: Outcome, error: Option<&Value>) {
+    fn execution_end(&mut self, end: &str, outcome: Outcome, error: Option<&Value>) {
         self.turn.executing = false;
-        self.decline_owned(&self.root.clone());
-        self.wake_parked();
+        self.decline_owned(&self.root.clone(), end);
         let ours = (self.turn.open && self.turn.delivered) || self.turn.stopping;
         if ours || (!self.turn.open && self.turn.foreign) {
             let status = if self.turn.stopping || outcome == Outcome::Interrupted {
@@ -380,6 +387,7 @@ impl Core {
         for id in asks {
             if let Some(ask) = self.asks.remove(&id) {
                 self.emit(withdrawal(&id, &ask));
+                self.closed_asks.insert(id);
             }
         }
         let undelivered: Vec<(String, bool)> = self
@@ -430,7 +438,10 @@ impl Core {
     }
 
     fn asked(&mut self, id: &str, owner: &str, kind: AskKind, ask: SessionEvent) {
-        if id.is_empty() || self.asks.contains_key(id) {
+        let ended = self.read_back_end.as_deref();
+        let dropped = owner == self.root && ended.is_some_and(|end| made_before(id, end));
+        let known = self.asks.contains_key(id) || self.closed_asks.contains(id);
+        if id.is_empty() || dropped || known {
             return;
         }
         let owner = owner.to_string();
@@ -440,6 +451,7 @@ impl Core {
 
     fn take_ask(&mut self, id: &str, allow: bool, by: Option<ClientRef>) -> Option<Ask> {
         let ask = self.asks.remove(id)?;
+        self.closed_asks.insert(id.to_string());
         self.emit(closing(id, &ask, allow, by));
         Some(ask)
     }
@@ -464,11 +476,11 @@ impl Core {
     }
 
     /// An ended run drops its asks with no reply event.
-    fn decline_owned(&mut self, owner: &str) {
+    fn decline_owned(&mut self, owner: &str, end: &str) {
         let mut gone: Vec<String> = self
             .asks
             .iter()
-            .filter(|(_, ask)| ask.owner == owner)
+            .filter(|(id, ask)| ask.owner == owner && !made_before(end, id))
             .map(|(id, _)| id.clone())
             .collect();
         gone.sort();
@@ -526,7 +538,7 @@ impl Core {
             let content = self.xlate.child(&from, ev);
             self.emit_all(content);
             if outcome.is_some() {
-                self.decline_owned(&from);
+                self.decline_owned(&from, &ev.id);
             }
             return;
         }
@@ -540,67 +552,93 @@ impl Core {
         let content = self.xlate.content(ev);
         self.emit_all(content);
         if let Some(outcome) = outcome {
-            self.execution_end(outcome, ev.data.get("error"));
+            let idle = ev.idle_message_id();
+            let first_seen = ev.id.is_empty() || self.ends_seen.insert(idle.clone());
+            if first_seen || self.parked_left_to_end {
+                self.wake_parked();
+            }
+            // WHY: a refused ask's end, stored nowhere, can follow a read-back that showed the next run's delivery.
+            let read_back_at = self.turn.read_back_at.filter(|_| !self.turn.stopping);
+            let predates = ev
+                .created
+                .zip(read_back_at)
+                .is_some_and(|(end, at)| end < at);
+            if first_seen && !predates {
+                self.execution_end(&ev.id, outcome, ev.data.get("error"));
+            } else {
+                self.turn.executing = false;
+                self.turn.foreign = false;
+                self.decline_owned(&self.root.clone(), &ev.id);
+            }
+            self.read_back_end.take_if(|end| *end == idle);
         }
+    }
+
+    fn stored_since_spawn(&self, message: &Value) -> bool {
+        stored_at(message).is_some_and(|at| at >= self.since)
     }
 
     /// What OpenCode holds after a gap in the stream, folded in as the events it stands for.
     fn resync(&mut self, seen: ReadBack) {
         let ReadBack {
-            inbox,
+            left_inbox,
             busy,
             messages,
             asks,
         } = seen;
         if let Some(messages) = &messages {
-            let mut stored: Vec<&Value> = messages
+            self.read_back_end = None;
+            let stored: HashSet<&str> = messages.iter().map(stored_id).collect();
+            let (read, unread): (Vec<String>, Vec<String>) = self
+                .turn
+                .undelivered
                 .iter()
-                .filter(|m| {
-                    let created = m.pointer("/time/created").and_then(Value::as_u64);
-                    created.is_some_and(|at| at >= self.since)
-                })
-                .collect();
-            stored.reverse();
-            let users: HashSet<&str> = messages
+                .map(|(id, _)| id.clone())
+                .partition(|id| stored.contains(id.as_str()));
+            let last_read = messages
                 .iter()
-                .filter(|m| m.get("type").and_then(Value::as_str) == Some("user"))
-                .filter_map(|m| m.get("id").and_then(Value::as_str))
-                .collect();
-            if let Some(inbox) = &inbox {
-                let left: Vec<String> = self
-                    .turn
-                    .undelivered
-                    .iter()
-                    .map(|(id, _)| id.clone())
-                    .filter(|id| self.turn.admitted.contains(id) && !inbox.contains(id))
-                    .collect();
-                for id in left {
-                    if users.contains(id.as_str()) {
-                        self.delivered(&id);
-                    } else {
-                        self.cancelled(&id);
+                .position(|m| Some(stored_id(m)) == self.last_read.as_deref())
+                .unwrap_or(messages.len());
+            for (at, message) in messages.iter().enumerate().rev() {
+                let id = stored_id(message);
+                if read.iter().any(|read| read == id) {
+                    self.delivered(id);
+                    self.turn.foreign |= !self.turn.open;
+                    self.turn.read_back_at = stored_at(message).filter(|_| self.turn.delivered);
+                }
+                if !self.stored_since_spawn(message) {
+                    continue;
+                }
+                match stored_type(message) {
+                    "assistant" => {
+                        let replayed = self.xlate.replay(message);
+                        self.turn.foreign |= !self.turn.open && !replayed.is_empty();
+                        self.emit_all(replayed);
                     }
+                    "idle" if self.ends_seen.insert(id.to_string()) && at < last_read => {
+                        let outcome = message.get("outcome").and_then(Value::as_str);
+                        self.read_back_end = Some(id.to_string());
+                        self.execution_end(id, Outcome::of_idle(outcome.unwrap_or_default()), None);
+                    }
+                    _ => {}
                 }
             }
-            for message in stored {
-                if message.get("type").and_then(Value::as_str) == Some("assistant") {
-                    let replayed = self.xlate.replay(message);
-                    self.emit_all(replayed);
-                }
+            for id in unread.iter().filter(|id| left_inbox.contains(*id)) {
+                self.cancelled(id);
             }
-            if busy == Some(false) {
-                let last = messages
-                    .iter()
-                    .find(|m| m.get("type").and_then(Value::as_str) == Some("idle"));
-                let outcome = last
-                    .and_then(|m| m.get("outcome"))
-                    .and_then(Value::as_str)
-                    .map_or(Outcome::Succeeded, Outcome::of_idle);
-                if self.turn.executing || self.turn.open || self.turn.stopping {
-                    self.execution_end(outcome, None);
-                } else {
-                    // Whatever ended in the gap, what OpenCode holds of this driver's is parked.
-                    self.wake_parked();
+            // WHY: one read after the inbox was may be a run's that started once `busy` had answered; its events follow.
+            let read_late = read.iter().any(|id| !left_inbox.contains(id));
+            let over = busy == Some(false) && !read_late;
+            self.parked_left_to_end = !over;
+            if over {
+                self.wake_parked();
+                // WHY: OpenCode stores no `idle` for a run a `shutdown` interruption ended, a refused ask's included.
+                if self.turn.executing
+                    || self.turn.delivered
+                    || self.turn.stopping
+                    || self.turn.foreign
+                {
+                    self.execution_end("", Outcome::Interrupted, None);
                 }
             }
         }
@@ -637,6 +675,32 @@ impl Core {
     }
 }
 
+// WHY: OpenCode makes every id, whatever its prefix, from one clock and counter, so they sort by age.
+fn made_before(id: &str, other: &str) -> bool {
+    let (Some((_, id)), Some((_, other))) = (id.split_once('_'), other.split_once('_')) else {
+        return false;
+    };
+    id < other
+}
+
+fn stored_at(message: &Value) -> Option<u64> {
+    message.pointer("/time/created").and_then(Value::as_u64)
+}
+
+fn stored_id(message: &Value) -> &str {
+    message
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+}
+
+fn stored_type(message: &Value) -> &str {
+    message
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+}
+
 enum Listed {
     Permission(Value),
     Form(Value),
@@ -644,7 +708,7 @@ enum Listed {
 
 /// One read of OpenCode's state; `None` where a read failed, which then changes nothing.
 struct ReadBack {
-    inbox: Option<Vec<String>>,
+    left_inbox: HashSet<String>,
     busy: Option<bool>,
     /// Newest first.
     messages: Option<Vec<Value>>,
@@ -805,6 +869,11 @@ impl OpenCodeDriver {
             tx: events.clone(),
             posts,
             since: crate::opencode::runtime::now_ms(),
+            last_read: None,
+            ends_seen: HashSet::new(),
+            read_back_end: None,
+            parked_left_to_end: false,
+            closed_asks: HashSet::new(),
         }));
         if let (true, Some(model)) = (resumed, &model) {
             lock(&core).post(Post::Model {
@@ -1093,11 +1162,15 @@ fn spawn_filter(
                 // OpenCode starts every event stream with it, so one here follows a gap.
                 Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {
                     let queued = sse.len();
-                    let (root, family) = {
+                    let (root, family, admitted) = {
                         let core = lock(&core);
-                        (core.root.clone(), core.family.clone())
+                        (
+                            core.root.clone(),
+                            core.family.clone(),
+                            core.turn.admitted.clone(),
+                        )
                     };
-                    let seen = read_back(&reader, &root, &family).await;
+                    let seen = read_back(&reader, &root, &family, admitted).await;
                     lock(&core).resync(seen);
                     older = queued;
                 }
@@ -1120,7 +1193,12 @@ fn spawn_filter(
     })
 }
 
-async fn read_back(server: &OpenCodeServer, root: &str, family: &HashSet<String>) -> ReadBack {
+async fn read_back(
+    server: &OpenCodeServer,
+    root: &str,
+    family: &HashSet<String>,
+    admitted: HashSet<String>,
+) -> ReadBack {
     let get = async |path: String| {
         let response = server
             .request(reqwest::Method::GET, &path)
@@ -1135,16 +1213,19 @@ async fn read_back(server: &OpenCodeServer, root: &str, family: &HashSet<String>
     let data = |v: Option<Value>| -> Option<Vec<Value>> {
         v?.get("data").and_then(Value::as_array).cloned()
     };
-    let messages = format!("/session/{root}/message?limit={RESYNC_MESSAGES}&order=desc");
-    let (inbox, active, messages) = tokio::join!(
-        get(format!("/session/{root}/inbox")),
-        get("/session/active".to_string()),
-        get(messages),
-    );
-    let inbox = data(inbox).map(|items| {
-        items
-            .iter()
-            .filter_map(|i| i.get("id").and_then(Value::as_str).map(str::to_string))
+    // WHY: in this order, each after the last has answered: a message gone from the inbox is then among the
+    // messages, and so is the whole reply of a run found over.
+    let inbox = data(get(format!("/session/{root}/inbox")).await);
+    let active = get("/session/active".to_string()).await;
+    let messages = get(format!(
+        "/session/{root}/message?limit={RESYNC_MESSAGES}&order=desc"
+    ))
+    .await;
+    let left_inbox = inbox.map_or_else(HashSet::new, |held| {
+        let held: HashSet<&str> = held.iter().map(stored_id).collect();
+        admitted
+            .into_iter()
+            .filter(|id| !held.contains(id.as_str()))
             .collect()
     });
     let busy = active
@@ -1176,7 +1257,7 @@ async fn read_back(server: &OpenCodeServer, root: &str, family: &HashSet<String>
         }
     }
     ReadBack {
-        inbox,
+        left_inbox,
         busy,
         messages: data(messages),
         asks,

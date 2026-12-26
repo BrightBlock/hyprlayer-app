@@ -726,7 +726,7 @@ impl Stub {
     }
 
     fn end(&self, id: &str, outcome: &str, event: Value) {
-        let end = format!("stub{}", self.next());
+        let end = self.next().to_string();
         // WHY: as 2.4.1, an end is stored as an `idle` message under its event's id, but a `shutdown` one is not.
         if event["reason"] != "shutdown" {
             self.edit(id, |session| push(
@@ -751,7 +751,7 @@ impl Stub {
     fn emit_as(&self, id: &str, kind: &str, data: Value) {
         let record = format!(
             "data: {}\n\n",
-            json!({ "id": format!("evt_{id}"), "type": kind, "data": data })
+            json!({ "id": format!("evt_{id}"), "created": now(), "type": kind, "data": data })
         );
         let mut subscribers = self.subscribers.lock().unwrap();
         let mut cut = self.cut.lock().unwrap();
