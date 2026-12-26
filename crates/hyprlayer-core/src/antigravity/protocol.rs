@@ -286,13 +286,6 @@ impl Translator {
                     self.confirmed_mode = target_mode;
                 }
                 Err(err) => {
-                    out.events.push(SessionEvent::ProtocolError {
-                        detail: format!(
-                            "Antigravity refused permission mode change: {}",
-                            err.message
-                        ),
-                        raw: err.message.clone(),
-                    });
                     if self.pending_mode_changes.is_empty() {
                         self.posture = self.confirmed_posture;
                         self.requested_mode = self.confirmed_mode;
@@ -300,6 +293,13 @@ impl Translator {
                             mode: self.confirmed_mode,
                         });
                     }
+                    out.events.push(SessionEvent::ProtocolError {
+                        detail: format!(
+                            "Antigravity refused permission mode change: {}",
+                            err.message
+                        ),
+                        raw: err.message.clone(),
+                    });
                 }
             }
         }
