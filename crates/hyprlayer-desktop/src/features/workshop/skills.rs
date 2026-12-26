@@ -1470,7 +1470,7 @@ fn restore_body(library: &Entity<SkillLibrary>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn restore_step(_scope: SkillScope, e: &SkillRestoreEntry, cx: &App) -> AnyElement {
+fn restore_step(scope: SkillScope, e: &SkillRestoreEntry, cx: &App) -> AnyElement {
     let status = match e.outcome {
         SkillRestoreOutcome::Failed => StepStatus::Failed,
         SkillRestoreOutcome::Skipped => StepStatus::Skipped,
@@ -1485,7 +1485,13 @@ fn restore_step(_scope: SkillScope, e: &SkillRestoreEntry, cx: &App) -> AnyEleme
     } else {
         restore_label(e.outcome)
     };
-    step_row(label, Some(status), Some(detail.to_string()), cx)
+    tracked(
+        format!("skill-step:{}", update_key(scope, &e.name)),
+        div()
+            .relative()
+            .child(step_row(label, Some(status), Some(detail.to_string()), cx)),
+    )
+    .into_any_element()
 }
 
 fn open_restore_dialog(library: Entity<SkillLibrary>, window: &mut Window, cx: &mut App) {

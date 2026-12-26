@@ -21,6 +21,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 const SETTLE: Duration = Duration::from_secs(30);
+const LINE: f32 = 18.2;
+const STEP_PADDING: f32 = 16.0;
 const LINK_BASE: &str = "https://github.com/code/skill-src/tree/main/skills";
 const DEMO: &str = "---\nname: demo\ndescription: Demo skill.\nallowed-tools: Bash(git:*), Read\n---\n\nDemo body.\n";
 const DEMO_V2: &str = "---\nname: demo\ndescription: Demo skill.\nallowed-tools: Bash(git:*), Read\n---\n\nDemo body, version two.\n";
@@ -560,6 +562,20 @@ fn gpui_skills() {
         offered && named == 1,
         json!({ "badged": named }),
     );
+    shell.click("skills-restore");
+    let (reported, d) = shell.wait(SETTLE, |d| painted(d, "skill-step:project:demo"));
+    let outcome = view(&d)["restore"]["reports"][0]["entries"][0]["outcome"].clone();
+    let lines = shell
+        .bounds_of("skill-step:project:demo")
+        .map(|b| (f32::from(b.size.height) - STEP_PADDING) / LINE);
+    j.guard(
+        "Restore shows the whole hint for why it was left",
+        reported && outcome == "skipped" && lines.is_some_and(|n| n > 2.9),
+        json!({ "outcome": outcome, "wraps": lines.is_some_and(|n| n > 2.9) }),
+    );
+    shell.click("skills-restore-done");
+    shell.wait(SETTLE, |d| !painted(d, "skills-restore-dialog"));
+    shell.wait(Duration::from_millis(500), |_| false);
     shell.set_active(false);
     sandbox.git(
         &repo,

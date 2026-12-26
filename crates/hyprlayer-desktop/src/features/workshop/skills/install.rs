@@ -19,7 +19,7 @@ use hyprlayer_core::skill_sources::{
     SkillChanges, SkillConflict, SkillConflictReason, SkillInstallPreview, SkillInstallReport,
     SkillInstallStepKind, SkillSourceInput, SkillfishCandidate,
 };
-use hyprlayer_models::{SkillScope, SkillTarget};
+use hyprlayer_models::{SkillScope, SkillTarget, StepStatus};
 use hyprlayer_ui::badge::{Tone, badge};
 use hyprlayer_ui::dialog::{Size, sized};
 use hyprlayer_ui::icon::Key;
@@ -539,17 +539,19 @@ impl Render for InstallFlow {
                 .steps
                 .iter()
                 .map(|s| {
+                    let label = step_label(s.kind, s.target);
+                    let label = match (s.status, &s.detail) {
+                        (StepStatus::Skipped | StepStatus::Failed, Some(why)) => {
+                            format!("{label}: {why}")
+                        }
+                        _ => label,
+                    };
                     let detail = [s.detail.clone(), Some(step_time(s.elapsed_ms))]
                         .into_iter()
                         .flatten()
                         .collect::<Vec<_>>()
                         .join(" · ");
-                    step_row(
-                        step_label(s.kind, s.target),
-                        Some(s.status),
-                        Some(detail),
-                        cx,
-                    )
+                    step_row(label, Some(s.status), Some(detail), cx)
                 })
                 .collect();
             return tracked(

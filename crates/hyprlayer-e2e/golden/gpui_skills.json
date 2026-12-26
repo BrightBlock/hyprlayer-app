@@ -208,6 +208,14 @@
         },
         {
           "evidence": {
+            "outcome": "skipped",
+            "wraps": true
+          },
+          "guard": "Restore shows the whole hint for why it was left",
+          "ok": true
+        },
+        {
+          "evidence": {
             "healed": true
           },
           "guard": "a link mended outside the app clears both once the window is back",
