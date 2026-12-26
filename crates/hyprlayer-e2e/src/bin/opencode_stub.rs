@@ -27,7 +27,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -238,7 +238,9 @@ impl Stub {
                 respond(stream, 200, &json!({ "data": { "id": id } }))
             }
             ("GET", ["session", "active"]) => {
-                let live = self.live.lock().unwrap();
+                let live = self.live_once(!self.control().active_waits_for_end, |live| {
+                    !live.values().any(|l| l.running)
+                });
                 let active: serde_json::Map<String, Value> = live
                     .iter()
                     .filter(|(_, l)| l.running)
@@ -294,7 +296,9 @@ impl Stub {
                 self.admit(id, message, text);
             }
             ("GET", ["session", id, "inbox"]) => {
-                let live = self.live.lock().unwrap();
+                let live = self.live_once(!self.control().inbox_waits_for_delivery, |live| {
+                    live.get(*id).is_none_or(|l| l.inbox.is_empty())
+                });
                 let inbox: Vec<Value> = live
                     .get(*id)
                     .map(|l| {
@@ -376,6 +380,22 @@ impl Stub {
         }
     }
 
+    fn live_once(
+        &self,
+        at_once: bool,
+        ready: impl Fn(&HashMap<String, Live>) -> bool,
+    ) -> MutexGuard<'_, HashMap<String, Live>> {
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            let live = self.live.lock().unwrap();
+            if at_once || ready(&live) || Instant::now() > deadline {
+                return live;
+            }
+            drop(live);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Admitted into an idle session, a message starts its run at once.
     fn admit(self: &Arc<Self>, id: &str, message: String, text: String) {
         let start = {
@@ -420,20 +440,13 @@ impl Stub {
             if !pause(control.start, stop) {
                 return self.stopped(id, stop);
             }
-            let next = self
-                .live
-                .lock()
-                .unwrap()
-                .get_mut(id)
-                .and_then(|l| l.inbox.pop_front());
+            // WHY: as 2.4.1, one step moves a message from the inbox to the stored ones, so no read finds it in neither.
+            let mut live = self.live.lock().unwrap();
+            let next = live.get_mut(id).and_then(|l| l.inbox.pop_front());
             let Some((message, text)) = next else {
                 break;
             };
             let taken = self.edit(id, |session| {
-                self.emit(
-                    "session.inbox.delivered",
-                    json!({ "sessionID": id, "inboxID": message }),
-                );
                 let prompts: Vec<String> =
                     serde_json::from_value(session["prompts"].clone()).unwrap_or_default();
                 let all: Vec<&String> = prompts.iter().chain([&text]).collect();
@@ -444,9 +457,14 @@ impl Stub {
                 );
                 (session["model"].clone(), prompts)
             });
+            drop(live);
             let Some((model, prompts)) = taken else {
                 break;
             };
+            self.emit(
+                "session.inbox.delivered",
+                json!({ "sessionID": id, "inboxID": message }),
+            );
             let reply = format!(
                 "model={} earlier=[{}]",
                 model["id"].as_str().unwrap_or("default"),
@@ -481,14 +499,14 @@ impl Stub {
                 return self.stopped(id, stop);
             }
             let content = json!([{ "type": "text", "text": reply }]);
-            self.emit("session.text.delta", json!({ "sessionID": id, "assistantMessageID": assistant, "ordinal": 0, "delta": reply }));
-            self.emit("session.text.ended", json!({ "sessionID": id, "assistantMessageID": assistant, "ordinal": 0, "text": reply }));
-            self.emit("session.step.ended", json!({ "sessionID": id, "assistantMessageID": assistant, "finish": "stop",
-                "cost": 0.0, "tokens": { "input": 10, "output": 5, "reasoning": 0, "cache": { "read": 0, "write": 0 } } }));
             self.edit(id, |session| push(
                 session,
                 json!({ "id": assistant, "type": "assistant", "agent": "build", "content": content, "time": { "created": now() } }),
             ));
+            self.emit("session.text.delta", json!({ "sessionID": id, "assistantMessageID": assistant, "ordinal": 0, "delta": reply }));
+            self.emit("session.text.ended", json!({ "sessionID": id, "assistantMessageID": assistant, "ordinal": 0, "text": reply }));
+            self.emit("session.step.ended", json!({ "sessionID": id, "assistantMessageID": assistant, "finish": "stop",
+                "cost": 0.0, "tokens": { "input": 10, "output": 5, "reasoning": 0, "cache": { "read": 0, "write": 0 } } }));
         }
         self.end(id, "succeeded", json!({ "sessionID": id }));
         if control.subagent {
@@ -708,24 +726,32 @@ impl Stub {
     }
 
     fn end(&self, id: &str, outcome: &str, event: Value) {
-        self.edit(id, |session| push(
-            session,
-            json!({ "id": format!("msg_stub{}", self.next()), "type": "idle", "outcome": outcome, "time": { "created": now() } }),
-        ));
+        let end = format!("stub{}", self.next());
+        // WHY: as 2.4.1, an end is stored as an `idle` message under its event's id, but a `shutdown` one is not.
+        if event["reason"] != "shutdown" {
+            self.edit(id, |session| push(
+                session,
+                json!({ "id": format!("msg_{end}"), "type": "idle", "outcome": outcome, "time": { "created": now() } }),
+            ));
+        }
         {
             let mut live = self.live.lock().unwrap();
             if let Some(l) = live.get_mut(id) {
                 l.running = false;
             }
         }
-        self.emit(&format!("session.execution.{outcome}"), event);
+        self.emit_as(&end, &format!("session.execution.{outcome}"), event);
         self.ended.notify_all();
     }
 
     fn emit(&self, kind: &str, data: Value) {
+        self.emit_as(&self.next().to_string(), kind, data);
+    }
+
+    fn emit_as(&self, id: &str, kind: &str, data: Value) {
         let record = format!(
             "data: {}\n\n",
-            json!({ "id": format!("evt_{}", self.next()), "type": kind, "data": data })
+            json!({ "id": format!("evt_{id}"), "type": kind, "data": data })
         );
         let mut subscribers = self.subscribers.lock().unwrap();
         let mut cut = self.cut.lock().unwrap();
@@ -780,6 +806,8 @@ impl Stub {
             late_ask: on("lateAsk"),
             fail: control["fail"].as_str().map(str::to_string),
             cut: control["cut"].as_str().map(str::to_string),
+            active_waits_for_end: on("activeWaitsForEnd"),
+            inbox_waits_for_delivery: on("inboxWaitsForDelivery"),
         }
     }
 
@@ -839,6 +867,8 @@ struct Control {
     late_ask: bool,
     fail: Option<String>,
     cut: Option<String>,
+    active_waits_for_end: bool,
+    inbox_waits_for_delivery: bool,
 }
 
 // WHY: reads take no lock, so each must find the old file or the new one, never a half-written one.

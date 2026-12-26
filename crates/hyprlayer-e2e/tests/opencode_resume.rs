@@ -361,7 +361,7 @@ async fn opencode_resume() {
             .expect("respond_permission");
     }
     let allowed = turn_status(&mut events).await;
-    stub_delays(&sandbox, json!({ "cut": "message.updated" }));
+    stub_delays(&sandbox, json!({ "cut": "session.inbox.delivered" }));
     let unseen = "A turn whose every event is lost.";
     send(&mut j, &client, &id, unseen).await;
     let (seen, replied) = turn(&mut events, unseen).await;
@@ -378,6 +378,50 @@ async fn opencode_resume() {
             "replied": replied.is_some(),
             "turnStatus": status_of(&seen),
         }),
+    );
+
+    j.step(
+        "a read-back that straddles the end of a run, or the delivery of a steer, loses neither",
+    );
+    stub_delays(
+        &sandbox,
+        json!({ "reply": 1500, "cut": "session.step.started", "activeWaitsForEnd": true }),
+    );
+    let ending = "A turn that ends while it is read back.";
+    send(&mut j, &client, &id, ending).await;
+    let (seen, replied) = turn(&mut events, ending).await;
+    let extra = turn_ends(&mut events, Duration::from_millis(1500)).await;
+    let working = client
+        .resume_session_attach(id.clone(), None, None, None, Some(LogCursor::Empty))
+        .await
+        .expect("resume_session")
+        .turn_started_at
+        .is_some();
+    j.guard(
+        "the turn ends once, completed, with its reply, and leaves nothing working",
+        recalls(&replied)
+            && status_of(&seen).as_deref() == Some("completed")
+            && extra == 0
+            && !working,
+        json!({ "replied": replied.is_some(), "turnStatus": status_of(&seen),
+                "laterTurnEnds": extra, "working": working }),
+    );
+    stub_delays(
+        &sandbox,
+        json!({ "reply": 1500, "cut": "session.step.started", "inboxWaitsForDelivery": true }),
+    );
+    let running = "A turn whose steer is read as it is read back.";
+    send(&mut j, &client, &id, running).await;
+    sent(&mut events, running).await;
+    let steer = "Steered in during the gap.";
+    send_steer(&mut j, &client, &id, steer, "steer-in-gap").await;
+    let steered = steered_turn(&mut events, steer).await;
+    stub_delays(&sandbox, json!({}));
+    j.guard(
+        "the steer is echoed after the first reply and answered, and the turn ends once",
+        steered.echo_after_reply && steered.replied && steered.turn_ends == 1,
+        json!({ "echoAfterFirstReply": steered.echo_after_reply, "steerReplied": steered.replied,
+                "turnEnds": steered.turn_ends }),
     );
 
     j.step("a stop OpenCode gets before its prompt starts, or ahead of a newer prompt, stops only its own turn");
