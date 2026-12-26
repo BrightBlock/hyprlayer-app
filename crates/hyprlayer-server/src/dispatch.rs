@@ -231,11 +231,12 @@ impl Server {
             Request::ReadToolImage {
                 session_id,
                 tool_use_id,
+                path,
                 fit,
             } if self.agent_token().is_none() => self
                 .runtime
                 .session_images()
-                .read_tool(session_id, tool_use_id, fit)
+                .read_tool(session_id, tool_use_id, path, fit)
                 .await
                 .map(|lookup| image_answer(lookup, Response::ReadToolImage))
                 .wire(),
@@ -2233,11 +2234,12 @@ impl Dispatch for Server {
         &self,
         session_id: String,
         tool_use_id: String,
+        path: Option<String>,
         fit: Option<ImageFit>,
     ) -> Result<SessionImage, WireError> {
         self.runtime
             .session_images()
-            .read_tool(session_id, tool_use_id, fit)
+            .read_tool(session_id, tool_use_id, path, fit)
             .await
             .map(inline_image)
             .wire()

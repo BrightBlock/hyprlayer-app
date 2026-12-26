@@ -14,11 +14,12 @@ use extract::Part;
 use scan::{Log, Span};
 
 const SUBAGENT_LOG_DEPTH: usize = 4;
-const JUST_WRITTEN: Duration = Duration::from_secs(10);
+const LATE: Duration = Duration::from_secs(1);
 
 pub(super) struct ReadCall {
     pub path: String,
     pub nested: bool,
+    pub landed: Option<f64>,
 }
 
 pub(super) struct Homes {
@@ -52,21 +53,39 @@ enum Place {
     },
 }
 
-#[derive(Default)]
-pub(super) struct Found {
-    pub kept: Option<Kept>,
-    pub just_written: bool,
+impl Wanted {
+    // WHY: a harness reports a tool's result shortly before its own log has the line.
+    pub fn line_due_within(&self, now: f64) -> Duration {
+        match self.harness {
+            Harness::Antigravity => Duration::ZERO,
+            Harness::Claude | Harness::Codex | Harness::Opencode => {
+                let age = self.read.landed.map_or(0., |landed| (now - landed).max(0.));
+                LATE.saturating_sub(Duration::from_secs_f64(age / 1000.))
+            }
+        }
+    }
+
+    fn names(&self, recorded: &str) -> bool {
+        Path::new(&self.cwd).join(recorded) == Path::new(&self.read.path)
+            || recorded == self.read.path
+    }
 }
 
-pub(super) fn read_call(event: &Value, call: &str) -> Option<ReadCall> {
+pub(super) fn is_result(event: &Value, call: &str) -> bool {
+    event["kind"] == "toolResult" && event["toolUseId"] == call
+}
+
+pub(super) fn read_call(event: &Value, call: &str, asked: Option<&str>) -> Option<ReadCall> {
     if event["kind"] != "toolUse" || event["id"] != call || event["name"] != "Read" {
         return None;
     }
     let input: Value = serde_json::from_str(event["input"].as_str()?).ok()?;
     let path = input["file_path"].as_str()?;
-    image_paths::is_image_path(path).then(|| ReadCall {
+    let wanted = image_paths::is_image_path(path) && asked.is_none_or(|asked| asked == path);
+    wanted.then(|| ReadCall {
         path: path.to_string(),
         nested: event["parentId"].is_string(),
+        landed: None,
     })
 }
 
@@ -114,40 +133,34 @@ impl Place {
     }
 }
 
-pub(super) fn find(wanted: &Wanted) -> Found {
-    match wanted.harness {
-        Harness::Claude => in_logs(claude_logs(wanted), Log::Claude, &wanted.call),
-        Harness::Codex => in_logs(codex_logs(wanted), Log::Codex, codex_item(&wanted.call).1),
+pub(super) fn find(wanted: &Wanted) -> Option<Kept> {
+    Kept::at(match wanted.harness {
+        Harness::Claude => in_logs(wanted, claude_logs(wanted), Log::Claude, &wanted.call),
+        Harness::Codex => {
+            let item = codex_item(&wanted.call).1;
+            in_logs(wanted, codex_logs(wanted), Log::Codex, item)
+        }
         Harness::Opencode => in_opencode(wanted),
-        Harness::Antigravity => Found::default(),
-    }
+        Harness::Antigravity => Vec::new(),
+    })
 }
 
-fn in_logs(paths: Vec<PathBuf>, log: Log, call: &str) -> Found {
-    let places = paths
+fn in_logs(wanted: &Wanted, paths: Vec<PathBuf>, log: Log, call: &str) -> Vec<Place> {
+    paths
         .iter()
         .flat_map(|path| {
             scan::find(path, log, call)
                 .inspect_err(|e| tracing::debug!("could not scan {}: {e}", path.display()))
                 .unwrap_or_default()
                 .into_iter()
+                .filter(|span| span.read.as_deref().is_none_or(|read| wanted.names(read)))
                 .map(|span| Place::Line {
                     path: path.clone(),
                     log,
                     span,
                 })
         })
-        .collect();
-    Found {
-        kept: Kept::at(places),
-        just_written: paths.iter().any(|path| just_written(path)),
-    }
-}
-
-fn just_written(path: &Path) -> bool {
-    std::fs::metadata(path)
-        .and_then(|meta| meta.modified())
-        .is_ok_and(|at| at.elapsed().map_or(true, |age| age < JUST_WRITTEN))
+        .collect()
 }
 
 fn claude_logs(wanted: &Wanted) -> Vec<PathBuf> {
@@ -187,9 +200,9 @@ fn codex_logs(wanted: &Wanted) -> Vec<PathBuf> {
         .collect()
 }
 
-fn in_opencode(wanted: &Wanted) -> Found {
+fn in_opencode(wanted: &Wanted) -> Vec<Place> {
     let db = &wanted.homes.opencode_db;
-    let places = wanted
+    wanted
         .harness_sessions
         .iter()
         .flat_map(|id| extract::opencode_parts(db, id, &wanted.call, wanted.read.nested))
@@ -199,11 +212,7 @@ fn in_opencode(wanted: &Wanted) -> Found {
             call: wanted.call.clone(),
             path: wanted.read.path.clone(),
         })
-        .collect();
-    Found {
-        kept: Kept::at(places),
-        just_written: false,
-    }
+        .collect()
 }
 
 pub(super) fn is_id(id: &str) -> bool {

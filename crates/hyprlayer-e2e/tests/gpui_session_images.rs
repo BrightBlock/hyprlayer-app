@@ -595,8 +595,14 @@ fn read_lines(id: &str, path: &str) -> String {
 struct ClaudeLog(PathBuf);
 
 impl ClaudeLog {
-    fn keep(&self, id: &str, png: &[u8]) {
+    fn keep(&self, id: &str, path: &str, png: &[u8]) {
         let data = B64.encode(png);
+        let call = json!({
+            "parentUuid": "p", "isSidechain": false, "type": "assistant",
+            "message": { "role": "assistant", "content": [
+                { "type": "tool_use", "id": id, "name": "Read", "input": { "file_path": path } },
+            ] },
+        });
         let line = json!({
             "parentUuid": "p", "isSidechain": false, "type": "user",
             "message": { "role": "user", "content": [{
@@ -612,7 +618,7 @@ impl ClaudeLog {
             .append(true)
             .open(&self.0)
             .expect("open the claude log");
-        writeln!(file, "{line}").expect("write the claude log");
+        writeln!(file, "{call}\n{line}").expect("write the claude log");
     }
 }
 
@@ -697,7 +703,9 @@ fn opened_from_lightbox(shell: &mut Shell, thumb: &str) -> Option<PathBuf> {
     shell.click(thumb);
     shell.wait(SETTLE, |d| painted(d, "image-lightbox-external"));
     shell.click("image-lightbox-external");
-    let (_, d) = shell.wait(SETTLE, |d| opened_files(d).len() > before);
+    let (_, d) = shell.wait(SETTLE, |d| {
+        opened_files(d).len() > before || !d["shell"]["toast"].is_null()
+    });
     shell.key("escape");
     shell.wait(SETTLE, |d| !painted(d, "image-lightbox"));
     opened_files(&d).into_iter().nth(before).map(PathBuf::from)
@@ -777,7 +785,7 @@ fn gpui_session_images_kept() {
     let log = ClaudeLog(logs.join(format!("{provider}.jsonl")));
 
     let mut shell = Shell::open(&io, &sandbox);
-    shell.resize(1400., 1800.);
+    shell.resize(1400., 3000.);
     let project_row = format!("projects:{project}");
     shell.wait(SETTLE, |d| painted(d, &project_row));
     shell.click(&project_row);
@@ -787,7 +795,7 @@ fn gpui_session_images_kept() {
     let shot = shots.join("_t.png").display().to_string();
     let write = |path: &str, color: Solid| std::fs::write(path, color.png).expect("write a shot");
     write(&shot, RED);
-    log.keep("toolu_red", RED.png);
+    log.keep("toolu_red", &shot, RED.png);
     turn(
         &mut shell,
         &sandbox,
@@ -796,7 +804,7 @@ fn gpui_session_images_kept() {
     );
     let (first, _) = shell.wait(SETTLE, |d| color(d, &shot, "toolu_red", "thumb") == RED.hex);
     write(&shot, BLUE);
-    log.keep("toolu_blue", BLUE.png);
+    log.keep("toolu_blue", &shot, BLUE.png);
     turn(
         &mut shell,
         &sandbox,
@@ -823,8 +831,8 @@ fn gpui_session_images_kept() {
     j.step("two reads of one path in one step show two pictures");
     let pair = shots.join("pair.png").display().to_string();
     write(&pair, GOLD);
-    log.keep("toolu_green", GREEN.png);
-    log.keep("toolu_gold", GOLD.png);
+    log.keep("toolu_green", &pair, GREEN.png);
+    log.keep("toolu_gold", &pair, GOLD.png);
     let both = read_lines("toolu_green", &pair) + &read_lines("toolu_gold", &pair);
     turn(&mut shell, &sandbox, "E2E_READ_PAIR", &both);
     shell.wait(SETTLE, |d| {
@@ -860,6 +868,57 @@ fn gpui_session_images_kept() {
         json!({ "file": real, "copy": holds_red }),
     );
 
+    j.step("a picture the agent saw scaled down: Open externally opens the file while it is as the agent read it, with the server gone too, and the copy once it changed");
+    let scaled = shots.join("scaled.png").display().to_string();
+    std::fs::write(&scaled, SHOT).expect("write the full-size shot");
+    log.keep("toolu_scaled", &scaled, GREEN.png);
+    turn(
+        &mut shell,
+        &sandbox,
+        "E2E_READ_SCALED",
+        &read_lines("toolu_scaled", &scaled),
+    );
+    shell.wait(SETTLE, |d| {
+        color(d, &scaled, "toolu_scaled", "thumb") == GREEN.hex
+    });
+    let scaled_thumb = thumbs_of(&mut shell, &scaled).remove(0);
+    let is = |opened: Option<PathBuf>, file: &str| {
+        opened.is_some_and(|path| path.display().to_string() == file)
+    };
+    let unchanged = is(opened_from_lightbox(&mut shell, &scaled_thumb), &scaled);
+    shell.link().cut(true);
+    shell.wait(SETTLE, |d| d["connection"]["state"] == "lost");
+    let unchanged_offline = is(opened_from_lightbox(&mut shell, &scaled_thumb), &scaled);
+    write(&scaled, BLUE);
+    let changed_offline = is(opened_from_lightbox(&mut shell, &scaled_thumb), &scaled);
+    let gone = format!("{scaled}.gone");
+    std::fs::rename(&scaled, &gone).expect("move the shot away");
+    let nothing = opened_from_lightbox(&mut shell, &scaled_thumb).is_none();
+    let said = shell.dump()["shell"]["toast"]["message"].clone();
+    std::fs::rename(&gone, &scaled).expect("move the shot back");
+    shell.link().cut(false);
+    shell.wait(SETTLE, |d| {
+        d["connection"]["state"] == "connected" && d["shell"]["toast"].is_null()
+    });
+    let copy = opened_from_lightbox(&mut shell, &scaled_thumb)
+        .filter(|path| path.display().to_string() != scaled);
+    let holds_seen =
+        (copy.as_ref()).is_some_and(|copy| std::fs::read(copy).is_ok_and(|held| held == GREEN.png));
+    if let Some(copy) = &copy {
+        drop_temp_copy(copy);
+    }
+    j.guard(
+        "unchanged it opens the file, connected or not; changed it opens the picture seen, or the file when that cannot be fetched; with neither it says so",
+        unchanged && unchanged_offline && changed_offline && nothing && !said.is_null() && holds_seen,
+        json!({
+            "unchanged": unchanged,
+            "unchangedOffline": unchanged_offline,
+            "changedOffline": changed_offline,
+            "goneOffline": { "opened": !nothing, "said": said },
+            "changed": holds_seen,
+        }),
+    );
+
     j.step("the cards keep their pictures after the file is deleted, and after the app restarts");
     std::fs::remove_file(&shot).expect("delete the shot");
     let see_both = |shell: &mut Shell| -> Vec<(String, String)> {
@@ -875,7 +934,7 @@ fn gpui_session_images_kept() {
     };
     let deleted = see_both(&mut shell);
     let mut shell = shell.reopen(&io, &sandbox);
-    shell.resize(1400., 1800.);
+    shell.resize(1400., 3000.);
     shell.wait(SETTLE, |d| painted(d, &project_row));
     shell.click(&project_row);
     shell.open_session(&ws, &session.id, SETTLE);
@@ -913,10 +972,10 @@ fn gpui_session_images_kept() {
     j.step("a repeated tool id shows its picture while every copy agrees, and the file when they differ");
     let twin = shots.join("twin.png").display().to_string();
     write(&twin, BLUE);
-    log.keep("toolu_copied", GREEN.png);
-    log.keep("toolu_copied", GREEN.png);
-    log.keep("toolu_reused", GREEN.png);
-    log.keep("toolu_reused", GOLD.png);
+    log.keep("toolu_copied", &twin, GREEN.png);
+    log.keep("toolu_copied", &twin, GREEN.png);
+    log.keep("toolu_reused", &twin, GREEN.png);
+    log.keep("toolu_reused", &twin, GOLD.png);
     let twins = read_lines("toolu_copied", &twin) + &read_lines("toolu_reused", &twin);
     turn(&mut shell, &sandbox, "E2E_READ_TWIN", &twins);
     let (agreed, _) = shell.wait(SETTLE, |d| {
@@ -927,6 +986,29 @@ fn gpui_session_images_kept() {
         "the agreeing copies show green, and the reused id shows the file, never another call's picture",
         agreed,
         json!({ "agreed": agreed }),
+    );
+
+    j.step("a tool id used for two files never shows one file's picture on the other's card");
+    let owner = shots.join("owner.png").display().to_string();
+    let other = shots.join("other.png").display().to_string();
+    write(&owner, RED);
+    write(&other, BLUE);
+    log.keep("toolu_twice", &owner, GREEN.png);
+    for (marker, path) in [("E2E_READ_OWNER", &owner), ("E2E_READ_OTHER", &other)] {
+        turn(
+            &mut shell,
+            &sandbox,
+            marker,
+            &read_lines("toolu_twice", path),
+        );
+        shell.wait(SETTLE, |d| color(d, path, "toolu_twice", "thumb") != "none");
+    }
+    let d = shell.dump();
+    let shown = [&owner, &other].map(|path| color(&d, path, "toolu_twice", "thumb").to_string());
+    j.guard(
+        "the file with a kept picture shows it, and the other shows its own file",
+        shown == [GREEN.hex, BLUE.hex],
+        json!({ "shown": shown }),
     );
 
     j.step("a picture named in a reply follows its file when it is opened, and when a later reply names it again");
@@ -969,11 +1051,15 @@ fn gpui_session_images_kept() {
         session.id.clone(),
         "toolu_other".into(),
         None,
+        None,
     ));
     let refused = matches!(unknown, Ok(SessionImage::Unreferenced));
-    let absent =
-        io.handle()
-            .block_on(client.read_tool_image(session.id.clone(), "toolu_lost".into(), None));
+    let absent = io.handle().block_on(client.read_tool_image(
+        session.id.clone(),
+        "toolu_lost".into(),
+        None,
+        None,
+    ));
     let missing = matches!(absent, Ok(SessionImage::Missing));
     j.guard(
         "an unknown tool call is unreferenced, and a read with no kept picture is missing",
@@ -987,7 +1073,7 @@ fn gpui_session_images_kept() {
     write(&shot, GREEN);
     shell.link().hide_features(&["tool_images"]);
     let mut shell = shell.reopen(&io, &sandbox);
-    shell.resize(1400., 2400.);
+    shell.resize(1400., 3000.);
     shell.wait(SETTLE, |d| painted(d, &project_row));
     shell.click(&project_row);
     shell.open_session(&ws, &session.id, SETTLE);

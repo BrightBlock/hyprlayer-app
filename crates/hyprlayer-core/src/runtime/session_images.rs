@@ -1,7 +1,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hyprlayer_models::ClientRef;
 use serde_json::Value;
@@ -21,8 +21,7 @@ pub(super) static SCALES: DecodeBudget = DecodeBudget::new(2);
 pub const MAX_SESSION_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 
 const MAX_KEPT_BYTES: u64 = 4 * MAX_SESSION_IMAGE_BYTES;
-const LATE_TRIES: usize = 8;
-const LATE_WAIT: Duration = Duration::from_millis(250);
+const LATE_POLL: Duration = Duration::from_millis(50);
 
 const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 
@@ -296,12 +295,12 @@ fn referenced_with(
         let page = db.session_log_mentions(session_id, needle, after, LOG_PAGE)?;
         found = page
             .iter()
-            .filter_map(|(_, payload)| serde_json::from_str::<Value>(payload).ok())
+            .filter_map(|row| serde_json::from_str::<Value>(&row.payload).ok())
             .filter_map(|event| reference_in(&event, path))
             .fold(found, |best, reference| best.max(Some(reference)));
         match (found, page.last()) {
             (Some(Reference::Recorded), _) => return Ok(found),
-            (_, Some((seq, _))) if page.len() == LOG_PAGE => after = *seq,
+            (_, Some(last)) if page.len() == LOG_PAGE => after = last.seq,
             _ => return Ok(found),
         }
     }
@@ -366,12 +365,13 @@ impl SessionImageService<'_> {
         &self,
         session_id: String,
         tool_use_id: String,
+        path: Option<String>,
         fit: Option<ImageFit>,
     ) -> Result<SessionImageLookup> {
         if self.runtime.coordinator.is_stopped() {
             return Err(CoreError::RuntimeStopped);
         }
-        let Some(wanted) = self.wanted(session_id, tool_use_id).await? else {
+        let Some(wanted) = self.wanted(session_id, tool_use_id, path).await? else {
             return Ok(SessionImageLookup::Unreferenced);
         };
         let Some(kept) = kept_of(wanted).await? else {
@@ -395,7 +395,12 @@ impl SessionImageService<'_> {
         }
     }
 
-    async fn wanted(&self, session_id: String, call: String) -> Result<Option<Wanted>> {
+    async fn wanted(
+        &self,
+        session_id: String,
+        call: String,
+        path: Option<String>,
+    ) -> Result<Option<Wanted>> {
         let db = self.runtime.db.clone();
         let paths = &self.runtime.paths;
         let homes = Homes {
@@ -415,7 +420,7 @@ impl SessionImageService<'_> {
             if !tool_images::is_call_id(&call) {
                 return Ok(None);
             }
-            let Some(read) = read_call_in_log(&db, &session_id, &call)? else {
+            let Some(read) = read_call_in_log(&db, &session_id, &call, path.as_deref())? else {
                 return Ok(None);
             };
             let mut harness_sessions = db.harness_sessions(&session_id)?;
@@ -439,33 +444,45 @@ fn read_call_in_log(
     db: &crate::store::Db,
     session_id: &str,
     call: &str,
+    path: Option<&str>,
 ) -> Result<Option<tool_images::ReadCall>> {
     let mut after = i64::MIN;
+    let mut read: Option<tool_images::ReadCall> = None;
     loop {
         let page = db.session_log_mentions(session_id, call, after, LOG_PAGE)?;
-        let read = page
-            .iter()
-            .filter_map(|(_, payload)| serde_json::from_str::<Value>(payload).ok())
-            .find_map(|event| tool_images::read_call(&event, call));
-        match (read, page.last()) {
-            (None, Some((seq, _))) if page.len() == LOG_PAGE => after = *seq,
-            (read, _) => return Ok(read),
+        for row in &page {
+            let Ok(event) = serde_json::from_str::<Value>(&row.payload) else {
+                continue;
+            };
+            match &mut read {
+                None => read = tool_images::read_call(&event, call, path),
+                Some(read) if tool_images::is_result(&event, call) => {
+                    read.landed = Some(row.created_at);
+                    break;
+                }
+                Some(_) => {}
+            }
+        }
+        let landed = read.as_ref().is_some_and(|read| read.landed.is_some());
+        match page.last() {
+            Some(last) if page.len() == LOG_PAGE && !landed => after = last.seq,
+            _ => return Ok(read),
         }
     }
 }
 
-// WHY: a harness reports a tool's result before its own log has the line, so a fresh log is read again.
 async fn kept_of(wanted: Wanted) -> Result<Option<Kept>> {
+    let deadline = Instant::now() + wanted.line_due_within(crate::store::now_ms());
     let wanted = std::sync::Arc::new(wanted);
-    for _ in 0..LATE_TRIES {
+    loop {
+        let last = Instant::now() >= deadline;
         let looked = wanted.clone();
-        let found = blocking(move || Ok(tool_images::find(&looked))).await?;
-        if found.kept.is_some() || !found.just_written {
-            return Ok(found.kept);
+        let kept = blocking(move || Ok(tool_images::find(&looked))).await?;
+        if kept.is_some() || last {
+            return Ok(kept);
         }
-        tokio::time::sleep(LATE_WAIT).await;
+        tokio::time::sleep(LATE_POLL).await;
     }
-    Ok(None)
 }
 
 async fn fitted(

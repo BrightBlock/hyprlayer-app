@@ -61,6 +61,25 @@
       "guards": [
         {
           "evidence": {
+            "changed": true,
+            "changedOffline": true,
+            "goneOffline": {
+              "opened": false,
+              "said": "Couldn't open the image"
+            },
+            "unchanged": true,
+            "unchangedOffline": true
+          },
+          "guard": "unchanged it opens the file, connected or not; changed it opens the picture seen, or the file when that cannot be fetched; with neither it says so",
+          "ok": true
+        }
+      ],
+      "step": "a picture the agent saw scaled down: Open externally opens the file while it is as the agent read it, with the server gone too, and the copy once it changed"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "deleted": [
               [
                 "c81e1e",
@@ -117,6 +136,21 @@
         }
       ],
       "step": "a repeated tool id shows its picture while every copy agrees, and the file when they differ"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "shown": [
+              "14a03c",
+              "1e3cc8"
+            ]
+          },
+          "guard": "the file with a kept picture shows it, and the other shows its own file",
+          "ok": true
+        }
+      ],
+      "step": "a tool id used for two files never shows one file's picture on the other's card"
     },
     {
       "guards": [

@@ -7,6 +7,8 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use memchr::{memchr, memmem};
 use serde_json::Value;
 
+use super::image_paths::is_image_path;
+
 const CHUNK: usize = 256 << 10;
 const HEAD: usize = 64 << 10;
 const MAX_INDEXED_FILES: usize = 512;
@@ -38,6 +40,7 @@ pub(super) struct Span {
     pub at: u64,
     pub len: u64,
     pub call: String,
+    pub read: Option<String>,
 }
 
 struct Line<'a> {
@@ -58,11 +61,12 @@ impl Line<'_> {
             .flatten()
     }
 
-    fn span(&self, call: &str) -> Span {
+    fn span(&self, call: &str, read: Option<String>) -> Span {
         Span {
             at: self.at,
             len: self.len,
             call: call.to_string(),
+            read,
         }
     }
 }
@@ -79,11 +83,16 @@ struct Index {
     scanned: u64,
     spans: HashMap<String, Vec<Span>>,
     running: Vec<Script>,
+    reads: HashMap<String, String>,
 }
 
 pub(super) fn find(path: &Path, log: Log, call: &str) -> std::io::Result<Vec<Span>> {
     let index = index_of(path);
     let mut index = index.lock().unwrap_or_else(PoisonError::into_inner);
+    // WHY: opening a named pipe blocks until someone writes to it.
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
     let mut file = File::open(path)?;
     let meta = file.metadata()?;
     let identity = identity(&meta);
@@ -145,7 +154,19 @@ fn identity(meta: &Metadata) -> (u64, u64) {
 }
 
 impl Index {
+    fn note_read(&mut self, call: Option<&str>, path: Option<&str>) {
+        if let (Some(call), Some(path)) = (call, path.filter(|path| is_image_path(path))) {
+            self.reads.insert(call.to_string(), path.to_string());
+        }
+    }
+
     fn claude_line(&mut self, line: &Line) {
+        if line.has(br#""type":"tool_use""#) && line.has(br#""name":"Read""#) {
+            let row = line.whole().unwrap_or_default();
+            for call in row["message"]["content"].as_array().into_iter().flatten() {
+                self.note_read(call["id"].as_str(), call["input"]["file_path"].as_str());
+            }
+        }
         if line.images == 0 {
             return;
         }
@@ -154,8 +175,10 @@ impl Index {
             .filter_map(|at| quoted(&line.head[at + KEY.len()..]))
             .collect();
         for id in ids {
-            let span = line.span(&id);
-            self.spans.entry(id).or_default().push(span);
+            if let Some(read) = self.reads.get(&id) {
+                let span = line.span(&id, Some(read.clone()));
+                self.spans.entry(id).or_default().push(span);
+            }
         }
     }
 
@@ -171,13 +194,24 @@ impl Index {
             };
             let script = self.running.remove(at);
             if let ([view], true, 1) = (&*script.views, script.only_one_view, line.images) {
-                let span = line.span(&call);
+                let span = line.span(&call, None);
                 self.spans.entry(view.clone()).or_default().push(span);
             }
         } else if line.has(br#""type":"response_item","payload":{"type":"function_call_output""#) {
-            if let (Some(call), 1) = (call_id(line.head), line.images) {
-                let span = line.span(&call);
+            let call = call_id(line.head).filter(|_| line.images == 1);
+            if let Some((call, read)) = call.and_then(|call| self.reads.remove_entry(&call)) {
+                let span = line.span(&call, Some(read));
                 self.spans.entry(call).or_default().push(span);
+            }
+        } else if line.has(br#""type":"response_item","payload":{"type":"function_call""#) {
+            let row = line.whole().unwrap_or_default();
+            let arguments = row["payload"]["arguments"].as_str().unwrap_or_default();
+            let arguments: Value = serde_json::from_str(arguments).unwrap_or_default();
+            if row["payload"]["name"] == "view_image" {
+                self.note_read(
+                    row["payload"]["call_id"].as_str(),
+                    arguments["path"].as_str(),
+                );
             }
         } else if line.has(br#""type":"response_item","payload":{"type":"custom_tool_call""#) {
             let Some(call) = call_id(line.head) else {

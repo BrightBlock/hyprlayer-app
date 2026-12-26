@@ -8,10 +8,10 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ObjectFit, ParentElement as _, Pixels, RenderImage, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, WeakEntity,
-    Window, canvas, div, img, linear_color_stop, linear_gradient, px,
+    AnyElement, App, AppContext as _, AsyncApp, Bounds, Context, FocusHandle,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ObjectFit, ParentElement as _, Pixels,
+    RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, WeakEntity, Window, canvas, div, img, linear_color_stop, linear_gradient, px,
 };
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_core::runtime::image_format::ImageFormat;
@@ -33,6 +33,7 @@ use super::image_cache::{
     self, Fetched, ImageCache, PREVIEW_MAX_H, PREVIEW_MAX_W, Picture, THUMB_H, Tier,
 };
 use crate::effects::{self, Effect};
+use crate::navigation::toast::{self, Toast, Tone};
 
 const MAX_FETCHES: usize = 3;
 const TEMP_LIFETIME: std::time::Duration = std::time::Duration::from_secs(3600);
@@ -893,8 +894,9 @@ impl Transcript {
                 Some(_) if !features.tool_images => return Err(Failure::ServerTooOld),
                 None if !features.session_images => return Err(Failure::ServerTooOld),
                 Some(read) => {
+                    let path = Some(path.to_string());
                     // server-compat: gated on tool_images
-                    let answer = client.read_tool_image(session_id, read.to_string(), fit);
+                    let answer = client.read_tool_image(session_id, read.to_string(), path, fit);
                     answer.await
                 }
                 None => {
@@ -980,6 +982,11 @@ impl Transcript {
         }
     }
 
+    fn read_at(&self, picture: &Picture, cx: &App) -> Option<f64> {
+        let entry = self.model.read(cx).entry()?;
+        entry.view.call_times.get(&**picture.read.as_ref()?)?.closed
+    }
+
     fn open_image_externally(&mut self, picture: &Picture, cx: &mut Context<Self>) {
         let picture = self.images.resolved(picture);
         let remote = matches!(
@@ -987,39 +994,64 @@ impl Transcript {
             hyprlayer_client::hosts::Target::Remote(_)
         );
         let file = (!remote).then(|| self.resolved(&picture.path));
+        let read_at = self.read_at(&picture, cx);
         self.refresh_image(&picture, cx);
-        if let (Some(path), None) = (&file, &picture.read) {
-            let path = path.clone();
-            effects::run(Effect::OpenPath { path, app: None }, cx);
-            return;
-        }
-        let Some(fetch) = self.fetch(&picture, None, cx) else {
-            return;
-        };
         cx.spawn(async move |this, cx| {
-            let bytes = match fetch.await {
-                Ok(fetched) => fetched.bytes,
-                Err(failure) if picture.read.is_some() && failure.is_answer() => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.images.not_kept.insert(picture.clone());
-                        this.open_image_externally(&picture, cx);
-                    });
-                    return;
-                }
-                Err(_) => return,
-            };
-            let name = named_as(&file_name(&picture.path), &bytes);
-            let opened = cx
-                .background_spawn(async move {
-                    file.filter(|file| holds(file, &bytes))
-                        .or_else(|| copy_to_temp(&name, &bytes))
-                })
+            let looked = file.clone();
+            let as_read = cx
+                .background_spawn(async move { looked.filter(|file| unchanged(file, read_at)) })
                 .await;
-            if let Some(path) = opened {
-                cx.update(|cx| effects::run(Effect::OpenPath { path, app: None }, cx));
-            }
+            let opened = match as_read {
+                Some(file) => Ok(file),
+                None => Self::copy_of(&this, &picture, remote, cx)
+                    .await
+                    .or_else(|failure| file.filter(|file| file.is_file()).ok_or(failure)),
+            };
+            cx.update(|cx| match opened {
+                Ok(path) => effects::run(Effect::OpenPath { path, app: None }, cx),
+                Err(failure) => {
+                    let toast = Toast::new("Couldn't open the image", Tone::Bad);
+                    toast::show(toast.body(failure.label()), cx);
+                }
+            });
         })
         .detach();
+    }
+
+    async fn copy_of(
+        this: &WeakEntity<Self>,
+        picture: &Picture,
+        remote: bool,
+        cx: &mut AsyncApp,
+    ) -> Result<PathBuf, Failure> {
+        let fetched = match Self::fetched(this, picture, cx).await {
+            Err(failure) if picture.read.is_some() && failure.is_answer() => {
+                let _ = this.update(cx, |this, cx| {
+                    this.images.not_kept.insert(picture.clone());
+                    cx.notify();
+                });
+                match remote {
+                    true => Self::fetched(this, &Picture::file(&picture.path), cx).await,
+                    false => Err(failure),
+                }
+            }
+            fetched => fetched,
+        }?;
+        let name = named_as(&file_name(&picture.path), &fetched.bytes);
+        cx.background_spawn(async move { copy_to_temp(&name, &fetched.bytes) })
+            .await
+            .ok_or(Failure::Unavailable)
+    }
+
+    async fn fetched(
+        this: &WeakEntity<Self>,
+        picture: &Picture,
+        cx: &mut AsyncApp,
+    ) -> Result<Fetched, Failure> {
+        match this.update(cx, |this, cx| this.fetch(picture, None, cx)) {
+            Ok(Some(fetch)) => fetch.await,
+            _ => Err(Failure::Unavailable),
+        }
     }
 
     fn open_from_thumb(
@@ -1293,9 +1325,14 @@ async fn decode_all(
     Ok((dims, images))
 }
 
-fn holds(file: &Path, bytes: &[u8]) -> bool {
-    std::fs::metadata(file).is_ok_and(|meta| meta.is_file() && meta.len() == bytes.len() as u64)
-        && std::fs::read(file).is_ok_and(|held| held == bytes)
+fn unchanged(file: &Path, read_at: Option<f64>) -> bool {
+    let Ok(meta) = std::fs::metadata(file) else {
+        return false;
+    };
+    let modified = (meta.modified().ok())
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|at| at.as_secs_f64() * 1000.);
+    meta.is_file() && !(read_at.zip(modified)).is_some_and(|(read, modified)| modified > read)
 }
 
 fn named_as(name: &str, bytes: &[u8]) -> String {
