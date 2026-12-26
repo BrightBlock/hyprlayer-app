@@ -23,6 +23,7 @@ const COLUMNS: [&str; 5] = ["planning", "implementing", "waiting", "review", "me
 const PAD: f32 = 24.0;
 const GAP: f32 = 14.0;
 const MIN: f32 = 200.0;
+const ROW_PAD: f32 = 10.0;
 
 fn lead(dump: &Value) -> &Value {
     &dump["shell"]["lead"]
@@ -206,6 +207,88 @@ fn auto_compaction() -> String {
         "session_id": "{sid}",
     });
     format!("{boundary}\n{injected}")
+}
+
+fn tool_call(id: usize, name: &str, input: Value) -> String {
+    let call = json!({
+        "type": "assistant",
+        "message": {
+            "role": "assistant",
+            "content": [{ "type": "tool_use", "id": format!("toolu-now-{id}"), "name": name, "input": input }],
+        },
+        "session_id": "{sid}",
+    });
+    let result = json!({
+        "type": "user",
+        "message": {
+            "role": "user",
+            "content": [{ "type": "tool_result", "tool_use_id": format!("toolu-now-{id}"), "content": "ok" }],
+        },
+        "session_id": "{sid}",
+    });
+    format!("{call}\n{result}")
+}
+
+fn table_row<'a>(dump: &'a Value, key: &str) -> &'a Value {
+    &dump["shell"]["board"]["table"][key]
+}
+
+struct TableFit {
+    one_line: bool,
+    lined_up: bool,
+    full_width: bool,
+    now: f32,
+    workstream: f32,
+}
+
+fn table_fit(shell: &mut Shell, keys: &[&str]) -> TableFit {
+    shell.next_frames(2);
+    let edges = |b: Bounds<Pixels>| (f32::from(b.left()), f32::from(b.right()));
+    let near = |a: f32, b: f32| (a - b).abs() <= 1.0;
+    let mut bounds = |id: String| shell.bounds_of(&id);
+    let head = |bounds: &mut dyn FnMut(String) -> Option<Bounds<Pixels>>, name: &str| {
+        bounds(format!("table-head:{name}")).map(edges)
+    };
+    let columns = ["workstream", "agent", "now"].map(|name| (name, head(&mut bounds, name)));
+    let rows: Vec<Bounds<Pixels>> = (keys.iter())
+        .filter_map(|key| bounds(format!("table-row:{key}")))
+        .collect();
+    let lined_up = keys.iter().all(|key| {
+        columns.iter().all(|(name, head)| {
+            let cell = bounds(format!("table-{name}:{key}")).map(edges);
+            match (cell, head) {
+                (Some(cell), Some(head)) => near(cell.0, head.0) && near(cell.1, head.1),
+                (None, None) => true,
+                _ => false,
+            }
+        })
+    });
+    let cells: Vec<f32> = (keys.iter())
+        .filter_map(|key| bounds(format!("table-now:{key}")))
+        .map(|b| f32::from(b.size.height))
+        .collect();
+    let mut tops: Vec<(f32, f32)> = (rows.iter())
+        .map(|b| (f32::from(b.top()), f32::from(b.size.height)))
+        .collect();
+    tops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let one_line = rows.len() == keys.len()
+        && cells.len() == keys.len()
+        && cells.iter().all(|h| near(*h, cells[0]) && *h < tops[0].1)
+        && tops.iter().all(|(_, h)| near(*h, tops[0].1))
+        && tops.windows(2).all(|p| p[0].0 + p[0].1 <= p[1].0 + 0.5);
+    let now = columns[2].1.unwrap_or_default();
+    let workstream = columns[0].1.unwrap_or_default();
+    let full_width = rows
+        .first()
+        .is_some_and(|row| f32::from(row.right()) - now.1 <= ROW_PAD * 2.0);
+    eprintln!("table: rows {tops:?} cells {cells:?} columns {columns:?}");
+    TableFit {
+        one_line,
+        lined_up,
+        full_width,
+        now: now.1 - now.0,
+        workstream: workstream.1 - workstream.0,
+    }
 }
 
 #[test]
@@ -813,6 +896,221 @@ fn gpui_board_lead() {
         json!({ "drawer": lead(&d)["drawer"] }),
     );
     shell.click("lead-dock-minimize");
+
+    j.step("the Agents table's NOW reads as the chat's live row does, on one line, for a chat and for a terminal");
+    let tools = sandbox.fixture_repo("tools", &[("README.md", "# tools\n")]);
+    let tools = io
+        .handle()
+        .block_on(j.call(
+            &client,
+            Request::ImportProject {
+                path: sandbox.as_given(&tools).display().to_string(),
+                branch: None,
+                directory_name: None,
+                thoughts_dir: None,
+                profile: None,
+                bootstrap_user: None,
+            },
+        ))
+        .expect("import_project");
+    let tools = text(&tools, "/path");
+    let chat_ws = workstream(&io, &mut j, &client, &tools, "Now chat");
+    let ask_ws = workstream(&io, &mut j, &client, &tools, "Now ask");
+    let pty_ws = workstream(&io, &mut j, &client, &tools, "Now terminal");
+    j.alias(&chat_ws, "$NOW_CHAT_WS");
+    j.alias(&ask_ws, "$NOW_ASK_WS");
+    j.alias(&pty_ws, "$NOW_PTY_WS");
+    let chat = start(&io, &mut j, &client, &chat_ws, Stage::Implement);
+    let ask = start(&io, &mut j, &client, &ask_ws, Stage::Implement);
+    j.alias(&chat, "$NOW_CHAT");
+    j.alias(&ask, "$NOW_ASK");
+    // WHY: a script staged while the first turn runs plays there, and the next message clears NOW.
+    let started = [&chat, &ask].map(|session| self::listed(&mut shell, session, false));
+    assert_eq!(started, [true, true], "both first turns end");
+    let calls: Vec<String> = (0..4)
+        .map(|i| {
+            tool_call(
+                i,
+                "Bash",
+                json!({ "command": format!("cargo build -p E2E_RAW_{i}\necho done > out") }),
+            )
+        })
+        .chain([tool_call(
+            4,
+            "Read",
+            json!({ "file_path": "/E2E_RAW/README.md" }),
+        )])
+        .collect();
+    goal_stub::control_for(&sandbox, &chat, "script", &calls.join("\n"));
+    goal_stub::control_for(&sandbox, &chat, "script-hold", "");
+    let wants = json!({
+        "type": "control_request",
+        "request_id": "perm-now",
+        "request": {
+            "subtype": "can_use_tool",
+            "tool_name": "WebFetch",
+            "input": { "url": "https://e2e.invalid/first\n\nsecond line" },
+        },
+    });
+    goal_stub::control_for(&sandbox, &ask, "script", &wants.to_string());
+    goal_stub::control_for(&sandbox, &ask, "script-hold", "");
+    let (terminal, agy) = io.handle().block_on(async {
+        for session in [&chat, &ask] {
+            client
+                .send_user_message(
+                    session.clone(),
+                    "E2E_NOW".into(),
+                    Vec::new(),
+                    None,
+                    None,
+                    None,
+                )
+                .await
+                .expect("send_user_message");
+        }
+        set_engine(&mut j, &client, "antigravity", &pty_claude, &[]).await;
+        let (claude, _claude_events) = launch_pty(&client, &pty_ws, "claude-code").await;
+        let (agy, _agy_events) = launch_pty(&client, &pty_ws, "antigravity").await;
+        pty_reads(&client, &claude.terminal_id, PtyAgentState::Idle).await;
+        let type_into = async |terminal: &str, line: String| {
+            client
+                .terminal_write(terminal.to_string(), keystrokes(&format!("{line}\r")))
+                .await
+                .expect("terminal_write");
+        };
+        let call = |name: &str, input: Value| {
+            format!("call {}", json!({ "tool_name": name, "tool_input": input }))
+        };
+        for line in [
+            "hold".to_string(),
+            call("Edit", json!({ "file_path": "/E2E_RAW/lib.rs" })),
+            call("Bash", json!({ "command": "cargo test E2E_RAW" })),
+            call("Bash", json!({ "command": "git push E2E_RAW" })),
+            call("Grep", json!({ "pattern": "E2E_RAW" })),
+            call(
+                "mcp__quarterly_planning_and_forecasting__find",
+                json!({ "query": "E2E_RAW" }),
+            ),
+            call(
+                "mcp__engineering_incident_history_archive__find",
+                json!({ "query": "E2E_RAW" }),
+            ),
+        ] {
+            type_into(&claude.terminal_id, line).await;
+        }
+        let agy_call = |name: &str, args: Value| {
+            format!(
+                "face antigravity PreToolUse {}",
+                json!({ "conversationId": "e2e-agy", "toolCall": { "name": name, "args": args } })
+            )
+        };
+        for line in [
+            format!(
+                "face antigravity PreInvocation {}",
+                json!({ "conversationId": "e2e-agy", "invocationNum": 0 })
+            ),
+            agy_call("run_command", json!({ "CommandLine": "npm run E2E_RAW" })),
+            agy_call("view_file", json!({ "AbsolutePath": "/E2E_RAW/main.ts" })),
+        ] {
+            type_into(&agy.terminal_id, line).await;
+        }
+        (claude.terminal_id, agy.terminal_id)
+    });
+    j.alias(&terminal, "$NOW_TERMINAL");
+    j.alias(&agy, "$NOW_AGY");
+    for (ws, session) in [(&ask_ws, &ask), (&chat_ws, &chat)] {
+        shell.nav(|nav, _, cx| {
+            nav.go(
+                hyprlayer_desktop::navigation::Route::workstream(&tools, ws),
+                cx,
+            );
+            nav.select_agent_tab(ws, session, "Now", cx);
+        });
+        shell.wait(SETTLE, |d| {
+            d["session"]["id"] == session.as_str() && d["session"]["link"] == "attached"
+        });
+    }
+    let live = |d: &Value| {
+        (d["session"]["rows"].as_array().into_iter().flatten())
+            .rfind(|r| r["kind"] == "group")
+            .map(|r| text(r, "/text"))
+            .unwrap_or_default()
+    };
+    let summary = "Running 4 shell commands, reading 1 file…";
+    let (_, d) = shell.wait(SETTLE, |d| {
+        d["session"]["id"] == chat.as_str() && live(d).starts_with(summary)
+    });
+    let chat_row = live(&d);
+    shell.nav(|nav, _, cx| nav.go(hyprlayer_desktop::navigation::Route::project(&tools), cx));
+    shell.wait(SETTLE, |d| painted(d, "board-view-table"));
+    shell.click("board-view-table");
+    shell.wait(SETTLE, |d| painted(d, "table-rows-agents"));
+    shell.click("table-rows-agents");
+    let expected = [
+        (&chat, summary),
+        (&ask, "Fetch · https://e2e.invalid/first second line"),
+        (
+            &terminal,
+            "Running 2 shell commands, searching for 1 pattern, calling quarterly_planning_and_forecasting, calling engineering_incident_history_archive…",
+        ),
+        (&agy, "Running 1 shell command, reading 1 file…"),
+    ];
+    let (read, d) = shell.wait(SETTLE, |d| {
+        (expected.iter()).all(|(key, now)| table_row(d, key)["now"] == *now)
+    });
+    let shown: serde_json::Map<String, Value> = (expected.iter())
+        .map(|(key, _)| (key.to_string(), table_row(&d, key).clone()))
+        .collect();
+    j.guard(
+        "each row counts its turn's actions in the chat's words, the open question stays, and Antigravity shows its mark",
+        read && chat_row.starts_with(summary) && table_row(&d, &agy)["brand"] == "Antigravity",
+        json!({ "chat": chat_row, "table": shown }),
+    );
+
+    j.step("the table's columns fill any width under their headings, and every row stays one line");
+    let keys: Vec<&str> = expected.iter().map(|(key, _)| key.as_str()).collect();
+    let details = |shell: &mut Shell, open: bool| {
+        if painted(&shell.dump(), "table-detail-close") != open {
+            shell.click("table-details");
+        }
+    };
+    let mut fits = serde_json::Map::new();
+    let mut spread = Vec::new();
+    for (name, width, height, zooms, open) in [
+        ("wide", 2560.0, 1400.0, 0, false),
+        ("wide, detail open", 2560.0, 1400.0, 0, true),
+        ("middle", 1440.0, 900.0, 0, false),
+        ("smallest", 1180.0, 620.0, 0, false),
+        ("smallest, detail open", 1180.0, 620.0, 0, true),
+        ("largest text", 1180.0, 1400.0, 4, false),
+    ] {
+        shell.resize(width, height);
+        for _ in 0..zooms {
+            shell.chord("view.zoomIn");
+        }
+        details(&mut shell, open);
+        let fit = table_fit(&mut shell, &keys);
+        shell.chord("view.zoomReset");
+        spread.push((fit.workstream, fit.now));
+        fits.insert(
+            name.into(),
+            json!({ "oneLine": fit.one_line, "linedUp": fit.lined_up, "fullWidth": fit.full_width || zooms > 0 }),
+        );
+    }
+    let grew = spread[0].0 > spread[2].0 * 1.5 && spread[0].1 > spread[2].1 * 1.5;
+    let shared = spread
+        .iter()
+        .all(|(workstream, now)| *workstream > now * 0.5);
+    j.guard(
+        "from 2560 to 1180 wide and at the largest text",
+        grew && shared
+            && fits.values().all(|fit| {
+                fit["oneLine"] == true && fit["linedUp"] == true && fit["fullWidth"] == true
+            }),
+        json!({ "fits": fits, "grew": grew, "shared": shared }),
+    );
+    std::fs::write(sandbox.root.join("goal-control").join("release"), "")
+        .expect("release the turn");
 
     j.finish();
 }
