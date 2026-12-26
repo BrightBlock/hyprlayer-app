@@ -14,7 +14,8 @@ amended 2026-10 (the Library's mail shell; see "Library: mail shell") ·
 amended 2026-10-06 (`Dialog` gains `4xl`; the Agents editor's `Segmented` moved onto `SegmentedControl`; macOS traffic lights follow app zoom; `Popover` hover cards) ·
 amended 2026-10-08 (keyboard focus is a soft fill, never a ring; see "Focus") ·
 amended 2026-10-16 (no native alerts, and `useConfirm`; see "Native alerts") ·
-amended 2026-11-12 (a PTY tab has only the status bar; its Restart ends the session controls)
+amended 2026-11-12 (a PTY tab has only the status bar; its Restart ends the session controls) ·
+amended 2026-12-26 (two-line sidebar rows with critters; see "Sidebar workstream rows")
 
 ## Decision
 
@@ -69,18 +70,21 @@ whitespace was never doing anything. Both Agents-view row kinds (folder,
 `:270-273`; agent, `:544-548`) built on `rowClass({ tier: "standard", ... })`
 at the time; the sidebar that replaced the table uses a different row idiom
 (see "Agents: sidebar shell" below), and the app's other 36px rows (the
-sidebar workstream row, `Root.tsx:2009-2019`; the two command palettes;
+sidebar workstream row, `Root.tsx:2009-2019`, since replaced: see "Sidebar
+workstream rows" below; the two command palettes;
 `PromptLibrary`'s sidebar; `Archive`) already used that height before the
 row primitive existed. Resist adding a third tier for a row that merely
 *feels* crowded — check what it actually holds first, the way this one didn't.
 
 Left unmigrated, by design, not oversight:
 
-- **The 32px row band** — `Root.tsx`'s pinned-workstream row (`:1824-1838`) and
-  `ComposerAutocomplete.tsx`'s autocomplete row (`:396-398`). A third row tier
-  would defeat the two-tier point; these stay hand-rolled.
-- **The multi-line rows** — `WorkstreamDocsPanel`'s doc row (~63px) and the
-  Library's `MailRow` (see "Library: mail shell") (`ArchivedAgentsView`'s ~70px row was a
+- **The 32px row band** — `ComposerAutocomplete.tsx`'s autocomplete row
+  (`:396-398`). A third row tier would defeat the two-tier point; it stays
+  hand-rolled. `Root.tsx`'s pinned-workstream row (`:1824-1838`) was the other
+  until sidebar rows became two-line.
+- **The multi-line rows** — `WorkstreamDocsPanel`'s doc row (~63px), the
+  Library's `MailRow` (see "Library: mail shell") and the sidebar's 50px
+  workstream and Lead rows (see "Sidebar workstream rows") (`ArchivedAgentsView`'s ~70px row was a
   third, until the view was deleted on 2026-09-25 in favour of the status-bar
   popover). None of these are single-line content, so the 28/36px vocabulary
   doesn't apply to them.
@@ -101,7 +105,8 @@ Left unmigrated, by design, not oversight:
 Two neutral hover values, split by *what kind of surface is hovering*, not by
 which one happened to be more common:
 
-- **`hover:bg-edge/50`** — list rows. A row tints toward the divider colour.
+- **`hover:bg-edge/50`** — list rows, except the sidebar's workstream and Lead
+  rows (see "Sidebar workstream rows"). A row tints toward the divider colour.
   Baked into `rowClass()`'s `ROW_HOVER` constant (`ui.tsx:1019`), so every row
   built on it gets this for free. `AgentList`'s agent row used to hover
   `bg-panel-2` — the menu tint, on a row — before this landed; it didn't
@@ -117,7 +122,8 @@ a `<RowSpine />` accent bar at the row's left edge, requiring `position:
 relative` on the row (`rowClass` always emits it). The sidebar's active
 workstream row and the Agents view's selected agent row both land on
 `bg-accent/15` — previously `bg-accent/10` on the agent row, a small,
-deliberate value change to bring the two in line.
+deliberate value change to bring the two in line. The sidebar row has since
+left both for its own hue and ring (see "Sidebar workstream rows").
 
 **A third, deliberately uncollapsed hover value survives: `hover:bg-edge/60`,
 for the "inline tier" of small (`h-6`/`h-7`/`h-8`) icon-only controls that sit
@@ -220,7 +226,7 @@ Two trees deliberately stay off the helper:
   commented in place as putting the row's title on the project title's own
   x-position (trailing the header's chevron and avatar). That number is
   derived from sibling layout, not tree depth, so `treeIndent(...)` would
-  misrepresent what it means.
+  misrepresent what it means. Sidebar rows now indent 16px a level instead.
 
 ### Icon buttons
 
@@ -684,7 +690,8 @@ other animated property still repaints on the main thread each frame.
   `HyprlayerMark` is its own `<svg>`.
 - **No motion in text.** Streaming text shows as it arrives, a running clock ticks once a
   second (`formatRunningElapsed`), and a new tab title fades in rather than typing out.
-- **Endless indicators** also pause while the window is in the background.
+- **Endless indicators** also pause while the window is in the background. The sidebar's busy
+  critters don't (see "Sidebar workstream rows").
 - **Review rule.** Motion limits stay a review rule for `hyprlayer-ui` and `hyprlayer-desktop`.
 
 ### Workshop: three-pane shell (2026-10)
@@ -758,3 +765,17 @@ other animated property still repaints on the main thread each frame.
 - **None.** Confirms, warnings and messages are in-app `Dialog` / confirm modals — never OS
   native alert/message boxes. File and folder pickers (`open`, `save`) are not alerts. A launch
   that cannot connect opens into the hosts recovery dialog, `runtime_in_use` included (ADR-0009).
+
+### Sidebar workstream rows (2026-12-26)
+
+- **Size.** Workstream and Lead rows are 50px and two-line, outside the tiers: the title and its
+  marks, then a status chip and the branch and PR, or what the row wants from the user. The chip's
+  height follows the text size; the row's does not.
+- **Selected.** The row hue at 16% fill with a 1.5px ring in that hue, and no accent bar. The Lead
+  row uses `ink` as its hue. **Hover** is `accent_soft`.
+- **Critter hues** are `Critters` in `crates/hyprlayer-ui/src/theme.rs`, and a hash of the
+  workstream id picks one. The default dark and light themes list theirs; every other theme derives
+  them from its palette, moving lightness until each is 3:1 on the panel and the selected fill.
+- **Motion.** A busy critter glances and blinks by swapping pixels, in hard steps on one shared
+  clock, so the window redraws five times a second however many are busy. It does not pause in a
+  background window, and is still under reduced motion.
