@@ -24,7 +24,7 @@ use hyprlayer_client::session::replay::{canon, fold_log, snapshot};
 use hyprlayer_client::session::transcript::{
     ItemKind, PermissionDecision, SessionView, TranscriptItem,
 };
-use hyprlayer_core::models::AgentControlLevel;
+use hyprlayer_core::models::{AgentControlLevel, CutBy};
 use hyprlayer_core::models::{LogCursor, SessionLogEntry};
 use hyprlayer_core::settings::CustomPrompt;
 use hyprlayer_core::{Harness, PermissionMode, SessionEvent, Stage};
@@ -45,8 +45,9 @@ use hyprlayer_desktop::shell;
 use hyprlayer_e2e::agent_stub::{
     McpDriver, agent_env, env_var, set_level, tool_text, update_settings,
 };
-use hyprlayer_e2e::desktop::{draw_requested_frames, landed, panes, settle};
+use hyprlayer_e2e::desktop::{draw_requested_frames, landed, panes, settle, sidebar_line};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::goal_stub;
 use hyprlayer_e2e::plans::{PLAN, shared_thoughts};
 use hyprlayer_e2e::proxy::Proxy;
 use hyprlayer_e2e::{
@@ -249,21 +250,19 @@ impl Run {
         self.type_text(text) && self.press("composer:send")
     }
 
-    /// Types `text` and presses cmd/ctrl-Enter. The dump is read before anything else runs, so
-    /// the chip shows before its echo can settle it.
-    fn steer(&mut self, text: &str) -> Value {
+    fn dump_after_enter(&mut self, text: &str, now: bool) -> Value {
         if !self.type_text(text) {
             return Value::Null;
         }
         self.draw();
-        let steer = if cfg!(target_os = "macos") {
-            "cmd-enter"
-        } else {
-            "ctrl-enter"
+        let enter = match (now, cfg!(target_os = "macos")) {
+            (false, _) => "enter",
+            (true, true) => "cmd-enter",
+            (true, false) => "ctrl-enter",
         };
         // Its return says only whether a handler stopped propagation; the chip is the evidence.
         let _ = self.window.update(&mut self.cx, |_, window, cx| {
-            window.dispatch_keystroke(Keystroke::parse(steer).expect("a steer keystroke"), cx)
+            window.dispatch_keystroke(Keystroke::parse(enter).expect("an enter keystroke"), cx)
         });
         let dump = self.dump();
         self.cx.run_until_parked();
@@ -639,16 +638,34 @@ impl Run {
 
     /// A child `parent` spawns through `spawn_agent`, under the parent's launch env.
     fn spawn_child(&self, sandbox: &Sandbox, parent: &str) -> String {
+        let args = json!({ "prompt": "E2E_CHILD", "title": "Child" });
+        text(
+            &self.agent_calls(sandbox, parent, "spawn_agent", args),
+            "/sessionId",
+        )
+    }
+
+    fn open_asks_elsewhere(&self, id: &str) -> Option<usize> {
+        self.io
+            .handle()
+            .block_on(
+                self.oracle
+                    .list_session_turns(id.to_string(), LogCursor::Tail, 1),
+            )
+            .expect("another device's tail read")
+            .open_request_ids
+            .map(|ids| ids.len())
+    }
+
+    fn agent_calls(&self, sandbox: &Sandbox, parent: &str, tool: &str, args: Value) -> Value {
         self.io.handle().block_on(async {
             let token =
                 || !env_var(&agent_env(sandbox, parent), "HYPRLAYER_AGENT_TOKEN").is_empty();
             eventually(SETTLE, token).await;
             let mut mcp = McpDriver::start(&agent_env(sandbox, parent), false);
             mcp.initialize("2025-06-18").await;
-            let args = json!({ "prompt": "E2E_CHILD", "title": "Child" });
-            let spawned = mcp.call("spawn_agent", args).await;
-            let spawned: Value = serde_json::from_str(&tool_text(&spawned)).unwrap_or_default();
-            text(&spawned, "/sessionId")
+            let answer = mcp.call(tool, args).await;
+            serde_json::from_str(&tool_text(&answer)).unwrap_or_default()
         })
     }
 
@@ -705,6 +722,26 @@ impl Settled {
 
     fn rows_equal(&self) -> bool {
         self.painted.as_ref() == Some(&self.expected)
+    }
+
+    fn interrupted_rows(&self) -> usize {
+        self.painted
+            .iter()
+            .flatten()
+            .filter(|row| row.kind() == "interrupted")
+            .count()
+    }
+
+    fn user_cuts(&self) -> usize {
+        self.live
+            .iter()
+            .filter(|it| {
+                it.kind
+                    == ItemKind::Interrupted {
+                        cut_by: Some(CutBy::User),
+                    }
+            })
+            .count()
     }
 
     /// Kinds and the window on success; both row lists on a mismatch.
@@ -826,6 +863,13 @@ fn active_dot(dump: &Value) -> Value {
     .map_or(Value::Null, |t| t["dot"].clone())
 }
 
+fn last_kind(dump: &Value) -> &Value {
+    dump["session"]["kinds"]
+        .as_array()
+        .and_then(|kinds| kinds.last())
+        .unwrap_or(&Value::Null)
+}
+
 /// The origin the tab holding `session` kept, as `agentTabsSeen` keeps it.
 fn tab_origin(dump: &Value, session: &str) -> Option<String> {
     (dump["shell"]["tabs"]["panes"]
@@ -846,6 +890,22 @@ fn at_rest(s: &Value) -> bool {
         && s["phase"] == "inSync"
         && s["pendingPermission"].is_null()
         && s["pendingQuestion"].is_null()
+}
+
+fn says(items: &[TranscriptItem], reply: &str) -> bool {
+    (items.iter()).any(|it| matches!(&it.kind, ItemKind::Assistant { text, .. } if text == reply))
+}
+
+fn answers(items: &[TranscriptItem], asked: &str) -> Vec<String> {
+    items
+        .iter()
+        .skip_while(|it| !matches!(&it.kind, ItemKind::User { text, .. } if text == asked))
+        .filter_map(|it| match &it.kind {
+            ItemKind::User { text, .. } => Some(text.clone()),
+            ItemKind::Assistant { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn user_texts(items: &[TranscriptItem]) -> Vec<String> {
@@ -1352,6 +1412,24 @@ fn gpui_session() {
         json!({ "items": again.live.len() }),
     );
     compare(&mut j, "spawned.reopened", &again);
+
+    j.step("a turn another agent stopped says so in the chat");
+    goal_stub::control_for(&sandbox, &child, "slow", "");
+    run.compose("E2E_LONG_TURN");
+    run.wait(SETTLE, |d| d["session"]["streaming"] == true);
+    run.until(|items| says(items, "working"));
+    run.agent_calls(
+        &sandbox,
+        &parent,
+        "stop_agent",
+        json!({ "session_id": child }),
+    );
+    let stopped = run.settle(&child, at_rest);
+    j.guard(
+        "the turn's end is an interrupted row",
+        stopped.interrupted_rows() == 1,
+        json!({ "rows": stopped.interrupted_rows() }),
+    );
 
     j.step("a kill through the model ends the stream");
     run.act(|m, cx| m.kill(cx));
@@ -1923,7 +2001,7 @@ fn gpui_session() {
     run.worktrees.insert(s5.clone(), worktree);
     j.alias(&s5, "$SESSION_5");
 
-    j.step("cmd/ctrl-Enter steers a message into the desktop's running turn");
+    j.step("Enter hands a message to the desktop's running turn");
     let (opened, _) = run.open(&s5);
     run.settle(&s5, at_rest);
     let sent = run.compose("E2E_STEER run the slow tool");
@@ -1941,7 +2019,7 @@ fn gpui_session() {
         dot == json!({ "tone": "working", "pulse": false }),
         json!({ "dot": dot }),
     );
-    let dump = run.steer("E2E_MIDTURN also mention lemons");
+    let dump = run.dump_after_enter("E2E_MIDTURN also mention lemons", false);
     let chip = &dump["session"]["queued"];
     let id = chip[0]["clientMessageId"]
         .as_str()
@@ -2001,6 +2079,87 @@ fn gpui_session() {
         json!({ "order": order }),
     );
     compare(&mut j, "steer.rest", &steered);
+
+    j.step("cmd/ctrl-Enter during a command cuts the turn and is answered next");
+    run.compose("E2E_LONG run the slow command");
+    run.wait(SETTLE, |d| {
+        d["session"]["streaming"] == true && last_kind(d) == "tool"
+    });
+    let instead = "E2E_NOW do this instead";
+    run.dump_after_enter(instead, true);
+    let cut = run.settle(&s5, at_rest);
+    let after = answers(&cut.live, instead);
+    j.guard(
+        "the reply comes right after the message, and no row says the turn was interrupted",
+        after == [instead, "E2E_HEARD_NOW"]
+            && cut.user_cuts() == 1
+            && cut.interrupted_rows() == 0,
+        json!({ "after": after, "userCuts": cut.user_cuts(), "interruptedRows": cut.interrupted_rows() }),
+    );
+    compare(&mut j, "now.rest", &cut);
+
+    j.step("Enter waits behind an open ask, and cmd/ctrl-Enter then sends it past the ask");
+    run.compose("E2E_ASKS for leave to run it");
+    let (asked, waiting) = run.wait(SETTLE, |d| {
+        !d["session"]["pendingPermission"].is_null()
+            && sidebar_line(d, &ws).as_deref() == Some("Wants to run sleep 8")
+    });
+    let past = "E2E_NOW never mind the ask";
+    let held = run.dump_after_enter(past, false)["session"].clone();
+    run.wait(Duration::from_millis(500), |_| false);
+    let log = std::fs::read_to_string(sandbox.root.join("harness.log")).unwrap_or_default();
+    let elsewhere = run.open_asks_elsewhere(&s5);
+    let still_asks = !run.dump()["session"]["pendingPermission"].is_null();
+    j.guard(
+        "it waits here while the ask is open, and the harness is not sent it",
+        asked
+            && still_asks
+            && elsewhere == Some(1)
+            && held["queued"][0]["text"] == past
+            && held["queued"][0]["clientMessageId"].is_null()
+            && !log.contains(past),
+        json!({
+            "sidebar": sidebar_line(&waiting, &ws),
+            "queued": held["queued"].as_array().map(Vec::len),
+            "stillAsks": still_asks,
+            "openAsksElsewhere": elsewhere,
+        }),
+    );
+    run.dump_after_enter("", true);
+    let cut = run.settle(&s5, at_rest);
+    let (cleared, dump) = run.wait(SETTLE, |d| {
+        sidebar_line(d, &ws).is_none_or(|line| !line.starts_with("Wants"))
+    });
+    let after = answers(&cut.live, past);
+    let elsewhere = run.open_asks_elsewhere(&s5);
+    j.guard(
+        "the message is answered once, and the ask is gone here, in the sidebar and on another device",
+        after == [past, "E2E_HEARD_NOW"] && cleared && elsewhere == Some(0),
+        json!({
+            "after": after,
+            "sidebar": sidebar_line(&dump, &ws),
+            "openAsksElsewhere": elsewhere,
+            "interruptedRows": cut.interrupted_rows(),
+        }),
+    );
+    compare(&mut j, "ask.cut", &cut);
+
+    j.step("stopping a turn with a message queued answers that message next");
+    run.compose("E2E_WRITES a long answer");
+    run.wait(SETTLE, |d| {
+        d["session"]["streaming"] == true && last_kind(d) == "assistant"
+    });
+    let queued = "E2E_QUEUED and this";
+    run.dump_after_enter(queued, false);
+    run.act(|m, cx| m.interrupt(cx));
+    let stopped = run.settle(&s5, at_rest);
+    let after = answers(&stopped.live, queued);
+    j.guard(
+        "it is answered once, and no row says the turn was interrupted",
+        after == [queued, "E2E_HEARD_WAITING"] && stopped.interrupted_rows() == 0,
+        json!({ "after": after, "interruptedRows": stopped.interrupted_rows() }),
+    );
+    compare(&mut j, "queued.stop", &stopped);
 
     j.step("a dropped link resyncs the session from its cursor, with the turns another device sent meanwhile");
     let connects = run.dump()["connects"].as_u64().unwrap_or(0);

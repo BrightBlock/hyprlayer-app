@@ -86,6 +86,7 @@
         {
           "evidence": {
             "cancelledBeforeEnd": true,
+            "cutBy": "user",
             "echoed": false,
             "turnStatus": "interrupted"
           },
@@ -197,6 +198,110 @@
         }
       ],
       "step": "an ask OpenCode raises as the stop lands closes with the stopped turn"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "askClosed": false,
+            "echoes": 1,
+            "endsBeforeEcho": 0,
+            "handedBack": false,
+            "repliedAfterEcho": true,
+            "toolKilled": false,
+            "turnEnds": [
+              {
+                "cutBy": null,
+                "status": "completed"
+              }
+            ]
+          },
+          "guard": "it joins the running turn, which ends once, and the command is not killed",
+          "ok": true
+        }
+      ],
+      "step": "opencode: Enter during a command is answered in the same turn"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "askClosed": false,
+            "echoes": 1,
+            "endsBeforeEcho": 1,
+            "handedBack": false,
+            "repliedAfterEcho": true,
+            "toolKilled": false,
+            "turnEnds": [
+              {
+                "cutBy": "user",
+                "status": "interrupted"
+              },
+              {
+                "cutBy": null,
+                "status": "completed"
+              }
+            ]
+          },
+          "guard": "the user's cut ends the turn, the message is answered once, and the command is not killed",
+          "ok": true
+        }
+      ],
+      "step": "opencode: send now during a command cuts the turn and is answered next"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "askClosed": true,
+            "echoes": 1,
+            "endsBeforeEcho": 1,
+            "handedBack": false,
+            "repliedAfterEcho": true,
+            "toolKilled": false,
+            "turnEnds": [
+              {
+                "cutBy": "user",
+                "status": "interrupted"
+              },
+              {
+                "cutBy": null,
+                "status": "completed"
+              }
+            ]
+          },
+          "guard": "the ask closes and the message is answered once",
+          "ok": true
+        }
+      ],
+      "step": "opencode: send now with an ask open closes the ask"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "askClosed": false,
+            "echoes": 1,
+            "endsBeforeEcho": 1,
+            "handedBack": false,
+            "repliedAfterEcho": true,
+            "toolKilled": false,
+            "turnEnds": [
+              {
+                "cutBy": "user",
+                "status": "interrupted"
+              },
+              {
+                "cutBy": null,
+                "status": "completed"
+              }
+            ]
+          },
+          "guard": "the waiting message cuts the turn and is answered once",
+          "ok": true
+        }
+      ],
+      "step": "opencode: send now with an empty box sends the message already waiting"
     },
     {
       "guards": [

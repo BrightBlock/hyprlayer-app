@@ -82,6 +82,23 @@
       "guards": [
         {
           "evidence": {
+            "cutBy": [
+              null,
+              null,
+              "agent"
+            ],
+            "turnDone": true
+          },
+          "guard": "only the turn the lead stopped names an agent",
+          "ok": true
+        }
+      ],
+      "step": "an agent's stop is logged as the agent's"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "killed": true,
             "reply": "\"sent\"",
             "revived": true

@@ -190,13 +190,168 @@
       "guards": [
         {
           "evidence": {
-            "turnStatus": "interrupted"
+            "end": [
+              "interrupted",
+              "user"
+            ]
           },
-          "guard": "the turn reports interrupted, not failed",
+          "guard": "the turn reports interrupted by the user, not failed",
           "ok": true
         }
       ],
       "step": "a stop mid-tool ends the turn as interrupted"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "askClosed": false,
+            "echoes": 1,
+            "endsBeforeEcho": 0,
+            "handedBack": false,
+            "repliedAfterEcho": true,
+            "toolKilled": false,
+            "turnEnds": [
+              {
+                "cutBy": null,
+                "status": "completed"
+              }
+            ]
+          },
+          "guard": "it joins the running turn, which ends once, and the command is not killed",
+          "ok": true
+        }
+      ],
+      "step": "claude: Enter during a command is answered in the same turn"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "askClosed": false,
+            "echoes": 1,
+            "endsBeforeEcho": 1,
+            "handedBack": false,
+            "repliedAfterEcho": true,
+            "toolKilled": false,
+            "turnEnds": [
+              {
+                "cutBy": "user",
+                "status": "interrupted"
+              },
+              {
+                "cutBy": null,
+                "status": "completed"
+              }
+            ]
+          },
+          "guard": "the user's cut ends the turn, the message is answered once, and the command is not killed",
+          "ok": true
+        }
+      ],
+      "step": "claude: send now during a command cuts the turn and is answered next"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "askClosed": true,
+            "echoes": 1,
+            "endsBeforeEcho": 1,
+            "handedBack": false,
+            "repliedAfterEcho": true,
+            "toolKilled": true,
+            "turnEnds": [
+              {
+                "cutBy": "user",
+                "status": "interrupted"
+              },
+              {
+                "cutBy": null,
+                "status": "completed"
+              }
+            ]
+          },
+          "guard": "the ask closes and the message is answered once",
+          "ok": true
+        }
+      ],
+      "step": "claude: send now with an ask open closes the ask"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "askClosed": false,
+            "echoes": 1,
+            "endsBeforeEcho": 1,
+            "handedBack": false,
+            "repliedAfterEcho": true,
+            "toolKilled": false,
+            "turnEnds": [
+              {
+                "cutBy": "user",
+                "status": "interrupted"
+              },
+              {
+                "cutBy": null,
+                "status": "completed"
+              }
+            ]
+          },
+          "guard": "the waiting message cuts the turn and is answered once",
+          "ok": true
+        }
+      ],
+      "step": "claude: send now with an empty box sends the message already waiting"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "askClosed": false,
+            "echoes": 1,
+            "endsBeforeEcho": 1,
+            "handedBack": false,
+            "repliedAfterEcho": true,
+            "toolKilled": false,
+            "turnEnds": [
+              {
+                "cutBy": "user",
+                "status": "interrupted"
+              },
+              {
+                "cutBy": null,
+                "status": "completed"
+              }
+            ]
+          },
+          "guard": "the queued message opens the next turn once",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "cutBy": [
+              null,
+              null,
+              null,
+              "user",
+              null,
+              "user",
+              null,
+              "user",
+              null,
+              "user",
+              null,
+              "user",
+              null
+            ]
+          },
+          "guard": "the stored log says who cut each turn",
+          "ok": true
+        }
+      ],
+      "step": "claude: a stop with a message queued ends the turn, then the message is answered"
     },
     {
       "guards": [
@@ -236,6 +391,54 @@
               "toolResult",
               "assistantText:[Request interrupted by user for tool use]",
               "turnDone",
+              "userMessage:claude-long",
+              "init",
+              "toolUse",
+              "toolResult",
+              "userMessage:claude-enter",
+              "assistantText:E2E_HEARD_ENTER",
+              "turnDone",
+              "userMessage:claude-long-again",
+              "init",
+              "toolUse",
+              "toolResult",
+              "assistantText:[Request interrupted by user]",
+              "turnDone",
+              "userMessage:claude-now",
+              "init",
+              "assistantText:E2E_HEARD_NOW",
+              "turnDone",
+              "userMessage:claude-asks",
+              "init",
+              "toolUse",
+              "permissionAsk",
+              "permissionResolved",
+              "toolResult",
+              "permissionResolved",
+              "assistantText:[Request interrupted by user for tool use]",
+              "turnDone",
+              "userMessage:claude-past-ask",
+              "init",
+              "assistantText:E2E_HEARD_NOW",
+              "turnDone",
+              "userMessage:claude-writes",
+              "init",
+              "assistantText:E2E_WRITING",
+              "assistantText:[Request interrupted by user]",
+              "turnDone",
+              "userMessage:claude-waits",
+              "init",
+              "assistantText:E2E_HEARD_WAITING",
+              "turnDone",
+              "userMessage:esc-turn",
+              "init",
+              "assistantText:E2E_WRITING",
+              "assistantText:[Request interrupted by user]",
+              "turnDone",
+              "userMessage:esc-queued",
+              "init",
+              "assistantText:E2E_HEARD_WAITING",
+              "turnDone",
               "userMessage:hold-turn",
               "init",
               "toolUse",
@@ -248,6 +451,137 @@
         }
       ],
       "step": "a message the harness held when its process ended stays in the log"
+    },
+    {
+      "guards": [],
+      "step": "a codex session takes messages mid-turn the same way"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "askClosed": false,
+            "echoes": 1,
+            "endsBeforeEcho": 0,
+            "handedBack": false,
+            "repliedAfterEcho": true,
+            "toolKilled": false,
+            "turnEnds": [
+              {
+                "cutBy": null,
+                "status": "completed"
+              }
+            ]
+          },
+          "guard": "it joins the running turn, which ends once, and the command is not killed",
+          "ok": true
+        }
+      ],
+      "step": "codex: Enter during a command is answered in the same turn"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "askClosed": false,
+            "echoes": 1,
+            "endsBeforeEcho": 1,
+            "handedBack": false,
+            "repliedAfterEcho": true,
+            "toolKilled": false,
+            "turnEnds": [
+              {
+                "cutBy": "user",
+                "status": "interrupted"
+              },
+              {
+                "cutBy": null,
+                "status": "completed"
+              }
+            ]
+          },
+          "guard": "the user's cut ends the turn, the message is answered once, and the command is not killed",
+          "ok": true
+        }
+      ],
+      "step": "codex: send now during a command cuts the turn and is answered next"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "askClosed": true,
+            "echoes": 1,
+            "endsBeforeEcho": 1,
+            "handedBack": false,
+            "repliedAfterEcho": true,
+            "toolKilled": true,
+            "turnEnds": [
+              {
+                "cutBy": "user",
+                "status": "interrupted"
+              },
+              {
+                "cutBy": null,
+                "status": "completed"
+              }
+            ]
+          },
+          "guard": "the ask closes and the message is answered once",
+          "ok": true
+        }
+      ],
+      "step": "codex: send now with an ask open closes the ask"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "askClosed": false,
+            "echoes": 1,
+            "endsBeforeEcho": 1,
+            "handedBack": false,
+            "repliedAfterEcho": true,
+            "toolKilled": false,
+            "turnEnds": [
+              {
+                "cutBy": "user",
+                "status": "interrupted"
+              },
+              {
+                "cutBy": null,
+                "status": "completed"
+              }
+            ]
+          },
+          "guard": "the waiting message cuts the turn and is answered once",
+          "ok": true
+        }
+      ],
+      "step": "codex: send now with an empty box sends the message already waiting"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "askClosed": false,
+            "echoes": 0,
+            "endsBeforeEcho": 0,
+            "handedBack": true,
+            "repliedAfterEcho": false,
+            "toolKilled": false,
+            "turnEnds": [
+              {
+                "cutBy": "user",
+                "status": "interrupted"
+              }
+            ]
+          },
+          "guard": "it comes back unread, for the app to send as the next turn",
+          "ok": true
+        }
+      ],
+      "step": "codex: a stop with a message queued hands the message back before the turn ends"
     },
     {
       "guards": [

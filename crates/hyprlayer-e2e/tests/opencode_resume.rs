@@ -6,9 +6,10 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use hyprlayer_core::models::{ExitOutcome, QuestionAnswers};
+use hyprlayer_core::models::{CutBy, ExitOutcome, QuestionAnswers};
 use hyprlayer_core::{Harness, LogCursor, SessionEvent, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::mid_turn::cut_or_join;
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, eventually, json, text};
 use hyprlayer_server::client::{EventStream, RpcClient};
 use hyprlayer_server::events::TARGETED_EVENTS;
@@ -173,9 +174,12 @@ async fn opencode_resume() {
     stub_delays(&sandbox, json!({}));
     j.guard(
         "the steer comes back cancelled and unechoed, ahead of the interrupted end",
-        back.cancelled_before_end && !back.echoed && back.status.as_deref() == Some("interrupted"),
+        back.cancelled_before_end
+            && !back.echoed
+            && back.status.as_deref() == Some("interrupted")
+            && back.cut_by == Some(CutBy::User),
         json!({ "cancelledBeforeEnd": back.cancelled_before_end, "echoed": back.echoed,
-                "turnStatus": back.status }),
+                "turnStatus": back.status, "cutBy": back.cut_by }),
     );
 
     j.step("a turn whose permission the user denies ends, as OpenCode 2 ends it: interrupted");
@@ -349,6 +353,8 @@ async fn opencode_resume() {
         stopped.as_deref() == Some("interrupted") && left_open.is_empty(),
         json!({ "turnStatus": stopped, "openAsks": left_open.len() }),
     );
+
+    cut_or_join(&mut j, &client, &id, &mut events, "opencode").await;
 
     j.step("what the event stream lost while it reconnected is read back from OpenCode");
     stub_delays(&sandbox, json!({ "ask": true, "cut": "permission.asked" }));
@@ -1114,6 +1120,7 @@ struct HandBack {
     cancelled_before_end: bool,
     echoed: bool,
     status: Option<String>,
+    cut_by: Option<CutBy>,
 }
 
 async fn hand_back(events: &mut EventStream<SessionEvent>, cmid: &str) -> HandBack {
@@ -1121,6 +1128,7 @@ async fn hand_back(events: &mut EventStream<SessionEvent>, cmid: &str) -> HandBa
         cancelled_before_end: false,
         echoed: false,
         status: None,
+        cut_by: None,
     };
     let mut cancelled = false;
     let _ = tokio::time::timeout(IO, async {
@@ -1136,9 +1144,14 @@ async fn hand_back(events: &mut EventStream<SessionEvent>, cmid: &str) -> HandBa
                     client_message_id: Some(id),
                     ..
                 } if id == cmid => out.echoed = true,
-                SessionEvent::TurnDone { turn_status, .. } => {
+                SessionEvent::TurnDone {
+                    turn_status,
+                    cut_by,
+                    ..
+                } => {
                     out.cancelled_before_end = cancelled;
                     out.status = turn_status;
+                    out.cut_by = cut_by;
                     return;
                 }
                 _ => {}

@@ -8,10 +8,15 @@
 
 use std::time::Duration;
 
+use hyprlayer_core::models::CutBy;
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, claude_stubs, json, text};
+use hyprlayer_e2e::mid_turn::{cut_or_join, enter, hear, hear_stop, is_writing, wait_for};
+use hyprlayer_e2e::{
+    Journey, Request, Sandbox, Server, Value, claude_stubs, codex_lead_stub, json, text,
+};
 use hyprlayer_server::client::{EventStream, RpcClient};
+use hyprlayer_server::events::TARGETED_EVENTS;
 use hyprlayer_server::streams::StreamStartOpts;
 
 const IO: Duration = Duration::from_secs(20);
@@ -21,6 +26,7 @@ const QUIET: Duration = Duration::from_millis(800);
 async fn mid_turn_messages() {
     let sandbox = Sandbox::new();
     sandbox.stage_tool("claude", claude_stubs::MID_TURN);
+    codex_lead_stub::stage(&sandbox, env!("CARGO_BIN_EXE_codex_lead"));
     let harness_log = sandbox.root.join("harness.log");
     let harness_saw = |needle: &str| {
         std::fs::read_to_string(&harness_log)
@@ -247,14 +253,76 @@ async fn mid_turn_messages() {
     .await
     .expect("interrupt_session");
     let stopped = recv_until(&mut events, is_turn_done).await;
-    let status = stopped.iter().rev().find_map(|e| match e {
-        SessionEvent::TurnDone { turn_status, .. } => turn_status.clone(),
+    let end = stopped.iter().rev().find_map(|e| match e {
+        SessionEvent::TurnDone {
+            turn_status,
+            cut_by,
+            ..
+        } => Some((turn_status.as_deref(), *cut_by)),
         _ => None,
     });
     j.guard(
-        "the turn reports interrupted, not failed",
-        status.as_deref() == Some("interrupted"),
-        json!({ "turnStatus": status }),
+        "the turn reports interrupted by the user, not failed",
+        end == Some((Some("interrupted"), Some(CutBy::User))),
+        json!({ "end": end }),
+    );
+
+    client
+        .announce_client(
+            "desktop".into(),
+            "e2e".into(),
+            TARGETED_EVENTS.map(str::to_string).to_vec(),
+        )
+        .await
+        .expect("announce_client");
+    cut_or_join(&mut j, &client, &session.id, &mut events, "claude").await;
+
+    j.step("claude: a stop with a message queued ends the turn, then the message is answered");
+    enter(
+        &mut j,
+        &client,
+        &session.id,
+        "E2E_WRITES a long answer",
+        "esc-turn",
+    )
+    .await;
+    wait_for(&mut events, is_writing).await;
+    enter(
+        &mut j,
+        &client,
+        &session.id,
+        "E2E_QUEUED and this",
+        "esc-queued",
+    )
+    .await;
+    client
+        .interrupt_session(session.id.clone())
+        .await
+        .expect("interrupt_session");
+    let heard = hear(&mut events, "esc-queued").await;
+    j.guard(
+        "the queued message opens the next turn once",
+        heard.cut_in(),
+        heard.report(),
+    );
+    let log = j
+        .call(
+            &client,
+            Request::GetSessionLog {
+                session_id: session.id.clone(),
+            },
+        )
+        .await
+        .expect("get_session_log");
+    let causes = stored_causes(&log);
+    j.guard(
+        "the stored log says who cut each turn",
+        causes
+            == json!([
+                null, null, null, "user", null, "user", null, "user", null, "user", null, "user",
+                null
+            ]),
+        json!({ "cutBy": causes }),
     );
 
     j.step("a message the harness held when its process ended stays in the log");
@@ -314,6 +382,62 @@ async fn mid_turn_messages() {
         json!({ "order": stored_order(&log) }),
     );
 
+    j.step("a codex session takes messages mid-turn the same way");
+    let (codex, _prompt, _stream_id, mut codex_events) = client
+        .start_stage_session_stream(
+            ws.clone(),
+            Stage::General,
+            "E2E_HELLO".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Codex),
+                client_message_id: Some("codex-first".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start_stage_session");
+    j.alias(&codex.id, "$CODEX");
+    j.call(
+        &client,
+        Request::LaunchAndConverse {
+            session_id: codex.id.clone(),
+        },
+    )
+    .await
+    .expect("launch_and_converse");
+    wait_for(&mut codex_events, is_turn_done).await;
+    cut_or_join(&mut j, &client, &codex.id, &mut codex_events, "codex").await;
+
+    j.step("codex: a stop with a message queued hands the message back before the turn ends");
+    enter(
+        &mut j,
+        &client,
+        &codex.id,
+        "E2E_WRITES a long answer",
+        "codex-esc-turn",
+    )
+    .await;
+    wait_for(&mut codex_events, is_writing).await;
+    enter(
+        &mut j,
+        &client,
+        &codex.id,
+        "E2E_QUEUED and this",
+        "codex-esc-queued",
+    )
+    .await;
+    client
+        .interrupt_session(codex.id.clone())
+        .await
+        .expect("interrupt_session");
+    let heard = hear_stop(&mut codex_events, "codex-esc-queued").await;
+    j.guard(
+        "it comes back unread, for the app to send as the next turn",
+        heard.stopped_and_handed_back(),
+        heard.report(),
+    );
+
     j.step("a stopped Ship turn sends no follow-up");
     let (ship, _prompt, _stream_id, mut ship_events) = client
         .start_stage_session_stream(
@@ -371,6 +495,15 @@ async fn send(j: &mut Journey, client: &RpcClient, session_id: &str, text: &str,
     )
     .await
     .expect("send_user_message");
+}
+
+fn stored_causes(log: &Value) -> Value {
+    log.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["event"]["kind"] == "turnDone")
+        .map(|row| row["event"]["cutBy"].clone())
+        .collect()
 }
 
 fn is_turn_done(e: &SessionEvent) -> bool {

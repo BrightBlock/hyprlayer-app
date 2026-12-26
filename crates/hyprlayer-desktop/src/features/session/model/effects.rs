@@ -118,8 +118,8 @@ impl SessionModel {
                         }
                         let docs = message.attachments.into_iter().map(|a| a.path).collect();
                         if now {
-                            // server-compat: gated on send_now
                             return client
+                                // server-compat: gated on send_now
                                 .send_message_now(
                                     id,
                                     message.text,

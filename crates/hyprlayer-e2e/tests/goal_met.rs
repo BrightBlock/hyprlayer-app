@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use hyprlayer_core::models::CutBy;
 use hyprlayer_core::models::goal::{
     Goal, GoalCheck, GoalCheckOutcome, GoalDetail, GoalEndReason, GoalLimits, GoalSource, GoalSpec,
     GoalStatus, GoalStep,
@@ -17,6 +18,7 @@ use hyprlayer_core::runtime::goals::{GoalTarget, StartGoalRequest};
 use hyprlayer_core::{Harness, SessionEvent, SessionLogEntry, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub::{self, control_for};
+use hyprlayer_e2e::mid_turn::{hear, send_now, wait_for};
 use hyprlayer_e2e::{Journey, Request, RuntimeEvent, Sandbox, Server, events_until, json, text};
 use hyprlayer_server::client::{EventStream, RpcClient};
 use hyprlayer_server::events::TARGETED_EVENTS;
@@ -148,7 +150,7 @@ async fn goal_met() {
                     target: GoalTarget::Session {
                         session_id: sid.clone(),
                     },
-                    spec: spec(),
+                    spec: spec(3),
                 },
             },
         )
@@ -291,6 +293,68 @@ async fn goal_met() {
         json!({ "authors": authors }),
     );
 
+    j.step("a message sent now mid-iteration is answered next, and the goal carries on");
+    let (.., mut events) = c
+        .attach_session_stream(sid.clone())
+        .await
+        .expect("attach the session");
+    control_for(&sandbox, &sid, "cut-in", "5");
+    let goal = start(&mut j, &c, &sid, 6).await;
+    j.alias(&goal.id, "$GOAL_2");
+    wait_for(&mut events, is_working).await;
+    send_now(&mut j, &c, &sid, "E2E_CORRECTION", "correction").await;
+    let heard = hear(&mut events, "correction").await;
+    j.guard(
+        "the person's cut ends the turn and the message is answered once",
+        heard.cut_in(),
+        heard.report(),
+    );
+    let detail = wait_goal(&c, &goal.id, |d| d.goal.status != GoalStatus::Running).await;
+    let seen = events_until(&mut c_events, Duration::from_millis(500), |_| false).await;
+    let paused = goal_changes(&seen, &goal.id)
+        .iter()
+        .any(|change| change.starts_with("paused/"));
+    j.guard(
+        "the goal never pauses and is met by its own iterations",
+        detail.goal.status == GoalStatus::Met && detail.goal.iteration == 3 && !paused,
+        json!({
+            "status": detail.goal.status.as_str(),
+            "iteration": detail.goal.iteration,
+            "paused": paused,
+        }),
+    );
+
+    j.step("a goal stopped mid-turn cuts the turn as the goal's");
+    control_for(&sandbox, &sid, "slow", "9");
+    let goal = start(&mut j, &c, &sid, 9).await;
+    j.alias(&goal.id, "$GOAL_3");
+    wait_for(&mut events, is_working).await;
+    j.call(
+        &c,
+        Request::StopGoal {
+            goal_id: goal.id.clone(),
+        },
+    )
+    .await
+    .expect("stop_goal");
+    let cut = recv_until(&mut events, |e| matches!(e, SessionEvent::TurnDone { .. }))
+        .await
+        .into_iter()
+        .find_map(|e| match e {
+            SessionEvent::TurnDone {
+                turn_status,
+                cut_by,
+                ..
+            } => Some((turn_status, cut_by)),
+            _ => None,
+        });
+    j.guard(
+        "the turn ends interrupted, by the goal",
+        cut == Some((Some("interrupted".into()), Some(CutBy::Goal))),
+        json!({ "end": cut }),
+    );
+    drop(events);
+
     j.step("shutdown");
     let stopped = server.shutdown(&c).await;
     j.guard(
@@ -302,7 +366,29 @@ async fn goal_met() {
     j.finish();
 }
 
-fn spec() -> GoalSpec {
+async fn start(j: &mut Journey, c: &RpcClient, session: &str, target: u32) -> Goal {
+    let started = j
+        .call(
+            c,
+            Request::StartGoal {
+                request: StartGoalRequest {
+                    target: GoalTarget::Session {
+                        session_id: session.to_string(),
+                    },
+                    spec: spec(target),
+                },
+            },
+        )
+        .await
+        .expect("start_goal");
+    serde_json::from_value(started).expect("start_goal answers a goal")
+}
+
+fn is_working(event: &SessionEvent) -> bool {
+    matches!(event, SessionEvent::AssistantText { text, .. } if text == "working")
+}
+
+fn spec(target: u32) -> GoalSpec {
     GoalSpec {
         condition: "E2E_GOAL_MET".into(),
         work_prompt: "Raise the counter to 3.".into(),
@@ -310,7 +396,7 @@ fn spec() -> GoalSpec {
         source_ref: None,
         source_phase: None,
         checks: vec![GoalCheck::Command {
-            command: hyprlayer_e2e::shell::counter_is("counter.txt", 3),
+            command: hyprlayer_e2e::shell::counter_is("counter.txt", target),
             timeout_secs: 60,
             label: None,
             cwd: None,

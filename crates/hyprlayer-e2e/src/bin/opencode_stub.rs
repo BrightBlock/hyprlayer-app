@@ -58,6 +58,7 @@ struct Live {
     running: bool,
     pending: bool,
     stop: Arc<AtomicBool>,
+    moved: Arc<AtomicBool>,
 }
 
 struct Stub {
@@ -346,6 +347,12 @@ impl Stub {
                 self.wake(id);
                 respond_empty(stream);
             }
+            ("POST", ["session", id, "background"]) => {
+                if let Some(session) = self.live.lock().unwrap().get(*id) {
+                    session.moved.store(true, Ordering::SeqCst);
+                }
+                respond_empty(stream);
+            }
             ("POST", ["session", id, "interrupt"]) => self.interrupt(stream, id),
             ("GET", ["session", id, kind @ ("permission" | "form")]) => {
                 if self.load(id).is_none() {
@@ -424,8 +431,15 @@ impl Stub {
     }
 
     fn start(self: &Arc<Self>, id: &str) {
-        let stop = Arc::new(AtomicBool::new(false));
-        self.live.lock().unwrap().get_mut(id).unwrap().stop = stop.clone();
+        let (stop, moved) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        {
+            let mut live = self.live.lock().unwrap();
+            let session = live.get_mut(id).unwrap();
+            (session.stop, session.moved) = (stop.clone(), moved.clone());
+        }
         self.tell(id, "session.execution.started", json!({ "sessionID": id }));
         let (stub, id) = (self.clone(), id.to_string());
         std::thread::spawn(move || {
@@ -435,7 +449,7 @@ impl Stub {
                 if control.busy {
                     scope.spawn(|| stub.chatter(&id, &ended));
                 }
-                stub.run(&id, &stop, &control);
+                stub.run(&id, &stop, &moved, &control);
                 ended.store(true, Ordering::SeqCst);
             });
             if control.idle_cut {
@@ -455,7 +469,7 @@ impl Stub {
     }
 
     /// Reads the inbox until it is empty, answering each message, then ends.
-    fn run(self: &Arc<Self>, id: &str, stop: &AtomicBool, control: &Control) {
+    fn run(self: &Arc<Self>, id: &str, stop: &AtomicBool, moved: &AtomicBool, control: &Control) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while self.subscribers.lock().unwrap().is_empty() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
@@ -465,7 +479,7 @@ impl Stub {
             if !pause(control.start, stop) {
                 return self.stopped(id, stop, None);
             }
-            let Some((model, prompts)) =
+            let Some((model, prompts, asked)) =
                 self.publish_if(id, "session.inbox.delivered", |session, _| {
                     let inbox = list(session, "inbox");
                     let read = (!inbox.is_empty()).then(|| inbox.remove(0))?;
@@ -475,7 +489,8 @@ impl Stub {
                     list(session, "messages").push(json!({ "id": read["id"], "type": "user",
                         "text": read["text"], "time": { "created": now() } }));
                     let delivered = json!({ "sessionID": id, "inboxID": read["id"] });
-                    Some((delivered, (session["model"].clone(), prompts)))
+                    let asked = read["text"].as_str().unwrap_or_default().to_string();
+                    Some((delivered, (session["model"].clone(), prompts, asked)))
                 })
             else {
                 let mut live = self.live.lock().unwrap();
@@ -487,6 +502,7 @@ impl Stub {
                 }
                 break;
             };
+            let control = &control.told_by(&asked);
             let reply = format!(
                 "model={} earlier=[{}]",
                 model["id"].as_str().unwrap_or("default"),
@@ -511,6 +527,12 @@ impl Stub {
                 if !self.call_mid_text(id, &assistant, control, stop)
                     || (control.interleaved && !self.reply_mid_thought(id, control, stop))
                 {
+                    return self.stopped(id, stop, Some(&assistant));
+                }
+                continue;
+            }
+            if control.shell {
+                if !self.shell(id, &assistant, stop, moved) {
                     return self.stopped(id, stop, Some(&assistant));
                 }
                 continue;
@@ -638,6 +660,59 @@ impl Stub {
             "tool.success",
             (
                 2,
+                tool(json!({ "status": "completed", "input": input, "content": result })),
+            ),
+            json!({ "id": call, "content": result }),
+        );
+        self.step_ended(id, step, "tool-calls");
+        true
+    }
+
+    fn shell(&self, id: &str, step: &str, stop: &AtomicBool, moved: &AtomicBool) -> bool {
+        let call = format!("call_stub{}", self.next());
+        let input = json!({ "command": "sleep 60" });
+        let tool =
+            |state: Value| json!({ "type": "tool", "id": call, "name": "shell", "state": state });
+        self.part(
+            id,
+            step,
+            "tool.input.started",
+            (0, tool(json!({ "status": "streaming", "input": "" }))),
+            json!({ "id": call, "name": "shell" }),
+        );
+        self.part(
+            id,
+            step,
+            "tool.called",
+            (0, tool(json!({ "status": "running", "input": input }))),
+            json!({ "id": call, "input": input }),
+        );
+        self.part(
+            id,
+            step,
+            "tool.progress",
+            (0, tool(json!({ "status": "running", "input": input }))),
+            json!({ "id": call, "metadata": { "shellID": "sh_stub" } }),
+        );
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !moved.load(Ordering::SeqCst) {
+            let stopped = !pause(Duration::from_millis(10), stop);
+            if (stopped && !moved.load(Ordering::SeqCst)) || Instant::now() > deadline {
+                self.tell(
+                    id,
+                    "session.tool.failed",
+                    json!({ "sessionID": id, "assistantMessageID": step, "id": call, "error": aborted() }),
+                );
+                return false;
+            }
+        }
+        let result = json!([{ "type": "text", "text": "Command moved to the background." }]);
+        self.part(
+            id,
+            step,
+            "tool.success",
+            (
+                0,
                 tool(json!({ "status": "completed", "input": input, "content": result })),
             ),
             json!({ "id": call, "content": result }),
@@ -1099,6 +1174,7 @@ impl Stub {
         let ms = |key: &str| Duration::from_millis(control[key].as_u64().unwrap_or(0));
         let on = |key: &str| control[key].as_bool().unwrap_or(false);
         Control {
+            shell: false,
             start: ms("start"),
             reply: ms("reply"),
             abort_delay: ms("abortDelay"),
@@ -1171,7 +1247,9 @@ enum Asked {
     Stopped,
 }
 
+#[derive(Clone)]
 struct Control {
+    shell: bool,
     start: Duration,
     reply: Duration,
     abort_delay: Duration,
@@ -1197,6 +1275,20 @@ struct Control {
     events: String,
     active_waits_for_end: bool,
     inbox_waits_for_delivery: bool,
+}
+
+impl Control {
+    fn told_by(&self, prompt: &str) -> Self {
+        Self {
+            shell: prompt.contains("E2E_LONG"),
+            ask: self.ask || prompt.contains("E2E_ASKS"),
+            mid_text: match prompt.contains("E2E_WRITES") {
+                true => Duration::from_secs(30),
+                false => self.mid_text,
+            },
+            ..self.clone()
+        }
+    }
 }
 
 // WHY: reads take no lock, so each must find the old file or the new one, never a half-written one.
