@@ -527,10 +527,16 @@ struct ActorState {
 /// The glance folded over the whole log; an unreadable log folds as empty.
 async fn read_glance(db: &Arc<Db>, session_id: &str) -> GlanceFold {
     let (db, sid) = (db.clone(), session_id.to_string());
-    blocking(move || db.session_log(&sid))
-        .await
-        .map(|log| GlanceFold::from_log(log.iter().map(|entry| &entry.event)))
-        .unwrap_or_default()
+    blocking(move || {
+        let harness = db.get_session(&sid)?.map(|session| session.harness);
+        let log = db.session_log(&sid)?;
+        Ok(GlanceFold::from_log(
+            harness,
+            log.iter().map(|entry| &entry.event),
+        ))
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// What a retired actor's successor needs to judge sends the way it would have.
@@ -1006,11 +1012,14 @@ impl ActorState {
                 .glances
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let stale = glances.get(&self.session_id) != Some(&glance);
-            if stale {
-                glances.insert(self.session_id.clone(), glance.clone());
-            }
-            stale
+            let held = glances.insert(self.session_id.clone(), glance.clone());
+            // WHY: a count alone waits for the next change, so counting adds no events.
+            held.is_none_or(|held| {
+                hyprlayer_models::SessionGlance {
+                    actions: glance.actions.clone(),
+                    ..held
+                } != glance
+            })
         };
         if changed {
             let _ = self.events.send(RuntimeEvent::SessionGlance {

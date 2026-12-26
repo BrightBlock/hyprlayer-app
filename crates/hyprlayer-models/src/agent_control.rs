@@ -187,6 +187,32 @@ impl PtyAgentState {
 /// How much of a tool call's target an agent's activity line keeps.
 pub const TOOL_TARGET_CHARS: usize = 80;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionKind {
+    Command,
+    Read,
+    Search,
+    List,
+    Mcp,
+    Edit,
+    Write,
+    Skill,
+    Agent,
+    // WHY: a newer server may name a kind this client doesn't know.
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionCount {
+    pub kind: ActionKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    pub count: u32,
+}
+
 /// A server-launched PTY agent whose engine reports through hooks.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -197,6 +223,9 @@ pub struct PtyAgent {
     pub state: PtyAgentState,
     pub provider_session_id: Option<String>,
     pub activity: Option<String>,
+    // WHY: absent beside an `activity` means the server predates it; empty means nothing to count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actions: Option<Vec<ActionCount>>,
     pub last_reply: Option<String>,
     /// True when `last_reply` belongs to an earlier turn because a newer turn has started.
     #[serde(default)]
@@ -299,6 +328,8 @@ pub struct AgentSignal {
     pub reason: Option<String>,
     pub tool_name: Option<String>,
     pub tool_target: Option<String>,
+    // WHY: classed from the whole input, which `tool_target` cuts.
+    pub action: Option<ActionCount>,
     pub notification_type: Option<String>,
     pub last_assistant_message: Option<String>,
     pub turn_id: Option<String>,

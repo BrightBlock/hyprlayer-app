@@ -161,6 +161,29 @@ fn main() -> io::Result<()> {
                     json!({"tool_name": "Bash", "tool_input": {"command": "echo e2e"}}),
                 )?;
             }
+            call if call.starts_with("call ") => {
+                hook("PreToolUse", serde_json::from_str(&call["call ".len()..])?)?
+            }
+            face if face.starts_with("face ") => {
+                let mut words = face.splitn(4, ' ').skip(1);
+                let engine = words.next().expect("an engine");
+                let (event, payload) = words
+                    .next()
+                    .zip(words.next())
+                    .expect("an event and its payload");
+                let ctl = std::env::var("HYPRLAYER_CTL").expect("the hook executable");
+                let mut child = Command::new(ctl)
+                    .args(["hook", engine, event])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .spawn()?;
+                child
+                    .stdin
+                    .take()
+                    .expect("hook stdin")
+                    .write_all(payload.as_bytes())?;
+                assert!(child.wait()?.success(), "{event} failed");
+            }
             "end" => hook("SessionEnd", json!({"reason": "other"}))?,
             _ => paint_ready()?,
         }
