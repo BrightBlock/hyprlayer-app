@@ -199,13 +199,24 @@ impl HyprlayerRuntime {
             environment.home_dir.clone(),
         ));
         let settings = Arc::new(SettingsStore::load(paths.app_config_dir.clone()));
-        let binary_overrides: std::collections::HashMap<_, _> = settings
-            .get()
-            .await
+        let loaded_settings = settings.get().await;
+        let mut binary_overrides: std::collections::HashMap<_, _> = loaded_settings
             .binary_overrides
             .iter()
             .map(|(k, v)| (*k, std::path::PathBuf::from(v)))
             .collect();
+        if let Some(path) = loaded_settings
+            .providers
+            .antigravity
+            .binary_path
+            .as_deref()
+            .filter(|p| !p.is_empty())
+        {
+            binary_overrides.insert(
+                crate::process::binaries::BinaryKind::Antigravity,
+                std::path::PathBuf::from(path),
+            );
+        }
         let binaries = Arc::new(BinaryResolver::initialize(&environment, binary_overrides));
         crate::process::orphan::reap(
             &paths

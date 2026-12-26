@@ -22,7 +22,6 @@ const AUTH_ERROR_MARKERS: &[&str] = &[
     "unauthorized",
     "unauthenticated",
     "invalid credentials",
-    "401",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,6 +93,7 @@ pub struct PromptSlot {
     pub echo: Option<SessionEvent>,
     pub echoed: bool,
     pub ask_resends: u8,
+    pub stopped: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -162,7 +162,6 @@ pub struct Translator {
     pub pending_questions: HashMap<String, PendingQuestion>,
     pub pending_mode_changes: HashMap<u64, (AgyPosture, PermissionMode)>,
     pub pending_deny_reasons: VecDeque<String>,
-    pub stop_requested: bool,
     pub ended: bool,
     pub replaying: bool,
     suppressed_tool_calls: HashSet<String>,
@@ -179,7 +178,9 @@ pub struct Translator {
     pub available_base_models: HashSet<String>,
     pub policy: AgyGuardPolicy,
     pub posture: AgyPosture,
+    pub confirmed_posture: AgyPosture,
     pub requested_mode: PermissionMode,
+    pub confirmed_mode: PermissionMode,
     pub stage: Stage,
     pub cwd: PathBuf,
     pub model: Option<String>,
@@ -200,7 +201,6 @@ impl Translator {
             pending_questions: HashMap::new(),
             pending_mode_changes: HashMap::new(),
             pending_deny_reasons: VecDeque::new(),
-            stop_requested: false,
             ended: false,
             replaying: false,
             suppressed_tool_calls: HashSet::new(),
@@ -217,7 +217,9 @@ impl Translator {
             available_base_models: HashSet::new(),
             policy: config.policy,
             posture: config.posture,
+            confirmed_posture: config.posture,
             requested_mode: config.permission_mode,
+            confirmed_mode: config.permission_mode,
             stage: config.stage,
             cwd: config.cwd,
             model: config.model,
@@ -259,6 +261,10 @@ impl Translator {
         self.active_prompts.iter().any(|slot| slot.rpc_id == rpc_id)
     }
 
+    pub fn has_stopped_prompt(&self) -> bool {
+        self.active_prompts.iter().any(|slot| slot.stopped)
+    }
+
     pub fn observe_response(
         &mut self,
         rpc_id: u64,
@@ -273,20 +279,29 @@ impl Translator {
         if is_init {
             self.init_rpc_id = None;
         }
-        if let Some((prev_posture, prev_mode)) = self.pending_mode_changes.remove(&rpc_id)
-            && let Err(err) = result
-        {
-            self.posture = prev_posture;
-            self.requested_mode = prev_mode;
-            out.events
-                .push(SessionEvent::PermissionModeChanged { mode: prev_mode });
-            out.events.push(SessionEvent::ProtocolError {
-                detail: format!(
-                    "Antigravity refused permission mode change: {}",
-                    err.message
-                ),
-                raw: err.message.clone(),
-            });
+        if let Some((target_posture, target_mode)) = self.pending_mode_changes.remove(&rpc_id) {
+            match result {
+                Ok(_) => {
+                    self.confirmed_posture = target_posture;
+                    self.confirmed_mode = target_mode;
+                }
+                Err(err) => {
+                    if self.pending_mode_changes.is_empty() {
+                        self.posture = self.confirmed_posture;
+                        self.requested_mode = self.confirmed_mode;
+                        out.events.push(SessionEvent::PermissionModeChanged {
+                            mode: self.confirmed_mode,
+                        });
+                    }
+                    out.events.push(SessionEvent::ProtocolError {
+                        detail: format!(
+                            "Antigravity refused permission mode change: {}",
+                            err.message
+                        ),
+                        raw: err.message.clone(),
+                    });
+                }
+            }
         }
         if let Ok(val) = result {
             if is_init {
@@ -317,10 +332,13 @@ impl Translator {
         if !stdin_open {
             return Err("closed");
         }
+        let text = match self.pending_deny_reasons.pop_front() {
+            Some(reason) => prepend_deny_reason(&reason, &text),
+            None => text,
+        };
         let rpc_id = self.alloc_rpc_id();
         let idle = self.active_prompts.is_empty();
         if idle {
-            self.stop_requested = false;
             out.events.push(echo.clone());
         }
         out.replies
@@ -331,6 +349,7 @@ impl Translator {
             echo: Some(echo),
             echoed: idle,
             ask_resends: 0,
+            stopped: false,
         });
         Ok(out)
     }
@@ -406,12 +425,20 @@ impl Translator {
                     && !self.posture.dont_ask
                 {
                     let next_acp = canonical_acp_mode(mode_id);
+                    let confirmed_changed = next_acp != self.confirmed_posture.acp_mode;
                     let changed = next_acp != self.posture.acp_mode;
-                    self.posture.acp_mode = next_acp;
-                    if changed && self.initialized && !self.replaying {
-                        self.requested_mode = mode;
-                        out.events
-                            .push(SessionEvent::PermissionModeChanged { mode });
+                    self.confirmed_posture.acp_mode = next_acp;
+                    if confirmed_changed && self.initialized && !self.replaying {
+                        self.confirmed_mode = mode;
+                    }
+                    if self.pending_mode_changes.is_empty() {
+                        self.posture.acp_mode = next_acp;
+                        if changed && self.initialized && !self.replaying {
+                            self.requested_mode = self.confirmed_mode;
+                            out.events.push(SessionEvent::PermissionModeChanged {
+                                mode: self.confirmed_mode,
+                            });
+                        }
                     }
                 }
             }
@@ -470,12 +497,13 @@ impl Translator {
                     self.completed_thread_tokens =
                         self.completed_thread_tokens.saturating_add(turn_tokens);
                     self.current_turn_tokens = 0;
-                    self.pending_deny_reasons.clear();
                     self.promote_head(&mut out.events);
                     return out;
                 }
                 self.flush_buffers(&mut out.events);
-                self.remove_prompt_slot(rpc_id);
+                let slot_stopped = self
+                    .remove_prompt_slot(rpc_id)
+                    .is_some_and(|slot| slot.stopped);
                 let turn_tokens = extract_response_usage(&res).unwrap_or(self.current_turn_tokens);
                 self.completed_thread_tokens =
                     self.completed_thread_tokens.saturating_add(turn_tokens);
@@ -485,17 +513,18 @@ impl Translator {
                     Some("refusal") => "failed",
                     _ => "completed",
                 };
-                self.finish_prompt_turn(turn_status, stdin_open, &mut out);
+                self.finish_prompt_turn(turn_status, slot_stopped, stdin_open, &mut out);
             }
             Err(err) => {
                 let Some(slot) = self.remove_prompt_slot(rpc_id) else {
                     return out;
                 };
+                let is_stopped = slot.stopped || self.has_stopped_prompt();
                 if is_ask_open_error(err.code, &err.message)
                     && !slot.echoed
                     && !self.active_prompts.is_empty()
                 {
-                    if self.stop_requested {
+                    if is_stopped {
                         if let Some(declined) = slot.echo.as_ref().and_then(declined_message) {
                             out.events.push(declined);
                         }
@@ -514,6 +543,7 @@ impl Translator {
                             echo: slot.echo,
                             echoed: false,
                             ask_resends: slot.ask_resends + 1,
+                            stopped: false,
                         });
                     } else if let Some(declined) = slot.echo.as_ref().and_then(declined_message) {
                         out.events.push(declined);
@@ -527,6 +557,9 @@ impl Translator {
                     }
                     return out;
                 }
+                self.completed_thread_tokens = self
+                    .completed_thread_tokens
+                    .saturating_add(self.current_turn_tokens);
                 self.current_turn_tokens = 0;
                 self.pending_deny_reasons.clear();
                 out.events.push(SessionEvent::AssistantText {
@@ -535,13 +568,33 @@ impl Translator {
                     injected: false,
                     auth_required: is_auth_error(&err.message),
                 });
-                let turn_status = if self.stop_requested {
-                    "cancelled"
-                } else {
-                    "failed"
-                };
-                self.finish_prompt_turn(turn_status, stdin_open, &mut out);
+                let turn_status = if is_stopped { "cancelled" } else { "failed" };
+                self.finish_prompt_turn(turn_status, slot.stopped, stdin_open, &mut out);
             }
+        }
+        out
+    }
+
+    pub fn on_prompt_response_killed(
+        &mut self,
+        rpc_id: u64,
+        result: std::result::Result<Value, RpcError>,
+    ) -> TranslatorOut {
+        let mut out = TranslatorOut::default();
+        let Some(slot) = self.remove_prompt_slot(rpc_id) else {
+            return out;
+        };
+        self.flush_buffers(&mut out.events);
+        let turn_tokens = match &result {
+            Ok(res) => extract_response_usage(res).unwrap_or(self.current_turn_tokens),
+            Err(_) => self.current_turn_tokens,
+        };
+        self.completed_thread_tokens = self.completed_thread_tokens.saturating_add(turn_tokens);
+        self.current_turn_tokens = 0;
+        if !slot.echoed
+            && let Some(declined) = slot.echo.as_ref().and_then(declined_message)
+        {
+            out.events.push(declined);
         }
         out
     }
@@ -562,12 +615,13 @@ impl Translator {
             withdrawn: false,
             by,
         });
-        if !allow
-            && self.queued_behind_ask.is_empty()
-            && let Some(reason) = message.map(str::trim).filter(|m| !m.is_empty())
-        {
-            self.pending_deny_reasons.clear();
-            self.pending_deny_reasons.push_back(reason.to_string());
+        if !allow && let Some(reason) = message.map(str::trim).filter(|m| !m.is_empty()) {
+            if let Some(first) = self.queued_behind_ask.front_mut() {
+                first.text = prepend_deny_reason(reason, &first.text);
+            } else {
+                self.pending_deny_reasons.clear();
+                self.pending_deny_reasons.push_back(reason.to_string());
+            }
         }
         let option_id = if allow {
             perm.allow_option_id
@@ -648,7 +702,9 @@ impl Translator {
             }
         }
         if !self.active_prompts.is_empty() {
-            self.stop_requested = true;
+            for slot in &mut self.active_prompts {
+                slot.stopped = true;
+            }
             out.replies.push(json!({
                 "jsonrpc": "2.0",
                 "method": "session/cancel",
@@ -660,7 +716,6 @@ impl Translator {
 
     pub fn on_eof(&mut self) -> Vec<SessionEvent> {
         self.ended = true;
-        self.stop_requested = false;
         self.pending_permissions.clear();
         self.pending_questions.clear();
         self.pending_mode_changes.clear();
@@ -677,7 +732,14 @@ impl Translator {
         active_declines.chain(behind_declines).collect()
     }
 
-    fn finish_prompt_turn(&mut self, turn_status: &str, stdin_open: bool, out: &mut TranslatorOut) {
+    fn finish_prompt_turn(
+        &mut self,
+        turn_status: &str,
+        slot_stopped: bool,
+        stdin_open: bool,
+        out: &mut TranslatorOut,
+    ) {
+        let stopped = slot_stopped || self.has_stopped_prompt();
         let thread_tokens = self.total_thread_tokens();
         let turn_done = SessionEvent::TurnDone {
             cost_usd: None,
@@ -688,14 +750,13 @@ impl Translator {
         };
         if self.active_prompts.is_empty() {
             self.withdraw_open_asks(stdin_open, out);
-            if self.stop_requested {
+            if stopped {
                 for queued in self.queued_behind_ask.drain(..) {
                     if let Some(declined) = queued.echo.as_ref().and_then(declined_message) {
                         out.events.push(declined);
                     }
                 }
                 self.pending_deny_reasons.clear();
-                self.stop_requested = false;
                 out.events.push(turn_done);
             } else if self.queued_behind_ask.is_empty()
                 && stdin_open
@@ -703,7 +764,6 @@ impl Translator {
             {
                 // WHY: `agy` ends the turn immediately on `reject_once` and has no deny-reason field,
                 // so the feedback continues the same turn as a follow-up prompt without a premature TurnDone.
-                self.stop_requested = false;
                 let follow_up =
                     format!("The user denied the previous tool call with this feedback: {reason}");
                 let rpc_id = self.alloc_rpc_id();
@@ -715,10 +775,10 @@ impl Translator {
                     echo: None,
                     echoed: true,
                     ask_resends: 0,
+                    stopped: false,
                 });
             } else {
                 self.pending_deny_reasons.clear();
-                self.stop_requested = false;
                 out.events.push(turn_done);
                 if !self.queued_behind_ask.is_empty() {
                     self.flush_queued_prompts(stdin_open, out);
@@ -760,7 +820,10 @@ impl Translator {
     }
 
     fn flush_queued_after_ask(&mut self, stdin_open: bool, out: &mut TranslatorOut) {
-        if !self.has_pending_asks() && !self.queued_behind_ask.is_empty() && !self.stop_requested {
+        if !self.has_pending_asks()
+            && !self.queued_behind_ask.is_empty()
+            && !self.has_stopped_prompt()
+        {
             self.flush_queued_prompts(stdin_open, out);
         }
     }
@@ -786,6 +849,7 @@ impl Translator {
                 echo: queued.echo,
                 echoed,
                 ask_resends: 0,
+                stopped: false,
             });
         }
     }
@@ -1657,6 +1721,10 @@ fn parse_elicitation_schema(params: &Value) -> (Vec<Question>, Vec<PendingQuesti
     (questions, fields)
 }
 
+fn prepend_deny_reason(reason: &str, text: &str) -> String {
+    format!("The user denied the previous tool call with this feedback: {reason}\n\n{text}")
+}
+
 fn question_key_order(key: &str) -> (u8, u64, &str) {
     let digits_start = key
         .rfind(|c: char| !c.is_ascii_digit())
@@ -1726,6 +1794,48 @@ fn parse_schema_options(schema: &Value) -> Vec<(String, QuestionOption)> {
     Vec::new()
 }
 
+fn split_multi_select_answer(
+    raw: &str,
+    options: &[(String, String)],
+) -> (Vec<String>, Vec<String>) {
+    let mut selected = Vec::new();
+    let mut custom = Vec::new();
+    let mut rest = raw.trim();
+    while !rest.is_empty() {
+        let best = options
+            .iter()
+            .flat_map(|(val, label)| {
+                [label.as_str(), val.as_str()]
+                    .into_iter()
+                    .filter(|pat| !pat.is_empty())
+                    .filter_map(|pat| {
+                        let after = rest.strip_prefix(pat)?;
+                        let next = if after.is_empty() {
+                            Some("")
+                        } else {
+                            after.strip_prefix(", ").map(str::trim_start)
+                        }?;
+                        Some((pat.len(), val.as_str(), next))
+                    })
+            })
+            .max_by_key(|(len, _, _)| *len);
+        if let Some((_, val, next)) = best {
+            selected.push(val.to_string());
+            rest = next;
+        } else {
+            let (segment, next) = match rest.split_once(", ") {
+                Some((head, tail)) => (head.trim(), tail.trim_start()),
+                None => (rest.trim(), ""),
+            };
+            if !segment.is_empty() {
+                custom.push(segment.to_string());
+            }
+            rest = next;
+        }
+    }
+    (selected, custom)
+}
+
 fn elicitation_reply(
     rpc_id: &Value,
     fields: &[PendingQuestionField],
@@ -1757,15 +1867,7 @@ fn elicitation_reply(
                 .map(|(val, _)| val.as_str())
         };
         if field.multi_select {
-            let mut selected = Vec::new();
-            let mut custom = Vec::new();
-            for part in raw.split(", ").map(str::trim).filter(|s| !s.is_empty()) {
-                if let Some(val) = match_option(part) {
-                    selected.push(val.to_string());
-                } else {
-                    custom.push(part.to_string());
-                }
-            }
+            let (mut selected, custom) = split_multi_select_answer(raw, &field.options);
             if !custom.is_empty() {
                 if let Some(other_key) = &field.other_key {
                     content.insert(other_key.clone(), json!(custom.join(", ")));
