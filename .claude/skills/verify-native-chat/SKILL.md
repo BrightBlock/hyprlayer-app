@@ -1104,8 +1104,8 @@ attachment together).
   are `OcAsk`s), a read-back request that fails on a live server (it is asked again
   within the bound), the asks' own requests as separate steps, a server without
   the log route (nothing is covered then, and every event repeats), the reply a
-  read-back catches half-written (2.6.7 stores it so; `Translator.held` keeps it
-  back until its end or a later event), a step's `failed` apart from its run's
+  read-back catches half-written (2.6.7 stores it so; `Translator.open` keeps it
+  back until a call, its own end, or its step's or run's), a step's `failed` apart from its run's
   end, more than 50 messages since the last run that ended, a lost `session.created`, the kill path
   (`end`, whose stop the next driver waits for), a deliberate kill of a live
   server, a server that comes back, and time: a live server that leaves every
