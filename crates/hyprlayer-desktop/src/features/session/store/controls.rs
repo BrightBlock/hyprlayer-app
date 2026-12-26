@@ -196,8 +196,11 @@ fn stop_interrupt(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
         entry.view.streaming = false;
         entry.view.state = parked_state(&entry.view);
         stamp(entry, ctx.now);
-        // OpenCode's abort cancels its asks itself; declining first would end the turn as completed.
-        if entry.harness != Some(Harness::Opencode) {
+        // WHY: OpenCode's abort and Antigravity's session/cancel cancel their asks themselves; declining first would end the turn or release queued prompts.
+        if !matches!(
+            entry.harness,
+            Some(Harness::Opencode | Harness::Antigravity)
+        ) {
             declines = match question {
                 Some(id) => vec![Decline::Question(id)],
                 None => permissions.into_iter().map(Decline::Permission).collect(),

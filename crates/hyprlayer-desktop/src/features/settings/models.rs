@@ -107,8 +107,12 @@ pub(super) fn title_model_choices(
         })
         .collect();
 
-    let resolved =
-        TabTitleSettings::default_model_for(settings.providers.default_harness.as_deref());
+    let effective_harness = settings
+        .providers
+        .default_harness
+        .as_deref()
+        .filter(|h| antigravity_supported || *h != "antigravity");
+    let resolved = TabTitleSettings::default_model_for(effective_harness);
     let groups = [
         ("Claude", claude),
         ("Codex", codex),

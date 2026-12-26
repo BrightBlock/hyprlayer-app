@@ -88,6 +88,26 @@
       "guards": [
         {
           "evidence": {
+            "askOpen": true,
+            "askWithdrawn": true,
+            "cancelledTurn": true,
+            "queuedDeclined": true,
+            "queuedLeaked": false,
+            "returnedToComposer": true,
+            "settled": true,
+            "steerQueued": true,
+            "stopClicked": true
+          },
+          "guard": "Desktop Stop withdraws the open ask, cancels the turn, and returns the waiting message without sending it",
+          "ok": true
+        }
+      ],
+      "step": "Desktop Stop cancels open ask without releasing message waiting behind ask"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "builtinsPresent": true,
             "copyPainted": true,
             "hasRewindCommand": false,

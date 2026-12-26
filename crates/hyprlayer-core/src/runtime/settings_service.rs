@@ -159,13 +159,19 @@ impl SettingsService<'_> {
     ) -> Result<Vec<BinaryStatus>> {
         self.runtime
             .settings
-            .update(|s| match &path {
-                Some(p) => {
-                    s.binary_overrides.insert(kind, p.clone());
+            .update(|s| match kind {
+                BinaryKind::Antigravity => {
+                    s.binary_overrides.remove(&BinaryKind::Antigravity);
+                    s.providers.antigravity.binary_path = path.clone();
                 }
-                None => {
-                    s.binary_overrides.remove(&kind);
-                }
+                _ => match &path {
+                    Some(p) => {
+                        s.binary_overrides.insert(kind, p.clone());
+                    }
+                    None => {
+                        s.binary_overrides.remove(&kind);
+                    }
+                },
             })
             .await?;
 

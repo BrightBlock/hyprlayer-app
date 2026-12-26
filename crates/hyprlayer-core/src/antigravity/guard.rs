@@ -180,12 +180,19 @@ pub fn evaluate_non_shell_tool(
     if is_hyprlayer_read_mcp(tool_name, args) {
         return GuardVerdict::Allow;
     }
-    if !policy.protected_roots.is_empty()
-        && !is_read_only_file_tool(tool_name)
-        && target_file_arg(args)
-            .is_some_and(|path| path_within_roots(path, cwd, &policy.protected_roots))
-    {
-        return GuardVerdict::Deny("Cannot modify Hyprlayer's guard configuration".into());
+    let targets = target_file_args(args);
+    if !policy.protected_roots.is_empty() && !is_read_only_file_tool(tool_name) {
+        if targets
+            .iter()
+            .any(|path| path_within_roots(path, cwd, &policy.protected_roots))
+        {
+            return GuardVerdict::Deny("Cannot modify Hyprlayer's guard configuration".into());
+        }
+        if targets.is_empty() && is_file_write_tool(tool_name) {
+            return GuardVerdict::Deny(
+                "Cannot verify target file against Hyprlayer's guard configuration".into(),
+            );
+        }
     }
     match policy.stage_guard {
         AgyStageGuard::Validate => match tool_name {
@@ -203,8 +210,10 @@ pub fn evaluate_non_shell_tool(
                         "Validate is report-only and cannot edit files".into(),
                     );
                 }
-                let target = target_file_arg(args);
-                if !target.is_some_and(|path| path_within_roots(path, cwd, &policy.thoughts_roots))
+                if targets.is_empty()
+                    || !targets
+                        .iter()
+                        .all(|path| path_within_roots(path, cwd, &policy.thoughts_roots))
                 {
                     return GuardVerdict::Deny(
                         "Validate can only edit thoughts documents, not files in the worktree"
@@ -343,12 +352,15 @@ fn is_mutating_tool(tool_name: &str) -> bool {
     is_file_write_tool(tool_name) || matches!(tool_name, "run_workflow" | "call_mcp_tool")
 }
 
-fn target_file_arg(args: Option<&Value>) -> Option<&str> {
-    let args = args?;
-    ["Path", "TargetFile", "file_path"]
+fn target_file_args(args: Option<&Value>) -> Vec<&str> {
+    let Some(args) = args else {
+        return Vec::new();
+    };
+    ["Path", "TargetFile", "file_path", "path", "AbsolutePath"]
         .iter()
-        .find_map(|key| args.get(key)?.as_str())
+        .filter_map(|key| args.get(key)?.as_str())
         .filter(|path| !path.is_empty())
+        .collect()
 }
 
 fn path_within_roots(target: &str, cwd: &Path, roots: &[PathBuf]) -> bool {

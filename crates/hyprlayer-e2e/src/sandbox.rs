@@ -173,9 +173,18 @@ impl Sandbox {
         pins.insert("git".into(), json!(self.git));
         pins.insert("hyprlayer".into(), json!(self.hyprlayer));
         for name in ABSENT {
-            pins.insert(name.into(), json!(self.absent(name)));
+            if name != "antigravity" {
+                pins.insert(name.into(), json!(self.absent(name)));
+            }
         }
-        let settings = json!({ "binaryOverrides": pins });
+        let settings = json!({
+            "binaryOverrides": pins,
+            "providers": {
+                "antigravity": {
+                    "binaryPath": self.absent("antigravity"),
+                }
+            }
+        });
         std::fs::write(
             self.app_config.join("settings.json"),
             serde_json::to_vec_pretty(&settings).expect("encode settings"),
@@ -448,7 +457,11 @@ impl Sandbox {
         assert!(ABSENT.contains(&name), "{name} has no sandbox override");
         let settings_path = self.app_config.join("settings.json");
         let mut settings = self.read_json(&settings_path);
-        settings["binaryOverrides"][name] = json!(path);
+        if name == "antigravity" {
+            settings["providers"]["antigravity"]["binaryPath"] = json!(path);
+        } else {
+            settings["binaryOverrides"][name] = json!(path);
+        }
         std::fs::write(
             &settings_path,
             serde_json::to_vec_pretty(&settings).expect("encode settings"),

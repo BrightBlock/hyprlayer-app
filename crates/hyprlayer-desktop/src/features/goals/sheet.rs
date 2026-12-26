@@ -217,11 +217,8 @@ impl GoalForm {
                 added: false,
             })
             .collect();
-        let launch = Launch::from_settings(settings);
-        let harness = match launch.harness {
-            Harness::Antigravity if !antigravity_supported => Harness::Claude,
-            harness => harness,
-        };
+        let launch = Launch::from_settings(settings, antigravity_supported);
+        let harness = launch.harness;
         let goals = settings.map(|s| &s.goals);
         Self {
             condition: spec.condition.clone(),

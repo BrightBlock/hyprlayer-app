@@ -60,6 +60,7 @@ impl Default for AgentLibrarySettings {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
+    #[serde(default, deserialize_with = "deserialize_binary_overrides")]
     pub binary_overrides: HashMap<BinaryKind, String>,
     pub worktree_root: Option<String>,
     pub repos_root: Option<String>,
@@ -87,6 +88,19 @@ impl AppSettings {
             .retain(|model| opencode_model_is_supported(model));
         let mut changed = selected_len != opencode.selected_models.len();
 
+        if let Some(legacy_path) = self.binary_overrides.remove(&BinaryKind::Antigravity) {
+            if self
+                .providers
+                .antigravity
+                .binary_path
+                .as_deref()
+                .is_none_or(str::is_empty)
+            {
+                self.providers.antigravity.binary_path = Some(legacy_path);
+            }
+            changed = true;
+        }
+
         for model in [&mut opencode.default_model, &mut opencode.commit_model] {
             if model
                 .as_deref()
@@ -102,7 +116,20 @@ impl AppSettings {
                 self.agent_control.lead = Some(LeadSettings::default());
                 changed = true;
             }
-            Some(lead) => changed |= crate::lead::refresh_retired_rules(&mut lead.rules),
+            Some(lead) => {
+                changed |= crate::lead::refresh_retired_rules(&mut lead.rules);
+                if lead
+                    .harness
+                    .is_some_and(|h| !matches!(h, Harness::Claude | Harness::Codex))
+                {
+                    lead.harness = None;
+                    changed = true;
+                }
+                let projects_len = lead.project_harnesses.len();
+                lead.project_harnesses
+                    .retain(|_, h| matches!(h, Harness::Claude | Harness::Codex));
+                changed |= lead.project_harnesses.len() != projects_len;
+            }
         }
 
         for model in [&mut self.tab_titles.model, &mut self.goals.evaluator_model] {
@@ -618,6 +645,8 @@ pub struct CodexSettings {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AntigravitySettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary_path: Option<String>,
     pub default_model: Option<String>,
     pub default_effort: Option<String>,
     pub commit_model: Option<String>,
@@ -846,6 +875,23 @@ impl SettingsStore {
         .await
         .map(|_| ())
     }
+}
+
+fn deserialize_binary_overrides<'de, D>(
+    deserializer: D,
+) -> std::result::Result<HashMap<BinaryKind, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = HashMap::<String, String>::deserialize(deserializer)?;
+    Ok(raw
+        .into_iter()
+        .filter_map(|(k, v)| {
+            serde_json::from_value::<BinaryKind>(serde_json::Value::String(k))
+                .ok()
+                .map(|kind| (kind, v))
+        })
+        .collect())
 }
 
 /// An unreadable file is renamed aside rather than ignored: the next `update()`
