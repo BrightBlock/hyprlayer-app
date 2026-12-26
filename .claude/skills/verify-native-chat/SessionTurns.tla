@@ -107,7 +107,7 @@ Outcome(m, result, kept) ==
   /\ accepted' = IF result = "ok" THEN accepted \cup {m} ELSE accepted
   /\ failed' = IF result = "err" \/ (result = "gone" /\ ~kept) THEN failed \cup {m} ELSE failed
 
-(* ---- the desktop's sends: deliver_message (direct), steer_message, and send now ---- *)
+(* ---- the desktop's sends: deliver_message (direct), hand_over, and send now ---- *)
 
 \* A first send, or a chip handed back on an exit or relaunch, flushed once the view is idle.
 \* Both keep a chip until the echo (a direct send's is unechoed, with its optimistic row);

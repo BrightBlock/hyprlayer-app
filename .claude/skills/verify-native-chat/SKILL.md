@@ -1,6 +1,6 @@
 ---
 name: verify-native-chat
-description: Model-check the native chat (composer) session protocol in TLA+ per provider (claude, codex app-server, OpenCode): messages reaching the harness exactly once, asks clearing, turns ending, interrupts, restart wakes, and a desktop converging on the event log. Use before merging a change to the desktop's session store in hyprlayer-desktop/src/features/session (store/: dispatch.rs's dispatch, apply_event; delivery.rs's hand_back, deliver_message, steer_message; restore.rs's attached, restore, resync; controls.rs's stop_session; sync.rs's pull_page, revised; mod.rs's unsent; sync.rs's route; model/; tab.rs's SessionTabs::close and SessionTab::build; kept.rs), and hyprlayer-client's session/transcript.rs, sync.rs (merge_entries); to claude/driver.rs (Inbox, send_user_turn, write_loop, read_and_wait) or claude/protocol.rs's control lines; codex/driver.rs or codex/protocol.rs's Translator (active_turn, requested_turn, steering, pending_approvals); opencode/driver.rs (Core's send/take/stop/resync, spawn_posts, read_back) or opencode/runtime.rs (spawn_sse, watch_exit); runtime/sessions/ service.rs (send, launch_driver, spawn_relay, list_turns), forwarder.rs, held.rs, delivery.rs, wake.rs; store/sessions.rs's settle_stale_sessions, fail_unlaunched_sessions or append_failed_start; WorkstreamService::archive; or forward_session; and whenever a message is lost or sent twice, an ask won't clear, a session stays working, or a restart wakes one it should not.
+description: Model-check the native chat (composer) session protocol in TLA+ per provider (claude, codex app-server, OpenCode): messages reaching the harness exactly once, asks clearing, turns ending, interrupts, restart wakes, and a desktop converging on the event log. Use before merging a change to the desktop's session store in hyprlayer-desktop/src/features/session (store/: dispatch.rs's dispatch, apply_event; delivery.rs's hand_back, deliver_message, hand_over, send_into_turn, send_waiting_now; restore.rs's attached, restore, resync; controls.rs's stop_session; sync.rs's pull_page, revised; mod.rs's unsent; sync.rs's route; model/; tab.rs's SessionTabs::close and SessionTab::build; kept.rs), and hyprlayer-client's session/transcript.rs, sync.rs (merge_entries); to an AgentDriver's send_user_turn, send_next_step, send_now or send_waiting_now; claude/driver.rs (Inbox, write_loop, read_and_wait) or claude/protocol.rs's control lines; codex/driver.rs or codex/protocol.rs's Translator (active_turn, requested_turn, steering, restarts, pending_approvals); opencode/driver.rs (Core's send/take/stop/cut/recall/resync, spawn_posts, read_back) or opencode/runtime.rs (spawn_sse, watch_exit); runtime/sessions/ service.rs (send, launch_driver, spawn_relay, list_turns), forwarder.rs, held.rs, delivery.rs, wake.rs; store/sessions.rs's settle_stale_sessions, fail_unlaunched_sessions or append_failed_start; WorkstreamService::archive; or forward_session; and whenever a message is lost or sent twice, an ask won't clear, a session stays working, or a restart wakes one it should not.
 ---
 
 # Verify the native chat
@@ -22,9 +22,11 @@ the same) and the same rule names, so each rule is checked per provider.
   desktop's session store in `crates/hyprlayer-desktop/src/features/session/store/`
   (direct sends, steered chips, the hand-back on
   exit, asks closed by an answer or by their tool's result, reloads, resume).
+  `SessionTurns-now.cfg` (two composer messages) and `-nowagent.cfg` (one and an
+  agent's) add send now: the message is written, then an interrupt that names it.
 - `CodexTurns.tla` covers one codex app-server session: `CodexDriver`'s
-  `send_user_turn` (a steer into the turn it knows of, else an echo and
-  `turn/start`), `interrupt` (sends only for the turn `turn/started` named;
+  `send_user_turn` (held for the turn it knows of and steered in when a step of it
+  ends or a tool runs, else an echo and `turn/start`), `interrupt` (sends only for the turn `turn/started` named;
   before that the stop waits for it), `respond_permission`, and the
   Translator's `active_turn`, `requested_turn` (set from the `turn/start`
   response as the reader reads it), `pending_turn_starts`, `deferred_interrupt`, `steering` and
@@ -38,7 +40,9 @@ the same) and the same rule names, so each rule is checked per provider.
   makes the composer's message `/compact` and `CodexTurns-agentcompact.cfg`
   the agent's (`Commands`): the driver declines one while it knows of a turn
   and otherwise sends it as `thread/compact/start`, whose answer names no
-  turn, and codex refuses a steer into the compaction it runs.
+  turn, and codex refuses a steer into the compaction it runs. `CodexTurns-now.cfg`
+  and `-nowagent.cfg` add send now: the turn is interrupted and its end starts one
+  with every message codex had not committed.
 - `OpenCodeTurns.tla` covers one session on the shared OpenCode 2 server
   (`@opencode/cli` 2.4+): `OpenCodeDriver`'s `send_user_turn` (the echo, or,
   mid-turn, the echo held until OpenCode reads the message), `respond_permission`,
@@ -55,6 +59,9 @@ the same) and the same rule names, so each rule is checked per provider.
   at one moment (`Reads = "exact"`) or, in `OpenCodeTurns-moved.cfg`, as
   separate requests OpenCode's own steps fall between; and the shared relay, actor
   (including `next_turn`) and desktop, which steers a message sent mid-turn.
+  `OpenCodeTurns-now.cfg` and `-nowgap.cfg` (a lost event) add send now: the cut
+  goes out ahead of the message, and a waiting one is withdrawn first and sent
+  again under a new id.
 - `RestartWake.tla` covers one session cut off mid-turn by server restarts:
   `settle_stale_sessions` queuing its wake, `wake::check` and `wake_one`, the
   wake turn's echo on its way to the log, archiving the workstream, and a
@@ -138,7 +145,7 @@ the same) and the same rule names, so each rule is checked per provider.
 ## The rules
 
 `SessionTurns` (claude), `CodexTurns` and `OpenCodeTurns` each check the
-first eight; "the harness" is claude, codex or OpenCode.
+first eight and `NowAnswered`; "the harness" is claude, codex or OpenCode.
 
 | Rule | In one sentence | The harm when it breaks |
 |---|---|---|
@@ -153,6 +160,8 @@ first eight; "the harness" is claude, codex or OpenCode.
 | `SessionTurns.ResolvedOnce` | An ask's resolution reaches the log once, whoever answered it. | A card answered here and elsewhere at once records two answers. |
 | `InterruptSafe` | After an interrupt, a live session settles idle: no turn, no held echo, no open ask. | Stop leaves the session looking busy, so the next message does not go out. |
 | `InterruptHonored` | An interrupt is never dropped while a message sent before it is still to run (codex: while codex runs or is about to run a turn the driver has no id for). | You press stop and the turn runs to the end anyway. |
+| `NowAnswered` | A send now never cuts the turn that is already answering its message. (Only the `-now*` configs send one.) | You press send now just as the harness reads the message: its answer is cut off and nothing runs it again. |
+| `OpenCodeTurns.NowSettles` | Once nothing is in flight, no waiting message asked for now still waits on its withdrawal. | A message you asked for now is never answered. |
 | `OpenCodeTurns.StopSettles` | Once nothing is in flight, no stop is still asked. | An old stop ends or interrupts a later run. |
 | `OpenCodeTurns.EndIsItsRuns` | A turn no stop asked to end ends as the run that read its messages did. | A failed turn reads as done or stopped, or without its error. |
 | `OpenCodeTurns.EndClosesSomething` | With no stop pressed, an end follows something shown since the last one: a message, a reply, an ask or a hand-back. | "Turn interrupted" appears with no turn before it. |
@@ -202,6 +211,8 @@ Results at the sync commit, per provider (`expected.txt`):
 | `ResolvedOnce` | PASS | not modeled | not modeled |
 | `InterruptSafe` | PASS | PASS | PASS |
 | `InterruptHonored` | PASS | PASS | PASS |
+| `NowAnswered` | PASS | PASS | PASS |
+| `NowSettles` | not modeled | not modeled | PASS |
 | `ReplyBeforeEnd` | not modeled | not modeled | PASS |
 | `StopSettles` | not modeled | not modeled | PASS |
 | `EndIsItsRuns` | not modeled | not modeled | PASS |
@@ -210,6 +221,43 @@ Results at the sync commit, per provider (`expected.txt`):
 In `OpenCodeTurns` a stored echo keeps a message only while OpenCode does not
 hold it parked and unread with nothing on its way to run it: an echo stored at
 send for a message no run ever reads would otherwise pass the rule.
+
+## A message sent mid-turn
+
+What every native chat driver owes the desktop, a new provider's included.
+`AgentDriver` has one method per way to send (agent.rs), each `Ok` only once the
+driver holds the message:
+
+- `send_user_turn` (an agent's message, a stage follow-up, a goal iteration) takes
+  a message as its provider always has. It never cuts a turn.
+- `send_next_step` (Enter): the harness reads it at its next step, in the same
+  turn, in the order sent. It never ends a running command. Where the harness can
+  move one to the background it does (claude, OpenCode); where it cannot (codex)
+  the message is read when the command ends. A slash command waits for the turn's
+  end, as in Claude Code, and never reaches the model as text.
+- `send_now` (Cmd+Enter): the turn is cut and the message answered next. It
+  settles every open ask as withdrawn, and moves a running command to the
+  background first where the harness can.
+- `send_waiting_now` (Cmd+Enter with an empty box): the same for a person's
+  messages the driver still holds; `Ok` with nothing to do when none is.
+
+All four keep these rules:
+
+1. Echo a message sent into a turn only when the harness says it read it. Until
+   then it is a chip the person can cancel.
+2. Cut only for a message the harness has not read (`NowAnswered`). A harness that
+   can check does so itself (claude's `message_uuid`); otherwise keep the message
+   out of the turn being cut (codex holds it, OpenCode sends the cut first), or
+   withdraw it and see it come back before cutting (OpenCode's `recall`).
+3. A message the cut turn did not read runs next, once (`NoDoubleSend`), with any
+   others waiting. One the turn did read is not sent again.
+4. If the turn ends by itself first, the message still opens the next one, and the
+   cut must not land on that one.
+5. `interrupt` (Esc) drops any send now still pending, and hands back what it withdraws.
+
+The desktop hands Enter over at once unless an ask is open: then it waits, since an
+OpenCode ask that is refused ends the run with its inbox unread. A server without
+the `send_now` feature gets `send_next_step`'s behaviour for Cmd+Enter.
 
 ## Run it
 
@@ -250,6 +298,9 @@ With finding 37's log position, the nine models take 80 min there, at 916a71046.
 `OpenCodeTurns` is 52 min and 835.6 M distinct states, `-death` 92 s and 34.2 M,
 `-moved` 39 s and 13.9 M, `-stop` 31 s and 10.4 M, `-twogaps` 27 s and 8.1 M,
 `-gap` 7 s and 2.5 M.
+The send now configs, at the commit that added them: `SessionTurns-now` 3.18 M,
+`-nowagent` 2.48 M, `CodexTurns-now` 591.7 k, `-nowagent` 628.0 k,
+`OpenCodeTurns-now` 41.8 M, `-nowgap` 5.33 M.
 TLC's `-metadir` sits under `$OUT`; the big models write over 16 GB there, so
 point `OUT` at a disk with room (not a quota'd temp dir). `OUT=dir` keeps the logs:
 `$OUT/<Model>.<Rule>/tlc.out` for each FAIL, `$OUT/<Model>.pass/tlc.out` for the
@@ -879,7 +930,10 @@ ask, or what reports the server's death.
 |---|---|
 | `EchoOrHold`, `SendServer` | `ClaudeDriver::send_user_turn`, driver.rs:389 (refuses with `session_not_found` once `Inbox.ended`, 408; `Inbox::idle`, 97; `lifecycle`; echo before `write_line`; `take` on Err); `SessionService::send` releases the reservation on that refusal |
 | `WriteOk` | `write_line` → `stdin_tx`, and `write_loop`, driver.rs:749 (breaks on the first failed write) |
-| `ClientSend` | `store/delivery.rs`: `send_message`, 207, `deliver_message`, 241 (direct: optimistic row and `unechoed` until its echo; `session_not_found` back to `queued` in `send_failed`, 375), `steer_message`, 319 (chip with a `client_message_id`); `handed_back_by`, 16, `hand_back`, 29, and `take_unechoed`, 77 (a live `relaunched` hands back steered chips only); `settle_folded`, 154; `flush_queued_message`, 470; server side `SessionService::send`, service.rs:413. A Lead's send to a server with `lead_chat_handoff` records a receipt (`send_receipts`), and `defer_hand_back`, 64, keeps that message out of a hand-back until its reply says whether a successor took it (`SessionModel::sent`, model/actions.rs:426): no successor hands it back then; `handed_over` lets the next send skip the resume. Lead-only, outside the models |
+| `ClientSend` | `store/delivery.rs`: `send_message`, 207, `deliver_message`, 241 (direct: optimistic row and `unechoed` until its echo; `session_not_found` back to `queued` in `send_failed`, 375), `hand_over` → `send_into_turn` (Enter mid-turn: chip with a `client_message_id`, not while an ask is open); `handed_back_by`, 16, `hand_back`, 29, and `take_unechoed`, 77 (a live `relaunched` hands back steered chips only); `settle_folded`, 154; `flush_queued_message`, 470; server side `SessionService::send`, service.rs:413. A Lead's send to a server with `lead_chat_handoff` records a receipt (`send_receipts`), and `defer_hand_back`, 64, keeps that message out of a hand-back until its reply says whether a successor took it (`SessionModel::sent`, model/actions.rs:426): no successor hands it back then; `handed_over` lets the next send skip the resume. Lead-only, outside the models |
+| `ClientNow` | `store/delivery.rs`'s `deliver_waiting` → `send_waiting_now` → `send_into_turn` with `now` → the `send_message_now` RPC → `ClaudeDriver::send_now` → `Inbox.armed`. A send now that opens its own turn is a plain send |
+| `ClientNowWaiting` | the same `send_waiting_now` with nothing left on the desktop: `Effect::SendWaitingNow` → `send_queued_now` → `ClaudeDriver::send_waiting_now`, which arms a waiting message |
+| `DriverNow` | `Inbox::due`: with a message armed it asks claude to move each reported call to the background (`background_tasks`) and, once no movable call runs in the foreground or `MOVE_TIMEOUT` passes, writes `interrupt {send_now, message_uuid}` (`cut_for`). Claude ignores one whose message it already took in. The model lets the interrupt go at any later point, so the move is not a step of its own |
 | `AgentCheck`, `AgentHold` | `SessionService::send` with an agent author (agent_control/wake.rs, `message_agent`) and `send_app_turn` (follow-ups), split at the awaits between `require_live` and `send_user_turn` (the reservation, the archive flag, `held::hold`); each releases the row on Err. `launch_driver` takes no op lock, so a resume can come between. Since #280 a held send first claims its nonce for the driver it found (`SessionRegistry::claim`, registry.rs:113) and sends nothing when that driver was already given it, as `held::send_again` does; that makes `launch_driver`'s register-then-resend one step here, whichever of the two claims first. A Lead whose codex sandbox no longer matches its worktrees, whose rules changed since it launched (`lead_relaunch_due`), or that a person's Restart left due, is relaunched inside the send once idle (`live_on_current_settings`, service.rs:297). `LeadNotices` models that relaunch for held reports; the other models leave it out. After an Ok send whose driver is no longer the registered one, `held::recover_late_hold` settles this send's own row, if unsent: sent again to a relaunched driver (`send_again`), else reported to a sender who can be told, else kept for the next relaunch. In `SessionTurns` claude's driver refuses once its stdout ended, so that branch is unreachable and left out |
 | `ClientAnswer` | `respond_permission`, service.rs:651 → driver.rs:462 (emits `PermissionResolved` only when `pending_permissions` held the id; `answer_question` the same with `QuestionAnswered`); a card is answered once |
 | `AgentAnswer` | `ClaudeDriver::reply_as`, driver.rs:525: a spawner's `answer_prompt`/`answer_question` (agent_control/prompts.rs:267) or the server answering the question that relays a child's ask once the child's is settled (notices.rs:1312); it takes the ask only while `pending_permissions` holds it, emits the resolution, then writes, and otherwise writes nothing |
@@ -896,12 +950,14 @@ ask, or what reports the server's death.
 
 | Model action | Code (line numbers at `49f66af26`) |
 |---|---|
-| `SendServer`, `WriteOk` | `CodexDriver::send_user_turn`, codex/driver.rs:408 (`running_turn`, protocol.rs:242: `steer`, 502, with the echo in `steering`, protocol.rs:162; none: echo, then `start_turn`, 457 → `command_turn`, 475: the rpc id into `pending_turn_starts`, then `turn/start`), `write`, 808, `write_loop`, 1065. A built-in command (`slash::protocol`, 430; `Commands` in the model, `/compact`) is declined at once with `declined_message` while a turn is known, and otherwise echoed and sent through `command_turn` as `thread/compact/start` (`/review` as `review/start`, `/init` as `turn/start` with codex's init prompt) |
+| `SendServer`, `WriteOk` | `CodexDriver::send_user_turn`, codex/driver.rs:408 (`Translator::in_turn`, a start still unanswered included: `hold`, unsent, in `steering`; none: echo, then `start_turn`, 457 → `command_turn`, 475: the rpc id into `pending_turn_starts`, then `turn/start`), `write`, 808, `write_loop`, 1065. A built-in command (`slash::protocol`, 430; `Commands` in the model, `/compact`) is declined at once with `declined_message` while a turn is known, and otherwise echoed and sent through `command_turn` as `thread/compact/start` (`/review` as `review/start`, `/init` as `turn/start` with codex's init prompt) |
+| `DriverRelease` | `Translator::release` (after a send) and `release_after` (after each notification): the held messages go out as one `turn/steer` each once a step ends or a tool is open, never into a turn being cut (`restarts`) |
+| `ClientNow`, `ClientNowWaiting` | `CodexDriver::send_now`, `send_waiting_now` → `cut` with `restarts`: the message is held, `turn/interrupt` goes out (or waits as `deferred_interrupt`), and nothing is steered meanwhile. `turn/completed` → `take_restart` → `restart`: one `turn/start` with everything codex had not committed, each echoed first. `send_waiting_now` cuts only when a message is still held unsent; what codex was already steered it reads by itself |
 | `ClientAnswer` | `respond_permission`, codex/driver.rs:559 (an id not in `pending_approvals` returns Ok and writes nothing) |
 | `AgentAnswer` | `CodexDriver::reply_as`, codex/driver.rs:613, called as claude's is: takes the approval only while `pending_approvals` holds it |
 | `Interrupt` | `CodexDriver::interrupt`, codex/driver.rs:662 (`active_turn`: sends `turn/interrupt`; none while `turn_starting` (a start unanswered, or answered with or without a turn id and not yet begun): reserves `deferred_interrupt`; neither: returns Ok, sends nothing) |
 | `CodexRead`, `CodexBegin`, `CodexAsk`, `CodexOtherTool`, `CodexCommitSteer`, `CodexFinish`, `CodexExit` | codex app-server's own behaviour (see the assumptions below) |
-| `DriverRead` | `read_and_wait`, codex/driver.rs:1090 → `route_incoming`, 1154 → `Translator`: `observe_response`, protocol.rs:265 → `turn_start_answered`, 218, sets `requested_turn` from a response that names a turn, or `unnamed_turn_started` from an accepted one that names none (`thread/compact/start`'s `{}`), in line order, and drops its rpc id from `pending_turn_starts` (and `deferred_interrupt` when a refusal leaves no turn and no other start: `turn_starting`); after each notification, `started_turn_interrupt`, 248, sends the deferred stop once `turn/started` named the turn (`write_line`, driver.rs:1182); `turn/started`, 377; `item_completed`'s `userMessage` releases a steer's echo, 911; a refused steer's task takes it and sends `declined_message`; a failed `turn/start`'s task sends a failed `TurnDone`; `turn/completed`, 392, clears both ids and `unnamed_turn_started` and runs `decline_steers`, 211; `server_request`, 512 (`pending_approvals`); `serverRequest/resolved`, 356 → `settle`, 479 (drops the approval with that rpc id, `PermissionResolved {allow: false}`); `Exited`, driver.rs:1147. A child thread's notifications (`accepts_notification` false) go to `child_notification` and never touch the turn ids |
+| `DriverRead` | `read_and_wait`, codex/driver.rs:1090 → `route_incoming`, 1154 → `Translator`: `observe_response`, protocol.rs:265 → `turn_start_answered`, 218, sets `requested_turn` from a response that names a turn, or `unnamed_turn_started` from an accepted one that names none (`thread/compact/start`'s `{}`), in line order, and drops its rpc id from `pending_turn_starts` (and `deferred_interrupt` when a refusal leaves no turn and no other start: `turn_starting`); after each notification, `started_turn_interrupt`, 248, sends the deferred stop once `turn/started` named the turn (`write_line`, driver.rs:1182); `turn/started`, 377; `item_completed`'s `userMessage` releases a steer's echo, 911; a refused steer's task takes it and sends `declined_message`; a failed `turn/start`'s task sends a failed `TurnDone`; `turn/completed`, 392, clears both ids and `unnamed_turn_started` and runs `decline_steers` (after a send now `take_restart` instead); `server_request`, 512 (`pending_approvals`); `serverRequest/resolved`, 356 → `settle`, 479 (drops the approval with that rpc id, `PermissionResolved {allow: false}`); `Exited`, driver.rs:1147. A child thread's notifications (`accepts_notification` false) go to `child_notification` and never touch the turn ids |
 | `Relay` | as `SessionTurns`, with `settle_answered_prompt`, `transcript.rs`:480, deciding a codex card by its `tool_use_id`, the approval's `itemId` (`Translator::gated_call`, protocol.rs:868; a child thread's is scoped by its thread) |
 | `ClientResume` | `thread/resume` in a fresh app-server and driver, then `held::resend` |
 
@@ -909,11 +965,14 @@ ask, or what reports the server's death.
 
 | Model action | Code |
 |---|---|
-| `SendServer` | `OpenCodeDriver::send_user_turn`, opencode/driver.rs → `Core::send` (no turn open: the echo goes out and opens it; open, with a client message id: the echo waits in `Turn.undelivered`), then the prompt (`/session/:id/prompt` with the driver's `msg_` id, `delivery: steer`) on the POST queue |
-| `ClientSend` | as `SessionTurns`, plus `steer_message`: the composer steers OpenCode (`steers_into`, store/delivery.rs:200) |
+| `SendServer` | `OpenCodeDriver::send_user_turn`, opencode/driver.rs → `Core::send` (no turn open: the echo goes out and opens it; open, with a client message id: the echo waits in `Turn.undelivered`), then the prompt (`/session/:id/prompt` with the driver's `msg_` id, `delivery: steer`) on the POST queue. A message sent for the next step also moves a running shell to the background (`Core::move_shells`, `Post::Background`), which no rule reads |
+| `ClientSend` | as `SessionTurns` |
+| `ClientNow` | `OpenCodeDriver::send_now`: `Core::cut` (withdraws the held asks, posts `Post::Cut`: `/background`, then `/interrupt?resume=false`), then the prompt, all on the one queue, so the run it stops cannot have read the message |
+| `ClientNowWaiting` | `OpenCodeDriver::send_waiting_now` → `Core::recall`: a `DELETE /inbox/:id` for each waiting message of a person's (`Turn.recalled`, the model's `renow`). One that comes back joins `Turn.returned` (`rewith`); one that was read is dropped from the set |
 | `ClientAnswer` | `respond_permission` / `answer_question` → `Core::take_ask` (closes a held ask at once), then the reply under the ask's owner session on the queue |
 | `AgentAnswer` | `OpenCodeDriver::reply_as`, opencode/driver.rs:1305, called as claude's is: only an ask `Core.asks` holds is taken (`take_ask`) and replied to (`reply_permission`, `reply_form`) |
-| `Interrupt` | `OpenCodeDriver::interrupt` → `Core::stop`: withdraws every held ask (`withdrawal`: `PermissionResolved` or `QuestionAnswered` with `withdrawn: true`), marks the stop (`Turn.stopping`, whenever a turn, a run or an undelivered message exists), queues `DELETE /inbox/:id` for every undelivered message (held ones join `stop_cancels`), then `/interrupt?resume=false` for the session and for each subagent that holds an ask |
+| `ResendNow`, `Reposted` (in `DriverRead` and `Resync`) | `Core::resend_recalled`: once no withdrawal is outstanding, cuts for the messages that came back and posts them again under new ids (`Post::renewed`), so nothing said of the old id matches |
+| `Interrupt` | `OpenCodeDriver::interrupt` → `Core::stop`: hands back what a send now had brought back, withdraws every held ask (`withdrawal`: `PermissionResolved` or `QuestionAnswered` with `withdrawn: true`), marks the stop (`Turn.stopping`, whenever a turn, a run or an undelivered message exists), queues `DELETE /inbox/:id` for every undelivered message (held ones join `stop_cancels`), then `/interrupt?resume=false` for the session and for each subagent that holds an ask |
 | `OcPost` | `spawn_posts` and `send_post`: one queue per driver, each POST once the one before is answered; the first waits for a stop an ended driver of the session still has in flight (`OpenCodeServer::stop_in_flight`). A dead server fails a prompt (`Core::post_failed`: a held echo is handed back, an echoed one's turn fails); `interrupted: false` → a read-back, then `Core::stop_missed`; a failed DELETE → `cancel_failed` |
 | `OcWake`, `OcDeliver`, `OcReply`, `OcAsk`, `OcElsewhereReply`, `OcFinish`, `OcDown` | OpenCode's own behaviour (see the assumptions below) |
 | `ServerExited` | `OpenCodeServer::watch_exit` (polls the child every 250 ms; `end_sessions` publishes one `Exited`, crashed), forwarded by each driver's filter task |
@@ -1027,7 +1086,8 @@ attachment together).
 - `CodexTurns`: one composer message, one agent message, one ask id, two
   app-server processes (one exit and one resume), one interrupt, one other
   tool result; `CodexTurns-compact.cfg` and `-agentcompact.cfg` the same with
-  the composer's or the agent's message a `/compact`. `OpenCodeTurns`: one composer and one agent message, one ask
+  the composer's or the agent's message a `/compact`. The `-now*` configs allow one
+  send now (`MaxNows`) and no app relaunch; every other config allows none. `OpenCodeTurns`: one composer and one agent message, one ask
   id, one interrupt, one lost event, one run a subagent's
   result starts, one failed run; a driver exits only when a server death is
   reported, and there is no resume. `OpenCodeTurns-stop.cfg` checks the same
@@ -1111,6 +1171,9 @@ attachment together).
   server, a server that comes back, and time: a live server that leaves every
   read unanswered for 30 s (`READ_BACK_WAIT`) loses what the gap held, and later
   events are taken without it.
+- Left out of the `-now*` configs: a goal (`goal_loop.rs`, verify-goal-runners), who
+  cut the turn (`TurnDone.cut_by`), and a running command or subagent and its move to
+  the background, which `mid_turn_messages` and `opencode_resume` cover end to end.
 - `RestartWake`'s person: a stop needs a live harness, a resume an exited
   one; the mark's other readers (agent revives) are outside it.
 - Left out of `RestartWake`: orphan wakes (`queue_orphan_wakes`, mid-turn off,
@@ -1201,6 +1264,15 @@ wrong: fix the action, re-run, and say what you changed.
      own `relaunched` and sent again (20 steps).
    - `CodexTurns.NoLostUserMessage`: the same `"none"` for a direct send in
      `ClientSend`: the 4-step exit window.
+   - `SessionTurns-now.NowAnswered`: `DriverNow` writes a plain interrupt: claude
+     takes the message in, and the interrupt cuts its answer.
+   - `CodexTurns-now.NoDoubleSend`: a send now's restart also declines the messages
+     it carries: the desktop sends each again.
+   - `OpenCodeTurns-now.NowAnswered`: `ClientNow` posts the cut after the prompt:
+     the run reads the message and the cut ends it.
+   - `SessionTurns-now.NoDoubleSend`: `Relay` hands `"delivered"` chips back on
+     `relaunched` too (the desktop before this change): the exit already did, so one
+     sent to the new process in between goes twice.
    - `WakeBounded`: `WakerWake` leaves `wakes` alone and `StoreEcho` counts
      it instead (`unanswered_wakes` over stored rows, the code before the
      fix).

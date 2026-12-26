@@ -128,7 +128,7 @@ DriverRelease ==
                  dActive, dReq, waiting, pending, bus, dStarts, dUnnamed, dIntr, dRestart, live, procs,
                  exits, inTurn, stored, viewVars, accepted, failed, delivered, interrupts, droppedStop>>
 
-(* ---- the desktop's sends: deliver_message (direct), steer_message, and send now ---- *)
+(* ---- the desktop's sends: deliver_message (direct), hand_over, and send now ---- *)
 
 \* Enter waits for an open ask.
 ClientSend(m) ==

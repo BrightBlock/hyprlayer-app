@@ -259,7 +259,7 @@ SendFrom(d, m) ==
 
 SendServer(m) == SendFrom(D, m) /\ UNCHANGED nows
 
-\* Enter: mid-turn its message goes out at once (`steer_message`), unless an ask is open, which it
+\* Enter: mid-turn its message goes out at once (`hand_over`), unless an ask is open, which it
 \* waits for, and stays
 \* `unechoed` until its echo; a handed-back one is sent again once the view is idle.
 ClientSend(m) ==

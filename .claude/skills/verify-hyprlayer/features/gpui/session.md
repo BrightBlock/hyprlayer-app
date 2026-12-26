@@ -64,15 +64,15 @@ Start a session from the UI (an Agent tab, then type and Enter), or with `$C rpc
 - **Visual.** The preview is a side pane at 45% width, not a float.
 - **Reach.** here.
 
-## Queue, steer, interrupt and Stop
+## Queue, send now, interrupt and Stop
 - **Drive.** Control `slow`.
-  1. Send A, then B. B shows as `queued:0`.
+  1. Send A, then B with `enter`. B shows as `queued:0` and is handed to the harness, which reads it at its next step. With a card open it waits for the answer.
   2. `queued:0:cancel` cancels it.
-  3. `ctrl-enter` steers.
+  3. `cmd-enter` (`ctrl-enter` on Linux) cuts the reply and answers the draft next; with an empty box, the queued messages.
   4. `escape` (or `ctrl-.`) interrupts, and `composer:stop` hands queued text back to the draft.
-- **Pass.** `state.session.queued` has length 1, then 0. After an interrupt, `kinds` gets `interrupted`. `<gc>/<sid>/stdin.log` has the steered line.
-- **Visual.** A queued row reads "Queued" and a steer reads "Steering". The Stop button shows while the turn runs.
-- **Reach.** here.
+- **Pass.** `state.session.queued` has length 1, then 0. `kinds` gets no `interrupted` after any of these: only another agent's cut or a goal's (`stop_agent`, a goal's stop or cap) shows that row. `<gc>/<sid>/stdin.log` has the message, and for send now an `interrupt` line naming it.
+- **Visual.** Every waiting row reads "Queued". The Stop button shows while the turn runs, and the send button's tooltip reads "Queue (↩) or send now (⌘↩)".
+- **Reach.** here. A real command moving to the background needs a real claude or OpenCode (shared).
 
 ## Composer, `/` menu and mode
 - **Drive.**

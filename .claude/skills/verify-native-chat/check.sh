@@ -4,6 +4,7 @@
 # Prints one line per rule, PASS or FAIL, and keeps the TLC logs in $OUT (default: a temp dir):
 # $OUT/<Model>.<Rule>/tlc.out for each FAIL, $OUT/<Model>.pass/tlc.out for the run every PASS shares.
 set -eu
+export LC_ALL=C # the hosts sort -now.cfg and -nowagent.cfg differently
 
 here=$(cd "$(dirname "$0")" && pwd)
 src=${SRC:-$here}
