@@ -425,15 +425,19 @@ impl Translator {
                     && !self.posture.dont_ask
                 {
                     let next_acp = canonical_acp_mode(mode_id);
+                    let confirmed_changed = next_acp != self.confirmed_posture.acp_mode;
                     let changed = next_acp != self.posture.acp_mode;
                     self.confirmed_posture.acp_mode = next_acp;
+                    if confirmed_changed && self.initialized && !self.replaying {
+                        self.confirmed_mode = mode;
+                    }
                     if self.pending_mode_changes.is_empty() {
                         self.posture.acp_mode = next_acp;
                         if changed && self.initialized && !self.replaying {
-                            self.confirmed_mode = mode;
-                            self.requested_mode = mode;
-                            out.events
-                                .push(SessionEvent::PermissionModeChanged { mode });
+                            self.requested_mode = self.confirmed_mode;
+                            out.events.push(SessionEvent::PermissionModeChanged {
+                                mode: self.confirmed_mode,
+                            });
                         }
                     }
                 }
