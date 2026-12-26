@@ -924,6 +924,9 @@ fn gpui_board_lead() {
     let ask = start(&io, &mut j, &client, &ask_ws, Stage::Implement);
     j.alias(&chat, "$NOW_CHAT");
     j.alias(&ask, "$NOW_ASK");
+    // WHY: a script staged while the first turn runs plays there, and the next message clears NOW.
+    let started = [&chat, &ask].map(|session| self::listed(&mut shell, session, false));
+    assert_eq!(started, [true, true], "both first turns end");
     let calls: Vec<String> = (0..4)
         .map(|i| {
             tool_call(
