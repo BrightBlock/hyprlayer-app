@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use crate::scale::zpx;
-use crate::theme::Tokens;
+use crate::theme::{Critters, Tokens};
 
 pub const SIZE: f32 = 24.0;
 const GRID: f32 = 12.0;
@@ -141,7 +141,7 @@ fn ink_colour(ink: Ink, hue: Hsla, t: &Tokens) -> Hsla {
         Ink::Glint => light.blend(hue.opacity(0.3)),
         Ink::Outline if light_theme => t.ink_dim,
         Ink::Outline => light,
-        Ink::Dark => dark,
+        Ink::Dark => Critters::eyes(hue, dark, light),
     }
 }
 

@@ -116,6 +116,13 @@ impl Critters {
     pub const SELECTED: f32 = 0.16;
     const CONTRAST: f32 = 3.0;
 
+    fn set(hues: [u32; 8]) -> Self {
+        Self {
+            hues: hues.map(c),
+            len: hues.len(),
+        }
+    }
+
     fn of(hues: impl IntoIterator<Item = Hsla>, panel: Hsla, ink: Hsla) -> Self {
         let distinct = hues
             .into_iter()
@@ -135,18 +142,17 @@ impl Critters {
 
     fn legible(hue: Hsla, panel: Hsla, ink: Hsla) -> Hsla {
         let end = if panel.l > ink.l { 0.0 } else { 1.0 };
-        (0..=100)
-            .map(|n| Hsla {
-                l: hue.l + (end - hue.l) * n as f32 / 100.0,
-                ..hue
-            })
-            .find(|c| {
-                let selected = panel.blend(c.opacity(Self::SELECTED));
-                [panel, selected]
-                    .iter()
-                    .all(|ground| contrast(*c, *ground) >= Self::CONTRAST)
-            })
-            .unwrap_or(ink)
+        toward(hue, end, |c| {
+            let selected = panel.blend(c.opacity(Self::SELECTED));
+            [panel, selected]
+                .iter()
+                .all(|ground| contrast(c, *ground) >= Self::CONTRAST)
+        })
+        .unwrap_or(ink)
+    }
+
+    pub fn eyes(hue: Hsla, dark: Hsla, light: Hsla) -> Hsla {
+        toward(dark, 0.0, |c| contrast(c, hue) >= Self::CONTRAST).unwrap_or(light)
     }
 
     pub fn pick(&self, seed: usize) -> Hsla {
@@ -154,9 +160,18 @@ impl Critters {
     }
 }
 
+fn toward(from: Hsla, end: f32, legible: impl Fn(Hsla) -> bool) -> Option<Hsla> {
+    (0..=100)
+        .map(|n| Hsla {
+            l: from.l + (end - from.l) * n as f32 / 100.0,
+            ..from
+        })
+        .find(|c| legible(*c))
+}
+
 fn near(a: Hsla, b: Hsla) -> bool {
     let (a, b) = (a.to_rgb(), b.to_rgb());
-    (a.r - b.r).powi(2) + (a.g - b.g).powi(2) + (a.b - b.b).powi(2) < 0.01
+    (a.r - b.r).powi(2) + (a.g - b.g).powi(2) + (a.b - b.b).powi(2) < 0.015
 }
 
 fn luminance(c: Hsla) -> f32 {
@@ -289,7 +304,7 @@ impl Tokens {
                 radio_border: c(0x48484f),
                 background: c(0xa78bfa),
             },
-            critters: Critters::of(CRITTERS_DARK.map(c), c(ground::DARK.panel), c(0xececee)),
+            critters: Critters::set(CRITTERS_DARK),
         }
     }
 
@@ -327,7 +342,7 @@ impl Tokens {
             stages: Stages::light(),
             nebula: Nebula::of(hex7(NEBULA_LIGHT)),
             tints: Tints::light(),
-            critters: Critters::of(CRITTERS_LIGHT.map(c), c(ground::LIGHT.panel), c(0x111111)),
+            critters: Critters::set(CRITTERS_LIGHT),
         }
     }
 
