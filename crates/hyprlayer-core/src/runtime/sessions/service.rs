@@ -823,13 +823,12 @@ impl SessionService<'_> {
         mode: Option<PermissionMode>,
     ) -> Result<()> {
         let driver = self.require_live(session_id).await?;
+        let row = self.require_row(session_id).await?;
+        let prev_requested = row.requested_permission_mode;
         // Ahead of the switch, so the harness's report of it is read against what was asked.
         let (db, id, requested) = (self.runtime.db.clone(), session_id.to_string(), mode);
         blocking(move || db.set_session_requested_permission_mode(&id, requested)).await?;
-        let mode = match mode {
-            Some(mode) => mode,
-            None => pipeline::policy_for(self.require_row(session_id).await?.stage).permission_mode,
-        };
+        let mode = mode.unwrap_or_else(|| pipeline::policy_for(row.stage).permission_mode);
         let prev_mode = self
             .runtime
             .session_registry
@@ -840,11 +839,18 @@ impl SessionService<'_> {
             .set_permission_mode(session_id, mode)
             .await;
         if let Err(err) = driver.set_permission_mode(mode) {
-            if let Some(prev) = prev_mode {
-                self.runtime
-                    .session_registry
-                    .set_permission_mode(session_id, prev)
-                    .await;
+            self.runtime
+                .session_registry
+                .restore_permission_mode(session_id, prev_mode)
+                .await;
+            let (db, id) = (self.runtime.db.clone(), session_id.to_string());
+            if let Err(rollback_err) =
+                blocking(move || db.set_session_requested_permission_mode(&id, prev_requested))
+                    .await
+            {
+                tracing::warn!(
+                    "session {session_id}: restoring requested permission mode failed: {rollback_err}"
+                );
             }
             return Err(err);
         }

@@ -53,7 +53,7 @@
       "guards": [
         {
           "evidence": {
-            "contextWindow": 1048576,
+            "contextWindow": null,
             "init": {
               "mcpServers": [
                 "hyprlayer"
@@ -89,7 +89,7 @@
               "threadTokens": 1200
             }
           },
-          "guard": "stream turn emits Init base model, thinking, Read/Edit tools, context window, usage, and persists title",
+          "guard": "stream turn emits Init base model, thinking, Read/Edit tools, usage without context window, and persists title",
           "ok": true
         },
         {
@@ -189,6 +189,8 @@
       "guards": [
         {
           "evidence": {
+            "afterBypassErrMode": "plan",
+            "afterBypassErrRequested": "plan",
             "bypassErr": "failed to parse output of `antigravity`: changing this permission mode requires restarting Antigravity",
             "bypassFlag": true,
             "dontAskPrompts": 0,

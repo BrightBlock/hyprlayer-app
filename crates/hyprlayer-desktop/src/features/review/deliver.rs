@@ -382,6 +382,7 @@ async fn fresh_harness(c: &RpcClient, implement: Option<&Session>) -> Option<Har
     Some(match settings.providers.default_harness.as_deref() {
         Some("opencode" | "ollama") => Harness::Opencode,
         Some("codex") => Harness::Codex,
+        Some("antigravity") if c.server_features().antigravity_harness => Harness::Antigravity,
         _ => Harness::Claude,
     })
 }

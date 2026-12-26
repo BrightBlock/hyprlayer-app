@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use gpui::{AppContext as _, Context, Entity};
 use hyprlayer_client::client::RpcClient;
+use hyprlayer_core::antigravity::AntigravityProbe;
 use hyprlayer_core::claude::{ClaudeModel, ClaudeProbe};
 use hyprlayer_core::codex::CodexProbe;
 use hyprlayer_core::opencode::catalog::OpencodeCatalog;
@@ -67,6 +68,33 @@ pub fn codex_probe<T: 'static>(
 
 pub fn codex_stale(probe: &CodexProbe) -> Duration {
     sign_in_stale(probe.auth.method.is_some())
+}
+
+pub fn antigravity_probe<T: 'static>(
+    connection: &Entity<Connection>,
+    io: &Io,
+    cx: &mut Context<T>,
+) -> Entity<Query<(), AntigravityProbe>> {
+    if let Some(services) = cx.try_global::<crate::services::Services>().cloned() {
+        // server-compat: gated on antigravity_harness
+        let probe = services.antigravity_probe(cx);
+        cx.observe(&probe, |_, _, cx| cx.notify()).detach();
+        return probe;
+    }
+    let read = fetch(|c: Arc<RpcClient>, ()| async move {
+        if !c.server_features().antigravity_harness {
+            return Ok(AntigravityProbe::default());
+        }
+        // server-compat: gated on antigravity_harness
+        c.antigravity_probe().await
+    });
+    let probe = observed(&[], read, connection, io, cx);
+    probe.update(cx, |q, cx| q.reread_on_focus(antigravity_stale, cx));
+    probe
+}
+
+pub fn antigravity_stale(probe: &AntigravityProbe) -> Duration {
+    sign_in_stale(probe.signed_in)
 }
 
 /// `opencode_catalog(false)`: the cached catalog, shared through `Services`, never a forced refetch.
@@ -594,4 +622,33 @@ pub fn resolve_codex_effort(key: Option<&str>, supported: &[String]) -> Tier {
     key.and_then(find)
         .or_else(|| find(DEFAULT_CODEX_EFFORT_KEY))
         .unwrap_or_else(|| options[0].clone())
+}
+
+const ANTIGRAVITY_EFFORT_ORDER: [&str; 7] =
+    ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+
+pub fn antigravity_efforts(supported: &[String]) -> Vec<Tier> {
+    if supported.is_empty() {
+        return Vec::new();
+    }
+    let known = ANTIGRAVITY_EFFORT_ORDER
+        .into_iter()
+        .filter(|k| supported.iter().any(|s| s == k));
+    let unknown = unique(
+        supported
+            .iter()
+            .map(String::as_str)
+            .filter(|s| !ANTIGRAVITY_EFFORT_ORDER.contains(s)),
+    );
+    known
+        .chain(unknown)
+        .map(|k| Tier::new(k, codex_effort_label(k)))
+        .collect()
+}
+
+pub fn resolve_antigravity_effort(key: Option<&str>, supported: &[String]) -> Option<Tier> {
+    let key = key?;
+    antigravity_efforts(supported)
+        .into_iter()
+        .find(|t| t.key == key)
 }

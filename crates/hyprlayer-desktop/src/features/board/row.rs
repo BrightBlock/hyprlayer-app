@@ -294,7 +294,7 @@ impl RowAgent {
                     tasks: glance.and_then(|g| g.tasks.clone()),
                     context: glance
                         .and_then(|g| g.context)
-                        .and_then(|c| ContextUse::share(c.tokens, c.window?)),
+                        .and_then(|c| ContextUse::of_chat(session.harness, c.tokens, c.window)),
                 }
             }
         }

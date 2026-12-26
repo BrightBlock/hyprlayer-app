@@ -198,7 +198,7 @@ async fn antigravity_acp() {
     let stream_thread_tokens = last_turn_done_tokens(&stream_events);
     let title_persisted = wait_for_title(&client, &ws, &id, "Streamed Agy Title").await;
     j.guard(
-        "stream turn emits Init base model, thinking, Read/Edit tools, context window, usage, and persists title",
+        "stream turn emits Init base model, thinking, Read/Edit tools, usage without context window, and persists title",
         init == Some(json!({
             "providerSessionId": "00000000-0000-4000-8000-000000000001",
             "model": "gemini-4-neon",
@@ -221,7 +221,7 @@ async fn antigravity_acp() {
                     }),
                 ]
             && tool_results_ok == 2
-            && context_window == Some(1_048_576)
+            && context_window.is_none()
             && first_usage == Some(json!({ "contextTokens": 1200, "threadTokens": 1200 }))
             && stream_reply.as_deref() == Some("Streamed reply.")
             && stream_thread_tokens == Some(1200)
@@ -681,6 +681,18 @@ async fn antigravity_acp() {
         .await
         .err()
         .map(|e| e.message);
+    let after_bypass_err = client
+        .list_active_sessions()
+        .await
+        .expect("list_active_sessions after sync refused mode")
+        .into_iter()
+        .find(|a| a.session.id == id)
+        .map(|a| {
+            (
+                a.session.requested_permission_mode,
+                a.session.permission_mode,
+            )
+        });
 
     drop(events);
     let (_, _, _, mut events) = client
@@ -729,6 +741,7 @@ async fn antigravity_acp() {
             && bypass_live_err
                 .as_deref()
                 .is_some_and(|m| m.contains("requires restarting Antigravity"))
+            && after_bypass_err == Some((Some(PermissionMode::Plan), Some(PermissionMode::Plan)))
             && bypass_flag
             && state_bypass.as_deref()
                 == Some("model=gemini-4-carbon effort=low mode=auto bypass=true sys=true mcp=hyprlayer")
@@ -744,6 +757,8 @@ async fn antigravity_acp() {
             "rolledBackSessionMode": rolled_back_session_mode,
             "stateAfterRefuse": state_after_refuse,
             "bypassErr": bypass_live_err,
+            "afterBypassErrRequested": after_bypass_err.and_then(|(req, _)| req),
+            "afterBypassErrMode": after_bypass_err.and_then(|(_, mode)| mode),
             "bypassFlag": bypass_flag,
             "stateBypass": state_bypass,
             "dontAskPrompts": dont_ask_prompts,

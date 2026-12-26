@@ -288,6 +288,37 @@ impl SessionModel {
             Msg::Page(Ok(page)) => self.step(cx, |e, ctx| store::pull_page(e, page, ctx)),
             Msg::Page(Err(error)) => self.step(cx, |e, ctx| store::pull_failed(e, error, ctx)),
             Msg::Sent(send, result) => self.sent(send, result, cx),
+            Msg::PermissionModeSet {
+                mode,
+                result: Ok(()),
+            } => {
+                if let Some(entry) = self.entry.as_mut() {
+                    entry.confirmed_permission_mode = Some(mode);
+                }
+            }
+            Msg::PermissionModeSet {
+                mode,
+                result: Err(error),
+            } => {
+                log::warn!("switching {}'s mode failed: {}", self.id, error.message);
+                cx.emit(SessionNotice::Toast {
+                    title: "Permission mode not changed",
+                    body: error.message.clone(),
+                    tone: Tone::Bad,
+                });
+                if let Some(entry) = self.entry.as_mut()
+                    && entry.permission_mode == Some(mode)
+                {
+                    let confirmed = entry.confirmed_permission_mode;
+                    entry.permission_mode = confirmed;
+                    self.structural_rev += 1;
+                    cx.emit(SessionNotice::PermissionModeRolledBack {
+                        rejected: mode,
+                        confirmed,
+                    });
+                    cx.notify();
+                }
+            }
             Msg::Answered(_, _, Ok(())) => {}
             Msg::Answered(undo, title, Err(error)) => {
                 cx.emit(SessionNotice::Toast {

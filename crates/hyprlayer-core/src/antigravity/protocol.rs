@@ -172,7 +172,6 @@ pub struct Translator {
     thought_buf: String,
     message_buf: String,
     current_message_id: Option<String>,
-    context_window: Option<u32>,
     last_context_used: Option<u32>,
     completed_thread_tokens: u64,
     current_turn_tokens: u64,
@@ -211,7 +210,6 @@ impl Translator {
             thought_buf: String::new(),
             message_buf: String::new(),
             current_message_id: None,
-            context_window: None,
             last_context_used: None,
             completed_thread_tokens: config.prior_thread_tokens,
             current_turn_tokens: 0,
@@ -920,17 +918,8 @@ impl Translator {
     }
 
     fn handle_usage_update(&mut self, update: &Value, events: &mut Vec<SessionEvent>) {
-        if let Some(size) = update
-            .get("size")
-            .and_then(Value::as_u64)
-            .filter(|&s| s > 0)
-        {
-            let window = size.min(u32::MAX as u64) as u32;
-            if self.context_window != Some(window) {
-                self.context_window = Some(window);
-                events.push(SessionEvent::ContextWindow { tokens: window });
-            }
-        }
+        // WHY: ACP `usage_update.size` is the model's raw capacity rather than agy's
+        // auto-compaction ceiling, so no `ContextWindow` event is emitted.
         if let Some(turn_usage) = update.pointer("/_meta/antigravity/turnUsage") {
             let input = turn_usage
                 .get("inputTokens")

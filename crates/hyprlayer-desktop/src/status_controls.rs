@@ -80,6 +80,7 @@ pub struct Permission {
 pub enum ContextUse {
     Percent(u32),
     Share { tokens: u32, window: NonZeroU32 },
+    Tokens(u32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -95,6 +96,13 @@ impl ContextUse {
         NonZeroU32::new(window).map(|window| Self::Share { tokens, window })
     }
 
+    pub fn of_chat(harness: Harness, tokens: u32, window: Option<u32>) -> Option<Self> {
+        match harness {
+            Harness::Antigravity => Some(Self::Tokens(tokens)),
+            _ => window.and_then(|window| Self::share(tokens, window)),
+        }
+    }
+
     // WHY: claude and agy measure their percent against a compaction limit they don't report, so their token pair contradicts it.
     pub fn of_terminal(engine_id: &str, context: &PtyAgentContext) -> Option<Self> {
         match engine_id {
@@ -104,13 +112,14 @@ impl ContextUse {
     }
 
     /// `meterPercent`.
-    pub fn percent(self) -> u32 {
+    pub fn percent(self) -> Option<u32> {
         match self {
-            Self::Percent(percent) => percent,
+            Self::Percent(percent) => Some(percent),
             Self::Share { tokens, window } => {
                 let (tokens, window) = (u64::from(tokens), u64::from(window.get()));
-                ((tokens * 100 + window / 2) / window).min(100) as u32
+                Some(((tokens * 100 + window / 2) / window).min(100) as u32)
             }
+            Self::Tokens(_) => None,
         }
     }
 
@@ -158,15 +167,18 @@ impl Controls {
         json!({
             "harness": self.harness.map(Harness::as_str),
             "interactive": self.interactive,
-            "context": self.context.map(|c| json!({
-                "percent": c.percent(),
-                "detail": c.detail().map(|d| json!({
-                    "tokens": d.tokens,
-                    "share": (f64::from(d.share) * 1000.).round() / 10.,
-                    "used": d.used,
-                    "free": d.free,
-                })),
-            })),
+            "context": self.context.map(|c| match c {
+                ContextUse::Tokens(tokens) => json!({ "tokens": tokens }),
+                _ => json!({
+                    "percent": c.percent(),
+                    "detail": c.detail().map(|d| json!({
+                        "tokens": d.tokens,
+                        "share": (f64::from(d.share) * 1000.).round() / 10.,
+                        "used": d.used,
+                        "free": d.free,
+                    })),
+                }),
+            }),
             "permission": self.permission.map(|p| json!({ "mode": p.mode, "planning": p.planning })),
             "model": self.model.as_ref().map(|m| json!({ "label": m.label, "active": m.active })),
             "effort": self.effort.as_ref().map(|(c, _)| json!({ "label": c.label, "active": c.active })),
@@ -198,6 +210,7 @@ pub fn default_harness(settings: Option<&AppSettings>) -> Harness {
     match settings.and_then(|s| s.providers.default_harness.as_deref()) {
         Some("opencode" | "ollama") => Harness::Opencode,
         Some("codex") => Harness::Codex,
+        Some("antigravity") => Harness::Antigravity,
         _ => Harness::Claude,
     }
 }
