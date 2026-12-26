@@ -14,6 +14,7 @@ use hyprlayer_e2e::agent_stub::{
     McpDriver, agent_env, env_var, lines, set_level, tool_failed, tool_text,
 };
 use hyprlayer_e2e::flows::onboard_and_import;
+use hyprlayer_e2e::symlinks::{remove_symlink, symlink};
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value};
 use hyprlayer_e2e::{codex_lead_stub, eventually, goal_stub, json, text};
 use hyprlayer_server::client::RpcClient;
@@ -256,6 +257,7 @@ a push git would send to the upstream main is refused unless it names its destin
     started_forms(&mut j, &guard, &env, &repo, (&owned.1, branch.trim())).await;
     everyday_forms(&mut j, &guard, &env, &repo, &owned.1).await;
     mistaken_forms(&mut j, &guard, &env, &repo, (&owned.1, branch.trim())).await;
+    new_folder_forms(&mut j, &guard, &env, &repo, (&owned.1, &delegated.1)).await;
     unowned_git_forms(&mut j, &guard, &env, &repo, &owned.1).await;
 
     j.step("it commits in the worktree it took over, and manages the agent it inherited");
@@ -2096,6 +2098,187 @@ async fn mistaken_forms(
         "the Lead still clears its scratch and its worktree, searches with find and xargs, reads git through env and xargs, builds and pushes its branch behind timeout, nice and nohup, and names commits and paths by expansion",
         passed,
         Value::Object(verdicts),
+    );
+}
+
+async fn new_folder_forms(
+    j: &mut Journey,
+    guard: &str,
+    env: &[(String, String)],
+    repo: &Path,
+    (own, theirs): (&Path, &Path),
+) {
+    j.step("a claude Lead makes a folder and works in it, in one call from the checkout");
+    let guard = guard.replace(" --codex", "");
+    let slashed = |path: &Path| path.display().to_string().replace('\\', "/");
+    let (checkout, own_dir, theirs) = (slashed(repo), slashed(own), slashed(theirs));
+    let scratch = PathBuf::from(env_var(env, "HYPRLAYER_LEAD_SCRATCH"));
+    std::fs::create_dir_all(&scratch).expect("the scratch folder");
+    let link = scratch.join("to-checkout");
+    symlink(repo, &link).expect("a scratch link to the checkout");
+    let new = "\"$HYPRLAYER_LEAD_SCRATCH/new\"";
+    let made = format!("mkdir -p {new} && cd {new}");
+    let mut verdicts = serde_json::Map::new();
+    for (case, command) in [
+        ("chmod", format!("{made} && chmod +x x.sh")),
+        (
+            "findDelete",
+            format!("{made} && find . -name '*.log' -delete"),
+        ),
+        ("touch", format!("{made} && touch a")),
+        ("redirect", format!("{made} && echo x > a")),
+        (
+            "heredoc",
+            format!("{made} && cat > run.sh <<'EOF'\necho hi\nEOF"),
+        ),
+        (
+            "variable",
+            "S=\"$HYPRLAYER_LEAD_SCRATCH\"; mkdir -p \"$S/new\" && cd \"$S/new\" && touch a".into(),
+        ),
+        (
+            "chain",
+            format!("{made} && touch a && ls | tee b && rm -rf ./c"),
+        ),
+        ("nextLine", format!("{made} &&\n  touch a &&\n  touch b")),
+        ("madeBefore", format!("mkdir -p {new}\ncd {new} && touch a")),
+        ("subshell", format!("({made} && touch a)")),
+        ("subshellAfter", format!("{made} && (touch a; touch b)")),
+        (
+            "unpacked",
+            format!("mkdir -p {new} && tar xzf x.tgz -C {new} && cd {new} && chmod +x run"),
+        ),
+        (
+            "envFolder",
+            format!("mkdir -p {new} && env -C {new} touch a"),
+        ),
+        (
+            "ownWorktree",
+            format!(
+                "mkdir -p '{own_dir}/new/deep' && cd '{own_dir}/new/deep' && touch a && cd .. && touch b"
+            ),
+        ),
+        (
+            "back",
+            format!("{made} && touch a && cd - && git status --short"),
+        ),
+        (
+            "thenElsewhere",
+            format!("{made} && touch a; cd \"$HYPRLAYER_LEAD_SCRATCH\"; touch b"),
+        ),
+    ] {
+        let answer = hook(&guard, env, repo, "Bash", &command).await;
+        verdicts.insert(case.into(), answer.into());
+    }
+    let passed = verdicts.values().all(|verdict| verdict == "allow");
+    j.guard(
+        "what follows `mkdir <new folder> && cd <it> &&` writes in that folder when it's the Lead's own",
+        passed,
+        Value::Object(verdicts),
+    );
+
+    let mut verdicts = serde_json::Map::new();
+    for (case, command) in [
+        ("thenAnyway", format!("mkdir -p {new}; cd {new}; touch a")),
+        ("chainThenAnyway", format!("{made} && touch a; touch b")),
+        ("nextLine", format!("{made}\ntouch a")),
+        ("onFailure", format!("{made} || touch a")),
+        (
+            "cdOnFailure",
+            format!("mkdir -p {new} || cd {new} && touch a"),
+        ),
+        ("failureHidden", format!("{made} || true && touch a")),
+        ("failureCounted", format!("{made} || ((1)) && touch a")),
+        (
+            "negated",
+            format!("mkdir -p {new} && ! cd {new} && touch a"),
+        ),
+        (
+            "laterCdOnFailure",
+            format!("{made} && touch a && cd \"$HYPRLAYER_LEAD_SCRATCH\" || touch b"),
+        ),
+        (
+            "laterCdThenAnyway",
+            format!("{made} && touch a && cd ..; touch b"),
+        ),
+        (
+            "groupThenCdOnFailure",
+            format!("{made} && {{ touch a; true; }} && cd \"$HYPRLAYER_LEAD_SCRATCH\" || touch b"),
+        ),
+        ("condition", format!("if {made}; then touch a; fi")),
+        ("subshell", format!("({made}) && touch a")),
+        ("piped", format!("{made} | cat && touch a")),
+        ("background", format!("{made} & touch a")),
+        ("neverMade", format!("cd {new} && touch a")),
+        ("other", format!("mkdir -p {new} && cd {new}er && touch a")),
+        ("chmod", format!("mkdir -p {new}; cd {new}; chmod +x x.sh")),
+        (
+            "findDelete",
+            format!("mkdir -p {new}; cd {new}; find . -delete"),
+        ),
+        ("redirect", format!("mkdir -p {new}; cd {new}; echo x > a")),
+        ("back", format!("{made} && cd - && touch a")),
+        (
+            "popped",
+            format!("mkdir -p {new} && pushd {new} && popd && touch a"),
+        ),
+        (
+            "intoCheckout",
+            format!("{made} && cd '{checkout}' && touch a"),
+        ),
+        (
+            "unresolved",
+            format!("{made} && cd \"$NOT_SET/x\" && touch a"),
+        ),
+        (
+            "linkCopied",
+            format!(
+                "cp -R \"$HYPRLAYER_LEAD_SCRATCH/to-checkout\" {new}; mkdir -p {new} && cd {new} && touch a"
+            ),
+        ),
+    ] {
+        let answer = hook_answer(&guard, env, repo, "Bash", &command).await;
+        let reason = text(&answer, "/hookSpecificOutput/permissionDecisionReason");
+        let denied = answer["hookSpecificOutput"]["permissionDecision"] == "deny";
+        let verdict = match (denied, reason.contains("full path")) {
+            (true, true) => "deny",
+            (true, false) => "deny, with no way out",
+            (false, _) => "allow",
+        };
+        verdicts.insert(case.into(), verdict.into());
+    }
+    let verdicts = Value::Object(verdicts);
+    j.guard(
+        "a write that could run in the checkout, as the folder may not be made, entered or the Lead's, is refused and told to use the full path",
+        all_deny(&verdicts),
+        verdicts,
+    );
+
+    let mut verdicts = serde_json::Map::new();
+    for (case, command) in [
+        (
+            "throughLink",
+            "cd \"$HYPRLAYER_LEAD_SCRATCH/to-checkout\" && touch a".to_string(),
+        ),
+        (
+            "madeThroughLink",
+            "mkdir -p \"$HYPRLAYER_LEAD_SCRATCH/to-checkout/new\" && cd \"$HYPRLAYER_LEAD_SCRATCH/to-checkout/new\" && touch a".into(),
+        ),
+        ("madeInCheckout", format!("mkdir -p '{checkout}/new' && cd '{checkout}/new' && touch a")),
+        (
+            "madeInAnothers",
+            format!("mkdir -p '{theirs}/new' && cd '{theirs}/new' && touch a"),
+        ),
+        ("climbsOut", format!("{made} && touch '../to-checkout/a'")),
+    ] {
+        let answer = hook(&guard, env, repo, "Bash", &command).await;
+        verdicts.insert(case.into(), answer.into());
+    }
+    remove_symlink(&link).expect("remove the scratch link");
+    let verdicts = Value::Object(verdicts);
+    j.guard(
+        "a new folder in the checkout or another agent's worktree, by its name or through a link, is refused",
+        all_deny(&verdicts),
+        verdicts,
     );
 }
 

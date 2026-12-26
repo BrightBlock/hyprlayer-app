@@ -19,6 +19,15 @@ pub(crate) struct Item {
     pub(crate) pipeline: usize,
     /// Runs in a subshell of its own (a pipe or `&`), so a `cd` there does not last.
     pub(crate) forked: bool,
+    pub(crate) after: After,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) enum After {
+    #[default]
+    Any,
+    Success,
+    Failure,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -123,6 +132,9 @@ fn heredoc_word(body: &str) -> Word {
 #[derive(Clone, Copy)]
 enum End {
     Sequence,
+    Newline,
+    And,
+    Or,
     Pipe,
     Background,
 }
@@ -140,20 +152,36 @@ struct Builder {
     current: Simple,
     pipeline: usize,
     after_pipe: bool,
+    after: After,
+    joined: bool,
     heredocs: Vec<Heredoc>,
 }
 
 impl Builder {
+    fn push(&mut self, command: Command, forked: bool) {
+        self.items.push(Item {
+            command,
+            pipeline: self.pipeline,
+            forked,
+            after: self.after,
+        });
+        self.joined = false;
+    }
+
     fn end(&mut self, end: End) {
         let forked = self.after_pipe || matches!(end, End::Pipe | End::Background);
         let simple = take(&mut self.current);
         if !simple.is_empty() || self.heredocs.iter().any(|h| h.item == self.items.len()) {
-            self.items.push(Item {
-                command: Command::Simple(simple),
-                pipeline: self.pipeline,
-                forked,
-            });
+            self.push(Command::Simple(simple), forked);
         }
+        self.after = match end {
+            // WHY: a line may end after `&&`, and `a || ((1)) && b` runs `b` when `a` fails.
+            End::Newline | End::And | End::Pipe if self.joined => self.after,
+            End::And | End::Pipe => After::Success,
+            End::Or => After::Failure,
+            End::Sequence | End::Newline | End::Background => After::Any,
+        };
+        self.joined = true;
         self.after_pipe = matches!(end, End::Pipe);
         if !matches!(end, End::Pipe) {
             self.pipeline += 1;
@@ -207,7 +235,7 @@ impl Lexer<'_> {
             match (c, self.at(1)) {
                 ('\n', _) => {
                     self.pos += 1;
-                    b.end(End::Sequence);
+                    b.end(End::Newline);
                     self.heredoc_bodies(&mut b);
                 }
                 ('#', _) => {
@@ -221,9 +249,13 @@ impl Lexer<'_> {
                     self.eat('&');
                     b.end(End::Sequence);
                 }
-                ('&', Some('&')) | ('|', Some('|')) => {
+                ('&', Some('&')) => {
                     self.pos += 2;
-                    b.end(End::Sequence);
+                    b.end(End::And);
+                }
+                ('|', Some('|')) => {
+                    self.pos += 2;
+                    b.end(End::Or);
                 }
                 ('&', Some('>')) => {
                     self.pos += 2;
@@ -244,11 +276,7 @@ impl Lexer<'_> {
                 ('(', _) => {
                     self.pos += 1;
                     let inner = self.script(true);
-                    b.items.push(Item {
-                        command: Command::Subshell(inner),
-                        pipeline: b.pipeline,
-                        forked: true,
-                    });
+                    b.push(Command::Subshell(inner), true);
                 }
                 (')', _) => {
                     self.pos += 1;

@@ -156,7 +156,7 @@
 "crates/hyprlayer-e2e/src/codex_lead_stub.rs" = ["lead_codex", "gpui_board_lead"]
 "crates/hyprlayer-e2e/src/bin/codex_lead.rs" = ["lead_codex", "gpui_board_lead"]
 "crates/hyprlayer-e2e/src/link.rs" = ["shared_terminal_screen"]
-"crates/hyprlayer-e2e/src/symlinks.rs" = ["library_mail", "skill_sources"]
+"crates/hyprlayer-e2e/src/symlinks.rs" = ["lead_codex", "library_mail", "skill_sources"]
 "crates/hyprlayer-e2e/src/wire.rs" = ["failed_start", "liveness", "long_session_open", "session_stream_payload", "unsupported_command", "worktree_watch_per_connection"]
 "crates/hyprlayer-e2e/src/plans.rs" = ["gpui_goal_card", "gpui_goal_start", "gpui_plan", "gpui_action_starts", "gpui_ready_validate", "gpui_dashboard"]
 "crates/hyprlayer-e2e/src/shell.rs" = ["goal_met", "goal_server_restart", "goal_check_processes", "agent_breadth", "agent_spawn_and_message", "gpui_goal_card", "gpui_action_starts"]
