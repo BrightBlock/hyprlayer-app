@@ -252,7 +252,8 @@ driver holds the message:
 - `send_next_step` (Enter): the harness reads it at its next step, in the same
   turn, in the order sent. It never ends a running command. Where the harness can
   move one to the background it does (claude, OpenCode); where it cannot (codex)
-  the message is read when the command ends. A slash command waits for the turn's
+  the message is read when the command ends, or sooner if codex's shell tool returns
+  with it still running. A slash command waits for the turn's
   end, as in Claude Code, and never reaches the model as text.
 - `send_now` (Cmd+Enter): the turn is cut and the message answered next. It
   settles every open ask as withdrawn, and moves a running command to the
@@ -262,7 +263,8 @@ driver holds the message:
 
 Antigravity does not follow these yet (`reads_at_next_step` in store/delivery.rs):
 Enter waits on the desktop for the turn's end, one turn each, and Cmd+Enter joins
-the running turn. `AgyDriver`'s three methods all come down to `send_user_turn`.
+the running turn. `AgyDriver`'s `send_next_step` and `send_now` are both
+`send_user_turn`, and its `send_waiting_now` does nothing.
 
 All four keep these rules:
 
