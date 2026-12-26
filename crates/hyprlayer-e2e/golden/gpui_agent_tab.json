@@ -234,6 +234,20 @@
       "guards": [
         {
           "evidence": {
+            "activity": "needs-you",
+            "kept": true,
+            "line": "Permission"
+          },
+          "guard": "it reads needs-you, names the ask, and the needs-you filter keeps it",
+          "ok": true
+        }
+      ],
+      "step": "with that failed chat still open, a second session waiting on a permission takes the row"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "tabs": [
               "terminal",
               "terminal"

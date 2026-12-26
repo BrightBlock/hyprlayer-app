@@ -13,7 +13,7 @@ use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::navigation::Route;
 use hyprlayer_desktop::tabs::kinds::{self, TabKind, TabPlace, TabUpdate};
 use hyprlayer_desktop::tabs::tree::{Dir, TabSpec};
-use hyprlayer_e2e::desktop::{Shell, active_title, page, painted, panes};
+use hyprlayer_e2e::desktop::{Shell, active_title, page, painted, panes, sidebar_line};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json, text};
 
@@ -840,6 +840,26 @@ fn gpui_workstreams() {
         "the sidebar shows the new title",
         renamed,
         json!({ "label": label_of(&d, &ws) }),
+    );
+
+    j.step("its row names the branch checked out in its worktree");
+    let created = views[0].item.branch.clone();
+    let line_is = |shell: &mut Shell, text: &str| {
+        shell
+            .wait(SETTLE, |d| sidebar_line(d, &ws).as_deref() == Some(text))
+            .0
+    };
+    let before = line_is(&mut shell, &created);
+    sandbox.git(&worktree, &["switch", "-qc", "e2e/switched"]);
+    let switched = line_is(&mut shell, "e2e/switched");
+    sandbox.git(&worktree, &["checkout", "-q", "--detach"]);
+    let detached = line_is(&mut shell, "detached HEAD");
+    sandbox.git(&worktree, &["switch", "-q", &created]);
+    let back = line_is(&mut shell, &created);
+    j.guard(
+        "it follows a switch, a detached HEAD and the way back",
+        before && switched && detached && back,
+        json!({ "created": before, "switched": switched, "detached": detached, "back": back }),
     );
 
     j.step("archive it from the sidebar's menu");
