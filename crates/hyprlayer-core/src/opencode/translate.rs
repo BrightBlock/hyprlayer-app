@@ -82,6 +82,14 @@ impl Outcome {
             _ => Self::Succeeded,
         }
     }
+
+    pub fn status(self) -> &'static str {
+        match self {
+            Self::Succeeded => "completed",
+            Self::Failed => "failed",
+            Self::Interrupted => "interrupted",
+        }
+    }
 }
 
 #[derive(Default)]

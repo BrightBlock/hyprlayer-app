@@ -72,7 +72,7 @@ struct Turn {
     renamed: HashMap<String, String>,
     /// The messages a stop is withdrawing: those undelivered when it was pressed.
     stop_targets: HashSet<String>,
-    foreign: bool,
+    shown_since_end: bool,
     step: Option<String>,
     /// Messages OpenCode holds undelivered, in send order; `Some` while the echo waits.
     undelivered: Vec<(String, Option<SessionEvent>)>,
@@ -247,7 +247,7 @@ impl Core {
         }
         self.turn.stop_cancels.remove(id);
         match self.take_undelivered(id) {
-            Some(Some(echo)) => self.emit_all(declined_message(&echo)),
+            Some(Some(echo)) => self.show(declined_message(&echo).into_iter().collect()),
             // Nothing of the turn went to a run, and nothing of it is left to: it ends, a run going
             // or not.
             Some(None) if self.turn.open && !self.turn.delivered && !self.echoed_undelivered() => {
@@ -283,7 +283,9 @@ impl Core {
     }
 
     fn emit_owed(&mut self) {
-        if let Some(status) = self.turn.done_owed.take() {
+        if let Some(status) = self.turn.done_owed.take()
+            && std::mem::take(&mut self.turn.shown_since_end)
+        {
             self.emit(self.xlate.ended_as(&status));
         }
     }
@@ -295,7 +297,9 @@ impl Core {
     }
 
     fn show(&mut self, content: Vec<SessionEvent>) {
-        self.turn.foreign |= self.turn.executing && !self.turn.open && !content.is_empty();
+        self.turn.shown_since_end |= content
+            .iter()
+            .any(|event| !matches!(event, SessionEvent::PlanModeChanged { .. }));
         self.emit_all(content);
     }
 
@@ -306,20 +310,22 @@ impl Core {
         self.settled.extend(self.turn.step.take());
         self.decline_owned(&self.root.clone(), |_| true);
         let ours = (self.turn.open && self.turn.delivered) || self.turn.stopping;
-        let foreign = !self.turn.open && self.turn.foreign && self.turn.done_owed.is_none();
         let failed = outcome == Outcome::Failed;
-        if ours || foreign || (failed && !self.turn.open) {
-            let status = if self.turn.stopping || outcome == Outcome::Interrupted {
-                "interrupted"
-            } else if outcome == Outcome::Failed {
-                self.emit(failure_text(error));
-                "failed"
+        if ours || self.lone_end_due() || (failed && !self.turn.open) {
+            let outcome = if self.turn.stopping {
+                Outcome::Interrupted
             } else {
-                "completed"
+                outcome
             };
-            self.finish(status);
+            if outcome == Outcome::Failed {
+                self.emit(failure_text(error));
+            }
+            self.finish(outcome.status());
         }
-        self.turn.foreign = false;
+    }
+
+    fn lone_end_due(&self) -> bool {
+        !self.turn.open && self.turn.shown_since_end && self.turn.done_owed.is_none()
     }
 
     /// A run that never read them, or one that failed first, leaves them parked: steering them
@@ -357,13 +363,14 @@ impl Core {
     fn finish(&mut self, status: &str) {
         if self.withdrawals_pending() {
             self.turn.done_owed = Some(status.to_string());
+            self.turn.shown_since_end = true;
         } else {
             self.emit(self.xlate.ended_as(status));
+            self.turn.shown_since_end = false;
         }
         self.turn.open = false;
         self.turn.delivered = false;
         self.turn.stopping = false;
-        self.turn.foreign = false;
     }
 
     fn stop_missed(&mut self) {
@@ -419,7 +426,7 @@ impl Core {
     fn post_failed(&mut self, id: &str, error: &str) {
         tracing::warn!("opencode prompt failed: {error}");
         match self.take_undelivered(id) {
-            Some(Some(echo)) => self.emit_all(declined_message(&echo)),
+            Some(Some(echo)) => self.show(declined_message(&echo).into_iter().collect()),
             Some(None) => {
                 self.emit(SessionEvent::AssistantText {
                     text: format!("⚠ OpenCode request failed: {error}"),
@@ -447,7 +454,7 @@ impl Core {
             listed,
         };
         self.asks.insert(id.to_string(), ask_open);
-        self.emit(ask);
+        self.show(vec![ask]);
     }
 
     fn take_ask(&mut self, id: &str, allow: bool, by: Option<ClientRef>) -> Option<Ask> {
@@ -502,7 +509,10 @@ impl Core {
         };
         let covered = ev.seq.is_some_and(|seq| seq <= read);
         let outcome = Outcome::of(&ev.kind);
+        // WHY: asks carry no number, and one asked before a read-back that found its run over is stale.
+        let no_run = from == self.root && !self.turn.executing && !self.turn.open;
         match ev.kind.as_str() {
+            "permission.asked" | "form.created" if no_run => return,
             "permission.asked" => {
                 let ask = permission_ask(&ev.data);
                 self.asked(ev.str("id"), &from, AskKind::Permission, ask);
@@ -559,7 +569,7 @@ impl Core {
             let folded = !self.settled.insert(idle_id(&ev.id))
                 || (outcome == Outcome::Interrupted && self.step_settled());
             if folded {
-                self.end_folded();
+                self.end_folded(outcome);
             } else {
                 self.wake_parked();
                 self.execution_end(outcome, ev.data.get("error"));
@@ -572,11 +582,13 @@ impl Core {
         step.is_some_and(|step| self.settled.contains(step))
     }
 
-    fn end_folded(&mut self) {
+    fn end_folded(&mut self, outcome: Outcome) {
         self.turn.executing = false;
-        self.turn.foreign = false;
         self.turn.stopping &= self.turn.open;
         self.decline_owned(&self.root.clone(), |ask| !ask.listed);
+        if self.lone_end_due() {
+            self.finish(outcome.status());
+        }
     }
 
     fn resync(&mut self, seen: ReadBack) {
@@ -668,10 +680,6 @@ impl Core {
             }
         }
         self.asks.values_mut().for_each(|ask| ask.listed = true);
-    }
-
-    fn not_read_back(&mut self) {
-        self.turn.executing = false;
     }
 }
 
@@ -1186,7 +1194,9 @@ fn spawn_filter(
                 Ok(seen) => core.resync(seen),
                 Err(e) => {
                     tracing::warn!("opencode session {root} could not be read back: {e}");
-                    core.not_read_back();
+                    if after_stop {
+                        core.turn.executing = false;
+                    }
                 }
             }
             if after_stop {

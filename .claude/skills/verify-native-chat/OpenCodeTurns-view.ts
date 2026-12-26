@@ -39,7 +39,7 @@ const labels: Record<string, string> = {
   DriverRead: "the server reads OpenCode's event",
   RbStart: "the server starts to read back what OpenCode holds",
   RbRead: "OpenCode answers one of the read-back's requests",
-  Resync: "the server takes in what OpenCode holds after the stream reconnects",
+  Resync: "the server takes in what OpenCode holds, after a gap or a stop that found no run",
   Relay: "the server stores the event",
   RelayExited: "the server drops the session's driver",
   RelayResend: "the server sends a handed-back message again",
