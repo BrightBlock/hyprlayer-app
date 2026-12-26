@@ -63,6 +63,7 @@ pub struct WorkshopPage {
     services: Services,
     section: Section,
     scope: Scope,
+    visible: bool,
     /// `workshopNavCollapsed`, which `view.toggleProjectSidebar` flips on this page.
     nav_collapsed: bool,
     scope_open: bool,
@@ -82,19 +83,21 @@ fn observe_reads(scope: &Scope, cx: &mut Context<WorkshopPage>) -> [Subscription
 }
 
 impl WorkshopPage {
-    pub fn new(services: Services, cx: &mut Context<Self>) -> Self {
+    pub fn new(services: Services, visible: bool, cx: &mut Context<Self>) -> Self {
         let toast = cx.new(|_| Toast::default());
         let toast_view = {
             let (toast, connection) = (toast.clone(), services.connection.clone());
             cx.new(|cx| ToastView::new(toast, connection, cx))
         };
         let scope = Scope::read(&services, None, toast, cx);
+        scope.set_visible(visible, cx);
         let reads = observe_reads(&scope, cx);
         let settings = cx.observe(&services.settings, |this, _, cx| this.drop_gone_project(cx));
         Self {
             services,
             section: Section::default(),
             scope,
+            visible,
             nav_collapsed: false,
             scope_open: false,
             view: None,
@@ -111,6 +114,17 @@ impl WorkshopPage {
 
     pub fn project(&self) -> Option<&str> {
         self.scope.project.as_deref()
+    }
+
+    pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.visible == visible {
+            return;
+        }
+        self.visible = visible;
+        self.scope.set_visible(visible, cx);
+        if visible {
+            self.scope.reread(cx);
+        }
     }
 
     pub fn show(&mut self, section: Section, project: Option<String>, cx: &mut Context<Self>) {
@@ -135,6 +149,7 @@ impl WorkshopPage {
             return;
         }
         self.scope = Scope::read(&self.services, project, self.scope.toast.clone(), cx);
+        self.scope.set_visible(self.visible, cx);
         self._reads = observe_reads(&self.scope, cx);
         let scope = self.scope.clone();
         match self.view.as_ref().map(|c| c.shown.clone()) {
@@ -509,6 +524,7 @@ impl WorkshopPage {
             "counts": { "agents": agents, "system": system, "skills": skills, "prompts": prompts },
             "view": view,
             "toast": self.scope.toast.read(cx).dump(),
+            "lockReads": self.scope.locks.read(cx).fetches(),
             "footer": self.footer.as_ref().map(|f| f.read(cx).dump(cx)),
         })
     }

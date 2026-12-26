@@ -1185,6 +1185,10 @@ impl Navigation {
         }
         let previous = std::mem::replace(&mut self.route, route);
         self.sync_sessions_follow(cx);
+        if let Some(page) = &self.workshop {
+            let visible = self.route == Route::Workshop;
+            page.update(cx, |p, cx| p.set_visible(visible, cx));
+        }
         if self.route == Route::Library {
             self.poke_library(cx);
         }

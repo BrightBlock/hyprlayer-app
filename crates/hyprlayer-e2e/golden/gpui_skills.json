@@ -228,6 +228,20 @@
       "guards": [
         {
           "evidence": {
+            "freshOnBack": true,
+            "freshWithNoFocusChange": true,
+            "readWhileAway": 0
+          },
+          "guard": "the locks are read when the page is shown, not while it is away",
+          "ok": true
+        }
+      ],
+      "step": "off the Workshop a window focus hashes no skills, and going back reads them again"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "moved": true,
             "outdated": [
               "project:demo",

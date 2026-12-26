@@ -141,6 +141,10 @@ impl Scope {
         }
     }
 
+    pub fn set_visible(&self, visible: bool, cx: &mut App) {
+        self.locks.update(cx, |q, cx| q.set_active(visible, cx));
+    }
+
     /// The webview's remount re-reads; a read already under way is current enough.
     pub fn reread(&self, cx: &mut App) {
         fn again<K: Clone + Send + 'static, T: Send + 'static>(

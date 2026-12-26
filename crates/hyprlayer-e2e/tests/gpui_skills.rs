@@ -534,20 +534,35 @@ fn gpui_skills() {
 
     j.step("a link broken while the page is away is named on its row until it is mended");
     let flagged = ".claude/skills/demo";
-    unlink(&repo.join(flagged));
-    sandbox.git(
-        &repo,
-        &["-c", "core.symlinks=false", "checkout", "--", flagged],
-    );
-    sandbox.git(&repo, &["update-index", "--skip-worktree", "--", flagged]);
-    shell.nav(|n, _, cx| {
-        n.open_settings(
-            hyprlayer_desktop::features::settings::Section::General,
-            None,
-            cx,
-        )
-    });
-    shell.wait(SETTLE, |d| !painted(d, "skill-library"));
+    let break_link = || {
+        unlink(&repo.join(flagged));
+        sandbox.git(
+            &repo,
+            &["-c", "core.symlinks=false", "checkout", "--", flagged],
+        );
+        sandbox.git(&repo, &["update-index", "--skip-worktree", "--", flagged]);
+    };
+    let mend_link = || {
+        sandbox.git(
+            &repo,
+            &["update-index", "--no-skip-worktree", "--", flagged],
+        );
+        io.handle()
+            .block_on(client.restore_skills(Some(project.clone()), SkillScope::Project))
+            .expect("restore_skills");
+    };
+    let leave = |shell: &mut Shell| {
+        shell.nav(|n, _, cx| {
+            n.open_settings(
+                hyprlayer_desktop::features::settings::Section::General,
+                None,
+                cx,
+            )
+        });
+        shell.wait(SETTLE, |d| !painted(d, "skill-library"));
+    };
+    break_link();
+    leave(&mut shell);
     let back = project.clone();
     shell.nav(move |n, _, cx| n.open_workshop(Section::Skills, Some(back), cx));
     let broken = format!("skill-broken:{stub_row}");
@@ -577,13 +592,7 @@ fn gpui_skills() {
     shell.wait(SETTLE, |d| !painted(d, "skills-restore-dialog"));
     shell.wait(Duration::from_millis(500), |_| false);
     shell.set_active(false);
-    sandbox.git(
-        &repo,
-        &["update-index", "--no-skip-worktree", "--", flagged],
-    );
-    io.handle()
-        .block_on(client.restore_skills(Some(project.clone()), SkillScope::Project))
-        .expect("restore_skills");
+    mend_link();
     shell.set_active(true);
     let (healed, _) = shell.wait(SETTLE, |d| {
         !painted(d, "skills-restore") && !painted(d, &broken)
@@ -592,6 +601,36 @@ fn gpui_skills() {
         "a link mended outside the app clears both once the window is back",
         healed && resolves(),
         json!({ "healed": healed }),
+    );
+
+    j.step("off the Workshop a window focus hashes no skills, and going back reads them again");
+    let reads = |d: &Value| d["shell"]["workshop"]["lockReads"].as_u64();
+    shell.wait(Duration::from_millis(500), |_| false);
+    leave(&mut shell);
+    let before = reads(&shell.dump());
+    for _ in 0..2 {
+        shell.set_active(false);
+        shell.set_active(true);
+        shell.wait(Duration::from_millis(500), |_| false);
+    }
+    let after = reads(&shell.dump());
+    break_link();
+    shell.nav(|n, _, cx| n.go_back(cx));
+    let (fresh, _) = shell.wait(SETTLE, |d| painted(d, &broken));
+    leave(&mut shell);
+    mend_link();
+    shell.nav(|n, _, cx| n.go_back(cx));
+    let (unfocused, _) = shell.wait(SETTLE, |d| {
+        painted(d, "skill-library") && !painted(d, &broken)
+    });
+    j.guard(
+        "the locks are read when the page is shown, not while it is away",
+        before.is_some() && before == after && fresh && unfocused,
+        json!({
+            "readWhileAway": after.zip(before).map(|(a, b)| a - b),
+            "freshOnBack": fresh,
+            "freshWithNoFocusChange": unfocused,
+        }),
     );
 
     j.step("when the branch tip moves, Check for updates finds both and Update all applies them");
