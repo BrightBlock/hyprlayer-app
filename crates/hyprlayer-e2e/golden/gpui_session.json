@@ -1813,6 +1813,139 @@
       "guards": [
         {
           "evidence": {
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "thinking",
+              "tool",
+              "assistant",
+              "assistant"
+            ],
+            "replies": [
+              [
+                "model=stub-free earlier=[]",
+                false
+              ],
+              [
+                "Reading the README.",
+                false
+              ],
+              [
+                "Reading the README.",
+                true
+              ]
+            ]
+          },
+          "guard": "the reply shows while its reasoning is still open",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "thinking",
+              "tool",
+              "assistant",
+              "thinking",
+              "permission",
+              "assistant"
+            ],
+            "replies": [
+              [
+                "model=stub-free earlier=[]",
+                false
+              ],
+              [
+                "Reading the README.",
+                false
+              ],
+              [
+                "Reading the README.",
+                true
+              ]
+            ]
+          },
+          "guard": "its thinking and a subagent's ask land above it, and it stays the same open row",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "live": [
+              "user",
+              "assistant",
+              "user",
+              "thinking",
+              "tool",
+              "assistant",
+              "thinking",
+              "permission",
+              "assistant"
+            ],
+            "log": [
+              "user",
+              "assistant",
+              "user",
+              "thinking",
+              "tool",
+              "assistant",
+              "thinking",
+              "permission",
+              "assistant"
+            ],
+            "replies": [
+              [
+                "model=stub-free earlier=[]",
+                false
+              ],
+              [
+                "Reading the README.",
+                false
+              ],
+              [
+                "Reading the README. It says demo.",
+                false
+              ]
+            ]
+          },
+          "guard": "the finished turn has each reply once and whole, item for item what the log folds to",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "painted": [
+              "user",
+              "assistant",
+              "user",
+              "thinking",
+              "group",
+              "assistant",
+              "thinking",
+              "assistant"
+            ],
+            "reopened": [
+              "user",
+              "assistant",
+              "user",
+              "thinking",
+              "group",
+              "assistant",
+              "thinking",
+              "assistant"
+            ]
+          },
+          "guard": "its transcript paints the rows a reopened tab does",
+          "ok": true
+        }
+      ],
+      "step": "a reply that opens before its reasoning closes streams on below it, as the log has it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "exit": 0
           },
           "guard": "shutdown stops the server cleanly",
