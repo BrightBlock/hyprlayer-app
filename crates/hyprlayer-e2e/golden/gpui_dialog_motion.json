@@ -41,6 +41,25 @@
       "guards": [
         {
           "evidence": {
+            "archive": [
+              true,
+              true
+            ],
+            "rename": [
+              true,
+              true
+            ]
+          },
+          "guard": "the search chord opens its palette after a cancelled Archive and a cancelled Rename",
+          "ok": true
+        }
+      ],
+      "step": "Rename opens from the same menu, and shortcuts work once either is cancelled"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "offCentre": 0.0
           },
           "guard": "its box is centred on the first frame",

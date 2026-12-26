@@ -13,6 +13,7 @@ use hyprlayer_e2e::{Journey, Sandbox, Server, json, text};
 const SETTLE: Duration = Duration::from_secs(30);
 const QUIET: Duration = Duration::from_secs(2);
 const FRAME: Duration = Duration::from_millis(16);
+const HANDS_BACK: Duration = Duration::from_millis(500);
 const IDLE_FRAMES: usize = 20;
 
 fn top(b: Option<Bounds<Pixels>>) -> Option<f32> {
@@ -50,6 +51,15 @@ fn idle_frames(shell: &mut Shell) -> usize {
 fn close(shell: &mut Shell, id: &str) -> bool {
     shell.key("escape");
     shell.wait(SETTLE, |d| !painted(d, id)).0
+}
+
+fn chord_works(shell: &mut Shell) -> (bool, bool) {
+    shell.wait(HANDS_BACK, |_| false);
+    let handled = shell.chord("search.open").1;
+    let opened = handled && shell.wait(SETTLE, |d| painted(d, "search")).0;
+    shell.key("escape");
+    let (closed, _) = shell.wait(SETTLE, |d| d["shell"]["overlay"].is_null());
+    (handled, opened && closed)
 }
 
 #[test]
@@ -104,6 +114,20 @@ fn gpui_dialog_motion() {
         "Escape closes it",
         close(&mut shell, "archive-confirm"),
         json!({}),
+    );
+    let archive = chord_works(&mut shell);
+
+    j.step("Rename opens from the same menu, and shortcuts work once either is cancelled");
+    shell.right_click(&card);
+    let (menu, _) = shell.wait(SETTLE, |d| painted(d, "menu:rename"));
+    shell.click("menu:rename");
+    let (asked, _) = shell.wait(SETTLE, |d| painted(d, "rename-workstream"));
+    let closed = close(&mut shell, "rename-workstream");
+    let rename = chord_works(&mut shell);
+    j.guard(
+        "the search chord opens its palette after a cancelled Archive and a cancelled Rename",
+        menu && asked && closed && archive == (true, true) && rename == (true, true),
+        json!({ "archive": archive, "rename": rename }),
     );
 
     j.step("Project settings opens");
