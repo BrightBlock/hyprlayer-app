@@ -436,8 +436,7 @@ impl AgyDriver {
                 "modeId": next.acp_mode,
             },
         }))?;
-        let prev = (state.posture, state.requested_mode);
-        state.pending_mode_changes.insert(id, prev);
+        state.pending_mode_changes.insert(id, (next, mode));
         state.posture = next;
         state.requested_mode = mode;
         Ok(())
