@@ -47,7 +47,7 @@ mod picker;
 mod row;
 mod table;
 
-pub use card::Cards;
+pub use card::{Cards, place, pr_number};
 use card::{Placed, board_columns, merged_card, waited_chip};
 
 pub use crate::navigation::{BoardColumn as Column, column_of};

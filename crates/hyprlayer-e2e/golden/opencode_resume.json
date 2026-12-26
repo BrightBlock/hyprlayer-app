@@ -217,6 +217,111 @@
       "guards": [
         {
           "evidence": {
+            "laterTurnEnds": 0,
+            "replied": true,
+            "turnStatus": "completed",
+            "working": false
+          },
+          "guard": "the turn ends once, completed, with its reply, and leaves nothing working",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "echoAfterFirstReply": true,
+            "steerReplied": true,
+            "turnEnds": 1
+          },
+          "guard": "the steer is echoed after the first reply and answered, and the turn ends once",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "laterTurnEnds": 0,
+            "said": "⚠ OpenCode error: model gone",
+            "turnStatus": "failed"
+          },
+          "guard": "a failure read back ends the turn once, with its own error",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "laterTurnEnds": 0,
+            "turnStatus": "completed"
+          },
+          "guard": "a gap after the last turn ended adds no end",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "replied": true,
+            "replies": 1,
+            "turnStatus": "completed"
+          },
+          "guard": "a reply caught half-written shows once, whole",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "calls": 1,
+            "said": [
+              "Reading the README.",
+              " It says demo."
+            ],
+            "turnStatus": "completed"
+          },
+          "guard": "a text cut by a gap as its call's input is written is logged whole, and no part of it twice",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "calls": 1,
+            "said": [
+              "Reading the README. It says demo."
+            ],
+            "turnStatus": "completed"
+          },
+          "guard": "a text cut by a gap as it closes, its call just made is logged whole, and no part of it twice",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "replied": true,
+            "turnStatus": "completed"
+          },
+          "guard": "a gap OpenCode cannot answer for yet is read back once it can",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "turnStatus": "completed"
+          },
+          "guard": "a gap after a subagent's session is deleted still ends the turn",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "shownAgain": true,
+            "turnStatus": "completed"
+          },
+          "guard": "an ask whose answer never arrived shows again, and answering it finishes the turn",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "askShown": true,
+            "laterTurnEnds": 0,
+            "turnStatus": "completed"
+          },
+          "guard": "a session too busy to read at rest is read back all the same",
+          "ok": true
+        }
+      ],
+      "step": "a read-back that straddles the end of a run, or the delivery of a steer, loses neither"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "afterReplied": true,
             "afterStatus": "completed",
             "repliesAfterTheStop": 0,
@@ -390,6 +495,19 @@
         }
       ],
       "step": "cancelling a sign-in closes its attempt on the OpenCode server"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "exit": true,
+            "never": "`opencode serve` did not open its event stream in time"
+          },
+          "guard": "each launch fails with its own reason",
+          "ok": true
+        }
+      ],
+      "step": "a server whose event stream never opens, or that exits first, fails the launch and says why"
     },
     {
       "guards": [
