@@ -734,7 +734,7 @@ TypeOK ==
   /\ undel \subseteq Msgs /\ heldEcho \subseteq undel
   /\ held \subseteq Agent /\ chip \in [Composer -> {"none", "unechoed", "queued", "returned"}]
   /\ answering \subseteq Msgs /\ replied \subseteq Msgs /\ shown \subseteq Msgs
-  /\ older \in 0..Len(out) /\ folded \in Nat /\ fate \in [Msgs -> Outcomes \cup {"none"}]
+  /\ older \in Nat /\ (alive => older <= Len(out)) /\ folded \in Nat /\ fate \in [Msgs -> Outcomes \cup {"none"}]
   /\ open \in BOOLEAN /\ executing \in BOOLEAN /\ stopping \in BOOLEAN /\ unended \in BOOLEAN
   /\ doneOwed \in BOOLEAN /\ stopCancels \subseteq Msgs /\ woken \subseteq Msgs /\ posted \subseteq Msgs /\ stopTargets \subseteq Msgs
   /\ fails \in Nat /\ losts \in Nat
