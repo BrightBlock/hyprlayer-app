@@ -276,6 +276,8 @@ With finding 37's log position, the nine models take 80 min there, at 916a71046.
 `-moved` 39 s and 13.9 M, `-stop` 31 s and 10.4 M, `-twogaps` 27 s and 8.1 M,
 `-gap` 7 s and 2.5 M. `AgyTurns` checks 10.97 M distinct states (52.1 M
 generated, depth 38) in 51 s locally with 4 workers.
+`SessionTurns-context` checks 51.0 M distinct states in 93 s and `-contextexit` 20.4 M in 34 s,
+on the 32-core Linux host with 16 workers.
 TLC's `-metadir` sits under `$OUT`; the big models write over 16 GB there, so
 point `OUT` at a disk with room (not a quota'd temp dir). `OUT=dir` keeps the logs:
 `$OUT/<Model>.<Rule>/tlc.out` for each FAIL, `$OUT/<Model>.pass/tlc.out` for the
