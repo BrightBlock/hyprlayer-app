@@ -450,7 +450,10 @@ async fn start(
 ) -> Result<(ActiveSession, super::super::model::PreOpenedStream), WireError> {
     let launch = match launch {
         Some(launch) => launch,
-        None => Launch::from_settings(client.get_app_settings().await.ok().as_ref()),
+        None => Launch::from_settings(
+            client.get_app_settings().await.ok().as_ref(),
+            client.server_features().antigravity_harness,
+        ),
     };
     let request = StreamRequest::StartStageSession {
         workstream_id: workstream.id.clone(),

@@ -166,7 +166,7 @@ impl Composer {
                                 width: 0,
                                 height: 0,
                             };
-                            image_cache::decode(fetched, &decoding).await.ok()
+                            image_cache::decode(&fetched, &decoding).await.ok()
                         }
                         None => None,
                     }
@@ -175,9 +175,9 @@ impl Composer {
             let _ = this.update(cx, |this, cx| {
                 this.tray.pending.remove(&stored);
                 match decoded {
-                    Some(decoded) => {
+                    Some(image) => {
                         let owner = cx.entity_id();
-                        ImageCache::insert(cx, key, decoded.image, owner);
+                        ImageCache::insert(cx, key, image, owner);
                     }
                     None => {
                         this.tray.failed.insert(stored);

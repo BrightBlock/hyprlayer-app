@@ -349,7 +349,8 @@ impl PlanView {
 
     fn launch(&self, cx: &App) -> Launch {
         let settings = self.services.app_settings(cx);
-        Launch::from_settings(settings.as_ref())
+        let antigravity_supported = self.services.connection.read(cx).antigravity_supported();
+        Launch::from_settings(settings.as_ref(), antigravity_supported)
     }
 
     fn live_goal<'a>(&self, cx: &'a App) -> Option<&'a Goal> {
