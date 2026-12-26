@@ -37,7 +37,7 @@ use crate::connection::Status;
 use crate::features::board::pr_number;
 use crate::features::dashboard::{self, fleet::Activity};
 use crate::features::library::{ThoughtsSync, rail_badge, rail_card, rail_glyph};
-use crate::features::session::subagents;
+use crate::features::session::subagents::{self, Ask};
 use crate::features::session::tab::SessionTab;
 use crate::features::workstreams;
 use crate::keymap::Dismiss;
@@ -459,8 +459,20 @@ fn branch_line(w: &WorkstreamView) -> String {
 }
 
 fn hidden_ask(needy: usize) -> String {
-    let verb = if needy == 1 { "needs" } else { "need" };
-    format!("{needy} under it {verb} you")
+    match needy {
+        1 => "1 child".to_string(),
+        n => format!("{n} children"),
+    }
+}
+
+fn short_ask(ask: &Ask) -> String {
+    if *ask == Ask::question() {
+        "Question".to_string()
+    } else if *ask == Ask::any_permission() {
+        "Permission".to_string()
+    } else {
+        ask.line()
+    }
 }
 
 impl Sidebar {
@@ -1701,7 +1713,7 @@ impl Navigation {
         open()
             .or_else(hooked)
             .or_else(listed)
-            .map(|ask| ask.line())
+            .map(|ask| short_ask(&ask))
             .or_else(goal)
     }
 

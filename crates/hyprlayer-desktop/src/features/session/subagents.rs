@@ -41,7 +41,7 @@ impl Ask {
         }
     }
 
-    fn any_permission() -> Self {
+    pub fn any_permission() -> Self {
         Self::words("Wants a permission")
     }
 
