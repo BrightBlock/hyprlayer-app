@@ -253,7 +253,8 @@ All four keep these rules:
    others waiting. One the turn did read is not sent again.
 4. If the turn ends by itself first, the message still opens the next one, and the
    cut must not land on that one.
-5. `interrupt` (Esc) drops any send now still pending, and hands back what it withdraws.
+5. After an `interrupt` (Esc), a send now still pending cuts nothing more. Its message
+   runs next, or is handed back if the driver withdrew it (OpenCode).
 
 The desktop hands Enter over at once unless an ask is open: then it waits, since an
 OpenCode ask that is refused ends the run with its inbox unread. A server without
