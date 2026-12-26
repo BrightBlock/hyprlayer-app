@@ -72,14 +72,13 @@
         {
           "evidence": {
             "context": {
-              "tokens": 1200,
-              "window": 0
+              "tokens": 1200
             },
             "ctxPainted": true,
             "openAfterClick": null,
             "popoverPainted": false
           },
-          "guard": "Context pill renders tokens-only with window 0 and clicking it opens no popover",
+          "guard": "Context pill renders tokens-only with no percent and clicking it opens no popover",
           "ok": true
         }
       ],

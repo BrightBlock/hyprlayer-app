@@ -284,7 +284,7 @@ fn gpui_antigravity() {
 
     j.step("Antigravity status bar shows context tokens without percent or popover");
     let (ctx_ready, d_ctx) = shell.wait(SETTLE, |d| {
-        painted(d, "status:ctx") && controls(d)["context"] == json!({ "tokens": 1200, "window": 0 })
+        painted(d, "status:ctx") && controls(d)["context"] == json!({ "tokens": 1200 })
     });
     let ctx_clicked = shell.click("status:ctx");
     shell.next_frames(2);
@@ -292,7 +292,7 @@ fn gpui_antigravity() {
     let ctx_no_popover =
         controls(&d_ctx_after)["open"].is_null() && !painted(&d_ctx_after, "status:ctx:popover");
     j.guard(
-        "Context pill renders tokens-only with window 0 and clicking it opens no popover",
+        "Context pill renders tokens-only with no percent and clicking it opens no popover",
         ctx_ready && ctx_clicked && ctx_no_popover,
         json!({
             "ctxPainted": ctx_ready,
