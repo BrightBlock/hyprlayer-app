@@ -170,7 +170,14 @@ fn below(status: Option<Status>, place: Place, t: Tokens) -> Div {
         )
 }
 
-fn chip(activity: Activity, t: Tokens) -> Div {
+#[derive(Clone, Copy)]
+pub(super) struct Tone {
+    word: &'static str,
+    pub(super) ink: Hsla,
+    pub(super) fill: Hsla,
+}
+
+pub(super) fn tone(activity: Activity, t: Tokens) -> Tone {
     let (word, ink, fill) = match activity {
         Activity::Working => ("WORKING", t.ink, t.ink.opacity(0.10)),
         Activity::Background => (
@@ -182,6 +189,11 @@ fn chip(activity: Activity, t: Tokens) -> Div {
         Activity::Error => ("FAILED", t.bad_ink, t.bad.opacity(0.14)),
         Activity::Review => ("FINISHED", t.tints.diff_add, t.ok.opacity(0.14)),
     };
+    Tone { word, ink, fill }
+}
+
+pub(super) fn chip(activity: Activity, t: Tokens) -> Div {
+    let Tone { word, ink, fill } = tone(activity, t);
     div()
         .flex_none()
         .h(Type::Tag.leading(CHIP_LEADING))

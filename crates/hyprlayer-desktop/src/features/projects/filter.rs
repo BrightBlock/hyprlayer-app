@@ -1,0 +1,202 @@
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, div,
+};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::menu::DropdownMenu as _;
+use hyprlayer_server::rpc::WorkstreamView;
+use hyprlayer_ui::icon::{Key, Size, icon};
+use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::theme::{Tokens, tokens};
+use hyprlayer_ui::track::{menu_row, sized_menu, tip, tracked};
+use hyprlayer_ui::type_scale::{Type, Typed as _};
+
+use super::{Sidebar, row, tree};
+use crate::features::dashboard::fleet::Activity;
+
+const STATES: [Activity; 5] = [
+    Activity::NeedsYou,
+    Activity::Error,
+    Activity::Review,
+    Activity::Working,
+    Activity::Background,
+];
+
+pub(super) struct Filter {
+    project: String,
+    state: Activity,
+}
+
+pub(super) fn nothing(state: Activity) -> &'static str {
+    match state {
+        Activity::NeedsYou => "Nothing needs you.",
+        Activity::Error => "Nothing has failed.",
+        Activity::Review => "Nothing has finished.",
+        Activity::Working => "Nothing is working.",
+        Activity::Background => "Nothing is running in the background.",
+    }
+}
+
+impl Sidebar {
+    pub(super) fn filter_for(&self, project: &str) -> Option<Activity> {
+        self.filter
+            .as_ref()
+            .filter(|f| f.project == project)
+            .map(|f| f.state)
+    }
+
+    pub(super) fn leave_filtered_project(&mut self, next: Option<&str>) {
+        self.filter = (self.filter.take()).filter(|f| next.is_none_or(|next| f.project == next));
+    }
+
+    pub(super) fn matches(&self, w: &WorkstreamView, state: Activity, cx: &App) -> bool {
+        !self.props.archiving.contains(&w.item.id) && self.activity(&w.item.id, cx) == Some(state)
+    }
+
+    fn toggle_filter(&mut self, project: &str, state: Activity, cx: &mut Context<Self>) {
+        self.filter = (self.filter_for(project) != Some(state)).then(|| Filter {
+            project: project.to_string(),
+            state,
+        });
+        cx.notify();
+    }
+
+    fn count(&self, project: &str, state: Option<Activity>, cx: &App) -> usize {
+        let lead = self.lead_for(project, cx).and_then(|l| l.workstream_id);
+        let all = self.services.workstreams.read(cx).last();
+        tree(project, all.map_or(&[], Vec::as_slice), lead.as_deref())
+            .into_iter()
+            .filter(|(_, w)| state.is_none_or(|state| self.matches(w, state, cx)))
+            .count()
+    }
+
+    pub(super) fn filter_button(&self, project: &str, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        let tone = self.filter_for(project).map(|state| row::tone(state, t));
+        let (sidebar, project) = (cx.weak_entity(), project.to_string());
+        let button = Button::new("projects-filter")
+            .ghost()
+            .size(zpx(28.0))
+            .p_0()
+            .rounded(gpui::px(6.0))
+            .text_color(tone.map_or(t.ink_dim, |tone| tone.ink))
+            .tooltip("Filter workstreams")
+            .child(icon(Key::Filter, Size::Md))
+            .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, window, _| {
+                STATES.iter().fold(sized_menu(menu, window), |menu, state| {
+                    let (state, picked, path) = (*state, sidebar.clone(), project.clone());
+                    menu.item(
+                        menu_row(
+                            format!("menu:filter:{}", state.as_str()),
+                            state_row(sidebar.clone(), project.clone(), state),
+                        )
+                        .on_click(move |_, _, cx| {
+                            let _ = picked.update(cx, |s, cx| s.toggle_filter(&path, state, cx));
+                        }),
+                    )
+                })
+            });
+        tracked(
+            "projects-filter",
+            div()
+                .relative()
+                .flex_none()
+                .rounded(zpx(6.0))
+                .when_some(tone, |el, tone| el.bg(tone.fill))
+                .child(button),
+        )
+        .into_any_element()
+    }
+
+    pub(super) fn filter_bar(&self, project: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let state = self.filter_for(project)?;
+        let t = tokens(cx);
+        let (shown, total) = (
+            self.count(project, Some(state), cx),
+            self.count(project, None, cx),
+        );
+        let path = project.to_string();
+        let clear = tracked(
+            "projects-filter-clear",
+            div()
+                .id("projects-filter-clear")
+                .relative()
+                .flex_none()
+                .size(zpx(24.0))
+                .rounded(zpx(3.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_color(t.ink_dim)
+                .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
+                .tooltip(tip("Clear filter"))
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_filter(&path, state, cx)))
+                .child(icon(Key::Close, Size::Sm)),
+        );
+        let bar = div()
+            .relative()
+            .flex_none()
+            .h(zpx(32.0))
+            .flex()
+            .items_center()
+            .gap(zpx(8.0))
+            .pl(zpx(16.0))
+            .pr(zpx(12.0))
+            .border_b_1()
+            .border_color(t.edge)
+            .child(row::chip(state, t))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .typed(Type::Meta)
+                    .text_color(t.ink_dim)
+                    .child(format!("{shown} of {total}")),
+            )
+            .child(clear);
+        Some(tracked("projects-filter-bar", bar).into_any_element())
+    }
+}
+
+fn state_row(
+    sidebar: WeakEntity<Sidebar>,
+    project: String,
+    state: Activity,
+) -> impl Fn(&App) -> AnyElement + 'static {
+    move |cx| {
+        let t: Tokens = tokens(cx);
+        let (on, count) = sidebar.upgrade().map_or((false, 0), |s| {
+            let s = s.read(cx);
+            (
+                s.filter_for(&project) == Some(state),
+                s.count(&project, Some(state), cx),
+            )
+        });
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(zpx(8.0))
+            .child(
+                div()
+                    .flex_none()
+                    .size(zpx(14.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(on, |el| el.child(icon(Key::Check, Size::Xs))),
+            )
+            .child(row::chip(state, t))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .typed(Type::Meta)
+                    .text_color(t.ink_dim)
+                    .child(SharedString::from(count.to_string())),
+            )
+            .into_any_element()
+    }
+}

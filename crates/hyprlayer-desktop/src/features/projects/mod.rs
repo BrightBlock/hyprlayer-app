@@ -49,6 +49,7 @@ use crate::services::Services;
 pub(crate) mod add;
 pub mod browse;
 pub(crate) mod face;
+mod filter;
 pub mod path;
 pub(crate) mod remove;
 mod row;
@@ -145,6 +146,7 @@ pub struct Sidebar {
     icons: HashMap<IconKey, (IconImage, Subscription)>,
     features: Features,
     props: SidebarProps,
+    filter: Option<filter::Filter>,
     renders: u64,
     hovered_tile: Option<SharedString>,
     library_focus: FocusHandle,
@@ -194,6 +196,7 @@ enum PanelRow {
         children: usize,
     },
     Hint,
+    NoMatch(Activity),
 }
 
 /// `WorkstreamGitChip`: unreadable, then the diff, then dirty, then unpushed; only the diff is meta.
@@ -502,6 +505,7 @@ impl Sidebar {
             icons: HashMap::new(),
             features: Features::default(),
             props: SidebarProps::default(),
+            filter: None,
             renders: 0,
             hovered_tile: None,
             library_focus: cx.focus_handle().tab_stop(true),
@@ -520,6 +524,7 @@ impl Sidebar {
                     .as_ref()
                     .map(|sync| cx.observe(sync, |_, _, cx| cx.notify()));
             }
+            self.leave_filtered_project(props.route.project_path());
             self.props = props;
             cx.notify();
         }
@@ -724,6 +729,7 @@ impl Sidebar {
             .project_path()
             .and_then(|path| projects.iter().flatten().find(|p| p.path == path).cloned());
         let header = self.panel_header(selected.as_ref(), cx);
+        let filter_bar = selected.as_ref().and_then(|p| self.filter_bar(&p.path, cx));
         let column = |child: AnyElement| {
             div()
                 .id("projects-rows")
@@ -790,6 +796,7 @@ impl Sidebar {
                         .rounded_tl(zpx(BOX_RADIUS))
                 })
                 .child(header)
+                .children(filter_bar)
                 .child(body)
                 // The aside's `border-r` draws over its content, which keeps the full width.
                 .child(
@@ -892,6 +899,7 @@ impl Sidebar {
                 let (nav, path) = (nav.clone(), path.clone());
                 move |menu, window, _| project_menu(sized_menu(menu, window), &nav, &path, false)
             });
+        let filter = self.filter_button(&path, cx);
         let add_id = SharedString::from(format!("projects-new:{path}"));
         let add = tracked(
             add_id.clone(),
@@ -918,6 +926,7 @@ impl Sidebar {
             div().relative().min_w_0().child(name),
         ))
         .child(div().flex_1())
+        .child(filter)
         .child(add)
         .into_any_element()
     }
@@ -935,6 +944,34 @@ impl Sidebar {
             .collect();
         let lead_ws = self.lead_for(path, cx).and_then(|l| l.workstream_id);
         let ordered = pinned_first(tree(path, all, lead_ws.as_deref()), &self.props.pins);
+        let row_of = |depth: usize, w: &WorkstreamView, children: usize| {
+            let ws_idx = *ws_by_id.get(w.item.id.as_str())?;
+            Some((
+                format!("ws:{}:{depth}", w.item.id),
+                PanelRow::Workstream {
+                    ws_idx,
+                    depth,
+                    children,
+                },
+            ))
+        };
+        let lead = (format!("lead:{path}"), PanelRow::Lead);
+        if let Some(state) = self.filter_for(path).filter(|_| !ordered.is_empty()) {
+            let open = self.props.route.item();
+            let kept: Vec<(String, PanelRow)> = ordered
+                .iter()
+                .filter(|(_, w)| open == Some(w.item.id.as_str()) || self.matches(w, state, cx))
+                .filter_map(|(_, w)| row_of(0, w, 0))
+                .collect();
+            let none = kept
+                .is_empty()
+                .then(|| ("no-match".to_string(), PanelRow::NoMatch(state)));
+            return std::iter::once(lead)
+                .chain(kept)
+                .chain(none)
+                .map(|(key, row)| (row, key))
+                .unzip();
+        }
         let child_counts: HashMap<&str, usize> = ordered
             .iter()
             .filter_map(|(_, w)| w.item.parent_workstream_id.as_deref())
@@ -968,22 +1005,14 @@ impl Sidebar {
             .iter()
             .filter(|(_, w)| !hidden_parent(w))
             .filter_map(|(depth, w)| {
-                let ws_idx = *ws_by_id.get(w.item.id.as_str())?;
                 let children = child_counts.get(w.item.id.as_str()).copied().unwrap_or(0);
-                Some((
-                    format!("ws:{}:{depth}", w.item.id),
-                    PanelRow::Workstream {
-                        ws_idx,
-                        depth: *depth,
-                        children,
-                    },
-                ))
+                row_of(*depth, w, children)
             });
         let workstreams: Vec<(String, PanelRow)> = workstreams.collect();
         let hint = workstreams
             .is_empty()
             .then(|| ("hint".to_string(), PanelRow::Hint));
-        std::iter::once((format!("lead:{path}"), PanelRow::Lead))
+        std::iter::once(lead)
             .chain(workstreams)
             .chain(hint)
             .map(|(key, row)| (row, key))
@@ -999,13 +1028,8 @@ impl Sidebar {
     ) -> AnyElement {
         match *row {
             PanelRow::Lead => self.render_lead_row(project, cx),
-            PanelRow::Hint => div()
-                .mx(zpx(12.0))
-                .mt(zpx(8.0))
-                .typed(Type::Ui)
-                .text_color(tokens(cx).ink_4)
-                .child("No workstreams yet. The + above starts one.")
-                .into_any_element(),
+            PanelRow::Hint => note("No workstreams yet. The + above starts one.", tokens(cx)),
+            PanelRow::NoMatch(state) => note(filter::nothing(state), tokens(cx)),
             PanelRow::Workstream {
                 ws_idx,
                 depth,
@@ -1014,6 +1038,7 @@ impl Sidebar {
                 Some(w) => {
                     let needy = all
                         .iter()
+                        .filter(|_| children > 0)
                         .filter(|d| descends_from(d, &w.item.id, all))
                         .filter(|d| self.activity(&d.item.id, cx) == Some(Activity::NeedsYou))
                         .count();
@@ -1243,6 +1268,16 @@ impl Sidebar {
             .child(tracked(key, el))
             .into_any_element()
     }
+}
+
+fn note(text: &'static str, t: Tokens) -> AnyElement {
+    div()
+        .mx(zpx(12.0))
+        .mt(zpx(8.0))
+        .typed(Type::Ui)
+        .text_color(t.ink_4)
+        .child(text)
+        .into_any_element()
 }
 
 fn pinned_first<'a>(

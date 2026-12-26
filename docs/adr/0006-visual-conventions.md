@@ -779,3 +779,9 @@ other animated property still repaints on the main thread each frame.
 - **Motion.** A busy critter glances and blinks by swapping pixels, in hard steps on one shared
   clock, so the window redraws five times a second however many are busy. It does not pause in a
   background window, and is still under reduced motion.
+- **Filter.** A 28px filter button before the header's + opens a menu of the five states with live
+  counts. One state is on at a time; choosing it again clears it. While it is on, the button takes
+  that chip's colours and a 32px bar under the header shows the chip, "3 of 11" and an ×. Matches
+  sit at the top level, without their parents. The Lead row always stays and is not counted, and
+  the open workstream keeps its row until the user leaves it, also uncounted. The filter is never
+  saved: a restart or opening another project clears it.
