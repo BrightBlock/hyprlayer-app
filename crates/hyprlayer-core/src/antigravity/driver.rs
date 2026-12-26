@@ -12,7 +12,7 @@ use tokio::process::Command;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use super::guard::{AgyGuardPolicy, AgyPosture};
-use super::protocol::{Incoming, RpcError, Translator, decode_line};
+use super::protocol::{Incoming, RpcError, Translator, TranslatorConfig, decode_line};
 use crate::agent::{AskReply, AskTaken, KillFlag, UsageSoFar};
 use crate::error::{CoreError, Result};
 
@@ -28,8 +28,10 @@ pub struct SpawnConfig {
     pub agy_bin: PathBuf,
     pub cwd: PathBuf,
     pub stage: Stage,
+    pub permission_mode: PermissionMode,
     pub posture: AgyPosture,
     pub policy: AgyGuardPolicy,
+    pub prior_thread_tokens: u64,
     pub add_dirs: Vec<PathBuf>,
     pub mcp_servers: Vec<Value>,
     pub resume: Option<String>,
@@ -105,14 +107,16 @@ impl AgyDriver {
         let stderr_ring = Arc::new(StdMutex::new(Vec::<String>::new()));
         let kill_flag = Arc::new(KillFlag::default());
         let pending = Arc::new(StdMutex::new(HashMap::new()));
-        let state = Arc::new(StdMutex::new(Translator::new(
-            config.policy.clone(),
-            config.posture,
-            config.stage,
-            config.cwd.clone(),
-            config.model.clone(),
-            config.effort.clone(),
-        )));
+        let state = Arc::new(StdMutex::new(Translator::new(TranslatorConfig {
+            policy: config.policy.clone(),
+            posture: config.posture,
+            permission_mode: config.permission_mode,
+            stage: config.stage,
+            cwd: config.cwd.clone(),
+            model: config.model.clone(),
+            effort: config.effort.clone(),
+            prior_thread_tokens: config.prior_thread_tokens,
+        })));
 
         tokio::spawn(write_loop(stdin, stdin_rx));
         tokio::spawn(stderr_loop(stderr, stderr_ring.clone()));
@@ -290,6 +294,10 @@ impl AgyDriver {
         Ok((session_id, active_model))
     }
 
+    pub fn provider_session_id(&self) -> &str {
+        &self.session_id
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<SessionEvent> {
         self.events.subscribe()
     }
@@ -428,7 +436,10 @@ impl AgyDriver {
                 "modeId": next.acp_mode,
             },
         }))?;
+        let prev = (state.posture, state.requested_mode);
+        state.pending_mode_changes.insert(id, prev);
         state.posture = next;
+        state.requested_mode = mode;
         Ok(())
     }
 
@@ -756,7 +767,9 @@ fn route_incoming(
                     send_events(events, out.events);
                     true
                 } else {
-                    s.observe_response(id, &result);
+                    let out = s.observe_response(id, &result);
+                    write_lines(stdin_tx, out.replies);
+                    send_events(events, out.events);
                     false
                 }
             };

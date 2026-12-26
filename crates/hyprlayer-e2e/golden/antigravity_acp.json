@@ -59,7 +59,7 @@
                 "hyprlayer"
               ],
               "model": "gemini-4-neon",
-              "providerSessionId": "agy-ses-1"
+              "providerSessionId": "00000000-0000-4000-8000-000000000001"
             },
             "reply": "Streamed reply.",
             "thinking": "Checking files before editing.",
@@ -170,6 +170,17 @@
           },
           "guard": "interrupt while ask is open withdraws the ask and ends turn as cancelled",
           "ok": true
+        },
+        {
+          "evidence": {
+            "errorText": "⚠ Antigravity request failed: internal server error",
+            "promptCount": 1,
+            "turnDones": 1,
+            "turnStatus": "failed",
+            "workingAfter": false
+          },
+          "guard": "non-ask -32603 error does not resend, emits error text and one failed TurnDone, and settles idle",
+          "ok": true
         }
       ],
       "step": "mid-turn steer, steer while ask open, and cancel with open ask"
@@ -183,12 +194,19 @@
             "dontAskPrompts": 0,
             "dontAskReply": "allowed=reject_once",
             "liveRelaunched": false,
+            "rollbackError": {
+              "detail": "Antigravity refused permission mode change: mode not permitted",
+              "raw": "mode not permitted"
+            },
+            "rollbackMode": "plan",
+            "rolledBackSessionMode": "plan",
             "stateAcceptEdits": "model=gemini-4-carbon effort=low mode=accept-edits bypass=false sys=true mcp=hyprlayer",
+            "stateAfterRefuse": "model=gemini-4-carbon effort=low mode=plan bypass=false sys=true mcp=hyprlayer",
             "stateAuto": "model=gemini-4-carbon effort=low mode=auto bypass=false sys=true mcp=hyprlayer",
             "stateBypass": "model=gemini-4-carbon effort=low mode=auto bypass=true sys=true mcp=hyprlayer",
             "statePlan": "model=gemini-4-carbon effort=low mode=plan bypass=false sys=true mcp=hyprlayer"
           },
-          "guard": "live switches apply with no relaunch, BypassPermissions requires restart and passes flag, DontAsk auto-denies silently",
+          "guard": "live switches apply with no relaunch, refused mode rolls back with ProtocolError, BypassPermissions requires restart and passes flag, DontAsk auto-denies silently",
           "ok": true
         }
       ],
@@ -199,31 +217,30 @@
         {
           "evidence": {
             "countsAfter": {
-              "assistants": 15,
-              "users": 16
+              "assistants": 18,
+              "users": 19
             },
             "countsBefore": {
-              "assistants": 15,
-              "users": 16
+              "assistants": 18,
+              "users": 19
             },
             "resumedState": "model=gemini-4-carbon effort=low mode=accept-edits bypass=false sys=true mcp=hyprlayer",
-            "sawSessionLoad": true
+            "sawSessionLoad": true,
+            "threadTokensAfter": 4090,
+            "threadTokensBefore": 3950
           },
-          "guard": "session/load suppresses replayed transcript duplicates and reapplies saved model, effort, and mode",
+          "guard": "session/load suppresses replayed transcript duplicates, continues thread_tokens monotonically, and reapplies saved model, effort, and mode",
           "ok": true
         }
       ],
-      "step": "kill and resume uses session/load, suppresses replay duplicates, and reapplies model, effort, and mode"
+      "step": "kill and resume uses session/load, suppresses replay duplicates, preserves monotonic thread_tokens, and reapplies model, effort, and mode"
     },
     {
       "guards": [
         {
           "evidence": {
             "bypassPassed": false,
-            "failOpenCommit": {
-              "asks": 0,
-              "reply": "ask-result: deny"
-            },
+            "failOpenCommit": "ask-result: deny",
             "failOpenWrite": {
               "asks": 0,
               "reply": "ask-result: deny"
@@ -232,8 +249,14 @@
               "asks": 0,
               "reply": "hook-denied: git commit is disabled in Validate"
             },
+            "hookRead": {
+              "asks": 0,
+              "reply": "hook-allowed"
+            },
             "hookRunCommand": "ask-result: allow",
             "hookThoughtsEdit": "ask-result: allow",
+            "hookTimeout": 30,
+            "hookUnknownTool": "ask-result: allow",
             "hookWorktreeEdit": {
               "asks": 0,
               "reply": "hook-denied: Validate can only edit thoughts documents, not files in the worktree"
@@ -245,25 +268,36 @@
             "state": "model=gemini-4-neon effort=high mode=default bypass=false sys=false mcp=hyprlayer",
             "worktreeHasSpace": true
           },
-          "guard": "Validate never passes bypass, enforces hook denials/allowances with spaces in paths, and auto-denies on fail-open",
+          "guard": "Validate never passes bypass, uses 30s hook timeout, fails safe on unknown tools, prompts on default-mode allow, and surfaces fail-open shell asks",
           "ok": true
         },
         {
           "evidence": {
             "bypassPassed": false,
-            "failOpenGh": {
+            "failOpenGh": "ask-result: deny",
+            "failOpenGuardEdit": {
               "asks": 0,
               "reply": "ask-result: deny"
             },
             "failOpenPush": "ask-result: allow",
+            "hookExit1Edit": "ask-result: allow",
             "hookGh": {
               "asks": 0,
               "reply": "hook-denied: gh is disabled in Commit"
             },
+            "hookGuardEdit": {
+              "asks": 0,
+              "reply": "hook-denied: Cannot modify Hyprlayer's guard configuration"
+            },
+            "hookMcpTool": "ask-result: allow",
             "hookPush": "ask-result: allow",
+            "hookWorkspaceEdit": {
+              "asks": 0,
+              "reply": "hook-allowed"
+            },
             "state": "model=gemini-4-neon effort=high mode=accept-edits bypass=false sys=false mcp=hyprlayer"
           },
-          "guard": "Commit never passes bypass, denies gh and force-asks git push in hook and on fail-open",
+          "guard": "Commit never passes bypass, denies gh and guard-folder edits, applies accept-edits mode on allow, and surfaces fail-open shell asks",
           "ok": true
         }
       ],
@@ -273,14 +307,16 @@
       "guards": [
         {
           "evidence": {
+            "cleanedCount": 1,
             "generatedTitle": "Fix Login Redirect",
+            "onlyOneShotCleaned": true,
             "sawTitlePrompt": true
           },
-          "guard": "suggest_title generates Fix Login Redirect via one-shot AgyDriver",
+          "guard": "suggest_title generates Fix Login Redirect via one-shot AgyDriver and cleans up only its own conversation",
           "ok": true
         }
       ],
-      "step": "one-shot title generation succeeds via AgyDriver when tab_titles.model targets Antigravity"
+      "step": "one-shot title generation succeeds via AgyDriver and cleans up its conversation"
     },
     {
       "guards": [

@@ -114,6 +114,8 @@ pub struct AgyGuardPolicy {
     pub dont_ask: bool,
     pub report_only: bool,
     pub thoughts_roots: Vec<PathBuf>,
+    #[serde(default)]
+    pub protected_roots: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,19 +132,25 @@ pub enum AskAction {
     AskUser,
 }
 
-const HOOK_TIMEOUT_SECS: u32 = 5;
-const SHELL_WRAP_LIMIT: usize = 8;
+const HOOK_TIMEOUT_SECS: u32 = 30;
 
-const SHELL_KEYWORDS: &[&str] = &[
-    "!", "if", "then", "else", "elif", "do", "while", "until", "{", "}",
+const VALIDATE_READ_ONLY_TOOLS: &[&str] = &[
+    "read_file",
+    "list_dir",
+    "find_by_name",
+    "grep_search",
+    "glob",
+    "view_file",
+    "view_file_outline",
+    "view_code_item",
+    "search_web",
+    "read_url_content",
+    "ask_question",
+    "update_steps",
+    "list_resources",
+    "read_resource",
+    "invoke_subagent",
 ];
-
-const SHELL_PREFIXES: &[&str] = &[
-    "env", "command", "exec", "nohup", "time", "builtin", "timeout", "gtimeout", "nice", "stdbuf",
-    "sudo",
-];
-
-const POSIX_SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh"];
 
 pub fn is_hyprlayer_read_mcp(tool_name: &str, args: Option<&Value>) -> bool {
     if let Some(tool) = tool_name.strip_prefix("mcp__hyprlayer__") {
@@ -172,6 +180,13 @@ pub fn evaluate_non_shell_tool(
     if is_hyprlayer_read_mcp(tool_name, args) {
         return GuardVerdict::Allow;
     }
+    if !policy.protected_roots.is_empty()
+        && !is_read_only_file_tool(tool_name)
+        && target_file_arg(args)
+            .is_some_and(|path| path_within_roots(path, cwd, &policy.protected_roots))
+    {
+        return GuardVerdict::Deny("Cannot modify Hyprlayer's guard configuration".into());
+    }
     match policy.stage_guard {
         AgyStageGuard::Validate => match tool_name {
             "write_file" | "write_to_file" => {
@@ -196,6 +211,12 @@ pub fn evaluate_non_shell_tool(
                             .into(),
                     );
                 }
+            }
+            other if !VALIDATE_READ_ONLY_TOOLS.contains(&other) => {
+                return GuardVerdict::ForceAsk(
+                    "Validate requires confirmation for tools outside the read-only allowlist"
+                        .into(),
+                );
             }
             _ => {}
         },
@@ -223,15 +244,8 @@ pub fn evaluate_permission_ask(
     if is_hyprlayer_read_mcp(tool_name, args) {
         return AskAction::AutoAllow;
     }
-    if tool_name == "run_command" {
-        if let Some(command) = args
-            .and_then(|a| a.get("CommandLine").or_else(|| a.get("command")))
-            .and_then(Value::as_str)
-            && let Some(reason) = denied_shell_line(policy, command, 0)
-        {
-            return AskAction::AutoDeny(reason);
-        }
-    } else if let GuardVerdict::Deny(reason) = evaluate_non_shell_tool(policy, tool_name, args, cwd)
+    if tool_name != "run_command"
+        && let GuardVerdict::Deny(reason) = evaluate_non_shell_tool(policy, tool_name, args, cwd)
     {
         return AskAction::AutoDeny(reason);
     }
@@ -307,7 +321,14 @@ fn is_thoughts_sync(args: &[&str]) -> bool {
     )
 }
 
-fn is_mutating_tool(tool_name: &str) -> bool {
+fn is_read_only_file_tool(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "read_file" | "view_file" | "view_file_outline" | "view_code_item" | "list_dir"
+    )
+}
+
+fn is_file_write_tool(tool_name: &str) -> bool {
     matches!(
         tool_name,
         "write_file"
@@ -315,9 +336,11 @@ fn is_mutating_tool(tool_name: &str) -> bool {
             | "edit_file"
             | "replace_file_content"
             | "multi_replace_file_content"
-            | "run_workflow"
-            | "call_mcp_tool"
     )
+}
+
+fn is_mutating_tool(tool_name: &str) -> bool {
+    is_file_write_tool(tool_name) || matches!(tool_name, "run_workflow" | "call_mcp_tool")
 }
 
 fn target_file_arg(args: Option<&Value>) -> Option<&str> {
@@ -373,384 +396,8 @@ fn resolve_path(path: &Path) -> PathBuf {
     }
 }
 
-fn denied_shell_line(policy: &AgyGuardPolicy, command: &str, depth: usize) -> Option<String> {
-    if policy.stage_guard == AgyStageGuard::None || depth > SHELL_WRAP_LIMIT {
-        return None;
-    }
-    let (segments, nested) = split_shell_segments(command);
-    for inner in nested {
-        if let Some(reason) = denied_shell_line(policy, &inner, depth + 1) {
-            return Some(reason);
-        }
-    }
-    for words in segments {
-        if let Some(reason) = denied_segment(policy, &words, depth) {
-            return Some(reason);
-        }
-    }
-    None
-}
-
-fn denied_segment(policy: &AgyGuardPolicy, words: &[String], depth: usize) -> Option<String> {
-    if let Some(split) = env_split_string(words)
-        && let Some(reason) = denied_shell_line(policy, &split, depth + 1)
-    {
-        return Some(reason);
-    }
-    let start = skip_prefixes(words);
-    let (program, rest) = words.get(start..)?.split_first()?;
-    let base = command_base_name(program);
-    let arg_refs: Vec<&str> = rest.iter().map(String::as_str).collect();
-    if let Some(reason) = denied_command(policy, &base, &arg_refs) {
-        return Some(reason);
-    }
-    if base == "eval" {
-        return denied_shell_line(policy, &rest.join(" "), depth + 1);
-    }
-    if let Some(inner) = unwrap_shell_wrapper(&base, rest) {
-        return denied_shell_line(policy, &inner, depth + 1);
-    }
-    None
-}
-
-fn env_split_string(words: &[String]) -> Option<String> {
-    let pos = words.iter().position(|w| command_base_name(w) == "env")?;
-    let mut i = pos + 1;
-    while let Some(arg) = words.get(i) {
-        if arg == "--" {
-            return None;
-        }
-        if arg == "-S" || arg == "--split-string" {
-            return words.get(i + 1).cloned();
-        }
-        if let Some(rest) = arg
-            .strip_prefix("--split-string=")
-            .or_else(|| arg.strip_prefix("-S").filter(|s| !s.is_empty()))
-        {
-            return Some(rest.to_string());
-        }
-        if matches!(arg.as_str(), "-u" | "-C" | "--unset" | "--chdir") {
-            i += 2;
-        } else if arg.starts_with('-')
-            || arg
-                .split_once('=')
-                .is_some_and(|(name, _)| is_env_name(name))
-        {
-            i += 1;
-        } else {
-            return None;
-        }
-    }
-    None
-}
-
-fn unwrap_shell_wrapper(base: &str, args: &[String]) -> Option<String> {
-    if POSIX_SHELLS.contains(&base) {
-        let flag = args
-            .iter()
-            .position(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('c'))?;
-        return args[flag + 1..]
-            .iter()
-            .find(|a| !a.starts_with('-'))
-            .cloned();
-    }
-    if base == "cmd" {
-        let flag = args
-            .iter()
-            .position(|a| a.eq_ignore_ascii_case("/c") || a.eq_ignore_ascii_case("/k"))?;
-        let tail = &args[flag + 1..];
-        return (!tail.is_empty()).then(|| tail.join(" "));
-    }
-    if matches!(base, "powershell" | "pwsh") {
-        let flag = args.iter().position(|a| {
-            a.eq_ignore_ascii_case("-c")
-                || a.eq_ignore_ascii_case("-command")
-                || a.eq_ignore_ascii_case("/c")
-                || a.eq_ignore_ascii_case("/command")
-        })?;
-        let tail = &args[flag + 1..];
-        return (!tail.is_empty()).then(|| tail.join(" "));
-    }
-    None
-}
-
-fn skip_prefixes(words: &[String]) -> usize {
-    let mut i = 0;
-    while let Some(word) = words.get(i) {
-        let assignment = word
-            .split_once('=')
-            .is_some_and(|(name, _)| is_env_name(name));
-        if assignment || SHELL_KEYWORDS.contains(&word.as_str()) {
-            i += 1;
-            continue;
-        }
-        let base = command_base_name(word);
-        if !SHELL_PREFIXES.contains(&base.as_str()) {
-            break;
-        }
-        i += 1;
-        match base.as_str() {
-            "env" => {
-                while let Some(arg) = words.get(i) {
-                    if arg == "--" {
-                        i += 1;
-                        break;
-                    }
-                    if matches!(arg.as_str(), "-u" | "-C" | "-S" | "--unset" | "--chdir") {
-                        i += 2;
-                    } else if arg.starts_with('-')
-                        || arg
-                            .split_once('=')
-                            .is_some_and(|(name, _)| is_env_name(name))
-                    {
-                        i += 1;
-                    } else {
-                        break;
-                    }
-                }
-            }
-            "timeout" | "gtimeout" => {
-                while let Some(arg) = words.get(i) {
-                    if matches!(arg.as_str(), "-k" | "-s" | "--kill-after" | "--signal") {
-                        i += 2;
-                    } else if arg.starts_with('-') {
-                        i += 1;
-                    } else {
-                        i += 1;
-                        break;
-                    }
-                }
-            }
-            "nice" => {
-                while let Some(arg) = words.get(i) {
-                    if matches!(arg.as_str(), "-n" | "--adjustment") {
-                        i += 2;
-                    } else if arg.starts_with('-') {
-                        i += 1;
-                    } else {
-                        break;
-                    }
-                }
-            }
-            "stdbuf" => {
-                while let Some(arg) = words.get(i) {
-                    if matches!(
-                        arg.as_str(),
-                        "-i" | "-o" | "-e" | "--input" | "--output" | "--error"
-                    ) {
-                        i += 2;
-                    } else if arg.starts_with('-') {
-                        i += 1;
-                    } else {
-                        break;
-                    }
-                }
-            }
-            "sudo" => {
-                while let Some(arg) = words.get(i) {
-                    if matches!(
-                        arg.as_str(),
-                        "-u" | "-g" | "-h" | "-p" | "-C" | "-D" | "-R" | "-T" | "-U"
-                    ) {
-                        i += 2;
-                    } else if arg.starts_with('-') {
-                        i += 1;
-                    } else {
-                        break;
-                    }
-                }
-            }
-            "exec" => {
-                while let Some(arg) = words.get(i) {
-                    if arg == "-a" {
-                        i += 2;
-                    } else if arg.starts_with('-') {
-                        i += 1;
-                    } else {
-                        break;
-                    }
-                }
-            }
-            _ => {
-                while words.get(i).is_some_and(|arg| arg.starts_with('-')) {
-                    i += 1;
-                }
-            }
-        }
-    }
-    i.min(words.len())
-}
-
-fn is_env_name(word: &str) -> bool {
-    word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
-fn split_shell_segments(input: &str) -> (Vec<Vec<String>>, Vec<String>) {
-    let chars: Vec<char> = input.chars().collect();
-    let mut segments = Vec::new();
-    let mut nested = Vec::new();
-    let mut words = Vec::new();
-    let mut current = String::new();
-    let mut has_word = false;
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut i = 0;
-
-    let flush_word = |words: &mut Vec<String>, current: &mut String, has_word: &mut bool| {
-        if *has_word {
-            words.push(std::mem::take(current));
-            *has_word = false;
-        }
-    };
-    let flush_segment = |segments: &mut Vec<Vec<String>>,
-                         words: &mut Vec<String>,
-                         current: &mut String,
-                         has_word: &mut bool| {
-        flush_word(words, current, has_word);
-        if !words.is_empty() {
-            segments.push(std::mem::take(words));
-        }
-    };
-
-    while i < chars.len() {
-        let c = chars[i];
-        if in_single {
-            if c == '\'' {
-                in_single = false;
-            } else {
-                current.push(c);
-            }
-            i += 1;
-            continue;
-        }
-        if in_double {
-            match c {
-                '"' => {
-                    in_double = false;
-                    i += 1;
-                }
-                '\\' if i + 1 < chars.len() => {
-                    current.push(chars[i + 1]);
-                    i += 2;
-                }
-                '$' if chars.get(i + 1) == Some(&'(') => {
-                    let (body, next) = read_balanced_parens(&chars, i + 2);
-                    nested.push(body);
-                    i = next;
-                }
-                '`' => {
-                    let (body, next) = read_backtick(&chars, i + 1);
-                    nested.push(body);
-                    i = next;
-                }
-                _ => {
-                    current.push(c);
-                    i += 1;
-                }
-            }
-            continue;
-        }
-        match c {
-            ' ' | '\t' | '\r' => {
-                flush_word(&mut words, &mut current, &mut has_word);
-                i += 1;
-            }
-            '\n' | ';' | '|' | '&' => {
-                flush_segment(&mut segments, &mut words, &mut current, &mut has_word);
-                i += 1;
-            }
-            '(' => {
-                flush_segment(&mut segments, &mut words, &mut current, &mut has_word);
-                let (body, next) = read_balanced_parens(&chars, i + 1);
-                nested.push(body);
-                i = next;
-            }
-            ')' => {
-                flush_segment(&mut segments, &mut words, &mut current, &mut has_word);
-                i += 1;
-            }
-            '\'' => {
-                in_single = true;
-                has_word = true;
-                i += 1;
-            }
-            '"' => {
-                in_double = true;
-                has_word = true;
-                i += 1;
-            }
-            '\\' if i + 1 < chars.len() => {
-                has_word = true;
-                current.push(chars[i + 1]);
-                i += 2;
-            }
-            '$' if chars.get(i + 1) == Some(&'(') => {
-                has_word = true;
-                let (body, next) = read_balanced_parens(&chars, i + 2);
-                nested.push(body);
-                i = next;
-            }
-            '`' => {
-                has_word = true;
-                let (body, next) = read_backtick(&chars, i + 1);
-                nested.push(body);
-                i = next;
-            }
-            _ => {
-                has_word = true;
-                current.push(c);
-                i += 1;
-            }
-        }
-    }
-    flush_segment(&mut segments, &mut words, &mut current, &mut has_word);
-    (segments, nested)
-}
-
-fn read_balanced_parens(chars: &[char], start: usize) -> (String, usize) {
-    let mut depth = 1usize;
-    let mut i = start;
-    let mut out = String::new();
-    while i < chars.len() {
-        let c = chars[i];
-        i += 1;
-        match c {
-            '(' => {
-                depth += 1;
-                out.push(c);
-            }
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    break;
-                }
-                out.push(c);
-            }
-            _ => out.push(c),
-        }
-    }
-    (out, i)
-}
-
-fn read_backtick(chars: &[char], start: usize) -> (String, usize) {
-    let mut i = start;
-    let mut out = String::new();
-    while i < chars.len() {
-        let c = chars[i];
-        i += 1;
-        if c == '`' {
-            break;
-        }
-        if c == '\\' && i < chars.len() {
-            out.push(chars[i]);
-            i += 1;
-        } else {
-            out.push(c);
-        }
-    }
-    (out, i)
-}
+const FALLBACK_ASK_JSON: &str =
+    "{\"decision\":\"force_ask\",\"reason\":\"The stage check could not run\"}\n";
 
 pub fn write_stage_guard_dir(
     launch_dir: &Path,
@@ -762,10 +409,18 @@ pub fn write_stage_guard_dir(
     let agents_dir = agy_dir.join(".agents");
     let policy_json = serde_json::to_string(policy).map_err(std::io::Error::other)?;
     write_private_file(&agents_dir, "policy.json", policy_json.as_bytes())?;
+    write_private_file(&agents_dir, "ask.json", FALLBACK_ASK_JSON.as_bytes())?;
 
-    // WHY: `agy` runs hook commands with cwd at `.agents/`, and ending in `policy.json`
-    // (not `"`) keeps Windows `cmd /c` from stripping the quotes around `<ctl>` when paths have spaces.
-    let command = format!("{} stage-guard policy.json", quoted_ctl(ctl));
+    // WHY: `agy` runs hook commands through a shell with cwd at `.agents/`. Keeping the
+    // fallback in `ask.json` holds the command to two quotes around `<ctl>` and ends in
+    // `ask.json`, so Windows `cmd /c` preserves the quotes even when paths contain spaces,
+    // and a missing, crashing, or signal-killed server still answers `force_ask` with exit 0.
+    let fallback = if cfg!(windows) {
+        "type ask.json"
+    } else {
+        "cat ask.json"
+    };
+    let command = format!("{} stage-guard policy.json || {fallback}", quoted_ctl(ctl));
     let hooks = json!({
         "hyprlayer": {
             "PreToolUse": [{

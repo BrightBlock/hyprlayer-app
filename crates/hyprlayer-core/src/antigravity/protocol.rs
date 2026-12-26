@@ -11,6 +11,7 @@ use super::guard::{self, AgyGuardPolicy, AgyPosture, AskAction};
 use crate::agent::{AskReply, AskTaken, declined_message};
 
 const EFFORT_SUFFIXES: &[&str] = &["-none", "-low", "-medium", "-high", "-xhigh", "-max"];
+const MAX_ASK_RESENDS: u8 = 2;
 
 const AUTH_ERROR_MARKERS: &[&str] = &[
     "please sign in",
@@ -92,6 +93,7 @@ pub struct PromptSlot {
     pub text: String,
     pub echo: Option<SessionEvent>,
     pub echoed: bool,
+    pub ask_resends: u8,
 }
 
 #[derive(Debug, Clone)]
@@ -137,6 +139,17 @@ pub struct TranslatorOut {
     pub title: Option<String>,
 }
 
+pub struct TranslatorConfig {
+    pub policy: AgyGuardPolicy,
+    pub posture: AgyPosture,
+    pub permission_mode: PermissionMode,
+    pub stage: Stage,
+    pub cwd: PathBuf,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub prior_thread_tokens: u64,
+}
+
 pub struct Translator {
     pub session_id: String,
     next_rpc_id: u64,
@@ -147,6 +160,7 @@ pub struct Translator {
     pub queued_behind_ask: VecDeque<QueuedPrompt>,
     pub pending_permissions: HashMap<String, PendingPermission>,
     pub pending_questions: HashMap<String, PendingQuestion>,
+    pub pending_mode_changes: HashMap<u64, (AgyPosture, PermissionMode)>,
     pub pending_deny_reasons: VecDeque<String>,
     pub stop_requested: bool,
     pub ended: bool,
@@ -166,6 +180,7 @@ pub struct Translator {
     pub available_base_models: HashSet<String>,
     pub policy: AgyGuardPolicy,
     pub posture: AgyPosture,
+    pub requested_mode: PermissionMode,
     pub stage: Stage,
     pub cwd: PathBuf,
     pub model: Option<String>,
@@ -173,14 +188,7 @@ pub struct Translator {
 }
 
 impl Translator {
-    pub fn new(
-        policy: AgyGuardPolicy,
-        posture: AgyPosture,
-        stage: Stage,
-        cwd: PathBuf,
-        model: Option<String>,
-        effort: Option<String>,
-    ) -> Self {
+    pub fn new(config: TranslatorConfig) -> Self {
         Self {
             session_id: String::new(),
             next_rpc_id: 1,
@@ -191,6 +199,7 @@ impl Translator {
             queued_behind_ask: VecDeque::new(),
             pending_permissions: HashMap::new(),
             pending_questions: HashMap::new(),
+            pending_mode_changes: HashMap::new(),
             pending_deny_reasons: VecDeque::new(),
             stop_requested: false,
             ended: false,
@@ -204,16 +213,17 @@ impl Translator {
             current_message_id: None,
             context_window: None,
             last_context_used: None,
-            completed_thread_tokens: 0,
+            completed_thread_tokens: config.prior_thread_tokens,
             current_turn_tokens: 0,
             available_variant_ids: HashSet::new(),
             available_base_models: HashSet::new(),
-            policy,
-            posture,
-            stage,
-            cwd,
-            model,
-            effort,
+            policy: config.policy,
+            posture: config.posture,
+            requested_mode: config.permission_mode,
+            stage: config.stage,
+            cwd: config.cwd,
+            model: config.model,
+            effort: config.effort,
         }
     }
 
@@ -251,7 +261,12 @@ impl Translator {
         self.active_prompts.iter().any(|slot| slot.rpc_id == rpc_id)
     }
 
-    pub fn observe_response(&mut self, rpc_id: u64, result: &std::result::Result<Value, RpcError>) {
+    pub fn observe_response(
+        &mut self,
+        rpc_id: u64,
+        result: &std::result::Result<Value, RpcError>,
+    ) -> TranslatorOut {
+        let mut out = TranslatorOut::default();
         if self.load_rpc_id == Some(rpc_id) {
             self.load_rpc_id = None;
             self.replaying = false;
@@ -260,12 +275,28 @@ impl Translator {
         if is_init {
             self.init_rpc_id = None;
         }
+        if let Some((prev_posture, prev_mode)) = self.pending_mode_changes.remove(&rpc_id)
+            && let Err(err) = result
+        {
+            self.posture = prev_posture;
+            self.requested_mode = prev_mode;
+            out.events
+                .push(SessionEvent::PermissionModeChanged { mode: prev_mode });
+            out.events.push(SessionEvent::ProtocolError {
+                detail: format!(
+                    "Antigravity refused permission mode change: {}",
+                    err.message
+                ),
+                raw: err.message.clone(),
+            });
+        }
         if let Ok(val) = result {
             if is_init {
                 self.record_available_variants(val);
             }
             self.refresh_config_options(val.get("configOptions"));
         }
+        out
     }
 
     pub fn enqueue_user_turn(
@@ -301,6 +332,7 @@ impl Translator {
             text,
             echo: Some(echo),
             echoed: idle,
+            ask_resends: 0,
         });
         Ok(out)
     }
@@ -379,6 +411,7 @@ impl Translator {
                     let changed = next_acp != self.posture.acp_mode;
                     self.posture.acp_mode = next_acp;
                     if changed && self.initialized && !self.replaying {
+                        self.requested_mode = mode;
                         out.events
                             .push(SessionEvent::PermissionModeChanged { mode });
                     }
@@ -447,44 +480,39 @@ impl Translator {
                 };
                 self.finish_prompt_turn(turn_status, stdin_open, &mut out);
             }
-            Err(RpcError { code: -32603, .. }) => {
+            Err(err) => {
                 let Some(slot) = self.remove_prompt_slot(rpc_id) else {
                     return out;
                 };
-                if self.stop_requested {
-                    if let Some(declined) = slot.echo.as_ref().and_then(declined_message) {
+                if is_ask_open_error(err.code, &err.message)
+                    && !slot.echoed
+                    && !self.active_prompts.is_empty()
+                {
+                    if self.stop_requested {
+                        if let Some(declined) = slot.echo.as_ref().and_then(declined_message) {
+                            out.events.push(declined);
+                        }
+                    } else if self.has_pending_asks() {
+                        self.queued_behind_ask.push_back(QueuedPrompt {
+                            text: slot.text,
+                            echo: slot.echo,
+                        });
+                    } else if stdin_open && slot.ask_resends < MAX_ASK_RESENDS {
+                        let new_id = self.alloc_rpc_id();
+                        out.replies
+                            .push(prompt_request(&self.session_id, new_id, &slot.text));
+                        self.active_prompts.push_back(PromptSlot {
+                            rpc_id: new_id,
+                            text: slot.text,
+                            echo: slot.echo,
+                            echoed: false,
+                            ask_resends: slot.ask_resends + 1,
+                        });
+                    } else if let Some(declined) = slot.echo.as_ref().and_then(declined_message) {
                         out.events.push(declined);
                     }
-                } else if self.has_pending_asks() {
-                    self.queued_behind_ask.push_back(QueuedPrompt {
-                        text: slot.text,
-                        echo: slot.echo,
-                    });
-                } else if stdin_open {
-                    let idle = self.active_prompts.is_empty();
-                    let new_id = self.alloc_rpc_id();
-                    if idle
-                        && !slot.echoed
-                        && let Some(echo) = &slot.echo
-                    {
-                        out.events.push(echo.clone());
-                    }
-                    out.replies
-                        .push(prompt_request(&self.session_id, new_id, &slot.text));
-                    self.active_prompts.push_back(PromptSlot {
-                        rpc_id: new_id,
-                        text: slot.text,
-                        echo: slot.echo,
-                        echoed: idle || slot.echoed,
-                    });
-                } else if let Some(declined) = slot.echo.as_ref().and_then(declined_message) {
-                    out.events.push(declined);
-                }
-            }
-            Err(RpcError { message, .. }) => {
-                let Some(slot) = self.remove_prompt_slot(rpc_id) else {
                     return out;
-                };
+                }
                 self.flush_buffers(&mut out.events);
                 if !slot.echoed && !self.active_prompts.is_empty() {
                     if let Some(declined) = slot.echo.as_ref().and_then(declined_message) {
@@ -493,13 +521,19 @@ impl Translator {
                     return out;
                 }
                 self.current_turn_tokens = 0;
+                self.pending_deny_reasons.clear();
                 out.events.push(SessionEvent::AssistantText {
-                    text: format!("⚠ Antigravity request failed: {message}"),
+                    text: format!("⚠ Antigravity request failed: {}", err.message),
                     parent_id: None,
                     injected: false,
-                    auth_required: is_auth_error(&message),
+                    auth_required: is_auth_error(&err.message),
                 });
-                self.finish_prompt_turn("failed", stdin_open, &mut out);
+                let turn_status = if self.stop_requested {
+                    "cancelled"
+                } else {
+                    "failed"
+                };
+                self.finish_prompt_turn(turn_status, stdin_open, &mut out);
             }
         }
         out
@@ -622,6 +656,7 @@ impl Translator {
         self.stop_requested = false;
         self.pending_permissions.clear();
         self.pending_questions.clear();
+        self.pending_mode_changes.clear();
         self.pending_deny_reasons.clear();
         let active_declines = self
             .active_prompts
@@ -672,6 +707,7 @@ impl Translator {
                     text: follow_up,
                     echo: None,
                     echoed: true,
+                    ask_resends: 0,
                 });
             } else {
                 self.pending_deny_reasons.clear();
@@ -742,6 +778,7 @@ impl Translator {
                 text: queued.text,
                 echo: queued.echo,
                 echoed,
+                ask_resends: 0,
             });
         }
     }
@@ -1079,6 +1116,13 @@ pub fn prompt_request(session_id: &str, rpc_id: u64, text: &str) -> Value {
             "prompt": [{ "type": "text", "text": text }],
         },
     })
+}
+
+pub fn is_ask_open_error(code: i64, message: &str) -> bool {
+    code == -32603
+        && message
+            .to_ascii_lowercase()
+            .contains("waiting for a permission or question answer")
 }
 
 pub fn is_auth_error(message: &str) -> bool {

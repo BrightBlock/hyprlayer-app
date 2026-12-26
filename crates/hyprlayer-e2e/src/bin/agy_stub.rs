@@ -15,10 +15,30 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("--version") => println!("{VERSION}"),
+        Some("--fail-stage-guard") => std::process::exit(1),
         Some("models") => run_models(),
         Some("acp") => run_acp(&args[1..]),
+        Some("conversations") => run_conversations(&args[1..]),
         _ => {}
     }
+}
+
+fn run_conversations(args: &[String]) {
+    if args.first().map(String::as_str) != Some("clean") {
+        return;
+    }
+    let after_sep = args
+        .iter()
+        .position(|arg| arg == "--")
+        .and_then(|idx| args.get(idx + 1))
+        .map(String::as_str);
+    let Some(id) = after_sep else {
+        std::process::exit(1);
+    };
+    let control = control_dir();
+    let _ = fs::remove_file(control.join("sessions").join(format!("{id}.json")));
+    let _ = fs::create_dir_all(&control);
+    append_locked(&control.join("cleaned.jsonl"), &json!(id).to_string());
 }
 
 fn root() -> PathBuf {
@@ -167,7 +187,7 @@ fn mint_session_id(control: &Path) -> String {
         + 1;
     let _ = fs::write(&counter_path, next.to_string());
     drop(lock);
-    format!("agy-ses-{next}")
+    format!("00000000-0000-4000-8000-{next:012}")
 }
 
 enum PermKind {
@@ -220,6 +240,7 @@ struct AcpState {
     next_call_id: u64,
     next_server_rpc_id: u64,
     next_msg_id: u64,
+    refuse_next_mode: bool,
     active_turn: Option<ActiveTurn>,
 }
 
@@ -247,6 +268,7 @@ impl AcpState {
             next_call_id: 0,
             next_server_rpc_id: 0,
             next_msg_id: 0,
+            refuse_next_mode: false,
             active_turn: None,
         }
     }
@@ -438,6 +460,13 @@ impl AcpState {
     }
 
     fn handle_set_mode(&mut self, id: Option<Value>, params: &Value) {
+        if self.refuse_next_mode {
+            self.refuse_next_mode = false;
+            if let Some(id) = id {
+                reply_err(&id, -32000, "mode not permitted");
+            }
+            return;
+        }
         if let Some(mode_id) = params.get("modeId").and_then(Value::as_str) {
             self.mode = mode_id.to_string();
             self.save_session();
@@ -545,8 +574,24 @@ impl AcpState {
             self.open_permission_turn(id, text, &tool, raw_input, PermKind::HookAsk);
             return;
         }
+        if let Some((tool, arg)) = extract_hook_args(&text, "E2E_HOOK_EXIT1 ") {
+            self.run_hook_prompt(id, text, &tool, &arg, true);
+            return;
+        }
         if let Some((tool, arg)) = extract_hook_args(&text, "E2E_HOOK_TEST ") {
-            self.run_hook_prompt(id, text, &tool, &arg);
+            self.run_hook_prompt(id, text, &tool, &arg, false);
+            return;
+        }
+        if text.contains("E2E_INTERNAL_ERROR") {
+            reply_err(&id, -32603, "internal server error");
+            return;
+        }
+        if text.contains("E2E_REFUSE_MODE") {
+            self.refuse_next_mode = true;
+            let reply = "refuse-mode-armed".to_string();
+            let msg_id = self.alloc_msg_id();
+            self.emit_message_chunk(&msg_id, &reply);
+            self.finish_simple_turn(&id, text, reply, 40, 10);
             return;
         }
         if text.contains("E2E_STREAM") {
@@ -715,9 +760,16 @@ impl AcpState {
         self.finish_simple_turn(&id, text, "Streamed reply.".to_string(), 900, 300);
     }
 
-    fn run_hook_prompt(&mut self, id: Value, text: String, tool: &str, arg: &str) {
+    fn run_hook_prompt(
+        &mut self,
+        id: Value,
+        text: String,
+        tool: &str,
+        arg: &str,
+        simulate_exit1: bool,
+    ) {
         let raw_input = hook_tool_args(tool, arg);
-        match self.evaluate_pre_tool_hooks(tool, &raw_input) {
+        match self.evaluate_pre_tool_hooks(tool, &raw_input, simulate_exit1) {
             HookDecision::Deny(reason) => {
                 let call_id = self.alloc_call_id("hook");
                 self.emit_update(json!({
@@ -742,7 +794,7 @@ impl AcpState {
                 self.open_permission_turn(id, text, tool, raw_input, PermKind::HookAsk);
             }
             HookDecision::Allow => {
-                if self.mode == "default" && !self.bypass {
+                if self.mode_requires_permission(tool) {
                     self.open_permission_turn(id, text, tool, raw_input, PermKind::HookAsk);
                 } else {
                     let call_id = self.alloc_call_id("hook");
@@ -768,7 +820,31 @@ impl AcpState {
         }
     }
 
-    fn evaluate_pre_tool_hooks(&self, tool: &str, raw_input: &Value) -> HookDecision {
+    fn mode_requires_permission(&self, tool: &str) -> bool {
+        if self.bypass || self.mode == "auto" {
+            return false;
+        }
+        match self.mode.as_str() {
+            "accept-edits" => matches!(tool, "run_command" | "call_mcp_tool"),
+            _ => matches!(
+                tool,
+                "edit_file"
+                    | "write_file"
+                    | "write_to_file"
+                    | "replace_file_content"
+                    | "multi_replace_file_content"
+                    | "run_command"
+                    | "call_mcp_tool"
+            ),
+        }
+    }
+
+    fn evaluate_pre_tool_hooks(
+        &self,
+        tool: &str,
+        raw_input: &Value,
+        simulate_exit1: bool,
+    ) -> HookDecision {
         let payload = json!({
             "hookEventName": "PreToolUse",
             "cwd": self.cwd,
@@ -790,7 +866,12 @@ impl AcpState {
                 continue;
             };
             for command in pre_tool_use_commands(&parsed) {
-                match invoke_hook_command(&agents_dir, &command, &payload) {
+                let effective = if simulate_exit1 {
+                    replace_hook_lhs_with_exit1(&command)
+                } else {
+                    command
+                };
+                match invoke_hook_command(&agents_dir, &effective, &payload) {
                     HookDecision::Deny(reason) => return HookDecision::Deny(reason),
                     HookDecision::ForceAsk => force_ask = true,
                     HookDecision::Allow => {}
@@ -1155,6 +1236,20 @@ impl AcpState {
     }
 }
 
+fn replace_hook_lhs_with_exit1(command: &str) -> String {
+    let exe = std::env::current_exe().expect("stub exe");
+    let exe = exe.to_string_lossy();
+    let fail = if cfg!(windows) {
+        format!("\"{}\" --fail-stage-guard", exe.replace('"', "\"\""))
+    } else {
+        format!("'{}' --fail-stage-guard", exe.replace('\'', "'\\''"))
+    };
+    match command.split_once(" || ") {
+        Some((_, rhs)) => format!("{fail} || {rhs}"),
+        None => fail,
+    }
+}
+
 fn pre_tool_use_commands(hooks_json: &Value) -> Vec<String> {
     let Some(obj) = hooks_json.as_object() else {
         return Vec::new();
@@ -1239,7 +1334,12 @@ fn hook_tool_args(tool: &str, arg: &str) -> Value {
     match tool {
         "write_file" => json!({ "Path": arg, "Content": "test" }),
         "edit_file" => json!({ "Path": arg, "Target": "old", "Replacement": "new" }),
+        "read_file" => json!({ "Path": arg }),
         "run_command" => json!({ "CommandLine": arg }),
+        "call_mcp_tool" => {
+            let (server, name) = arg.split_once('/').unwrap_or(("other", arg));
+            json!({ "ServerName": server, "ToolName": name, "Arguments": {} })
+        }
         _ => json!({ "arg": arg }),
     }
 }

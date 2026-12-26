@@ -783,11 +783,12 @@ impl ProviderService<'_> {
             .await?;
         let path = self.runtime.binaries.augmented_path().await;
         let posture = AgyPosture::for_stage(Stage::General, claude::PermissionMode::DontAsk);
-        let policy = AgyGuardPolicy {
+        let mut policy = AgyGuardPolicy {
             stage_guard: posture.stage_guard,
             dont_ask: posture.dont_ask,
             report_only: false,
             thoughts_roots: Vec::new(),
+            protected_roots: Vec::new(),
         };
         let mut add_dirs = Vec::new();
         let launch_dir = self
@@ -796,12 +797,14 @@ impl ProviderService<'_> {
             .as_ref()
             .and_then(|endpoint| {
                 let dir = self.runtime.pty_agents.chat_launch_dir();
+                policy.protected_roots.push(dir.clone());
                 match agy_guard::write_stage_guard_dir(&dir, &endpoint.ctl, &policy, None) {
                     Ok(agy_dir) => {
                         add_dirs.push(agy_dir);
                         Some(dir)
                     }
                     Err(_) => {
+                        policy.protected_roots.pop();
                         let _ = std::fs::remove_dir_all(&dir);
                         None
                     }
@@ -809,11 +812,13 @@ impl ProviderService<'_> {
             });
 
         let (driver, mut rx) = AgyDriver::spawn(AgySpawnConfig {
-            agy_bin: bin,
+            agy_bin: bin.clone(),
             cwd: std::env::temp_dir(),
             stage: Stage::General,
+            permission_mode: claude::PermissionMode::DontAsk,
             posture,
             policy,
+            prior_thread_tokens: 0,
             add_dirs,
             mcp_servers: Vec::new(),
             resume: None,
@@ -826,9 +831,18 @@ impl ProviderService<'_> {
         })
         .await?;
 
-        driver.send_user_turn(prompt, None, None, None)?;
-        let collected = drain_title(&mut rx, timeout).await;
+        let provider_sid = driver.provider_session_id().to_string();
+        let send_res = driver.send_user_turn(prompt, None, None, None);
+        let collected = match send_res {
+            Ok(()) => drain_title(&mut rx, timeout).await,
+            Err(e) => {
+                driver.kill();
+                cleanup_antigravity_conversation(&bin, &path, &provider_sid).await;
+                return Err(e);
+            }
+        };
         driver.kill();
+        cleanup_antigravity_conversation(&bin, &path, &provider_sid).await;
         Ok(OneShot {
             text: collected.unwrap_or_default(),
             cost_usd: None,
@@ -1098,5 +1112,39 @@ impl ProviderService<'_> {
             &self.runtime.paths.opencode_config_file,
             model.as_deref(),
         )
+    }
+}
+
+fn is_canonical_uuid(id: &str) -> bool {
+    id.len() == 36
+        && uuid::Uuid::try_parse(id)
+            .is_ok_and(|parsed| parsed.hyphenated().to_string().eq_ignore_ascii_case(id))
+}
+
+async fn cleanup_antigravity_conversation(
+    bin: &std::path::Path,
+    path: &std::ffi::OsStr,
+    sid: &str,
+) {
+    // WHY: `agy conversations clean` prefix-matches short ids, so only a full canonical UUID
+    // returned by this one-shot's own `session/new` may be passed after `--`.
+    if !is_canonical_uuid(sid) {
+        tracing::debug!("skipping antigravity cleanup for non-UUID session id {sid:?}");
+        return;
+    }
+    match Exec::new(bin)
+        .args(["conversations", "clean", "--yes", "--", sid])
+        .env("PATH", path)
+        .timeout(Duration::from_secs(10))
+        .run_unchecked()
+        .await
+    {
+        Ok(out) if out.exit_code == Some(0) => {}
+        Ok(out) => tracing::debug!(
+            "antigravity conversations clean {sid} exited {:?}: {}",
+            out.exit_code,
+            out.stderr.trim()
+        ),
+        Err(e) => tracing::debug!("antigravity conversations clean {sid} failed: {e}"),
     }
 }

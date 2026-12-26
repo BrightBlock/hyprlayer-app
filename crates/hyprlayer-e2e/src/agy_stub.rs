@@ -26,6 +26,16 @@ pub fn requests(sandbox: &Sandbox) -> Vec<Value> {
     read_jsonl(&control_dir(sandbox).join("requests.jsonl"))
 }
 
+pub fn cleaned(sandbox: &Sandbox) -> Vec<String> {
+    std::fs::read_to_string(control_dir(sandbox).join("cleaned.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_str::<String>(line).unwrap_or_else(|_| line.to_string()))
+        .collect()
+}
+
 fn read_jsonl(path: &Path) -> Vec<Value> {
     std::fs::read_to_string(path)
         .unwrap_or_default()

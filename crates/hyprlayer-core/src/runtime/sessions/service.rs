@@ -830,11 +830,24 @@ impl SessionService<'_> {
             Some(mode) => mode,
             None => pipeline::policy_for(self.require_row(session_id).await?.stage).permission_mode,
         };
-        driver.set_permission_mode(mode)?;
+        let prev_mode = self
+            .runtime
+            .session_registry
+            .permission_mode(session_id)
+            .await;
         self.runtime
             .session_registry
             .set_permission_mode(session_id, mode)
             .await;
+        if let Err(err) = driver.set_permission_mode(mode) {
+            if let Some(prev) = prev_mode {
+                self.runtime
+                    .session_registry
+                    .set_permission_mode(session_id, prev)
+                    .await;
+            }
+            return Err(err);
+        }
         Ok(())
     }
 
@@ -2776,11 +2789,12 @@ impl SessionService<'_> {
                     unreachable!("antigravity harness yields an antigravity launch policy")
                 };
 
-                let guard_policy = AgyGuardPolicy {
+                let mut guard_policy = AgyGuardPolicy {
                     stage_guard: posture.stage_guard,
                     dont_ask: posture.dont_ask,
                     report_only: *report_only,
                     thoughts_roots,
+                    protected_roots: Vec::new(),
                 };
                 let plugin_dir = endpoint.and_then(|e| e.plugin_dir.as_deref());
                 let launch_dir = if posture.needs_hook() {
@@ -2795,6 +2809,7 @@ impl SessionService<'_> {
                                         .into(),
                             })?;
                     let dir = self.runtime.pty_agents.chat_launch_dir();
+                    guard_policy.protected_roots.push(dir.clone());
                     match agy_guard::write_stage_guard_dir(
                         &dir,
                         &ctl_endpoint.ctl,
@@ -2851,6 +2866,14 @@ impl SessionService<'_> {
                         session.id
                     );
                 }
+                let prior_thread_tokens = if resume {
+                    let (db, sid) = (self.runtime.db.clone(), session.id.clone());
+                    blocking(move || db.session_last_thread_tokens(&sid))
+                        .await
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
 
                 let on_title: Arc<dyn Fn(String) + Send + Sync> = {
                     let db = self.runtime.db.clone();
@@ -2885,8 +2908,10 @@ impl SessionService<'_> {
                     agy_bin: bin,
                     cwd: PathBuf::from(&session.cwd),
                     stage: session.stage,
+                    permission_mode,
                     posture,
                     policy: guard_policy,
+                    prior_thread_tokens,
                     add_dirs,
                     mcp_servers,
                     resume: resume_session,

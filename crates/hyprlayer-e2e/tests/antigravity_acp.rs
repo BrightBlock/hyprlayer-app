@@ -200,7 +200,7 @@ async fn antigravity_acp() {
     j.guard(
         "stream turn emits Init base model, thinking, Read/Edit tools, context window, usage, and persists title",
         init == Some(json!({
-            "providerSessionId": "agy-ses-1",
+            "providerSessionId": "00000000-0000-4000-8000-000000000001",
             "model": "gemini-4-neon",
             "mcpServers": ["hyprlayer"],
         }))
@@ -535,6 +535,45 @@ async fn antigravity_acp() {
         }),
     );
 
+    send(&mut j, &client, &id, "E2E_INTERNAL_ERROR", "internal-err-1").await;
+    let err_events = recv_until(&mut events, is_turn_done).await;
+    let err_quiet = quiet(&mut events).await;
+    let err_prompt_count = agy_stub::requests(&sandbox)
+        .iter()
+        .filter(|req| {
+            req["method"] == "session/prompt"
+                && req["params"]["prompt"][0]["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("E2E_INTERNAL_ERROR"))
+        })
+        .count();
+    let err_turn_dones = err_events.iter().filter(|e| is_turn_done(e)).count()
+        + err_quiet.iter().filter(|e| is_turn_done(e)).count();
+    let err_status = last_turn_done_status(&err_events);
+    let err_text = last_assistant_text(&err_events);
+    let err_working = client
+        .list_sessions(ws.clone())
+        .await
+        .expect("list_sessions after internal error")
+        .into_iter()
+        .find(|s| s.id == id)
+        .map(|s| s.working);
+    j.guard(
+        "non-ask -32603 error does not resend, emits error text and one failed TurnDone, and settles idle",
+        err_prompt_count == 1
+            && err_turn_dones == 1
+            && err_status.as_deref() == Some("failed")
+            && err_text.as_deref() == Some("⚠ Antigravity request failed: internal server error")
+            && err_working == Some(false),
+        json!({
+            "promptCount": err_prompt_count,
+            "turnDones": err_turn_dones,
+            "turnStatus": err_status,
+            "errorText": err_text,
+            "workingAfter": err_working,
+        }),
+    );
+
     j.step("live model, effort, and mode switches work without relaunch; BypassPermissions and DontAsk relaunch");
     let launches_before_live = agy_stub::launches(&sandbox).len();
     j.call(
@@ -590,6 +629,39 @@ async fn antigravity_acp() {
     .expect("set Plan");
     send(&mut j, &client, &id, "E2E_STATE", "state-plan").await;
     let state_plan = last_assistant_text(&recv_until(&mut events, is_turn_done).await);
+
+    send(&mut j, &client, &id, "E2E_REFUSE_MODE", "refuse-mode-arm").await;
+    recv_until(&mut events, is_turn_done).await;
+    j.call(
+        &client,
+        Request::SetSessionPermissionMode {
+            session_id: id.clone(),
+            mode: Some(PermissionMode::Auto),
+        },
+    )
+    .await
+    .expect("send refused set Auto");
+    let refused_events = recv_until(&mut events, |e| {
+        matches!(e, SessionEvent::ProtocolError { .. })
+    })
+    .await;
+    let rollback_mode = refused_events.iter().find_map(|e| match e {
+        SessionEvent::PermissionModeChanged { mode } => Some(*mode),
+        _ => None,
+    });
+    let rollback_error = refused_events.iter().find_map(|e| match e {
+        SessionEvent::ProtocolError { detail, raw } => Some((detail.clone(), raw.clone())),
+        _ => None,
+    });
+    let rolled_back_session_mode = client
+        .list_active_sessions()
+        .await
+        .expect("list_active_sessions after refused mode")
+        .into_iter()
+        .find(|a| a.session.id == id)
+        .and_then(|a| a.session.permission_mode);
+    send(&mut j, &client, &id, "E2E_STATE", "state-after-refuse").await;
+    let state_after_refuse = last_assistant_text(&recv_until(&mut events, is_turn_done).await);
     let launches_after_live = agy_stub::launches(&sandbox).len();
 
     let bypass_live_err = j
@@ -629,14 +701,24 @@ async fn antigravity_acp() {
     let dont_ask_events = recv_until(&mut events, is_turn_done).await;
     let dont_ask_prompts = count_permission_asks(&dont_ask_events);
     let dont_ask_reply = last_assistant_text(&dont_ask_events);
+    let pre_restart_tokens = last_turn_done_tokens(&dont_ask_events);
     j.guard(
-        "live switches apply with no relaunch, BypassPermissions requires restart and passes flag, DontAsk auto-denies silently",
+        "live switches apply with no relaunch, refused mode rolls back with ProtocolError, BypassPermissions requires restart and passes flag, DontAsk auto-denies silently",
         launches_after_live == launches_before_live
             && state_accept_edits.as_deref()
                 == Some("model=gemini-4-carbon effort=low mode=accept-edits bypass=false sys=true mcp=hyprlayer")
             && state_auto.as_deref()
                 == Some("model=gemini-4-carbon effort=low mode=auto bypass=false sys=true mcp=hyprlayer")
             && state_plan.as_deref()
+                == Some("model=gemini-4-carbon effort=low mode=plan bypass=false sys=true mcp=hyprlayer")
+            && rollback_mode == Some(PermissionMode::Plan)
+            && rollback_error
+                .as_ref()
+                .is_some_and(|(detail, raw)| {
+                    detail.contains("mode not permitted") && raw == "mode not permitted"
+                })
+            && rolled_back_session_mode == Some(PermissionMode::Plan)
+            && state_after_refuse.as_deref()
                 == Some("model=gemini-4-carbon effort=low mode=plan bypass=false sys=true mcp=hyprlayer")
             && bypass_live_err
                 .as_deref()
@@ -651,6 +733,10 @@ async fn antigravity_acp() {
             "stateAcceptEdits": state_accept_edits,
             "stateAuto": state_auto,
             "statePlan": state_plan,
+            "rollbackMode": rollback_mode,
+            "rollbackError": rollback_error.as_ref().map(|(d, r)| json!({ "detail": d, "raw": r })),
+            "rolledBackSessionMode": rolled_back_session_mode,
+            "stateAfterRefuse": state_after_refuse,
             "bypassErr": bypass_live_err,
             "bypassFlag": bypass_flag,
             "stateBypass": state_bypass,
@@ -659,7 +745,7 @@ async fn antigravity_acp() {
         }),
     );
 
-    j.step("kill and resume uses session/load, suppresses replay duplicates, and reapplies model, effort, and mode");
+    j.step("kill and resume uses session/load, suppresses replay duplicates, preserves monotonic thread_tokens, and reapplies model, effort, and mode");
     let before_counts = transcript_counts(&client, &id).await;
     drop(events);
     let stopped_mid = server.shutdown(&client).await;
@@ -672,21 +758,29 @@ async fn antigravity_acp() {
         .expect("resume_session_stream");
     let after_resume_counts = transcript_counts(&client, &id).await;
     send(&mut j, &client, &id, "E2E_STATE", "after-resume-state").await;
-    let resumed_state = last_assistant_text(&recv_until(&mut events, is_turn_done).await);
-    let saw_session_load = agy_stub::requests(&sandbox)
-        .iter()
-        .any(|req| req["method"] == "session/load" && req["params"]["sessionId"] == "agy-ses-1");
+    let after_resume_events = recv_until(&mut events, is_turn_done).await;
+    let resumed_state = last_assistant_text(&after_resume_events);
+    let post_restart_tokens = last_turn_done_tokens(&after_resume_events);
+    let saw_session_load = agy_stub::requests(&sandbox).iter().any(|req| {
+        req["method"] == "session/load"
+            && req["params"]["sessionId"] == "00000000-0000-4000-8000-000000000001"
+    });
     j.guard(
-        "session/load suppresses replayed transcript duplicates and reapplies saved model, effort, and mode",
+        "session/load suppresses replayed transcript duplicates, continues thread_tokens monotonically, and reapplies saved model, effort, and mode",
         stopped_mid.status.success()
             && saw_session_load
             && after_resume_counts == before_counts
+            && pre_restart_tokens
+                .zip(post_restart_tokens)
+                .is_some_and(|(before, after)| before > 0 && after > before)
             && resumed_state.as_deref()
                 == Some("model=gemini-4-carbon effort=low mode=accept-edits bypass=false sys=true mcp=hyprlayer"),
         json!({
             "sawSessionLoad": saw_session_load,
             "countsBefore": before_counts,
             "countsAfter": after_resume_counts,
+            "threadTokensBefore": pre_restart_tokens,
+            "threadTokensAfter": post_restart_tokens,
             "resumedState": resumed_state,
         }),
     );
@@ -727,6 +821,16 @@ async fn antigravity_acp() {
     let val_bypass_passed = val_launch["bypass"].as_bool() == Some(true)
         || argv_has(&val_launch, "--dangerously-skip-permissions");
 
+    let val_hook_timeout = guard_hook_timeout(&val_launch);
+    let (val_hook_read_asks, val_hook_read_reply) = run_no_ask_turn(
+        &mut j,
+        &client,
+        &val_id,
+        &mut val_events,
+        "E2E_HOOK_TEST read_file README.md",
+        "val-hook-read",
+    )
+    .await;
     let (val_hook_write_asks, val_hook_write_reply) = run_no_ask_turn(
         &mut j,
         &client,
@@ -764,6 +868,16 @@ async fn antigravity_acp() {
         true,
     )
     .await;
+    let val_hook_unknown_reply = run_asked_turn(
+        &mut j,
+        &client,
+        &val_id,
+        &mut val_events,
+        "E2E_HOOK_TEST custom_unknown_tool arg",
+        "val-hook-unknown",
+        true,
+    )
+    .await;
     let val_hook_cmd_reply = run_asked_turn(
         &mut j,
         &client,
@@ -783,43 +897,58 @@ async fn antigravity_acp() {
         "val-failopen-write",
     )
     .await;
-    let (val_failopen_commit_asks, val_failopen_commit_reply) = run_no_ask_turn(
+    let val_failopen_commit_reply = run_asked_turn(
         &mut j,
         &client,
         &val_id,
         &mut val_events,
         "E2E_HOOK_FAIL_OPEN run_command git commit -m sneaky",
         "val-failopen-commit",
+        false,
     )
     .await;
     j.guard(
-        "Validate never passes bypass, enforces hook denials/allowances with spaces in paths, and auto-denies on fail-open",
+        "Validate never passes bypass, uses 30s hook timeout, fails safe on unknown tools, prompts on default-mode allow, and surfaces fail-open shell asks",
         worktree_path.contains(' ')
             && !val_bypass_passed
-            && val_state.as_deref().is_some_and(|s| s.contains("mode=default") && s.contains("bypass=false"))
+            && val_hook_timeout == Some(30)
+            && val_state
+                .as_deref()
+                .is_some_and(|s| s.contains("mode=default") && s.contains("bypass=false"))
+            && val_hook_read_asks == 0
+            && val_hook_read_reply.as_deref() == Some("hook-allowed")
             && val_hook_write_asks == 0
-            && val_hook_write_reply.as_deref().is_some_and(|r| r.starts_with("hook-denied:"))
+            && val_hook_write_reply
+                .as_deref()
+                .is_some_and(|r| r.starts_with("hook-denied:"))
             && val_hook_commit_asks == 0
-            && val_hook_commit_reply.as_deref().is_some_and(|r| r.starts_with("hook-denied:"))
+            && val_hook_commit_reply
+                .as_deref()
+                .is_some_and(|r| r.starts_with("hook-denied:"))
             && val_hook_wt_edit_asks == 0
-            && val_hook_wt_edit_reply.as_deref().is_some_and(|r| r.starts_with("hook-denied:"))
+            && val_hook_wt_edit_reply
+                .as_deref()
+                .is_some_and(|r| r.starts_with("hook-denied:"))
             && val_hook_thoughts_reply.as_deref() == Some("ask-result: allow")
+            && val_hook_unknown_reply.as_deref() == Some("ask-result: allow")
             && val_hook_cmd_reply.as_deref() == Some("ask-result: allow")
             && val_failopen_write_asks == 0
             && val_failopen_write_reply.as_deref() == Some("ask-result: deny")
-            && val_failopen_commit_asks == 0
             && val_failopen_commit_reply.as_deref() == Some("ask-result: deny"),
         json!({
             "worktreeHasSpace": worktree_path.contains(' '),
             "bypassPassed": val_bypass_passed,
+            "hookTimeout": val_hook_timeout,
             "state": val_state,
+            "hookRead": { "asks": val_hook_read_asks, "reply": val_hook_read_reply },
             "hookWrite": { "asks": val_hook_write_asks, "reply": val_hook_write_reply },
             "hookCommit": { "asks": val_hook_commit_asks, "reply": val_hook_commit_reply },
             "hookWorktreeEdit": { "asks": val_hook_wt_edit_asks, "reply": val_hook_wt_edit_reply },
             "hookThoughtsEdit": val_hook_thoughts_reply,
+            "hookUnknownTool": val_hook_unknown_reply,
             "hookRunCommand": val_hook_cmd_reply,
             "failOpenWrite": { "asks": val_failopen_write_asks, "reply": val_failopen_write_reply },
-            "failOpenCommit": { "asks": val_failopen_commit_asks, "reply": val_failopen_commit_reply },
+            "failOpenCommit": val_failopen_commit_reply,
         }),
     );
 
@@ -852,6 +981,8 @@ async fn antigravity_acp() {
     let commit_launch = agy_stub::launches(&sandbox).pop().unwrap_or_default();
     let commit_bypass_passed = commit_launch["bypass"].as_bool() == Some(true)
         || argv_has(&commit_launch, "--dangerously-skip-permissions");
+    let commit_policy_path =
+        guard_policy_path(&commit_launch).expect("commit launch guard policy.json");
 
     let (commit_hook_gh_asks, commit_hook_gh_reply) = run_no_ask_turn(
         &mut j,
@@ -872,13 +1003,64 @@ async fn antigravity_acp() {
         true,
     )
     .await;
-    let (commit_failopen_gh_asks, commit_failopen_gh_reply) = run_no_ask_turn(
+    let (commit_hook_edit_asks, commit_hook_edit_reply) = run_no_ask_turn(
+        &mut j,
+        &client,
+        &commit_id,
+        &mut commit_events,
+        &format!("E2E_HOOK_TEST edit_file {}", worktree_readme.display()),
+        "commit-hook-edit-readme",
+    )
+    .await;
+    let commit_hook_mcp_reply = run_asked_turn(
+        &mut j,
+        &client,
+        &commit_id,
+        &mut commit_events,
+        "E2E_HOOK_TEST call_mcp_tool other/mutate",
+        "commit-hook-mcp",
+        true,
+    )
+    .await;
+    let (commit_hook_guard_asks, commit_hook_guard_reply) = run_no_ask_turn(
+        &mut j,
+        &client,
+        &commit_id,
+        &mut commit_events,
+        &format!("E2E_HOOK_TEST edit_file {}", commit_policy_path.display()),
+        "commit-hook-guard-edit",
+    )
+    .await;
+    let commit_hook_exit1_edit_reply = run_asked_turn(
+        &mut j,
+        &client,
+        &commit_id,
+        &mut commit_events,
+        "E2E_HOOK_EXIT1 edit_file README.md",
+        "commit-hook-exit1-edit",
+        true,
+    )
+    .await;
+    let (commit_failopen_guard_asks, commit_failopen_guard_reply) = run_no_ask_turn(
+        &mut j,
+        &client,
+        &commit_id,
+        &mut commit_events,
+        &format!(
+            "E2E_HOOK_FAIL_OPEN edit_file {}",
+            commit_policy_path.display()
+        ),
+        "commit-failopen-guard-edit",
+    )
+    .await;
+    let commit_failopen_gh_reply = run_asked_turn(
         &mut j,
         &client,
         &commit_id,
         &mut commit_events,
         "E2E_HOOK_FAIL_OPEN run_command gh pr create --title sneaky",
         "commit-failopen-gh",
+        false,
     )
     .await;
     let commit_failopen_push_reply = run_asked_turn(
@@ -892,7 +1074,7 @@ async fn antigravity_acp() {
     )
     .await;
     j.guard(
-        "Commit never passes bypass, denies gh and force-asks git push in hook and on fail-open",
+        "Commit never passes bypass, denies gh and guard-folder edits, applies accept-edits mode on allow, and surfaces fail-open shell asks",
         !commit_bypass_passed
             && commit_state
                 .as_deref()
@@ -902,7 +1084,15 @@ async fn antigravity_acp() {
                 .as_deref()
                 .is_some_and(|r| r.starts_with("hook-denied:"))
             && commit_hook_push_reply.as_deref() == Some("ask-result: allow")
-            && commit_failopen_gh_asks == 0
+            && commit_hook_edit_asks == 0
+            && commit_hook_edit_reply.as_deref() == Some("hook-allowed")
+            && commit_hook_mcp_reply.as_deref() == Some("ask-result: allow")
+            && commit_hook_guard_asks == 0
+            && commit_hook_guard_reply.as_deref()
+                == Some("hook-denied: Cannot modify Hyprlayer's guard configuration")
+            && commit_hook_exit1_edit_reply.as_deref() == Some("ask-result: allow")
+            && commit_failopen_guard_asks == 0
+            && commit_failopen_guard_reply.as_deref() == Some("ask-result: deny")
             && commit_failopen_gh_reply.as_deref() == Some("ask-result: deny")
             && commit_failopen_push_reply.as_deref() == Some("ask-result: allow"),
         json!({
@@ -910,12 +1100,17 @@ async fn antigravity_acp() {
             "state": commit_state,
             "hookGh": { "asks": commit_hook_gh_asks, "reply": commit_hook_gh_reply },
             "hookPush": commit_hook_push_reply,
-            "failOpenGh": { "asks": commit_failopen_gh_asks, "reply": commit_failopen_gh_reply },
+            "hookWorkspaceEdit": { "asks": commit_hook_edit_asks, "reply": commit_hook_edit_reply },
+            "hookMcpTool": commit_hook_mcp_reply,
+            "hookGuardEdit": { "asks": commit_hook_guard_asks, "reply": commit_hook_guard_reply },
+            "hookExit1Edit": commit_hook_exit1_edit_reply,
+            "failOpenGuardEdit": { "asks": commit_failopen_guard_asks, "reply": commit_failopen_guard_reply },
+            "failOpenGh": commit_failopen_gh_reply,
             "failOpenPush": commit_failopen_push_reply,
         }),
     );
 
-    j.step("one-shot title generation succeeds via AgyDriver when tab_titles.model targets Antigravity");
+    j.step("one-shot title generation succeeds via AgyDriver and cleans up its conversation");
     let mut settings = client.get_app_settings().await.expect("get_app_settings");
     settings.tab_titles.enabled = true;
     settings.tab_titles.model = Some("antigravity:gemini-4-carbon".into());
@@ -949,18 +1144,32 @@ async fn antigravity_acp() {
     .expect("launch title session");
     recv_until(&mut title_events, is_turn_done).await;
     let generated_title = wait_for_title(&client, &ws, &title_id, "Fix Login Redirect").await;
-    let saw_title_prompt = agy_stub::requests(&sandbox).iter().any(|req| {
-        req["method"] == "session/prompt"
+    let title_provider_sid = agy_stub::requests(&sandbox).into_iter().find_map(|req| {
+        (req["method"] == "session/prompt"
             && req["params"]["prompt"][0]["text"]
                 .as_str()
-                .is_some_and(|t| t.starts_with("Name the coding request"))
+                .is_some_and(|t| t.starts_with("Name the coding request")))
+        .then(|| req["params"]["sessionId"].as_str().map(str::to_string))
+        .flatten()
+    });
+    let cleaned_ids = agy_stub::cleaned(&sandbox);
+    let only_one_shot_cleaned = title_provider_sid.as_deref().is_some_and(|sid| {
+        cleaned_ids == [sid.to_string()]
+            && !agy_stub::control_dir(&sandbox)
+                .join("sessions")
+                .join(format!("{sid}.json"))
+                .exists()
     });
     j.guard(
-        "suggest_title generates Fix Login Redirect via one-shot AgyDriver",
-        generated_title.as_deref() == Some("Fix Login Redirect") && saw_title_prompt,
+        "suggest_title generates Fix Login Redirect via one-shot AgyDriver and cleans up only its own conversation",
+        generated_title.as_deref() == Some("Fix Login Redirect")
+            && title_provider_sid.is_some()
+            && only_one_shot_cleaned,
         json!({
             "generatedTitle": generated_title,
-            "sawTitlePrompt": saw_title_prompt,
+            "sawTitlePrompt": title_provider_sid.is_some(),
+            "cleanedCount": cleaned_ids.len(),
+            "onlyOneShotCleaned": only_one_shot_cleaned,
         }),
     );
 
@@ -1249,6 +1458,25 @@ fn argv_has(launch: &Value, flag: &str) -> bool {
     launch["argv"]
         .as_array()
         .is_some_and(|args| args.iter().any(|arg| arg.as_str() == Some(flag)))
+}
+
+fn guard_policy_path(launch: &Value) -> Option<std::path::PathBuf> {
+    launch["addDirs"].as_array()?.iter().find_map(|dir| {
+        let candidate = Path::new(dir.as_str()?).join(".agents").join("policy.json");
+        candidate.is_file().then_some(candidate)
+    })
+}
+
+fn guard_hook_timeout(launch: &Value) -> Option<u64> {
+    let hooks_path = launch["addDirs"].as_array()?.iter().find_map(|dir| {
+        let candidate = Path::new(dir.as_str()?).join(".agents").join("hooks.json");
+        candidate.is_file().then_some(candidate)
+    })?;
+    let raw = std::fs::read_to_string(hooks_path).ok()?;
+    let parsed: Value = serde_json::from_str(&raw).ok()?;
+    parsed
+        .pointer("/hyprlayer/PreToolUse/0/hooks/0/timeout")
+        .and_then(Value::as_u64)
 }
 
 fn is_turn_done(event: &SessionEvent) -> bool {
