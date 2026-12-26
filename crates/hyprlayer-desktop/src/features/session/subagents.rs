@@ -41,6 +41,10 @@ impl Ask {
         }
     }
 
+    pub fn any_permission() -> Self {
+        Self::words("Wants a permission")
+    }
+
     pub fn question() -> Self {
         Self::words("Waiting on an answer")
     }
@@ -390,12 +394,20 @@ pub fn pty_spawned_by<'a>(
 
 pub fn pty_ask(state: PtyAgentState) -> Option<Ask> {
     match state {
-        PtyAgentState::AwaitingPermission => Some(Ask::words("Wants a permission")),
+        PtyAgentState::AwaitingPermission => Some(Ask::any_permission()),
         PtyAgentState::AwaitingQuestion => Some(Ask::question()),
         PtyAgentState::Starting
         | PtyAgentState::Working
         | PtyAgentState::Idle
         | PtyAgentState::Exited => None,
+    }
+}
+
+pub fn state_ask(state: SessionState) -> Option<Ask> {
+    match state {
+        SessionState::AwaitingPermission => Some(Ask::any_permission()),
+        SessionState::AwaitingQuestion => Some(Ask::question()),
+        _ => None,
     }
 }
 

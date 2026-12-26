@@ -824,6 +824,21 @@
       "guards": [
         {
           "evidence": {
+            "back": true,
+            "created": true,
+            "detached": true,
+            "switched": true
+          },
+          "guard": "it follows a switch, a detached HEAD and the way back",
+          "ok": true
+        }
+      ],
+      "step": "its row names the branch checked out in its worktree"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "archived": [
               "$WS"
             ],

@@ -144,7 +144,7 @@ pub fn board_columns(
 }
 
 /// `workstreamPlace`.
-fn place(view: &WorkstreamView) -> String {
+pub fn place(view: &WorkstreamView) -> String {
     match view.item.worktree_mode {
         WorktreeMode::Folder => "folder".into(),
         _ if detached(view) => "detached HEAD".into(),
@@ -471,6 +471,7 @@ impl BoardView {
         let mark = if self.props.archiving.contains(id) {
             Some(Navigation::archiving_mark(
                 format!("card-archiving:{id}"),
+                Size::Xs,
                 t,
             ))
         } else if let Some(live) = live {
@@ -725,7 +726,7 @@ impl BoardView {
         let key = format!("card-child:{id}");
         let activity = self.card_live(view, cx).map(|l| l.activity);
         let mark = if self.props.archiving.contains(&id) {
-            Navigation::archiving_mark(format!("card-child-archiving:{id}"), &t)
+            Navigation::archiving_mark(format!("card-child-archiving:{id}"), Size::Xs, &t)
         } else {
             dot::pulsing(
                 format!("card-child-dot:{id}"),

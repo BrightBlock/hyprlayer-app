@@ -11,6 +11,8 @@ use crate::models::session::{Question, QuestionAnswers, QuestionOption};
 
 #[derive(Clone, Debug)]
 pub(crate) struct OcEvent {
+    pub id: String,
+    pub seq: Option<u64>,
     pub kind: String,
     pub data: Value,
 }
@@ -45,7 +47,10 @@ pub(crate) fn parse_sse_record(record: &str) -> Option<OcEvent> {
     }
     let mut v: Value = serde_json::from_str(&data).ok()?;
     let kind = v.get("type")?.as_str()?.to_string();
+    let id = v.get("id").and_then(Value::as_str).unwrap_or_default();
     Some(OcEvent {
+        id: id.to_string(),
+        seq: v.pointer("/durable/seq").and_then(Value::as_u64),
         kind,
         data: v.get_mut("data").map(Value::take).unwrap_or(Value::Null),
     })
@@ -70,11 +75,19 @@ impl Outcome {
     }
 
     /// The `outcome` of a stored `idle` message.
-    pub fn of_idle(outcome: &str) -> Self {
-        match outcome {
-            "failed" => Self::Failed,
-            "interrupted" => Self::Interrupted,
+    pub fn of_idle(message: &Value) -> Self {
+        match message.get("outcome").and_then(Value::as_str) {
+            Some("failed") => Self::Failed,
+            Some("interrupted") => Self::Interrupted,
             _ => Self::Succeeded,
+        }
+    }
+
+    pub fn status(self) -> &'static str {
+        match self {
+            Self::Succeeded => "completed",
+            Self::Failed => "failed",
+            Self::Interrupted => "interrupted",
         }
     }
 }
@@ -82,15 +95,16 @@ impl Outcome {
 struct OpenText {
     message: String,
     key: String,
-    unlogged: String,
+    written: String,
+    read_back: bool,
 }
 
 #[derive(Default)]
 pub(crate) struct Translator {
     tool_names: HashMap<String, String>,
     shown: HashSet<String>,
-    writing: Option<OpenText>,
-    logged_before_calls: HashMap<String, String>,
+    open: Option<OpenText>,
+    logged_so_far: HashMap<String, String>,
     /// A background subagent's session, and the call that launched it.
     tasks: HashMap<String, String>,
     pub cost_total: f64,
@@ -108,28 +122,34 @@ impl Translator {
         match ev.kind.as_str() {
             "session.step.started" => self.agent(ev.str("agent")),
             "session.text.started" => {
-                self.writing = Some(OpenText {
-                    message: message.to_string(),
-                    key: text_key(message, ordinal),
-                    unlogged: String::new(),
-                });
+                let key = text_key(message, ordinal);
+                if !self.shown.contains(&key) && !self.logged_so_far.contains_key(&key) {
+                    self.open = Some(OpenText {
+                        message: message.to_string(),
+                        key,
+                        written: String::new(),
+                        read_back: false,
+                    });
+                }
                 Vec::new()
             }
             "session.text.delta" => {
                 let delta = ev.str("delta");
                 let key = text_key(message, ordinal);
-                if delta.is_empty() || self.shown.contains(&key) {
+                let Some(open) = (self.open.as_mut()).filter(|t| t.key == key && !delta.is_empty())
+                else {
                     return Vec::new();
-                }
-                if let Some(open) = self.writing.as_mut().filter(|w| w.key == key) {
-                    open.unlogged.push_str(delta);
+                };
+                // WHY: a delta after a read-back may already be in the text it read.
+                if !open.read_back {
+                    open.written.push_str(delta);
                 }
                 vec![SessionEvent::PartialText {
                     text: delta.to_string(),
                     parent_id: None,
                 }]
             }
-            "session.text.ended" => self.text(message, ordinal, ev.str("text")),
+            "session.text.ended" => self.text(&text_key(message, ordinal), ev.str("text")),
             "session.reasoning.ended" => self.reasoning(message, ordinal, ev.str("text")),
             "session.tool.input.started" => {
                 self.tool_names
@@ -139,7 +159,11 @@ impl Translator {
             "session.tool.called" => {
                 let id = ev.str("id");
                 let name = self.tool_names.get(id).cloned().unwrap_or_default();
-                let mut out = self.text_before_call(message);
+                let mut out = if self.shown.contains(&call_key(id)) {
+                    Vec::new()
+                } else {
+                    self.text_before_call(message)
+                };
                 out.extend(self.tool_use(id, &name, d.get("input").cloned().unwrap_or(json!({}))));
                 out
             }
@@ -160,7 +184,12 @@ impl Translator {
                 }
                 self.tool_result(ev.str("id"), text, true)
             }
-            "session.step.ended" => self.usage(d.get("cost"), d.get("tokens")),
+            "session.step.streamed" | "session.step.failed" => self.close_text(Some(message)),
+            "session.step.ended" => {
+                let mut out = self.close_text(Some(message));
+                out.extend(self.usage(d.get("cost"), d.get("tokens")));
+                out
+            }
             "session.compaction.started" => vec![SessionEvent::Compacting { active: true }],
             "session.compaction.ended" => vec![SessionEvent::CompactBoundary {
                 trigger: ev.str("reason").to_string(),
@@ -200,7 +229,7 @@ impl Translator {
         let id = ev.str("id");
         self.tool_names.get(id).filter(|name| *name == "question")?;
         let key = match ev.kind.as_str() {
-            "session.tool.called" => format!("u:{id}"),
+            "session.tool.called" => call_key(id),
             "session.tool.success" | "session.tool.failed" => format!("o:{id}"),
             _ => return None,
         };
@@ -231,7 +260,6 @@ impl Translator {
 
     /// A stored assistant message, as a read-back after a gap in the stream sees it.
     pub fn replay(&mut self, message: &Value) -> Vec<SessionEvent> {
-        self.writing = None;
         let id = message
             .get("id")
             .and_then(Value::as_str)
@@ -242,18 +270,35 @@ impl Translator {
                 .and_then(Value::as_str)
                 .unwrap_or_default(),
         );
+        out.extend(self.close_text(None));
+        let streamed = ["/time/streamed", "/time/completed"]
+            .iter()
+            .any(|at| message.pointer(at).is_some());
         let (mut texts, mut thoughts) = (0, 0);
-        for item in message
+        let items = message
             .get("content")
             .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        for (at, item) in items.iter().enumerate() {
             let text = item.get("text").and_then(Value::as_str).unwrap_or_default();
             match item.get("type").and_then(Value::as_str) {
                 Some("text") => {
-                    out.extend(self.text(id, texts, text));
+                    let key = text_key(id, texts);
                     texts += 1;
+                    if streamed {
+                        out.extend(self.text(&key, text));
+                    } else if !items[at + 1..].iter().all(input_streams) {
+                        out.extend(self.text_so_far(&key, text));
+                    } else if !self.shown.contains(&key) {
+                        // WHY: OpenCode 2.6 stores a text while it streams, and nothing on it says whether it ended.
+                        self.open = Some(OpenText {
+                            message: id.to_string(),
+                            key,
+                            written: text.to_string(),
+                            read_back: true,
+                        });
+                    }
                 }
                 Some("reasoning") => {
                     out.extend(self.reasoning(id, thoughts, text));
@@ -264,6 +309,10 @@ impl Translator {
                     let name = item.get("name").and_then(Value::as_str).unwrap_or_default();
                     self.tool_names.insert(call.to_string(), name.to_string());
                     let state = item.get("state").unwrap_or(&Value::Null);
+                    // WHY: its input is still being written; the call follows as an event.
+                    if input_streams(item) {
+                        continue;
+                    }
                     let input = state.get("input").cloned().unwrap_or(json!({}));
                     out.extend(self.tool_use(call, name, input));
                     self.note_task(call, state.get("metadata"));
@@ -285,6 +334,17 @@ impl Translator {
             }
         }
         out
+    }
+
+    pub fn forget_open_text(&mut self) {
+        self.open = None;
+    }
+
+    pub fn close_text(&mut self, step: Option<&str>) -> Vec<SessionEvent> {
+        self.open
+            .take_if(|open| step.is_none_or(|step| open.message == step))
+            .map(|open| self.text(&open.key, &open.written))
+            .unwrap_or_default()
     }
 
     pub fn ended_as(&self, status: &str) -> SessionEvent {
@@ -312,31 +372,33 @@ impl Translator {
 
     // WHY: OpenCode reports a call just before it closes the text announcing it, and stores the text first.
     fn text_before_call(&mut self, message: &str) -> Vec<SessionEvent> {
-        let Some(open) =
-            (self.writing.as_mut()).filter(|w| w.message == message && !w.unlogged.is_empty())
-        else {
-            return Vec::new();
-        };
-        let text = std::mem::take(&mut open.unlogged);
-        self.logged_before_calls
-            .entry(open.key.clone())
-            .or_default()
-            .push_str(&text);
-        vec![assistant_text(&text)]
+        (self.open.as_ref())
+            .filter(|open| open.message == message)
+            .map(|open| (open.key.clone(), open.written.clone()))
+            .map(|(key, written)| self.text_so_far(&key, &written))
+            .unwrap_or_default()
     }
 
-    fn text(&mut self, message: &str, ordinal: u64, text: &str) -> Vec<SessionEvent> {
-        self.writing = None;
-        let key = text_key(message, ordinal);
-        let rest = match self.logged_before_calls.get(&key) {
-            Some(held) if held.starts_with(text) => "",
-            Some(held) => text.strip_prefix(held.as_str()).unwrap_or(text),
-            None => text,
-        };
-        if rest.is_empty() || !self.shown.insert(key) {
+    fn text_so_far(&mut self, key: &str, text: &str) -> Vec<SessionEvent> {
+        if self.shown.contains(key) {
             return Vec::new();
         }
-        vec![assistant_text(rest)]
+        let logged = self.logged_so_far.get(key).map_or("", String::as_str);
+        let rest = unlogged(logged, text).to_string();
+        if !rest.is_empty() {
+            self.logged_so_far.insert(key.to_string(), text.to_string());
+        }
+        assistant_text(rest)
+    }
+
+    fn text(&mut self, key: &str, text: &str) -> Vec<SessionEvent> {
+        self.open.take_if(|open| open.key == key);
+        let rest = self.text_so_far(key, text);
+        if !text.is_empty() {
+            self.logged_so_far.remove(key);
+            self.shown.insert(key.to_string());
+        }
+        rest
     }
 
     fn reasoning(&mut self, message: &str, ordinal: u64, text: &str) -> Vec<SessionEvent> {
@@ -351,7 +413,7 @@ impl Translator {
 
     /// A question tool's ask is the form; its call is not shown as a tool.
     fn tool_use(&mut self, id: &str, name: &str, input: Value) -> Vec<SessionEvent> {
-        if id.is_empty() || name == "question" || !self.shown.insert(format!("u:{id}")) {
+        if id.is_empty() || name == "question" || !self.shown.insert(call_key(id)) {
             return Vec::new();
         }
         let (name, input) = normalize_tool(name, input);
@@ -449,13 +511,32 @@ impl Translator {
     }
 }
 
-fn assistant_text(text: &str) -> SessionEvent {
-    SessionEvent::AssistantText {
-        text: text.to_string(),
+fn assistant_text(text: String) -> Vec<SessionEvent> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    vec![SessionEvent::AssistantText {
+        text,
         parent_id: None,
         injected: false,
         auth_required: false,
+    }]
+}
+
+fn unlogged<'a>(logged: &str, text: &'a str) -> &'a str {
+    match text.strip_prefix(logged) {
+        Some(rest) => rest,
+        None if logged.starts_with(text) => "",
+        None => text,
     }
+}
+
+fn input_streams(item: &Value) -> bool {
+    item.pointer("/state/status").and_then(Value::as_str) == Some("streaming")
+}
+
+fn call_key(id: &str) -> String {
+    format!("u:{id}")
 }
 
 fn text_key(message: &str, ordinal: u64) -> String {
