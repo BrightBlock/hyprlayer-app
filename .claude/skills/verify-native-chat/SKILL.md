@@ -1285,7 +1285,8 @@ wrong: fix the action, re-run, and say what you changed.
    - `SessionTurns-context.ContextFollows`: `AskContext` never sets `ctxAgain` (a call heard while a request
      is out is forgotten), or `Relay` asks on `usage` only, not on `turnDone`.
    - `SessionTurns-context.NoStaleContext`: `Relay` leaves `ctxOutdated` alone on a compaction.
-   - `SessionTurns-context.OneContextRead`: `AskContext` asks whatever is in flight.
+   - `SessionTurns-context.OneContextRead`: `AskContext` asks whatever is in flight
+     (this breaks `ContextFollows` too).
    - `SessionTurns.InterruptHonored`: `Interrupt` writes its line ahead of
      the messages already in the pipe.
    - `CodexTurns.AskResolution`: `DriverRead` ignores `srvResolved` (the
