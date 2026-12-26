@@ -241,7 +241,9 @@ pub fn pick<'a>(
                 session_id: entry.id.clone(),
                 line,
                 tokens: entry.view.context_tokens.filter(|_| live),
-                window: entry.view.context_window.filter(|_| live),
+                window: entry.view.context_window.filter(|_| {
+                    live && entry.harness != Some(hyprlayer_core::Harness::Antigravity)
+                }),
                 since: entry
                     .working_since
                     .filter(|_| activity == Activity::Working),
