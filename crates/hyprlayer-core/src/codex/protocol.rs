@@ -814,7 +814,7 @@ impl Translator {
         }
         if let Some(ctx) = usage
             .and_then(|u| u.get("last"))
-            .and_then(|l| l.get("inputTokens"))
+            .and_then(|l| l.get("totalTokens"))
             .and_then(Value::as_u64)
         {
             out.push(SessionEvent::Usage {

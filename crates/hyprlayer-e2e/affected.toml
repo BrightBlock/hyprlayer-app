@@ -43,6 +43,7 @@
 "crates/hyprlayer-desktop/src/features/mod.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/features/projects/*" = ["@window"]
 "crates/hyprlayer-desktop/src/features/statusbar/*" = ["@window"]
+"crates/hyprlayer-desktop/src/status_controls.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/persist.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/features/onboarding/*" = ["gpui_dashboard", "gpui_discover", "gpui_onboarding", "gpui_settings", "gpui_setup_offline"]
 "crates/hyprlayer-desktop/src/features/tour/*" = ["gpui_onboarding", "gpui_quick_settings", "gpui_setup_offline", "gpui_tour", "gpui_whats_new"]
