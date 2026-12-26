@@ -22,6 +22,7 @@ use super::ReviewTab;
 use super::model;
 use super::slots::act;
 use crate::error::UiError;
+use crate::format::harness_label;
 
 pub struct Submit {
     verdict: ReviewVerdict,
@@ -201,6 +202,7 @@ impl Submit {
         let review = tab.data(cx);
         let unsent = review.map_or(0, model::unsent);
         let agent = tab.agent_label(cx);
+        let the_agent = harness_label(tab.implement(cx).map(|s| s.harness));
         let busy = tab.agent_working(cx);
         let total = review.map_or(0, |r| r.files.files.len());
         let viewed = tab.viewed(cx).len();
@@ -211,14 +213,14 @@ impl Submit {
             (
                 ReviewVerdict::Comment,
                 "Comment",
-                format!("Keep your notes on the review. {agent} won't act on them."),
+                format!("Keep your notes on the review. {the_agent} won't act on them."),
                 false,
             ),
             (
                 ReviewVerdict::RequestChanges,
                 "Request changes",
                 if busy {
-                    format!("{agent} is still working")
+                    format!("{the_agent} is still working")
                 } else {
                     format!(
                         "Send your comments to {agent} as a fix task in this session. Files it touches go back to unviewed."
@@ -322,13 +324,34 @@ impl Submit {
                     window.prevent_default();
                     cx.stop_propagation();
                 })
-                .when(unsent > 0, |d| {
-                    d.child(div().typed(Type::Ui).text_color(t.ink_2).child(format!(
-                        "{} {} waiting for a verdict.",
-                        crate::format::plural(unsent, "comment"),
-                        if unsent == 1 { "is" } else { "are" }
-                    )))
-                })
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap(zpx(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .typed(Type::Ui)
+                                .text_color(t.ink_2)
+                                .when(unsent > 0, |d| {
+                                    d.child(format!(
+                                        "{} {} waiting for a verdict.",
+                                        crate::format::plural(unsent, "comment"),
+                                        if unsent == 1 { "is" } else { "are" }
+                                    ))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .typed(Type::Meta)
+                                .tabular()
+                                .text_color(t.ink_dim)
+                                .child(format!("{viewed} / {total} viewed")),
+                        ),
+                )
                 .child(tracked(
                     "review-summary",
                     div()
@@ -357,15 +380,8 @@ impl Submit {
                     div()
                         .flex()
                         .items_center()
+                        .justify_end()
                         .gap(zpx(8.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .typed(Type::Meta)
-                                .tabular()
-                                .text_color(t.ink_dim)
-                                .child(format!("{viewed} / {total} viewed")),
-                        )
                         .child(tracked(
                             "review-submit-cancel",
                             Button::new("review-submit-cancel")
