@@ -874,6 +874,7 @@ impl AgentControlService<'_> {
                 state: PtyAgentState::Exited,
                 provider_session_id: launched.provider_session_id.clone(),
                 activity: None,
+                actions: None,
                 last_reply: None,
                 last_reply_stale: false,
                 spawned_by: Some(identity.caller.clone()),

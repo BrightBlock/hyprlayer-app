@@ -26,7 +26,7 @@ as raw `String`s or ad-hoc enums**.
 | `DocType` / `DocStatus` / `DocScope` | `crates/hyprlayer-core/src/docs/vocab.rs` |
 | `GoalStatus` / `GoalStep` / `GoalPauseReason` / `GoalEndReason` / `GoalSource` | `crates/hyprlayer-models/src/goal.rs` |
 | `SessionOrigin` | `crates/hyprlayer-models/src/session.rs` |
-| `AgentControlLevel` / `PtyAgentState` | `crates/hyprlayer-models/src/agent_control.rs` |
+| `AgentControlLevel` / `PtyAgentState` / `ActionKind` | `crates/hyprlayer-models/src/agent_control.rs` |
 | `LeadRuleScope` | `crates/hyprlayer-core/src/settings.rs` |
 | `LeadQueueState` | `crates/hyprlayer-models/src/agent_control.rs` |
 
