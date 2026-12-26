@@ -987,7 +987,7 @@ fn gpui_session_images_kept() {
     write(&shot, GREEN);
     shell.link().hide_features(&["tool_images"]);
     let mut shell = shell.reopen(&io, &sandbox);
-    shell.resize(1400., 1800.);
+    shell.resize(1400., 2400.);
     shell.wait(SETTLE, |d| painted(d, &project_row));
     shell.click(&project_row);
     shell.open_session(&ws, &session.id, SETTLE);
