@@ -286,6 +286,8 @@ const STRIP_MIN: f32 = 200.0;
 /// The new-tab button (`32px`) plus its `4px` gap inside the strip's row.
 const STRIP_BUTTONS: f32 = 32.0 + 4.0;
 
+const BADGES_YIELD: f32 = 1000.0;
+
 /// `scrollIntoView({ inline: "nearest" })`'s offset for tab `at` of `count`, once the strip has
 /// laid out all of them.
 fn reveal_offset(handle: &gpui::ScrollHandle, at: usize, count: usize) -> Option<f32> {
@@ -1087,7 +1089,7 @@ impl Navigation {
         let split_id = format!("tab-split:{pane}");
         let split = tracked(
             split_id.clone(),
-            div().relative().child(
+            div().relative().flex_none().child(
                 strip_menu_button(split_id, Key::Split, t)
                     .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, menu.clone()),
             ),
@@ -1132,6 +1134,11 @@ impl Navigation {
                     .on_click(cx.listener(move |this, _, _, cx| this.close_pane(pane, cx)))
                     .child(icon(Key::Close, Size::Sm)),
             )
+        });
+        let badges = crate::features::session_extras::badges::badges(self, workstream, pane, cx);
+        let pane_buttons = zpx(match close_pane {
+            Some(_) => 2.0 * STRIP_BUTTONS - 4.0,
+            None => STRIP_BUTTONS - 4.0,
         });
         let measure_room = gpui::canvas(
             move |bounds, window, cx: &mut App| {
@@ -1193,13 +1200,13 @@ impl Navigation {
                             t.edge
                         })
                         // `ScrollableTabStrip`: the tabs scroll, the buttons after them stay put.
-                        // No basis of its own: it takes what the badges leave, down to its floor,
-                        // and only then do they yield.
                         .child(
                             div()
                                 .relative()
-                                .flex_1()
-                                .min_w(zpx(STRIP_MIN))
+                                .flex_grow(1.0)
+                                .flex_shrink(1.0)
+                                .flex_basis(zpx(STRIP_MIN))
+                                .min_w(zpx(STRIP_BUTTONS))
                                 .flex()
                                 .items_center()
                                 .gap(zpx(4.0))
@@ -1239,13 +1246,21 @@ impl Navigation {
                         )
                         .child(
                             div()
-                                .min_w_0()
+                                .flex_shrink(BADGES_YIELD)
+                                .min_w(pane_buttons)
                                 .flex()
                                 .items_center()
+                                .justify_end()
                                 .gap(zpx(4.0))
-                                .children(crate::features::session_extras::badges::badges(
-                                    self, workstream, pane, cx,
-                                ))
+                                .children((!badges.is_empty()).then(|| {
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .flex()
+                                        .items_center()
+                                        .gap(zpx(4.0))
+                                        .children(badges)
+                                }))
                                 .child(split)
                                 .children(close_pane),
                         ),

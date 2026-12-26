@@ -2906,16 +2906,48 @@ struct CodexLead {
     sandbox: LeadSandbox,
 }
 
-fn link_codex_auth(auth: &Path, home: &Path) -> std::io::Result<()> {
+// WHY: one Windows path has several spellings, and remaking a good link needs Developer Mode again.
+fn leads_to(link: &Path, auth: &Path) -> bool {
+    std::fs::read_link(link).is_ok_and(|target| target == auth)
+        || std::fs::canonicalize(link)
+            .and_then(|login| Ok(login == std::fs::canonicalize(auth)?))
+            .unwrap_or(false)
+}
+
+fn link_codex_auth(auth: &Path, home: &Path) -> Result<()> {
     std::fs::create_dir_all(home)?;
     let link = home.join("auth.json");
-    if !auth.is_file() || std::fs::symlink_metadata(&link).is_ok() {
+    match std::fs::symlink_metadata(&link) {
+        Ok(meta) if !meta.file_type().is_symlink() => {
+            return Err(CoreError::LeadCodexSignIn {
+                detail: format!(
+                    "{} is a separate sign-in, not a link to yours. Move it away, then send again.",
+                    link.display()
+                ),
+            });
+        }
+        Ok(_) if leads_to(&link, auth) => return Ok(()),
+        Ok(_) => std::fs::remove_file(&link)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    if !auth.is_file() {
         return Ok(());
     }
+    // WHY: never a hard link: codex spends the refresh token, then refuses to save a hard-linked
+    // auth.json, which signs the user out.
     #[cfg(unix)]
-    return std::os::unix::fs::symlink(auth, link);
+    let linked = std::os::unix::fs::symlink(auth, &link);
     #[cfg(windows)]
-    return std::os::windows::fs::symlink_file(auth, link);
+    let linked = std::os::windows::fs::symlink_file(auth, &link);
+    linked.map_err(|e| CoreError::LeadCodexSignIn {
+        detail: match crate::skill_sources::repair::refused(&e) {
+            true => "Windows refused to make a symlink to it. Turn on Developer Mode (Settings > \
+                     System > For developers), then send again."
+                .into(),
+            false => format!("Linking to it failed: {e}"),
+        },
+    })
 }
 
 const CODEX_MODEL_KEYS: [&str; 4] = [

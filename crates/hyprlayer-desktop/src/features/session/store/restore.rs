@@ -7,6 +7,7 @@ use hyprlayer_client::session::transcript::{
     settle_unwaited_asks,
 };
 use hyprlayer_core::models::LogCursor;
+use hyprlayer_core::models::session::ExitOutcome;
 use hyprlayer_core::{Harness, PermissionMode, SessionEvent, SessionState};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::SessionFrame;
@@ -305,6 +306,20 @@ pub fn attached(
     effects
 }
 
+fn failed_state(view: &SessionView) -> SessionState {
+    match view.items.last().map(|it| &it.kind) {
+        Some(ItemKind::Exit {
+            outcome: ExitOutcome::SpawnFailed,
+            ..
+        }) => SessionState::SpawnFailed,
+        Some(ItemKind::Exit {
+            outcome: ExitOutcome::Crashed,
+            ..
+        }) => SessionState::Crashed,
+        _ => SessionState::Idle,
+    }
+}
+
 pub fn attach_failed(
     entry: &mut SessionEntry,
     error: WireError,
@@ -319,7 +334,7 @@ pub fn attach_failed(
     }
     entry.link = Link::Detached;
     entry.live = false;
-    entry.view.state = SessionState::Idle;
+    entry.view.state = failed_state(&entry.view);
     stamp(entry, ctx.now);
     let keep = error.code == "harness_crashed_at_start";
     let mut effects = abandon_resumed(entry, keep);

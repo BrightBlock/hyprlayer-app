@@ -74,7 +74,7 @@ pub fn reveal_logs(cx: &mut App) {
 
 pub fn copy_diagnostics(cx: &mut App) {
     if let Some(system) = installed(cx) {
-        system.update(cx, |s, cx| s.copy_diagnostics(cx));
+        system.update(cx, |s, cx| s.copy_diagnostics(cx).detach());
     }
 }
 

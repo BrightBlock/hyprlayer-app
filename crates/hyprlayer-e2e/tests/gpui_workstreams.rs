@@ -13,7 +13,7 @@ use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::navigation::Route;
 use hyprlayer_desktop::tabs::kinds::{self, TabKind, TabPlace, TabUpdate};
 use hyprlayer_desktop::tabs::tree::{Dir, TabSpec};
-use hyprlayer_e2e::desktop::{Shell, active_title, page, painted, panes};
+use hyprlayer_e2e::desktop::{Shell, active_title, page, painted, panes, sidebar_line};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json, text};
 
@@ -254,6 +254,70 @@ fn gpui_workstreams() {
         "the aside toggle opens a drawer and the scrim closes it; compact, the sidebar toggle opens the projects drawer; zoom 1 docks both again",
         narrow && diff && dismissed && compact && project && docked,
         json!({ "narrow": narrow, "diff": diff, "dismissed": dismissed, "compact": compact, "project": project, "docked": docked }),
+    );
+
+    j.step("zoomed, the split button stays in its pane and the title bar's counts clear of the project's name");
+    let views = io
+        .handle()
+        .block_on(client.list_workstreams(project_path.clone(), false))
+        .expect("list_workstreams");
+    let worktree = std::path::PathBuf::from(&views[0].item.worktree_path);
+    std::fs::write(worktree.join("ahead.md"), "ahead\n").expect("write a file");
+    sandbox.git(&worktree, &["add", "ahead.md"]);
+    sandbox.git(&worktree, &["commit", "-qm", "ahead"]);
+    let (counted, _) = shell.wait(SETTLE, |d| painted(d, "titlebar-ahead-behind"));
+    let right = |shell: &mut Shell, id: &str| shell.bounds_of(id).map(|b| f32::from(b.right()));
+    shell.chord("view.zoomIn");
+    let (docked, _) = shell.wait(SETTLE, |d| {
+        d["zoom"]["shown"] == 1 && painted(d, "projects") && painted(d, "changes")
+    });
+    let inside = right(&mut shell, "tab-split:1")
+        .zip(right(&mut shell, "pane:1"))
+        .is_some_and(|(split, pane)| split <= pane);
+    for _ in 0..3 {
+        shell.chord("view.zoomIn");
+    }
+    let (largest, _) = shell.wait(SETTLE, |d| d["shell"]["compact"] == true);
+    shell.next_frames(2);
+    let clear = right(&mut shell, "titlebar-project")
+        .zip(shell.bounds_of("titlebar-ahead-behind"))
+        .is_some_and(|(name, counts)| name <= f32::from(counts.left()));
+    let long = "a-project-whose-name-is-much-longer-than-the-title-bar-has-room-for";
+    let long = sandbox.fixture_repo(long, &[("README.md", "# long\n")]);
+    let long = sandbox.as_given(&long).display().to_string();
+    let long = io
+        .handle()
+        .block_on(client.import_project(long, None, None, None, None, None))
+        .expect("import_project")
+        .path;
+    shell.nav(|n, _, cx| n.go(Route::Library, cx));
+    let (library, d) = shell.wait(SETTLE, |d| painted(d, "breadcrumb-library"));
+    let margin = 8.0 * d["zoom"]["factor"].as_f64().unwrap_or_default() as f32;
+    let start = shell.bounds_of("breadcrumb-library").map(|b| b.left());
+    shell.nav(|n, _, cx| n.go(Route::project(&long), cx));
+    let (named, _) = shell.wait(SETTLE, |d| {
+        painted(d, "titlebar-project") && painted(d, "open-in") && !painted(d, "breadcrumb-library")
+    });
+    shell.next_frames(2);
+    let name = shell.bounds_of("titlebar-project");
+    let indent = (name.zip(start)).map(|(name, start)| f32::from(name.left() - start) / margin);
+    let from_start = indent.is_some_and(|i| (0.0..=1.1).contains(&i));
+    let clear_of_actions = (name.zip(shell.bounds_of("open-in")))
+        .is_some_and(|(name, open_in)| name.right() <= open_in.left());
+    for _ in 0..2 {
+        shell.nav(|n, _, cx| n.go_back(cx));
+    }
+    shell.chord("view.zoomReset");
+    let (reset, _) = shell.wait(SETTLE, |d| painted(d, "projects") && painted(d, "changes"));
+    j.guard(
+        "at one step up with both sides docked, and at the largest zoom, nothing overlaps",
+        counted && docked && inside && largest && clear && reset,
+        json!({ "splitInPane": inside, "countsClearOfName": clear }),
+    );
+    j.guard(
+        "at the largest zoom a long name takes the room from the bar's start to its buttons",
+        library && named && from_start && clear_of_actions,
+        json!({ "fromStart": from_start, "clearOfActions": clear_of_actions }),
     );
 
     j.step("the scrim swallows the click, Escape closes the drawer, it follows the routes that keep it, and the rail opens it off a project page");
@@ -776,6 +840,26 @@ fn gpui_workstreams() {
         "the sidebar shows the new title",
         renamed,
         json!({ "label": label_of(&d, &ws) }),
+    );
+
+    j.step("its row names the branch checked out in its worktree");
+    let created = views[0].item.branch.clone();
+    let line_is = |shell: &mut Shell, text: &str| {
+        shell
+            .wait(SETTLE, |d| sidebar_line(d, &ws).as_deref() == Some(text))
+            .0
+    };
+    let before = line_is(&mut shell, &created);
+    sandbox.git(&worktree, &["switch", "-qc", "e2e/switched"]);
+    let switched = line_is(&mut shell, "e2e/switched");
+    sandbox.git(&worktree, &["checkout", "-q", "--detach"]);
+    let detached = line_is(&mut shell, "detached HEAD");
+    sandbox.git(&worktree, &["switch", "-q", &created]);
+    let back = line_is(&mut shell, &created);
+    j.guard(
+        "it follows a switch, a detached HEAD and the way back",
+        before && switched && detached && back,
+        json!({ "created": before, "switched": switched, "detached": detached, "back": back }),
     );
 
     j.step("archive it from the sidebar's menu");

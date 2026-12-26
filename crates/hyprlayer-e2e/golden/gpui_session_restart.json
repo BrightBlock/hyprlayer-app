@@ -117,6 +117,18 @@
     {
       "guards": [
         {
+          "evidence": {
+            "offered": true
+          },
+          "guard": "the card under the failed start puts Retry ahead of the harness's settings",
+          "ok": true
+        }
+      ],
+      "step": "a start the server's stop cuts off offers Retry first"
+    },
+    {
+      "guards": [
+        {
           "evidence": {},
           "guard": "shutdown stops the server cleanly",
           "ok": true

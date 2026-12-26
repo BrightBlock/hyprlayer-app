@@ -838,6 +838,6 @@ fn swap_in(tmp: &Path, link: &Path, old: &Path) -> std::io::Result<()> {
 }
 
 // WHY: os error 1314 is a symlink refused for want of Developer Mode or an elevated token.
-fn refused(e: &std::io::Error) -> bool {
+pub(crate) fn refused(e: &std::io::Error) -> bool {
     cfg!(windows) && e.raw_os_error() == Some(1314)
 }

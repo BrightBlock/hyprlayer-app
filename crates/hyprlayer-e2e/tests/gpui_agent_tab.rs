@@ -11,12 +11,13 @@ use gpui::{point, px};
 use hyprlayer_core::models::{AgentControlLevel, LogCursor, PtyAgentState, PtyLaunchSession};
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::navigation::Route;
 use hyprlayer_desktop::tabs::tree::TabSpec;
 use hyprlayer_e2e::agent_stub::{
     McpDriver, PTY_CLAUDE, agent_env, env_var, install, launch_log, set_engine, set_level,
     tool_text, type_line, update_settings,
 };
-use hyprlayer_e2e::desktop::{Shell, notified, notified_since, painted};
+use hyprlayer_e2e::desktop::{Shell, notified, notified_since, painted, sidebar_line};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, keystrokes, text};
@@ -285,6 +286,13 @@ fn left_of(a: Option<gpui::Bounds<gpui::Pixels>>, b: Option<gpui::Bounds<gpui::P
     a.zip(b).is_some_and(|(a, b)| a.right() <= b.left())
 }
 
+fn failed_start(d: &Value) -> Option<String> {
+    d["painted"].as_array()?.iter().find_map(|p| {
+        let id = p.as_str()?.strip_prefix("auth:")?.strip_suffix(":retry")?;
+        Some(id.to_string())
+    })
+}
+
 /// A turn that writes `path`, the signal `useMostRecentDoc` reads a suggestion from.
 fn wrote(path: &str) -> String {
     [
@@ -355,7 +363,7 @@ fn relevant_docs(io: &Io, client: &RpcClient, session: &str) -> Vec<String> {
 fn gpui_agent_tab() {
     let io = Io::start();
     let sandbox = Sandbox::new();
-    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    let claude = goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let mut j = Journey::new("gpui_agent_tab", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let server = io.handle().block_on(Server::start(&sandbox));
@@ -730,6 +738,87 @@ fn gpui_agent_tab() {
         "one session, the tab holds it, and its transcript shows the sent message",
         shown && bound && sessions.len() == 1 && sessions[0].id == key,
         json!({ "bound": bound, "sessions": sessions.len() }),
+    );
+
+    j.step("a Retry that fails again still shows the failure");
+    let failing = created(&mut j, "Failed start", "$WS_FAILED");
+    let parked = claude.with_extension("off");
+    std::fs::rename(&claude, &parked).expect("take the harness away");
+    let shown = open(&mut shell, &failing);
+    shell.wait(SETTLE, |d| painted(d, "composer:input"));
+    shell.type_text("E2E_FAILED_START");
+    shell.key("enter");
+    let activity = |d: &Value| d["shell"]["rowActivity"][failing.as_str()].clone();
+    let (failed, d) = shell.wait(START, |d| {
+        failed_start(d).is_some() && activity(d) == "error"
+    });
+    let card = failed_start(&d).unwrap_or_default();
+    let retried = shell.click(&format!("auth:{card}:retry"));
+    let failures = |d: &Value| {
+        d["session"]["kinds"]
+            .as_array()
+            .map_or(0, |kinds| kinds.iter().filter(|k| *k == "exit").count())
+    };
+    let (failed_again, _) = shell.wait(START, |d| failures(d) == 2);
+    let (_, d) = shell.wait(SETTLE, |d| activity(d) == "error");
+    let after = activity(&d);
+    std::fs::rename(&parked, &claude).expect("bring the harness back");
+    j.guard(
+        "the workstream reads as failed after the first failure and after the second",
+        shown && failed && retried && failed_again && after == "error",
+        json!({ "activity": after, "failures": failures(&d) }),
+    );
+
+    j.step(
+        "with that failed chat still open, a second session waiting on a permission takes the row",
+    );
+    goal_stub::control(&sandbox, "ask", "");
+    io.handle().block_on(async {
+        let (session, _, _, events) = client
+            .start_stage_session_stream(
+                failing.clone(),
+                Stage::General,
+                "E2E_ASK".into(),
+                Vec::new(),
+                StreamStartOpts {
+                    harness: Some(Harness::Claude),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("start_stage_session");
+        j.alias(&session.id, "$ASKING_SESSION");
+        j.call(
+            &client,
+            Request::LaunchAndConverse {
+                session_id: session.id.clone(),
+            },
+        )
+        .await
+        .expect("launch_and_converse");
+        drop(events);
+    });
+    let (asking, d) = shell.wait(SETTLE, |d| {
+        activity(d) == "needs-you" && sidebar_line(d, &failing).as_deref() == Some("Permission")
+    });
+    goal_stub::clear(&sandbox, "ask");
+    shell.click("projects-filter");
+    let picked = shell
+        .wait(SETTLE, |d| painted(d, "menu:filter:needs-you"))
+        .0
+        && shell.click("menu:filter:needs-you");
+    shell.nav(|n, _, cx| n.go(Route::project(&project), cx));
+    let row = format!("workstreams:{failing}");
+    let (filtered, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"].is_null() && painted(d, "projects-filter-bar")
+    });
+    shell.next_frames(2);
+    let kept = painted(&shell.dump(), &row);
+    shell.click("projects-filter-clear");
+    j.guard(
+        "it reads needs-you, names the ask, and the needs-you filter keeps it",
+        asking && picked && filtered && kept,
+        json!({ "activity": activity(&d), "line": sidebar_line(&d, &failing), "kept": kept }),
     );
 
     j.step("with the multiplexer's CLI default, a fresh Agent tab and a new tab open claude's terminal agent");

@@ -8,7 +8,8 @@ use gpui::{
     Anchor, AnyElement, App, AvailableSpace, Bounds, BoxShadow, Context, Deferred, Div, Edges,
     ElementId, Entity, EntityId, FocusHandle, Global, Hsla, InteractiveElement, IntoElement,
     MouseButton, ParentElement, PathBuilder, Pixels, Rems, RenderOnce, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled, Window, anchored, canvas, deferred, div, point, px,
+    StatefulInteractiveElement as _, Styled, WeakFocusHandle, Window, anchored, canvas, deferred,
+    div, point, px,
 };
 use gpui_base::{GlobalState, TextSelection};
 use gpui_component::Selectable;
@@ -85,9 +86,39 @@ impl PopupsUnderModals {
             window.defer(cx, |_, cx| close_open_menus(cx));
         }
         (self.modals, self.opened) = (modals, opened);
-        self.held = window
-            .focused(cx)
+        let focused = window.focused(cx);
+        self.held = focused
+            .clone()
             .filter(|focused| in_library_popup(focused, window, cx));
+        // WHY: a menu holds the focus for a frame before it is drawn, so nothing marks it a popup yet.
+        let drawn = focused.as_ref().is_none_or(|f| f.is_rendered(window));
+        if drawn && self.held.is_none() {
+            cx.set_global(UnderPopups(focused.map(|f| f.downgrade())));
+        }
+    }
+}
+
+#[derive(Default)]
+struct UnderPopups(Option<WeakFocusHandle>);
+
+impl Global for UnderPopups {}
+
+// WHY: gpui-component's dialog hands focus back to whatever held it when it opened. From a menu's
+// row that is the menu, gone by then, and a key pressed with a gone element focused reaches nothing.
+pub(crate) fn focus_under_popup(window: &mut Window, cx: &mut App) {
+    if !window
+        .focused(cx)
+        .is_some_and(|focused| in_library_popup(&focused, window, cx))
+    {
+        return;
+    }
+    let under = cx
+        .try_global::<UnderPopups>()
+        .and_then(|under| under.0.as_ref()?.upgrade())
+        .filter(|under| under.is_rendered(window));
+    match under {
+        Some(under) => under.focus(window, cx),
+        None => window.blur(cx),
     }
 }
 

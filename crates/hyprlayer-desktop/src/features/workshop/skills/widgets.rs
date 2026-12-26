@@ -54,9 +54,10 @@ pub fn step_row(
         _ => div().size(zpx(5.0)).rounded_full().bg(t.edge),
     };
     let loud = matches!(status, Some(StepStatus::Running | StepStatus::Failed));
-    let faint = matches!(status, None | Some(StepStatus::Skipped));
+    let faint = status.is_none();
     div()
-        .h(zpx(36.0))
+        .min_h(zpx(36.0))
+        .py(zpx(8.0))
         .flex()
         .items_center()
         .gap(zpx(10.0))
@@ -74,7 +75,6 @@ pub fn step_row(
             div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
                 .typed(Type::Body)
                 .text_color(if loud { t.ink } else { t.ink_dim })
                 .when(faint, |el| el.opacity(0.6))

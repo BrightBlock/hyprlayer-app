@@ -28,7 +28,8 @@ use crate::opencode::translate::{OcEvent, parse_sse_record};
 const EVENT_CAP: usize = 1024;
 const EXIT_POLL: Duration = Duration::from_millis(250);
 const MODEL_WAIT_TRIES: u32 = 40;
-const STREAM_OPEN_WAIT: Duration = Duration::from_secs(5);
+const STARTUP_POLLS: u32 = 60;
+const STARTUP_POLL: Duration = Duration::from_millis(250);
 /// OpenCode 2's Basic-auth username; only the password can change.
 const SERVER_USER: &str = "opencode";
 /// The labels of the credentials hyprlayer stores; the sync leaves every other one alone.
@@ -336,20 +337,9 @@ impl OpenCodeServer {
 
         let mut ready = false;
         let mut last_check = String::from("no answer");
-        for _ in 0..60 {
+        for _ in 0..STARTUP_POLLS {
             // A crashed server and a slow one look alike to the readiness check.
-            let polled = server
-                .child
-                .get_mut()
-                .unwrap_or_else(PoisonError::into_inner)
-                .try_wait();
-            if let Ok(Some(status)) = polled {
-                let said = stderr_text(&stderr);
-                tracing::error!("opencode serve exited during startup ({status}): {said}");
-                return Err(format!(
-                    "`opencode serve` exited during startup ({status}): {said}"
-                ));
-            }
+            server.still_starting(&stderr)?;
             match server.info().await {
                 Ok(()) => {
                     ready = true;
@@ -357,7 +347,7 @@ impl OpenCodeServer {
                 }
                 Err(e) => last_check = e,
             }
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            tokio::time::sleep(STARTUP_POLL).await;
         }
         if !ready {
             tracing::error!(
@@ -376,15 +366,38 @@ impl OpenCodeServer {
         let mut opening = server.events.subscribe();
         spawn_sse(&server);
         // WHY: a session's first prompt sent before the stream opens takes that opening for a gap in the stream.
-        if tokio::time::timeout(STREAM_OPEN_WAIT, opening.recv())
-            .await
-            .is_err()
-        {
-            tracing::warn!("opencode event stream on port {port} did not open in time");
+        let mut opened = false;
+        for _ in 0..STARTUP_POLLS {
+            server.still_starting(&stderr)?;
+            opened = tokio::time::timeout(STARTUP_POLL, opening.recv())
+                .await
+                .is_ok();
+            if opened {
+                break;
+            }
+        }
+        if !opened {
+            tracing::error!(
+                "opencode event stream on port {port} did not open; it said: {}",
+                stderr_text(&stderr)
+            );
+            return Err("`opencode serve` did not open its event stream in time".into());
         }
         let server = Arc::new(server);
         server.watch_exit(stderr);
         Ok(server)
+    }
+
+    fn still_starting(&mut self, stderr: &StdMutex<VecDeque<String>>) -> Result<(), String> {
+        let child = self.child.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let Ok(Some(status)) = child.try_wait() else {
+            return Ok(());
+        };
+        let said = stderr_text(stderr);
+        tracing::error!("opencode serve exited during startup ({status}): {said}");
+        Err(format!(
+            "`opencode serve` exited during startup ({status}): {said}"
+        ))
     }
 
     /// A request to the server's API, authenticated.
