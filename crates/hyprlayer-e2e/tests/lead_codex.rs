@@ -256,6 +256,7 @@ a push git would send to the upstream main is refused unless it names its destin
     started_forms(&mut j, &guard, &env, &repo, (&owned.1, branch.trim())).await;
     everyday_forms(&mut j, &guard, &env, &repo, &owned.1).await;
     mistaken_forms(&mut j, &guard, &env, &repo, (&owned.1, branch.trim())).await;
+    relative_forms(&mut j, &guard, &env, &repo, (&owned.1, &delegated.1)).await;
     unowned_git_forms(&mut j, &guard, &env, &repo, &owned.1).await;
 
     j.step("it commits in the worktree it took over, and manages the agent it inherited");
@@ -2095,6 +2096,89 @@ async fn mistaken_forms(
     j.guard(
         "the Lead still clears its scratch and its worktree, searches with find and xargs, reads git through env and xargs, builds and pushes its branch behind timeout, nice and nohup, and names commits and paths by expansion",
         passed,
+        Value::Object(verdicts),
+    );
+}
+
+async fn relative_forms(
+    j: &mut Journey,
+    guard: &str,
+    env: &[(String, String)],
+    repo: &Path,
+    (own, theirs): (&Path, &Path),
+) {
+    j.step("a claude Lead writes by relative paths from the checkout");
+    let guard = guard.replace(" --codex", "");
+    let slashed = |path: &Path| path.display().to_string().replace('\\', "/");
+    let own_dir = slashed(own);
+    let theirs = theirs.file_name().expect("a worktree's name");
+    let theirs = theirs.to_string_lossy();
+    let scratch = PathBuf::from(env_var(env, "HYPRLAYER_LEAD_SCRATCH"));
+    std::fs::create_dir_all(scratch.join("clone/.git")).expect("a clone in the scratch folder");
+    let new = "\"$HYPRLAYER_LEAD_SCRATCH/new\"";
+    let made = format!("mkdir -p {new} && cd {new}");
+    let made_own = format!("mkdir -p '{own_dir}/new' && cd '{own_dir}/new'");
+    let not_there = "deny: the folder isn't there yet, use the full path";
+    let elsewhere = "deny: in the checkout, use a full path of your own";
+    let mut verdicts = serde_json::Map::new();
+    let mut expected = true;
+    for (case, command, says) in [
+        ("chmod", format!("{made} && chmod +x x.sh"), not_there),
+        ("findDelete", format!("{made} && find . -delete"), not_there),
+        ("redirect", format!("{made} && echo x > a"), not_there),
+        ("nextLine", format!("{made}\ntouch a"), not_there),
+        ("subshell", format!("{made} && (touch a)"), not_there),
+        ("ownWorktree", format!("{made_own} && touch a"), not_there),
+        (
+            "fullPath",
+            format!("mkdir -p {new} && touch {new}/a"),
+            "allow",
+        ),
+        (
+            "intoAnothers",
+            format!("{made_own} && (cd '../../{theirs}' && touch a)"),
+            elsewhere,
+        ),
+        ("noCd", "touch a".into(), elsewhere),
+        ("back", format!("{made} && cd - && touch a"), elsewhere),
+        (
+            "unresolved",
+            "cd \"$NOT_SET/x\" && touch a".into(),
+            "deny: in an unknown folder, use a full path of your own",
+        ),
+        (
+            "fullPathRefusedToo",
+            "cd \"$HYPRLAYER_LEAD_SCRATCH/clone\" && rm -rf .git".into(),
+            "deny: in the clone",
+        ),
+    ] {
+        let answer = hook_answer(&guard, env, repo, "Bash", &command).await;
+        let reason = text(&answer, "/hookSpecificOutput/permissionDecisionReason");
+        let within = |folder: &str| reason.contains(&format!("{folder}`"));
+        let place = match () {
+            () if reason.contains("isn't there yet") => "the folder isn't there yet",
+            () if reason.contains("can't be sure") => "in an unknown folder",
+            () if within("clone") => "in the clone",
+            () if within(&repo.display().to_string()) => "in the checkout",
+            () => "no folder named",
+        };
+        let advice = match () {
+            () if reason.contains("&&") => ", join with `&&`",
+            () if reason.contains("use the full path") => ", use the full path",
+            () if reason.contains("use its full path") => ", use a full path of your own",
+            () => "",
+        };
+        let verdict = match reason.is_empty() {
+            true => "allow".to_string(),
+            false => format!("deny: {place}{advice}"),
+        };
+        expected &= verdict == says;
+        verdicts.insert(case.into(), verdict.into());
+    }
+    std::fs::remove_dir_all(&scratch).expect("remove the scratch folder");
+    j.guard(
+        "a refused relative write names the folder it was judged in, or a `cd` into a folder that isn't there yet, and advises a full path only when that would pass",
+        expected,
         Value::Object(verdicts),
     );
 }
