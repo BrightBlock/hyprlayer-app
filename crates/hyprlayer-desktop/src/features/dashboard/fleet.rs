@@ -153,6 +153,24 @@ pub use crate::features::session::tools::{naming, working_line};
 
 use crate::format::truthy;
 
+/// `pendingLine`: what the session waits on the user for.
+pub fn pending_line(entry: &SessionEntry, naming: Naming) -> String {
+    let view = &entry.view;
+    if view.pending_question.is_some() {
+        return "waiting on an answer".into();
+    }
+    let Some((tool, input)) = pending_tool(view) else {
+        return "waiting on a permission".into();
+    };
+    let summary = tools::summary(tool, input, naming);
+    let label = tools::display_name(tool, naming);
+    if summary.is_empty() {
+        format!("{label} permission")
+    } else {
+        format!("{label} · {summary}")
+    }
+}
+
 pub fn goal_ask(brief: &GoalBrief) -> Option<String> {
     goal_activity(Some(brief)).filter(|a| *a == Activity::NeedsYou)?;
     let words = match brief
@@ -190,24 +208,6 @@ fn pending_tool(view: &SessionView) -> Option<(&str, &str)> {
                 _ => None,
             })
         })
-}
-
-/// `pendingLine`: what the session waits on the user for.
-pub fn pending_line(entry: &SessionEntry, naming: Naming) -> String {
-    let view = &entry.view;
-    if view.pending_question.is_some() {
-        return "waiting on an answer".into();
-    }
-    let Some((tool, input)) = pending_tool(view) else {
-        return "waiting on a permission".into();
-    };
-    let summary = tools::summary(tool, input, naming);
-    let label = tools::display_name(tool, naming);
-    if summary.is_empty() {
-        format!("{label} permission")
-    } else {
-        format!("{label} · {summary}")
-    }
 }
 
 /// `selectFleetKeys` over the open entries, each with its registry row's goal brief. The first
