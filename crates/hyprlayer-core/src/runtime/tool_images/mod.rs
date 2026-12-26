@@ -119,6 +119,7 @@ pub(super) fn find(wanted: &Wanted) -> Found {
         Harness::Claude => in_logs(claude_logs(wanted), Log::Claude, &wanted.call),
         Harness::Codex => in_logs(codex_logs(wanted), Log::Codex, codex_item(&wanted.call).1),
         Harness::Opencode => in_opencode(wanted),
+        Harness::Antigravity => Found::default(),
     }
 }
 
