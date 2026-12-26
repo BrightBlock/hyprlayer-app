@@ -287,7 +287,9 @@ impl LeadSettings {
                     model: self.model.clone(),
                     effort: self.effort.clone(),
                 },
-                Harness::Codex | Harness::Opencode => LeadModelSettings::default(),
+                Harness::Codex | Harness::Opencode | Harness::Antigravity => {
+                    LeadModelSettings::default()
+                }
             })
     }
 
@@ -323,7 +325,7 @@ impl LeadSettings {
                     .effort
                     .or_else(|| providers.codex.default_effort.clone()),
             },
-            Harness::Claude | Harness::Opencode => own,
+            Harness::Claude | Harness::Opencode | Harness::Antigravity => own,
         }
     }
 
@@ -332,7 +334,7 @@ impl LeadSettings {
             .get(project_path)
             .copied()
             .or(self.harness)
-            .filter(|harness| *harness != Harness::Opencode)
+            .filter(|harness| matches!(harness, Harness::Claude | Harness::Codex))
             .unwrap_or_default()
     }
 
@@ -454,6 +456,7 @@ pub struct ProviderSettings {
     pub opencode: OpenCodeSettings,
     pub ollama: OllamaSettings,
     pub codex: CodexSettings,
+    pub antigravity: AntigravitySettings,
 }
 
 impl ProviderSettings {
@@ -467,6 +470,11 @@ impl ProviderSettings {
                 .as_deref()
                 .and_then(claude_model_flag),
             Harness::Codex => self.codex.default_model.clone().filter(|m| !m.is_empty()),
+            Harness::Antigravity => self
+                .antigravity
+                .default_model
+                .clone()
+                .filter(|m| !m.is_empty()),
             Harness::Opencode => None,
         }
     }
@@ -602,6 +610,26 @@ pub struct CodexSettings {
     pub commit_model: Option<String>,
     pub commit_effort: Option<String>,
     pub selected_models: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AntigravitySettings {
+    pub default_model: Option<String>,
+    pub default_effort: Option<String>,
+    pub commit_model: Option<String>,
+    pub commit_effort: Option<String>,
+    pub selected_models: Vec<String>,
+}
+
+impl AntigravitySettings {
+    pub fn preferred_model(&self) -> Option<String> {
+        self.default_model
+            .iter()
+            .chain(&self.selected_models)
+            .find(|model| !model.is_empty())
+            .cloned()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

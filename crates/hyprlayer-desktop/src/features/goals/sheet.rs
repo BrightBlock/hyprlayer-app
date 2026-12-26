@@ -32,7 +32,7 @@ pub enum Unit {
 
 impl Unit {
     pub fn of_harness(harness: Harness) -> Self {
-        if harness == Harness::Codex {
+        if matches!(harness, Harness::Codex | Harness::Antigravity) {
             Self::Tokens
         } else {
             Self::Usd
@@ -139,6 +139,11 @@ pub fn default_model(settings: Option<&AppSettings>, harness: Harness) -> Option
             .default_model
             .clone()
             .or_else(|| providers.codex.selected_models.first().cloned()),
+        Harness::Antigravity => providers
+            .antigravity
+            .default_model
+            .clone()
+            .or_else(|| providers.antigravity.selected_models.first().cloned()),
         Harness::Opencode => providers
             .opencode
             .default_model
@@ -156,6 +161,7 @@ pub fn model_choices(settings: Option<&AppSettings>, harness: Harness) -> Vec<St
     let configured: Vec<String> = match harness {
         Harness::Claude => providers.claude.visible_models.clone().unwrap_or_default(),
         Harness::Codex => providers.codex.selected_models.clone(),
+        Harness::Antigravity => providers.antigravity.selected_models.clone(),
         Harness::Opencode => providers
             .opencode
             .selected_models

@@ -142,6 +142,7 @@ pub fn default_effort(settings: Option<&AppSettings>, harness: Harness) -> Optio
     let effort = match harness {
         Harness::Claude => &providers.claude.default_effort,
         Harness::Codex => &providers.codex.default_effort,
+        Harness::Antigravity => &providers.antigravity.default_effort,
         Harness::Opencode => return None,
     };
     effort.clone().filter(|e| !e.is_empty())

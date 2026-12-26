@@ -248,5 +248,9 @@ pub fn harness_orphan_matches(cmdline: &str, harness: Harness, session_id: &str)
         }
         // Its per-profile server is reaped through `OPENCODE_PID_FILE`.
         Harness::Opencode => false,
+        Harness::Antigravity => {
+            tokens.any(|token| token.ends_with("agy") || token.ends_with("agy.exe"))
+                && cmdline.split_whitespace().any(|token| token == "acp")
+        }
     }
 }

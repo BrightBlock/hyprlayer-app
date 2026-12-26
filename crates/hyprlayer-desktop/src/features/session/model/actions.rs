@@ -577,5 +577,6 @@ async fn logins(client: &RpcClient, harness: Harness) -> Result<Logins, WireErro
             .filter(|e| e.remedy.is_none())
             .map(|e| e.provider)
             .collect(),
+        Harness::Antigravity => Logins::new(),
     })
 }
