@@ -137,6 +137,9 @@ pub enum CoreError {
     #[error("The codex Lead could not start safely: {detail}")]
     LeadCodexGuard { detail: String },
 
+    #[error("The codex Lead can't use your codex sign-in. {detail}")]
+    LeadCodexSignIn { detail: String },
+
     #[error("Another git command holds the index lock of {path}, so nothing was committed")]
     LeadCommitBusy { path: String },
 
@@ -784,6 +787,9 @@ impl CoreError {
             CoreError::LeadCodexGuard { .. } => Some(
                 "Use codex 0.174.0 or later with agent access on, or choose claude in Settings → Lead Engineer.".into(),
             ),
+            CoreError::LeadCodexSignIn { .. } => Some(
+                "A claude Lead works without it: choose claude in Settings → Lead Engineer.".into(),
+            ),
             CoreError::LeadCommitBusy { .. } => Some(
                 "Wait for that command to finish, then call commit_workstream again.".into(),
             ),
@@ -1045,6 +1051,7 @@ impl CoreError {
             CoreError::LeadDisabled => "lead_disabled",
             CoreError::LeadCommitBusy { .. } => "lead_commit_busy",
             CoreError::LeadCodexGuard { .. } => "lead_codex_guard",
+            CoreError::LeadCodexSignIn { .. } => "lead_codex_sign_in",
             CoreError::LeadScriptUnconfined { .. } => "lead_script_unconfined",
             CoreError::LeadNeedsGit { .. } => "lead_needs_git",
             CoreError::LeadNeedsBranch { .. } => "lead_needs_branch",

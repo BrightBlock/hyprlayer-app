@@ -14,6 +14,7 @@ use hyprlayer_e2e::agent_stub::{
     McpDriver, agent_env, env_var, lines, set_level, tool_failed, tool_text,
 };
 use hyprlayer_e2e::flows::onboard_and_import;
+use hyprlayer_e2e::symlinks::symlink;
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value};
 use hyprlayer_e2e::{codex_lead_stub, eventually, goal_stub, json, text};
 use hyprlayer_server::client::RpcClient;
@@ -387,6 +388,62 @@ a push git would send to the upstream main is refused unless it names its destin
         late.clone(),
     );
 
+    j.step(
+        "the stopped Lead's sign-in link leads to an old login, then a separate file sits there",
+    );
+    let signed_in = codex_home.join("auth.json");
+    let link = PathBuf::from(text(&relaunched, "/codexHome")).join("auth.json");
+    let old_login = sandbox.home.join("old-codex-auth.json");
+    std::fs::write(&old_login, "{}").expect("an old login");
+    stop(&mut j, &c, &codex).await;
+    std::fs::remove_file(&link).expect("unlink the sign-in");
+    symlink(&old_login, &link).expect("link the old login");
+    let before = turn_count(&c, &codex).await;
+    let relinked = message_lead(&mut j, &c, &project, "E2E_RELINK").await;
+    turns_done(&c, &codex, before + 1).await;
+    let follows = |link: &Path| std::fs::read_link(link).is_ok_and(|to| to == signed_in);
+    let repaired = follows(&link);
+    let made = |link: &Path| {
+        let written = std::fs::symlink_metadata(link).and_then(|meta| meta.modified());
+        (std::fs::read_link(link).ok(), written.ok())
+    };
+    let respelled = codex_home.join("..").join(".codex").join("auth.json");
+    let mut left_alone = Vec::new();
+    for spelling in [None, Some(&respelled)] {
+        stop(&mut j, &c, &codex).await;
+        if let Some(target) = spelling {
+            std::fs::remove_file(&link).expect("unlink the sign-in to respell it");
+            symlink(target, &link).expect("link the login by another spelling");
+        }
+        let (as_it_was, before) = (made(&link), turn_count(&c, &codex).await);
+        let sent = message_lead(&mut j, &c, &project, "E2E_GOOD_LINK").await;
+        turns_done(&c, &codex, before + 1).await;
+        left_alone.push(sent.as_ref() == Ok(&codex) && made(&link) == as_it_was);
+    }
+    stop(&mut j, &c, &codex).await;
+    std::fs::remove_file(&link).expect("unlink the sign-in again");
+    std::fs::write(&link, "separate").expect("a separate login");
+    let refused = message_lead(&mut j, &c, &project, "E2E_SEPARATE").await;
+    let kept = std::fs::read_to_string(&link).is_ok_and(|login| login == "separate");
+    std::fs::remove_file(&link).expect("move the separate login away");
+    let before = turn_count(&c, &codex).await;
+    let resent = message_lead(&mut j, &c, &project, "E2E_SEPARATE").await;
+    turns_done(&c, &codex, before + 1).await;
+    let sign_in = json!({
+        "relinked": relinked.as_ref() == Ok(&codex) && repaired,
+        "leftAlone": left_alone,
+        "separate": refused.as_ref().err(),
+        "separateKept": kept,
+        "resent": resent.as_ref() == Ok(&codex) && follows(&link),
+        "oldLoginKept": old_login.is_file(),
+    });
+    j.guard(
+        "a launch points a wrong link at the user's login, leaves a good one alone however it is spelled, refuses a separate login without touching it, and starts on the next message once that is gone",
+        sign_in
+            == json!({ "relinked": true, "leftAlone": [true, true], "separate": "lead_codex_sign_in", "separateKept": true, "resent": true, "oldLoginKept": true }),
+        sign_in.clone(),
+    );
+
     j.step("the Lead moves back to claude");
     set_harness(&mut j, &c, &project, Harness::Claude).await;
     let back = message_lead(&mut j, &c, &project, "E2E_BACK")
@@ -535,6 +592,18 @@ fn real_config_digest() -> u64 {
         (file.display().to_string(), std::fs::read(&file).ok()).hash(&mut hasher);
     }
     hasher.finish()
+}
+
+async fn stop(j: &mut Journey, c: &RpcClient, session_id: &str) {
+    j.call(
+        c,
+        Request::KillSession {
+            session_id: session_id.to_string(),
+        },
+    )
+    .await
+    .expect("stop the Lead");
+    stopped(c, session_id).await;
 }
 
 /// The session the message reached, or the refusal's code.

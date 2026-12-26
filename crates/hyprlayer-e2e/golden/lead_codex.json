@@ -506,6 +506,26 @@
       "guards": [
         {
           "evidence": {
+            "leftAlone": [
+              true,
+              true
+            ],
+            "oldLoginKept": true,
+            "relinked": true,
+            "resent": true,
+            "separate": "lead_codex_sign_in",
+            "separateKept": true
+          },
+          "guard": "a launch points a wrong link at the user's login, leaves a good one alone however it is spelled, refuses a separate login without touching it, and starts on the next message once that is gone",
+          "ok": true
+        }
+      ],
+      "step": "the stopped Lead's sign-in link leads to an old login, then a separate file sits there"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "background": true,
             "codexReply": true,
             "codexStopped": true,
