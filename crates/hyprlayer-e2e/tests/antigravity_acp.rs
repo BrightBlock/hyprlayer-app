@@ -198,7 +198,7 @@ async fn antigravity_acp() {
     let stream_thread_tokens = last_turn_done_tokens(&stream_events);
     let title_persisted = wait_for_title(&client, &ws, &id, "Streamed Agy Title").await;
     j.guard(
-        "stream turn emits Init base model, thinking, Read/Edit tools, context window, usage, and persists title",
+        "stream turn emits Init base model, thinking, Read/Edit tools, usage without context window, and persists title",
         init == Some(json!({
             "providerSessionId": "00000000-0000-4000-8000-000000000001",
             "model": "gemini-4-neon",
@@ -221,7 +221,7 @@ async fn antigravity_acp() {
                     }),
                 ]
             && tool_results_ok == 2
-            && context_window == Some(1_048_576)
+            && context_window.is_none()
             && first_usage == Some(json!({ "contextTokens": 1200, "threadTokens": 1200 }))
             && stream_reply.as_deref() == Some("Streamed reply.")
             && stream_thread_tokens == Some(1200)

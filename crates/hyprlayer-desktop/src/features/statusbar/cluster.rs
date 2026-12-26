@@ -1153,6 +1153,25 @@ impl SessionControls {
     }
 
     fn context_meter(&self, usage: ContextUse, cx: &mut Context<Self>) -> AnyElement {
+        if usage.window == 0 {
+            let t = tokens(cx);
+            let amount = crate::format::format_tokens(usage.tokens);
+            return tracked(
+                "status:ctx",
+                div()
+                    .id("status:ctx")
+                    .relative()
+                    .h(zpx(24.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(6.))
+                    .px(zpx(4.))
+                    .child(div().typed(Type::UiSm).text_color(t.ink_4).child("ctx"))
+                    .child(div().typed(Type::UiSm).text_color(t.ink_dim).child(amount)),
+            )
+            .into_any_element();
+        }
         let t = tokens(cx);
         let percent = usage.percent();
         let (fill, ..) = meter_colors(percent, t);

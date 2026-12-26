@@ -71,6 +71,24 @@
       "guards": [
         {
           "evidence": {
+            "context": {
+              "tokens": 1200,
+              "window": 0
+            },
+            "ctxPainted": true,
+            "openAfterClick": null,
+            "popoverPainted": false
+          },
+          "guard": "Context pill renders tokens-only with window 0 and clicking it opens no popover",
+          "ok": true
+        }
+      ],
+      "step": "Antigravity status bar shows context tokens without percent or popover"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "builtinsPresent": true,
             "copyPainted": true,
             "hasRewindCommand": false,

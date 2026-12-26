@@ -247,7 +247,7 @@ fn gpui_antigravity() {
         controls(d)["effort"] == json!({ "label": "Low", "active": "low" })
     });
 
-    shell.fill("composer:input", "hello antigravity");
+    shell.fill("composer:input", "E2E_STREAM");
     shell.click("composer:send");
     let (replied, d_started) = shell.wait(SETTLE, |d| {
         d["session"]["link"] == json!("attached")
@@ -256,7 +256,7 @@ fn gpui_antigravity() {
                     r["kind"] == "assistant"
                         && r["text"]
                             .as_str()
-                            .is_some_and(|t| t.contains("echo: hello antigravity"))
+                            .is_some_and(|t| t.contains("Streamed reply."))
                 })
             })
     });
@@ -279,6 +279,26 @@ fn gpui_antigravity() {
             "orchestratorEffortNull": controls(&d_orch)["effort"].is_null(),
             "carbonEffort": controls(&d_carbon)["effort"],
             "startedHarness": controls(&d_started)["harness"],
+        }),
+    );
+
+    j.step("Antigravity status bar shows context tokens without percent or popover");
+    let (ctx_ready, d_ctx) = shell.wait(SETTLE, |d| {
+        painted(d, "status:ctx") && controls(d)["context"] == json!({ "tokens": 1200, "window": 0 })
+    });
+    let ctx_clicked = shell.click("status:ctx");
+    shell.next_frames(2);
+    let d_ctx_after = shell.dump();
+    let ctx_no_popover =
+        controls(&d_ctx_after)["open"].is_null() && !painted(&d_ctx_after, "status:ctx:popover");
+    j.guard(
+        "Context pill renders tokens-only with window 0 and clicking it opens no popover",
+        ctx_ready && ctx_clicked && ctx_no_popover,
+        json!({
+            "ctxPainted": ctx_ready,
+            "context": controls(&d_ctx)["context"],
+            "openAfterClick": controls(&d_ctx_after)["open"],
+            "popoverPainted": painted(&d_ctx_after, "status:ctx:popover"),
         }),
     );
 

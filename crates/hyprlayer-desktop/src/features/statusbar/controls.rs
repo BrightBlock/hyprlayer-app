@@ -496,14 +496,23 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
     let controls = Controls {
         harness: Some(harness),
         interactive: !entry.is_some_and(session_ended) || failed_start,
-        context: entry.and_then(|e| {
-            let window = e.view.context_window.filter(|w| *w > 0)?;
-            Some(ContextUse {
-                tokens: e.view.context_tokens?,
-                window,
-                reported: None,
-            })
-        }),
+        context: match harness {
+            Harness::Antigravity => entry.and_then(|e| {
+                e.view.context_tokens.map(|tokens| ContextUse {
+                    tokens,
+                    window: 0,
+                    reported: None,
+                })
+            }),
+            _ => entry.and_then(|e| {
+                let window = e.view.context_window.filter(|w| *w > 0)?;
+                Some(ContextUse {
+                    tokens: e.view.context_tokens?,
+                    window,
+                    reported: None,
+                })
+            }),
+        },
         permission: (harness != Harness::Opencode).then_some(Permission {
             mode,
             planning: entry.is_some_and(|e| e.live && e.planning),
