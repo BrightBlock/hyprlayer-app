@@ -12,9 +12,10 @@ use hyprlayer_core::antigravity::guard::{
 use hyprlayer_core::lead::LEAD_SCRATCH_ENV;
 use hyprlayer_core::process::Exec;
 use hyprlayer_core::runtime::agent_control::truncate_last_reply;
+use hyprlayer_core::tool_actions::{Call, Naming, classify_terminal};
 use hyprlayer_models::{
-    AgentSignal, AgentTask, ClaudeWorktreeAnswer, ClaudeWorktreeEvent, LeadWriteScope,
-    PermissionDecision, PlanStep, TOOL_TARGET_CHARS,
+    ActionCount, AgentSignal, AgentTask, ClaudeWorktreeAnswer, ClaudeWorktreeEvent, Harness,
+    LeadWriteScope, PermissionDecision, PlanStep, TOOL_TARGET_CHARS,
 };
 use serde_json::Value;
 
@@ -58,6 +59,17 @@ impl HookEngine {
             "opencode" => Some(HookEngine::Opencode),
             _ => None,
         }
+    }
+}
+
+fn action(name: &str, input: Option<&Value>, harness: Option<Harness>) -> Option<ActionCount> {
+    let naming = Naming {
+        harness,
+        ..Default::default()
+    };
+    match classify_terminal(name, input.and_then(Value::as_object), naming) {
+        Call::Action(action) => Some(action),
+        Call::Hidden | Call::Ask => None,
     }
 }
 
@@ -379,6 +391,16 @@ fn trim(raw: &[u8], engine: HookEngine, event: Option<String>) -> Option<AgentSi
     let plan = (engine == HookEngine::Codex && event == "PostToolUse")
         .then(|| codex_plan(tool_name.as_deref(), payload))
         .flatten();
+    // WHY: a subagent's own calls name it, and the agent's summary counts only the agent's.
+    let own_call = event == "PreToolUse" && !payload.contains_key("agent_id");
+    let harness = match engine {
+        HookEngine::Codex => Harness::Codex,
+        _ => Harness::Claude,
+    };
+    let action = tool_name
+        .as_deref()
+        .filter(|_| own_call)
+        .and_then(|name| action(name, payload.get("tool_input"), Some(harness)));
     Some(AgentSignal {
         event,
         session_id: text("session_id"),
@@ -386,6 +408,7 @@ fn trim(raw: &[u8], engine: HookEngine, event: Option<String>) -> Option<AgentSi
         reason: text("reason").or_else(failure),
         tool_name,
         tool_target,
+        action,
         notification_type: text("notification_type"),
         last_assistant_message: text("last_assistant_message")
             .map(|m| truncate_last_reply(&m, HOOK_REPLY_BYTES)),
@@ -502,12 +525,16 @@ fn trim_antigravity(raw: &[u8], event: Option<String>) -> Option<AgentSignal> {
                 .map(|target| target.chars().take(TOOL_TARGET_CHARS).collect())
             });
             let written_paths = antigravity_written_paths(raw_name, args, cwd.as_deref());
+            let action = raw_name
+                .filter(|_| hook_event == "PreToolUse")
+                .and_then(|name| action(name, args, None));
             Some(AgentSignal {
                 event: hook_event,
                 session_id,
                 model,
                 tool_name,
                 tool_target,
+                action,
                 written_paths,
                 ..Default::default()
             })
@@ -609,6 +636,9 @@ fn trim_opencode(raw: &[u8]) -> Option<AgentSignal> {
             let cwd = text(&report, "cwd");
             Some(AgentSignal {
                 tool_target: opencode_tool_target(&input),
+                action: called
+                    .then(|| action(&name, Some(&input), Some(Harness::Opencode)))
+                    .flatten(),
                 plan: called.then(|| opencode_plan(&name, &input)).flatten(),
                 written_paths: match called {
                     true => Vec::new(),

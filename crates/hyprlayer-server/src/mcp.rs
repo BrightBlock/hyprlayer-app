@@ -751,6 +751,9 @@ fn listed_pty_agent(agent: &PtyAgent) -> Value {
     if let Some(status) = listed.get_mut("status").and_then(Value::as_object_mut) {
         status.remove("controllable");
     }
+    if let Some(agent) = listed.as_object_mut() {
+        agent.remove("actions");
+    }
     listed
 }
 
