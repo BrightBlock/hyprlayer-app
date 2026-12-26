@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use hyprlayer_core::models::{ExitOutcome, SessionOrigin};
 use hyprlayer_core::pipeline;
-use hyprlayer_core::store::{Db, NewSession};
+use hyprlayer_core::store::session_event_codec::encode_raw_event;
+use hyprlayer_core::store::{Db, FirstTurnRecord, NewSession, SessionStart};
 use hyprlayer_core::{Harness, LogCursor, SessionEvent, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{
@@ -24,6 +25,7 @@ const IO: Duration = Duration::from_secs(20);
 /// OpenCode refuses this provider before any process starts, so no binary is needed.
 const UNLAUNCHABLE_MODEL: &str = "github-copilot/gpt-5";
 const PROMPT: &str = "E2E_UNSENT_PROMPT";
+const HALF_FAILED_PROMPT: &str = "E2E_HALF_FAILED_PROMPT";
 const CLIENT_MESSAGE_ID: &str = "e2e-first-turn";
 const PICKED_MODEL: &str = "claude-e2e-picked";
 const PICKED_EFFORT: &str = "high";
@@ -817,6 +819,8 @@ async fn failed_start() {
     );
     let goal_start = seed_unlaunched_goal_start(&sandbox, &ws);
     j.alias(&goal_start, "$GOAL_START");
+    let half_failed = seed_start_without_its_exit(&sandbox, &ws);
+    j.alias(&half_failed, "$HALF_FAILED");
     let server = Server::start(&sandbox).await;
     let client = server.client();
     let goal_rows = session_ids(&mut j, &client, &ws).await;
@@ -869,6 +873,31 @@ async fn failed_start() {
         "the retried row is running again with no end time or failure summary",
         live["state"] == "running" && live["ended"] == false && live["summary"] == false,
         json!({ "state": live["state"], "ended": live["ended"], "summary": live["summary"] }),
+    );
+    drop(resumed);
+
+    j.step("the server stopped with the failed start's prompt stored but not its exit");
+    let failed = failure_record(&mut j, &client, &ws, &half_failed).await;
+    let rows = user_rows(&mut j, &client, &half_failed).await;
+    j.guard(
+        "the next server adds the missing exit and keeps the one prompt",
+        failed["state"] == "spawn_failed"
+            && failed["failed"] == true
+            && failed["exits"] == 1
+            && failed["ended"] == true
+            && rows == 1,
+        json!({ "record": failed, "user_rows": rows }),
+    );
+    let (_, _, _, mut resumed) = client
+        .resume_session_stream(half_failed.clone(), None, None, None, None)
+        .await
+        .expect("resume_session");
+    recv_until(&mut resumed, |e| matches!(e, SessionEvent::TurnDone { .. })).await;
+    let turns = claude_turns(&sandbox.root.join("harness.log"), &half_failed);
+    j.guard(
+        "its retry sends the prompt once",
+        turns == [HALF_FAILED_PROMPT],
+        json!({ "turns": turns.len() }),
     );
     drop(resumed);
 
@@ -1073,6 +1102,50 @@ fn seed_unlaunched_goal_start(sandbox: &Sandbox, ws: &str) -> String {
     .expect("insert the goal's start");
     db.set_session_lineage(&id, SessionOrigin::Goal, None)
         .expect("mark it a goal's start");
+    id
+}
+
+fn seed_start_without_its_exit(sandbox: &Sandbox, ws: &str) -> String {
+    let db = Db::open(&sandbox.app_data.join("hyprlayer.db")).expect("open the profile db");
+    let id = "e2e-start-without-its-exit".to_string();
+    let first_turn = FirstTurnRecord {
+        text: HALF_FAILED_PROMPT.into(),
+        prompt_name: None,
+        client_message_id: "e2e-half-failed-turn".into(),
+        attachments: Vec::new(),
+    };
+    db.insert_started_session(
+        NewSession {
+            id: id.clone(),
+            workstream_id: ws.to_string(),
+            stage: Stage::General,
+            harness: Harness::Claude,
+            cwd: sandbox.root.display().to_string(),
+            first_input: Some(HALF_FAILED_PROMPT.into()),
+        },
+        SessionStart {
+            model: None,
+            effort: None,
+            permission_mode: None,
+            first_turn: &first_turn,
+            origin: SessionOrigin::User,
+            parent_session_id: None,
+            lead: false,
+            takes_over: None,
+        },
+    )
+    .expect("insert the start");
+    let prompt = SessionEvent::UserMessage {
+        text: first_turn.text.clone(),
+        stage: Some(Stage::General.as_str().to_string()),
+        prompt_name: None,
+        client_message_id: Some(first_turn.client_message_id.clone()),
+        author: None,
+        attachments: Vec::new(),
+    };
+    let payload = encode_raw_event(&prompt).expect("encode the prompt");
+    db.append_session_event(&id, 0, prompt.kind(), &payload)
+        .expect("store the prompt");
     id
 }
 

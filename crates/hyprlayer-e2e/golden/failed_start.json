@@ -443,6 +443,33 @@
       "guards": [
         {
           "evidence": {
+            "record": {
+              "ended": true,
+              "exits": 1,
+              "failed": true,
+              "prompt": true,
+              "state": "spawn_failed",
+              "summary": true
+            },
+            "user_rows": 1
+          },
+          "guard": "the next server adds the missing exit and keeps the one prompt",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "turns": 1
+          },
+          "guard": "its retry sends the prompt once",
+          "ok": true
+        }
+      ],
+      "step": "the server stopped with the failed start's prompt stored but not its exit"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "exit": 0,
             "listening": false
           },

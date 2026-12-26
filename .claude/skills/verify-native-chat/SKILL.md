@@ -1,11 +1,11 @@
 ---
 name: verify-native-chat
-description: Model-check the native chat (composer) session protocol in TLA+ per provider (claude, codex app-server, OpenCode): messages reaching the harness exactly once, asks clearing, turns ending, interrupts, restart wakes, and a desktop converging on the event log. Use before merging a change to the desktop's session store in hyprlayer-desktop/src/features/session (store/: dispatch.rs's dispatch, apply_event; delivery.rs's hand_back, deliver_message, steer_message; restore.rs's attached, restore, resync; controls.rs's stop_session; sync.rs's pull_page, revised; mod.rs's unsent; sync.rs's route; model/; tab.rs's SessionTabs::close and SessionTab::build; kept.rs), and hyprlayer-client's session/transcript.rs, sync.rs (merge_entries); to claude/driver.rs (Inbox, send_user_turn, write_loop, read_and_wait) or claude/protocol.rs's control lines; codex/driver.rs or codex/protocol.rs's Translator (active_turn, requested_turn, steering, pending_approvals); opencode/driver.rs (Core's send/take/stop/resync, spawn_posts, read_back) or opencode/runtime.rs (spawn_sse, watch_exit); runtime/sessions/ service.rs (send, launch_driver, spawn_relay, list_turns), forwarder.rs, held.rs, delivery.rs, wake.rs; store/sessions.rs's settle_stale_sessions; WorkstreamService::archive; or forward_session; and whenever a message is lost or sent twice, an ask won't clear, a session stays working, or a restart wakes one it should not.
+description: Model-check the native chat (composer) session protocol in TLA+ per provider (claude, codex app-server, OpenCode): messages reaching the harness exactly once, asks clearing, turns ending, interrupts, restart wakes, and a desktop converging on the event log. Use before merging a change to the desktop's session store in hyprlayer-desktop/src/features/session (store/: dispatch.rs's dispatch, apply_event; delivery.rs's hand_back, deliver_message, steer_message; restore.rs's attached, restore, resync; controls.rs's stop_session; sync.rs's pull_page, revised; mod.rs's unsent; sync.rs's route; model/; tab.rs's SessionTabs::close and SessionTab::build; kept.rs), and hyprlayer-client's session/transcript.rs, sync.rs (merge_entries); to claude/driver.rs (Inbox, send_user_turn, write_loop, read_and_wait) or claude/protocol.rs's control lines; codex/driver.rs or codex/protocol.rs's Translator (active_turn, requested_turn, steering, pending_approvals); opencode/driver.rs (Core's send/take/stop/resync, spawn_posts, read_back) or opencode/runtime.rs (spawn_sse, watch_exit); runtime/sessions/ service.rs (send, launch_driver, spawn_relay, list_turns), forwarder.rs, held.rs, delivery.rs, wake.rs; store/sessions.rs's settle_stale_sessions, fail_unlaunched_sessions or append_failed_start; WorkstreamService::archive; or forward_session; and whenever a message is lost or sent twice, an ask won't clear, a session stays working, or a restart wakes one it should not.
 ---
 
 # Verify the native chat
 
-Six TLA+ models, each checked by TLC over every order of its steps, up to the
+Nine TLA+ models, each checked by TLC over every order of its steps, up to the
 bounds in its `.cfg`. The session turn protocol has one model per provider:
 claude's stream-json over stdin with lifecycle frames, codex's JSON-RPC with
 turn ids, and OpenCode 2's HTTP requests plus SSE events from one shared server
@@ -121,6 +121,17 @@ the same) and the same rule names, so each rule is checked per provider.
   person's Retry or send (`RestartSession`'s `retry_start`).
   `StartCrashes-main.cfg` (`Guarded = FALSE`) is the code before the guard, and
   breaks `StormBounded`.
+- `FailedStart.tla` covers a user's start that never runs: the client leaving
+  before the launch or the launch failing (`record_failed_start`'s prompt and
+  exit, two events through the actor), a harness launched whose `Init` is never
+  stored, the server stopping or crashing (its harness outliving it) between any
+  two of those steps or during its own startup, `reap_orphans`,
+  `fail_unlaunched_sessions`, `settle_stale_sessions` and the wakes a restart
+  queues, and a person's Retry (`SessionService::launch` with
+  `owes_first_turn`), which claude refuses once it has written that id's
+  conversation. `FailedStart-main.cfg`
+  (`Recovers = FALSE`) is the startup that skipped any row with an event, and
+  breaks `RetrySendsPrompt` and `FailureShown`.
 
 ## The rules
 
@@ -144,6 +155,11 @@ first eight; "the harness" is claude, codex or OpenCode.
 | `StartCrashes.StopShown` | Once launches stop, the failed-start card is in the log. | The session goes quiet with no word of why, and no Retry. |
 | `StartCrashes.MessageKept` | Until a harness takes it, the message waits in the queue. | The message you sent to a broken harness is gone once it is fixed. |
 | `StartCrashes.NoDoubleSend` | The harness takes the message at most once. | After the fix and a Retry, the message runs twice. |
+| `FailedStart.RetrySendsPrompt` | A Retry of a start that never came up gives the harness the prompt. | You press Retry and the agent starts with nothing to do: your prompt is on screen and it never read it. |
+| `FailedStart.FailureShown` | Once nothing is in flight, a start that never came up has its failed exit in the log. | A start the server dropped looks idle, with no card and no reason. |
+| `FailedStart.PromptOnce` | Wherever the server stopped, the log holds the prompt once, and an exit never without it. | The transcript shows your prompt twice, or a failure with no prompt. |
+| `FailedStart.TakenOnce` | No harness conversation is given the prompt twice. | The agent reads your prompt twice in one conversation and does the work again. |
+| `FailedStart.NeverAlone` | The server never relaunches by itself a start that never came up. | A restart starts an agent you never retried, in a new conversation. |
 | `RestartWake.WakeBounded` | A session cut off mid-turn is woken at most `MAX_RESTART_RESUMES` (3) times before it finishes a turn. | A crash loop: every restart wakes the session again. |
 | `RestartWake.NoWakeWhenArchived` | No restart wake starts a harness in an archived workstream. | An archived workstream's agent comes back and works in a worktree the user put away. |
 | `RestartWake.NoWakeWhenPersonStopped` | No restart wake starts a harness a person stopped (`sessions.person_stopped_at`). | An agent you stopped comes back after a server restart and carries on. |
@@ -213,7 +229,7 @@ With `AgentAnswer` (and PtyResume's background tasks) added at 9d36afc67ae2ea3f0
 a 32-core Linux host with `TLC_WORKERS=12`: `SessionTurns` 23 min, `OpenCodeTurns` 19 min.
 Distinct states in each model's passing run: `SessionTurns` 581.2 M,
 `CodexTurns` 4.62 M, `OpenCodeTurns` 523.4 M (`-stop` 4.95 M, `-death` 1,363),
-`SessionSync` 52.0 M (`-restart` 106.0 M), `RestartWake` 251, `PtyResume` 276.2 k (with `dying`; 367.4 k with #429's reopen, at b1e24dfde; 669.3 k with #511's `exited` and the archive's kill, at f3de2861d, where `-nowait` reaches 1.7 M; 647.8 k with #541's exited recheck, at 49f66af26, where `-nowait` reaches 1.66 M).
+`SessionSync` 52.0 M (`-restart` 106.0 M), `RestartWake` 251, `FailedStart` 344, `PtyResume` 276.2 k (with `dying`; 367.4 k with #429's reopen, at b1e24dfde; 669.3 k with #511's `exited` and the archive's kill, at f3de2861d, where `-nowait` reaches 1.7 M; 647.8 k with #541's exited recheck, at 49f66af26, where `-nowait` reaches 1.66 M).
 At ad230052d `CodexTurns`'s `-compact` and `-agentcompact` configs were added
 (5.09 M and 5.17 M distinct states, about 23 s each with 4 workers; the main
 config is unchanged at 4.62 M).
@@ -228,7 +244,7 @@ from `expected.txt`,** after `check.sh` finishes and as the host's one heavy job
 a pass of a large model it only reruns TLC on one worker and draws nothing. Give it the spec, its
 `.cfg`, and the view module beside it (`SessionTurns-view.ts`,
 `CodexTurns-view.ts`, `OpenCodeTurns-view.ts`, `RestartWake-view.ts`, `PtyResume-view.ts`,
-`SessionSync-view.ts`, `StartCrashes-view.ts`), which labels the states and steps
+`SessionSync-view.ts`, `StartCrashes-view.ts`, `FailedStart-view.ts`), which labels the states and steps
 in the user's words. Add a label there for any new action. It prints each broken
 rule as its shortest path in plain words. Use it for the report, not as the
 verdict: past the first break it bounds each run at 100,000 states and lists
@@ -649,6 +665,25 @@ When one of these is fixed in the code, change the model to match, run
     goes through `RestartSession`, which forgets them. The expected FAIL in
     `expected.txt` is that config.
 
+35. **Fixed (reproduced by `failed_start` on Linux): `FailedStart.RetrySendsPrompt`, `FailureShown`: a start stopped between its prompt and its failed exit was lost.**
+    `FailedStart-main.cfg` (`Recovers = FALSE`) breaks `FailureShown` in 5
+    steps and `RetrySendsPrompt` in 6: the app leaves before the launch, the
+    actor stores the prompt, the server stops, and `fail_unlaunched_sessions`
+    skipped the row because it had an event. It settled to idle, and Retry
+    started the harness without the prompt, since `owes_first_turn` wants a
+    failed exit. Startup now also takes a `Starting` row whose only event is
+    its prompt and adds the exit, and `append_failed_start` writes in one
+    transaction, so a stop during startup leaves the row for the next one.
+    claude stopped after it was given the prompt and before its `Init` was
+    stored leaves the same row, and is failed the same way. If it died with the
+    server, a Retry starts it with the prompt. If the server crashed, claude
+    lives on until the next server reaps it and writes its conversation, and a
+    Retry is refused ("Session ID ... is already in use", 2.1.358): not fixed,
+    and so on main, since both launch under the row's id. codex and OpenCode emit `Init` before they take a
+    prompt. A goal's or an agent's start in that state keeps its row and is
+    settled as before; only one with no events is discarded. A mode switch
+    before `Init` (`RestartSession`) is outside this model.
+
 ## The GPUI client's desktop side
 
 The GPUI client implements the models' desktop steps in
@@ -852,6 +887,21 @@ ask, or what reports the server's death.
 | `HarnessTakes` | the harness reads the message and echoes it |
 | `FixBinary` | a person fixes the binary or its sign-in (`set_binary_override`, a login) |
 | `PersonRetry` | Retry on the failed-start card (`retry_auth` → `restart`, store/controls.rs) or a send on a detached view whose last row is that card (`send_message`, store/delivery.rs) → `RestartSession` → `retry_start`, then `launch` |
+
+`FailedStart.tla`:
+
+| Model action | Code |
+|---|---|
+| `FailStart` | `fail_abandoned_launches` (server streams.rs) → `fail_unlaunched`, or `launch_and_converse`'s failure → `record_failed_start`, service.rs: two `ingress.send`s |
+| `Launch` | `launch_and_converse` → `launch_driver`, then `send_first_turn`, whose echo is the prompt event |
+| `HarnessUp` | the harness's `Init`, through the relay to the actor |
+| `Store` | `handle_event_inner`'s `apply_session_event`: one event and its row change in one transaction |
+| `Stop` | a crash, whose harness can live on, or `shutdown` then `release_profile`, which closes the db without waiting for the actors |
+| `Recover` | `reap_orphans`, `queue_orphan_wakes`, then `fail_unlaunched_sessions` → `append_failed_start`, store/sessions.rs, from `HyprlayerRuntime::open` |
+| `Settle` | `settle_stale_sessions`, right after it, queuing its wakes |
+| `Wake` | `check` (nothing for a row with `ended_at` or no `provider_session_id`) then `wake_one`, sessions/wake.rs |
+| `Retry` | `ResumeSession` → `SessionService::launch`: `unsent_first_turn` → `owes_first_turn` decides whether `converse` replays the prompt |
+| `RetryRefused` | the same launch, when claude already wrote a conversation under the row's id: it exits before `Init`, and the relay stores the exit |
 
 `SessionSync.tla`:
 

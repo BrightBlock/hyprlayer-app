@@ -1,5 +1,5 @@
 use rusqlite::types::ValueRef;
-use rusqlite::{OptionalExtension, Row, ToSql, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Row, ToSql, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 use super::lead_handoffs::{self, LeadHandoff};
@@ -66,8 +66,14 @@ pub struct NewSession {
     pub first_input: Option<String>,
 }
 
-/// id, stage, origin, first_turn and first_input of a start no harness ever ran.
-type UnlaunchedRow = (String, String, String, Option<String>, Option<String>);
+struct UnlaunchedRow {
+    id: String,
+    stage: String,
+    origin: SessionOrigin,
+    first_turn: Option<String>,
+    first_input: Option<String>,
+    prompt_stored: bool,
+}
 
 /// A start's first turn as it was composed, so a failure can record it and a retry resend it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -867,32 +873,48 @@ impl Db {
     pub fn fail_unlaunched_sessions(&self, reason: &str) -> Result<usize> {
         let unlaunched: Vec<UnlaunchedRow> = self.with(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, stage, origin, first_turn, first_input FROM sessions s WHERE state = ?1
-                     AND NOT EXISTS (SELECT 1 FROM session_events e WHERE e.session_id = s.id)",
+                "SELECT id, stage, origin, first_turn, first_input, kinds IS NOT NULL
+                   FROM (SELECT s.*, (SELECT group_concat(e.kind) FROM session_events e
+                                       WHERE e.session_id = s.id) AS kinds
+                           FROM sessions s WHERE s.state = ?1)
+                  WHERE kinds IS NULL OR (kinds = 'userMessage' AND origin NOT IN (?2, ?3))",
             )?;
-            let rows = stmt.query_map(params![SessionState::Starting.as_str()], |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                ))
-            })?;
+            let rows = stmt.query_map(
+                params![
+                    SessionState::Starting.as_str(),
+                    SessionOrigin::Goal.as_str(),
+                    SessionOrigin::Agent.as_str(),
+                ],
+                |row| {
+                    Ok(UnlaunchedRow {
+                        id: row.get(0)?,
+                        stage: row.get(1)?,
+                        origin: SessionOrigin::parse(&row.get::<_, String>(2)?),
+                        first_turn: row.get(3)?,
+                        first_input: row.get(4)?,
+                        prompt_stored: row.get(5)?,
+                    })
+                },
+            )?;
             rows.collect()
         })?;
-        for (id, stage, origin, first_turn, input) in &unlaunched {
+        for row in &unlaunched {
             // A goal's or an agent's start is discarded when it fails, as `start_detached` and goals do.
-            if SessionOrigin::parse(origin) != SessionOrigin::User {
-                self.delete_session(id)?;
+            if row.origin != SessionOrigin::User {
+                self.delete_session(&row.id)?;
+                continue;
+            }
+            if row.prompt_stored {
+                self.append_failed_start(&row.id, None, reason)?;
                 continue;
             }
             // Rows from before `first_turn` existed keep only the raw input.
-            let turn = first_turn
+            let turn = row
+                .first_turn
                 .as_deref()
                 .and_then(|json| serde_json::from_str::<FirstTurnRecord>(json).ok())
                 .or_else(|| {
-                    input.clone().map(|text| FirstTurnRecord {
+                    row.first_input.clone().map(|text| FirstTurnRecord {
                         text,
                         prompt_name: None,
                         client_message_id: uuid::Uuid::new_v4().to_string(),
@@ -901,13 +923,13 @@ impl Db {
                 });
             let prompt = turn.map(|turn| SessionEvent::UserMessage {
                 text: turn.text,
-                stage: Some(stage.clone()),
+                stage: Some(row.stage.clone()),
                 prompt_name: turn.prompt_name,
                 client_message_id: Some(turn.client_message_id),
                 author: None,
                 attachments: turn.attachments,
             });
-            self.append_failed_start(id, prompt, reason)?;
+            self.append_failed_start(&row.id, prompt, reason)?;
         }
         Ok(unlaunched.len())
     }
@@ -934,12 +956,22 @@ impl Db {
             .into_iter()
             .map(|e| (e, SessionRowMutation::default()))
             .chain([(exit, failed)]);
-        let first = self.next_session_seq(id)?;
-        for (offset, (event, mutation)) in rows.enumerate() {
-            let payload = encode_raw_event(&event)?;
-            self.apply_session_event(id, first + offset as i64, event.kind(), &payload, mutation)?;
-        }
-        Ok(())
+        self.with_core(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let first = next_seq(&tx, id)?;
+            for (offset, (event, mutation)) in rows.enumerate() {
+                let payload = encode_raw_event(&event)?;
+                apply_event(
+                    &tx,
+                    id,
+                    first + offset as i64,
+                    event.kind(),
+                    &payload,
+                    mutation,
+                )?;
+            }
+            Ok(tx.commit()?)
+        })
     }
 
     pub fn set_session_first_turn(&self, id: &str, turn: &FirstTurnRecord) -> Result<()> {
@@ -1030,14 +1062,7 @@ impl Db {
     }
 
     pub fn next_session_seq(&self, session_id: &str) -> Result<i64> {
-        self.with(|conn| {
-            let max: Option<i64> = conn.query_row(
-                "SELECT MAX(seq) FROM session_events WHERE session_id = ?1",
-                params![session_id],
-                |row| row.get(0),
-            )?;
-            Ok(max.map(|m| m + 1).unwrap_or(0))
-        })
+        self.with(|conn| next_seq(conn, session_id))
     }
 
     /// `(rev, reset_rev)`, or `(0, 0)` when the session has no row.
@@ -1568,59 +1593,76 @@ impl Db {
     ) -> Result<ApplySessionEventOutcome> {
         self.with_core(|conn| {
             let tx = conn.unchecked_transaction()?;
-
-            let existing: Option<(String, String, f64)> = tx
-                .query_row(
-                    "SELECT kind, payload, created_at FROM session_events
-                     WHERE session_id = ?1 AND seq = ?2",
-                    params![session_id, seq],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
-                .optional()?;
-
-            let outcome = match existing {
-                None => {
-                    let created_at = now_ms();
-                    tx.execute(
-                        "INSERT INTO session_events (session_id, seq, kind, payload, created_at)
-                         VALUES (?1,?2,?3,?4,?5)",
-                        params![session_id, seq, kind, raw_payload, created_at],
-                    )?;
-                    let rev = if REV_KINDS.contains(&kind) {
-                        tx.query_row(
-                            // A rewind boundary is also the rev every reader reloads from.
-                            "UPDATE sessions SET rev = rev + 1,
-                                    reset_rev = CASE WHEN ?2 = 'rewound' THEN rev + 1 ELSE reset_rev END
-                              WHERE id = ?1 RETURNING rev",
-                            params![session_id, kind],
-                            |row| row.get::<_, i64>(0),
-                        )
-                        .optional()?
-                        .map(|rev| rev as u64)
-                    } else {
-                        None
-                    };
-                    ApplySessionEventOutcome::Applied { rev, created_at }
-                }
-                Some((existing_kind, existing_payload, created_at)) => {
-                    if existing_kind == kind && existing_payload == raw_payload {
-                        ApplySessionEventOutcome::AlreadyApplied { created_at }
-                    } else {
-                        return Err(CoreError::SessionSequenceConflict {
-                            session_id: session_id.to_string(),
-                            seq,
-                        });
-                    }
-                }
-            };
-
-
-            apply_row_mutation(&tx, session_id, &mutation)?;
-
+            let outcome = apply_event(&tx, session_id, seq, kind, raw_payload, mutation)?;
             tx.commit()?;
             Ok(outcome)
         })
     }
+}
+
+fn next_seq(conn: &Connection, session_id: &str) -> rusqlite::Result<i64> {
+    let max: Option<i64> = conn.query_row(
+        "SELECT MAX(seq) FROM session_events WHERE session_id = ?1",
+        params![session_id],
+        |row| row.get(0),
+    )?;
+    Ok(max.map_or(0, |max| max + 1))
+}
+
+fn apply_event(
+    tx: &Transaction<'_>,
+    session_id: &str,
+    seq: i64,
+    kind: &str,
+    raw_payload: &str,
+    mutation: SessionRowMutation,
+) -> Result<ApplySessionEventOutcome> {
+    let existing: Option<(String, String, f64)> = tx
+        .query_row(
+            "SELECT kind, payload, created_at FROM session_events
+             WHERE session_id = ?1 AND seq = ?2",
+            params![session_id, seq],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+
+    let outcome = match existing {
+        None => {
+            let created_at = now_ms();
+            tx.execute(
+                "INSERT INTO session_events (session_id, seq, kind, payload, created_at)
+                 VALUES (?1,?2,?3,?4,?5)",
+                params![session_id, seq, kind, raw_payload, created_at],
+            )?;
+            let rev = if REV_KINDS.contains(&kind) {
+                tx.query_row(
+                    // WHY: a rewind boundary is also the rev every reader reloads from.
+                    "UPDATE sessions SET rev = rev + 1,
+                            reset_rev = CASE WHEN ?2 = 'rewound' THEN rev + 1 ELSE reset_rev END
+                      WHERE id = ?1 RETURNING rev",
+                    params![session_id, kind],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()?
+                .map(|rev| rev as u64)
+            } else {
+                None
+            };
+            ApplySessionEventOutcome::Applied { rev, created_at }
+        }
+        Some((existing_kind, existing_payload, created_at)) => {
+            if existing_kind == kind && existing_payload == raw_payload {
+                ApplySessionEventOutcome::AlreadyApplied { created_at }
+            } else {
+                return Err(CoreError::SessionSequenceConflict {
+                    session_id: session_id.to_string(),
+                    seq,
+                });
+            }
+        }
+    };
+    apply_row_mutation(tx, session_id, &mutation)?;
+    Ok(outcome)
 }
 
 #[derive(Debug, Clone, PartialEq)]

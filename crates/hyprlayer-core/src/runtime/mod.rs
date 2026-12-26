@@ -254,7 +254,9 @@ impl HyprlayerRuntime {
             }
         }
 
-        match db.fail_unlaunched_sessions("The server stopped before the agent started.") {
+        match db.fail_unlaunched_sessions(
+            "The server stopped before the agent reported that it had started.",
+        ) {
             Ok(0) => {}
             Ok(n) => tracing::info!("{n} session(s) a previous run never launched are now failed"),
             Err(e) => {

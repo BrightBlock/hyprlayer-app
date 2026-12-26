@@ -21,7 +21,6 @@ const WAKE_HEADER: &str = "[from hyprlayer]";
 const WAKE_PASS: &str = "session(s) the last server stopped";
 const WAKE_CAPPED: &str = "restart wakes never finished a turn";
 const WAKES_LEFT: &str = "wake(s) an earlier start never ran";
-const NO_CONVERSATION: &str = "never started a conversation to resume";
 const TASK: &str = "Watch the build";
 
 /// Logs each launch's argv and every stdin line under `stub-sessions/<session id>/`. A turn
@@ -389,14 +388,13 @@ async fn stale_session_rows() {
         starts == 3 && most <= 2,
         json!({ "threeStarted": starts == 3, "atMostTwo": most <= 2 }),
     );
-    let skipped = log
-        .lines()
-        .any(|line| line.contains(&unstarted) && line.contains(NO_CONVERSATION));
+    let states = session_states(&mut j, &client, &ws).await;
+    let state = state_of(&states, &unstarted);
     let launched_once = stub_lines(&stubs, &unstarted, "argv.log").len() == 1;
     j.guard(
-        "a session cut off before its harness started is not relaunched as a new conversation",
-        sent && skipped && launched_once,
-        json!({ "sent": sent, "skipLogged": skipped, "launchedOnce": launched_once }),
+        "a session cut off before its harness started is a failed start, not relaunched as a new conversation",
+        sent && state == "spawn_failed" && launched_once,
+        json!({ "sent": sent, "state": state, "launchedOnce": launched_once }),
     );
 
     j.step("shutdown");

@@ -1084,8 +1084,9 @@ fn kill_serve(sandbox: &Sandbox) -> Instant {
     let record = std::fs::read_to_string(sandbox.app_data.join("opencode-server.pid"))
         .expect("read the opencode serve pid");
     let pid = record.lines().next().unwrap_or_default();
+    let port = serve_port(sandbox);
     // WHY: on Windows the pid is the `.exe` shim's, so the tree goes too, the stub under sh included.
-    let killed = match cfg!(windows) {
+    let status = match cfg!(windows) {
         true => std::process::Command::new("taskkill")
             .args(["/T", "/F", "/PID", pid])
             .status(),
@@ -1093,9 +1094,28 @@ fn kill_serve(sandbox: &Sandbox) -> Instant {
             .args(["-9", pid])
             .status(),
     }
-    .is_ok_and(|s| s.success());
-    assert!(killed, "kill opencode serve {pid}");
-    Instant::now()
+    .expect("run the kill");
+    let killed_at = Instant::now();
+    // WHY: a shim exits by itself once its child is killed, and taskkill then fails on the missing pid.
+    assert!(
+        status.success() || cfg!(windows),
+        "kill opencode serve {pid}"
+    );
+    let gone_by = killed_at + Duration::from_secs(2);
+    while serve_listens(port) {
+        assert!(
+            Instant::now() < gone_by,
+            "opencode serve {pid} still listens on {port} after the kill ({status})"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    killed_at
+}
+
+fn serve_listens(port: u16) -> bool {
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    // WHY: Windows retries a refused loopback connect for about 2 s; a live listener answers at once.
+    std::net::TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_ok()
 }
 
 fn serve_port(sandbox: &Sandbox) -> u16 {

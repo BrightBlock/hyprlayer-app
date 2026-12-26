@@ -317,9 +317,9 @@
           "evidence": {
             "launchedOnce": true,
             "sent": true,
-            "skipLogged": true
+            "state": "spawn_failed"
           },
-          "guard": "a session cut off before its harness started is not relaunched as a new conversation",
+          "guard": "a session cut off before its harness started is a failed start, not relaunched as a new conversation",
           "ok": true
         }
       ],
