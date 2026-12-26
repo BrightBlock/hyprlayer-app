@@ -41,15 +41,15 @@ impl ContextMeter {
     pub(super) fn launched(&mut self, driver: Weak<dyn AgentDriver>) {
         self.release();
         self.driver = Some(driver);
-        self.last_call = None;
         self.misses = 0;
         self.before_rewind = None;
     }
 
+    // WHY: a relaunch's driver can arrive before the old process's exit, so the driver stays.
     fn release(&mut self) {
-        self.driver = None;
         self.in_flight = None;
         self.again = false;
+        self.last_call = None;
     }
 
     pub(super) fn heard(&mut self, event: &SessionEvent) {
