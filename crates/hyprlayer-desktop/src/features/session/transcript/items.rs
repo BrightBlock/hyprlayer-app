@@ -202,11 +202,12 @@ impl Transcript {
                 remedy,
                 stderr,
                 auth_prompt,
+                cut_off,
             } => {
                 let auth = auth_prompt.then(|| {
                     div().flex().justify_center().child(tracked_with(
                         || format!("auth:{id}"),
-                        self.auth_actions(id, cx),
+                        self.auth_actions(id, *cut_off, cx),
                     ))
                 });
                 self.exit(

@@ -2132,9 +2132,22 @@ fn gpui_session() {
     let (opened, _) = run.open(&s6);
     let flagged = run.settle(&s6, at_rest);
     let first = auth_cards(&mut run);
+    let settings_first = first.first().is_some_and(|id| {
+        let [settings, retry] = ["settings", "retry"].map(|button| {
+            (run.cx
+                .read(|cx| Tracker::find(cx, &format!("auth:{id}:{button}"))))
+            .map(|b| b.left())
+        });
+        settings
+            .zip(retry)
+            .is_some_and(|(settings, retry)| settings < retry)
+    });
     j.guard(
         "the flagged reply, and only it, carries the card with its Retry",
-        opened && first.len() == 1 && Some(&first[0]) == flagged_ids(&flagged.live).last(),
+        opened
+            && settings_first
+            && first.len() == 1
+            && Some(&first[0]) == flagged_ids(&flagged.live).last(),
         json!({ "cards": first.len(), "flagged": flagged_ids(&flagged.live).len() }),
     );
     compare(&mut j, "auth.flagged", &flagged);

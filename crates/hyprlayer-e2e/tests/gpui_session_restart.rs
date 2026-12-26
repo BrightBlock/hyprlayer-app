@@ -79,6 +79,13 @@ fn users(d: &Value) -> usize {
         .map_or(0, |kinds| kinds.iter().filter(|k| *k == "user").count())
 }
 
+fn auth_card(d: &Value) -> Option<String> {
+    d["painted"].as_array()?.iter().find_map(|p| {
+        let id = p.as_str()?.strip_prefix("auth:")?.strip_suffix(":retry")?;
+        Some(id.to_string())
+    })
+}
+
 fn at_rest(d: &Value, session: &str, shown: usize) -> bool {
     d["session"]["id"] == session && !busy(d) && users(d) == shown
 }
@@ -215,6 +222,56 @@ fn gpui_session_restart() {
         "its turn runs and ends with no sync notice",
         focused && answered && seen.iter().all(|c| c["busy"] == false && in_sync(c)),
         json!({ "composer": composer(&d), "seen": seen }),
+    );
+
+    j.step("a start the server's stop cuts off offers Retry first");
+    let cut = io
+        .handle()
+        .block_on(create_workstream(&mut j, &client, &project, "Cut off"));
+    let cut = text(&cut, "/item/id");
+    j.alias(&cut, "$WS_CUT");
+    goal_stub::control(&sandbox, "noinit", "");
+    let card = format!("workstreams:{cut}");
+    shell.wait(SETTLE, |d| painted(d, &card));
+    shell.click(&card);
+    shell.wait(SETTLE, |d| {
+        painted(d, "composer:input") && d["session"]["id"] != sid.as_str()
+    });
+    let focused = shell.click("composer:input");
+    shell.type_text("E2E_CUT_OFF");
+    shell.key("enter");
+    let recorded = (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        let rows = io.handle().block_on(client.list_sessions(cut.clone()));
+        rows.is_ok_and(|rows| rows.len() == 1)
+    });
+    let crashed = io.handle().block_on(server.crash());
+    let (lost, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == "lost");
+    goal_stub::clear(&sandbox, "noinit");
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    shell.wait(SETTLE, |d| {
+        painted(d, "recovery-retry") || d["connection"]["state"] == "connected"
+    });
+    if painted(&shell.dump(), "recovery-retry") {
+        shell.click("recovery-retry");
+    }
+    let (offered, d) = shell.wait(SETTLE, |d| auth_card(d).is_some());
+    let [retry, settings] = ["retry", "settings"].map(|button| {
+        let id = auth_card(&d).unwrap_or_default();
+        shell.bounds_of(&format!("auth:{id}:{button}"))
+    });
+    j.guard(
+        "the card under the failed start puts Retry ahead of the harness's settings",
+        focused
+            && recorded
+            && crashed
+            && lost
+            && offered
+            && retry
+                .zip(settings)
+                .is_some_and(|(retry, settings)| retry.left() < settings.left()),
+        json!({ "offered": offered }),
     );
 
     j.step("shutdown");
