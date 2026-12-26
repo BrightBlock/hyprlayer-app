@@ -341,16 +341,8 @@ impl Server {
         binaries
     }
 
-    fn compat_settings(&self, mut settings: AppSettings) -> AppSettings {
-        if !self.peer_supports_antigravity() {
-            settings.binary_overrides.remove(&BinaryKind::Antigravity);
-        }
-        settings
-    }
-
     fn compat_bootstrap(&self, mut result: BootstrapResult) -> BootstrapResult {
         result.binaries = self.compat_binaries(result.binaries);
-        result.settings = self.compat_settings(result.settings);
         result
     }
 
@@ -2302,7 +2294,7 @@ impl Dispatch for Server {
     }
 
     async fn get_app_settings(&self) -> Result<AppSettings, WireError> {
-        Ok(self.compat_settings(self.runtime.settings().get().await))
+        Ok(self.runtime.settings().get().await)
     }
 
     async fn set_app_settings(&self, mut settings: AppSettings) -> Result<AppSettings, WireError> {
@@ -2310,15 +2302,10 @@ impl Dispatch for Server {
         hyprlayer_core::storage_path::check_changed(&before, &settings, self.runtime.home_dir())
             .wire()?;
         if !self.peer_supports_antigravity() {
-            if let Some(path) = before.binary_overrides.get(&BinaryKind::Antigravity) {
-                settings
-                    .binary_overrides
-                    .insert(BinaryKind::Antigravity, path.clone());
-            }
             settings.providers.antigravity = before.providers.antigravity.clone();
         }
         self.runtime.settings().set(settings).await.wire()?;
-        Ok(self.compat_settings(self.runtime.settings().get().await))
+        Ok(self.runtime.settings().get().await)
     }
 
     async fn github_username(&self) -> Result<Option<String>, WireError> {
@@ -2374,7 +2361,7 @@ impl Dispatch for Server {
             })
             .await
             .wire()?;
-        Ok(self.compat_settings(updated))
+        Ok(updated)
     }
 
     async fn set_quit_confirm(&self, confirm: bool) -> Result<(), WireError> {

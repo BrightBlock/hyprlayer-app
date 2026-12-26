@@ -35,6 +35,8 @@ const labels: Record<string, string> = {
   AgentAnswer: "the agent that spawned it answers the ask",
   Interrupt: "someone presses stop",
   AgyRead: "agy reads a JSON-RPC request",
+  AgyRefuseAfterAnswer: "agy refuses a prompt written right after an ask answer as ask-open",
+  AgyRefuseCancelling: "agy refuses a prompt ahead of session/cancel as cancelling",
   AgyAsk: "agy asks for approval",
   AgyOtherTool: "another tool call finishes",
   AgyFinish: "agy finishes the turn",

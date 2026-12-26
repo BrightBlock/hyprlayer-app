@@ -41,6 +41,7 @@ pub struct SpawnConfig {
     pub env: Vec<(String, String)>,
     pub launch_dir: Option<PathBuf>,
     pub on_title: Option<TitleCallback>,
+    pub created_session_id: Option<Arc<StdMutex<Option<String>>>>,
 }
 
 pub struct AgyDriver {
@@ -102,7 +103,7 @@ impl AgyDriver {
         let stderr = child.take_stderr().expect("stderr piped");
 
         let (events_tx, _) = broadcast::channel(EVENT_CHANNEL_CAP);
-        let primary_rx = events_tx.subscribe();
+        let mut primary_rx = events_tx.subscribe();
         let (stdin_tx, stdin_rx) = mpsc::unbounded_channel::<String>();
         let stderr_ring = Arc::new(StdMutex::new(Vec::<String>::new()));
         let kill_flag = Arc::new(KillFlag::default());
@@ -148,6 +149,15 @@ impl AgyDriver {
             Ok(started) => started,
             Err(e) => {
                 driver.kill();
+                drop(driver);
+                let _ = tokio::time::timeout(Duration::from_secs(3), async {
+                    while let Ok(ev) = primary_rx.recv().await {
+                        if matches!(ev, SessionEvent::Exited { .. }) {
+                            break;
+                        }
+                    }
+                })
+                .await;
                 return Err(e);
             }
         };
@@ -223,6 +233,9 @@ impl AgyDriver {
                 detail: format!("{method} returned no sessionId"),
             })?;
 
+        if !resuming && let Some(slot) = &config.created_session_id {
+            *lock(slot) = Some(session_id.clone());
+        }
         lock(&self.state).session_id = session_id.clone();
 
         let mut active_model = current_config_value(&result, "model")
@@ -436,8 +449,7 @@ impl AgyDriver {
                 "modeId": next.acp_mode,
             },
         }))?;
-        let prev = (state.posture, state.requested_mode);
-        state.pending_mode_changes.insert(id, prev);
+        state.pending_mode_changes.insert(id, (next, mode));
         state.posture = next;
         state.requested_mode = mode;
         Ok(())
@@ -698,6 +710,7 @@ async fn read_and_wait(
                 route_incoming(
                     incoming,
                     &events,
+                    &kill_flag,
                     &pending,
                     &state,
                     &stdin_tx,
@@ -751,6 +764,7 @@ async fn read_and_wait(
 fn route_incoming(
     incoming: Incoming,
     events: &broadcast::Sender<SessionEvent>,
+    kill_flag: &KillFlag,
     pending: &PendingReplies,
     state: &Arc<StdMutex<Translator>>,
     stdin_tx: &mpsc::WeakUnboundedSender<String>,
@@ -761,8 +775,12 @@ fn route_incoming(
             let handled_as_prompt = {
                 let mut s = lock(state);
                 if s.is_active_prompt(id) {
-                    let stdin_open = stdin_tx.upgrade().is_some_and(|tx| !tx.is_closed());
-                    let out = s.on_prompt_response(id, result.clone(), stdin_open);
+                    let out = if kill_flag.outcome().is_some() {
+                        s.on_prompt_response_killed(id, result.clone())
+                    } else {
+                        let stdin_open = stdin_tx.upgrade().is_some_and(|tx| !tx.is_closed());
+                        s.on_prompt_response(id, result.clone(), stdin_open)
+                    };
                     write_lines(stdin_tx, out.replies);
                     send_events(events, out.events);
                     true

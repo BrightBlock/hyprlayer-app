@@ -2948,6 +2948,7 @@ impl SessionService<'_> {
                     env,
                     launch_dir,
                     on_title: Some(on_title),
+                    created_session_id: None,
                 })
                 .await?;
                 let driver: Arc<dyn AgentDriver> = Arc::new(driver);

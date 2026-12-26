@@ -821,9 +821,10 @@ fn auth_section(choices: [Stateful<Div>; 2], panel: Div, cx: &App) -> Div {
 /// `providers.default_harness` as `changes::commit::launch_opts` reads it: unset or unknown is
 /// Claude.
 fn default_harness(ctx: &Ctx, cx: &App) -> HarnessTab {
+    let antigravity_supported = ctx.connection.read(cx).antigravity_supported();
     match providers(ctx, cx).default_harness.as_deref() {
         Some("codex") => HarnessTab::Codex,
-        Some("antigravity") => HarnessTab::Antigravity,
+        Some("antigravity") if antigravity_supported => HarnessTab::Antigravity,
         Some("opencode") => HarnessTab::Opencode,
         Some("ollama") => HarnessTab::Ollama,
         _ => HarnessTab::Claude,
