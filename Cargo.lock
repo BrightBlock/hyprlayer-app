@@ -3365,6 +3365,7 @@ dependencies = [
  "hyprlayer-proto",
  "hyprlayer-server",
  "hyprlayer-ui",
+ "image",
  "libc",
  "log",
  "reqwest",

@@ -1299,6 +1299,18 @@ impl Db {
         })
     }
 
+    pub fn harness_sessions(&self, session_id: &str) -> Result<Vec<String>> {
+        self.with(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT json_extract(payload, '$.claudeSessionId') AS id FROM session_events
+                 WHERE session_id = ?1 AND kind = 'init' AND id IS NOT NULL
+                 GROUP BY id ORDER BY MAX(seq) DESC",
+            )?;
+            stmt.query_map(params![session_id], |row| row.get(0))?
+                .collect()
+        })
+    }
+
     pub fn nth_user_message_seq(&self, session_id: &str, n: usize) -> Result<Option<i64>> {
         if n == 0 {
             return Ok(None);

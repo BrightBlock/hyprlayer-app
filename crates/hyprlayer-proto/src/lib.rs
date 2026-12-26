@@ -71,6 +71,8 @@ pub const LEAD_RESTART: &str = "lead_restart";
 
 pub const SESSION_IMAGES: &str = "session_images";
 
+pub const TOOL_IMAGES: &str = "tool_images";
+
 pub const PROJECT_ICONS: &str = "project_icons";
 
 /// The hello features a peer announced.
@@ -94,6 +96,7 @@ pub struct Features {
     pub idle_shutdown: bool,
     pub lead_restart: bool,
     pub session_images: bool,
+    pub tool_images: bool,
     pub project_icons: bool,
 }
 
@@ -117,6 +120,7 @@ impl Features {
         idle_shutdown: true,
         lead_restart: true,
         session_images: true,
+        tool_images: true,
         project_icons: true,
     };
 
@@ -142,6 +146,7 @@ impl Features {
             idle_shutdown: has(IDLE_SHUTDOWN),
             lead_restart: has(LEAD_RESTART),
             session_images: has(SESSION_IMAGES),
+            tool_images: has(TOOL_IMAGES),
             project_icons: has(PROJECT_ICONS),
         }
     }
@@ -166,6 +171,7 @@ impl Features {
             (self.idle_shutdown, IDLE_SHUTDOWN),
             (self.lead_restart, LEAD_RESTART),
             (self.session_images, SESSION_IMAGES),
+            (self.tool_images, TOOL_IMAGES),
             (self.project_icons, PROJECT_ICONS),
         ]
         .into_iter()

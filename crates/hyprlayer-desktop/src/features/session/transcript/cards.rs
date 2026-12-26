@@ -16,6 +16,7 @@ use hyprlayer_ui::{fonts, markdown};
 use super::super::rows::{Ask, Body, Permission, Plan, Row, Status, Tool};
 use super::super::store::QueuedMessage;
 use super::super::subagents::Left;
+use super::image_cache::Picture;
 use super::widgets::{
     attachments, card_title, chevron, file_card, file_chip, gap, notice, q_card, rule, status_dot,
     step,
@@ -163,8 +164,8 @@ impl Transcript {
     }
 
     fn tool_images(&mut self, id: &str, tool: &Tool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let path = self.images.of_tool(tool)?;
-        self.image_cards(id, &[path], true, true, None, cx)
+        let picture = self.images.of_tool(tool)?;
+        self.image_cards(id, vec![picture], true, true, None, cx)
     }
 
     /// `ToolResultOutput`.
@@ -233,14 +234,14 @@ impl Transcript {
             }
             block = block.child(list);
         } else {
-            let images: Vec<String> = members
+            let images: Vec<Picture> = members
                 .iter()
                 .filter_map(|member| match &member.body {
                     Body::Tool(tool) => self.images.of_tool(tool),
                     _ => None,
                 })
                 .collect();
-            block = block.children(self.image_cards(id, &images, true, true, None, cx));
+            block = block.children(self.image_cards(id, images, true, true, None, cx));
         }
         block.into_any_element()
     }

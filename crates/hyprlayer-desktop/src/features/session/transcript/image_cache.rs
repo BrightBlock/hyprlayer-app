@@ -19,7 +19,7 @@ pub(in crate::features::session) const PREVIEW_MAX_H: f32 = 320.;
 
 static DECODES: DecodeBudget = DecodeBudget::new(2);
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(in crate::features::session) enum Tier {
     Thumb,
     Preview,
@@ -27,6 +27,8 @@ pub(in crate::features::session) enum Tier {
 }
 
 impl Tier {
+    pub(super) const ALL: [Self; 3] = [Self::Thumb, Self::Preview, Self::Full];
+
     fn key(self) -> &'static str {
         match self {
             Self::Thumb => "thumb",
@@ -36,10 +38,32 @@ impl Tier {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub(in crate::features::session) struct Picture {
+    pub path: Arc<str>,
+    pub read: Option<Arc<str>>,
+}
+
+impl Picture {
+    pub(in crate::features::session) fn file(path: &str) -> Self {
+        Self {
+            path: Arc::from(path),
+            read: None,
+        }
+    }
+
+    pub(super) fn seen_by(tool_use_id: &str, path: &str) -> Self {
+        Self {
+            path: Arc::from(path),
+            read: Some(Arc::from(tool_use_id)),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub(in crate::features::session) struct Key {
     pub session: Arc<str>,
-    pub path: Arc<str>,
+    pub picture: Picture,
     pub tier: Tier,
     pub scale: u32,
 }
@@ -57,7 +81,7 @@ pub(in crate::features::session) fn scale_key(scale: f32) -> u32 {
 pub(in crate::features::session) fn tray_key(owner: EntityId, path: &str, scale: u32) -> Key {
     Key {
         session: Arc::from(format!("composer:{owner}")),
-        path: Arc::from(path),
+        picture: Picture::file(path),
         tier: Tier::Thumb,
         scale: scale.max(100),
     }
@@ -89,6 +113,17 @@ impl Global for ImageCache {}
 
 fn image_bytes(image: &RenderImage) -> usize {
     image.as_bytes(0).map_or(0, <[u8]>::len)
+}
+
+fn center(image: &RenderImage) -> Option<String> {
+    let size = image.size(0);
+    let (w, h) = (
+        i32::from(size.width) as usize,
+        i32::from(size.height) as usize,
+    );
+    let at = (h / 2 * w + w / 2) * 4;
+    let pixel = image.as_bytes(0)?.get(at..at + 3)?;
+    Some(format!("{:02x}{:02x}{:02x}", pixel[2], pixel[1], pixel[0]))
 }
 
 pub(in crate::features::session) fn estimate(tier: Tier, scale: u32) -> usize {
@@ -290,17 +325,31 @@ impl ImageCache {
     pub(in crate::features::session) fn tiers(
         cx: &App,
         session: &str,
-        path: &str,
+        picture: &Picture,
     ) -> Vec<&'static str> {
         let mut tiers: Vec<&'static str> = cx
             .try_global::<Self>()
             .into_iter()
             .flat_map(|cache| cache.entries.keys())
-            .filter(|key| &*key.session == session && &*key.path == path)
+            .filter(|key| &*key.session == session && key.picture == *picture)
             .map(|key| key.tier.key())
             .collect();
         tiers.sort_unstable();
         tiers
+    }
+
+    pub(in crate::features::session) fn colors(
+        cx: &App,
+        session: &str,
+        picture: &Picture,
+    ) -> Value {
+        cx.try_global::<Self>()
+            .into_iter()
+            .flat_map(|cache| cache.entries.iter())
+            .filter(|(key, _)| &*key.session == session && key.picture == *picture)
+            .map(|(key, entry)| (key.tier.key().to_string(), json!(center(&entry.image))))
+            .collect::<serde_json::Map<_, _>>()
+            .into()
     }
 
     pub(in crate::features::session) fn dump(cx: &App) -> Value {
@@ -322,12 +371,6 @@ impl ImageCache {
 
 pub(in crate::features::session) struct Fetched {
     pub bytes: Vec<u8>,
-    pub width: u32,
-    pub height: u32,
-}
-
-pub(in crate::features::session) struct Decoded {
-    pub image: Arc<RenderImage>,
     pub width: u32,
     pub height: u32,
 }
@@ -367,9 +410,9 @@ pub(in crate::features::session) async fn read_source(path: &Path, max: u64) -> 
 }
 
 pub(in crate::features::session) async fn decode(
-    fetched: Fetched,
+    fetched: &Fetched,
     key: &Key,
-) -> Result<Decoded, ScaleError> {
+) -> Result<Arc<RenderImage>, ScaleError> {
     if !matches!(
         ImageFormat::sniff(&fetched.bytes),
         Some(ImageFormat::Png | ImageFormat::Jpeg)
@@ -389,11 +432,6 @@ pub(in crate::features::session) async fn decode(
         .await
         .ok_or(ScaleError::Undecodable)?;
     let mut pixels = image_scale::scale(&fetched.bytes, &head)?;
-    drop(fetched.bytes);
     pixels.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
-    Ok(Decoded {
-        image: Arc::new(RenderImage::new(vec![Frame::new(pixels)])),
-        width: fetched.width,
-        height: fetched.height,
-    })
+    Ok(Arc::new(RenderImage::new(vec![Frame::new(pixels)])))
 }

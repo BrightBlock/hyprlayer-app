@@ -15,6 +15,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use hyprlayer_ui::{fonts, markdown};
 
 use super::super::rows::{self, Body, Incoming, IncomingKind, IncomingLink, Row, User};
+use super::image_cache::Picture;
 use super::widgets::{
     attachments, boundary, chevron, notice, rule, show_goal_checks, step, step_static, strip_text,
 };
@@ -299,14 +300,13 @@ impl Transcript {
                     )),
             );
         }
-        let shown = super::images::deduped(
-            images
-                .into_iter()
-                .map(|a| a.path.clone())
-                .chain(super::images::in_text(&user.text)),
-        );
+        let shown = images
+            .into_iter()
+            .map(|a| Picture::file(&a.path))
+            .chain(super::images::in_text(&user.text))
+            .collect();
         let fit_within = self.images.bubble_fit();
-        let cards = self.image_cards(id, &shown, false, true, fit_within, cx);
+        let cards = self.image_cards(id, shown, false, true, fit_within, cx);
         let measure = cards
             .is_some()
             .then(|| self.images.row_measure(cx.weak_entity()));
@@ -820,8 +820,8 @@ impl Transcript {
         let t = tokens(cx);
         if !streaming {
             let body = self.md(id, text, cx);
-            let images = super::images::in_text(text);
-            return match self.image_cards(id, &images, false, false, None, cx) {
+            let images = super::images::in_text(text).collect();
+            return match self.image_cards(id, images, false, false, None, cx) {
                 Some(cards) => div()
                     .flex()
                     .flex_col()

@@ -1,5 +1,9 @@
+use std::io::Write as _;
+use std::path::PathBuf;
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{Shell, painted};
@@ -542,6 +546,460 @@ fn gpui_session_images() {
         "read_session_image answers unreferenced for a path absent from the session's log",
         refused,
         json!({ "refused": refused }),
+    );
+
+    shell.quit();
+    j.finish();
+}
+
+fn solid(color: [u8; 3]) -> Vec<u8> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(64, 48, image::Rgb(color))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("encode a solid png");
+    png.into_inner()
+}
+
+const RED: [u8; 3] = [200, 30, 30];
+const BLUE: [u8; 3] = [30, 60, 200];
+const GREEN: [u8; 3] = [20, 160, 60];
+const GOLD: [u8; 3] = [220, 170, 20];
+
+fn hex([r, g, b]: [u8; 3]) -> String {
+    format!("{r:02x}{g:02x}{b:02x}")
+}
+
+fn read_lines(id: &str, path: &str) -> String {
+    let call = json!({
+        "type": "assistant",
+        "message": { "role": "assistant", "content": [
+            { "type": "tool_use", "id": id, "name": "Read", "input": { "file_path": path } },
+        ] },
+        "session_id": "{sid}",
+    });
+    let result = json!({
+        "type": "user",
+        "message": { "role": "user", "content": [
+            { "type": "tool_result", "tool_use_id": id, "content": "", "is_error": false },
+        ] },
+        "session_id": "{sid}",
+    });
+    format!("{call}\n{result}\n")
+}
+
+struct ClaudeLog(PathBuf);
+
+impl ClaudeLog {
+    fn keep(&self, id: &str, png: &[u8]) {
+        let data = B64.encode(png);
+        let line = json!({
+            "parentUuid": "p", "isSidechain": false, "type": "user",
+            "message": { "role": "user", "content": [{
+                "tool_use_id": id, "type": "tool_result", "content": [{
+                    "type": "image",
+                    "source": { "type": "base64", "data": data, "media_type": "image/png" },
+                }],
+            }] },
+            "toolUseResult": { "type": "image", "file": { "base64": data, "type": "image/png" } },
+        });
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.0)
+            .expect("open the claude log");
+        writeln!(file, "{line}").expect("write the claude log");
+    }
+}
+
+fn thumbs_of(shell: &mut Shell, path: &str) -> Vec<String> {
+    let dump = shell.dump();
+    let mut found: Vec<(i64, i64, String)> = dump["painted"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|id| id.starts_with("image:") && id.contains(path) && id.ends_with("#thumb"))
+        .map(str::to_string)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .filter_map(|id| {
+            let at = shell.bounds_of(&id)?.origin;
+            Some((f32::from(at.y) as i64, f32::from(at.x) as i64, id))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().map(|(_, _, id)| id).collect()
+}
+
+fn entry<'a>(dump: &'a Value, path: &str, read: &str) -> &'a Value {
+    let all = dump["session"]["images"].as_array();
+    let of = |own: bool| {
+        all.into_iter().flatten().find(|i| {
+            i["path"] == path
+                && match own {
+                    true => i["read"] == read,
+                    false => i["read"].is_null(),
+                }
+        })
+    };
+    of(true).or_else(|| of(false)).unwrap_or(&Value::Null)
+}
+
+fn color<'a>(dump: &'a Value, path: &str, read: &str, tier: &str) -> &'a str {
+    entry(dump, path, read)["colors"][tier]
+        .as_str()
+        .unwrap_or("none")
+}
+
+fn open_thumb(shell: &mut Shell, thumb: &str, path: &str, read: &str) -> (String, String) {
+    shell.click(thumb);
+    let (_, d) = shell.wait(SETTLE, |d| {
+        painted(d, "image-lightbox")
+            && (color(d, path, read, "full") != "none"
+                || !entry(d, path, read)["fullFailure"].is_null())
+    });
+    let seen = (
+        color(&d, path, read, "thumb").to_string(),
+        color(&d, path, read, "full").to_string(),
+    );
+    shell.key("escape");
+    shell.wait(SETTLE, |d| !painted(d, "image-lightbox"));
+    seen
+}
+
+fn reply_line(id: &str, text: &str) -> String {
+    json!({
+        "type": "assistant",
+        "message": { "id": id, "role": "assistant", "content": [{ "type": "text", "text": text }] },
+        "session_id": "{sid}",
+    })
+    .to_string()
+        + "\n"
+}
+
+fn opened_files(dump: &Value) -> Vec<String> {
+    dump["effects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|e| e["op"] == "openPath")
+        .filter_map(|e| e["path"].as_str().map(str::to_string))
+        .collect()
+}
+
+fn opened_from_lightbox(shell: &mut Shell, thumb: &str) -> Option<PathBuf> {
+    let before = opened_files(&shell.dump()).len();
+    shell.click(thumb);
+    shell.wait(SETTLE, |d| painted(d, "image-lightbox-external"));
+    shell.click("image-lightbox-external");
+    let (_, d) = shell.wait(SETTLE, |d| opened_files(d).len() > before);
+    shell.key("escape");
+    shell.wait(SETTLE, |d| !painted(d, "image-lightbox"));
+    opened_files(&d).into_iter().nth(before).map(PathBuf::from)
+}
+
+fn drop_temp_copy(copy: &std::path::Path) {
+    let dir = copy.parent().expect("a temp copy sits in its own dir");
+    let base = dir.parent().and_then(|base| base.file_name());
+    assert_eq!(base, Some(std::ffi::OsStr::new("hyprlayer-images")));
+    std::fs::remove_file(copy).expect("remove the temp copy");
+    std::fs::remove_dir(dir).expect("remove the temp copy's dir");
+}
+
+fn turn(shell: &mut Shell, sandbox: &Sandbox, marker: &str, script: &str) {
+    goal_stub::control(sandbox, "script", script);
+    shell.click("composer:input");
+    shell.type_text(marker);
+    shell.key("enter");
+    shell.wait(SETTLE, |d| row_of(d, "user", marker).is_some());
+}
+
+#[test]
+fn gpui_session_images_kept() {
+    let io = Io::start();
+    let sandbox = Sandbox::new();
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    let mut j = Journey::new("gpui_session_images_kept", &sandbox);
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    let project = io
+        .handle()
+        .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+    let view = io
+        .handle()
+        .block_on(create_workstream(&mut j, &client, &project, "Shots"));
+    let ws = text(&view, "/item/id");
+    j.alias(&ws, "$WS");
+    let shots = sandbox.root.join("shots");
+    std::fs::create_dir_all(&shots).expect("create the shots dir");
+    j.alias(shots.display().to_string(), "$SHOTS");
+    let (session, _, stream, events) = io
+        .handle()
+        .block_on(client.start_stage_session_stream(
+            ws.clone(),
+            Stage::General,
+            "look at the shots".into(),
+            Vec::new(),
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                ..StreamStartOpts::default()
+            },
+        ))
+        .expect("start_stage_session");
+    j.alias(&session.id, "$SESSION");
+    io.handle()
+        .block_on(j.call(
+            &client,
+            Request::LaunchAndConverse {
+                session_id: session.id.clone(),
+            },
+        ))
+        .expect("launch_and_converse");
+    let provider = io.handle().block_on(async {
+        loop {
+            let rows = client.list_sessions(ws.clone()).await.expect("sessions");
+            match rows.into_iter().find_map(|row| row.provider_session_id) {
+                Some(id) => return id,
+                None => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+    });
+    let _ = io.handle().block_on(client.cancel_stream(stream));
+    drop(events);
+    let logs = sandbox.home.join(".claude").join("projects").join("e2e");
+    std::fs::create_dir_all(&logs).expect("create the claude logs dir");
+    let log = ClaudeLog(logs.join(format!("{provider}.jsonl")));
+
+    let mut shell = Shell::open(&io, &sandbox);
+    shell.resize(1400., 1800.);
+    let project_row = format!("projects:{project}");
+    shell.wait(SETTLE, |d| painted(d, &project_row));
+    shell.click(&project_row);
+    shell.open_session(&ws, &session.id, SETTLE);
+
+    j.step("an agent reads an image, overwrites the file with another one and reads it again: each card shows and opens its own picture");
+    let shot = shots.join("_t.png").display().to_string();
+    let write = |path: &str, color| std::fs::write(path, solid(color)).expect("write a shot");
+    write(&shot, RED);
+    log.keep("toolu_red", &solid(RED));
+    turn(
+        &mut shell,
+        &sandbox,
+        "E2E_READ_ONE",
+        &read_lines("toolu_red", &shot),
+    );
+    let (first, _) = shell.wait(SETTLE, |d| {
+        color(d, &shot, "toolu_red", "thumb") == hex(RED)
+    });
+    write(&shot, BLUE);
+    log.keep("toolu_blue", &solid(BLUE));
+    turn(
+        &mut shell,
+        &sandbox,
+        "E2E_READ_TWO",
+        &read_lines("toolu_blue", &shot),
+    );
+    shell.wait(SETTLE, |d| {
+        color(d, &shot, "toolu_blue", "thumb") == hex(BLUE)
+    });
+    let thumbs = thumbs_of(&mut shell, &shot);
+    let reads = ["toolu_red", "toolu_blue"];
+    let seen: Vec<(String, String)> = thumbs
+        .iter()
+        .zip(reads)
+        .map(|(thumb, read)| open_thumb(&mut shell, thumb, &shot, read))
+        .collect();
+    let own = |color| (hex(color), hex(color));
+    j.guard(
+        "the first card is red and opens red, the second is blue and opens blue",
+        first && seen == [own(RED), own(BLUE)],
+        json!({ "first": first, "seen": seen }),
+    );
+
+    j.step("two reads of one path in one step show two pictures");
+    let pair = shots.join("pair.png").display().to_string();
+    write(&pair, GOLD);
+    log.keep("toolu_green", &solid(GREEN));
+    log.keep("toolu_gold", &solid(GOLD));
+    let both = read_lines("toolu_green", &pair) + &read_lines("toolu_gold", &pair);
+    turn(&mut shell, &sandbox, "E2E_READ_PAIR", &both);
+    shell.wait(SETTLE, |d| {
+        color(d, &pair, "toolu_green", "thumb") == hex(GREEN)
+            && color(d, &pair, "toolu_gold", "thumb") == hex(GOLD)
+    });
+    let pair_thumbs = thumbs_of(&mut shell, &pair);
+    let pair_reads = ["toolu_green", "toolu_gold"];
+    let pair_seen: Vec<(String, String)> = pair_thumbs
+        .iter()
+        .zip(pair_reads)
+        .map(|(thumb, read)| open_thumb(&mut shell, thumb, &pair, read))
+        .collect();
+    j.guard(
+        "the group shows a green and a gold thumbnail, and each opens its own picture",
+        pair_seen == [own(GREEN), own(GOLD)],
+        json!({ "seen": pair_seen }),
+    );
+
+    j.step("Open externally opens the file while it still holds the picture shown, and a copy of the picture once it does not");
+    let current = opened_from_lightbox(&mut shell, &thumbs[1]);
+    let earlier = opened_from_lightbox(&mut shell, &thumbs[0]);
+    let copy = earlier.filter(|path| path.display().to_string() != shot);
+    let holds_red =
+        (copy.as_ref()).is_some_and(|copy| std::fs::read(copy).ok() == Some(solid(RED)));
+    if let Some(copy) = &copy {
+        drop_temp_copy(copy);
+    }
+    let real = current.is_some_and(|path| path.display().to_string() == shot);
+    j.guard(
+        "the blue picture opens the file itself, and the red one opens a copy that holds red",
+        real && holds_red,
+        json!({ "file": real, "copy": holds_red }),
+    );
+
+    j.step("the cards keep their pictures after the file is deleted, and after the app restarts");
+    std::fs::remove_file(&shot).expect("delete the shot");
+    let see_both = |shell: &mut Shell| -> Vec<(String, String)> {
+        shell.wait(SETTLE, |d| {
+            color(d, &shot, "toolu_red", "thumb") == hex(RED)
+                && color(d, &shot, "toolu_blue", "thumb") == hex(BLUE)
+        });
+        thumbs_of(shell, &shot)
+            .iter()
+            .zip(reads)
+            .map(|(thumb, read)| open_thumb(shell, thumb, &shot, read))
+            .collect()
+    };
+    let deleted = see_both(&mut shell);
+    let mut shell = shell.reopen(&io, &sandbox);
+    shell.resize(1400., 1800.);
+    shell.wait(SETTLE, |d| painted(d, &project_row));
+    shell.click(&project_row);
+    shell.open_session(&ws, &session.id, SETTLE);
+    let restarted = see_both(&mut shell);
+    j.guard(
+        "red opens red and blue opens blue with no file, before and after the restart",
+        deleted == [own(RED), own(BLUE)] && restarted == [own(RED), own(BLUE)],
+        json!({ "deleted": deleted, "restarted": restarted }),
+    );
+
+    j.step("a read whose picture was not kept shows the file: once the file changes, opening it brings the thumbnail along");
+    let lost = shots.join("lost.png").display().to_string();
+    write(&lost, RED);
+    turn(
+        &mut shell,
+        &sandbox,
+        "E2E_READ_LOST",
+        &read_lines("toolu_lost", &lost),
+    );
+    let (lost_shown, _) = shell.wait(SETTLE, |d| {
+        color(d, &lost, "toolu_lost", "thumb") == hex(RED)
+    });
+    write(&lost, BLUE);
+    let lost_thumbs = thumbs_of(&mut shell, &lost);
+    let lost_seen: Vec<(String, String)> = lost_thumbs
+        .iter()
+        .map(|thumb| open_thumb(&mut shell, thumb, &lost, "toolu_lost"))
+        .collect();
+    j.guard(
+        "the thumbnail loads red, and after the overwrite both it and the opened view are blue",
+        lost_shown && lost_seen == [own(BLUE)],
+        json!({ "loaded": lost_shown, "seen": lost_seen }),
+    );
+
+    j.step("a repeated tool id shows its picture while every copy agrees, and the file when they differ");
+    let twin = shots.join("twin.png").display().to_string();
+    write(&twin, BLUE);
+    log.keep("toolu_copied", &solid(GREEN));
+    log.keep("toolu_copied", &solid(GREEN));
+    log.keep("toolu_reused", &solid(GREEN));
+    log.keep("toolu_reused", &solid(GOLD));
+    let twins = read_lines("toolu_copied", &twin) + &read_lines("toolu_reused", &twin);
+    turn(&mut shell, &sandbox, "E2E_READ_TWIN", &twins);
+    let (agreed, _) = shell.wait(SETTLE, |d| {
+        color(d, &twin, "toolu_copied", "thumb") == hex(GREEN)
+            && color(d, &twin, "toolu_reused", "thumb") == hex(BLUE)
+    });
+    j.guard(
+        "the agreeing copies show green, and the reused id shows the file, never another call's picture",
+        agreed,
+        json!({ "agreed": agreed }),
+    );
+
+    j.step("a picture named in a reply follows its file when it is opened, and when a later reply names it again");
+    let named = shots.join("named.png").display().to_string();
+    write(&named, GREEN);
+    let says = |n: u8| {
+        reply_line(
+            &format!("msg_named_{n}"),
+            &format!("Take {n}: ![shot]({named})"),
+        )
+    };
+    turn(&mut shell, &sandbox, "E2E_NAMED_ONE", &says(1));
+    let (named_shown, d) = shell.wait(SETTLE, |d| {
+        color(d, &named, "", "preview") == hex(GREEN) && reply_row(d, "Take 1").is_some()
+    });
+    let row = reply_row(&d, "Take 1").unwrap_or_default();
+    let preview = format!("image:{row}:{named}#preview");
+    write(&named, GOLD);
+    shell.wait(SETTLE, |d| painted(d, &preview));
+    shell.click(&preview);
+    let (followed, _) = shell.wait(SETTLE, |d| {
+        color(d, &named, "", "full") == hex(GOLD) && color(d, &named, "", "preview") == hex(GOLD)
+    });
+    shell.key("escape");
+    shell.wait(SETTLE, |d| !painted(d, "image-lightbox"));
+    write(&named, RED);
+    turn(&mut shell, &sandbox, "E2E_NAMED_TWO", &says(2));
+    let (renamed, _) = shell.wait(SETTLE, |d| {
+        reply_row(d, "Take 2").is_some() && color(d, &named, "", "preview") == hex(RED)
+    });
+    goal_stub::clear(&sandbox, "script");
+    j.guard(
+        "the green preview and its opened view both turn gold on open, and the next reply that names it shows the file as it is then",
+        named_shown && followed && renamed,
+        json!({ "shown": named_shown, "followed": followed, "renamed": renamed }),
+    );
+
+    j.step("the server gives a picture only for a read this session made");
+    let unknown = io.handle().block_on(client.read_tool_image(
+        session.id.clone(),
+        "toolu_other".into(),
+        None,
+    ));
+    let refused = matches!(unknown, Ok(SessionImage::Unreferenced));
+    let absent =
+        io.handle()
+            .block_on(client.read_tool_image(session.id.clone(), "toolu_lost".into(), None));
+    let missing = matches!(absent, Ok(SessionImage::Missing));
+    j.guard(
+        "an unknown tool call is unreferenced, and a read with no kept picture is missing",
+        refused && missing,
+        json!({ "refused": refused, "missing": missing }),
+    );
+
+    j.step(
+        "against a server from before kept pictures, a thumbnail and its opened view still agree",
+    );
+    write(&shot, GREEN);
+    shell.link().hide_features(&["tool_images"]);
+    let mut shell = shell.reopen(&io, &sandbox);
+    shell.resize(1400., 1800.);
+    shell.wait(SETTLE, |d| painted(d, &project_row));
+    shell.click(&project_row);
+    shell.open_session(&ws, &session.id, SETTLE);
+    let (old_loaded, _) = shell.wait(SETTLE, |d| {
+        color(d, &shot, "toolu_red", "thumb") == hex(GREEN)
+    });
+    write(&shot, GOLD);
+    let old_seen: Vec<(String, String)> = thumbs_of(&mut shell, &shot)
+        .iter()
+        .map(|thumb| open_thumb(&mut shell, thumb, &shot, "toolu_red"))
+        .collect();
+    j.guard(
+        "both cards show the file, and after it changes each thumbnail and opened view show it as it is now",
+        old_loaded && old_seen == [own(GOLD), own(GOLD)],
+        json!({ "loaded": old_loaded, "seen": old_seen }),
     );
 
     shell.quit();

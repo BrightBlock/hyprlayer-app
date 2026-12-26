@@ -350,6 +350,7 @@ hyprlayer_proto::commands! {
     SaveAttachment: save_attachment(workstream_id: String, file_name: String, data: String) -> String;
     ReadAttachment: read_attachment(path: String) -> String;
     ReadSessionImage: read_session_image(session_id: String, path: String, fit: Option<ImageFit>) -> SessionImage;
+    ReadToolImage: read_tool_image(session_id: String, tool_use_id: String, fit: Option<ImageFit>) -> SessionImage;
 
     SetBinaryOverride: set_binary_override(kind: BinaryKind, path: Option<String>) -> Vec<BinaryStatus>;
     RedetectBinaries: redetect_binaries() -> Vec<BinaryStatus>;
@@ -497,6 +498,7 @@ impl Request {
             self,
             Request::ReadAttachment { .. }
                 | Request::ReadSessionImage { .. }
+                | Request::ReadToolImage { .. }
                 | Request::ListSessionTurns { .. }
                 | Request::GetSessionLog { .. }
                 | Request::GetDoc { .. }

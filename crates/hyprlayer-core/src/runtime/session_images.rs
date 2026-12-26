@@ -1,6 +1,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use hyprlayer_models::ClientRef;
 use serde_json::Value;
@@ -12,10 +13,16 @@ use super::HyprlayerRuntime;
 use super::image_format::ImageFormat;
 use super::image_paths;
 use super::image_scale::{self, DecodeBudget, ImageFit, ImageHold, ScaleError};
+use super::lead_dirs;
+use super::tool_images::{self, Homes, Kept, Wanted};
 
 pub(super) static SCALES: DecodeBudget = DecodeBudget::new(2);
 
 pub const MAX_SESSION_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
+
+const MAX_KEPT_BYTES: u64 = 4 * MAX_SESSION_IMAGE_BYTES;
+const LATE_TRIES: usize = 8;
+const LATE_WAIT: Duration = Duration::from_millis(250);
 
 const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 
@@ -237,18 +244,30 @@ fn open_image(path: &Path, store: Option<&Path>) -> Opened {
     }
 }
 
-async fn read_held(file: File, len: u64) -> Result<(File, Vec<u8>)> {
-    blocking(move || {
-        let mut file = file;
-        file.rewind().map_err(CoreError::Io)?;
-        let mut bytes = Vec::with_capacity(len as usize);
-        (&mut file)
-            .take(len)
-            .read_to_end(&mut bytes)
-            .map_err(CoreError::Io)?;
-        Ok((file, bytes))
-    })
-    .await
+enum Source {
+    File(File, u64),
+    Kept(Kept),
+}
+
+impl Source {
+    async fn read(self) -> Result<(Self, Vec<u8>)> {
+        blocking(move || match self {
+            Self::File(mut file, len) => {
+                file.rewind().map_err(CoreError::Io)?;
+                let mut bytes = Vec::with_capacity(len as usize);
+                (&mut file)
+                    .take(len)
+                    .read_to_end(&mut bytes)
+                    .map_err(CoreError::Io)?;
+                Ok((Self::File(file, len), bytes))
+            }
+            Self::Kept(kept) => match kept.read() {
+                Some(bytes) => Ok((Self::Kept(kept), bytes)),
+                None => Err(CoreError::Io(std::io::ErrorKind::NotFound.into())),
+            },
+        })
+        .await
+    }
 }
 
 const PERCENT_ESCAPE: &str = "%";
@@ -339,14 +358,128 @@ impl SessionImageService<'_> {
         let Some(hold) = SCALES.hold(len).await else {
             return Ok(SessionImageLookup::TooLarge { bytes: len });
         };
-        let (file, bytes) = read_held(file, len).await?;
-        let Some(format) = ImageFormat::sniff(&bytes) else {
-            return Ok(SessionImageLookup::Unsupported);
-        };
-        match fit {
-            Some(fit) => sized(format, file, bytes, hold, fit).await,
-            None => Ok(original(format, bytes, hold)),
+        let (source, bytes) = Source::File(file, len).read().await?;
+        fitted(source, bytes, hold, fit).await
+    }
+
+    pub async fn read_tool(
+        &self,
+        session_id: String,
+        tool_use_id: String,
+        fit: Option<ImageFit>,
+    ) -> Result<SessionImageLookup> {
+        if self.runtime.coordinator.is_stopped() {
+            return Err(CoreError::RuntimeStopped);
         }
+        let Some(wanted) = self.wanted(session_id, tool_use_id).await? else {
+            return Ok(SessionImageLookup::Unreferenced);
+        };
+        let Some(kept) = kept_of(wanted).await? else {
+            return Ok(SessionImageLookup::Missing);
+        };
+        let cost = kept.cost();
+        let hold = match cost <= MAX_KEPT_BYTES {
+            true => SCALES.hold(cost).await,
+            false => None,
+        };
+        let Some(hold) = hold else {
+            return Ok(SessionImageLookup::TooLarge { bytes: 0 });
+        };
+        let Ok((source, bytes)) = Source::Kept(kept).read().await else {
+            return Ok(SessionImageLookup::Missing);
+        };
+        let len = bytes.len() as u64;
+        match len <= MAX_SESSION_IMAGE_BYTES {
+            true => fitted(source, bytes, hold.hold_source(len), fit).await,
+            false => Ok(SessionImageLookup::TooLarge { bytes: len }),
+        }
+    }
+
+    async fn wanted(&self, session_id: String, call: String) -> Result<Option<Wanted>> {
+        let db = self.runtime.db.clone();
+        let paths = &self.runtime.paths;
+        let homes = Homes {
+            claude: paths.claude_config_dir.clone(),
+            codex: vec![
+                lead_dirs::codex_home(&paths.app_data_dir, &session_id),
+                paths.codex_home.clone(),
+            ],
+            opencode_db: paths.app_data_dir.join("opencode/opencode/opencode.db"),
+        };
+        blocking(move || {
+            let session =
+                db.get_session(&session_id)?
+                    .ok_or_else(|| CoreError::SessionNotFound {
+                        session_id: session_id.clone(),
+                    })?;
+            if !tool_images::is_call_id(&call) {
+                return Ok(None);
+            }
+            let Some(read) = read_call_in_log(&db, &session_id, &call)? else {
+                return Ok(None);
+            };
+            let mut harness_sessions = db.harness_sessions(&session_id)?;
+            harness_sessions
+                .extend((session.provider_session_id).filter(|id| !harness_sessions.contains(id)));
+            harness_sessions.retain(|id| tool_images::is_id(id));
+            Ok(Some(Wanted {
+                call,
+                read,
+                harness: session.harness,
+                harness_sessions,
+                cwd: session.cwd,
+                homes,
+            }))
+        })
+        .await
+    }
+}
+
+fn read_call_in_log(
+    db: &crate::store::Db,
+    session_id: &str,
+    call: &str,
+) -> Result<Option<tool_images::ReadCall>> {
+    let mut after = i64::MIN;
+    loop {
+        let page = db.session_log_mentions(session_id, call, after, LOG_PAGE)?;
+        let read = page
+            .iter()
+            .filter_map(|(_, payload)| serde_json::from_str::<Value>(payload).ok())
+            .find_map(|event| tool_images::read_call(&event, call));
+        match (read, page.last()) {
+            (None, Some((seq, _))) if page.len() == LOG_PAGE => after = *seq,
+            (read, _) => return Ok(read),
+        }
+    }
+}
+
+// WHY: a harness reports a tool's result before its own log has the line, so a fresh log is read again.
+async fn kept_of(wanted: Wanted) -> Result<Option<Kept>> {
+    let wanted = std::sync::Arc::new(wanted);
+    for _ in 0..LATE_TRIES {
+        let looked = wanted.clone();
+        let found = blocking(move || Ok(tool_images::find(&looked))).await?;
+        if found.kept.is_some() || !found.just_written {
+            return Ok(found.kept);
+        }
+        tokio::time::sleep(LATE_WAIT).await;
+    }
+    Ok(None)
+}
+
+async fn fitted(
+    source: Source,
+    bytes: Vec<u8>,
+    hold: ImageHold,
+    fit: Option<ImageFit>,
+) -> Result<SessionImageLookup> {
+    let Some(format) = ImageFormat::sniff(&bytes) else {
+        return Ok(SessionImageLookup::Unsupported);
+    };
+    match fit {
+        Some(fit) => sized(format, source, bytes, hold, fit).await,
+        None => Ok(original(format, bytes, hold)),
     }
 }
 
@@ -384,7 +517,7 @@ fn refused(error: ScaleError, source_bytes: u64) -> SessionImageLookup {
 
 async fn sized(
     format: ImageFormat,
-    file: File,
+    source: Source,
     bytes: Vec<u8>,
     hold: ImageHold,
     fit: ImageFit,
@@ -426,7 +559,7 @@ async fn sized(
             let Some(all) = SCALES.hold_answer(answer, head.reservation()).await else {
                 return Ok(refused(ScaleError::TooLarge, source_bytes));
             };
-            let (_, bytes) = read_held(file, source_bytes).await?;
+            let (_, bytes) = source.read().await?;
             match image_scale::header(&bytes, fit, source_bytes)
                 .and_then(|again| again.encoding(as_jpeg))
             {

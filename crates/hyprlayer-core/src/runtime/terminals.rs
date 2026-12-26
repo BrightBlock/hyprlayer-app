@@ -1444,7 +1444,7 @@ fn mtime_ms(path: &Path) -> Option<f64> {
     )
 }
 
-fn recent_jsonl(dir: &Path, max_depth: usize, cutoff_ms: f64) -> Vec<(PathBuf, f64)> {
+pub(crate) fn recent_jsonl(dir: &Path, max_depth: usize, cutoff_ms: f64) -> Vec<(PathBuf, f64)> {
     fn walk(dir: &Path, depth: usize, cutoff: f64, out: &mut Vec<(PathBuf, f64)>) {
         if depth == 0 {
             return;
