@@ -182,12 +182,11 @@
           "evidence": {
             "asked": 0,
             "context": {
-              "figures": "53.9k",
-              "percent": null
+              "tokens": 53900
             },
             "opened": false,
             "tips": [
-              "Context 53,900 tokens"
+              "53,900 tokens used"
             ]
           },
           "guard": "its meter and the board show tokens only, a click opens nothing, and claude was never asked",
@@ -201,8 +200,7 @@
         {
           "evidence": {
             "context": {
-              "figures": "53.9k",
-              "percent": null
+              "tokens": 53900
             },
             "opened": false
           },
