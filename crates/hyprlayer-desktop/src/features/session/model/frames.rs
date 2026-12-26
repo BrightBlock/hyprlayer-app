@@ -288,6 +288,21 @@ impl SessionModel {
             Msg::Page(Ok(page)) => self.step(cx, |e, ctx| store::pull_page(e, page, ctx)),
             Msg::Page(Err(error)) => self.step(cx, |e, ctx| store::pull_failed(e, error, ctx)),
             Msg::Sent(send, result) => self.sent(send, result, cx),
+            Msg::PermissionModeSet { result: Ok(()), .. } => {}
+            Msg::PermissionModeSet {
+                mode,
+                prev,
+                result: Err(error),
+            } => {
+                log::warn!("switching {}'s mode failed: {}", self.id, error.message);
+                if let Some(entry) = self.entry.as_mut()
+                    && entry.permission_mode == Some(mode)
+                {
+                    entry.permission_mode = prev;
+                    self.structural_rev += 1;
+                    cx.notify();
+                }
+            }
             Msg::Answered(_, _, Ok(())) => {}
             Msg::Answered(undo, title, Err(error)) => {
                 cx.emit(SessionNotice::Toast {

@@ -189,6 +189,8 @@
       "guards": [
         {
           "evidence": {
+            "afterBypassErrMode": "plan",
+            "afterBypassErrRequested": "plan",
             "bypassErr": "failed to parse output of `antigravity`: changing this permission mode requires restarting Antigravity",
             "bypassFlag": true,
             "dontAskPrompts": 0,

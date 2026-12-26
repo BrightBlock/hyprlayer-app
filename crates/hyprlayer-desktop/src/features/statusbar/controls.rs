@@ -143,12 +143,18 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
         .or_else(|| providers.and_then(|p| p.claude.default_effort.clone()));
     let effort = effective_effort(claude_effort.as_deref(), &model);
     let plan_default = providers.is_some_and(|p| p.claude.default_plan_mode);
-    let requested = picks.permission.or(match (started, facts.entry) {
-        (true, entry) => entry
-            .and_then(|e| e.permission_mode)
+    let requested = match (started, facts.entry) {
+        (true, Some(entry)) => entry
+            .permission_mode
             .or_else(|| facts.row.and_then(|r| r.requested_permission_mode)),
-        (false, _) => plan_default.then_some(PermissionMode::Plan),
-    });
+        (true, None) => facts
+            .row
+            .and_then(|r| r.requested_permission_mode)
+            .or(picks.permission),
+        (false, _) => picks
+            .permission
+            .or_else(|| plan_default.then_some(PermissionMode::Plan)),
+    };
     let mode = requested
         .or_else(|| facts.row.and_then(|r| r.permission_mode))
         .unwrap_or_else(|| stage_permission(facts.row.map_or(facts.stage, |r| r.stage)));

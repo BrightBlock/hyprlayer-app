@@ -362,7 +362,7 @@ pub struct Relaunch {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Owed {
     /// Claude switches modes in place.
-    Mode,
+    Mode(Option<PermissionMode>),
     Relaunch(Relaunch),
 }
 
@@ -384,7 +384,10 @@ pub enum Effect {
         resend: Option<QueuedMessage>,
     },
     /// Claude switches modes in place.
-    SetPermissionMode(PermissionMode),
+    SetPermissionMode {
+        mode: PermissionMode,
+        prev: Option<PermissionMode>,
+    },
     /// With no harness live, the row carries a model pick to the next launch.
     SetModel {
         model: String,

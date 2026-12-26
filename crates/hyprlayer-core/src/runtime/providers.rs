@@ -832,19 +832,16 @@ impl ProviderService<'_> {
         .await?;
 
         let provider_sid = driver.provider_session_id().to_string();
-        let send_res = driver.send_user_turn(prompt, None, None, None);
-        let collected = match send_res {
-            Ok(()) => drain_title(&mut rx, timeout).await,
-            Err(e) => {
-                driver.kill();
-                cleanup_antigravity_conversation(&bin, &path, &provider_sid).await;
-                return Err(e);
-            }
+        let collected = match driver.send_user_turn(prompt, None, None, None) {
+            Ok(()) => Ok(drain_title(&mut rx, timeout).await),
+            Err(e) => Err(e),
         };
         driver.kill();
+        drop(driver);
+        wait_driver_exit(&mut rx, Duration::from_secs(3)).await;
         cleanup_antigravity_conversation(&bin, &path, &provider_sid).await;
         Ok(OneShot {
-            text: collected.unwrap_or_default(),
+            text: collected?.unwrap_or_default(),
             cost_usd: None,
         })
     }
@@ -1112,6 +1109,21 @@ impl ProviderService<'_> {
             &self.runtime.paths.opencode_config_file,
             model.as_deref(),
         )
+    }
+}
+
+async fn wait_driver_exit(rx: &mut broadcast::Receiver<SessionEvent>, timeout: Duration) {
+    let deadline = tokio::time::sleep(timeout);
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            _ = &mut deadline => break,
+            ev = rx.recv() => match ev {
+                Ok(SessionEvent::Exited { .. })
+                | Err(broadcast::error::RecvError::Closed) => break,
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            }
+        }
     }
 }
 

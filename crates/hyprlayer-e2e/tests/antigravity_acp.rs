@@ -675,6 +675,18 @@ async fn antigravity_acp() {
         .await
         .err()
         .map(|e| e.message);
+    let after_bypass_err = client
+        .list_active_sessions()
+        .await
+        .expect("list_active_sessions after sync refused mode")
+        .into_iter()
+        .find(|a| a.session.id == id)
+        .map(|a| {
+            (
+                a.session.requested_permission_mode,
+                a.session.permission_mode,
+            )
+        });
 
     drop(events);
     let (_, _, _, mut events) = client
@@ -723,6 +735,7 @@ async fn antigravity_acp() {
             && bypass_live_err
                 .as_deref()
                 .is_some_and(|m| m.contains("requires restarting Antigravity"))
+            && after_bypass_err == Some((Some(PermissionMode::Plan), Some(PermissionMode::Plan)))
             && bypass_flag
             && state_bypass.as_deref()
                 == Some("model=gemini-4-carbon effort=low mode=auto bypass=true sys=true mcp=hyprlayer")
@@ -738,6 +751,8 @@ async fn antigravity_acp() {
             "rolledBackSessionMode": rolled_back_session_mode,
             "stateAfterRefuse": state_after_refuse,
             "bypassErr": bypass_live_err,
+            "afterBypassErrRequested": after_bypass_err.and_then(|(req, _)| req),
+            "afterBypassErrMode": after_bypass_err.and_then(|(_, mode)| mode),
             "bypassFlag": bypass_flag,
             "stateBypass": state_bypass,
             "dontAskPrompts": dont_ask_prompts,

@@ -173,6 +173,11 @@ pub(super) enum Msg {
     Ended(u64),
     Page(Result<SessionTurns, WireError>),
     Sent(Outgoing, Result<Option<String>, WireError>),
+    PermissionModeSet {
+        mode: PermissionMode,
+        prev: Option<PermissionMode>,
+        result: Result<(), WireError>,
+    },
     /// The toast title a failed answer shows.
     Answered(Undo, &'static str, Result<(), WireError>),
     Cancelled(String, bool),

@@ -76,14 +76,15 @@ impl SessionModel {
             Effect::ReadLog { fold, purpose } => self.read_log(fold, purpose, cx),
             Effect::Attach { attempt } => self.attach(attempt, cx),
             Effect::Restart { relaunch, resend } => self.restart(relaunch, resend, cx),
-            Effect::SetPermissionMode(mode) => self.fire(cx, move |client| async move {
-                if let Err(e) = client
-                    .set_session_permission_mode(id.clone(), Some(mode))
-                    .await
-                {
-                    log::warn!("switching {id}'s mode failed: {}", e.message);
-                }
-            }),
+            Effect::SetPermissionMode { mode, prev } => {
+                self.rpc(
+                    cx,
+                    move |client| async move {
+                        client.set_session_permission_mode(id, Some(mode)).await
+                    },
+                    move |result| Msg::PermissionModeSet { mode, prev, result },
+                )
+            }
             Effect::SetModel { model, effort } => self.fire(cx, move |client| async move {
                 let wrote = match client.set_session_model(id.clone(), Some(model)).await {
                     Ok(()) => client.set_session_effort(id.clone(), effort).await,
