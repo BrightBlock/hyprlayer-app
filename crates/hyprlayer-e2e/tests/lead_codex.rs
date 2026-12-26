@@ -113,6 +113,21 @@ async fn lead_codex() {
             SessionEvent::UserMessage { client_message_id: Some(id), .. } if id == "lead-chat-handoff"
         )).count(), expected);
     }
+    let counted: Vec<u32> = c
+        .get_session_log(codex.clone())
+        .await
+        .expect("codex transcript")
+        .iter()
+        .filter_map(|item| match item.event {
+            SessionEvent::Usage { context_tokens, .. } => Some(context_tokens),
+            _ => None,
+        })
+        .collect();
+    j.guard(
+        "a codex chat's context counts the last call's reply as well as its input",
+        counted == [23_630],
+        json!({ "contextTokens": counted }),
+    );
     let launch = launches(&sandbox, &codex).pop().unwrap_or_default();
     let argv = strings(&launch["argv"]);
     let has = |part: &str| argv.iter().any(|arg| arg.contains(part));
