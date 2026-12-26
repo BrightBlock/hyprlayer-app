@@ -1378,6 +1378,72 @@
       "guards": [
         {
           "evidence": {
+            "crlf": true,
+            "gitStatus": "?? .claude/skills/recopied/",
+            "restore": {
+              "binary": "ok",
+              "committed": "ok",
+              "copied": "ok",
+              "edited": "ok",
+              "mixed": "ok",
+              "recopied": "ok",
+              "script": "ok"
+            },
+            "states": {
+              "binary": "ok",
+              "committed": "ok",
+              "copied": "ok",
+              "edited": "ok",
+              "mixed": "ok",
+              "recopied": "ok",
+              "script": "ok"
+            }
+          },
+          "guard": "they read as installed, copies of them included, and Restore changes nothing",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "checkout": {
+              "binary": "missing",
+              "committed": "missing",
+              "copied": "ok",
+              "edited": "missing",
+              "mixed": "ok",
+              "recopied": "ok",
+              "script": "missing"
+            },
+            "convertedByHand": {
+              "binary": "ok",
+              "committed": "ok",
+              "copied": "ok",
+              "edited": "ok",
+              "mixed": "missing",
+              "recopied": "ok",
+              "script": "ok"
+            }
+          },
+          "guard": "an edit, committed or not, a binary's changed line ending, a CRLF file turned to LF, and a conversion git didn't make each still read as missing",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "left": [
+              false,
+              false
+            ],
+            "removed": null
+          },
+          "guard": "Remove takes a committed copy git checked out with CRLF",
+          "ok": true
+        }
+      ],
+      "step": "committed skills checked out with core.autocrlf=true, Git for Windows' default"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "exit": 0,
             "listening": false
           },

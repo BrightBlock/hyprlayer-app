@@ -7,6 +7,7 @@ use hyprlayer_models::{SkillScope, SkillSourceKind, SkillTarget, StepStatus};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+mod eol;
 pub mod fetch;
 pub mod github;
 pub mod install;
@@ -216,13 +217,35 @@ pub fn content_hash(dir: &Path) -> std::io::Result<String> {
 }
 
 pub(crate) fn content_hash_without(dir: &Path, skip: Option<&str>) -> std::io::Result<String> {
+    hash_files(dir, skip, &mut BTreeMap::new())
+}
+
+pub(crate) fn committed_hash_without(dir: &Path, skip: Option<&str>) -> Option<String> {
+    let mut committed = eol::bytes_before_crlf_checkout(dir);
+    (!committed.is_empty())
+        .then(|| hash_files(dir, skip, &mut committed).ok())
+        .flatten()
+}
+
+pub(crate) fn matches_whatever_eol(dir: &Path, hash: &str) -> bool {
+    content_hash(dir).is_ok_and(|found| found == hash)
+        || committed_hash_without(dir, None).is_some_and(|found| found == hash)
+}
+
+fn hash_files(
+    dir: &Path,
+    skip: Option<&str>,
+    committed: &mut BTreeMap<String, Vec<u8>>,
+) -> std::io::Result<String> {
     let mut files = Vec::new();
     collect_files(dir, "", &mut files)?;
     files.retain(|(rel, _)| Some(rel.as_str()) != skip);
     files.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
     let mut hasher = Sha256::new();
     for (rel, path) in files {
-        let bytes = std::fs::read(path)?;
+        let bytes = committed
+            .remove(&rel)
+            .map_or_else(|| std::fs::read(path), Ok)?;
         hasher.update(rel.as_bytes());
         hasher.update([0u8]);
         hasher.update((bytes.len() as u64).to_be_bytes());
