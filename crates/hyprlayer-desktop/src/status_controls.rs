@@ -151,6 +151,7 @@ pub fn default_harness(settings: Option<&AppSettings>) -> Harness {
     match settings.and_then(|s| s.providers.default_harness.as_deref()) {
         Some("opencode" | "ollama") => Harness::Opencode,
         Some("codex") => Harness::Codex,
+        Some("antigravity") => Harness::Antigravity,
         _ => Harness::Claude,
     }
 }

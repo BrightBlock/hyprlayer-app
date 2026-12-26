@@ -76,13 +76,13 @@ impl SessionModel {
             Effect::ReadLog { fold, purpose } => self.read_log(fold, purpose, cx),
             Effect::Attach { attempt } => self.attach(attempt, cx),
             Effect::Restart { relaunch, resend } => self.restart(relaunch, resend, cx),
-            Effect::SetPermissionMode { mode, prev } => {
+            Effect::SetPermissionMode(mode) => {
                 self.rpc(
                     cx,
                     move |client| async move {
                         client.set_session_permission_mode(id, Some(mode)).await
                     },
-                    move |result| Msg::PermissionModeSet { mode, prev, result },
+                    move |result| Msg::PermissionModeSet { mode, result },
                 )
             }
             Effect::SetModel { model, effort } => self.fire(cx, move |client| async move {

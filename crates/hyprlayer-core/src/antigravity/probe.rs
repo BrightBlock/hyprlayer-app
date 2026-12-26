@@ -42,20 +42,29 @@ pub struct AntigravityModel {
 #[serde(rename_all = "camelCase")]
 pub struct AntigravityProbe {
     pub signed_in: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     pub models: Vec<AntigravityModel>,
 }
 
 pub async fn probe(bin: &Path, path_env: &OsString) -> Result<AntigravityProbe> {
-    let output = Exec::new(bin)
+    let models_cmd = Exec::new(bin)
         .arg("models")
         .env("PATH", path_env)
-        .timeout(PROBE_TIMEOUT)
-        .run_unchecked()
-        .await
-        .map_err(|e| match e {
-            CoreError::BinaryMissing { .. } => CoreError::BinaryMissing { name: "agy".into() },
-            e => e,
-        })?;
+        .timeout(PROBE_TIMEOUT);
+    let status_cmd = Exec::new(bin)
+        .arg("login")
+        .arg("--status")
+        .env("PATH", path_env)
+        .timeout(PROBE_TIMEOUT);
+    let (models_res, status_res) =
+        tokio::join!(models_cmd.run_unchecked(), status_cmd.run_unchecked());
+    let output = models_res.map_err(|e| match e {
+        CoreError::BinaryMissing { .. } => CoreError::BinaryMissing { name: "agy".into() },
+        e => e,
+    })?;
     if output.exit_code != Some(0) {
         if is_signed_out_output(&output.stdout, &output.stderr) {
             return Ok(AntigravityProbe::default());
@@ -73,10 +82,48 @@ pub async fn probe(bin: &Path, path_env: &OsString) -> Result<AntigravityProbe> 
             detail,
         });
     }
+    let (account, method) = status_res
+        .ok()
+        .filter(|out| out.exit_code == Some(0))
+        .map(|out| parse_login_status(&out.stdout))
+        .unwrap_or((None, None));
     Ok(AntigravityProbe {
         signed_in: true,
+        method,
+        account,
         models: parse_models(&output.stdout),
     })
+}
+
+pub fn parse_login_status(stdout: &str) -> (Option<String>, Option<String>) {
+    let Some(rest) = stdout
+        .lines()
+        .find_map(|line| {
+            let cleaned = line.rsplit('\r').next().unwrap_or(line).trim();
+            cleaned.strip_prefix("Signed in as ")
+        })
+        .map(|raw| {
+            raw.trim_end_matches(|c: char| c == '.' || c.is_whitespace())
+                .trim()
+        })
+        .filter(|rest| !rest.is_empty())
+    else {
+        return (None, None);
+    };
+    match rest
+        .strip_suffix(')')
+        .and_then(|inner| inner.rsplit_once(" ("))
+    {
+        Some((account, method)) => {
+            let account = account.trim();
+            let method = method.trim();
+            (
+                (!account.is_empty()).then(|| account.to_string()),
+                (!method.is_empty()).then(|| method.to_string()),
+            )
+        }
+        None => (Some(rest.to_string()), None),
+    }
 }
 
 pub fn parse_models(stdout: &str) -> Vec<AntigravityModel> {

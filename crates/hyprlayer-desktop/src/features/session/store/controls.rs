@@ -376,13 +376,12 @@ pub fn apply_permission_mode(
     if entry.permission_mode == Some(mode) {
         return Vec::new();
     }
-    let prev = entry.permission_mode;
     entry.permission_mode = Some(mode);
     entry.auto_allow.clear();
     match (entry.link, in_place) {
-        (Link::Attached, true) => vec![Effect::SetPermissionMode { mode, prev }],
+        (Link::Attached, true) => vec![Effect::SetPermissionMode(mode)],
         (Link::Attached, false) => restart(entry, Relaunch::default(), None),
-        (Link::Resuming, true) => owe(entry, Owed::Mode(prev)),
+        (Link::Resuming, true) => owe(entry, Owed::Mode),
         (Link::Resuming, false) => owe(entry, Owed::Relaunch(Relaunch::default())),
         (Link::Detached, _) => Vec::new(),
     }
@@ -416,9 +415,8 @@ fn owe(entry: &mut SessionEntry, owed: Owed) -> Vec<Effect> {
     entry.owed = match (entry.owed.take(), owed) {
         (
             Some(held @ Owed::Relaunch(_)),
-            Owed::Mode(_) | Owed::Relaunch(Relaunch { model: None, .. }),
+            Owed::Mode | Owed::Relaunch(Relaunch { model: None, .. }),
         ) => Some(held),
-        (Some(Owed::Mode(earlier)), Owed::Mode(_)) => Some(Owed::Mode(earlier)),
         (_, owed) => Some(owed),
     };
     Vec::new()
@@ -430,16 +428,15 @@ pub(super) fn settle_owed(entry: &mut SessionEntry) -> Vec<Effect> {
     let up = entry.link == Link::Attached;
     match entry.owed.take() {
         Some(Owed::Relaunch(relaunch)) if up => restart(entry, relaunch, None),
-        Some(Owed::Mode(prev)) if up => entry
-            .permission_mode
-            .map(|mode| Effect::SetPermissionMode { mode, prev })
+        Some(Owed::Mode) if up => (entry.permission_mode)
+            .map(Effect::SetPermissionMode)
             .into_iter()
             .collect(),
         Some(Owed::Relaunch(Relaunch { model, effort })) => model
             .map(|model| Effect::SetModel { model, effort })
             .into_iter()
             .collect(),
-        Some(Owed::Mode(_)) | None => Vec::new(),
+        Some(Owed::Mode) | None => Vec::new(),
     }
 }
 

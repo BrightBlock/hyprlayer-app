@@ -17,7 +17,7 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::goals::DeriveGoalRequest;
 use hyprlayer_core::runtime::library::Document;
 use hyprlayer_core::runtime::sessions::ActiveSession;
-use hyprlayer_models::{GoalCheck, GoalDetail, GoalSource, GoalSpec, Stage};
+use hyprlayer_models::{GoalCheck, GoalDetail, GoalSource, GoalSpec, Harness, Stage};
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -172,13 +172,17 @@ impl GoalView {
     /// Moves the sheet along as its reads land: derive, then the form, then the source plan.
     fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.services.app_settings(cx);
+        let antigravity_supported = self.services.connection.read(cx).antigravity_supported();
         if let (Source::Derive(None), Some(start), Some(settings)) =
             (&self.source, self.start(), settings.as_ref())
         {
             let harness = match &start.target {
                 Target::Session { .. } => self.session(cx).map(|a| a.session.harness),
                 Target::NewSession { .. } => {
-                    Some(super::Launch::from_settings(Some(settings)).harness)
+                    Some(match super::Launch::from_settings(Some(settings)).harness {
+                        Harness::Antigravity if !antigravity_supported => Harness::Claude,
+                        harness => harness,
+                    })
                 }
             };
             let request = DeriveGoalRequest {
@@ -238,6 +242,7 @@ impl GoalView {
                 run_in,
                 validation.as_deref(),
                 Some(settings),
+                antigravity_supported,
             ));
         }
         self.follow_plan(window, cx);

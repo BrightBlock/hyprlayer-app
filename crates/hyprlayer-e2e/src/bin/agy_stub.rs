@@ -17,6 +17,7 @@ fn main() {
         Some("--version") => println!("{VERSION}"),
         Some("--fail-stage-guard") => std::process::exit(1),
         Some("models") => run_models(),
+        Some("login") => run_login(&args[1..]),
         Some("acp") => run_acp(&args[1..]),
         Some("conversations") => run_conversations(&args[1..]),
         _ => {}
@@ -53,12 +54,34 @@ fn control_dir() -> PathBuf {
     root().join("agy-control")
 }
 
-fn run_models() {
-    let mode = fs::read_to_string(control_dir().join("probe-mode"))
+fn probe_mode() -> String {
+    fs::read_to_string(control_dir().join("probe-mode"))
         .unwrap_or_default()
         .trim()
-        .to_string();
-    match mode.as_str() {
+        .to_string()
+}
+
+fn run_login(args: &[String]) {
+    if !matches!(args, [flag] if flag == "--status") {
+        return;
+    }
+    match probe_mode().as_str() {
+        "signed_out" => {
+            eprintln!("Error: not signed in; run 'agy login' to sign in");
+            std::process::exit(1);
+        }
+        "error" => {
+            eprintln!("Error: dial tcp: network unreachable");
+            std::process::exit(2);
+        }
+        _ => {
+            println!("Signed in as stub@example.com (Google OAuth).");
+        }
+    }
+}
+
+fn run_models() {
+    match probe_mode().as_str() {
         "signed_out" => {
             eprintln!(
                 "Error: Please sign in to view available models. Launch the CLI without arguments to sign in."

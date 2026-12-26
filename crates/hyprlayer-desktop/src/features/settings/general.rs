@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use super::models;
 use super::ui::{self, click, pick};
-use super::{Ctx, DEFAULT_HARNESSES, Tab};
+use super::{Ctx, Tab, default_harnesses};
 use crate::error::UiError;
 use crate::navigation::NavEvent;
 use crate::query::Query;
@@ -91,6 +91,7 @@ impl General {
             self.catalog.read(cx).last(),
             s,
             s.tab_titles.model.as_deref(),
+            self.ctx.connection.read(cx).antigravity_supported(),
         )
     }
 }
@@ -105,10 +106,12 @@ impl Render for General {
         let nav = self.ctx.nav.clone();
 
         let harness = default_harness(&s).to_string();
+        let antigravity_supported = self.ctx.connection.read(cx).antigravity_supported();
         let harness_picker = {
             let (settings, current) = (settings.clone(), harness.clone());
             harness_picker(
                 &harness,
+                antigravity_supported,
                 pick(move |v, _, cx| {
                     if loaded && v != current {
                         let v = v.to_string();
@@ -281,51 +284,57 @@ impl Render for General {
 }
 
 /// `HarnessPicker`'s radio row: four bordered tiles, each `settings:general:default-harness:<key>`.
-fn harness_picker(value: &str, on: ui::Pick, cx: &App) -> impl IntoElement {
+fn harness_picker(
+    value: &str,
+    antigravity_supported: bool,
+    on: ui::Pick,
+    cx: &App,
+) -> impl IntoElement {
     let t = tokens(cx);
     div()
         .flex()
         .gap(zpx(8.0))
-        .children(DEFAULT_HARNESSES.iter().map(|(key, label)| {
-            let selected = *key == value;
-            let (on, key) = (on.clone(), key.to_string());
-            let id: SharedString = format!("settings:general:default-harness:{key}").into();
-            tracked(
-                id.clone(),
-                div()
-                    .id(ElementId::Name(id))
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .h(zpx(38.0))
-                    .px(zpx(8.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(zpx(8.0))
-                    .rounded(zpx(3.0))
-                    .bg(t.panel)
-                    .typed(Type::Body)
-                    .cursor_pointer()
-                    .map(|el| {
-                        if selected {
-                            // `border-ink` plus `ring-1 ring-inset ring-ink`.
-                            el.border_2()
-                                .border_color(t.ink)
-                                .text_color(t.ink)
-                                .font_weight(gpui::FontWeight::BOLD)
-                        } else {
-                            el.border_1()
-                                .border_color(t.edge)
-                                .text_color(t.ink_2)
-                                .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
-                        }
-                    })
-                    .child(mark(crate::format::harness_brand(&key), Size::Md))
-                    .child(div().truncate().child(*label))
-                    .on_click(move |_, window, cx| on(&key, window, cx)),
-            )
-        }))
+        .children(
+            default_harnesses(antigravity_supported).map(|(key, label)| {
+                let selected = key == value;
+                let (on, key) = (on.clone(), key.to_string());
+                let id: SharedString = format!("settings:general:default-harness:{key}").into();
+                tracked(
+                    id.clone(),
+                    div()
+                        .id(ElementId::Name(id))
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .h(zpx(38.0))
+                        .px(zpx(8.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(zpx(8.0))
+                        .rounded(zpx(3.0))
+                        .bg(t.panel)
+                        .typed(Type::Body)
+                        .cursor_pointer()
+                        .map(|el| {
+                            if selected {
+                                el.border_2()
+                                    .border_color(t.ink)
+                                    .text_color(t.ink)
+                                    .font_weight(gpui::FontWeight::BOLD)
+                            } else {
+                                el.border_1()
+                                    .border_color(t.edge)
+                                    .text_color(t.ink_2)
+                                    .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
+                            }
+                        })
+                        .child(mark(crate::format::harness_brand(&key), Size::Md))
+                        .child(div().truncate().child(label))
+                        .on_click(move |_, window, cx| on(&key, window, cx)),
+                )
+            }),
+        )
 }
 
 impl Tab for General {

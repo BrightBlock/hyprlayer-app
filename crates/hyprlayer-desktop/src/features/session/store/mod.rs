@@ -187,6 +187,7 @@ pub struct SessionEntry {
     /// Set only while `Resuming`.
     pub owed: Option<Owed>,
     pub permission_mode: Option<PermissionMode>,
+    pub confirmed_permission_mode: Option<PermissionMode>,
     /// The harness's own plan mode, layered over `permission_mode`.
     pub planning: bool,
     pub queued: Vec<QueuedMessage>,
@@ -362,7 +363,7 @@ pub struct Relaunch {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Owed {
     /// Claude switches modes in place.
-    Mode(Option<PermissionMode>),
+    Mode,
     Relaunch(Relaunch),
 }
 
@@ -384,10 +385,7 @@ pub enum Effect {
         resend: Option<QueuedMessage>,
     },
     /// Claude switches modes in place.
-    SetPermissionMode {
-        mode: PermissionMode,
-        prev: Option<PermissionMode>,
-    },
+    SetPermissionMode(PermissionMode),
     /// With no harness live, the row carries a model pick to the next launch.
     SetModel {
         model: String,

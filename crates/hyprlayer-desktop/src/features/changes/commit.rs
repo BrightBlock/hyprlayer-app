@@ -59,6 +59,15 @@ pub(super) fn launch_opts(settings: &AppSettings) -> StreamStartOpts {
                     .unwrap_or_else(|| "medium".into()),
             ),
         ),
+        Some("antigravity") => (
+            Harness::Antigravity,
+            p.antigravity
+                .commit_model
+                .clone()
+                .or_else(|| p.antigravity.default_model.clone())
+                .or_else(|| first(&p.antigravity.selected_models)),
+            p.antigravity.commit_effort.clone(),
+        ),
         _ => (
             Harness::Claude,
             Some(

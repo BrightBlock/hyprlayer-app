@@ -175,7 +175,6 @@ pub(super) enum Msg {
     Sent(Outgoing, Result<Option<String>, WireError>),
     PermissionModeSet {
         mode: PermissionMode,
-        prev: Option<PermissionMode>,
         result: Result<(), WireError>,
     },
     /// The toast title a failed answer shows.

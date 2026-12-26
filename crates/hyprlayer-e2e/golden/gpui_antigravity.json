@@ -1,0 +1,127 @@
+{
+  "scenario": "gpui_antigravity",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "account": "stub@example.com",
+            "agyBinaryFound": true,
+            "commitShipBeforeDefault": "pointer",
+            "hasTitleChoice": true,
+            "method": "Google OAuth",
+            "models": [
+              "gemini-4-neon",
+              "gemini-4-carbon",
+              "gemini-pro-orchestrator-neon"
+            ],
+            "pickerChosen": [
+              "gemini-4-neon",
+              "gemini-4-carbon",
+              "gemini-pro-orchestrator-neon"
+            ]
+          },
+          "guard": "General, Tools, and Harnesses › Antigravity load connected stub models and picker",
+          "ok": true
+        }
+      ],
+      "step": "Settings General, Tools, and Harnesses expose Antigravity"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "commitShipAsDefault": "row",
+            "quickSettingsListed": true,
+            "resetToClaude": true
+          },
+          "guard": "Quick Settings selects Antigravity, exposing Commit & Ship row on its Harnesses tab",
+          "ok": true
+        }
+      ],
+      "step": "Quick Settings harness dropdown lists and selects Antigravity"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "carbonEffort": {
+              "active": "low",
+              "label": "Low"
+            },
+            "neonEffort": {
+              "active": "",
+              "label": "Default"
+            },
+            "neonEfforts": [
+              "low",
+              "high"
+            ],
+            "neonLabel": "Gemini Neon",
+            "orchestratorEffortNull": true,
+            "startedHarness": "antigravity"
+          },
+          "guard": "Unstarted status bar shows Antigravity models, hides effort on Orchestrator, and starts session on Carbon/Low",
+          "ok": true
+        }
+      ],
+      "step": "Unstarted chat tab picks Antigravity models, toggles effort pill, and starts session"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "builtinsPresent": true,
+            "copyPainted": true,
+            "hasRewindCommand": false,
+            "rewindPainted": false
+          },
+          "guard": "Copy button paints, rewind button is hidden, and slash menu lists Antigravity built-ins without /rewind",
+          "ok": true
+        }
+      ],
+      "step": "Antigravity transcript hides rewind and slash autocomplete omits /rewind"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "confirmShown": false,
+            "effort": {
+              "active": "high",
+              "label": "High"
+            },
+            "liveState": "model=gemini-4-neon effort=high mode=plan bypass=false sys=false mcp=hyprlayer",
+            "model": {
+              "active": "antigravity:gemini-4-neon",
+              "label": "Gemini Neon"
+            },
+            "permission": {
+              "mode": "plan",
+              "planning": false
+            },
+            "relaunched": false
+          },
+          "guard": "Model, effort, and plan mode apply live with no restart confirm dialog or relaunch",
+          "ok": true
+        }
+      ],
+      "step": "Live status bar updates model, effort, and plan mode in place without relaunch"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "afterHarness": "antigravity",
+            "afterUnit": "tokens",
+            "beforeUnit": "usd",
+            "budgetFieldPainted": true
+          },
+          "guard": "Goal sheet shows Antigravity harness option and switches budget limit to Tokens",
+          "ok": true
+        }
+      ],
+      "step": "Goal sheet lists Antigravity for New session and switches budget unit to Tokens"
+    }
+  ]
+}

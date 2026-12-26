@@ -36,7 +36,7 @@ use crate::error::error_note;
 use crate::events::Topic;
 use crate::features::archive::ArchivePanel;
 use crate::features::hosts::domain::{RowState, server_rows};
-use crate::features::settings::DEFAULT_HARNESSES;
+use crate::features::settings::default_harnesses;
 use crate::io::Io;
 use crate::keymap::{self, Dismiss, NavSettings, OpenSettings};
 use crate::navigation::{Navigation, Overlay};
@@ -517,9 +517,8 @@ impl QuickSettings {
             let _ = this.update(cx, |q, cx| q.save(move |a| patch(a), cx));
         };
         let harness = default_harness(&s);
-        let choices = DEFAULT_HARNESSES
-            .iter()
-            .map(|(key, label)| Choice::new(*key, *label))
+        let choices = default_harnesses(self.connection.read(cx).antigravity_supported())
+            .map(|(key, label)| Choice::new(key, label))
             .collect();
         let picked = {
             let (save, current) = (save.clone(), harness.clone());

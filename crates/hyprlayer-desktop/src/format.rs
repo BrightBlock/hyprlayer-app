@@ -278,6 +278,7 @@ pub fn harness_label(harness: Option<Harness>) -> &'static str {
 pub fn harness_brand(key: &str) -> hyprlayer_ui::brand::Brand {
     match key {
         "codex" => hyprlayer_ui::brand::Brand::OpenAi,
+        "antigravity" | "agy" => hyprlayer_ui::brand::Brand::Antigravity,
         "opencode" => hyprlayer_ui::brand::Brand::OpenCode,
         "ollama" => hyprlayer_ui::brand::Brand::Ollama,
         _ => hyprlayer_ui::brand::Brand::Claude,
@@ -328,8 +329,10 @@ pub fn mode_rules(stage: hyprlayer_core::Stage, harness: Harness) -> &'static st
         (Harness::Codex, Stage::Validate) => "Read-only sandbox; asks before any change",
         (Harness::Codex, _) => "Edits files; asks before most commands",
         (Harness::Opencode, _) => "Follows your OpenCode permission settings",
-        (Harness::Antigravity, Stage::Validate) => "Asks before any file edit or command",
-        (Harness::Antigravity, Stage::Commit) => "Asks before commands",
+        (Harness::Antigravity, Stage::Validate) => {
+            "Read-only; asks before commands and unknown tools"
+        }
+        (Harness::Antigravity, Stage::Commit) => "Edits files; asks before every command",
         (Harness::Antigravity, Stage::Plan | Stage::Implement) => {
             "Edits files; asks before commands"
         }
