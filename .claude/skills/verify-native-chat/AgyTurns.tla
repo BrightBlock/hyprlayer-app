@@ -408,7 +408,13 @@ DriverRead ==
                   /\ bus' = bus \o promo[2]
                   /\ UNCHANGED <<dNextId, dBehind, pending, dStop, dEnded, pipe, stdinOpen>>
           [] line[1] = "promptDone" ->
-               FinishTurn(RemoveSlotById(dActive, line[2]))
+               LET rem == RemoveSlotById(dActive, line[2])
+               IN IF line[3] = "end_turn" /\ Len(dActive) > 1 /\ Head(dActive)[1] = line[2]
+                    THEN LET promo == PromoteHead(rem)
+                         IN /\ dActive' = promo[1]
+                            /\ bus' = bus \o promo[2]
+                            /\ UNCHANGED <<dNextId, dBehind, pending, dStop, dEnded, pipe, stdinOpen>>
+                  ELSE FinishTurn(rem)
           [] line[1] = "promptAskErr" ->
                \* Ask-open -32603: only requeue/resend when un-echoed and another prompt is active.
                LET found == FindSlotById(dActive, line[2])
