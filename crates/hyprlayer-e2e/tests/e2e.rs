@@ -6,6 +6,7 @@ mod agent_files;
 mod agent_person_stop;
 mod agent_spawn_and_message;
 mod agent_spawn_in_cli;
+mod antigravity_acp;
 mod archive_ends_sessions;
 mod attachment_wire;
 mod claude_driver_smoke;

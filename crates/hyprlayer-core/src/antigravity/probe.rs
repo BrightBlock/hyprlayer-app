@@ -9,6 +9,14 @@ use crate::process::Exec;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 
+const SIGNED_OUT_MARKERS: &[&str] = &[
+    "please sign in",
+    "not signed in",
+    "authentication required",
+    "login required",
+    "agy login",
+];
+
 const EFFORT_ORDER: &[&str] = &["none", "low", "medium", "high", "xhigh", "max"];
 
 const EFFORT_VARIANTS: &[(&str, &str, &str)] = &[
@@ -49,7 +57,21 @@ pub async fn probe(bin: &Path, path_env: &OsString) -> Result<AntigravityProbe> 
             e => e,
         })?;
     if output.exit_code != Some(0) {
-        return Ok(AntigravityProbe::default());
+        if is_signed_out_output(&output.stdout, &output.stderr) {
+            return Ok(AntigravityProbe::default());
+        }
+        let message = [output.stderr.trim(), output.stdout.trim()]
+            .into_iter()
+            .find(|s| !s.is_empty());
+        let detail = match (output.exit_code, message) {
+            (_, Some(msg)) => msg.to_string(),
+            (Some(code), None) => format!("`agy models` exited with status {code}"),
+            (None, None) => "`agy models` terminated unexpectedly".to_string(),
+        };
+        return Err(CoreError::OutputParse {
+            program: "agy".into(),
+            detail,
+        });
     }
     Ok(AntigravityProbe {
         signed_in: true,
@@ -67,15 +89,12 @@ pub fn parse_models(stdout: &str) -> Vec<AntigravityModel> {
                     if !existing.supported_efforts.iter().any(|e| e == effort) {
                         existing.supported_efforts.push(effort.to_string());
                     }
-                    if existing.default_effort.is_none() {
-                        existing.default_effort = Some(effort.to_string());
-                    }
                 } else {
                     models.push(AntigravityModel {
                         id: base_id.to_string(),
                         display_name: base_display.to_string(),
                         supported_efforts: vec![effort.to_string()],
-                        default_effort: Some(effort.to_string()),
+                        default_effort: None,
                     });
                 }
             } else if !models.iter().any(|m| m.id == raw_id) {
@@ -136,4 +155,11 @@ fn effort_rank(effort: &str) -> usize {
         .iter()
         .position(|&candidate| candidate == effort)
         .unwrap_or(EFFORT_ORDER.len())
+}
+
+fn is_signed_out_output(stdout: &str, stderr: &str) -> bool {
+    let combined = format!("{stdout}\n{stderr}").to_ascii_lowercase();
+    SIGNED_OUT_MARKERS
+        .iter()
+        .any(|marker| combined.contains(marker))
 }
