@@ -2,18 +2,19 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hyprlayer_models::{GoalStatus, WorkstreamStatus};
+use hyprlayer_models::{CutBy, GoalStatus, Harness, WorkstreamStatus};
 use serde_json::Value;
 use tokio::task::JoinSet;
 
 use crate::antigravity::stop_note::stop_unanswered;
-use crate::claude::SessionEvent;
+use crate::claude::{ExitOutcome, SessionEvent};
 use crate::error::Result;
 use crate::pipeline::RESTART_PROMPT_NAME;
 use crate::runtime::HyprlayerRuntime;
 use crate::runtime::agent_control::resume::resume_after_restart;
 use crate::runtime::goals::{GoalRunners, MAX_RESTART_RESUMES, OVERLAY_WAIT, resume_running};
 use crate::runtime::shutdown::TrackedTask;
+use crate::slash;
 use crate::store::{Session, SessionLogEntry, utc_date};
 
 use super::goal_loop::Watch;
@@ -27,6 +28,7 @@ struct Wake {
     project_path: String,
     tasks: Vec<String>,
     carry_on: bool,
+    was_stopped: bool,
 }
 
 pub(crate) fn spawn_after_restart(
@@ -180,6 +182,7 @@ async fn check(rt: &HyprlayerRuntime, id: &str, mid_turn: bool) -> Result<Option
     if !mid_turn && tasks.is_empty() {
         return Ok(None);
     }
+    let was_stopped = stop_stands(session.harness, &log);
     let (db, sid) = (rt.db.clone(), id.to_string());
     let (stops, holds) =
         blocking(move || Ok((db.session_stops(&sid)?, !db.held_messages(&sid)?.is_empty())))
@@ -206,6 +209,7 @@ async fn check(rt: &HyprlayerRuntime, id: &str, mid_turn: bool) -> Result<Option
         project_path: workstream.project_path,
         tasks,
         carry_on,
+        was_stopped,
     }))
 }
 
@@ -257,10 +261,16 @@ fn wake_text(wake: &Wake, children: &[String], restarted_at: &str) -> String {
             wake.tasks.join(", ")
         )
     };
-    let mut text = format!(
-        "[from hyprlayer]\n\nhyprlayer restarted at {restarted_at}. {stopped} \
-         Re-check what you were waiting on and carry on."
-    );
+    let next = match wake.was_stopped {
+        true => {
+            "Before that, you had been stopped before you had finished, and the user has not written \
+             since. Say what ended, but do not start or go on with the stopped work until they write; \
+             offer to, once."
+        }
+        false => "Re-check what you were waiting on and carry on.",
+    };
+    let mut text =
+        format!("[from hyprlayer]\n\nhyprlayer restarted at {restarted_at}. {stopped} {next}");
     if !children.is_empty() {
         text.push_str(&format!(
             "\n\nThe agents you spawned were stopped too and are being woken the same way: {}.",
@@ -268,6 +278,27 @@ fn wake_text(wake: &Wake, children: &[String], restarted_at: &str) -> String {
         ));
     }
     text
+}
+
+pub(super) fn stop_stands(harness: Harness, log: &[SessionLogEntry]) -> bool {
+    let instructed = log.iter().rposition(|entry| {
+        matches!(&entry.event, SessionEvent::UserMessage { text, .. } if slash::instructs(harness, text))
+    });
+    log[instructed.unwrap_or(0)..]
+        .iter()
+        .fold((false, false), |(open, stopped), entry| {
+            match &entry.event {
+                SessionEvent::UserMessage { .. } => (true, stopped),
+                SessionEvent::TurnDone { cut_by, .. } => {
+                    (false, stopped || cut_by.is_some_and(CutBy::is_stop))
+                }
+                SessionEvent::Exited { outcome, .. } => {
+                    (false, stopped || (open && *outcome == ExitOutcome::Killed))
+                }
+                _ => (open, stopped),
+            }
+        })
+        .1
 }
 
 pub(crate) fn open_background_tasks(log: &[SessionLogEntry]) -> Vec<String> {

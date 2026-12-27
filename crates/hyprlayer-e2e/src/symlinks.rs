@@ -37,3 +37,22 @@ pub fn remove_symlink(link: impl AsRef<Path>) -> io::Result<()> {
     }
     std::fs::remove_file(link)
 }
+
+#[cfg(unix)]
+pub fn folder_link(target: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
+    symlink(target, link)
+}
+
+// WHY: git on Windows sees a junction as a plain folder, and any account may make one.
+#[cfg(windows)]
+pub fn folder_link(target: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
+    let native = |path: &Path| path.components().collect::<std::path::PathBuf>();
+    let made = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .args([native(link.as_ref()), native(target.as_ref())])
+        .output()?;
+    match made.status.success() {
+        true => Ok(()),
+        false => Err(io::Error::other(format!("mklink failed: {made:?}"))),
+    }
+}

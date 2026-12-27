@@ -1,11 +1,11 @@
 ---
 name: verify-native-chat
-description: Model-check the native chat (composer) session protocol in TLA+ per provider (claude, codex app-server, OpenCode, antigravity acp): messages reaching the harness exactly once, asks clearing, turns ending, interrupts, restart wakes, and a desktop converging on the event log. Use before merging a change to the desktop's session store in hyprlayer-desktop/src/features/session (store/: dispatch.rs's dispatch, apply_event; delivery.rs's hand_back, deliver_message, hand_over, send_into_turn, send_waiting_now; restore.rs's attached, restore, resync; controls.rs's stop_session; sync.rs's pull_page, revised; mod.rs's unsent; sync.rs's route; model/; tab.rs's SessionTabs::close and SessionTab::build; kept.rs), and hyprlayer-client's session/transcript.rs, sync.rs (merge_entries); to an AgentDriver's send_user_turn, send_next_step, send_now or send_waiting_now; claude/driver.rs (Inbox, write_loop, read_and_wait) or claude/protocol.rs's control lines; codex/driver.rs or codex/protocol.rs's Translator (active_turn, requested_turn, steering, restarts, pending_approvals); opencode/driver.rs (Core's send/take/stop/cut/recall/resync, spawn_posts, read_back) or opencode/runtime.rs (spawn_sse, watch_exit); antigravity/driver.rs or antigravity/protocol.rs's Translator (active_prompts, PromptSlot::stopped, held_back, owed, pending_permissions, pending_questions) or antigravity/stop_note.rs; runtime/sessions/ service.rs (send, launch_driver, spawn_relay, list_turns), forwarder.rs, held.rs, delivery.rs, wake.rs; store/sessions.rs's settle_stale_sessions, fail_unlaunched_sessions or append_failed_start; WorkstreamService::archive; or forward_session; and whenever a message is lost or sent twice, an ask won't clear, a session stays working, or a restart wakes one it should not.
+description: Model-check the native chat (composer) session protocol in TLA+ per provider (claude, codex app-server, OpenCode, antigravity acp): messages reaching the harness exactly once, asks clearing, turns ending, interrupts, restart wakes, and a desktop converging on the event log. Use before merging a change to the desktop's session store in hyprlayer-desktop/src/features/session (store/: dispatch.rs's dispatch, apply_event; delivery.rs's hand_back, deliver_message, hand_over, send_into_turn, send_waiting_now; restore.rs's attached, restore, resync; controls.rs's stop_session; sync.rs's pull_page, revised; mod.rs's unsent; sync.rs's route; model/; tab.rs's SessionTabs::close and SessionTab::build; kept.rs), and hyprlayer-client's session/transcript.rs, sync.rs (merge_entries); to an AgentDriver's send_user_turn, send_next_step, send_now or send_waiting_now; claude/driver.rs (Inbox, Stop, stay_stopped, write_loop, read_and_wait) or claude/protocol.rs's control lines; codex/driver.rs or codex/protocol.rs's Translator (active_turn, requested_turn, steering, restarts, pending_approvals); opencode/driver.rs (Core's send/take/stop/cut/recall/resync, its Stop, spawn_posts, send_post, note_stop, note_again, read_back) or opencode/runtime.rs (spawn_sse, watch_exit); antigravity/driver.rs or antigravity/protocol.rs's Translator (active_prompts, PromptSlot::stopped, held_back, owed, pending_permissions, pending_questions) or antigravity/stop_note.rs; runtime/sessions/ service.rs (send, launch_driver, spawn_relay, list_turns), forwarder.rs, held.rs, delivery.rs, wake.rs (stop_stands), mod.rs (stops_landed); slash.rs's instructs or pipeline.rs's from_hyprlayer; store/sessions.rs's settle_stale_sessions, fail_unlaunched_sessions or append_failed_start; WorkstreamService::archive; or forward_session; and whenever a message is lost or sent twice, an ask won't clear, a session stays working, or a restart wakes one it should not.
 ---
 
 # Verify the native chat
 
-Ten TLA+ models, each checked by TLC over every order of its steps, up to the
+Eleven TLA+ models, each checked by TLC over every order of its steps, up to the
 bounds in its `.cfg`. The session turn protocol has one model per provider:
 claude's stream-json over stdin with lifecycle frames, codex's JSON-RPC with
 turn ids, OpenCode 2's HTTP requests plus SSE events from one shared server,
@@ -181,6 +181,19 @@ names, so each rule is checked per provider.
   conversation. `FailedStart-main.cfg`
   (`Recovers = FALSE`) is the startup that skipped any row with an event, and
   breaks `RetrySendsPrompt` and `FailureShown`.
+- `StopMark.tla` covers how `ClaudeDriver` remembers a stop (`Stop` in `Inbox`), so
+  the turn that a background command's end, a child's notice or a restart's wake
+  starts is told not to go on with the stopped work: `interrupt` registering the prompt
+  hook, with a turn running or not, claude asking it before each prompt it gives the
+  model (waiting messages joined into one) and waiting for `read_and_wait`'s answer, a
+  cut turn's result setting the mark, a prompt that holds a new instruction clearing it
+  (`Stop::instructs`), and a restart's `stay_stopped` and wake. Each message has an
+  origin: an instruction (a person's message, another agent's, a goal's step), a notice
+  from hyprlayer, or a command claude answers itself, which asks no hook.
+  `StopMark-notice.cfg` and `StopMark-command.cfg` (`EndsStop`) let a notice, or such a
+  command, end the stop too, and break `StopRemembered`.
+  `SessionTurns` leaves the hook out: it changes no message, ask or turn there.
+  1.4 M distinct states, 2 s with 16 workers.
 
 ## The rules
 
@@ -228,6 +241,9 @@ harness" is claude, codex, OpenCode or agy.
 | `FailedStart.PromptOnce` | Wherever the server stopped, the log holds the prompt once, and an exit never without it. | The transcript shows your prompt twice, or a failure with no prompt. |
 | `FailedStart.TakenOnce` | No harness conversation is given the prompt twice. | The agent reads your prompt twice in one conversation and does the work again. |
 | `FailedStart.NeverAlone` | The server never relaunches by itself a start that never came up. | A restart starts an agent you never retried, in a new conversation. |
+| `StopMark.StopRemembered` | After a stop cuts a turn, each prompt the model is given carries the reminder, until one holds a new instruction. | You stop a request and it starts again by itself when an earlier command finishes, a child reports or the server restarts. |
+| `StopMark.NoFalseReminder` | No other prompt carries it. | The agent holds back work you asked for. |
+| `StopMark.HookAnswered` | A turn that waits for the hook has its question or its answer on the way. | Claude blocks the turn after 30 s and drops your message. |
 | `RestartWake.WakeBounded` | A session cut off mid-turn is woken at most `MAX_RESTART_RESUMES` (3) times before it finishes a turn. | A crash loop: every restart wakes the session again. |
 | `RestartWake.NoWakeWhenArchived` | No restart wake starts a harness in an archived workstream. | An archived workstream's agent comes back and works in a worktree the user put away. |
 | `RestartWake.NoWakeWhenPersonStopped` | No restart wake starts a harness a person stopped (`sessions.person_stopped_at`). | An agent you stopped comes back after a server restart and carries on. |
@@ -392,7 +408,7 @@ a pass of a large model it only reruns TLC on one worker and draws nothing. Give
 `.cfg`, and the view module beside it (`SessionTurns-view.ts`,
 `CodexTurns-view.ts`, `OpenCodeTurns-view.ts`, `AgyTurns-view.ts`,
 `RestartWake-view.ts`, `PtyResume-view.ts`, `SessionSync-view.ts`,
-`StartCrashes-view.ts`, `FailedStart-view.ts`), which labels the states and
+`StartCrashes-view.ts`, `FailedStart-view.ts`, `StopMark-view.ts`), which labels the states and
 steps in the user's words. Add a label there for any new action. It prints each broken
 rule as its shortest path in plain words. Use it for the report, not as the
 verdict: past the first break it bounds each run at 100,000 states and lists
@@ -958,6 +974,8 @@ git diff --stat 49f66af266b42c1e08985eb88a2994e3e8208c75 -- \
   crates/hyprlayer-core/src/antigravity/driver.rs \
   crates/hyprlayer-core/src/antigravity/protocol.rs \
   crates/hyprlayer-core/src/antigravity/stop_note.rs \
+  crates/hyprlayer-core/src/pipeline.rs \
+  crates/hyprlayer-core/src/slash.rs \
   crates/hyprlayer-core/src/runtime/sessions/held.rs \
   crates/hyprlayer-core/src/runtime/sessions/registry.rs \
   crates/hyprlayer-core/src/runtime/sessions/sent_docs.rs \
@@ -1008,7 +1026,17 @@ when an echo is held or a message steered again or withdrawn, what closes an
 ask, or what reports the server's death, and, for antigravity, when a prompt
 slot is echoed, promoted, requeued behind an ask or failed, what withdraws
 open asks or settles `held_back`, when a stop ends a turn, or what owes, sends,
-settles or reads back the stop note.
+settles or reads back the stop note. For `StopMark`: what registers claude's prompt hook,
+sets or clears `Stop.stands`, or counts as a new instruction.
+
+`StopMark.tla`:
+
+| Model action | Code |
+|---|---|
+| `Stop` | `ClaudeDriver::interrupt` → `hook_prompts` (`Stop::hook`, once per process), then the interrupt line |
+| `DriverReads` | `read_and_wait`: a `Result` that ends interrupted → `Stop::turn_ended`; a `PromptHook` → `Stop::reminder` (`Stop::instructs` takes hyprlayer's own notices out of the prompt), then its answer. `"started"` is only in the broken variants |
+| `TakeIn`, `BeginBackground`, `RunCommand` | claude's own: measured on 2.1.358 |
+| `Restart` | `SessionService::stay_stopped` (wake.rs `stop_stands` over the stored log, which counts instructions with slash.rs `instructs`) → `ClaudeDriver::stay_stopped`, then `wake_one` |
 
 `SessionTurns.tla`:
 
@@ -1197,7 +1225,8 @@ attachment together).
   launch's ask or release), a launch of a claude too old to ask, the stop after three misses, which the next
   turn's end or a click resets, and the pop-up's own ask (`RefreshContext`, the same `measure`).
 - Left out of `SessionTurns`: turns claude starts itself when a background task lands
-  (`ChildTurnEnds.tla` in verify-child-notices has them), relay lag (since #521 `spawn_relay` drains the
+  (`ChildTurnEnds.tla` in verify-child-notices has them), the prompt hook a Stop
+  registers, also with no turn running (`StopMark` has it), relay lag (since #521 `spawn_relay` drains the
   broadcast into an unbounded buffer, so it lags only if that reader falls
   `EVENT_CHANNEL_CAP` behind; the model's relay never lags), subagent asks,
   another desktop and its holds, questions as their own kind,
@@ -1352,6 +1381,14 @@ attachment together).
   between check and wake stands in for them), goals (the goal resumer's
   sessions), the session's own `archived_at` (open to the same race), and
   claude crashing during a wake.
+- Left out of `StopMark` and `RestartWake`: a clean shutdown waiting up to `STOP_LANDS`
+  (1 s) for a stop's turn end to be stored. A crash, or a stop the harness answers later
+  than that, still wakes the session as one the server cut off. `stale_session_rows`
+  checks the wait.
+- Left out of `OpenCodeTurns`: the note a stop leaves (`note_stop`; withdrawn around a
+  compaction and posted again by `note_again`). It is an inbox item posted with
+  `resume: false`, so it opens no turn, and no message, ask or stop waits on it.
+  `opencode_resume` checks it.
 - `SessionSync`'s actor lifetime: one end and resume, one close and reopen.
   The per-author revision state the snapshot keeps (`rev_by_author`,
   `foreign_floor`) is not in any model, and no automated test checks it.

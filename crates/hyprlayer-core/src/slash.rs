@@ -436,5 +436,13 @@ pub fn protocol(harness: Harness, text: &str) -> Option<(Protocol, &str)> {
     }
 }
 
+pub fn instructs(harness: Harness, text: &str) -> bool {
+    let answered = invocation(text)
+        .filter(|_| text.starts_with('/'))
+        .and_then(|(name, _)| find(harness, name))
+        .is_some_and(|builtin| matches!(builtin.name, "compact" | "context" | "usage"));
+    !answered && !crate::pipeline::from_hyprlayer(text)
+}
+
 /// Codex's `/init` prompt (`codex-rs/tui/assets/prompt_for_init_command.md` at 0.174.0, Apache-2.0).
 pub const CODEX_INIT_PROMPT: &str = include_str!("slash/codex_init.md");

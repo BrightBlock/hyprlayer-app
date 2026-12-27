@@ -23,6 +23,7 @@ use crate::client::RpcClient;
 use crate::powershell::{self, Step, Verb};
 use crate::shell::{self, Command, Item, KEYWORDS, Part, Script, Simple, Word, is_name};
 
+const FOLDERS_NAMED: usize = 5;
 /// A slow or hung server must never stall the agent's turn.
 const REPORT_BUDGET: Duration = Duration::from_millis(500);
 // WHY: the opencode plugin reports beside its TUI and kills a hook after 5 s.
@@ -300,6 +301,9 @@ fn remove_claude_layout(path: &Path) {
     else {
         return;
     };
+    if hyprlayer_core::worktree::take_out_links(top, path).is_err() {
+        return;
+    }
     let path = path.to_string_lossy();
     let _ = git(top, &["worktree", "remove", "--force", &path]);
     let _ = git(
@@ -2486,11 +2490,30 @@ it isn't in a folder that isn't yours: remove or replace the whole folder it's i
                 }
                 false => "",
             };
+            let folders = self.folders();
             format!(
                 "The Lead writes only in the workstream worktrees it owns and its scratch folder \
-(`$HYPRLAYER_LEAD_SCRATCH`). Refused {what}.{unscoped}{slow}"
+(`$HYPRLAYER_LEAD_SCRATCH`){folders}. Refused {what}.{unscoped}{slow}"
             )
         })
+    }
+
+    fn folders(&self) -> String {
+        let writable = self.roots.iter().flat_map(|roots| &roots.writable);
+        let mut seen = std::collections::HashSet::new();
+        let all: Vec<&PathBuf> = (self.scratch.iter().chain(writable))
+            .filter(|folder| seen.insert(*folder))
+            .collect();
+        let named: Vec<String> = all
+            .iter()
+            .take(FOLDERS_NAMED)
+            .map(|folder| format!("`{}`", dunce::simplified(folder).display()))
+            .collect();
+        match (named.is_empty(), all.len() - named.len()) {
+            (true, _) => String::new(),
+            (false, 0) => format!(": {}", named.join(", ")),
+            (false, more) => format!(": {} and {more} more", named.join(", ")),
+        }
     }
 
     #[cfg(unix)]

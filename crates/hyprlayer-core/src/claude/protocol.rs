@@ -39,6 +39,10 @@ pub enum ParsedLine {
     Elicitation {
         request_id: String,
     },
+    PromptHook {
+        request_id: String,
+        prompt: String,
+    },
     CanUseTool {
         request_id: String,
         tool_name: String,
@@ -344,6 +348,7 @@ fn parse_control_response(v: &Value) -> ParsedLine {
 fn parse_control_request(v: &Value) -> ParsedLine {
     parse_can_use_tool(v)
         .or_else(|| parse_elicitation(v))
+        .or_else(|| parse_prompt_hook(v))
         .unwrap_or_else(|| ParsedLine::Unknown { raw: v.to_string() })
 }
 
@@ -351,6 +356,16 @@ fn parse_elicitation(v: &Value) -> Option<ParsedLine> {
     (request_field(v.get("request")?, "subtype") == Some("elicitation")).then_some(())?;
     Some(ParsedLine::Elicitation {
         request_id: str_field(v, "request_id")?,
+    })
+}
+
+fn parse_prompt_hook(v: &Value) -> Option<ParsedLine> {
+    let request = v.get("request")?;
+    (request_field(request, "subtype") == Some("hook_callback")).then_some(())?;
+    let prompt = request.pointer("/input/prompt").and_then(Value::as_str);
+    Some(ParsedLine::PromptHook {
+        request_id: str_field(v, "request_id")?,
+        prompt: prompt.unwrap_or_default().to_string(),
     })
 }
 
@@ -486,6 +501,37 @@ pub fn elicitation_decline_json(request_id: &str) -> String {
             "subtype": "success",
             "request_id": request_id,
             "response": { "action": "decline" },
+        },
+    })
+    .to_string()
+}
+
+pub fn prompt_hook_json(request_id: &str) -> String {
+    control_request_json(
+        request_id,
+        "initialize",
+        json!({ "hooks": { "UserPromptSubmit": [{ "hookCallbackIds": ["stopped"] }] } }),
+    )
+}
+
+pub fn prompt_hook_answer_json(request_id: &str, context: Option<&str>) -> String {
+    let answer = context.map_or_else(
+        || json!({}),
+        |context| {
+            json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "UserPromptSubmit",
+                    "additionalContext": context,
+                },
+            })
+        },
+    );
+    json!({
+        "type": "control_response",
+        "response": {
+            "subtype": "success",
+            "request_id": request_id,
+            "response": answer,
         },
     })
     .to_string()
