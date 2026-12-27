@@ -12,7 +12,7 @@ use gpui::{
     Task, WeakEntity, Window, div,
 };
 use hyprlayer_core::runtime::sessions::ActiveSession;
-use hyprlayer_models::{LeadView, PtyAgent, Session, SessionOrigin, SessionState, Stage};
+use hyprlayer_models::{Harness, LeadView, PtyAgent, Session, SessionOrigin, SessionState, Stage};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::rpc::WorkstreamView;
 use serde_json::{Value, json};
@@ -289,7 +289,7 @@ impl SessionTab {
                 .as_deref()
                 .and_then(|id| this.shared.row(id, cx))
             {
-                this.session = Some(row.session);
+                this.hold(row.session, cx);
             }
             this.build(this.shown(cx), window, cx)
         });
@@ -400,6 +400,23 @@ impl SessionTab {
             ..Default::default()
         };
         kinds::update(&self.place, update, cx);
+    }
+
+    fn hold(&mut self, row: Session, cx: &mut App) {
+        let mut picks = self.place.spec.picks.clone();
+        let started_elsewhere = picks.harness.is_none() && !self.place.spec.restored;
+        if started_elsewhere {
+            picks.harness = Some(row.harness);
+            picks.chat_permission = row.requested_permission_mode;
+        }
+        let model_moved = (self.session.as_ref()).is_none_or(|held| held.model != row.model);
+        if model_moved && row.harness == Harness::Opencode && picks.opencode_model.is_some() {
+            picks.opencode_model = row.model.clone();
+        }
+        if picks != self.place.spec.picks {
+            self.set_picks(picks, cx);
+        }
+        self.session = Some(row);
     }
 
     /// Kept on the tab's spec, so a relaunch opens its composer in it.
@@ -730,9 +747,11 @@ impl SessionTab {
     ) {
         self.place.spec.key = Some(row.session.id.clone());
         self.place.spec.handoff_nudge_dismissed = false;
+        (self.place.spec.picks.harness).get_or_insert(row.session.harness);
         let update = TabUpdate {
             key: Some(row.session.id.clone()),
             nudge_dismissed: Some(false),
+            picks: Some(self.place.spec.picks.clone()),
             ..Default::default()
         };
         kinds::update(&self.place, update, cx);
@@ -843,7 +862,7 @@ impl SessionTab {
         cx: &mut Context<Self>,
     ) {
         self.origin = Some(row.session.origin);
-        self.session = Some(row.session.clone());
+        self.hold(row.session.clone(), cx);
         // Kept on the tab, so closing it later never has to guess (`markAgentTabSeen`).
         if self.place.spec.origin != self.origin {
             self.place.spec.origin = self.origin;

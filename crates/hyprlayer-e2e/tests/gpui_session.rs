@@ -2943,18 +2943,26 @@ fn gpui_session() {
     };
     VisualTestContext::from_window(run.window, &run.cx)
         .simulate_resize(gpui::size(px(1400.), px(1800.)));
+    io.handle().block_on(async {
+        let mut settings = client.get_app_settings().await.expect("get_app_settings");
+        settings.providers.opencode.selected_models = vec!["opencode/stub-free".into()];
+        client
+            .set_app_settings(settings)
+            .await
+            .expect("select an OpenCode model");
+    });
     let picked = "opencode:ollama/e2e-llama";
-    select_ollama(&mut run, &["e2e-llama", "e2e-other"]);
+    select_ollama(&mut run, &["e2e-llama"]);
     let picked_row = format!("status:model:{picked}");
     let bar_picked = clear(&mut run)
         && run.press("status:model")
         && run.wait(SETTLE, |d| painted(d, &picked_row)).0
         && run.press(&picked_row)
         && run.wait(SETTLE, |d| active(d) == json!(picked)).0;
-    select_ollama(&mut run, &["e2e-other"]);
+    select_ollama(&mut run, &[]);
     let (fell_back, d_fell_back) = run.wait(SETTLE, |d| active(d) != json!(picked));
     let (started, shown, ran) = send(&mut run, "E2E_OC_FALLBACK");
-    select_ollama(&mut run, &["e2e-llama", "e2e-other"]);
+    select_ollama(&mut run, &["e2e-llama"]);
     let relisted = run.press("status:model") && run.wait(SETTLE, |d| painted(d, &picked_row)).0;
     let shown_relisted = active(&run.dump());
     run.press("status:model");
@@ -2971,7 +2979,7 @@ fn gpui_session() {
             && fell_back
             && started
             && names(&shown, &ran)
-            && ran.as_deref() != Some("ollama/e2e-llama")
+            && ran.as_deref() == Some("opencode/stub-free")
             && active(&d_fell_back) == shown
             && relisted
             && shown_relisted == shown
@@ -2982,6 +2990,7 @@ fn gpui_session() {
             && ran_again == ran,
         json!({
             "beforeSend": active(&d_fell_back),
+            "answered": started && started_again,
             "shown": shown,
             "ran": ran,
             "shownRelisted": shown_relisted,

@@ -27,9 +27,10 @@
             "fromOtherBoard": true,
             "fromSettings": true,
             "keptInBox": true,
+            "leadOff": true,
             "onScreenToast": null
           },
-          "guard": "a refusal toasts its reason and remedy on another project's board and in Settings, and its ask bar keeps both",
+          "guard": "a refusal toasts its reason and remedy on another project's board, in Settings and once the project's Lead is off, and its ask bar keeps both",
           "ok": true
         }
       ],

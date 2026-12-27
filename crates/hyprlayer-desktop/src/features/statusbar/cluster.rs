@@ -1550,6 +1550,7 @@ impl SessionControls {
     }
 
     fn apply(&mut self, tab: &Entity<SessionTab>, plan: Plan, cx: &mut Context<Self>) {
+        let (before, after) = (tab.read(cx).picks().clone(), plan.picks.clone());
         tab.update(cx, |t, cx| t.set_picks(plan.picks, cx));
         let (model, composer, id) = {
             let t = tab.read(cx);
@@ -1566,11 +1567,21 @@ impl SessionControls {
             (Some(Op::ClaudeModel { flag, effort, mode }), _, Some(model)) => {
                 model.update(cx, |m, cx| m.apply_model(flag, effort, mode, cx))
             }
-            (Some(Op::Model(model)), Some(id), _) => self.services.call(
-                move |c| async move { c.set_session_model(id, Some(model)).await },
-                Self::wrote,
-                cx,
-            ),
+            (Some(Op::Model(model)), Some(id), _) => {
+                let tab = tab.downgrade();
+                self.services.call(
+                    move |c| async move { c.set_session_model(id, Some(model)).await },
+                    move |this: &mut Self, result, cx| {
+                        let _ = tab.update(cx, |t, cx| {
+                            if result.is_err() && *t.picks() == after {
+                                t.set_picks(before, cx);
+                            }
+                        });
+                        this.wrote(result, cx)
+                    },
+                    cx,
+                )
+            }
             (Some(Op::Effort(effort)), Some(id), _) => self.services.call(
                 move |c| async move { c.set_session_effort(id, effort).await },
                 Self::wrote,

@@ -376,6 +376,22 @@
       "guards": [
         {
           "evidence": {
+            "afterApproval": "default",
+            "afterClear": "plan",
+            "followsTheSetting": true,
+            "nextChatAsked": "plan",
+            "planned": "plan"
+          },
+          "guard": "with plan mode the default and nothing picked, the chat after an approved plan starts in plan mode",
+          "ok": true
+        }
+      ],
+      "step": "Clear starts the next chat in the default plan mode after the agent leaves plan mode"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "agyAfter": {
               "effort": "low",
               "harness": "antigravity",

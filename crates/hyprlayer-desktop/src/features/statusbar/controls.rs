@@ -120,6 +120,22 @@ fn live(entry: &SessionEntry) -> bool {
     entry.live && !is_terminal(entry.view.state)
 }
 
+fn next_permission(
+    picks: &Picks,
+    harness: Harness,
+    settings: Option<&AppSettings>,
+) -> Option<PermissionMode> {
+    let plans_by_default = settings.is_some_and(|s| s.providers.claude.default_plan_mode);
+    picks
+        .permission
+        .or_else(|| {
+            picks
+                .chat_permission
+                .filter(|_| harness != Harness::Opencode)
+        })
+        .or_else(|| plans_by_default.then_some(PermissionMode::Plan))
+}
+
 pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
     let settings = sources.settings;
     let providers = settings.map(|s| &s.providers);
@@ -145,20 +161,6 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
         .or_else(|| row_for(Harness::Claude).and_then(|r| r.effort.clone()))
         .or_else(|| providers.and_then(|p| p.claude.default_effort.clone()));
     let effort = effective_effort(claude_effort.as_deref(), &model);
-    let plan_default = providers.is_some_and(|p| p.claude.default_plan_mode);
-    let requested = match (started, facts.entry) {
-        (true, entry) => entry
-            .and_then(|e| e.permission_mode)
-            .or_else(|| facts.row.and_then(|r| r.requested_permission_mode))
-            .or(picks.permission),
-        (false, _) => picks
-            .permission
-            .or_else(|| plan_default.then_some(PermissionMode::Plan)),
-    };
-    let mode = requested
-        .or_else(|| facts.row.and_then(|r| r.permission_mode))
-        .unwrap_or_else(|| stage_permission(facts.row.map_or(facts.stage, |r| r.stage)));
-
     let harness = match never_launched {
         true => picks.harness.or(row_harness),
         false => row_harness.or(picks.harness),
@@ -170,6 +172,17 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
     } else {
         harness
     };
+
+    let requested = match (started, facts.entry) {
+        (true, entry) => entry
+            .and_then(|e| e.permission_mode)
+            .or_else(|| facts.row.and_then(|r| r.requested_permission_mode))
+            .or(picks.permission),
+        (false, _) => next_permission(picks, harness, settings),
+    };
+    let mode = requested
+        .or_else(|| facts.row.and_then(|r| r.permission_mode))
+        .unwrap_or_else(|| stage_permission(facts.row.map_or(facts.stage, |r| r.stage)));
 
     let oc_selected: &[String] = providers.map_or(&[], |p| &p.opencode.selected_models);
     let ollama: Vec<String> = providers
@@ -199,11 +212,9 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
         .filter(|id| known.as_ref().is_none_or(|k| k.contains(id)))
         .cloned()
         .collect();
-    let usable = |id: Option<String>| {
-        id.filter(|id| match id.starts_with("ollama/") {
-            true => started || providers.is_none() || ollama.contains(id) || oc_models.contains(id),
-            false => known.as_ref().is_none_or(|k| k.contains(id)),
-        })
+    let usable = |id: &String| match id.starts_with("ollama/") {
+        true => providers.is_none() || ollama.contains(id) || oc_models.contains(id),
+        false => known.as_ref().is_none_or(|k| k.contains(id)),
     };
     let oc_row_model = picks
         .opencode_model
@@ -212,8 +223,8 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
         .flatten();
     let oc_model = oc_row_model.or_else(|| {
         [
-            usable(picks.opencode_model.clone()),
-            usable(providers.and_then(|p| p.opencode.default_model.clone())),
+            (picks.opencode_model.clone()).filter(|id| started || usable(id)),
+            (providers.and_then(|p| p.opencode.default_model.clone())).filter(usable),
             providers.and_then(|p| p.ollama.default_model.clone()),
         ]
         .into_iter()
@@ -544,14 +555,18 @@ pub fn carried_picks(picks: &Picks, facts: Facts, sources: Sources) -> Picks {
     let resolved = resolve(picks, facts, sources);
     let harness = resolved.controls.harness.unwrap_or_default();
     let row = facts.row.filter(|r| r.harness == harness);
-    let permission = match resolved.controls.permission {
-        None => picks.permission,
-        Some(shown) if shown.planning => Some(PermissionMode::Plan),
-        Some(_) => resolved.requested,
-    };
+    let plan = Some(PermissionMode::Plan);
+    let shows_plan = (resolved.controls.permission)
+        .is_some_and(|shown| shown.planning || resolved.requested == plan);
+    let (permission, chat_permission) =
+        match shows_plan && next_permission(picks, harness, sources.settings) != plan {
+            true => (None, plan),
+            false => (picks.permission, picks.chat_permission),
+        };
     let mut next = Picks {
         harness: Some(harness),
         permission,
+        chat_permission,
         ..picks.clone()
     };
     match harness {
