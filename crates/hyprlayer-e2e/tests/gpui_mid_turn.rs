@@ -436,12 +436,13 @@ fn gpui_mid_turn() {
     j.step("reconnect failures keep handed-over ids and remote rewinds hand them back");
     let store_ok = verify_store_handback_rules();
     j.guard(
-        "attach_failed and restore(live=false) keep delivered ids, while a remote rewind hands them back",
-        store_ok == (true, true, true),
+        "attach_failed and restore(live=false) keep delivered ids, remote rewinds hand back only unsettled ones, and taken messages are never resent",
+        store_ok == (true, true, true, true),
         json!({
             "disconnectNoDoubleSend": store_ok.0,
             "failedListKeepsId": store_ok.1,
             "rewindHandsBack": store_ok.2,
+            "rewindAfterTakenNoResend": store_ok.3,
         }),
     );
 
@@ -449,9 +450,11 @@ fn gpui_mid_turn() {
     j.finish();
 }
 
-fn verify_store_handback_rules() -> (bool, bool, bool) {
+fn verify_store_handback_rules() -> (bool, bool, bool, bool) {
     use hyprlayer_core::SessionEvent;
-    use hyprlayer_core::models::{ExitOutcome, LogCursor, SessionLogEntry, SessionStreamItem};
+    use hyprlayer_core::models::{
+        ExitOutcome, LogCursor, SessionLogEntry, SessionRev, SessionStreamItem,
+    };
     use hyprlayer_desktop::features::session::store::{
         self, Attached, Ctx, Effect, Fetched, Meta, QueuedMessage, Read, ReadFor, Revs, Timing,
         Unsent,
@@ -516,7 +519,7 @@ fn verify_store_handback_rules() -> (bool, bool, bool) {
     let no_double_send = !reattached.iter().any(|ef| matches!(ef, Effect::Send(_)))
         && e.queued[0].client_message_id.as_deref() == Some("m1");
 
-    let (e_list, _) = store::restore(meta(vec![kept]), &empty_read(), false, &ctx);
+    let (e_list, _) = store::restore(meta(vec![kept.clone()]), &empty_read(), false, &ctx);
     let failed_list_keeps = e_list.queued[0].client_message_id.as_deref() == Some("m1");
 
     let row = |seq, event| SessionLogEntry {
@@ -635,5 +638,68 @@ fn verify_store_handback_rules() -> (bool, bool, bool) {
     let flushed = store::attached(&mut r, attach(false), Vec::new(), &ctx);
     let rewind_hands_back = flushed.iter().any(|ef| matches!(ef, Effect::Send(_)));
 
-    (no_double_send, failed_list_keeps, rewind_hands_back)
+    let (mut t, _) = store::restore(meta(vec![kept]), &empty_read(), true, &ctx);
+    store::attached(&mut t, attach(true), Vec::new(), &ctx);
+    store::stream_lost(&mut t);
+    let watch = SessionRev {
+        session_id: "s1".into(),
+        rev: 9,
+        reset_rev: 9,
+        working: false,
+        in_flight: 0,
+        viewers: Vec::new(),
+    };
+    store::polled(&mut t, &watch, &ctx);
+    store::reload(&mut t, true);
+    let took = SessionEvent::UserMessage {
+        text: "held note".into(),
+        stage: None,
+        prompt_name: None,
+        client_message_id: Some("m1".into()),
+        author: None,
+        attachments: Vec::new(),
+    };
+    let done = SessionEvent::TurnDone {
+        cost_usd: None,
+        num_turns: None,
+        context_tokens: None,
+        turn_status: None,
+        thread_tokens: None,
+        cut_by: None,
+    };
+    let landed = store::read_landed(
+        &mut t,
+        ReadFor::Resume { attempt: 1 },
+        Fetched::Whole(Read {
+            entries: vec![
+                row(51, took),
+                row(52, done),
+                row(53, SessionEvent::Rewound {}),
+            ],
+            cursor: LogCursor::After {
+                seq: 53,
+                created_at: 53.0,
+            },
+            revs: Some(Revs {
+                rev: 9,
+                reset_rev: 9,
+            }),
+            open: None,
+        }),
+        &ctx,
+    );
+    let att = store::attached(&mut t, attach(false), Vec::new(), &ctx);
+    let dup_sends = landed
+        .iter()
+        .chain(&att)
+        .filter(|ef| matches!(ef, Effect::Send(_)))
+        .count();
+    let rewind_after_taken_no_resend = dup_sends == 0 && t.queued.is_empty();
+
+    (
+        no_double_send,
+        failed_list_keeps,
+        rewind_hands_back,
+        rewind_after_taken_no_resend,
+    )
 }

@@ -8,12 +8,10 @@ use super::super::sync::{
     PendingTurn, SyncEffect, SyncInput, SyncState, attributed, held_summary, transition,
     turn_openers,
 };
-use super::delivery::{flush_unless_ended, hand_back, resolve, settle_folded};
+use super::delivery::{flush_unless_ended, resolve, settle_folded};
 use super::dispatch::{apply_held, end_stream, report_held, trim_held};
 use super::restore::{idle_view, resync};
-use super::{
-    Ctx, Divider, Effect, HandBack, Link, Pull, Revs, SessionEntry, Until, epoch_advanced, stamp,
-};
+use super::{Ctx, Divider, Effect, Link, Pull, Revs, SessionEntry, Until, epoch_advanced, stamp};
 
 /// Pulls held and missed turns now; a pull or reload already running covers it.
 pub fn pull_now(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
@@ -244,9 +242,7 @@ pub(super) fn start_reload(entry: &mut SessionEntry) -> Vec<Effect> {
         return Vec::new();
     }
     entry.reloading = true;
-    let (_, mut effects) = hand_back(entry, &HandBack::All, true);
-    effects.push(Effect::Reload);
-    effects
+    vec![Effect::Reload]
 }
 
 /// `refreshSession` for a reload: the whole log, attached again if the server runs it.

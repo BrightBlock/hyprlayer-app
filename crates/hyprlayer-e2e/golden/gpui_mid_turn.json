@@ -302,9 +302,10 @@
           "evidence": {
             "disconnectNoDoubleSend": true,
             "failedListKeepsId": true,
+            "rewindAfterTakenNoResend": true,
             "rewindHandsBack": true
           },
-          "guard": "attach_failed and restore(live=false) keep delivered ids, while a remote rewind hands them back",
+          "guard": "attach_failed and restore(live=false) keep delivered ids, remote rewinds hand back only unsettled ones, and taken messages are never resent",
           "ok": true
         }
       ],

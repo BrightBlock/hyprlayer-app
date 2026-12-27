@@ -315,6 +315,14 @@ impl DocPreviewTab {
         cx.notify();
     }
 
+    fn is_dirty(&self, cx: &App) -> bool {
+        match &self.mode {
+            Mode::Editing(editor) => editor.read(cx).is_dirty(),
+            Mode::MemoryEditing(draft) => draft.changed(cx),
+            Mode::Preview => self.held.is_some(),
+        }
+    }
+
     /// What a closing tab keeps: a dirty buffer, or the memory draft whatever its state.
     fn keep(&mut self, cx: &mut Context<Self>) {
         match &self.mode {
@@ -756,6 +764,12 @@ impl TabKind for Kind {
         if let Some(tab) = view.and_then(|v| v.clone().downcast::<DocPreviewTab>().ok()) {
             tab.update(cx, |t, cx| t.keep(cx));
         }
+    }
+
+    fn dirty(&self, view: &AnyView, cx: &App) -> bool {
+        view.clone()
+            .downcast::<DocPreviewTab>()
+            .is_ok_and(|t| t.read(cx).is_dirty(cx))
     }
 
     fn dump(&self, view: &AnyView, cx: &App) -> Value {

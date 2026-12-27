@@ -999,6 +999,29 @@ fn gpui_open_in() {
     );
     unmatched.quit();
 
+    let missing_state = sandbox
+        .root
+        .join("lu-detect/config/native-client-state.json");
+    write(
+        &missing_state,
+        &json!({ "browser": unmatched_saved }).to_string(),
+    );
+    let mut detected_missing = Shell::open_as(&io, &sandbox, "lu-detect", |c| Config {
+        browsers: Editors::Detect(Registry::default()),
+        ..c
+    });
+    detected_missing.resize(1400.0, 860.0);
+    let opened_missing = open_general_settings(&mut detected_missing);
+    let (marked_missing, d_missing) = detected_missing.wait(SETTLE, |d| {
+        d["shell"]["settings"]["page"]["browserLabel"] == json!("Google Chrome (not installed)")
+    });
+    j.guard(
+        "after real browser detection finishes, a removed browser shows (not installed)",
+        opened_missing && marked_missing,
+        json!({ "label": d_missing["shell"]["settings"]["page"]["browserLabel"] }),
+    );
+    detected_missing.quit();
+
     let helium_root = sandbox.root.join("helium-detect");
     let helium_registry = {
         #[cfg(target_os = "macos")]

@@ -197,6 +197,13 @@
         },
         {
           "evidence": {
+            "label": "Google Chrome (not installed)"
+          },
+          "guard": "after real browser detection finishes, a removed browser shows (not installed)",
+          "ok": true
+        },
+        {
+          "evidence": {
             "heliumFound": true,
             "utf8LabelOk": true
           },
