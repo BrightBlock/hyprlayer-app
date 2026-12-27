@@ -349,6 +349,9 @@ generated) in 30 s on the Linux host (previously 10.97 M before `NoEarlyTurnEnd`
 out-of-order refusals and per-slot stop marks).
 `SessionTurns-context` checks 54.1 M distinct states in 2 min 51 s and `-contextexit` 21.9 M in 68 s,
 with 10 workers and a 7g heap (`SessionTurns` itself took 41 min that way).
+With the send now and context steps in one `Next`, all six `SessionTurns` configs take 40 min that way:
+`SessionTurns` 405.9 M in 29 min, `-context` 36.0 M (54.1 M again without the wait for an open ask and
+the boot hold), `-contextexit` 21.9 M, `-now` 66.8 M, `-nowagent` 54.1 M, `-nowcontext` 17.6 M.
 TLC's `-metadir` sits under `$OUT`; the big models write over 16 GB there, so
 point `OUT` at a disk with room (not a quota'd temp dir). `OUT=dir` keeps the logs:
 `$OUT/<Model>.<Rule>/tlc.out` for each FAIL, `$OUT/<Model>.pass/tlc.out` for the
