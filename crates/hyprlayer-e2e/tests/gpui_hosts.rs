@@ -3,7 +3,7 @@
 //! a confirm; a failed write keeps the draft; and a launch that never connects blocks behind the
 //! server dialog. Needs `--features gpui`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier};
 use std::time::Duration;
@@ -898,5 +898,555 @@ fn gpui_hosts() {
     );
     sw.quit();
 
+    edits_to_servers_another_window_changed(&mut j, &io, &sandbox);
+    a_damaged_or_deleted_file(&mut j, &io, &sandbox);
+    edits_that_outlive_other_saves(&mut j, &io, &sandbox);
+    typing_while_a_save_is_under_way(&mut j, &io, &sandbox);
+    a_switch_from_the_status_bar(&mut j, &io, &sandbox);
+    a_launch_while_the_lock_is_held(&mut j, &io, &sandbox);
+
     j.finish();
+}
+
+const GRACE: Duration = Duration::from_millis(500);
+
+struct Profile<'a> {
+    io: &'a Io,
+    sandbox: &'a Sandbox,
+    name: &'a str,
+    dir: PathBuf,
+}
+
+impl<'a> Profile<'a> {
+    fn seed(
+        io: &'a Io,
+        sandbox: &'a Sandbox,
+        name: &'a str,
+        hosts: &[(&str, &str)],
+        active: Option<&str>,
+    ) -> Self {
+        let dir = sandbox.root.join(name).join("config");
+        std::fs::create_dir_all(&dir).expect("create the profile");
+        let file = HostsFile {
+            hosts: hosts.iter().map(|(d, l)| host(d, l)).collect(),
+            active: active.map(str::to_string),
+            local_profile: None,
+        };
+        hosts::save(&dir, &file).expect("seed hosts.json");
+        Self {
+            io,
+            sandbox,
+            name,
+            dir,
+        }
+    }
+
+    fn file(&self) -> PathBuf {
+        self.dir.join("hosts.json")
+    }
+
+    fn open(&self) -> Shell {
+        let mut shell = Shell::open_as(self.io, self.sandbox, self.name, |config| Config {
+            ssh: Ssh::new(unreachable_ssh(
+                self.sandbox,
+                env!("CARGO_BIN_EXE_fake-ssh"),
+            )),
+            ..config
+        });
+        shell.wait(SETTLE, |d| d["connection"]["state"] == json!("connected"));
+        shell
+    }
+
+    fn open_page(&self) -> Shell {
+        let mut shell = self.open();
+        shell.chord("nav.settings");
+        shell.wait(SETTLE, |d| painted(d, "quick-settings:link:servers"));
+        shell.click("quick-settings:link:servers");
+        shell.wait(SETTLE, |d| {
+            painted(d, "servers-page") && row(d, "e2e-one").is_some()
+        });
+        shell
+    }
+
+    fn open_dialog(&self) -> Shell {
+        let mut shell = Shell::open_as(self.io, self.sandbox, self.name, |config| Config {
+            ssh: Ssh::new(unreachable_ssh(
+                self.sandbox,
+                env!("CARGO_BIN_EXE_fake-ssh"),
+            )),
+            target: hosts::target(&config.paths.config),
+            ..config
+        });
+        shell.wait(SETTLE, |d| painted(d, "host-more:e2e-one"));
+        shell.set_active(true);
+        shell
+    }
+
+    fn peer(&self, change: impl FnOnce(&mut Vec<Host>)) {
+        let mut file = hosts::load(&self.dir);
+        change(&mut file.hosts);
+        hosts::save(&self.dir, &file).expect("another window saves");
+    }
+
+    fn listed(&self) -> Vec<String> {
+        saved(&self.dir)
+            .hosts
+            .iter()
+            .map(|h| format!("{}={}", h.destination, h.label))
+            .collect()
+    }
+
+    fn block(&self) -> Vec<u8> {
+        let kept = std::fs::read(self.file()).expect("read hosts.json");
+        std::fs::remove_file(self.file()).expect("remove hosts.json");
+        std::fs::create_dir(self.file()).expect("block hosts.json");
+        kept
+    }
+
+    fn unblock(&self, kept: &[u8]) {
+        std::fs::remove_dir(self.file()).expect("unblock hosts.json");
+        std::fs::write(self.file(), kept).expect("restore hosts.json");
+    }
+
+    fn hold_lock(&self) -> std::fs::File {
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.dir.join("hosts.json.lock"))
+            .expect("open hosts.json.lock");
+        lock.lock().expect("hold hosts.json.lock");
+        lock
+    }
+
+    fn damaged_copies(&self) -> Vec<Vec<u8>> {
+        std::fs::read_dir(&self.dir)
+            .expect("list the profile")
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("hosts.json.damaged")
+            })
+            .filter_map(|e| std::fs::read(e.path()).ok())
+            .collect()
+    }
+}
+
+fn host(destination: &str, label: &str) -> Host {
+    Host {
+        destination: destination.into(),
+        label: label.into(),
+    }
+}
+
+fn save_error(d: &Value) -> Value {
+    hosts_model(d)["saveError"].clone()
+}
+
+fn toast(d: &Value) -> &str {
+    d["shell"]["toast"]["message"].as_str().unwrap_or_default()
+}
+
+fn edit_in_dialog(shell: &mut Shell, destination: &str) {
+    shell.click(&format!("host-more:{destination}"));
+    shell.click("host-menu-edit");
+    let done = format!("host-done:{destination}");
+    shell.wait(SETTLE, |d| painted(d, &done));
+}
+
+fn retype(shell: &mut Shell, text: &str) {
+    shell.clear_field();
+    shell.type_text(text);
+}
+
+fn edits_to_servers_another_window_changed(j: &mut Journey, io: &Io, sandbox: &Sandbox) {
+    j.step("an edit to a server another window removed or moved is kept and explained");
+    let three = [
+        ("e2e-one", "One"),
+        ("e2e-two", "Two"),
+        ("e2e-three", "Three"),
+    ];
+    let p = Profile::seed(io, sandbox, "v", &three, None);
+    let mut page = p.open_page();
+    page.click("server-edit:e2e-two");
+    page.fill("server-edit-label", "Two typed");
+    p.peer(|hosts| hosts.retain(|h| h.destination != "e2e-two"));
+    page.click("server-save");
+    let (_, d) = page.wait(SETTLE, |d| painted(d, "servers-save-error"));
+    let (open, error, removed) = (painted(&d, "server-edit-label"), save_error(&d), p.listed());
+    p.peer(|hosts| hosts.push(host("e2e-two", "Two")));
+    page.click("server-save");
+    let (landed, _) = page.wait(SETTLE, |d| {
+        p.listed() == ["e2e-one=One", "e2e-three=Three", "e2e-two=Two typed"]
+            && !painted(d, "server-edit-label")
+    });
+    j.guard(
+        "the Servers page keeps the editor and says the server is gone; the typed text lands once it is back",
+        open && error == json!("Two is no longer in the server list.")
+            && removed == ["e2e-one=One", "e2e-three=Three"]
+            && landed,
+        json!({ "editorOpen": open, "error": error, "whileGone": removed, "landed": landed }),
+    );
+
+    page.click("server-edit:e2e-three");
+    page.fill("server-edit-label", "Three typed");
+    p.peer(|hosts| hosts[1].destination = "e2e-moved".into());
+    page.click("server-save");
+    let (_, d) = page.wait(SETTLE, |d| painted(d, "servers-save-error"));
+    let (open, error) = (painted(&d, "server-edit-label"), save_error(&d));
+    let moved = p.listed();
+    page.click("server-cancel");
+    let (closed, _) = page.wait(SETTLE, |d| {
+        !painted(d, "server-edit-label") && row(d, "e2e-moved").is_some()
+    });
+    j.guard(
+        "one whose address another window changed is kept too, and Cancel closes it",
+        open && error == json!("Three is no longer in the server list.")
+            && moved == ["e2e-one=One", "e2e-moved=Three", "e2e-two=Two typed"]
+            && closed,
+        json!({ "editorOpen": open, "error": error, "hosts": moved, "closed": closed }),
+    );
+
+    page.click("server-edit:e2e-one");
+    page.fill("server-edit-destination", "e2e-new");
+    p.peer(|hosts| hosts.push(host("e2e-new", "Added elsewhere")));
+    page.click("server-save");
+    let (_, d) = page.wait(SETTLE, |d| painted(d, "servers-save-error"));
+    let (open, error) = (painted(&d, "server-edit-destination"), save_error(&d));
+    let hosts = p.listed();
+    j.guard(
+        "an address another window just added is refused, and both servers stay",
+        open && error == json!("e2e-new is already in the server list.")
+            && hosts
+                == [
+                    "e2e-one=One",
+                    "e2e-moved=Three",
+                    "e2e-two=Two typed",
+                    "e2e-new=Added elsewhere",
+                ],
+        json!({ "editorOpen": open, "error": error, "hosts": hosts }),
+    );
+    page.quit();
+
+    let p = Profile::seed(io, sandbox, "w", &three, Some("e2e-one"));
+    let mut dialog = p.open_dialog();
+    edit_in_dialog(&mut dialog, "e2e-two");
+    retype(&mut dialog, "Two typed");
+    p.peer(|hosts| hosts.retain(|h| h.destination != "e2e-two"));
+    dialog.key("enter");
+    let (_, d) = dialog.wait(SETTLE, |d| painted(d, "hosts-save-error"));
+    let (open, error) = (painted(&d, "host-done:e2e-two"), save_error(&d));
+    p.peer(|hosts| hosts.push(host("e2e-two", "Two")));
+    dialog.click("host-done:e2e-two");
+    let (landed, _) = dialog.wait(SETTLE, |d| {
+        p.listed() == ["e2e-one=One", "e2e-three=Three", "e2e-two=Two typed"]
+            && !painted(d, "host-done:e2e-two")
+    });
+    j.guard(
+        "the server dialog does the same",
+        open && error == json!("Two is no longer in the server list.") && landed,
+        json!({ "editorOpen": open, "error": error, "landed": landed }),
+    );
+    dialog.quit();
+}
+
+fn a_damaged_or_deleted_file(j: &mut Journey, io: &Io, sandbox: &Sandbox) {
+    j.step("a hosts.json damaged or deleted while the list is open costs no server");
+    let two = [("e2e-one", "One"), ("e2e-two", "Two")];
+    let p = Profile::seed(io, sandbox, "x", &two, None);
+    let mut page = p.open_page();
+    let cases: [(&str, Option<&str>); 3] = [
+        (
+            "cut short",
+            Some(r#"{"hosts": [{"destination": "e2e-one","#),
+        ),
+        ("wrong shape", Some(r#"{"hosts": 5, "future": 7}"#)),
+        ("deleted", None),
+    ];
+    let mut expected = p.listed();
+    for (i, (case, contents)) in cases.into_iter().enumerate() {
+        for reread in [false, true] {
+            match contents {
+                Some(text) => std::fs::write(p.file(), text).expect("damage hosts.json"),
+                None => std::fs::remove_file(p.file()).expect("delete hosts.json"),
+            }
+            if reread {
+                page.click("status");
+                page.wait(SETTLE, |d| painted(d, "server-menu"));
+                page.wait(GRACE, |_| false);
+                page.click("status");
+                page.wait(SETTLE, |d| !painted(d, "server-menu"));
+            }
+            let still_shown = row(&page.dump(), "e2e-one").is_some();
+            let added = format!("e2e-{i}-{}", if reread { "reread" } else { "saved" });
+            page.fill("servers-add-destination", &added);
+            page.click("servers-add");
+            expected.push(format!("{added}={added}"));
+            let (kept, _) = page.wait(SETTLE, |_| p.listed() == expected);
+            let copied =
+                contents.is_none_or(|text| p.damaged_copies().iter().any(|c| c == text.as_bytes()));
+            let (said, _) = page.wait(if copied { SETTLE } else { GRACE }, |d| {
+                contents.is_none() || toast(d).starts_with("hosts.json was damaged.")
+            });
+            let when = if reread {
+                "read again, then saved"
+            } else {
+                "saved"
+            };
+            j.guard(
+                &format!("{case}, {when}: every server stays, and a damaged file is copied beside it"),
+                still_shown && kept && copied && said,
+                json!({ "stillShown": still_shown, "hosts": p.listed(), "copied": copied, "said": said }),
+            );
+        }
+    }
+    page.quit();
+}
+
+fn edits_that_outlive_other_saves(j: &mut Journey, io: &Io, sandbox: &Sandbox) {
+    j.step("an unsaved edit in the dialog outlives removing and reordering other servers");
+    let four = [
+        ("e2e-one", "One"),
+        ("e2e-two", "Two"),
+        ("e2e-three", "Three"),
+        ("e2e-four", "Four"),
+    ];
+    let p = Profile::seed(io, sandbox, "k", &four, Some("e2e-one"));
+    let mut dialog = p.open_dialog();
+    edit_in_dialog(&mut dialog, "e2e-two");
+    retype(&mut dialog, "Typed");
+    let kept = p.block();
+    dialog.key("enter");
+    let (failed, _) = dialog.wait(SETTLE, |d| painted(d, "hosts-save-error"));
+    p.unblock(&kept);
+    dialog.click("host-more:e2e-three");
+    dialog.click("host-menu-remove");
+    let (removed, _) = dialog.wait(SETTLE, |_| {
+        p.listed() == ["e2e-one=One", "e2e-two=Two", "e2e-four=Four"]
+    });
+    let after_remove = painted(&dialog.dump(), "host-done:e2e-two");
+    let center = |s: &mut Shell, id: &str| s.bounds_of(id).map(|b| b.center());
+    if let (Some(from), Some(to)) = (
+        center(&mut dialog, "host-select:e2e-four"),
+        center(&mut dialog, "host-select:e2e-one"),
+    ) {
+        dialog.drag(from, to);
+    }
+    let (reordered, _) = dialog.wait(SETTLE, |_| {
+        p.listed() == ["e2e-four=Four", "e2e-one=One", "e2e-two=Two"]
+    });
+    let after_reorder = painted(&dialog.dump(), "host-done:e2e-two");
+    dialog.click("host-done:e2e-two");
+    let (landed, _) = dialog.wait(SETTLE, |_| {
+        p.listed() == ["e2e-four=Four", "e2e-one=One", "e2e-two=Typed"]
+    });
+    j.guard(
+        "after a failed save, Remove and a drag leave the editor open, and Done then saves it",
+        failed && removed && after_remove && reordered && after_reorder && landed,
+        json!({
+            "failed": failed,
+            "removed": removed,
+            "openAfterRemove": after_remove,
+            "reordered": reordered,
+            "openAfterReorder": after_reorder,
+            "hosts": p.listed(),
+        }),
+    );
+    dialog.quit();
+
+    let p = Profile::seed(io, sandbox, "i", &four, Some("e2e-four"));
+    let mut dialog = p.open_dialog();
+    edit_in_dialog(&mut dialog, "e2e-two");
+    retype(&mut dialog, "Two typed");
+    let lock = p.hold_lock();
+    dialog.key("enter");
+    dialog.click("host-more:e2e-one");
+    dialog.click("host-menu-remove");
+    edit_in_dialog(&mut dialog, "e2e-three");
+    retype(&mut dialog, "Three typed");
+    drop(lock);
+    dialog.wait(SETTLE, |_| {
+        p.listed() == ["e2e-two=Two typed", "e2e-three=Three", "e2e-four=Four"]
+    });
+    dialog.wait(GRACE, |_| false);
+    dialog.key("enter");
+    let (landed, _) = dialog.wait(SETTLE, |_| {
+        p.listed()
+            == [
+                "e2e-two=Two typed",
+                "e2e-three=Three typed",
+                "e2e-four=Four",
+            ]
+    });
+    j.guard(
+        "a save that settles after a row above it is removed marks its own row, not the next one",
+        landed,
+        json!({ "hosts": p.listed() }),
+    );
+    dialog.quit();
+
+    j.step("a failed Add keeps its form, and Cancel undoes what leaving a field saved");
+    let two = [("e2e-one", "One"), ("e2e-two", "Two")];
+    let p = Profile::seed(io, sandbox, "f", &two, Some("e2e-one"));
+    let mut dialog = p.open_dialog();
+    let lock = p.hold_lock();
+    let kept = p.block();
+    dialog.click("hosts-add");
+    dialog.fill("hosts-add-label", "First");
+    dialog.fill("hosts-add-destination", "e2e-first");
+    dialog.key("enter");
+    dialog.click("hosts-add");
+    drop(lock);
+    let (failed, _) = dialog.wait(SETTLE, |d| painted(d, "hosts-save-error"));
+    p.unblock(&kept);
+    dialog.click("hosts-add-confirm");
+    let (landed, _) = dialog.wait(SETTLE, |_| {
+        p.listed() == ["e2e-one=One", "e2e-two=Two", "e2e-first=First"]
+    });
+    j.guard(
+        "pressing + while an Add is being saved does not lose it when it fails",
+        failed && landed,
+        json!({ "failed": failed, "hosts": p.listed() }),
+    );
+
+    edit_in_dialog(&mut dialog, "e2e-one");
+    dialog.key("tab");
+    retype(&mut dialog, "e2e-typo");
+    dialog.key("tab");
+    let (left, _) = dialog.wait(SETTLE, |_| p.listed()[0] == "e2e-typo=One");
+    dialog.click("host-cancel:e2e-typo");
+    let (put_back, _) = dialog.wait(SETTLE, |_| {
+        p.listed()[0] == "e2e-one=One" && saved(&p.dir).active.as_deref() == Some("e2e-one")
+    });
+    j.guard(
+        "Cancel puts back the address and the default server",
+        left && put_back,
+        json!({ "left": left, "hosts": p.listed(), "active": saved(&p.dir).active }),
+    );
+
+    edit_in_dialog(&mut dialog, "e2e-two");
+    retype(&mut dialog, "Typed");
+    let lock = p.hold_lock();
+    let kept = p.block();
+    dialog.key("tab");
+    dialog.click("host-cancel:e2e-two");
+    drop(lock);
+    let (failed, _) = dialog.wait(SETTLE, |d| painted(d, "hosts-save-error"));
+    dialog.wait(GRACE, |_| false);
+    let d = dialog.dump();
+    p.unblock(&kept);
+    let write_error = save_error(&d)
+        .as_str()
+        .is_some_and(|e| e.starts_with("could not write hosts.json"));
+    let closed = painted(&d, "host-more:e2e-two");
+    j.guard(
+        "Cancel during a save that fails closes the editor and reports the failed write",
+        failed && write_error && closed && p.listed()[1] == "e2e-two=Two",
+        json!({ "failed": failed, "writeError": write_error, "closed": closed, "hosts": p.listed() }),
+    );
+    dialog.quit();
+}
+
+fn typing_while_a_save_is_under_way(j: &mut Journey, io: &Io, sandbox: &Sandbox) {
+    j.step("what is typed while a save is under way is kept");
+    let two = [("e2e-one", "One"), ("e2e-two", "Two")];
+    let p = Profile::seed(io, sandbox, "t", &two, None);
+    let mut page = p.open_page();
+    let lock = p.hold_lock();
+    page.fill("servers-add-destination", "e2e-first");
+    page.click("servers-add");
+    page.fill("servers-add-destination", "e2e-second");
+    drop(lock);
+    let (first, _) = page.wait(SETTLE, |d| {
+        row(d, "e2e-first").is_some_and(|r| r["state"] == json!("unreachable"))
+    });
+    page.click("servers-add");
+    let (second, _) = page.wait(SETTLE, |_| {
+        p.listed()
+            == [
+                "e2e-one=One",
+                "e2e-two=Two",
+                "e2e-first=e2e-first",
+                "e2e-second=e2e-second",
+            ]
+    });
+    j.guard(
+        "a second server typed while the first is being added is still there to add",
+        first && second,
+        json!({ "first": first, "hosts": p.listed() }),
+    );
+
+    page.click("server-edit:e2e-two");
+    page.fill("server-edit-label", "Sent");
+    let lock = p.hold_lock();
+    page.click("server-save");
+    page.fill("server-edit-label", "Typed after");
+    drop(lock);
+    let (sent, _) = page.wait(SETTLE, |_| p.listed()[1] == "e2e-two=Sent");
+    page.wait(GRACE, |_| false);
+    page.click("server-save");
+    let (after, d) = page.wait(SETTLE, |d| {
+        p.listed()[1] == "e2e-two=Typed after" && !painted(d, "server-edit-label")
+    });
+    j.guard(
+        "an edit typed on after Save keeps its editor, and Save then takes the rest",
+        sent && after,
+        json!({ "sent": sent, "host": p.listed()[1], "editorOpen": painted(&d, "server-edit-label") }),
+    );
+    page.quit();
+}
+
+fn a_switch_from_the_status_bar(j: &mut Journey, io: &Io, sandbox: &Sandbox) {
+    j.step("a switch from the status bar that fails says so where the user is");
+    let two = [("e2e-one", "One"), ("e2e-two", "Two")];
+    let p = Profile::seed(io, sandbox, "m", &two, None);
+    let mut shell = p.open();
+    let ask = |shell: &mut Shell, row: &str| {
+        shell.click("status");
+        shell.wait(SETTLE, |d| painted(d, row));
+        shell.click(row);
+        shell.wait(SETTLE, |d| painted(d, "hosts-switch-title"));
+    };
+    ask(&mut shell, "server-menu:e2e-two");
+    p.peer(|hosts| hosts.retain(|h| h.destination != "e2e-two"));
+    shell.click("hosts-switch");
+    let (gone, d) = shell.wait(SETTLE, |d| {
+        painted(d, "toast:card") && toast(d) == "Two is no longer in the server list."
+    });
+    let stayed = hosts_model(&d)["relaunched"] == json!(false) && page(&d) == "home";
+    ask(&mut shell, "server-menu:e2e-one");
+    let kept = p.block();
+    shell.click("hosts-switch");
+    let (unwritten, d) = shell.wait(SETTLE, |d| {
+        painted(d, "toast:card") && toast(d).starts_with("could not write hosts.json")
+    });
+    p.unblock(&kept);
+    j.guard(
+        "a removed server and a failed write each raise a toast, and the window stays",
+        gone && stayed && unwritten && hosts_model(&d)["relaunched"] == json!(false),
+        json!({ "gone": gone, "stayed": stayed, "unwritten": unwritten, "relaunched": hosts_model(&d)["relaunched"] }),
+    );
+    shell.quit();
+}
+
+fn a_launch_while_the_lock_is_held(j: &mut Journey, io: &Io, sandbox: &Sandbox) {
+    j.step("a launch reads the list while another window holds the lock");
+    let two = [("e2e-one", "One"), ("e2e-two", "Two")];
+    let p = Profile::seed(io, sandbox, "l", &two, Some("e2e-one"));
+    let lock = p.hold_lock();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let dir = p.dir.clone();
+    std::thread::spawn(move || tx.send(hosts::target(&dir).profile_id()));
+    let target = rx.recv_timeout(SETTLE).ok();
+    let mut page = p.open_page();
+    let shown = row(&page.dump(), "e2e-two").is_some();
+    drop(lock);
+    j.guard(
+        "the launch target and the Servers page do not wait for it",
+        target.as_deref() == Some("e2e-one") && shown,
+        json!({ "target": target, "shown": shown }),
+    );
+    page.quit();
 }
