@@ -1630,7 +1630,7 @@ if args[:1] == ["app-server"]:
                     ws_send(conn, {"method": "item/autoApprovalReview/started", "params": {"threadId": thread_id, "turnId": "turn-r1", "reviewId": "r2"}})
                 elif cmd == "late-handover-request":
                     ws_send(conn, {"method": "item/autoApprovalReview/completed", "params": {"threadId": thread_id, "turnId": "turn-r1", "reviewId": "r2", "review": {"status": "aborted"}}})
-                    ws_send(conn, {"id": 9001, "method": "item/commandExecution/requestApproval", "params": {"threadId": thread_id, "turnId": "turn-r1", "itemId": "item-1", "command": "rm -rf build"}})
+                    ws_send(conn, {"id": 9001, "method": "item/commandExecution/requestApproval", "params": {"threadId": thread_id, "turnId": "turn-r1", "itemId": "item-1", "command": "/bin/zsh -lc 'rm -rf build'"}})
                 elif cmd == "child-late-handover":
                     run_hook("UserPromptSubmit", {"prompt": "child-late-handover"})
                     run_hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
@@ -1638,12 +1638,12 @@ if args[:1] == ["app-server"]:
                     ws_send(conn, {"method": "item/autoApprovalReview/started", "params": {"threadId": thread_id, "turnId": "turn-r1", "reviewId": "r3"}})
                     time.sleep(0.25)
                     ws_send(conn, {"method": "item/autoApprovalReview/completed", "params": {"threadId": thread_id, "turnId": "turn-r1", "reviewId": "r3", "review": {"status": "aborted"}}})
-                    ws_send(conn, {"id": 9003, "method": "item/commandExecution/requestApproval", "params": {"threadId": thread_id, "turnId": "turn-r1", "itemId": "item-3", "command": "rm -rf build"}})
+                    ws_send(conn, {"id": 9003, "method": "item/commandExecution/requestApproval", "params": {"threadId": thread_id, "turnId": "turn-r1", "itemId": "item-3", "command": "/bin/zsh -lc 'rm -rf build'"}})
                 elif cmd == "kid-ask":
                     run_hook("UserPromptSubmit", {"prompt": "kid-ask"})
                     run_hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "touch kid-file"}, "agent_id": "kid-thread", "agent_type": "default"})
                     run_hook("PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "touch kid-file"}, "agent_id": "kid-thread", "agent_type": "default"})
-                    ws_send(conn, {"id": 9010, "method": "item/commandExecution/requestApproval", "params": {"threadId": "kid-thread", "turnId": "turn-k", "itemId": "item-k", "command": "touch kid-file"}})
+                    ws_send(conn, {"id": 9010, "method": "item/commandExecution/requestApproval", "params": {"threadId": "kid-thread", "turnId": "turn-k", "itemId": "item-k", "command": "/bin/zsh -lc 'touch kid-file'"}})
                 elif cmd == "resolve-kid":
                     ws_send(conn, {"method": "serverRequest/resolved", "params": {"threadId": "kid-thread", "requestId": 9010}})
                     run_hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "touch kid-file"}, "agent_id": "kid-thread", "agent_type": "default"})
@@ -1653,10 +1653,10 @@ if args[:1] == ["app-server"]:
                     run_hook("UserPromptSubmit", {"prompt": "overlap-asks"})
                     run_hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "echo root"}})
                     run_hook("PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "echo root"}})
-                    ws_send(conn, {"id": 9020, "method": "item/commandExecution/requestApproval", "params": {"threadId": thread_id, "turnId": "turn-o1", "itemId": "item-o1", "command": "echo root"}})
+                    ws_send(conn, {"id": 9020, "method": "item/commandExecution/requestApproval", "params": {"threadId": thread_id, "turnId": "turn-o1", "itemId": "item-o1", "command": "/bin/zsh -lc 'echo root'"}})
                     run_hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "echo kid"}, "agent_id": "kid-thread", "agent_type": "default"})
                     run_hook("PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "echo kid"}, "agent_id": "kid-thread", "agent_type": "default"})
-                    ws_send(conn, {"id": 9021, "method": "item/commandExecution/requestApproval", "params": {"threadId": "kid-thread", "turnId": "turn-o2", "itemId": "item-o2", "command": "echo kid"}})
+                    ws_send(conn, {"id": 9021, "method": "item/commandExecution/requestApproval", "params": {"threadId": "kid-thread", "turnId": "turn-o2", "itemId": "item-o2", "command": "/bin/zsh -lc 'echo kid'"}})
                 elif cmd == "resolve":
                     ws_send(conn, {"method": "serverRequest/resolved", "params": {"threadId": thread_id, "requestId": 9001}})
                     run_hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
@@ -1666,13 +1666,25 @@ if args[:1] == ["app-server"]:
                     ws_send(conn, {"method": "thread/settings/updated", "params": {"threadId": thread_id, "threadSettings": {"approvalsReviewer": "user", "approvalPolicy": "on-request", "sandboxPolicy": {"type": "workspaceWrite"}}}})
                     time.sleep(0.1)
                     run_hook("UserPromptSubmit", {"prompt": "user-ask"})
-                    run_hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
-                    run_hook("PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
-                    ws_send(conn, {"id": 9002, "method": "item/commandExecution/requestApproval", "params": {"threadId": thread_id, "turnId": "turn-r1", "itemId": "item-2", "command": "rm -rf build"}})
-                elif cmd == "resolve-user":
+                    run_hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "sleep 300"}})
+                    run_hook("PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "sleep 300"}})
+                    ws_send(conn, {"id": 9002, "method": "item/commandExecution/requestApproval", "params": {"threadId": thread_id, "turnId": "turn-r1", "itemId": "item-2", "command": "/bin/zsh -lc 'sleep 300'"}})
+                elif cmd == "resolve-user-running":
                     ws_send(conn, {"method": "serverRequest/resolved", "params": {"threadId": thread_id, "requestId": 9002}})
-                    run_hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
-                    run_hook("Stop", {"last_assistant_message": "done: remote-user"})
+                elif cmd == "finish-user":
+                    run_hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "sleep 300"}})
+                    run_hook("Stop", {"last_assistant_message": "done: remote-user-allow"})
+                elif cmd == "user-decline-ask":
+                    run_hook("UserPromptSubmit", {"prompt": "user-decline"})
+                    run_hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "sleep 300"}})
+                    run_hook("PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "sleep 300"}})
+                    ws_send(conn, {"id": 9004, "method": "item/commandExecution/requestApproval", "params": {"threadId": thread_id, "turnId": "turn-r2", "itemId": "item-4", "command": "/bin/zsh -lc 'sleep 300'"}})
+                elif cmd == "resolve-user-decline":
+                    ws_send(conn, {"method": "serverRequest/resolved", "params": {"threadId": thread_id, "requestId": 9004}})
+                    run_hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "ls"}})
+                    run_hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "ls"}})
+                elif cmd == "stop-user-decline":
+                    run_hook("Stop", {"last_assistant_message": "done: remote-user-decline"})
                 elif cmd == "guardian-alias":
                     reviewer = "guardian_subagent"
                     ws_send(conn, {"method": "thread/settings/updated", "params": {"threadId": thread_id, "threadSettings": {"approvalsReviewer": "guardian_subagent", "approvalPolicy": "on-request", "sandboxPolicy": {"type": "workspaceWrite"}}}})
@@ -1935,8 +1947,25 @@ async fn codex_remote_auto_review_asks() {
     })
     .await;
     let user_states = states(&seen);
-    type_line(&c, &rterm, "resolve-user").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    type_line(&c, &rterm, "resolve-user-running").await;
+    let allowed_while_running =
+        states(&changes_within(&mut rx, &rterm, Duration::from_secs(2)).await);
+    type_line(&c, &rterm, "finish-user").await;
     changes_until(&mut rx, &rterm, |c| c.state == PtyAgentState::Idle).await;
+
+    type_line(&c, &rterm, "user-decline-ask").await;
+    changes_until(&mut rx, &rterm, |c| {
+        c.state == PtyAgentState::AwaitingPermission
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    type_line(&c, &rterm, "resolve-user-decline").await;
+    let declined_carrying_on =
+        states(&changes_within(&mut rx, &rterm, Duration::from_secs(2)).await);
+    type_line(&c, &rterm, "stop-user-decline").await;
+    changes_until(&mut rx, &rterm, |c| c.state == PtyAgentState::Idle).await;
+
     type_line(&c, &rterm, "guardian-alias").await;
     let seen = changes_until(&mut rx, &rterm, |c| c.state == PtyAgentState::Idle).await;
     let alias_states = states(&seen);
@@ -1944,9 +1973,17 @@ async fn codex_remote_auto_review_asks() {
     changes_until(&mut rx, &rterm, |c| c.state == PtyAgentState::Exited).await;
     wait_for_exit(&mut remote_events, IO).await;
     j.guard(
-        "user raises awaiting_permission once and guardian_subagent stays working until idle",
-        user_states == ["working", "awaiting_permission"] && alias_states == ["working", "idle"],
-        json!({ "user": user_states, "guardianAlias": alias_states }),
+        "user clears to working immediately on allow and decline even with shell-wrapped request commands, and guardian_subagent stays working until idle",
+        user_states == ["working", "awaiting_permission"]
+            && allowed_while_running == ["working"]
+            && declined_carrying_on == ["working"]
+            && alias_states == ["working", "idle"],
+        json!({
+            "user": user_states,
+            "allowedWhileRunning": allowed_while_running,
+            "declinedCarryingOn": declined_carrying_on,
+            "guardianAlias": alias_states,
+        }),
     );
 
     j.step(
