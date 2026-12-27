@@ -300,7 +300,7 @@ fn remove_claude_layout(path: &Path) {
     else {
         return;
     };
-    if hyprlayer_core::worktree::take_out_links(path).is_err() {
+    if hyprlayer_core::worktree::take_out_links(top, path).is_err() {
         return;
     }
     let path = path.to_string_lossy();

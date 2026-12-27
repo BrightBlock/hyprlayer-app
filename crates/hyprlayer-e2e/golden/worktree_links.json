@@ -138,6 +138,25 @@
       "guards": [
         {
           "evidence": {
+            "spared": true
+          },
+          "guard": "on Windows the prune deletes nothing behind it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "kept": true
+          },
+          "guard": "purge leaves the folder behind it",
+          "ok": true
+        }
+      ],
+      "step": "archive a worktree whose own folder was replaced by a link"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "failed": true,
             "folders": 0,
             "git_worktrees": 1
@@ -169,6 +188,28 @@
       "guards": [
         {
           "evidence": {
+            "failed": true,
+            "links": [
+              true
+            ]
+          },
+          "guard": "the locked worktree stays, and its link still works",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "names_the_lock_reason": true
+          },
+          "guard": "the log says why it stayed",
+          "ok": true
+        }
+      ],
+      "step": "a create that fails after the hook also locked the worktree"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "files": [
               "keep.txt",
               "run.log",
@@ -181,6 +222,34 @@
         }
       ],
       "step": "claude removes a worktree of its own while the server is down"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "files_through_the_link": [
+              "keep.txt",
+              "run.log",
+              "deep/more.log"
+            ]
+          },
+          "guard": "the locked worktree stays, and its link still works",
+          "ok": true
+        }
+      ],
+      "step": "claude removes a worktree of its own that is locked"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "kept": true
+          },
+          "guard": "the other project's worktree and its link are as they were",
+          "ok": true
+        }
+      ],
+      "step": "claude removes a folder that is a link to another project's worktree"
     }
   ]
 }

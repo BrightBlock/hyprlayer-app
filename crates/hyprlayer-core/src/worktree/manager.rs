@@ -427,7 +427,7 @@ impl WorktreeManager {
             if policy == RemovePolicy::Safe {
                 ensure_removable(worktree, base_branch, branch)?;
             }
-            take_out_links(worktree)?;
+            take_out_links(project_repo, worktree)?;
             let wt = worktree.display().to_string();
             git_in(
                 git,
@@ -562,17 +562,20 @@ impl WorktreeManager {
             .copied()
             .chain(keep.iter().flat_map(|pat| [except, pat]))
             .collect();
+        let root = cfg!(windows).then(|| hold_root(worktree)).transpose()?;
         let ran = git_in(git, worktree, &args, &self.child_env().await)
             .timeout(Duration::from_secs(120))
             .run()
             .await?;
-        if !cfg!(windows) {
+        let Some((root, held)) = root else {
             return Ok(());
-        }
-        let worktree = worktree.to_path_buf();
-        tokio::task::spawn_blocking(move || prune_listed(&worktree, &ran.stdout))
-            .await
-            .map_err(|e| CoreError::Io(std::io::Error::other(e)))?
+        };
+        tokio::task::spawn_blocking(move || {
+            prune_listed(&root, &ran.stdout);
+            drop(held);
+        })
+        .await
+        .map_err(|e| CoreError::Io(std::io::Error::other(e)))
     }
 
     pub async fn purge_archive(
@@ -615,28 +618,56 @@ impl WorktreeManager {
 }
 
 // WHY: `git worktree remove` before Git for Windows 2.54 empties the folder behind a junction.
-pub fn take_out_links(dir: &Path) -> Result<()> {
-    if !cfg!(windows) || !dir.exists() {
+pub fn take_out_links(project_repo: &Path, worktree: &Path) -> Result<()> {
+    if !cfg!(windows) || unfollowed(worktree)?.is_none() {
         return Ok(());
     }
-    std::fs::read_dir(std::fs::canonicalize(dir)?)?.try_for_each(|entry| {
-        let path = entry?.path();
-        match std::fs::symlink_metadata(&path)? {
-            meta if meta.is_symlink() => remove_existing_link(&path, &meta).map_err(|e| {
-                CoreError::Io(std::io::Error::other(format!(
-                    "could not remove the link {}: {e}",
-                    path.display()
-                )))
-            }),
-            meta if meta.is_dir() => take_out_links(&path),
-            _ => Ok(()),
+    let (root, _held) = hold_root(worktree)?;
+    ensure_git_removes(project_repo, &root)?;
+    unlink_inside(&root)
+}
+
+fn unlink_inside(dir: &Path) -> Result<()> {
+    let (_held, inside) = enter(dir).map_err(|e| about(dir, e))?;
+    inside.iter().try_for_each(|path| match unfollowed(path)? {
+        Some(meta) if meta.is_symlink() => {
+            remove_existing_link(path, &meta).map_err(|e| about(path, e))
         }
+        Some(meta) if meta.is_dir() => unlink_inside(path),
+        _ => Ok(()),
     })
 }
 
-fn prune_listed(worktree: &Path, listed: &str) -> Result<()> {
-    // WHY: a `\\?\` path keeps every name exact, such as one ending in a dot, and takes any length.
-    let root = std::fs::canonicalize(worktree)?;
+// WHY: git refuses a locked worktree or a folder it doesn't know, and by then the links would be gone.
+fn ensure_git_removes(project_repo: &Path, worktree: &Path) -> Result<()> {
+    let unreadable = |e: git2::Error| CoreError::OutputParse {
+        program: "git2 worktrees".into(),
+        detail: e.message().to_string(),
+    };
+    let refused = |why: String| about(worktree, std::io::Error::other(why).into());
+    let own = std::fs::canonicalize(worktree)?;
+    let repo = crate::gitops::open_repo(project_repo)?;
+    let names = repo.worktrees().map_err(unreadable)?;
+    let registered = names
+        .iter()
+        .flatten()
+        .filter_map(|name| repo.find_worktree(name).ok())
+        .find(|wt| std::fs::canonicalize(wt.path()).is_ok_and(|path| path == own))
+        .ok_or_else(|| refused("git has no worktree registered here".into()))?;
+    match registered.is_locked().map_err(unreadable)? {
+        git2::WorktreeLockStatus::Unlocked => Ok(()),
+        git2::WorktreeLockStatus::Locked(reason) => Err(refused(
+            reason
+                .map(|reason| reason.trim().to_string())
+                .filter(|reason| !reason.is_empty())
+                .map_or("the worktree is locked".into(), |reason| {
+                    format!("the worktree is locked: {reason}")
+                }),
+        )),
+    }
+}
+
+fn prune_listed(root: &Path, listed: &str) {
     let paths: std::collections::BTreeSet<PathBuf> = listed
         .split_terminator('\0')
         .filter(|rel| !rel.contains(char::REPLACEMENT_CHARACTER))
@@ -645,44 +676,67 @@ fn prune_listed(worktree: &Path, listed: &str) -> Result<()> {
         .map(|rel| root.join(rel))
         .collect();
     let paths: Vec<&PathBuf> = paths.iter().collect();
-    paths.iter().enumerate().rev().try_for_each(|(i, path)| {
-        let Some(_parents) = hold_parents(&root, path)? else {
-            return Ok(());
-        };
+    for (i, path) in paths.iter().enumerate().rev() {
         let listed_inside = paths.get(i + 1).is_some_and(|next| next.starts_with(path));
-        match unfollowed(path)? {
-            Some(meta) if meta.is_symlink() => {}
-            Some(_) if listed_inside => drop(std::fs::remove_dir(path)),
-            Some(_) if !prune(path)? => {
-                tracing::warn!("the prune left some of {}", path.display());
-            }
-            _ => {}
+        if let Err(e) = prune_entry(root, path, listed_inside) {
+            tracing::warn!("the prune left some of {}: {e}", path.display());
         }
-        Ok(())
-    })
+    }
 }
 
-fn prune(path: &Path) -> Result<bool> {
-    let Some(meta) = unfollowed(path)? else {
-        return Ok(true);
+fn prune_entry(root: &Path, path: &Path, listed_inside: bool) -> Result<()> {
+    let _parents = hold_parents(root, path)?;
+    match unfollowed(path)? {
+        Some(meta) if meta.is_symlink() => Ok(()),
+        Some(_) if listed_inside => {
+            let _ = std::fs::remove_dir(path);
+            Ok(())
+        }
+        _ => prune(path),
+    }
+}
+
+fn prune(path: &Path) -> Result<()> {
+    let Some((held, inside)) = delete_or_enter(path).map_err(|e| about(path, e))? else {
+        return Ok(());
     };
-    if meta.is_symlink() {
-        return remove_existing_link(path, &meta).map(|()| true);
-    }
-    if !meta.is_dir() {
-        return Ok(std::fs::remove_file(path).is_ok());
-    }
-    let Some(held) = hold_unless_link(path)? else {
-        return Ok(false);
+    let is_git = |entry: &PathBuf| {
+        entry
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case(".git"))
     };
-    if path.join(".git").try_exists()? {
-        return Ok(false);
+    if inside.iter().any(is_git) {
+        let kept = std::io::Error::other("it is a git repository of its own");
+        return Err(about(path, kept.into()));
     }
-    let emptied = std::fs::read_dir(path)?.try_fold(true, |emptied, entry| {
-        prune(&entry?.path()).map(|gone| gone && emptied)
-    })?;
+    inside
+        .iter()
+        .map(|entry| prune(entry))
+        .fold(Ok(()), Result::and)?;
     drop(held);
-    Ok(emptied && std::fs::remove_dir(path).is_ok())
+    std::fs::remove_dir(path).map_err(|e| about(path, e.into()))
+}
+
+fn delete_or_enter(path: &Path) -> Result<Option<(std::fs::File, Vec<PathBuf>)>> {
+    match unfollowed(path)? {
+        None => Ok(None),
+        Some(meta) if meta.is_symlink() => remove_existing_link(path, &meta).map(|()| None),
+        Some(meta) if meta.is_dir() => enter(path).map(Some),
+        Some(_) => Ok(std::fs::remove_file(path).map(|()| None)?),
+    }
+}
+
+fn enter(dir: &Path) -> Result<(std::fs::File, Vec<PathBuf>)> {
+    let held = hold(dir)?;
+    let inside = std::fs::read_dir(dir)?
+        .map(|entry| Ok(entry?.path()))
+        .collect::<Result<_>>()?;
+    Ok((held, inside))
+}
+
+fn about(path: &Path, e: CoreError) -> CoreError {
+    let path = dunce::simplified(path).display();
+    CoreError::Io(std::io::Error::other(format!("{path}: {e}")))
 }
 
 fn unfollowed(path: &Path) -> Result<Option<std::fs::Metadata>> {
@@ -692,16 +746,33 @@ fn unfollowed(path: &Path) -> Result<Option<std::fs::Metadata>> {
     }
 }
 
-fn hold_parents(root: &Path, path: &Path) -> Result<Option<Vec<std::fs::File>>> {
+fn hold_root(dir: &Path) -> Result<(PathBuf, std::fs::File)> {
+    // WHY: a `\\?\` path keeps every name exact, such as one ending in a dot, and takes any length.
+    let root = dir
+        .parent()
+        .zip(dir.file_name())
+        .map(|(parent, name)| Ok::<_, CoreError>(std::fs::canonicalize(parent)?.join(name)))
+        .ok_or_else(|| CoreError::InvalidPath {
+            path: dir.display().to_string(),
+        })??;
+    let held = hold(&root).map_err(|e| about(&root, e))?;
+    Ok((root, held))
+}
+
+fn hold_parents(root: &Path, path: &Path) -> Result<Vec<std::fs::File>> {
     let parents: Vec<&Path> = path
         .ancestors()
         .skip(1)
         .take_while(|dir| dir.starts_with(root))
         .collect();
-    parents.into_iter().rev().map(hold_unless_link).collect()
+    parents
+        .into_iter()
+        .rev()
+        .map(|dir| hold(dir).map_err(|e| about(dir, e)))
+        .collect()
 }
 
-fn hold_unless_link(dir: &Path) -> Result<Option<std::fs::File>> {
+fn hold(dir: &Path) -> Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     // WHY: opens a link itself, and while the handle is open nothing can swap the folder for a link.
@@ -716,7 +787,10 @@ fn hold_unless_link(dir: &Path) -> Result<Option<std::fs::File>> {
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS);
     }
     let held = options.open(dir)?;
-    Ok((!held.metadata()?.is_symlink()).then_some(held))
+    match held.metadata()?.is_symlink() {
+        true => Err(std::io::Error::other("it is a link").into()),
+        false => Ok(held),
+    }
 }
 
 pub fn prepare_archive_destination(dest: &Path) -> Result<()> {

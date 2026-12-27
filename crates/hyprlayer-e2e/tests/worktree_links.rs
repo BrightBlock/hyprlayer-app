@@ -9,6 +9,7 @@ use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, server_binar
 
 const IGNORED: &str = "*.log\nnode_modules/\nvendor/\n/cache\n/.env\n";
 const SETTINGS: &str = "[worktree]\ncopy = [\".env\"]\n";
+const LOCK_REASON: &str = "an agent works here";
 const FILES: [&str; 3] = ["keep.txt", "run.log", "deep/more.log"];
 
 const PLAIN: &str = "data";
@@ -130,6 +131,33 @@ async fn worktree_links() {
     );
     unharmed(&mut j, "purge", &outside, &notes);
 
+    j.step("archive a worktree whose own folder was replaced by a link");
+    let view = create_workstream(&mut j, &client, &project, "Aliased").await;
+    let id = text(&view, "/item/id");
+    let alias = PathBuf::from(text(&view, "/item/worktreePath"));
+    let moved = outside.join("moved");
+    fill(&alias);
+    std::fs::rename(&alias, &moved).expect("move the worktree");
+    folder_link(&moved, &alias).expect("link it back");
+    archive(&mut j, &client, &id).await;
+    let spared = intact(&moved) || !cfg!(windows);
+    j.guard(
+        "on Windows the prune deletes nothing behind it",
+        spared,
+        json!({ "spared": spared }),
+    );
+    j.call(&client, Request::DeleteArchivedWorkstream { id })
+        .await
+        .expect("delete_archived_workstream");
+    let kept = moved.join("README.md").exists() && moved.join("keep.txt").exists();
+    j.guard(
+        "purge leaves the folder behind it",
+        kept,
+        json!({ "kept": kept }),
+    );
+    std::fs::remove_dir_all(&moved).expect("remove the moved worktree");
+    sandbox.git(&repo, &["worktree", "prune"]);
+
     j.step("a create that fails after the project's own hook linked a folder");
     let hooked = outside.join("hooked");
     fill(&hooked);
@@ -139,30 +167,13 @@ async fn worktree_links() {
     std::fs::remove_dir_all(thoughts.join("global")).expect("remove the global folder");
     write(&thoughts.join("global"), "not a folder\n");
     let root = worktree.parent().expect("the worktrees folder").to_owned();
-    let failed = j
-        .call(
-            &client,
-            Request::CreateWorkstream {
-                project_path: project.clone(),
-                title: "Rolled back".into(),
-                base: None,
-                mode: WorktreeMode::Isolated,
-                branch: None,
-                branch_prefix: None,
-            },
-        )
-        .await;
-    let folders: Vec<PathBuf> = std::fs::read_dir(&root)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .collect();
+    let failed = fails_to_create(&mut j, &client, &project, "Rolled back").await;
+    let folders = folders_in(&root);
     let known = sandbox.worktrees(&repo).len();
     j.guard(
         "the failed create leaves no worktree",
-        failed.is_err() && folders.is_empty() && known == 1,
-        json!({ "failed": failed.is_err(), "folders": folders.len(), "git_worktrees": known }),
+        failed && folders.is_empty() && known == 1,
+        json!({ "failed": failed, "folders": folders.len(), "git_worktrees": known }),
     );
     j.guard(
         "the hook ran, and the folder it linked and thoughts keep their files",
@@ -174,29 +185,105 @@ async fn worktree_links() {
         }),
     );
 
+    j.step("a create that fails after the hook also locked the worktree");
+    let script = format!(
+        "{}git worktree lock --reason '{LOCK_REASON}' \"$PWD\"\n",
+        link_hook(&hooked)
+    );
+    hyprlayer_core::process::write_executable(&hook, script).expect("write the hook");
+    let failed = fails_to_create(&mut j, &client, &project, "Locked").await;
+    let links: Vec<bool> = folders_in(&root)
+        .iter()
+        .map(|folder| intact(&folder.join("hooked")))
+        .collect();
+    j.guard(
+        "the locked worktree stays, and its link still works",
+        failed && links == [true],
+        json!({ "failed": failed, "links": links }),
+    );
+    let named = sandbox.server_log().contains(LOCK_REASON);
+    j.guard(
+        "the log says why it stayed",
+        named,
+        json!({ "names_the_lock_reason": named }),
+    );
+
     j.step("claude removes a worktree of its own while the server is down");
     server.shutdown(&client).await;
-    let own = repo.join(".claude/worktrees/side");
     std::fs::remove_file(&hook).expect("remove the hook");
-    sandbox.git(
-        &repo,
-        &[
-            "worktree",
-            "add",
-            "--quiet",
-            "-b",
-            "worktree-side",
-            ".claude/worktrees/side",
-        ],
-    );
-    folder_link(&hooked, own.join("linked")).expect("link a folder");
+    let side = |name: &str| {
+        let own = format!(".claude/worktrees/{name}");
+        let branch = format!("worktree-{name}");
+        sandbox.git(&repo, &["worktree", "add", "--quiet", "-b", &branch, &own]);
+        folder_link(&hooked, repo.join(&own).join("linked")).expect("link a folder");
+        repo.join(own)
+    };
+    let own = side("side");
     claude_removes(&sandbox, &own);
     j.guard(
         "claude's worktree is gone, and the folder it linked keeps its files",
         !own.exists() && intact(&hooked),
         json!({ "worktree_exists": own.exists(), "files": survivors(&hooked) }),
     );
+
+    j.step("claude removes a worktree of its own that is locked");
+    let locked = side("locked");
+    sandbox.git(&repo, &["worktree", "lock", ".claude/worktrees/locked"]);
+    claude_removes(&sandbox, &locked);
+    j.guard(
+        "the locked worktree stays, and its link still works",
+        intact(&locked.join("linked")),
+        json!({ "files_through_the_link": survivors(&locked.join("linked")) }),
+    );
+
+    j.step("claude removes a folder that is a link to another project's worktree");
+    let other = sandbox.fixture_repo("other", &[("README.md", "# other\n")]);
+    let theirs = sandbox.home.join("their-worktree");
+    sandbox.git(
+        &other,
+        &["worktree", "add", "--quiet", &theirs.display().to_string()],
+    );
+    folder_link(&hooked, theirs.join("linked")).expect("link a folder");
+    let alias = repo.join(".claude/worktrees/alias");
+    folder_link(&theirs, &alias).expect("link the worktree");
+    claude_removes(&sandbox, &alias);
+    let kept = theirs.join("README.md").exists() && intact(&theirs.join("linked"));
+    j.guard(
+        "the other project's worktree and its link are as they were",
+        kept,
+        json!({ "kept": kept }),
+    );
     j.finish();
+}
+
+async fn fails_to_create(
+    j: &mut Journey,
+    client: &hyprlayer_server::client::RpcClient,
+    project: &str,
+    title: &str,
+) -> bool {
+    j.call(
+        client,
+        Request::CreateWorkstream {
+            project_path: project.to_string(),
+            title: title.into(),
+            base: None,
+            mode: WorktreeMode::Isolated,
+            branch: None,
+            branch_prefix: None,
+        },
+    )
+    .await
+    .is_err()
+}
+
+fn folders_in(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect()
 }
 
 async fn archive(

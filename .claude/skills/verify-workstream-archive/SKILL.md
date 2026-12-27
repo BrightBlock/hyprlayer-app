@@ -1,6 +1,6 @@
 ---
 name: verify-workstream-archive
-description: Model-check that archiving a workstream lets go of everything the app holds open in the worktree before it moves it, that the move survives a transient outside holder, and that no delete in a worktree reaches files behind a link, with TLA+. Use before merging any change to WorkstreamService's archive_inner or stop_for_archive, worktree/manager.rs's move_worktree, clean_ignored, prune_listed, take_out_links or remove, hook.rs's remove_claude_layout, index/watcher.rs's WatchHandle, terminal/mod.rs's PtySession kill or released, process/job.rs, process/mod.rs's SupervisedChild::wait, the terminal or script registries' teardown, or anything new that opens files or runs processes inside a worktree. Also use whenever an archive fails with "Permission denied" (usually on Windows).
+description: Model-check that archiving a workstream lets go of everything the app holds open in the worktree before it moves it, that the move survives a transient outside holder, and that no delete in a worktree reaches files behind a link, with TLA+. Use before merging any change to WorkstreamService's archive_inner or stop_for_archive, worktree/manager.rs's move_worktree, clean_ignored, prune_listed, hold_root, take_out_links, ensure_git_removes or remove, hook.rs's remove_claude_layout, index/watcher.rs's WatchHandle, terminal/mod.rs's PtySession kill or released, process/job.rs, process/mod.rs's SupervisedChild::wait, the terminal or script registries' teardown, or anything new that opens files or runs processes inside a worktree. Also use whenever an archive fails with "Permission denied" (usually on Windows).
 ---
 
 # Verify workstream archive
@@ -17,10 +17,12 @@ behind it. `LinkDeletes.tla` models the two routes that delete inside a worktree
 prune of ignored files, and the removal of a whole worktree (a create rolled back, claude's
 own worktree). A link stands outside every ignored folder or inside one, git's delete follows
 any set of them (its version decides), another process may swap a folder for a link during a
-prune, a link may refuse to go, and the server may die and try again.
+prune, a link may refuse to go, git may refuse a locked worktree, and the server may die and
+try again.
 `LinkDeletes-git_deletes.cfg` is the code as shipped through server 0.10.4,
-`LinkDeletes-app_deletes.cfg` is the code now, and `LinkDeletes-unheld.cfg` is the code now
-without the open handle on each folder.
+`LinkDeletes-app_deletes.cfg` is the code now, `LinkDeletes-unheld.cfg` is the code now
+without the open handle on each folder, and `LinkDeletes-unchecked.cfg` is the code now without
+asking first whether git would refuse the worktree.
 
 ## The rules
 
@@ -32,6 +34,7 @@ without the open handle on each folder.
 | `OutsideFilesStay` | No delete reaches a file outside the worktree. | An archive or a failed create deletes files from the thoughts repo or a shared folder. |
 | `GitMeetsNoLink` | Git never deletes in a worktree that still holds a link. | The same, on Git for Windows before 2.54; on later ones the folder stays behind. |
 | `PruneKeepsLinks` | A link outside every ignored folder is still there after a prune. | A restored workstream has lost its links. |
+| `RefusedKeepsLinks` | A worktree git refuses to remove keeps its links. | A locked worktree, claude's own among them, stays behind without its links. |
 | `TypeOK` | The variables stay in their domains. | None, it only guards the model. |
 
 ## Run it
@@ -46,7 +49,8 @@ exits non-zero on a difference. About 5 s. `OUT=dir` keeps the logs. Read a fail
 path with the pstack `/statechart` skill and `statechart-view.ts`.
 
 `v0_9_0` must keep failing `NoAppHolderAtMove` and `NeverRolledBack`, `git_deletes` its three
-link rules, and `unheld` `OutsideFilesStay`: they prove the rules still catch the bugs.
+link rules, `unheld` `OutsideFilesStay`, and `unchecked` `RefusedKeepsLinks`: they prove the
+rules still catch the bugs.
 
 ## Holders
 
@@ -65,10 +69,11 @@ one goes in the spec and in this table, with how archive confirms it is gone.
 | `Start` | `stop_for_archive`, workstreams.rs:2184 (called at 2005), then the watch release at workstreams.rs:2062 |
 | `Released(h)` | the OS closing the handles: a job emptying, notify's thread closing a directory handle |
 | `Stopped` | the waits above |
-| `Move` with retries | `move_worktree`, worktree/manager.rs:737; `MOVE_RETRY_BACKOFFS` (manager.rs:16) |
+| `Move` with retries | `move_worktree`, worktree/manager.rs:811; `MOVE_RETRY_BACKOFFS` (manager.rs:16) |
 | rollback re-arm | `watch.insert` on a failed move, workstreams.rs:2084 |
-| `Look`, `Prune` | `prune_listed`, `prune` and `hold_unless_link`, worktree/manager.rs:637, 665 and 704; git only lists (`clean_ignored`, manager.rs:543) |
-| `TakeOut`, `Remove` | `take_out_links` (manager.rs:618), then `git worktree remove`: `WorktreeManager::remove` (manager.rs:415) and `remove_claude_layout` (hook.rs:297) |
+| `Look`, `Prune` | `prune_listed`, `prune` and `hold`, worktree/manager.rs:670, 699 and 775; git only lists (`clean_ignored`, manager.rs:543), with the worktree's own folder held (`hold_root`, manager.rs:749) |
+| `Refuse` | `ensure_git_removes`, manager.rs:642 |
+| `TakeOut`, `Remove` | `take_out_links` (manager.rs:621), then `git worktree remove`: `WorktreeManager::remove` (manager.rs:415) and `remove_claude_layout` (hook.rs:297) |
 
 ## What it leaves out
 
@@ -83,8 +88,9 @@ one goes in the spec and in this table, with how archive confirms it is gone.
 - OpenCode sessions share one server (cwd home) that is not stopped per workstream,
   so a watcher or tool process it keeps in the worktree is not a holder here. Add it
   if a trace ever names it.
-- A process that makes a link in a worktree between `take_out_links` and git's delete. Both
-  callers remove a worktree nothing runs in.
+- A process that makes a link in a worktree, or locks it, between `take_out_links` and git's
+  delete. Both callers remove a worktree nothing runs in.
+- A worktree folder that is itself a link. `hold_root` refuses it, so neither route deletes there.
 - Deletes that never go through git: `remove_dir_all` (purge, a husk, the original after a
   move to another drive) takes a link away without following it.
 - The model proves the order of steps, not Windows itself. Prove a change on a real
