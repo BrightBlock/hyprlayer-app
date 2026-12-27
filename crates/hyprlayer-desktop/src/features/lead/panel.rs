@@ -18,6 +18,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::dock::LeadDockView;
 use super::meters::{host_meters, host_rows};
+use super::threads::plain;
 use crate::navigation::{BoardColumn as Column, column_of};
 
 const STEPS: [&str; 4] = ["plan", "build", "validate", "merged"];
@@ -250,14 +251,14 @@ impl LeadDockView {
                                 div()
                                     .typed(Type::Body)
                                     .text_color(t.ink)
-                                    .child(item.title.clone()),
+                                    .child(plain(&item.title)),
                             )
                             .child(
                                 div()
                                     .typed(Type::Meta)
                                     .text_color(t.ink_dim)
                                     .line_clamp(2)
-                                    .child(item.summary.clone()),
+                                    .child(plain(&item.summary)),
                             )
                             .children(self.asked_by(item, cx)),
                     )

@@ -69,8 +69,8 @@ pub(super) fn at_time(ms: f64) -> String {
     }
 }
 
-fn subject(thread: &LeadThreadBrief) -> String {
-    thread.subject.replace('`', "")
+pub(super) fn plain(text: &str) -> String {
+    text.replace('`', "")
 }
 
 fn brief_line(thread: &LeadThreadBrief) -> String {
@@ -301,7 +301,7 @@ impl LeadThreads {
         json!({
             "threads": self.list(project, cx).iter().map(|thread| json!({
                 "id": thread.id,
-                "subject": subject(thread),
+                "subject": plain(&thread.subject),
                 "line": brief_line(thread),
             })).collect::<Vec<_>>(),
             "reading": self.reading(project),
@@ -368,7 +368,7 @@ impl LeadThreads {
                     .typed(Type::Body)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.ink)
-                    .child(subject(brief)),
+                    .child(plain(&brief.subject)),
             )
             .child(
                 div()
@@ -692,7 +692,7 @@ impl LeadDockView {
                                         .typed(Type::Body)
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(t.ink)
-                                        .child(subject(thread)),
+                                        .child(plain(&thread.subject)),
                                 )
                                 .child(
                                     div()

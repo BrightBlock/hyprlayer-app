@@ -1,4 +1,6 @@
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -44,6 +46,7 @@ const CARD: &str = "lead-review-card";
 const BUTTON_W: f32 = 48.0;
 const PANEL_W: f32 = 500.0;
 const CARD_W: f32 = 460.0;
+const CARD_SHARE: f32 = 0.6;
 const SO_FAR: usize = 6;
 
 async fn read_reviews(client: Arc<RpcClient>, _: ()) -> Result<Vec<LeadReview>, WireError> {
@@ -199,7 +202,7 @@ struct Full {
 
 struct CardPlace {
     right: f32,
-    bottom: f32,
+    over: Option<Rc<Cell<f32>>>,
     width: f32,
     height: f32,
     reading: Option<String>,
@@ -755,12 +758,15 @@ impl LeadReviews {
         let placed = div()
             .absolute()
             .right(zpx(at.right))
-            .bottom(zpx(at.bottom))
+            .bottom(zpx(BOTTOM))
             .child(keep_clear(tracked(CARD, div().relative().child(card))));
         Some(
-            deferred(Raised(placed.into_any_element()))
-                .with_priority(PAGE_LAYER - 1)
-                .into_any_element(),
+            deferred(Raised {
+                el: placed.into_any_element(),
+                over: at.over,
+            })
+            .with_priority(PAGE_LAYER - 1)
+            .into_any_element(),
         )
     }
 
@@ -823,6 +829,9 @@ impl Render for LeadReviews {
                     .map(|el| match open {
                         true => el.bg(t.panel_2),
                         false => el
+                            .tooltip(|window, cx| {
+                                Tooltip::new("For you to review").build(window, cx)
+                            })
                             .hover(move |s| s.bg(t.edge.opacity(0.6)))
                             .focus_visible(move |s| s.bg(t.edge.opacity(0.6))),
                     })
@@ -834,7 +843,6 @@ impl Render for LeadReviews {
                             .text_color(t.tints.q_label)
                             .child(count.to_string()),
                     )
-                    .tooltip(|window, cx| Tooltip::new("For you to review").build(window, cx))
                     .on_mouse_down(MouseButton::Left, |_, window, cx| {
                         window.prevent_default();
                         cx.stop_propagation();
@@ -891,17 +899,13 @@ impl Navigation {
         let css = LeadDockView::css_px(window);
         let view = window.viewport_size();
         let (width, height) = (f32::from(view.width) / css, f32::from(view.height) / css);
-        let docked = match &self.route {
-            Route::Project { item: None, .. } => self.lead_dock.read(cx).docked_height() / css,
-            _ => 0.0,
-        };
+        let on_board = matches!(self.route, Route::Project { item: None, .. });
         let right = RIGHT + self.toast_aside_width();
-        let bottom = BOTTOM + docked;
         let at = CardPlace {
             right,
-            bottom,
+            over: on_board.then(|| self.lead_dock.read(cx).docked_height()),
             width: CARD_W.min(width - right - RIGHT).max(0.0),
-            height: (height - bottom - BOTTOM).max(0.0),
+            height: height * CARD_SHARE,
             reading: self.lead_reading(cx),
         };
         (self.lead_reviews).update(cx, |reviews, cx| reviews.render_card(at, cx))

@@ -440,8 +440,8 @@ impl LeadDockView {
         self.dock.board_height.clone()
     }
 
-    pub(crate) fn docked_height(&self) -> f32 {
-        self.dock.dock_height.get()
+    pub(crate) fn docked_height(&self) -> Rc<Cell<f32>> {
+        self.dock.dock_height.clone()
     }
 
     pub(crate) fn reading(&self, project: &str, cx: &App) -> Option<String> {

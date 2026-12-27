@@ -2,6 +2,7 @@
 //! raised over any composer it would cover.
 //! A plain one counts down five seconds; one with an action stays until dismissed unless `timed`.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -77,7 +78,10 @@ fn rise(toast: Bounds<Pixels>, mut kept: Vec<Bounds<Pixels>>, clearance: Pixels)
 
 /// Places its child at prepaint: the toast is deferred, so every composer has recorded by then,
 /// in this same frame.
-pub(crate) struct Raised(pub(crate) AnyElement);
+pub(crate) struct Raised {
+    pub el: AnyElement,
+    pub over: Option<Rc<Cell<f32>>>,
+}
 
 impl Element for Raised {
     type RequestLayoutState = ();
@@ -98,7 +102,7 @@ impl Element for Raised {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        (self.0.request_layout(window, cx), ())
+        (self.el.request_layout(window, cx), ())
     }
 
     fn prepaint(
@@ -111,12 +115,15 @@ impl Element for Raised {
         cx: &mut App,
     ) {
         let clearance = zpx(CLEARANCE).to_pixels(window.rem_size());
-        let up = rise(
-            bounds,
-            cx.default_global::<Composers>().0.clone(),
-            clearance,
-        );
-        window.with_element_offset(point(px(0.0), -up), |window| self.0.prepaint(window, cx));
+        let over = px(self.over.as_ref().map_or(0.0, |height| height.get()));
+        let lifted = Bounds::new(bounds.origin - point(px(0.0), over), bounds.size);
+        let up = over
+            + rise(
+                lifted,
+                cx.default_global::<Composers>().0.clone(),
+                clearance,
+            );
+        window.with_element_offset(point(px(0.0), -up), |window| self.el.prepaint(window, cx));
     }
 
     fn paint(
@@ -129,7 +136,7 @@ impl Element for Raised {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.0.paint(window, cx);
+        self.el.paint(window, cx);
     }
 }
 
@@ -446,7 +453,11 @@ impl Navigation {
                 .bottom(zpx(BOTTOM))
                 .child(tracked("toast:card", card)),
         );
-        Some(Raised(placed.into_any_element()).into_any_element())
+        let raised = Raised {
+            el: placed.into_any_element(),
+            over: None,
+        };
+        Some(raised.into_any_element())
     }
 }
 
