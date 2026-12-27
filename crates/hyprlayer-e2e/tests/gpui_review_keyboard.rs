@@ -838,7 +838,7 @@ fn gpui_review_keyboard() {
     let after = read(&io, &client, &ws);
     let posted = by_body(&after, "v s x? this looks wrong");
     j.alias(
-        &posted.as_ref().map(|c| c.id.clone()).unwrap_or_default(),
+        posted.as_ref().map(|c| c.id.clone()).unwrap_or_default(),
         "$EARLY",
     );
     j.guard(
