@@ -20,6 +20,18 @@
       "guards": [
         {
           "evidence": {
+            "cut": []
+          },
+          "guard": "its title is there and none of its buttons is cut off",
+          "ok": true
+        }
+      ],
+      "step": "at 1180 wide and the largest text the empty shelf still shows all it says"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "counts": {
               "all": 8,
               "archived": 1,

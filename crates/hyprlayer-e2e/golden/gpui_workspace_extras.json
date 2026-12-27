@@ -184,11 +184,25 @@
       "guards": [
         {
           "evidence": {
-            "left": false,
-            "overflowed": true,
-            "scrolled": true
+            "afterOpen": true,
+            "afterResize": true,
+            "measured": true
           },
-          "guard": "at the bottom the strip shows its first tabs, with only the right arrow",
+          "guard": "the shell's tab is as wide as with room to spare once the window narrows, and so is the next one's",
+          "ok": true
+        }
+      ],
+      "step": "at 1180 wide a terminal opened in the dock shows its whole tab, clear of the strip's arrows"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "kept": true,
+            "overflowed": true,
+            "scrolledAway": true
+          },
+          "guard": "at the bottom the strip shows the last terminal's tab, clear of its arrows",
           "ok": true
         },
         {
@@ -199,7 +213,7 @@
           "ok": true
         }
       ],
-      "step": "a dock that moves starts its tab strip at the first tab, as ScriptDock's remount does"
+      "step": "a dock that moves keeps its active tab in view, even one scrolled away before"
     },
     {
       "guards": [

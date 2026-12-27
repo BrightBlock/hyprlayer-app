@@ -82,6 +82,12 @@ while IFS= read -r line; do
         printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_%s","content":"issue %s","is_error":false}]},"session_id":"%s"}\n' "$t" "$t" "$sid"
       done
       ;;
+    *LONG_ASK*)
+      printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_l","name":"WebSearch","input":{"query":"First line\\n\\nsecond line"}}]},"session_id":"%s"}\n' "$sid"
+      printf '{"type":"control_request","request_id":"req-l","request":{"subtype":"can_use_tool","tool_name":"WebSearch","input":{"query":"First line\\n\\nsecond line"},"tool_use_id":"toolu_l"}}\n'
+      IFS= read -r response || exit 0
+      printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_l","content":"issue l","is_error":false}]},"session_id":"%s"}\n' "$sid"
+      ;;
     *ELICIT*)
       printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_e","name":"mcp__probe__confirm","input":{}}]},"session_id":"%s"}\n' "$sid"
       printf '{"type":"control_request","request_id":"req-e","request":{"subtype":"elicitation","mcp_server_name":"probe","message":"Deploy to production?","mode":"form","requested_schema":{"type":"object","properties":{"ok":{"type":"boolean"}}}}}\n'

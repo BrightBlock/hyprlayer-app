@@ -17,6 +17,7 @@ use hyprlayer_core::repo_settings::ScriptSettings;
 use hyprlayer_models::{RunPhase, ScriptKind, ScriptRuntime, ScriptStatus};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{Key, Size, icon};
+use hyprlayer_ui::reveal::reveal_offset;
 use hyprlayer_ui::scale::{BASE_REM, zpx};
 use hyprlayer_ui::splitter::{self, Axis, Extent};
 use hyprlayer_ui::theme::{Ground, Tokens, tokens};
@@ -36,6 +37,7 @@ use crate::navigation::Navigation;
 use crate::query::{Query, fetch};
 
 const MAC: bool = cfg!(target_os = "macos");
+const NUDGE_W: f32 = 44.0;
 
 type Output = Entity<Query<(String, ScriptKind), Option<String>>>;
 
@@ -109,6 +111,7 @@ pub struct DockView {
     tabs_scroll: ScrollHandle,
     /// (left, right) clipped, as last drawn.
     tabs_overflow: (bool, bool),
+    tab_revealed: Option<(DockTab, Pixels)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -233,6 +236,7 @@ impl DockView {
             menu: Menu::Closed(None),
             tabs_scroll: ScrollHandle::new(),
             tabs_overflow: (false, false),
+            tab_revealed: None,
             _subscriptions: subscriptions,
         };
         this.sync_views_for(&initial_ws, initial_position, window, cx);
@@ -335,10 +339,10 @@ impl DockView {
             .any(|v| v.focus_handle(cx).contains_focused(window, cx))
     }
 
-    /// `ScriptDock` remounts per workstream and position, so its strip starts at the first tab.
     pub(super) fn restart_strip(&mut self) {
         self.tabs_scroll = ScrollHandle::new();
         self.tabs_overflow = (false, false);
+        self.tab_revealed = None;
     }
 
     /// A hidden terminal keeps focus otherwise, and no chord would reach the shell.
@@ -1105,6 +1109,14 @@ impl DockView {
             );
         }
         let name: SharedString = shared.shell_name.clone().into();
+        let shells_from = strip.len();
+        let at = match ws.tab {
+            DockTab::Setup => Some(0),
+            DockTab::Run => Some(1),
+            DockTab::Terminal(n) => {
+                (ws.shells.iter().position(|s| s.n == n)).map(|i| shells_from + i)
+            }
+        };
         for shell in &ws.shells {
             let tab = DockTab::Terminal(shell.n);
             strip.push(self.pill(
@@ -1132,7 +1144,7 @@ impl DockView {
             .flex()
             .items_center()
             .gap(zpx(4.0))
-            .child(self.render_strip(strip, t, cx))
+            .child(self.render_strip(strip, ws.tab, at, t, cx))
             .child(new_terminal);
 
         let active = match ws.tab {
@@ -1209,7 +1221,15 @@ impl DockView {
     }
 
     /// `ScrollableTabStrip`: the pills scroll sideways, with a nudge at each clipped end.
-    fn render_strip(&mut self, strip: Vec<AnyElement>, t: Tokens, cx: &mut Context<Self>) -> Div {
+    fn render_strip(
+        &mut self,
+        strip: Vec<AnyElement>,
+        tab: DockTab,
+        at: Option<usize>,
+        t: Tokens,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let count = strip.len();
         let scroll = self.tabs_scroll.clone();
         let overflow = clipped(&scroll);
         self.tabs_overflow = overflow;
@@ -1225,8 +1245,8 @@ impl DockView {
                     .map(|el| if right { el.right_0() } else { el.left_0() })
                     .flex()
                     .items_center()
+                    .w(zpx(NUDGE_W))
                     .pl(zpx(if right { 24.0 } else { 4.0 }))
-                    .pr(zpx(if right { 4.0 } else { 24.0 }))
                     .bg(linear_gradient(
                         if right { 270.0 } else { 90.0 },
                         linear_color_stop(t.panel, 0.5),
@@ -1266,9 +1286,10 @@ impl DockView {
                     .min_w_0()
                     .flex()
                     .items_center()
+                    .gap(zpx(4.0))
                     .overflow_x_scroll()
                     .track_scroll(&scroll)
-                    .child(div().flex().items_center().gap(zpx(4.0)).children(strip)),
+                    .children(strip),
             )
             .children(overflow.0.then(|| nudge("scripts-dock:tabs-left", false)))
             .children(overflow.1.then(|| nudge("scripts-dock:tabs-right", true)))
@@ -1276,8 +1297,20 @@ impl DockView {
             .child(
                 canvas(
                     |_, _, _| {},
-                    move |_, _, _, cx| {
-                        if clipped(&follow) != view.read(cx).tabs_overflow {
+                    move |_, _, window, cx| {
+                        let shown = (tab, follow.bounds().size.width);
+                        let stale = view.read(cx).tab_revealed != Some(shown);
+                        let nudge = f32::from(zpx(NUDGE_W).to_pixels(window.rem_size()));
+                        let to = at
+                            .filter(|_| stale)
+                            .and_then(|at| reveal_offset(&follow, at, count, nudge));
+                        if let Some(to) = to {
+                            follow.set_offset(point(gpui::px(to), gpui::px(0.0)));
+                            view.update(cx, |dock, cx| {
+                                dock.tab_revealed = Some(shown);
+                                cx.notify();
+                            });
+                        } else if clipped(&follow) != view.read(cx).tabs_overflow {
                             view.update(cx, |_, cx| cx.notify());
                         }
                     },
