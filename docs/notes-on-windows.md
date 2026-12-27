@@ -20,8 +20,8 @@ folder, so some Git commands can reach the notes behind it. Hyprlayer lowers tha
   Developer Mode is on by that time and nothing is running in the checkout, it swaps the junctions for symlinks.
 - When it can't protect a checkout it leaves the links alone. The project's settings say what is wrong.
 - A worktree inside another Git checkout that already has junctions keeps them. Hyprlayer also adds that
-  worktree's `thoughts/` folder to the outer checkout's `.git/info/exclude`, because `git worktree remove`
-  leaves the junctions behind there.
+  worktree's `thoughts/` folder to the `.git/info/exclude` of each checkout around it, because
+  `git worktree remove` leaves the junctions behind there. A bare repository doesn't count as a checkout.
 
 ## What can still go wrong
 

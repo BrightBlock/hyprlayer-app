@@ -142,10 +142,12 @@ pub(super) fn protect(checkout: &Path, notes: &Path, git: Option<[u64; 3]>) -> C
         Err(_) if Repository::discover(checkout).is_ok() => return Err(Unprotected::NotTheTop),
         Err(_) => return Ok(()),
     };
-    let around = checkout_around(&repo, checkout);
-    if around.is_some() && junctions(checkout).is_empty() {
-        return Err(Unprotected::InsideAnother);
-    }
+    let new = junctions(checkout).is_empty();
+    let around = match checkouts_around(&repo, checkout) {
+        Ok(around) if new && !around.is_empty() => return Err(Unprotected::InsideAnother),
+        Err(e) if new => return Err(e),
+        around => around,
+    };
     let thoughts = checkout.join(THOUGHTS_DIR);
     let guard = Guard::of(&thoughts, notes)?;
     if guard == Guard::Ours {
@@ -177,35 +179,66 @@ pub(super) fn protect(checkout: &Path, notes: &Path, git: Option<[u64; 3]>) -> C
         make_guard(&thoughts)?;
         keep_searchable(&thoughts);
     }
-    match around {
-        None => Ok(()),
-        Some((outer, rule)) => {
-            let exclude = exclude_of(&outer);
-            let rules = read_rules(&exclude)?;
-            if !holds(&rules, &rule) {
-                append(&exclude, &rule_after(&rules, &rule))?;
-            }
-            Err(Unprotected::InsideAnother)
+    let around = around?;
+    for (exclude, rule) in &around {
+        let rules = read_rules(exclude)?;
+        if !holds(&rules, rule) {
+            append(exclude, &rule_after(&rules, rule))?;
         }
+    }
+    match around.is_empty() {
+        true => Ok(()),
+        false => Err(Unprotected::InsideAnother),
     }
 }
 
-// WHY: `git worktree remove` takes the guard and leaves the junctions, and then the checkout around them
-// reaches the notes. `archived-contexts/` is excluded there as a whole.
-fn checkout_around(repo: &Repository, checkout: &Path) -> Option<(Repository, String)> {
-    let checkout = dunce::canonicalize(checkout)
-        .ok()
-        .filter(|_| repo.is_worktree())?;
-    let outer = Repository::discover(checkout.parent()?).ok()?;
-    let inside = checkout.strip_prefix(dunce::canonicalize(outer.workdir()?).ok()?);
-    let folders: String = inside
-        .ok()?
-        .iter()
-        .map(|folder| escaped(&folder.to_string_lossy()) + "/")
-        .collect();
-    let archived = format!("/{folders}").starts_with(ARCHIVED)
-        && read_rules(&exclude_of(&outer)).is_ok_and(|rules| holds(&rules, ARCHIVED));
-    (!archived).then(|| (outer, format!("/{folders}{THOUGHTS_DIR}/")))
+// WHY: `git worktree remove` takes the guard and leaves the junctions, and then the checkouts around them
+// reach the notes. `archived-contexts/` is excluded there as a whole.
+fn checkouts_around(repo: &Repository, checkout: &Path) -> Checked<Vec<(PathBuf, String)>> {
+    if !repo.is_worktree() {
+        return Ok(Vec::new());
+    }
+    let checkout = dunce::canonicalize(checkout).map_err(unreadable)?;
+    let mut around = Vec::new();
+    for folder in checkout.ancestors().skip(1) {
+        let Some(outer) = repository_at(folder)? else {
+            continue;
+        };
+        let Some(top) = outer.workdir() else {
+            continue;
+        };
+        let top = dunce::canonicalize(top).map_err(unreadable)?;
+        let Ok(inside) = checkout.strip_prefix(&top) else {
+            continue;
+        };
+        let folders: String = inside
+            .iter()
+            .map(|folder| escaped(&folder.to_string_lossy()) + "/")
+            .collect();
+        let rule = format!("/{folders}{THOUGHTS_DIR}/");
+        let exclude = exclude_of(&outer);
+        if !(rule.starts_with(ARCHIVED) && holds(&read_rules(&exclude)?, ARCHIVED)) {
+            around.push((exclude, rule));
+        }
+        if !outer.is_worktree() {
+            break;
+        }
+    }
+    Ok(around)
+}
+
+// WHY: libgit2 also answers "not found" for a `.git` that leads nowhere.
+fn repository_at(folder: &Path) -> Checked<Option<Repository>> {
+    match Repository::open(folder) {
+        Ok(repo) => Ok(Some(repo)),
+        Err(e) if e.code() == git2::ErrorCode::NotFound => {
+            match folder.join(".git").try_exists().map_err(unreadable)? {
+                true => Err(unreadable(e)),
+                false => Ok(None),
+            }
+        }
+        Err(e) => Err(unreadable(e)),
+    }
 }
 
 fn escaped(folder: &str) -> String {

@@ -320,7 +320,8 @@ fn protected_as_needed(repo: &Path, checkout: &Path) -> bool {
 }
 
 fn rules(repo: &Path) -> String {
-    std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap_or_default()
+    let git = git2::Repository::open(repo).expect("open the repository");
+    std::fs::read_to_string(git.path().join("info/exclude")).unwrap_or_default()
 }
 
 fn write(path: &Path, content: &str) {
@@ -341,15 +342,25 @@ mod on_windows {
 
     const MINE: &str = "# mine\r\n*.log";
     const REFUSED: &str = "notes_unprotected";
-    const INSIDE: [(&str, &str); 2] = [
-        ("inner/b", "/inner/b/thoughts/"),
-        ("in side/[b]!#", "/in side/\\[b]!#/thoughts/"),
+    const INSIDE: [(&str, &[&str]); 4] = [
+        ("inner/b", &["/inner/b/thoughts/"]),
+        (
+            "inner/b/deep",
+            &["/deep/thoughts/", "/inner/b/deep/thoughts/"],
+        ),
+        ("in side/[b]!#", &["/in side/\\[b]!#/thoughts/"]),
+        ("bare.git/b", &["/bare.git/b/thoughts/"]),
     ];
     const AFTER_REMOVE: [Commands; 4] = [
         &[&["add", "-A"], &["reset", "--hard"]],
         &[&["clean", "-fd"]],
         &[&["stash", "--include-untracked"], &["stash", "drop"]],
         &[&["clean", "-fdx"]],
+    ];
+    const BESIDE_BARE: [Commands; 3] = [
+        &[&["add", "-A"], &["reset", "--hard"]],
+        &[&["clean", "-ffdx"]],
+        &[&["stash", "-u"]],
     ];
     const OLD_GIT: &str = "#!/bin/sh\ncase \"$1\" in\n--version) echo 'git version 2.53.0.windows.1' ;;\n*) exec 'GIT' \"$@\" ;;\nesac\n";
     const FILE_SHARE_READ: u32 = 0x1;
@@ -431,6 +442,7 @@ mod on_windows {
         write(&locks[1], LOCK);
 
         j.step("junctions made before now, in worktrees inside the project");
+        sandbox.git(&repo, &["init", "--quiet", "--bare", "bare.git"]);
         let inside = INSIDE.map(|(at, _)| repo.join(at));
         for at in &inside {
             let path = at.display().to_string();
@@ -450,24 +462,23 @@ mod on_windows {
         look(&client, &project).await;
         let again = eventually(LOOK, ready).await;
         let once = |line: &str| rules(&repo).lines().filter(|it| *it == line).count() == 1;
-        let lines = INSIDE.map(|(_, line)| once(line));
+        let lines = INSIDE.map(|(_, lines)| lines.iter().all(|line| once(line)));
         let alike = git(&sandbox, &repo, &["check-ignore", "in side/b!#/thoughts/x"]);
         j.guard(
-            "they get the guards and one line each, which matches nothing else",
-            first && again && lines == [true; 2] && alike["code"] == 1,
+            "they get the guards and a line for each checkout around them, which matches nothing else",
+            first && again && lines == [true; 4] && alike["code"] == 1,
             json!({ "guarded": [first, again], "once": lines, "alike": alike["code"] }),
         );
 
         j.step("git removes those worktrees");
-        let left = inside.each_ref().map(|at| {
+        for at in inside.iter().rev() {
             let path = at.display().to_string();
             git(&sandbox, &repo, &["worktree", "remove", &path]);
-            let links = LINKS.map(|link| is_junction(&at.join("thoughts").join(link)));
-            links == [true; 3] && !at.join("thoughts/.git").exists()
-        });
+        }
+        let left = inside.each_ref().map(|at| only_junctions_left(at));
         j.guard(
             "it leaves their junctions, without the guard repository",
-            left == [true; 2] && notes.lost().is_empty(),
+            left == [true; 4] && notes.lost().is_empty(),
             json!({ "left": left, "lost": notes.lost() }),
         );
         for commands in AFTER_REMOVE {
@@ -679,10 +690,16 @@ mod on_windows {
         sandbox.git(&repo, &["worktree", "add", "--quiet", "--detach", &at]);
         let (mut server, mut client) = (server, client);
         let other = sandbox.fixture_repo("other", &[("README.md", "# other\n")]);
+        sandbox.git(&other, &["init", "--quiet", "--bare", "project.git"]);
+        let bare = other.join("project.git");
+        let broken = sandbox.home.join("broken");
+        write(&broken.join(".git"), "gitdir: ./gone\n");
         for (step, around) in [
             ("new worktrees go inside the project", &repo),
             ("new worktrees go inside another worktree", &outer),
             ("new worktrees go inside another repository", &other),
+            ("new worktrees go inside a bare one in there", &bare),
+            ("new worktrees go where Git data can't be read", &broken),
         ] {
             j.step(step);
             server.shutdown(&client).await;
@@ -709,6 +726,60 @@ mod on_windows {
         let client = server.client();
         said(&mut j, &client, &project, &repo, &notes, "Git 2.53.0").await;
         cannot_create(&mut j, &client, &sandbox, &project, &repo).await;
+        j.finish();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn notes_junctions_beside_bare() {
+        let sandbox = Sandbox::new();
+        let seed = sandbox.fixture_repo("seed", &[("README.md", "# demo\n")]);
+        let top = sandbox.home.join("code/project");
+        let bare = top.join(".bare");
+        write(&top.join(".git"), "gitdir: ./.bare\n");
+        std::fs::rename(seed.join(".git"), &bare).expect("move the repository");
+        sandbox.git(&bare, &["config", "core.bare", "true"]);
+        sandbox.git(&top, &["worktree", "add", "--quiet", "demo", "main"]);
+        let checkout = top.join("demo");
+        let settings = sandbox.app_config.join("settings.json");
+        let mut chosen = sandbox.read_json(&settings);
+        chosen["worktreeRoot"] = json!(top.join("trees"));
+        write(&settings, &chosen.to_string());
+        let mut j = Journey::new("notes_junctions_beside_bare", &sandbox);
+        let (_server, client, project, notes) = linked(&mut j, &sandbox, &checkout).await;
+
+        j.step("create a workstream beside the bare repository");
+        let view = create_workstream(&mut j, &client, &project, "Linked").await;
+        let worktree = PathBuf::from(text(&view, "/item/worktreePath"));
+        assert!(worktree.starts_with(sandbox.as_given(&top)));
+        let both = [&checkout, &worktree];
+        let guarded =
+            eventually(LOOK, || both.iter().all(|at| protected_as_needed(&top, at))).await;
+        let row = notes_row(&client, &project, |row| row["status"] == "Pass").await;
+        j.guard(
+            "both checkouts get junctions with the guards, and no warning",
+            guarded && row["status"] == "Pass",
+            json!({ "guarded": guarded, "row": row }),
+        );
+
+        j.step("the same folder without `core.bare` is a checkout");
+        sandbox.git(&bare, &["config", "core.bare", "false"]);
+        cannot_create(&mut j, &client, &sandbox, &project, &checkout).await;
+        sandbox.git(&bare, &["config", "core.bare", "true"]);
+
+        j.step("git removes both worktrees");
+        for at in both {
+            let path = at.display().to_string();
+            git(&sandbox, &top, &["worktree", "remove", "--force", &path]);
+        }
+        let left = both.map(|at| only_junctions_left(at));
+        j.guard(
+            "it leaves their junctions, without the guard repository",
+            left == [true; 2] && notes.lost().is_empty(),
+            json!({ "left": left, "lost": notes.lost() }),
+        );
+        for commands in BESIDE_BARE {
+            survives(&mut j, &sandbox, &notes, &top, "", commands);
+        }
         j.finish();
     }
 
@@ -905,6 +976,12 @@ mod on_windows {
 
     fn take_guard_out(checkout: &Path) {
         std::fs::remove_dir_all(checkout.join("thoughts/.git")).expect("take the guard out");
+    }
+
+    fn only_junctions_left(checkout: &Path) -> bool {
+        let thoughts = checkout.join("thoughts");
+        LINKS.iter().all(|link| is_junction(&thoughts.join(link)))
+            && !thoughts.join(".git").exists()
     }
 
     fn guarded(checkout: &Path) -> bool {

@@ -47,7 +47,7 @@
       "guards": [
         {
           "evidence": {
-            "detail": "[b]!#: This worktree is inside another Git checkout. Once it is removed, Git there can delete your notes.",
+            "detail": "b: This worktree is inside another Git checkout. Once it is removed, Git there can delete your notes.",
             "id": "thoughts.symlinks",
             "label": "Repository thoughts/ links",
             "remedy": "Put the worktree outside that folder, or turn on Developer Mode (Settings > System > For developers).",
@@ -65,10 +65,12 @@
             ],
             "once": [
               true,
+              true,
+              true,
               true
             ]
           },
-          "guard": "they get the guards and one line each, which matches nothing else",
+          "guard": "they get the guards and a line for each checkout around them, which matches nothing else",
           "ok": true
         }
       ],
@@ -79,6 +81,8 @@
         {
           "evidence": {
             "left": [
+              true,
+              true,
               true,
               true
             ],
