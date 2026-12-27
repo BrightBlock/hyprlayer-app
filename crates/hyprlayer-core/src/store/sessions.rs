@@ -1464,7 +1464,7 @@ impl Db {
         &self,
         session_id: &str,
         cutoff: i64,
-    ) -> Result<Vec<StoredEvent>> {
+    ) -> Result<(Vec<StoredEvent>, Vec<SessionStop>)> {
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
             let removed = {
@@ -1482,6 +1482,19 @@ impl Db {
                 })?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()?
             };
+            let stops = {
+                let mut stmt = tx.prepare(
+                    "SELECT seq, client_message_id FROM session_stops
+                     WHERE session_id = ?1 AND seq >= ?2 ORDER BY seq, rowid",
+                )?;
+                let rows = stmt.query_map(params![session_id, cutoff], |row| {
+                    Ok(SessionStop {
+                        seq: row.get("seq")?,
+                        client_message_id: row.get("client_message_id")?,
+                    })
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
             tx.execute(
                 "DELETE FROM session_events WHERE session_id = ?1 AND seq >= ?2",
                 params![session_id, cutoff],
@@ -1491,11 +1504,16 @@ impl Db {
                 params![session_id, cutoff],
             )?;
             tx.commit()?;
-            Ok(removed)
+            Ok((removed, stops))
         })
     }
 
-    pub fn restore_session_events(&self, session_id: &str, events: &[StoredEvent]) -> Result<()> {
+    pub fn restore_session_events(
+        &self,
+        session_id: &str,
+        events: &[StoredEvent],
+        stops: &[SessionStop],
+    ) -> Result<()> {
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
             {
@@ -1511,6 +1529,15 @@ impl Db {
                         e.payload,
                         e.created_at
                     ])?;
+                }
+            }
+            {
+                let mut insert = tx.prepare(
+                    "INSERT INTO session_stops (session_id, seq, client_message_id)
+                     VALUES (?1, ?2, ?3)",
+                )?;
+                for stop in stops {
+                    insert.execute(params![session_id, stop.seq, stop.client_message_id])?;
                 }
             }
             tx.commit()?;

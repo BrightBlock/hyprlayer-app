@@ -1668,6 +1668,7 @@ impl Navigation {
             self.workstream(id, cx)
                 .is_some_and(|w| w.item.project_path == path)
         });
+        let on_board = last.is_none();
         let route = match last {
             Some(id) => Route::workstream(path, &id),
             None => Route::project(path),
@@ -1679,7 +1680,9 @@ impl Navigation {
         if docked {
             self.fold_panel(false, cx);
         }
-        cx.emit(NavEvent::ProjectClicked(path.to_string()));
+        if on_board {
+            cx.emit(NavEvent::ProjectClicked(path.to_string()));
+        }
     }
 
     pub fn open_lead(&mut self, path: &str, cx: &mut Context<Self>) {

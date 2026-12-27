@@ -30,6 +30,7 @@ pub(super) enum Source<'a> {
 pub(super) enum RowState {
     NeedsYou,
     Working,
+    Background,
     Failed,
     Finished,
     Idle,
@@ -39,7 +40,8 @@ impl RowState {
     pub(super) fn of(activity: Option<Activity>) -> Self {
         match activity {
             Some(Activity::NeedsYou) => Self::NeedsYou,
-            Some(Activity::Working | Activity::Background) => Self::Working,
+            Some(Activity::Working) => Self::Working,
+            Some(Activity::Background) => Self::Background,
             Some(Activity::Error) => Self::Failed,
             Some(Activity::Review) => Self::Finished,
             None => Self::Idle,
@@ -50,6 +52,7 @@ impl RowState {
         match self {
             Self::NeedsYou => "Needs you",
             Self::Working => "Working",
+            Self::Background => "Background",
             Self::Failed => "Failed",
             Self::Finished => "Finished",
             Self::Idle => "Idle",

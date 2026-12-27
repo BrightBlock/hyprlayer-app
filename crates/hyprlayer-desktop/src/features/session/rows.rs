@@ -581,6 +581,16 @@ pub fn build(items: &[TranscriptItem], first: Option<&str>, last: Option<&str>, 
                 _ => None,
             })
             .collect(),
+        unmatched_ask: items.iter().any(|it| {
+            matches!(
+                it.kind,
+                ItemKind::Permission {
+                    tool_use_id: None,
+                    decision: None,
+                    ..
+                }
+            )
+        }),
         held: held_sends(items),
         ctx: Ctx { naming, ..ctx },
     };
@@ -641,6 +651,7 @@ struct Fold<'a> {
     /// `OpenBackgroundIds`: a spawn's launch ack says nothing about whether its work still runs.
     background: HashSet<String>,
     asking: HashSet<String>,
+    unmatched_ask: bool,
     held: HashSet<String>,
     ctx: Ctx<'a>,
 }
@@ -753,6 +764,10 @@ fn visible(item: &TranscriptItem) -> bool {
 }
 
 impl<'a> Fold<'a> {
+    fn asks(&self, tool_use_id: &str, answered: bool) -> bool {
+        self.asking.contains(tool_use_id) || (self.unmatched_ask && !answered)
+    }
+
     fn keep_out(&self, item: &TranscriptItem) -> bool {
         matches!(&item.kind, ItemKind::Tool { name, .. } if tools::sent_message(name, "").is_some())
             || tool_use_id(item).is_some_and(|id| {
@@ -890,13 +905,13 @@ impl<'a> Fold<'a> {
                     || calls.iter().any(|(r, id)| {
                         (self.ctx.busy && r.is_none()) || self.background.contains(*id)
                     });
-                let asking = calls.iter().any(|(_, id)| self.asking.contains(*id));
+                let asking = calls.iter().any(|(r, id)| self.asks(id, r.is_some()));
                 let failed = calls
                     .iter()
                     .filter(|(r, _)| r.as_ref().is_some_and(|r| r.is_error))
                     .count();
                 let label = match &explored {
-                    Some(kinds) => tools::explore_label(kinds, live, self.ctx.naming),
+                    Some(kinds) => tools::explore_label(kinds, running || asking, self.ctx.naming),
                     None if !calls.is_empty() => format!(
                         "{} tool call{}",
                         calls.len(),
@@ -1009,7 +1024,7 @@ impl<'a> Fold<'a> {
         };
         let message = tools::sent_message(name, input)?;
         let delivery = match Delivery::of(&message, result.as_ref(), self.ctx.busy) {
-            _ if self.asking.contains(tool_use_id) => Delivery::Asking,
+            _ if self.asks(tool_use_id, result.is_some()) => Delivery::Asking,
             Delivery::Sent if self.held.contains(tool_use_id) => Delivery::Held,
             delivery => delivery,
         };

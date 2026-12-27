@@ -40,6 +40,10 @@ pub trait TabKind: 'static {
         false
     }
 
+    fn dirty(&self, _view: &AnyView, _cx: &App) -> bool {
+        false
+    }
+
     /// It became the focused pane's shown tab; whether its view took keyboard focus, which the
     /// shell keeps otherwise. Runs while `Navigation` renders.
     fn focus(&self, _view: &AnyView, _window: &mut Window, _cx: &mut App) -> bool {

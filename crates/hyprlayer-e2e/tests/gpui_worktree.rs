@@ -346,11 +346,32 @@ fn gpui_worktree() {
         json!({ "error": view_of(&d, "file")["error"]["code"] }),
     );
     shell.click("editor-reload");
-    let (reloaded, _) = shell.wait(SETTLE, |d| {
+    let (reloaded, d) = shell.wait(SETTLE, |d| {
         view_of(d, "file")["text"] == json!("fn keep() { external() }\n")
             && view_of(d, "file")["dirty"] == json!(false)
     });
-    j.guard("Reload takes the disk's text", reloaded, json!({}));
+    let file_tabs = |d: &Value| {
+        d["shell"]["tabs"]["panes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+            .filter(|t| t["kind"] == json!("file"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let kept_key = file_tabs(&d)
+        .first()
+        .and_then(|t| t["key"].as_str())
+        .map(str::to_string);
+    shell.click("files-file:src/keep.rs");
+    shell.cx.run_until_parked();
+    let copies = file_tabs(&shell.dump()).len();
+    j.guard(
+        "Reload takes the disk's text and keeps the file tab's key",
+        reloaded && kept_key.as_deref() == Some("src/keep.rs") && copies == 1,
+        json!({ "key": kept_key, "fileTabs": copies }),
+    );
 
     j.step("a commit expands to its files, and one opens its diff at that commit");
     sandbox.git(&worktree, &["add", "src"]);
