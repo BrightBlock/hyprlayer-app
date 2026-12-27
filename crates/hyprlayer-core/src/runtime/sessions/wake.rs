@@ -2,17 +2,19 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hyprlayer_models::{GoalStatus, WorkstreamStatus};
+use hyprlayer_models::{CutBy, GoalStatus, Harness, WorkstreamStatus};
 use serde_json::Value;
 use tokio::task::JoinSet;
 
-use crate::claude::SessionEvent;
+use crate::antigravity::stop_note::stop_unanswered;
+use crate::claude::{ExitOutcome, SessionEvent};
 use crate::error::Result;
 use crate::pipeline::RESTART_PROMPT_NAME;
 use crate::runtime::HyprlayerRuntime;
 use crate::runtime::agent_control::resume::resume_after_restart;
 use crate::runtime::goals::{GoalRunners, MAX_RESTART_RESUMES, OVERLAY_WAIT, resume_running};
 use crate::runtime::shutdown::TrackedTask;
+use crate::slash;
 use crate::store::{Session, SessionLogEntry, utc_date};
 
 use super::goal_loop::Watch;
@@ -25,6 +27,7 @@ struct Wake {
     session: Session,
     project_path: String,
     tasks: Vec<String>,
+    carry_on: bool,
     was_stopped: bool,
 }
 
@@ -109,7 +112,9 @@ async fn wake_stopped(runtime: &Weak<HyprlayerRuntime>, restarted_at: &str) {
 
 fn children(wake: &Wake, due: &[Wake]) -> Vec<String> {
     due.iter()
-        .filter(|child| child.session.spawn_parent() == Some(wake.session.id.as_str()))
+        .filter(|child| {
+            child.carry_on && child.session.spawn_parent() == Some(wake.session.id.as_str())
+        })
         .map(|child| {
             child
                 .session
@@ -177,6 +182,16 @@ async fn check(rt: &HyprlayerRuntime, id: &str, mid_turn: bool) -> Result<Option
     if !mid_turn && tasks.is_empty() {
         return Ok(None);
     }
+    let was_stopped = stop_stands(session.harness, &log);
+    let (db, sid) = (rt.db.clone(), id.to_string());
+    let (stops, holds) =
+        blocking(move || Ok((db.session_stops(&sid)?, !db.held_messages(&sid)?.is_empty())))
+            .await?;
+    let carry_on = !stop_unanswered(log, stops);
+    if !carry_on && !holds {
+        tracing::info!("session {id}: not woken: its turn was stopped");
+        return Ok(None);
+    }
     if session.provider_session_id.is_none() {
         tracing::warn!("session {id}: not woken: it never started a conversation to resume");
         return Ok(None);
@@ -193,7 +208,8 @@ async fn check(rt: &HyprlayerRuntime, id: &str, mid_turn: bool) -> Result<Option
         session,
         project_path: workstream.project_path,
         tasks,
-        was_stopped: was_stopped(&log),
+        carry_on,
+        was_stopped,
     }))
 }
 
@@ -211,18 +227,19 @@ async fn wake_one(rt: &HyprlayerRuntime, wake: &Wake, text: &str) -> Result<bool
         tracing::info!("session {id}: not woken: a person stopped it");
         return Ok(false);
     }
-    let Some(driver) = sessions
+    if sessions
         .resume_if_exited_held(session, wake.project_path.clone(), &guard)
         .await?
-    else {
+        .is_none()
+    {
         return Ok(false);
-    };
+    }
+    if !wake.carry_on {
+        return Ok(true);
+    }
     // Before the send: a server that stops before the actor stores the wake's echo must still count it.
     let (db, sid) = (rt.db.clone(), id.clone());
     blocking(move || db.record_restart_wake(&sid)).await?;
-    if wake.was_stopped {
-        driver.stay_stopped()?;
-    }
     let turn = AppTurn {
         text,
         prompt_name: Some(RESTART_PROMPT_NAME),
@@ -263,24 +280,25 @@ fn wake_text(wake: &Wake, children: &[String], restarted_at: &str) -> String {
     text
 }
 
-fn was_stopped(log: &[SessionLogEntry]) -> bool {
-    log.iter()
-        .rev()
-        .take_while(|entry| match &entry.event {
-            SessionEvent::UserMessage { prompt_name, .. } => {
-                prompt_name.as_deref() == Some(RESTART_PROMPT_NAME)
+pub(super) fn stop_stands(harness: Harness, log: &[SessionLogEntry]) -> bool {
+    let instructed = log.iter().rposition(|entry| {
+        matches!(&entry.event, SessionEvent::UserMessage { text, .. } if slash::instructs(harness, text))
+    });
+    log[instructed.unwrap_or(0)..]
+        .iter()
+        .fold((false, false), |(open, stopped), entry| {
+            match &entry.event {
+                SessionEvent::UserMessage { .. } => (true, stopped),
+                SessionEvent::TurnDone { cut_by, .. } => {
+                    (false, stopped || cut_by.is_some_and(CutBy::is_stop))
+                }
+                SessionEvent::Exited { outcome, .. } => {
+                    (false, stopped || (open && *outcome == ExitOutcome::Killed))
+                }
+                _ => (open, stopped),
             }
-            _ => true,
         })
-        .any(|entry| {
-            matches!(
-                entry.event,
-                SessionEvent::TurnDone {
-                    cut_by: Some(by),
-                    ..
-                } if by.is_stop()
-            )
-        })
+        .1
 }
 
 pub(crate) fn open_background_tasks(log: &[SessionLogEntry]) -> Vec<String> {

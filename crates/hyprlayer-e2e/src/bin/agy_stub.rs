@@ -12,6 +12,7 @@ const VERSION: &str = "1.6.4";
 const DEFAULT_MODEL: &str = "gemini-4-neon";
 const DEFAULT_EFFORT: &str = "high";
 const DEFAULT_MODE: &str = "default";
+const STOP_NOTE_START: &str = "The user stopped the previous request before it finished.";
 const WRITING: [&str; 4] = ["One, tw", "o, thr", "ee, fo", "ur."];
 
 fn main() {
@@ -277,11 +278,14 @@ struct AcpState {
     system_prompt: Option<String>,
     mcp_servers: Vec<String>,
     turns: Vec<(String, String)>,
+    running: Vec<String>,
+    unfinished: Vec<String>,
     next_call_id: u64,
     next_server_rpc_id: u64,
     next_msg_id: u64,
     refuse_next_mode: bool,
     active_turn: Option<ActiveTurn>,
+    hung: bool,
 }
 
 impl AcpState {
@@ -305,11 +309,14 @@ impl AcpState {
             system_prompt: None,
             mcp_servers: Vec::new(),
             turns: Vec::new(),
+            running: Vec::new(),
+            unfinished: Vec::new(),
             next_call_id: 0,
             next_server_rpc_id: 0,
             next_msg_id: 0,
             refuse_next_mode: false,
             active_turn: None,
+            hung: false,
         }
     }
 
@@ -345,11 +352,15 @@ impl AcpState {
             "systemPrompt": self.system_prompt,
             "mcpServers": self.mcp_servers,
             "turns": self.turns,
+            "unfinished": ([self.unfinished.as_slice(), self.running.as_slice()].concat()),
         });
         let _ = fs::write(self.session_file(&self.session_id), payload.to_string());
     }
 
     fn handle_message(&mut self, msg: Value) {
+        if self.hung {
+            return;
+        }
         if let Some(method) = msg.get("method").and_then(Value::as_str) {
             let id = msg.get("id").cloned();
             let params = msg.get("params").cloned().unwrap_or(Value::Null);
@@ -415,6 +426,8 @@ impl AcpState {
             DEFAULT_MODE.to_string()
         };
         self.turns.clear();
+        self.running.clear();
+        self.unfinished.clear();
         self.save_session();
         reply_ok(&id, self.session_descriptor());
     }
@@ -473,6 +486,10 @@ impl AcpState {
                     })
                     .collect()
             })
+            .unwrap_or_default();
+        self.unfinished = saved
+            .get("unfinished")
+            .and_then(|open| serde_json::from_value(open.clone()).ok())
             .unwrap_or_default();
 
         for (user, assistant) in &self.turns {
@@ -561,7 +578,18 @@ impl AcpState {
 
     fn handle_prompt(&mut self, id: Option<Value>, params: &Value) {
         let Some(id) = id else { return };
-        let text = extract_prompt_text(params);
+        let blocks = prompt_blocks(params);
+        let noted = blocks.len() > 1 && blocks[0].starts_with(STOP_NOTE_START);
+        let command = matches!(blocks.as_slice(), [only] if is_own_command(only));
+        let text = blocks.last().cloned().unwrap_or_default();
+        let refused = text.contains("E2E_INTERNAL_ERROR")
+            || matches!(
+                self.active_turn,
+                Some(ActiveTurn::WaitingPermission { .. } | ActiveTurn::WaitingQuestion { .. })
+            );
+        if !refused {
+            self.take_in(&text, noted, command);
+        }
 
         match self.active_turn.take() {
             Some(ActiveTurn::Writing {
@@ -573,7 +601,6 @@ impl AcpState {
                 held,
                 background,
             }) => {
-                let refused = text.contains("E2E_INTERNAL_ERROR");
                 let answers = if refused {
                     reply_err(&id, -32603, "internal server error");
                     prompt_rpc_id
@@ -632,8 +659,67 @@ impl AcpState {
                 self.active_turn = Some(waiting);
                 reply_err(&id, -32603, "waiting for a permission or question answer");
             }
+            None if command => self.start_own_command(id, text),
             None => self.start_prompt(id, text),
         }
+    }
+
+    // WHY: as 1.6.4, a prompt cut before it finished stays open, and the next one the model reads carries it out
+    // unless the note comes first as its own block, or the message itself asks to go on.
+    fn take_in(&mut self, text: &str, noted: bool, command: bool) {
+        if noted {
+            self.turns.push((STOP_NOTE_START.into(), String::new()));
+        }
+        if !command {
+            let asks_to_go_on = text.to_ascii_lowercase().starts_with("carry on");
+            for unfinished in std::mem::take(&mut self.unfinished) {
+                if !noted || asks_to_go_on {
+                    append_locked(
+                        &self.control.join("carried-out.jsonl"),
+                        &json!({ "stopped": unfinished, "by": text }).to_string(),
+                    );
+                }
+            }
+            self.running.push(text.to_string());
+        }
+        self.save_session();
+    }
+
+    fn cut_running(&mut self) {
+        let cut = std::mem::take(&mut self.running);
+        self.turns
+            .extend(cut.iter().map(|text| (text.clone(), String::new())));
+        self.unfinished.extend(cut);
+        self.save_session();
+    }
+
+    fn start_own_command(&mut self, id: Value, text: String) {
+        if text.starts_with("/compact") {
+            self.start_command(id, text);
+            return;
+        }
+        let reply = "usage-report".to_string();
+        let msg_id = self.alloc_msg_id();
+        self.emit_message_chunk(&msg_id, &reply);
+        self.finish_simple_turn(&id, text, reply, 0, 0);
+    }
+
+    fn start_command(&mut self, prompt_rpc_id: Value, prompt_text: String) {
+        let call_id = self.alloc_call_id("call");
+        if !prompt_text.contains("E2E_SILENT") {
+            self.emit_update(json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": call_id,
+                "name": "run_command",
+                "status": "in_progress",
+                "rawInput": { "CommandLine": "sleep 30 && echo slept" },
+            }));
+        }
+        self.active_turn = Some(ActiveTurn::CommandRunning {
+            prompt_rpc_id,
+            call_id,
+            prompt_text,
+        });
     }
 
     fn start_prompt(&mut self, id: Value, text: String) {
@@ -712,20 +798,8 @@ impl AcpState {
             self.start_writing(id, text, WRITING.into(), true);
             return;
         }
-        if text.contains("E2E_COMMAND_RUNNING") || text == "/compact" {
-            let call_id = self.alloc_call_id("call");
-            self.emit_update(json!({
-                "sessionUpdate": "tool_call",
-                "toolCallId": call_id,
-                "name": "run_command",
-                "status": "in_progress",
-                "rawInput": { "CommandLine": "sleep 30 && echo slept" },
-            }));
-            self.active_turn = Some(ActiveTurn::CommandRunning {
-                prompt_rpc_id: id,
-                call_id,
-                prompt_text: text,
-            });
+        if text.contains("E2E_COMMAND_RUNNING") || text.contains("E2E_SILENT") {
+            self.start_command(id, text);
             return;
         }
         if text.contains("E2E_ASK_THEN_STEER") {
@@ -1131,6 +1205,7 @@ impl AcpState {
             self.emit_message_chunk(&answer_id, &reply);
             self.turns.push((steers.join("; "), reply));
         }
+        self.running.clear();
         self.save_session();
         reply_ok(
             &prompt_rpc_id,
@@ -1175,6 +1250,11 @@ impl AcpState {
             prompt_text,
         }) = self.active_turn.take()
         {
+            if prompt_text.contains("E2E_LATE_ERROR") {
+                self.cut_running();
+                reply_err(&prompt_rpc_id, -32603, "model unavailable");
+                return;
+            }
             self.emit_update(json!({
                 "sessionUpdate": "tool_call_update",
                 "toolCallId": call_id,
@@ -1189,6 +1269,11 @@ impl AcpState {
     }
 
     fn handle_cancel(&mut self) {
+        self.hung = self.running.iter().any(|text| text.contains("E2E_HANG"));
+        if self.hung {
+            return;
+        }
+        self.cut_running();
         match self.active_turn.take() {
             Some(ActiveTurn::Writing { prompt_rpc_id, .. }) => {
                 self.emit_usage(50, 10);
@@ -1280,6 +1365,7 @@ impl AcpState {
                 match kind {
                     PermKind::AskDeny if !allowed => {
                         self.turns.push((prompt_text, String::new()));
+                        self.running.clear();
                         self.save_session();
                         reply_ok(
                             &prompt_rpc_id,
@@ -1365,6 +1451,7 @@ impl AcpState {
         output_tokens: u64,
     ) {
         self.turns.push((prompt, reply));
+        self.running.clear();
         self.save_session();
         reply_ok(
             id,
@@ -1572,18 +1659,19 @@ fn extract_hook_args(prompt: &str, keyword: &str) -> Option<(String, String)> {
     Some((tool.trim().to_string(), arg.trim().to_string()))
 }
 
-fn extract_prompt_text(params: &Value) -> String {
+fn prompt_blocks(params: &Value) -> Vec<String> {
     params
         .get("prompt")
         .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| item.get("text").and_then(Value::as_str))
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item.get("text").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect()
+}
+
+fn is_own_command(text: &str) -> bool {
+    text == "/usage" || text == "/compact" || text.starts_with("/compact ")
 }
 
 fn extract_mcp_names(params: &Value) -> Vec<String> {

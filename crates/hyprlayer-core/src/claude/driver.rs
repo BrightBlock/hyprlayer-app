@@ -17,7 +17,7 @@ use crate::agent::{
     AskReply, AskTaken, ContextReply, KillFlag, Message, Pace, UsageSoFar, declined_message,
 };
 use crate::error::{CoreError, Result};
-use crate::pipeline::RESTART_PROMPT_NAME;
+use crate::pipeline::from_hyprlayer;
 use crate::store::session_event_codec::questions_from_value;
 use hyprlayer_models::session::{ClientRef, QuestionAnswers, QuestionSubject};
 
@@ -79,8 +79,8 @@ const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
 const MOVE_TIMEOUT: Duration = Duration::from_secs(6);
 const CONTEXT_TIMEOUT: Duration = Duration::from_secs(10);
 const STOPPED: &str = "You were stopped before you had finished, and the user has not written since. \
-    Say what the background task did, but do not start or go on with the stopped work in this turn; \
-    offer to, once.";
+    Say what this background task or message from hyprlayer reports, but do not start or go on with \
+    the stopped work in this turn; offer to, once.";
 
 struct RewindOutcome {
     rewound: bool,
@@ -122,12 +122,13 @@ struct Inbox {
 
 // WHY: claude's own terminal reminds the model of a stop when a background task then starts a
 // turn, but not over stream-json, so a hook does. An unanswered hook blocks the turn, so it is
-// asked for only once something was stopped.
+// asked for only once something was stopped. Claude calls it for each prompt it gives the model,
+// waiting messages joined into one, and for none of the commands it answers itself.
 #[derive(Default)]
 struct Stop {
     hooked: bool,
     stands: bool,
-    restart_wake: Option<String>,
+    notices: HashMap<String, String>,
 }
 
 impl Stop {
@@ -140,12 +141,21 @@ impl Stop {
         self.stands |= status == "interrupted";
     }
 
-    fn took_in(&mut self, wire: &str) {
-        self.stands &= self.restart_wake.as_deref() == Some(wire);
+    fn reminder(&mut self, prompt: &str) -> Option<&'static str> {
+        self.stands &= !self.instructs(prompt);
+        self.stands.then_some(STOPPED)
     }
 
-    fn reminder(&self) -> Option<&'static str> {
-        self.stands.then_some(STOPPED)
+    fn instructs(&self, prompt: &str) -> bool {
+        let mut notices: Vec<&str> = self.notices.values().map(String::as_str).collect();
+        notices.sort_by_key(|notice| std::cmp::Reverse(notice.len()));
+        let rest = notices
+            .into_iter()
+            .fold(prompt.to_string(), |rest, notice| {
+                rest.replacen(notice, "", 1)
+            });
+        let rest = rest.trim();
+        prompt.is_empty() || !(rest.is_empty() || rest.starts_with("<task-notification>"))
     }
 }
 
@@ -305,11 +315,11 @@ impl Inbox {
             "queued" => None,
             "started" => {
                 self.busy = true;
-                self.stop.took_in(wire);
                 self.take(wire)
             }
             _ => {
                 self.own.remove(wire);
+                self.stop.notices.remove(wire);
                 let withdrawn = self.cancelling.remove(wire);
                 self.take(wire)
                     .filter(|_| !withdrawn)
@@ -721,8 +731,9 @@ impl ClaudeDriver {
             });
         }
         inbox.own.insert(wire.clone());
-        if prompt_name == Some(RESTART_PROMPT_NAME) {
-            inbox.stop.restart_wake = Some(wire.clone());
+        if from_hyprlayer(text) {
+            let notice = text.trim().to_string();
+            inbox.stop.notices.insert(wire.clone(), notice);
         }
         // Without lifecycle frames nothing would say when claude took it in: it still
         // waits in claude's queue, but echoes now.
@@ -740,7 +751,6 @@ impl ClaudeDriver {
             });
         } else {
             inbox.busy = true;
-            inbox.stop.took_in(&wire);
             let _ = self.events.send(echo);
         }
         let written = match booting {
@@ -1319,11 +1329,8 @@ async fn read_and_wait(
                         }
                         continue;
                     }
-                    ParsedLine::PromptHook {
-                        request_id,
-                        background_ended,
-                    } => {
-                        let reminder = lock(&inbox).stop.reminder().filter(|_| *background_ended);
+                    ParsedLine::PromptHook { request_id, prompt } => {
+                        let reminder = lock(&inbox).stop.reminder(prompt);
                         if let Some(stdin) = stdin.upgrade() {
                             let _ = stdin.send(
                                 protocol::prompt_hook_answer_json(request_id, reminder) + "\n",

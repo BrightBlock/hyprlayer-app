@@ -240,6 +240,13 @@ impl SessionActors {
         }
     }
 
+    pub(crate) async fn settle_arrivals(&self, session_id: &str) -> Result<()> {
+        match self.handles.lock().await.get(session_id) {
+            Some(handle) => handle.settle_arrivals().await,
+            None => Ok(()),
+        }
+    }
+
     pub(crate) async fn settle_on_detach(&self, session_id: &str) -> Result<()> {
         match self.handles.lock().await.get(session_id) {
             Some(handle) => handle.settle_on_detach().await,

@@ -41,7 +41,7 @@ pub enum ParsedLine {
     },
     PromptHook {
         request_id: String,
-        background_ended: bool,
+        prompt: String,
     },
     CanUseTool {
         request_id: String,
@@ -365,8 +365,7 @@ fn parse_prompt_hook(v: &Value) -> Option<ParsedLine> {
     let prompt = request.pointer("/input/prompt").and_then(Value::as_str);
     Some(ParsedLine::PromptHook {
         request_id: str_field(v, "request_id")?,
-        background_ended: prompt
-            .is_some_and(|prompt| prompt.trim_start().starts_with("<task-notification>")),
+        prompt: prompt.unwrap_or_default().to_string(),
     })
 }
 

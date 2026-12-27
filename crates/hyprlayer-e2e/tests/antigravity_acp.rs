@@ -2,11 +2,14 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-use hyprlayer_core::models::QuestionAnswers;
+use hyprlayer_core::models::{AgentControlLevel, QuestionAnswers};
 use hyprlayer_core::process::binaries::BinaryKind;
 use hyprlayer_core::{Harness, LogCursor, PermissionMode, SessionEvent, Stage};
+use hyprlayer_e2e::agent_stub::{McpDriver, agent_env, env_var, set_level, tool_text};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, agy_stub, json, text};
+use hyprlayer_e2e::{
+    Journey, Request, Sandbox, Server, Value, agy_stub, eventually, goal_stub, json, text,
+};
 use hyprlayer_proto::frame::encode_control;
 use hyprlayer_proto::{Features, Outcome, PROTOCOL_VERSION};
 use hyprlayer_server::client::{EventStream, RpcClient};
@@ -548,9 +551,9 @@ async fn antigravity_acp() {
         .iter()
         .filter(|req| {
             req["method"] == "session/prompt"
-                && req["params"]["prompt"][0]["text"]
-                    .as_str()
-                    .is_some_and(|t| t.contains("E2E_INTERNAL_ERROR"))
+                && req["params"]["prompt"]
+                    .to_string()
+                    .contains("E2E_INTERNAL_ERROR")
         })
         .count();
     let err_turn_dones = err_events.iter().filter(|e| is_turn_done(e)).count()
@@ -1564,6 +1567,825 @@ async fn antigravity_acp() {
     );
 
     j.finish();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antigravity_stopped_request() {
+    let sandbox = Sandbox::new();
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    agy_stub::stage(&sandbox, env!("CARGO_BIN_EXE_agy_stub"));
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let mut j = Journey::new("antigravity_stopped_request", &sandbox);
+    let mut server = Server::start(&sandbox).await;
+    let mut client = server.client();
+    let project = onboard_and_import(&mut j, &client, &sandbox, &repo).await;
+    let view = create_workstream(&mut j, &client, &project, "Agy stopped").await;
+    let ws = text(&view, "/item/id");
+    let mut seen = Wire::default();
+
+    j.step("a normal turn, a message that joins it and a denied ask carry no note");
+    let (session, _, _, mut events) = client
+        .start_stage_session_stream(
+            ws.clone(),
+            Stage::General,
+            "hello".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Antigravity),
+                client_message_id: Some("hello".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start_stage_session");
+    let id = session.id.clone();
+    j.alias(&id, "$S");
+    j.call(
+        &client,
+        Request::LaunchAndConverse {
+            session_id: id.clone(),
+        },
+    )
+    .await
+    .expect("launch_and_converse");
+    recv_until(&mut events, is_turn_done).await;
+    send(&mut j, &client, &id, "E2E_STEER_HOLD", "hold").await;
+    recv_until(&mut events, is_partial("counting...")).await;
+    ask(&mut j, &client, &mut events, &id, "joins it").await;
+    run_asked_turn(
+        &mut j,
+        &client,
+        &id,
+        &mut events,
+        "E2E_ASK_DENY",
+        "deny",
+        false,
+    )
+    .await;
+    ask(&mut j, &client, &mut events, &id, "after the denial").await;
+    seen.expect(
+        &mut j,
+        &sandbox,
+        "every prompt is the person's text alone",
+        &[
+            "hello",
+            "E2E_STEER_HOLD",
+            "joins it",
+            "E2E_ASK_DENY",
+            "after the denial",
+        ],
+        &[],
+    );
+
+    j.step("Stop: agy's own command stays a command, and the next prompt, a skill, carries the note once");
+    stop(&mut j, &client, &mut events, &id, "one").await;
+    let usage = ask(&mut j, &client, &mut events, &id, "/usage").await;
+    ask(&mut j, &client, &mut events, &id, "/marker beta").await;
+    ask(&mut j, &client, &mut events, &id, "third message").await;
+    j.guard(
+        "agy answers /usage itself",
+        usage.as_deref() == Some("usage-report"),
+        json!({ "reply": usage }),
+    );
+    seen.expect(
+        &mut j,
+        &sandbox,
+        "the note goes ahead of the first prompt the model reads, and of no later one",
+        &[
+            "E2E_COMMAND_RUNNING one",
+            "/usage",
+            "NOTE | /marker beta",
+            "third message",
+        ],
+        &[],
+    );
+
+    j.step("Stop, /compact, and a message that joins it");
+    stop(&mut j, &client, &mut events, &id, "two").await;
+    send(&mut j, &client, &id, "/compact keep names", "compact").await;
+    recv_until(&mut events, |e| matches!(e, SessionEvent::ToolUse { .. })).await;
+    send(
+        &mut j,
+        &client,
+        &id,
+        "joins the compaction",
+        "joins-compact",
+    )
+    .await;
+    let joined = eventually(IO, || {
+        agy_stub::prompts(&sandbox)
+            .last()
+            .is_some_and(|t| t == "joins the compaction")
+    })
+    .await;
+    agy_stub::release_command(&sandbox);
+    recv_until(&mut events, is_turn_done).await;
+    j.guard("the message joins the compaction", joined, json!(joined));
+    seen.expect(
+        &mut j,
+        &sandbox,
+        "/compact goes alone, and the message that joins it carries the note",
+        &[
+            "E2E_COMMAND_RUNNING two",
+            "/compact keep names",
+            "NOTE | joins the compaction",
+        ],
+        &[],
+    );
+
+    j.step("a command name agy hands to the model: more lines after it, or a line break");
+    stop(&mut j, &client, &mut events, &id, "lines").await;
+    ask(&mut j, &client, &mut events, &id, "/compact\nkeep names").await;
+    stop(&mut j, &client, &mut events, &id, "break").await;
+    ask(&mut j, &client, &mut events, &id, "/usage\n").await;
+    seen.expect(
+        &mut j,
+        &sandbox,
+        "both carry the note, as any message does",
+        &[
+            "E2E_COMMAND_RUNNING lines",
+            "NOTE | /compact\nkeep names",
+            "E2E_COMMAND_RUNNING break",
+            "NOTE | /usage\n",
+        ],
+        &[],
+    );
+
+    j.step("two Stops in a row");
+    stop(&mut j, &client, &mut events, &id, "three").await;
+    stop(&mut j, &client, &mut events, &id, "four").await;
+    ask(&mut j, &client, &mut events, &id, "after two stops").await;
+    ask(&mut j, &client, &mut events, &id, "and one more").await;
+    seen.expect(
+        &mut j,
+        &sandbox,
+        "one note covers both, and neither runs",
+        &[
+            "E2E_COMMAND_RUNNING three",
+            "NOTE | E2E_COMMAND_RUNNING four",
+            "NOTE | after two stops",
+            "and one more",
+        ],
+        &[],
+    );
+
+    j.step("agy refuses the prompt that carried the note, and it is sent again");
+    stop(&mut j, &client, &mut events, &id, "five").await;
+    ask(&mut j, &client, &mut events, &id, "E2E_INTERNAL_ERROR").await;
+    ask(&mut j, &client, &mut events, &id, "sent again").await;
+    ask(&mut j, &client, &mut events, &id, "after the resend").await;
+    seen.expect(
+        &mut j,
+        &sandbox,
+        "the note goes with it until agy takes one",
+        &[
+            "E2E_COMMAND_RUNNING five",
+            "NOTE | E2E_INTERNAL_ERROR",
+            "NOTE | sent again",
+            "after the resend",
+        ],
+        &[],
+    );
+
+    j.step("two messages after a Stop, before agy shows it took the first");
+    stop(&mut j, &client, &mut events, &id, "six").await;
+    send(&mut j, &client, &id, "E2E_SILENT E2E_LATE_ERROR", "silent").await;
+    send(&mut j, &client, &id, "right behind it", "behind").await;
+    tokio::time::sleep(QUIET).await;
+    let held = agy_stub::prompts(&sandbox)
+        .last()
+        .is_some_and(|t| t == "E2E_SILENT E2E_LATE_ERROR");
+    agy_stub::release_command(&sandbox);
+    recv_until(&mut events, is_turn_done).await;
+    recv_until(&mut events, is_turn_done).await;
+    j.guard(
+        "the second waits until agy answers for the first",
+        held,
+        json!({ "held": held }),
+    );
+    seen.expect(
+        &mut j,
+        &sandbox,
+        "the second carries the note the refused one did not deliver",
+        &[
+            "E2E_COMMAND_RUNNING six",
+            "NOTE | E2E_SILENT E2E_LATE_ERROR",
+            "NOTE | right behind it",
+        ],
+        &[],
+    );
+
+    j.step("agy goes: killed mid-turn, and killed idle after a Stop");
+    send(&mut j, &client, &id, "E2E_COMMAND_RUNNING seven", "seven").await;
+    recv_until(&mut events, |e| matches!(e, SessionEvent::ToolUse { .. })).await;
+    events = kill_and_resume(&client, events, &id).await;
+    ask(&mut j, &client, &mut events, &id, "after the kill").await;
+    stop(&mut j, &client, &mut events, &id, "eight").await;
+    events = kill_and_resume(&client, events, &id).await;
+    ask(&mut j, &client, &mut events, &id, "after the idle kill").await;
+    events = kill_and_resume(&client, events, &id).await;
+    ask(&mut j, &client, &mut events, &id, "nothing owed").await;
+    seen.expect(
+        &mut j,
+        &sandbox,
+        "the resumed conversation still owes the note, once",
+        &[
+            "E2E_COMMAND_RUNNING seven",
+            "NOTE | after the kill",
+            "E2E_COMMAND_RUNNING eight",
+            "NOTE | after the idle kill",
+            "nothing owed",
+        ],
+        &[],
+    );
+
+    j.step("the server restarts after a Stop, before the next message");
+    stop(&mut j, &client, &mut events, &id, "nine").await;
+    drop(events);
+    (server, client) = restart(&sandbox, server, &client).await;
+    let mut events = resume(&client, &id).await;
+    ask(&mut j, &client, &mut events, &id, "after the restart").await;
+    seen.expect(
+        &mut j,
+        &sandbox,
+        "the note is still owed",
+        &["E2E_COMMAND_RUNNING nine", "NOTE | after the restart"],
+        &[],
+    );
+
+    j.step("the server stops mid-turn and nobody pressed Stop: its restart message carries the work on");
+    send(&mut j, &client, &id, "E2E_COMMAND_RUNNING ten", "ten").await;
+    recv_until(&mut events, |e| matches!(e, SessionEvent::ToolUse { .. })).await;
+    drop(events);
+    (server, client) = restart(&sandbox, server, &client).await;
+    wake(&mut j, &client, &sandbox).await;
+    let idle = self::idle(&client, &ws, &id).await;
+    let mut events = resume(&client, &id).await;
+    ask(&mut j, &client, &mut events, &id, "after the wake").await;
+    j.guard("the woken turn ends", idle, json!(idle));
+    seen.expect(
+        &mut j,
+        &sandbox,
+        "neither the restart message nor the one after it says the person stopped anything",
+        &["E2E_COMMAND_RUNNING ten", "WAKE", "after the wake"],
+        &[("E2E_COMMAND_RUNNING ten", "WAKE")],
+    );
+
+    j.step("Stop, then a server restart during /compact: the Stop wins");
+    stop(&mut j, &client, &mut events, &id, "eleven").await;
+    send(&mut j, &client, &id, "/compact", "compact-cut").await;
+    recv_until(&mut events, |e| matches!(e, SessionEvent::ToolUse { .. })).await;
+    drop(events);
+    (server, client) = restart(&sandbox, server, &client).await;
+    wake(&mut j, &client, &sandbox).await;
+    let idle = self::idle(&client, &ws, &id).await;
+    let mut events = resume(&client, &id).await;
+    j.guard("the woken turn ends", idle, json!(idle));
+    seen.expect(
+        &mut j,
+        &sandbox,
+        "the restart message carries the note",
+        &["E2E_COMMAND_RUNNING eleven", "/compact", "NOTE | WAKE"],
+        &[],
+    );
+
+    j.step("a relaunch cuts a turn: a typed message carries the note, and can ask to carry on");
+    for (n, next) in [
+        ("twelve", "carry on please"),
+        ("thirteen", "something else"),
+    ] {
+        let asked = format!("E2E_COMMAND_RUNNING {n}");
+        send(&mut j, &client, &id, &asked, n).await;
+        recv_until(&mut events, |e| matches!(e, SessionEvent::ToolUse { .. })).await;
+        drop(events);
+        events = client
+            .restart_session_stream(id.clone(), None, None, None)
+            .await
+            .expect("restart_session")
+            .3;
+        ask(&mut j, &client, &mut events, &id, next).await;
+    }
+    seen.expect(
+        &mut j,
+        &sandbox,
+        "only the message that asks for it carries the cut request on",
+        &[
+            "E2E_COMMAND_RUNNING twelve",
+            "NOTE | carry on please",
+            "E2E_COMMAND_RUNNING thirteen",
+            "NOTE | something else",
+        ],
+        &[("E2E_COMMAND_RUNNING twelve", "carry on please")],
+    );
+
+    j.step("Stop, then a relaunch before agy answers it");
+    let asked = "E2E_COMMAND_RUNNING E2E_HANG";
+    send(&mut j, &client, &id, asked, "fourteen").await;
+    recv_until(&mut events, |e| matches!(e, SessionEvent::ToolUse { .. })).await;
+    client
+        .interrupt_session(id.clone())
+        .await
+        .expect("interrupt_session");
+    drop(events);
+    events = client
+        .restart_session_stream(id.clone(), None, None, None)
+        .await
+        .expect("restart_session")
+        .3;
+    let logged = logged_after(&client, &id, asked).await;
+    ask(&mut j, &client, &mut events, &id, "after the relaunch").await;
+    j.guard(
+        "the relaunch logs no turn end agy never gave",
+        logged.is_empty(),
+        json!({ "log": logged }),
+    );
+    seen.expect(
+        &mut j,
+        &sandbox,
+        "the next message carries the note",
+        &[asked, "NOTE | after the relaunch"],
+        &[],
+    );
+
+    j.step("Stop, then a server restart before agy answers it");
+    let asked = "E2E_COMMAND_RUNNING E2E_HANG fifteen";
+    hang(&mut j, &client, &mut events, &id, asked).await;
+    let before = wakes(&sandbox).len();
+    drop(events);
+    (server, client) = restart(&sandbox, server, &client).await;
+    set_overlay(&mut j, &client).await;
+    eventually(IO, || wakes(&sandbox).len() > before).await;
+    let checked = wakes(&sandbox).pop();
+    let mut events = resume(&client, &id).await;
+    ask(&mut j, &client, &mut events, &id, "after a silent restart").await;
+    j.guard(
+        "the restart wakes no chat for it",
+        checked.as_deref() == Some("woke 0 of 1 session(s) the last server stopped"),
+        json!({ "log": checked }),
+    );
+    seen.expect(
+        &mut j,
+        &sandbox,
+        "nothing asks agy to carry on, and the next message carries the note",
+        &[asked, "NOTE | after a silent restart"],
+        &[],
+    );
+
+    j.step("the server stops while a message waits behind one that carries the note");
+    stop(&mut j, &client, &mut events, &id, "sixteen").await;
+    send(&mut j, &client, &id, "E2E_SILENT ahead", "ahead").await;
+    send(&mut j, &client, &id, "never sent", "never-sent").await;
+    drop(events);
+    (server, client) = restart(&sandbox, server, &client).await;
+    let handed_back = handed_back(&client, &id, "E2E_SILENT ahead").await;
+    wake(&mut j, &client, &sandbox).await;
+    let idle = self::idle(&client, &ws, &id).await;
+    j.guard(
+        "the log hands it back to whoever sent it",
+        idle && handed_back == ["never-sent"],
+        json!({ "idle": idle, "handedBack": handed_back }),
+    );
+    seen.expect(
+        &mut j,
+        &sandbox,
+        "agy never got it",
+        &[
+            "E2E_COMMAND_RUNNING sixteen",
+            "NOTE | E2E_SILENT ahead",
+            "NOTE | WAKE",
+        ],
+        &[],
+    );
+
+    j.step("nobody sees the note");
+    let log = client
+        .get_session_log(id.clone())
+        .await
+        .expect("get_session_log");
+    let turns = client
+        .list_session_turns(id.clone(), LogCursor::Tail, 500)
+        .await
+        .expect("list_session_turns");
+    let sessions = client
+        .list_sessions(ws.clone())
+        .await
+        .expect("list_sessions");
+    let sent = agy_stub::prompts(&sandbox).len();
+    let mentions = [
+        serde_json::to_string(&log),
+        serde_json::to_string(&turns),
+        serde_json::to_string(&sessions),
+    ]
+    .map(|shown| shown.expect("encode").contains(NOTE_OPENS));
+    let replayed = agy_stub::requests(&sandbox)
+        .iter()
+        .filter(|req| req["method"] == "session/load")
+        .count();
+    let counted = transcript_counts(&client, &id).await;
+    j.guard(
+        "the log, the turns page and the session list hold no word of it, over every resume that replays it",
+        mentions == [false; 3] && counted["users"] == json!(sent) && replayed == 11,
+        json!({ "mentions": mentions, "users": counted["users"], "prompts": sent, "loads": replayed }),
+    );
+
+    j.step("rewind over a Stop agy has not answered");
+    let rewound = started(
+        &mut j,
+        &client,
+        &ws,
+        Harness::Antigravity,
+        "before the rewind",
+    )
+    .await;
+    let mut events = resume(&client, &rewound).await;
+    let asked = "E2E_COMMAND_RUNNING E2E_HANG rewound";
+    hang(&mut j, &client, &mut events, &rewound, asked).await;
+    drop(events);
+    let mut events = client
+        .rewind_session_stream(rewound.clone(), 2, None)
+        .await
+        .expect("rewind_session")
+        .3;
+    ask(&mut j, &client, &mut events, &rewound, "after the rewind").await;
+    let logged = logged_after(&client, &rewound, "before the rewind").await;
+    j.guard(
+        "the log goes from the rewind to the next message",
+        logged
+            == [
+                "reply: echo: before the rewind",
+                "turn: completed",
+                "sent: after the rewind",
+                "reply: echo: after the rewind",
+                "turn: completed",
+            ],
+        json!({ "log": logged }),
+    );
+    seen.expect(
+        &mut j,
+        &sandbox,
+        "the message carries the note",
+        &["before the rewind", asked, "NOTE | after the rewind"],
+        &[],
+    );
+    drop(events);
+
+    j.step("a Lead messages an agy it started, whose request the person stopped, and the chat is relaunched");
+    set_level(&mut j, &client, AgentControlLevel::Full).await;
+    let lead = started(&mut j, &client, &ws, Harness::Claude, "E2E_START").await;
+    let mut mcp = connect_mcp(&sandbox, &lead).await;
+    let spawned = mcp
+        .call(
+            "spawn_agent",
+            json!({ "prompt": "hello", "title": "Agy", "harness": "antigravity" }),
+        )
+        .await;
+    let child = serde_json::from_str::<Value>(&tool_text(&spawned))
+        .map(|v| text(&v, "/sessionId"))
+        .expect("spawn_agent names the session");
+    let mut events = resume(&client, &child).await;
+    answers(&client, &ws, &child, "hello").await;
+    for (n, asked, sent_first) in [
+        ("one", "E2E_COMMAND_RUNNING E2E_HANG child one", false),
+        ("two", "E2E_ASK_ALLOW E2E_HANG child two", true),
+        ("three", "E2E_COMMAND_RUNNING E2E_HANG child three", false),
+    ] {
+        seen.skip(&sandbox);
+        send(&mut j, &client, &child, asked, n).await;
+        recv_until(&mut events, |e| {
+            matches!(
+                e,
+                SessionEvent::ToolUse { .. } | SessionEvent::PermissionAsk { .. }
+            )
+        })
+        .await;
+        let follow = format!("E2E_FOLLOW {n}");
+        let message = json!({ "session_id": child, "text": follow });
+        if sent_first {
+            mcp.call("message_agent", message.clone()).await;
+        }
+        client
+            .interrupt_session(child.clone())
+            .await
+            .expect("interrupt_session");
+        if !sent_first {
+            mcp.call("message_agent", message).await;
+        }
+        drop(events);
+        events = if n == "three" {
+            (server, client) = restart(&sandbox, server, &client).await;
+            set_overlay(&mut j, &client).await;
+            answers(&client, &ws, &child, &follow).await;
+            resume(&client, &child).await
+        } else {
+            client
+                .restart_session_stream(child.clone(), None, None, None)
+                .await
+                .expect("restart_session")
+                .3
+        };
+        let answers = answers(&client, &ws, &child, &follow).await;
+        let told = log_texts(&client, &lead)
+            .await
+            .iter()
+            .any(|text| text.contains("was not delivered") && text.contains(&follow));
+        let last = agy_stub::prompt_blocks(&sandbox).pop().unwrap_or_default();
+        let noted = last.len() == 2 && last[0] == agy_stub::STOP_NOTE && last[1].contains(&follow);
+        let ran = agy_stub::carried_out(&sandbox).split_off(seen.carried_out);
+        let woken = agy_stub::prompts(&sandbox)
+            .split_off(seen.prompts)
+            .iter()
+            .any(|t| t.starts_with("[from hyprlayer]\n\nhyprlayer restarted"));
+        j.guard(
+            &format!("message {n} is answered once, with the note ahead of it"),
+            answers == 1 && !told && noted && ran.is_empty() && !woken,
+            json!({ "answers": answers, "senderToldItIsLost": told, "noted": noted, "stoppedRequestsRun": ran, "askedToCarryOn": woken }),
+        );
+    }
+    drop(events);
+
+    j.step("shutdown");
+    let stopped = server.shutdown(&client).await;
+    j.guard(
+        "shutdown stops the server cleanly",
+        stopped.status.success() && !stopped.still_listening,
+        json!({ "exit": stopped.status.code(), "listening": stopped.still_listening }),
+    );
+    j.finish();
+}
+
+const NOTE_OPENS: &str = "The user stopped the previous request";
+
+#[derive(Default)]
+struct Wire {
+    prompts: usize,
+    carried_out: usize,
+}
+
+impl Wire {
+    fn skip(&mut self, sandbox: &Sandbox) {
+        self.prompts = agy_stub::prompts(sandbox).len();
+        self.carried_out = agy_stub::carried_out(sandbox).len();
+    }
+
+    fn expect(
+        &mut self,
+        j: &mut Journey,
+        sandbox: &Sandbox,
+        guard: &str,
+        prompts: &[&str],
+        carried_out: &[(&str, &str)],
+    ) {
+        let named = |text: &str| match text {
+            agy_stub::STOP_NOTE => "NOTE".to_string(),
+            wake if wake.starts_with("[from hyprlayer]") => "WAKE".to_string(),
+            text => text.to_string(),
+        };
+        let sent: Vec<String> = agy_stub::prompt_blocks(sandbox)
+            .split_off(self.prompts)
+            .iter()
+            .map(|blocks| {
+                blocks
+                    .iter()
+                    .map(|b| named(b))
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            })
+            .collect();
+        let ran: Vec<(String, String)> = agy_stub::carried_out(sandbox)
+            .split_off(self.carried_out)
+            .iter()
+            .map(|row| (text(row, "/stopped"), named(&text(row, "/by"))))
+            .collect();
+        self.prompts += sent.len();
+        self.carried_out += ran.len();
+        j.guard(
+            guard,
+            sent == prompts
+                && ran
+                    .iter()
+                    .map(|(stopped, by)| (stopped.as_str(), by.as_str()))
+                    .eq(carried_out.iter().copied()),
+            json!({ "sent": sent, "stoppedRequestsRun": ran }),
+        );
+    }
+}
+
+async fn ask(
+    j: &mut Journey,
+    client: &RpcClient,
+    events: &mut EventStream<SessionEvent>,
+    id: &str,
+    text: &str,
+) -> Option<String> {
+    send(j, client, id, text, text).await;
+    last_assistant_text(&recv_until(events, is_turn_done).await)
+}
+
+async fn stop(
+    j: &mut Journey,
+    client: &RpcClient,
+    events: &mut EventStream<SessionEvent>,
+    id: &str,
+    n: &str,
+) {
+    send(j, client, id, &format!("E2E_COMMAND_RUNNING {n}"), n).await;
+    recv_until(events, |e| matches!(e, SessionEvent::ToolUse { .. })).await;
+    client
+        .interrupt_session(id.to_string())
+        .await
+        .expect("interrupt_session");
+    recv_until(events, is_turn_done).await;
+}
+
+async fn resume(client: &RpcClient, id: &str) -> EventStream<SessionEvent> {
+    client
+        .resume_session_stream(id.to_string(), None, None, None, None)
+        .await
+        .expect("resume_session")
+        .3
+}
+
+async fn kill_and_resume(
+    client: &RpcClient,
+    mut events: EventStream<SessionEvent>,
+    id: &str,
+) -> EventStream<SessionEvent> {
+    client
+        .kill_session(id.to_string())
+        .await
+        .expect("kill_session");
+    recv_until(&mut events, |e| matches!(e, SessionEvent::Exited { .. })).await;
+    resume(client, id).await
+}
+
+async fn restart(
+    sandbox: &Sandbox,
+    server: Server,
+    client: &RpcClient,
+) -> (Server, std::sync::Arc<RpcClient>) {
+    server.shutdown(client).await;
+    let server = Server::start(sandbox).await;
+    let client = server.client();
+    (server, client)
+}
+
+async fn hang(
+    j: &mut Journey,
+    client: &RpcClient,
+    events: &mut EventStream<SessionEvent>,
+    id: &str,
+    asked: &str,
+) {
+    send(j, client, id, asked, asked).await;
+    recv_until(events, |e| matches!(e, SessionEvent::ToolUse { .. })).await;
+    client
+        .interrupt_session(id.to_string())
+        .await
+        .expect("interrupt_session");
+}
+
+async fn started(
+    j: &mut Journey,
+    client: &RpcClient,
+    ws: &str,
+    harness: Harness,
+    asked: &str,
+) -> String {
+    let (session, _, _, mut events) = client
+        .start_stage_session_stream(
+            ws.to_string(),
+            Stage::General,
+            asked.into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(harness),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start_stage_session");
+    j.call(
+        client,
+        Request::LaunchAndConverse {
+            session_id: session.id.clone(),
+        },
+    )
+    .await
+    .expect("launch_and_converse");
+    recv_until(&mut events, is_turn_done).await;
+    session.id
+}
+
+async fn connect_mcp(sandbox: &Sandbox, id: &str) -> McpDriver {
+    eventually(IO, || {
+        !env_var(&agent_env(sandbox, id), "HYPRLAYER_AGENT_TOKEN").is_empty()
+    })
+    .await;
+    let mut mcp = McpDriver::start(&agent_env(sandbox, id), false);
+    mcp.initialize("2025-06-18").await;
+    mcp
+}
+
+fn wakes(sandbox: &Sandbox) -> Vec<String> {
+    std::fs::read_dir(&sandbox.logs)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|file| std::fs::read_to_string(file.path()).ok())
+        .flat_map(|log| {
+            log.lines()
+                .filter_map(|line| line.find("woke ").map(|at| line[at..].to_string()))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+async fn answers(client: &RpcClient, ws: &str, id: &str, asked: &str) -> usize {
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        if replies_to(client, id, asked).await > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(QUIET).await;
+    idle(client, ws, id).await;
+    replies_to(client, id, asked).await
+}
+
+async fn replies_to(client: &RpcClient, id: &str, asked: &str) -> usize {
+    log_texts(client, id)
+        .await
+        .iter()
+        .filter(|text| text.starts_with("echo: ") && text.contains(asked))
+        .count()
+}
+
+async fn log_texts(client: &RpcClient, id: &str) -> Vec<String> {
+    client
+        .get_session_log(id.to_string())
+        .await
+        .expect("get_session_log")
+        .into_iter()
+        .filter_map(|row| match row.event {
+            SessionEvent::UserMessage { text, .. } | SessionEvent::AssistantText { text, .. } => {
+                Some(text)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+async fn handed_back(client: &RpcClient, id: &str, after: &str) -> Vec<String> {
+    client
+        .get_session_log(id.to_string())
+        .await
+        .expect("get_session_log")
+        .into_iter()
+        .map(|row| row.event)
+        .skip_while(|e| !matches!(e, SessionEvent::UserMessage { text, .. } if text == after))
+        .filter_map(|e| match e {
+            SessionEvent::CommandLifecycle {
+                command_uuid,
+                state,
+            } if state == "cancelled" => Some(command_uuid),
+            _ => None,
+        })
+        .collect()
+}
+
+async fn wake(j: &mut Journey, client: &RpcClient, sandbox: &Sandbox) {
+    let before = agy_stub::prompts(sandbox).len();
+    set_overlay(j, client).await;
+    eventually(IO, || agy_stub::prompts(sandbox).len() > before).await;
+}
+
+async fn set_overlay(j: &mut Journey, client: &RpcClient) {
+    j.call(
+        client,
+        Request::SetEnvOverlay {
+            vars: BTreeMap::from([("LANG".to_string(), "C.UTF-8".to_string())]),
+        },
+    )
+    .await
+    .expect("set_env_overlay");
+}
+
+async fn idle(client: &RpcClient, ws: &str, id: &str) -> bool {
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        let working = client
+            .list_sessions(ws.to_string())
+            .await
+            .expect("list_sessions")
+            .into_iter()
+            .any(|s| s.id == id && s.working);
+        if !working {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
 }
 
 enum End {

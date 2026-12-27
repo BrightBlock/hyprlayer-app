@@ -1,0 +1,429 @@
+{
+  "scenario": "antigravity_stopped_request",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "sent": [
+              "hello",
+              "E2E_STEER_HOLD",
+              "joins it",
+              "E2E_ASK_DENY",
+              "after the denial"
+            ],
+            "stoppedRequestsRun": []
+          },
+          "guard": "every prompt is the person's text alone",
+          "ok": true
+        }
+      ],
+      "step": "a normal turn, a message that joins it and a denied ask carry no note"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "reply": "usage-report"
+          },
+          "guard": "agy answers /usage itself",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "sent": [
+              "E2E_COMMAND_RUNNING one",
+              "/usage",
+              "NOTE | /marker beta",
+              "third message"
+            ],
+            "stoppedRequestsRun": []
+          },
+          "guard": "the note goes ahead of the first prompt the model reads, and of no later one",
+          "ok": true
+        }
+      ],
+      "step": "Stop: agy's own command stays a command, and the next prompt, a skill, carries the note once"
+    },
+    {
+      "guards": [
+        {
+          "evidence": true,
+          "guard": "the message joins the compaction",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "sent": [
+              "E2E_COMMAND_RUNNING two",
+              "/compact keep names",
+              "NOTE | joins the compaction"
+            ],
+            "stoppedRequestsRun": []
+          },
+          "guard": "/compact goes alone, and the message that joins it carries the note",
+          "ok": true
+        }
+      ],
+      "step": "Stop, /compact, and a message that joins it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "sent": [
+              "E2E_COMMAND_RUNNING lines",
+              "NOTE | /compact\nkeep names",
+              "E2E_COMMAND_RUNNING break",
+              "NOTE | /usage\n"
+            ],
+            "stoppedRequestsRun": []
+          },
+          "guard": "both carry the note, as any message does",
+          "ok": true
+        }
+      ],
+      "step": "a command name agy hands to the model: more lines after it, or a line break"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "sent": [
+              "E2E_COMMAND_RUNNING three",
+              "NOTE | E2E_COMMAND_RUNNING four",
+              "NOTE | after two stops",
+              "and one more"
+            ],
+            "stoppedRequestsRun": []
+          },
+          "guard": "one note covers both, and neither runs",
+          "ok": true
+        }
+      ],
+      "step": "two Stops in a row"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "sent": [
+              "E2E_COMMAND_RUNNING five",
+              "NOTE | E2E_INTERNAL_ERROR",
+              "NOTE | sent again",
+              "after the resend"
+            ],
+            "stoppedRequestsRun": []
+          },
+          "guard": "the note goes with it until agy takes one",
+          "ok": true
+        }
+      ],
+      "step": "agy refuses the prompt that carried the note, and it is sent again"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "held": true
+          },
+          "guard": "the second waits until agy answers for the first",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "sent": [
+              "E2E_COMMAND_RUNNING six",
+              "NOTE | E2E_SILENT E2E_LATE_ERROR",
+              "NOTE | right behind it"
+            ],
+            "stoppedRequestsRun": []
+          },
+          "guard": "the second carries the note the refused one did not deliver",
+          "ok": true
+        }
+      ],
+      "step": "two messages after a Stop, before agy shows it took the first"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "sent": [
+              "E2E_COMMAND_RUNNING seven",
+              "NOTE | after the kill",
+              "E2E_COMMAND_RUNNING eight",
+              "NOTE | after the idle kill",
+              "nothing owed"
+            ],
+            "stoppedRequestsRun": []
+          },
+          "guard": "the resumed conversation still owes the note, once",
+          "ok": true
+        }
+      ],
+      "step": "agy goes: killed mid-turn, and killed idle after a Stop"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "sent": [
+              "E2E_COMMAND_RUNNING nine",
+              "NOTE | after the restart"
+            ],
+            "stoppedRequestsRun": []
+          },
+          "guard": "the note is still owed",
+          "ok": true
+        }
+      ],
+      "step": "the server restarts after a Stop, before the next message"
+    },
+    {
+      "guards": [
+        {
+          "evidence": true,
+          "guard": "the woken turn ends",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "sent": [
+              "E2E_COMMAND_RUNNING ten",
+              "WAKE",
+              "after the wake"
+            ],
+            "stoppedRequestsRun": [
+              [
+                "E2E_COMMAND_RUNNING ten",
+                "WAKE"
+              ]
+            ]
+          },
+          "guard": "neither the restart message nor the one after it says the person stopped anything",
+          "ok": true
+        }
+      ],
+      "step": "the server stops mid-turn and nobody pressed Stop: its restart message carries the work on"
+    },
+    {
+      "guards": [
+        {
+          "evidence": true,
+          "guard": "the woken turn ends",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "sent": [
+              "E2E_COMMAND_RUNNING eleven",
+              "/compact",
+              "NOTE | WAKE"
+            ],
+            "stoppedRequestsRun": []
+          },
+          "guard": "the restart message carries the note",
+          "ok": true
+        }
+      ],
+      "step": "Stop, then a server restart during /compact: the Stop wins"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "sent": [
+              "E2E_COMMAND_RUNNING twelve",
+              "NOTE | carry on please",
+              "E2E_COMMAND_RUNNING thirteen",
+              "NOTE | something else"
+            ],
+            "stoppedRequestsRun": [
+              [
+                "E2E_COMMAND_RUNNING twelve",
+                "carry on please"
+              ]
+            ]
+          },
+          "guard": "only the message that asks for it carries the cut request on",
+          "ok": true
+        }
+      ],
+      "step": "a relaunch cuts a turn: a typed message carries the note, and can ask to carry on"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "log": []
+          },
+          "guard": "the relaunch logs no turn end agy never gave",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "sent": [
+              "E2E_COMMAND_RUNNING E2E_HANG",
+              "NOTE | after the relaunch"
+            ],
+            "stoppedRequestsRun": []
+          },
+          "guard": "the next message carries the note",
+          "ok": true
+        }
+      ],
+      "step": "Stop, then a relaunch before agy answers it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "log": "woke 0 of 1 session(s) the last server stopped"
+          },
+          "guard": "the restart wakes no chat for it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "sent": [
+              "E2E_COMMAND_RUNNING E2E_HANG fifteen",
+              "NOTE | after a silent restart"
+            ],
+            "stoppedRequestsRun": []
+          },
+          "guard": "nothing asks agy to carry on, and the next message carries the note",
+          "ok": true
+        }
+      ],
+      "step": "Stop, then a server restart before agy answers it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "handedBack": [
+              "never-sent"
+            ],
+            "idle": true
+          },
+          "guard": "the log hands it back to whoever sent it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "sent": [
+              "E2E_COMMAND_RUNNING sixteen",
+              "NOTE | E2E_SILENT ahead",
+              "NOTE | WAKE"
+            ],
+            "stoppedRequestsRun": []
+          },
+          "guard": "agy never got it",
+          "ok": true
+        }
+      ],
+      "step": "the server stops while a message waits behind one that carries the note"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "loads": 11,
+            "mentions": [
+              false,
+              false,
+              false
+            ],
+            "prompts": 51,
+            "users": 51
+          },
+          "guard": "the log, the turns page and the session list hold no word of it, over every resume that replays it",
+          "ok": true
+        }
+      ],
+      "step": "nobody sees the note"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "log": [
+              "reply: echo: before the rewind",
+              "turn: completed",
+              "sent: after the rewind",
+              "reply: echo: after the rewind",
+              "turn: completed"
+            ]
+          },
+          "guard": "the log goes from the rewind to the next message",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "sent": [
+              "before the rewind",
+              "E2E_COMMAND_RUNNING E2E_HANG rewound",
+              "NOTE | after the rewind"
+            ],
+            "stoppedRequestsRun": []
+          },
+          "guard": "the message carries the note",
+          "ok": true
+        }
+      ],
+      "step": "rewind over a Stop agy has not answered"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answers": 1,
+            "askedToCarryOn": false,
+            "noted": true,
+            "senderToldItIsLost": false,
+            "stoppedRequestsRun": []
+          },
+          "guard": "message one is answered once, with the note ahead of it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "answers": 1,
+            "askedToCarryOn": false,
+            "noted": true,
+            "senderToldItIsLost": false,
+            "stoppedRequestsRun": []
+          },
+          "guard": "message two is answered once, with the note ahead of it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "answers": 1,
+            "askedToCarryOn": false,
+            "noted": true,
+            "senderToldItIsLost": false,
+            "stoppedRequestsRun": []
+          },
+          "guard": "message three is answered once, with the note ahead of it",
+          "ok": true
+        }
+      ],
+      "step": "a Lead messages an agy it started, whose request the person stopped, and the chat is relaunched"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "exit": 0,
+            "listening": false
+          },
+          "guard": "shutdown stops the server cleanly",
+          "ok": true
+        }
+      ],
+      "step": "shutdown"
+    }
+  ]
+}

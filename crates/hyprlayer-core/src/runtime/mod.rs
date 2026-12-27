@@ -164,6 +164,7 @@ pub struct HyprlayerRuntime {
     child_notices: Arc<agent_control::notices::ChildNotices>,
     coordinator: ShutdownCoordinator,
     tasks: AsyncMutex<Vec<TrackedTask>>,
+    notice_worker: AsyncMutex<Option<TrackedTask>>,
     /// Sessions whose harness the last server run left running; only their next relaunch is announced.
     cut_off: std::sync::Mutex<HashSet<String>>,
     remote_control_urls: std::sync::Mutex<HashMap<String, String>>,
@@ -392,6 +393,7 @@ impl HyprlayerRuntime {
             paths,
             coordinator: ShutdownCoordinator::new(),
             tasks: AsyncMutex::new(Vec::new()),
+            notice_worker: AsyncMutex::new(None),
             cut_off: std::sync::Mutex::new(cut_off),
             host: HostSampler::new().ok().map(Arc::new),
             remote_control_urls: std::sync::Mutex::default(),
@@ -645,6 +647,7 @@ impl HyprlayerRuntime {
             }
         });
 
+        *self.notice_worker.lock().await = Some(notice_task);
         self.tasks.lock().await.extend([
             startup_task,
             host_task,
@@ -654,7 +657,6 @@ impl HyprlayerRuntime {
             account_task,
             title_task,
             lead_summary_task,
-            notice_task,
             restart_task,
             rescan_task,
             fetch_task,
@@ -810,18 +812,26 @@ impl HyprlayerRuntime {
                 let deadline = start + shutdown::TEARDOWN_BUDGET;
                 let mut tasks = std::mem::take(&mut *self.tasks.lock().await);
                 tasks.extend(self.goal_runners.take_all());
-                let forced_tasks = shutdown::stop_tasks(tasks, deadline).await
+                let (forced, forced_notices) = tokio::join!(
+                    shutdown::stop_tasks(tasks, deadline),
+                    self.land_stops(start + shutdown::STOP_LANDS, deadline),
+                );
+                let forced_tasks = forced
+                    + forced_notices
                     + shutdown::stop_tasks(self.goal_runners.take_all(), deadline).await;
 
                 self.pty_agents.server_stopping();
                 let last = deadline.max(std::time::Instant::now() + shutdown::APP_SERVER_FLOOR);
                 self.pty_agents.stop_app_servers(Some(last));
                 let terminals = self.terminals.kill_all_blocking();
-                let stops_by = last.min(std::time::Instant::now() + shutdown::STOP_LANDS);
-                let _ =
-                    tokio::time::timeout_at(stops_by.into(), self.session_actors.stops_landed())
-                        .await;
                 self.session_actors.server_stopping();
+                let decline_by = deadline.max(std::time::Instant::now() + shutdown::DECLINE_FLOOR);
+                if tokio::time::timeout_at(decline_by.into(), self.decline_unread())
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!("some unread messages were not handed back before the stop");
+                }
                 let sessions = self.session_registry.kill_all_blocking();
                 let left = deadline.saturating_duration_since(std::time::Instant::now());
                 if tokio::time::timeout(left, self.opencode.shutdown())
@@ -852,6 +862,35 @@ impl HyprlayerRuntime {
                 }
             })
             .await
+    }
+
+    // WHY: a turn that ends here is not woken after the restart, so its spawner hears of it now or never.
+    async fn land_stops(&self, by: std::time::Instant, deadline: std::time::Instant) -> usize {
+        let _ = tokio::time::timeout_at(by.into(), self.session_actors.stops_landed()).await;
+        let worker = self.notice_worker.lock().await.take();
+        let forced = shutdown::stop_tasks(worker.into_iter().collect(), deadline).await;
+        let handed_on = self.child_notices.hand_on_all();
+        if tokio::time::timeout_at(deadline.into(), handed_on)
+            .await
+            .is_err()
+        {
+            tracing::warn!("some child notices were not handed on before the stop");
+        }
+        forced
+    }
+
+    async fn decline_unread(&self) {
+        for (id, driver) in self.session_registry.live_drivers().await {
+            let declined = driver.decline_unread();
+            if declined.is_empty() {
+                continue;
+            }
+            let ingress = self.session_actors.ingress(&id).await;
+            for event in declined {
+                let _ = ingress.send(event).await;
+            }
+            let _ = self.session_actors.settle_arrivals(&id).await;
+        }
     }
 
     // WHY: after `shutdown` nothing here writes the profile, so the next server may take it while this

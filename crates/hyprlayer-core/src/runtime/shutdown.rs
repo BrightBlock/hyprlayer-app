@@ -9,6 +9,7 @@ use tokio::sync::Notify;
 pub const TEARDOWN_BUDGET: Duration = Duration::from_secs(2);
 pub const APP_SERVER_FLOOR: Duration = Duration::from_secs(1);
 pub const STOP_LANDS: Duration = Duration::from_secs(1);
+pub const DECLINE_FLOOR: Duration = Duration::from_millis(500);
 
 const OPEN: u8 = 0;
 const RUNNING: u8 = 1;

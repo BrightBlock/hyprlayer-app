@@ -924,6 +924,13 @@ pub(crate) fn author() -> ClientRef {
     }
 }
 
+async fn server_stopping(runtime: Weak<HyprlayerRuntime>) {
+    let notices = runtime.upgrade().map(|rt| rt.child_notices.clone());
+    if let Some(notices) = notices {
+        notices.server_stopping().await;
+    }
+}
+
 const STALE: &str = "its spawner is waiting on it or already knows, or its ask moved on";
 
 struct Waiter {
@@ -979,9 +986,13 @@ impl Waiter {
             false => format!("[from hyprlayer · wake {}]\n\n{report}", self.wake.id),
         };
         loop {
+            let runtime = self.runtime.clone();
             let ready = tokio::select! {
                 _ = &mut cancelled => return,
                 ready = self.caller_ready() => ready,
+                () = server_stopping(runtime), if self.notice => {
+                    return self.last_try(&text).await;
+                }
             };
             // A Lead switching engines holds this until its successor stands.
             let _switch = self.wait_out_lead_switch().await;
@@ -1412,6 +1423,30 @@ impl Waiter {
             return self.keep_or_drop(&rt, session_id, text, &e).await;
         }
         self.deliver(text).await;
+    }
+
+    async fn last_try(&self, text: &str) {
+        if self.is_stale().await {
+            return self.dropped(STALE);
+        }
+        let Some(rt) = self.runtime.upgrade() else {
+            return;
+        };
+        let (agent, session) = match &self.caller {
+            AgentCaller::Session { session_id } => {
+                (Agent::Session(session_id.clone()), Some(session_id))
+            }
+            AgentCaller::Terminal { terminal_id } => (Agent::Terminal(terminal_id.clone()), None),
+        };
+        match (observe_agent(&rt, &agent).await, session) {
+            (Observed::Idle, _) => drop(self.deliver(text).await),
+            (Observed::Exited, Some(_)) => self.revive_with(text).await,
+            (_, Some(session_id)) => {
+                held::keep_across_restart(&rt, session_id, text, author()).await;
+                self.told(&rt);
+            }
+            (_, None) => self.dropped("the server is stopping"),
+        }
     }
 
     async fn keep_or_drop(&self, rt: &HyprlayerRuntime, to: &str, text: &str, why: &CoreError) {
