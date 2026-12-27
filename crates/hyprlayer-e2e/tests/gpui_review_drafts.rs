@@ -118,6 +118,7 @@ fn send(shell: &mut Shell) {
 fn gpui_review_drafts() {
     let io = Io::start();
     let sandbox = Sandbox::new();
+    sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
     let mut j = Journey::new("gpui_review_drafts", &sandbox);
     let (a, b) = (body("a", None), body("b", None));
     let repo = sandbox.fixture_repo("demo", &[(A, &a), (B, &b)]);
@@ -135,7 +136,7 @@ fn gpui_review_drafts() {
         (text(&created, "/item/id"), worktree)
     };
     let (ws, worktree) = workstream("Drafts");
-    let (other, _) = workstream("Elsewhere");
+    let (other, elsewhere_tree) = workstream("Elsewhere");
     j.alias(&ws, "$WS");
     j.alias(&other, "$OTHER");
     write(&worktree, B, &body("b", Some("b new 6")));
@@ -363,6 +364,86 @@ fn gpui_review_drafts() {
             && texts(&d) == left
             && copies.iter().filter(|b| *b == "Cut off").count() == 1,
         json!({ "landed": landed, "texts": texts(&d) }),
+    );
+
+    j.step("lines above two drafts go while the app asks about discarding the first");
+    let full = body("a", Some("a new 6"));
+    let without = |gone: &[usize]| -> String {
+        (full.lines().enumerate())
+            .filter(|(i, _)| !gone.contains(&(i + 1)))
+            .map(|(_, line)| format!("{line}\n"))
+            .collect()
+    };
+    let at = |d: &Value, text: &str, key: &str| composer(d, text).is_some_and(|c| c["key"] == key);
+    shell.chord("ws.review");
+    let opened = open_review(&mut shell, &other);
+    let typed = draft(&mut shell, "diff-add:m:5", "line:m:5", "Throw away")
+        && draft(&mut shell, "diff-add:m:7", "line:m:7", "Keep me");
+    let asked = shell.click("review-compose-cancel:line:m:5")
+        && shell
+            .wait(SETTLE, |d| painted(d, "review-discard-confirm"))
+            .0;
+    write(&elsewhere_tree, A, &without(&[1, 2]));
+    let (moved, _) = shell.wait(SETTLE, |d| at(d, "Keep me", "line:m:5"));
+    let confirmed = shell.click("review-discard-confirm");
+    let (_, d) = shell.wait(SETTLE, |d| composers(d).len() == 1);
+    j.guard(
+        "Discard drops the draft it asked about, not the one now on its old line",
+        opened && typed && asked && moved && confirmed && texts(&d) == ["Keep me"],
+        json!({ "moved": moved, "texts": texts(&d) }),
+    );
+
+    j.step("of two drafts on neighbouring lines, the first one's line goes");
+    write(&elsewhere_tree, A, &full);
+    let (back, _) = shell.wait(SETTLE, |d| at(d, "Keep me", "line:m:7"));
+    let typed = draft(&mut shell, "diff-add:m:6", "line:m:6", "Its line goes");
+    write(&elsewhere_tree, A, &without(&[6]));
+    let (_, d) = shell.wait(SETTLE, |d| at(d, "Keep me", "line:m:6"));
+    let boxes: Vec<Value> = (composers(&d).iter())
+        .map(|c| json!([c["key"], c["text"], c["outdated"]]))
+        .collect();
+    j.guard(
+        "the second takes its line's new place, and only the first says its line is gone",
+        back && typed
+            && boxes
+                == [
+                    json!(["line:m:6", "Keep me", false]),
+                    json!(["line:m:7", "Its line goes", true]),
+                ],
+        json!({ "boxes": boxes }),
+    );
+
+    j.step("a comment lands but its reply is lost, its line moves, and the app starts again");
+    write(&elsewhere_tree, A, &full);
+    shell.wait(SETTLE, |d| at(d, "Keep me", "line:m:7"));
+    let typed = draft(&mut shell, "diff-add:m:9", "line:m:9", "Sent once");
+    shell.link().stalled.store(true, Relaxed);
+    send(&mut shell);
+    let (landed, _) = shell.wait(SETTLE, |_| {
+        bodies(&io, &client, &other).contains(&"Sent once".to_string())
+    });
+    shell.link().cut(true);
+    let (failed, _) = shell.wait(SETTLE, |d| {
+        composer(d, "Sent once").is_some_and(|c| c["sending"] == false && !c["error"].is_null())
+    });
+    write(&elsewhere_tree, A, &format!("top one\ntop two\n{full}"));
+    shell.link().stalled.store(false, Relaxed);
+    shell.link().cut(false);
+    let (moved, _) = shell.wait(SETTLE, |d| at(d, "Sent once", "line:m:11"));
+    let mut shell = shell.relaunch(&io, &sandbox);
+    let opened = open_review(&mut shell, &other);
+    let d = shell.dump();
+    let on_server = bodies(&io, &client, &other);
+    j.guard(
+        "it comes back as the posted comment, not as a draft on the new line",
+        typed
+            && landed
+            && failed
+            && moved
+            && opened
+            && texts(&d) == ["Its line goes", "Keep me"]
+            && on_server == ["Sent once"],
+        json!({ "landed": landed, "failed": failed, "moved": moved, "texts": texts(&d), "server": on_server }),
     );
 
     shell.quit();

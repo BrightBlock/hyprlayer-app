@@ -179,6 +179,65 @@
         }
       ],
       "step": "the app quits after the server took a comment but before it said so"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "moved": true,
+            "texts": [
+              "Keep me"
+            ]
+          },
+          "guard": "Discard drops the draft it asked about, not the one now on its old line",
+          "ok": true
+        }
+      ],
+      "step": "lines above two drafts go while the app asks about discarding the first"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "boxes": [
+              [
+                "line:m:6",
+                "Keep me",
+                false
+              ],
+              [
+                "line:m:7",
+                "Its line goes",
+                true
+              ]
+            ]
+          },
+          "guard": "the second takes its line's new place, and only the first says its line is gone",
+          "ok": true
+        }
+      ],
+      "step": "of two drafts on neighbouring lines, the first one's line goes"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "failed": true,
+            "landed": true,
+            "moved": true,
+            "server": [
+              "Sent once"
+            ],
+            "texts": [
+              "Its line goes",
+              "Keep me"
+            ]
+          },
+          "guard": "it comes back as the posted comment, not as a draft on the new line",
+          "ok": true
+        }
+      ],
+      "step": "a comment lands but its reply is lost, its line moves, and the app starts again"
     }
   ]
 }
