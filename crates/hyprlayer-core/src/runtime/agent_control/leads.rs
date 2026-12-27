@@ -18,12 +18,12 @@ use crate::settings::LeadSettings;
 use crate::store::{Session, Workstream};
 
 #[derive(Default)]
-struct LeadMessage<'a> {
-    text: &'a str,
-    docs: &'a [String],
-    prompt: Option<&'a str>,
-    nonce: Option<&'a str>,
-    context: SendContext,
+pub(super) struct LeadMessage<'a> {
+    pub(super) text: &'a str,
+    pub(super) docs: &'a [String],
+    pub(super) prompt: Option<&'a str>,
+    pub(super) nonce: Option<&'a str>,
+    pub(super) context: SendContext,
 }
 
 pub(super) const LEAD_TITLE: &str = "Lead Engineer";
@@ -335,52 +335,7 @@ impl AgentControlService<'_> {
             .map(|()| None)
     }
 
-    pub(super) async fn seated(&self, project_path: &str) -> Result<Option<(Workstream, Session)>> {
-        let enabled = self
-            .runtime
-            .settings
-            .get()
-            .await
-            .agent_control
-            .lead()
-            .enabled;
-        let main = self
-            .active_workstreams(project_path)
-            .await?
-            .into_iter()
-            .find(|w| w.lead && enabled);
-        match main {
-            Some(main) => Ok(self.sitting_lead(&main.id).await?.map(|lead| (main, lead))),
-            None => Ok(None),
-        }
-    }
-
-    pub(super) async fn deliver_to_lead(
-        &self,
-        project_path: &str,
-        text: &str,
-        nonce: &str,
-        author: ClientRef,
-    ) -> Result<String> {
-        let _one_lead = self.lock_lead(project_path).await;
-        let settings = self.runtime.settings.get().await.agent_control.lead();
-        let (main, lead) = self
-            .seated(project_path)
-            .await?
-            .ok_or_else(|| super::denied("that project has no Lead"))?;
-        let message = LeadMessage {
-            text,
-            nonce: Some(nonce),
-            context: SendContext {
-                author: Some(author),
-                ..SendContext::default()
-            },
-            ..LeadMessage::default()
-        };
-        self.deliver_lead(main, Some(lead), settings, message).await
-    }
-
-    async fn deliver_lead(
+    pub(super) async fn deliver_lead(
         &self,
         main: Workstream,
         previous: Option<Session>,
@@ -418,9 +373,7 @@ impl AgentControlService<'_> {
                 self.resume_exited_lead(session, main.project_path, mode)
                     .await?;
             }
-            if !context.author.as_ref().is_some_and(ClientRef::is_agent) {
-                self.note_human_turn(&id);
-            }
+            self.note_turn_by(context.author.as_ref(), &id);
             sessions
                 .send(&id, text, docs, prompt, nonce, context)
                 .await?;
@@ -700,7 +653,7 @@ impl AgentControlService<'_> {
     }
 
     /// The Lead that sits in a project's main workstream.
-    async fn sitting_lead(&self, main: &str) -> Result<Option<Session>> {
+    pub(super) async fn sitting_lead(&self, main: &str) -> Result<Option<Session>> {
         let (rows, replaced) = self.lead_rows(main).await?;
         Ok(newest_lead(&rows, &replaced).cloned())
     }
@@ -765,7 +718,7 @@ impl AgentControlService<'_> {
         Ok(created.item)
     }
 
-    async fn active_workstreams(&self, project_path: &str) -> Result<Vec<Workstream>> {
+    pub(super) async fn active_workstreams(&self, project_path: &str) -> Result<Vec<Workstream>> {
         self.runtime
             .workstreams()
             .list(ListWorkstreamsRequest {

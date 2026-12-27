@@ -2,16 +2,19 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use hyprlayer_models::{
-    LeadHandover, LeadHandoverUpdate, LeadMessage, LeadMessageDraft, LeadMessageReceipt,
+    ClientRef, LeadHandover, LeadHandoverUpdate, LeadMessage, LeadMessageDraft, LeadMessageReceipt,
     LeadMessageState, LeadParty, LeadPeer, LeadReview, LeadReviewDecision, LeadReviewReason,
     LeadThread, LeadThreadBrief, PermissionMode, RuntimeEvent, UiRequest,
 };
 
-use super::leads::LeadSeat;
+use super::leads::{LeadMessage as LeadTurn, LeadSeat};
 use super::{AgentControlService, AgentIdentity, blocking, denied};
 use crate::error::{CoreError, Result};
 use crate::runtime::lead_dirs;
-use crate::store::{NewLeadMessage, StoredMessage, StoredThread, project_labels};
+use crate::runtime::sessions::SendContext;
+use crate::store::{
+    NewLeadMessage, Session, StoredMessage, StoredThread, Workstream, project_labels,
+};
 
 const TEXT_MAX: u64 = 256 * 1024;
 const SUMMARY_CHARS: usize = 300;
@@ -119,6 +122,57 @@ fn receipt_note(review: Option<LeadReviewReason>) -> &'static str {
 }
 
 impl AgentControlService<'_> {
+    pub(super) async fn seated(&self, project_path: &str) -> Result<Option<(Workstream, Session)>> {
+        let enabled = self
+            .runtime
+            .settings
+            .get()
+            .await
+            .agent_control
+            .lead()
+            .enabled;
+        let main = self
+            .active_workstreams(project_path)
+            .await?
+            .into_iter()
+            .find(|w| w.lead && enabled);
+        match main {
+            Some(main) => Ok(self.sitting_lead(&main.id).await?.map(|lead| (main, lead))),
+            None => Ok(None),
+        }
+    }
+
+    pub(super) async fn deliver_to_lead(
+        &self,
+        project_path: &str,
+        text: &str,
+        nonce: &str,
+        author: ClientRef,
+    ) -> Result<String> {
+        let _one_lead = self.lock_lead(project_path).await;
+        let settings = self.runtime.settings.get().await.agent_control.lead();
+        let (main, lead) = self
+            .seated(project_path)
+            .await?
+            .ok_or_else(|| denied("that project has no Lead"))?;
+        let message = LeadTurn {
+            text,
+            nonce: Some(nonce),
+            context: SendContext {
+                author: Some(author),
+                ..SendContext::default()
+            },
+            ..LeadTurn::default()
+        };
+        self.deliver_lead(main, Some(lead), settings, message).await
+    }
+
+    pub(super) fn note_turn_by(&self, author: Option<&ClientRef>, session_id: &str) {
+        if !author.is_some_and(ClientRef::is_agent) {
+            self.note_human_turn(session_id);
+        }
+    }
+
     pub async fn check_sitting_lead(&self, identity: &AgentIdentity) -> Result<()> {
         let seat = match identity.lead {
             true => self.lead_seat(&identity.caller).await?,
