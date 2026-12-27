@@ -56,6 +56,30 @@ fn heard(d: &Value, replies: usize) -> bool {
     count == replies && lead(d)["busy"] == json!(false)
 }
 
+fn asks_for_sign_in(io: &Io, client: &RpcClient, session: &str) -> bool {
+    io.handle()
+        .block_on(client.get_session_log(session.to_string()))
+        .expect("get_session_log")
+        .iter()
+        .rev()
+        .find_map(|entry| match &entry.event {
+            SessionEvent::AssistantText { auth_required, .. } => Some(*auth_required),
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
+fn wait_asks_for_sign_in(io: &Io, client: &RpcClient, session: &str) -> bool {
+    let deadline = std::time::Instant::now() + SETTLE;
+    while std::time::Instant::now() < deadline {
+        if asks_for_sign_in(io, client, session) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
 fn logins(sandbox: &Sandbox) -> usize {
     codex_lead_stub::logins(sandbox).len()
 }
@@ -429,20 +453,6 @@ fn gpui_lead_codex_sign_in() {
     j.step(
         "an older Lead's stale sign-in card after server restart settles without revoking the newer login",
     );
-    let mut other = Shell::open_as(&io, &sandbox, "w3", |c| c);
-    other.wait(SETTLE, |d| painted(d, &row_two));
-    other.click(&row_two);
-    other.wait(SETTLE, |d| {
-        painted(d, "lead-dock-expand") || painted(d, "composer:input")
-    });
-    if painted(&other.dump(), "lead-dock-expand") {
-        other.click("lead-dock-expand");
-    }
-    other.wait(SETTLE, |d| {
-        lead(d)["session"] == json!(session_two)
-            && painted(d, "composer:input")
-            && lead(d)["busy"] == json!(false)
-    });
     shell.click(&row);
     shell.wait(SETTLE, |d| {
         lead(d)["session"] == json!(successor)
@@ -452,14 +462,26 @@ fn gpui_lead_codex_sign_in() {
     codex_lead_stub::expire_sign_in(&sandbox);
     type_in_chat(&mut shell, "E2E_STALE_A");
     let (card_a, d_a) = shell.wait(SETTLE, transcript_card);
-    type_in_chat(&mut other, "E2E_STALE_B");
-    let (card_b, _) = other.wait(SETTLE, transcript_card);
+    io.handle()
+        .block_on(client.message_lead(project_two.clone(), "E2E_STALE_B".into()))
+        .expect("message Lead B to expire");
+    let b_asked = wait_asks_for_sign_in(&io, &client, &session_two);
     std::thread::sleep(Duration::from_millis(30));
     let logins_before = logins(&sandbox);
     let id_a = auth_row(&d_a).unwrap_or_default();
     shell.click(&format!("auth:{id_a}:sign-in"));
     let (resumed_a, _) = shell.wait(LEAD_START, |d| !transcript_card(d) && heard(d, 3));
     let logins_after_a = logins(&sandbox) - logins_before;
+    let mut other = Shell::open_as(&io, &sandbox, "w3", |c| c);
+    other.wait(SETTLE, |d| painted(d, &row_two));
+    other.click(&row_two);
+    other.wait(SETTLE, |d| {
+        painted(d, "lead-dock-expand") || painted(d, "composer:input")
+    });
+    if painted(&other.dump(), "lead-dock-expand") {
+        other.click("lead-dock-expand");
+    }
+    let (card_b, _) = other.wait(SETTLE, transcript_card);
     let stopped = io.handle().block_on(server.shutdown(&client));
     let (lost, _) = other.wait(SETTLE, |d| d["connection"]["state"] == "lost");
     let server = io.handle().block_on(Server::start(&sandbox));
@@ -481,6 +503,7 @@ fn gpui_lead_codex_sign_in() {
     other.quit();
     let route1 = json!({
         "cardA": card_a,
+        "bAsked": b_asked,
         "cardB": card_b,
         "resumedA": resumed_a,
         "stopped": stopped.status.success(),
@@ -496,6 +519,7 @@ fn gpui_lead_codex_sign_in() {
         route1
             == json!({
                 "cardA": true,
+                "bAsked": true,
                 "cardB": true,
                 "resumedA": true,
                 "stopped": true,

@@ -182,6 +182,28 @@
         }
       ],
       "step": "two windows show the card; signing in at one lets the other settle without revoking it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "bAsked": true,
+            "cardA": true,
+            "cardB": true,
+            "dialogAfter": false,
+            "loginsAfterA": 1,
+            "loginsAfterB": 1,
+            "lost": true,
+            "reconnectedB": true,
+            "resumedA": true,
+            "resumedB": true,
+            "stopped": true
+          },
+          "guard": "pressing an older Lead's sign-in card after restart starts no second codex login and resumes the Lead",
+          "ok": true
+        }
+      ],
+      "step": "an older Lead's stale sign-in card after server restart settles without revoking the newer login"
     }
   ]
 }

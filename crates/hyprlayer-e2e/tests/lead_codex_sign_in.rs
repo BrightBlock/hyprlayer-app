@@ -371,7 +371,9 @@ async fn lead_codex_sign_in() {
         route1.clone(),
     );
 
-    j.step("cancelling sign-in after it saves the login does not cause the next press to replace it");
+    j.step(
+        "cancelling sign-in after it saves the login does not cause the next press to replace it",
+    );
     message_lead(&mut j, &c, &first, "E2E_R2_WARM")
         .await
         .expect("warm R2");

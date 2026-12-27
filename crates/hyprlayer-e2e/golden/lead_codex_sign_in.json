@@ -218,6 +218,68 @@
       "guards": [
         {
           "evidence": {
+            "ownKept": true,
+            "signInExit": 0,
+            "signInLogins": 1,
+            "staleCardExit": 0,
+            "staleCardLogins": 0,
+            "status": {
+              "own": true,
+              "signedIn": true
+            }
+          },
+          "guard": "an older Lead's stale auth error after restart never starts codex login over a newer login",
+          "ok": true
+        }
+      ],
+      "step": "a stale auth error from another Lead does not revoke a newer login after restart"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "newLogins": 1,
+            "nextPressExit": 0,
+            "ownKept": true,
+            "status": {
+              "own": true,
+              "signedIn": true
+            }
+          },
+          "guard": "a login saved before cancel stays signed in and the next press starts no second codex login",
+          "ok": true
+        }
+      ],
+      "step": "cancelling sign-in after it saves the login does not cause the next press to replace it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "loginsAfter": 1,
+            "loginsBefore": 1,
+            "pressAfter": 0,
+            "pressBefore": 0,
+            "signInExit": 0,
+            "statusAfter": {
+              "own": true,
+              "signedIn": true
+            },
+            "statusBefore": {
+              "own": true,
+              "signedIn": true
+            }
+          },
+          "guard": "a failure from an older Lead process never marks a newer shared login rejected",
+          "ok": true
+        }
+      ],
+      "step": "a late auth error from an older Lead process does not revoke a newer login"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "loginCode": "lead_codex_sign_in",
             "msgCode": "lead_codex_sign_in",
             "newLogins": 0,

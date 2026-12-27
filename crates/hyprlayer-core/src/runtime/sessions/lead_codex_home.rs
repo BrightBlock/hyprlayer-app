@@ -146,7 +146,7 @@ impl LeadCodexSignInGate {
         lease
     }
 
-    pub(crate) fn mark_rejected(&self, auth: &CodexLeadAuth) {
+    pub(super) fn mark_rejected(&self, auth: &CodexLeadAuth) {
         let Some(current_mtime) = auth_mtime(&auth.home) else {
             return;
         };
