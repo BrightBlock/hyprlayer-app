@@ -1,16 +1,22 @@
 //! `Dialog` takes a named size, never a width (ADR-0006 "The Dialog API"), plus `Modal` and
 //! `DialogFooter` helpers.
 
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement, Rems, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
+    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, FontWeight, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement, Rems, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled, Window, div,
 };
 use gpui_component::WindowExt as _;
 use gpui_component::dialog::{Dialog, DialogEntrance, DialogId};
 
 use crate::button::{Variant, button};
 use crate::icon::{Key, Size as IconSize, icon};
+use crate::keys;
 use crate::scale::zpx;
 use crate::theme::{Ground, tokens};
 use crate::track::tracked;
@@ -115,6 +121,145 @@ pub fn confirm_footer(
                 .on_click(move |_, w, cx| on_confirm(w, cx)),
         ),
     )
+}
+
+#[derive(Clone)]
+pub struct Buttons {
+    handles: Rc<[FocusHandle]>,
+    begun: Rc<Cell<bool>>,
+    bound: Rc<RefCell<BTreeSet<usize>>>,
+}
+
+impl Buttons {
+    pub fn new(count: usize, cx: &App) -> Self {
+        Self {
+            handles: (0..count)
+                .map(|ix| cx.focus_handle().tab_index(ix as isize).tab_stop(true))
+                .collect(),
+            begun: Rc::default(),
+            bound: Rc::default(),
+        }
+    }
+
+    pub fn begin(&self, first: Option<usize>, window: &mut Window, cx: &mut App) {
+        self.bound.borrow_mut().clear();
+        if let Some(first) = first.filter(|_| !self.begun.replace(first.is_some())) {
+            self.focus(first, window, cx);
+        }
+    }
+
+    pub fn focus(&self, ix: usize, window: &mut Window, cx: &mut App) {
+        self.handles[ix].focus(window, cx);
+    }
+
+    pub fn chosen(&self, window: &Window) -> Option<usize> {
+        self.handles.iter().position(|h| h.is_focused(window))
+    }
+
+    pub fn bind(
+        &self,
+        ix: usize,
+        button: Stateful<Div>,
+        variant: Variant,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let t = tokens(cx);
+        self.bound.borrow_mut().insert(ix);
+        button
+            .track_focus(&self.handles[ix])
+            .focus(move |s| match variant {
+                Variant::Subtle | Variant::Ghost => s.bg(t.panel_2).border_color(t.accent),
+                Variant::Primary => s.bg(t.accent_hover),
+                Variant::Danger => s.bg(t.bad.blend(t.ink.opacity(0.25))),
+            })
+    }
+
+    pub fn arrows(&self, el: Div) -> Div {
+        let buttons = self.clone();
+        el.capture_key_up(|e, _, cx| keys::released(e, cx))
+            .on_key_down(move |e: &KeyDownEvent, window, cx| {
+                let bound = buttons.bound.borrow();
+                let n = bound.len();
+                let at = buttons
+                    .chosen(window)
+                    .and_then(|at| bound.iter().position(|ix| *ix == at));
+                let to = match (e.keystroke.key.as_str(), at) {
+                    ("right" | "down", Some(at)) => (at + 1) % n,
+                    ("left" | "up", Some(at)) => (at + n - 1) % n,
+                    _ => return,
+                };
+                let to = bound.iter().nth(to).copied();
+                drop(bound);
+                if let Some(to) = to {
+                    buttons.handles[to].focus(window, cx);
+                }
+                cx.stop_propagation();
+            })
+    }
+}
+
+pub struct Ask {
+    pub title: &'static str,
+    pub detail: &'static str,
+    pub cancel: (&'static str, &'static str),
+    pub confirm: (&'static str, &'static str),
+}
+
+pub fn ask(
+    ask: Ask,
+    on_confirm: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let buttons = Buttons::new(2, cx);
+    let confirm = Rc::new(move |window: &mut Window, cx: &mut App| {
+        window.close_dialog(cx);
+        on_confirm(window, cx);
+    });
+    open(window, cx, move |dialog, window, cx| {
+        buttons.begin(Some(1), window, cx);
+        let (enter, click) = (confirm.clone(), confirm.clone());
+        let chosen = buttons.clone();
+        let small = |ix: usize, (id, label): (&'static str, &'static str), variant: Variant| {
+            buttons.bind(
+                ix,
+                button(id, label, variant, Ground::Panel, cx),
+                variant,
+                cx,
+            )
+        };
+        sized(dialog, Size::Sm, window)
+            .close_button(false)
+            .on_ok(move |_, window, cx| {
+                match chosen.chosen(window) {
+                    _ if !keys::once(cx) => {}
+                    Some(1) => enter(window, cx),
+                    _ => window.close_dialog(cx),
+                }
+                false
+            })
+            .title(title(ask.title))
+            .child(
+                div()
+                    .typed(Type::Body)
+                    .text_color(tokens(cx).ink_dim)
+                    .child(ask.detail),
+            )
+            .footer(
+                buttons.arrows(footer(
+                    tracked(
+                        ask.cancel.0,
+                        small(0, ask.cancel, Variant::Subtle)
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    ),
+                    tracked(
+                        ask.confirm.0,
+                        small(1, ask.confirm, Variant::Danger)
+                            .on_click(move |_, window, cx| click(window, cx)),
+                    ),
+                )),
+            )
+    });
 }
 
 pub struct Modal {

@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use gpui::Keystroke;
 pub use hyprlayer_core::runtime::prompts::normalize_chord as normalize;
 
-use crate::keymap::{COMMANDS, Command};
+use crate::keymap::{COMMANDS, Command, When};
 
 pub type Overrides = HashMap<String, Option<String>>;
 
@@ -222,9 +222,10 @@ pub fn effective(overrides: &Overrides, id: &str, mac: bool) -> Option<String> {
 }
 
 /// `chordToCommand`'s keys: every chord a command claims, handled or not.
-pub fn bound(overrides: &Overrides, mac: bool) -> HashSet<String> {
+pub fn bound(overrides: &Overrides, reviewing: bool, mac: bool) -> HashSet<String> {
     COMMANDS
         .iter()
+        .filter(|c| reviewing || c.when != When::Review)
         .flat_map(|c| {
             resolve(overrides, c, mac)
                 .into_iter()
@@ -248,6 +249,7 @@ pub fn conflicts(
         .iter()
         .filter(|c| {
             c.id != self_id
+                && c.when != When::Review
                 && (resolve(overrides, c, mac).as_deref() == Some(chord.as_str())
                     || alternates(overrides, c, mac).contains(&chord))
         })

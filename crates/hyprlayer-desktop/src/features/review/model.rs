@@ -340,6 +340,7 @@ use crate::format::plural;
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Compose {
     Line { path: String, side: Side, line: u32 },
+    Pending(String),
     Reply(String),
     Note(String),
     Edit(String),
@@ -350,6 +351,7 @@ impl Compose {
     pub fn key(&self) -> String {
         match self {
             Self::Line { side, line, .. } => format!("line:{}:{line}", side_tag(*side)),
+            Self::Pending(_) => "pending".into(),
             Self::Reply(id) => format!("reply:{id}"),
             Self::Note(id) => format!("note:{id}"),
             Self::Edit(id) => format!("edit:{id}"),

@@ -1,6 +1,8 @@
 //! Ship: `useWorkstreamGitActions`' gate, `ShipCheckDialog` and `shipWorkstream`.
 
+use std::cell::Cell;
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -20,8 +22,9 @@ use hyprlayer_models::review::ReviewCommentState as CommentState;
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::button::{Variant, bare, button, faded_primary, sm, with_icon};
-use hyprlayer_ui::dialog::{Size, sized};
+use hyprlayer_ui::dialog::{Buttons, Size, sized};
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
+use hyprlayer_ui::keys;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Ground, tokens};
 use hyprlayer_ui::track::{tracked, tracked_with};
@@ -32,6 +35,7 @@ use super::commit::{self, Started};
 use crate::format::basename;
 use crate::format::harness_label;
 use crate::keymap;
+use crate::query::Query;
 use crate::seams::{ReviewGoto as Goto, request_open_review};
 
 /// What Ship offers a git workstream right now.
@@ -323,16 +327,27 @@ pub fn ship_button(
     )
 }
 
+const CANCEL: usize = 3;
+const SHIP: usize = 4;
+
 /// `ShipCheckDialog`, read from the panel on every frame.
-pub fn open_check(panel: Entity<ChangesPanel>, window: &mut Window, cx: &mut App) {
+pub fn open_check(
+    panel: Entity<ChangesPanel>,
+    checking: Rc<Cell<bool>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let buttons = Buttons::new(SHIP + 1, cx);
     hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
-        check_dialog(dialog, &panel, window, cx)
+        check_dialog(dialog, &panel, &buttons, &checking, window, cx)
     });
 }
 
 fn check_dialog(
     dialog: Dialog,
     panel: &Entity<ChangesPanel>,
+    buttons: &Buttons,
+    checking: &Cell<bool>,
     window: &mut Window,
     cx: &mut App,
 ) -> Dialog {
@@ -353,14 +368,28 @@ fn check_dialog(
     let harness = p.ship_harness(cx);
     let working = p.implement_working(cx);
     let shipping = gate.as_ref().is_some_and(|g| g.shipping);
-    let body = match (rows, review.and_then(|q| q.error())) {
+    let actions: Vec<Option<Goto>> = rows
+        .iter()
+        .flatten()
+        .map(|r| r.action.as_ref().map(|(_, goto)| goto.clone()))
+        .collect();
+    let error = review.and_then(|q| q.error()).map(|e| e.message.clone());
+    let read = review.is_some_and(Query::settled);
+    let clear = rows.is_some() && error.is_none() && all_ok && !working && !shipping;
+    let first = if clear { SHIP } else { CANCEL };
+    buttons.begin(read.then_some(first), window, cx);
+    let revoked = read && checking.replace(clear) && !clear;
+    if revoked && buttons.chosen(window) == Some(SHIP) {
+        buttons.focus(CANCEL, window, cx);
+    }
+    let body = match (rows, error) {
         (Some(rows), _) => div()
             .border_t_1()
             .border_color(t.edge.opacity(0.6))
             .children(
                 rows.into_iter()
                     .enumerate()
-                    .map(|(i, row)| check_row(i, row, &workstream, &t).into_any_element()),
+                    .map(|(i, row)| check_row(i, row, &workstream, buttons, cx).into_any_element()),
             )
             .into_any_element(),
         (None, Some(e)) => div()
@@ -369,7 +398,7 @@ fn check_dialog(
             .p(zpx(16.))
             .typed(Type::Body)
             .text_color(t.bad_ink)
-            .child(e.message.clone())
+            .child(e)
             .into_any_element(),
         (None, None) => div()
             .border_t_1()
@@ -396,12 +425,31 @@ fn check_dialog(
     let close = |_: &ClickEvent, window: &mut Window, cx: &mut App| window.close_dialog(cx);
     let ship = {
         let panel = panel.clone();
-        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+        move |window: &mut Window, cx: &mut App| {
             window.close_dialog(cx);
             panel.update(cx, |p, cx| p.ship_now(cx));
         }
     };
+    let enter = {
+        let (ship, buttons, workstream) = (ship.clone(), buttons.clone(), workstream.clone());
+        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            match buttons.chosen(window) {
+                _ if !keys::once(cx) => {}
+                Some(SHIP) if read && !working && !shipping => ship(window, cx),
+                Some(CANCEL) => window.close_dialog(cx),
+                Some(ix) => {
+                    if let Some(goto) = actions.get(ix).cloned().flatten() {
+                        window.close_dialog(cx);
+                        request_open_review(&workstream, goto, cx);
+                    }
+                }
+                None => {}
+            }
+            false
+        }
+    };
     sized(dialog, Size::Md, window)
+        .on_ok(enter)
         .p_0()
         .title(
             div()
@@ -420,7 +468,8 @@ fn check_dialog(
         )
         .child(tracked(
             "ship-check",
-            div()
+            buttons
+                .arrows(div())
                 .relative()
                 .flex()
                 .flex_col()
@@ -447,27 +496,45 @@ fn check_dialog(
                         .child(div().flex_1())
                         .child(tracked(
                             "ship-check-cancel",
-                            button(
-                                "ship-check-cancel",
-                                if all_ok { "Cancel" } else { "Keep reviewing" },
-                                Variant::Subtle,
-                                Ground::Panel,
-                                cx,
-                            )
-                            .on_click(close),
+                            buttons
+                                .bind(
+                                    CANCEL,
+                                    button(
+                                        "ship-check-cancel",
+                                        if all_ok { "Cancel" } else { "Keep reviewing" },
+                                        Variant::Subtle,
+                                        Ground::Panel,
+                                        cx,
+                                    ),
+                                    Variant::Subtle,
+                                    cx,
+                                )
+                                .on_click(close),
                         ))
                         .child(tracked(
                             "ship-check-ship",
-                            with_icon(
-                                "ship-check-ship",
-                                Key::Ship,
-                                if all_ok { "Ship" } else { "Ship anyway" },
-                                Variant::Primary,
-                                Ground::Panel,
-                                cx,
-                            )
-                            .when(working || shipping, |b| b.opacity(0.6))
-                            .when(!working && !shipping, |b| b.on_click(ship)),
+                            buttons
+                                .bind(
+                                    SHIP,
+                                    with_icon(
+                                        "ship-check-ship",
+                                        Key::Ship,
+                                        if all_ok { "Ship" } else { "Ship anyway" },
+                                        Variant::Primary,
+                                        Ground::Panel,
+                                        cx,
+                                    ),
+                                    Variant::Primary,
+                                    cx,
+                                )
+                                .when(working || shipping, |b| b.opacity(0.6))
+                                .when(!working && !shipping, |b| {
+                                    b.on_click(move |e, window, cx| {
+                                        if read || !matches!(e, ClickEvent::Keyboard(_)) {
+                                            ship(window, cx)
+                                        }
+                                    })
+                                }),
                         )),
                 ),
         ))
@@ -477,8 +544,10 @@ fn check_row(
     i: usize,
     row: Row,
     workstream: &Workstream,
-    t: &hyprlayer_ui::theme::Tokens,
-) -> impl IntoElement {
+    buttons: &Buttons,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let t = tokens(cx);
     div()
         .flex()
         .items_center()
@@ -517,10 +586,12 @@ fn check_row(
             let workstream = workstream.clone();
             tracked(
                 id.clone(),
-                div()
-                    .id(id)
+                buttons
+                    .bind(i, div().id(id), Variant::Ghost, cx)
                     .relative()
                     .flex_none()
+                    .px(zpx(4.))
+                    .rounded(zpx(3.))
                     .cursor_pointer()
                     .typed(Type::UiSm)
                     .font_weight(FontWeight::SEMIBOLD)
