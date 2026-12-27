@@ -385,17 +385,24 @@ impl Core {
     }
 
     // WHY: OpenCode names a command's inbox item itself, and nothing on the item says which command it is.
-    fn adopt(&mut self, item: &str) {
+    fn adopt(&mut self, item: &str) -> Option<String> {
         let known = self.known_items.contains(item)
             || (self.turn.undelivered.iter()).any(|sent| sent.inbox_id.as_deref() == Some(item));
         if known || self.turn.adopting.is_empty() {
-            return;
+            return None;
         }
         let id = self.turn.adopting.remove(0);
         if let Some(sent) = (self.turn.undelivered.iter_mut()).find(|sent| sent.id == id) {
             sent.inbox_id = Some(item.to_string());
             self.turn.admitted.insert(id.clone());
         }
+        Some(id)
+    }
+
+    fn adopt_or_withdraw(&mut self, item: &str) {
+        let Some(id) = self.adopt(item) else {
+            return;
+        };
         let taken_back = [
             &self.turn.stop_targets,
             &self.turn.recalled,
@@ -434,7 +441,7 @@ impl Core {
     fn enqueued(&mut self, ev: &OcEvent, covered: bool) {
         match ev.data.pointer("/item/type").and_then(Value::as_str) {
             Some("synthetic") => self.note_again(NoteFor::NextTurn),
-            Some("user") if !covered => self.adopt(ev.str("inboxID")),
+            Some("user") if !covered => self.adopt_or_withdraw(ev.str("inboxID")),
             _ => {}
         }
     }
@@ -889,7 +896,7 @@ impl Core {
             .count();
         for item in messages[..new].iter().rev().chain(&inbox) {
             if stored_type(item) == "user" {
-                self.adopt(stored_id(item));
+                self.adopt_or_withdraw(stored_id(item));
             }
         }
         let kept: HashSet<&str> = inbox.iter().chain(&messages).map(stored_id).collect();
@@ -1496,7 +1503,18 @@ async fn send_post(
             }
         }
         Post::CancelInbox { id } => {
-            let Some(item) = core.upgrade().and_then(|c| lock(&c).inbox_id(&id)) else {
+            let item = || core.upgrade().and_then(|c| lock(&c).inbox_id(&id));
+            // WHY: a stopped command is withdrawn before a later send starts a run that reads it.
+            if item().is_none() {
+                let path = format!("/session/{session}/inbox");
+                let waiting = tokio::time::timeout(RESYNC_WAIT, list(server, &path)).await;
+                for left in waiting.into_iter().flatten().flatten() {
+                    if stored_type(&left) == "user" {
+                        with_core(&|c| drop(c.adopt(stored_id(&left))));
+                    }
+                }
+            }
+            let Some(item) = item() else {
                 return;
             };
             let path = format!("/session/{session}/inbox/{item}");
