@@ -382,6 +382,18 @@
       "guards": [
         {
           "evidence": {
+            "error": null
+          },
+          "guard": "its worktree's git status reads",
+          "ok": true
+        }
+      ],
+      "step": "a long title in a project with a long path"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "exit": 0
           },
           "guard": "shutdown stops the server cleanly",
