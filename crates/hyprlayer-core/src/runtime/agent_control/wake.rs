@@ -991,7 +991,7 @@ impl Waiter {
                 _ = &mut cancelled => return,
                 ready = self.caller_ready() => ready,
                 () = server_stopping(runtime), if self.notice => {
-                    return self.last_try(&text).await;
+                    return self.last_try(text).await;
                 }
             };
             // A Lead switching engines holds this until its successor stands.
@@ -1425,9 +1425,12 @@ impl Waiter {
         self.deliver(text).await;
     }
 
-    async fn last_try(&self, text: &str) {
+    async fn last_try(&mut self, text: String) {
         if self.is_stale().await {
             return self.dropped(STALE);
+        }
+        if let Some(successor) = self.successor().await {
+            return self.forward_to(successor, text);
         }
         let Some(rt) = self.runtime.upgrade() else {
             return;
@@ -1439,10 +1442,10 @@ impl Waiter {
             AgentCaller::Terminal { terminal_id } => (Agent::Terminal(terminal_id.clone()), None),
         };
         match (observe_agent(&rt, &agent).await, session) {
-            (Observed::Idle, _) => drop(self.deliver(text).await),
-            (Observed::Exited, Some(_)) => self.revive_with(text).await,
+            (Observed::Idle, _) => drop(self.deliver(&text).await),
+            (Observed::Exited, Some(_)) => self.revive_with(&text).await,
             (_, Some(session_id)) => {
-                held::keep_across_restart(&rt, session_id, text, author()).await;
+                held::keep_across_restart(&rt, session_id, &text, author()).await;
                 self.told(&rt);
             }
             (_, None) => self.dropped("the server is stopping"),

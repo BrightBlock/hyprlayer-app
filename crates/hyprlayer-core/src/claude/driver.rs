@@ -914,9 +914,7 @@ impl ClaudeDriver {
     pub fn interrupt(&self) -> Result<()> {
         let mut inbox = lock(&self.inbox);
         inbox.armed = None;
-        if inbox.busy {
-            self.hook_prompts(&mut inbox)?;
-        }
+        self.hook_prompts(&mut inbox)?;
         let id = self.next_control_id();
         self.write_line(protocol::control_request_json(&id, "interrupt", json!({})))
     }
