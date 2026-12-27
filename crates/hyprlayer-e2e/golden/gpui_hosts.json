@@ -143,6 +143,8 @@
         {
           "evidence": {
             "active": "e2e-later",
+            "confirm": true,
+            "menu": true,
             "relaunched": true
           },
           "guard": "the menu lists the new host; confirming writes it active and relaunches",

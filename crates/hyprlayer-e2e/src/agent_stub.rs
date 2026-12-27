@@ -183,8 +183,9 @@ statusline() {
   else
     ctx='{"total_input_tokens":0,"total_output_tokens":0,"context_window_size":1000000,"current_usage":null,"used_percentage":null,"remaining_percentage":null}'
   fi
+  cwd=$(here_json)
   printf '{"session_id":"%s","cwd":"%s","model":{"id":"%s","display_name":"Stub"},"workspace":{"current_dir":"%s","project_dir":"%s","added_dirs":[]},"version":"2.1.322","effort":{"level":"%s"},"context_window":%s,"exceeds_200k_tokens":false}' \
-    "$sid" "$(here_json)" "$model" "$(here_json)" "$(here_json)" "$effort" "$ctx" | sh -c "$cmd" > "$dir/statusline.out" 2>/dev/null
+    "$sid" "$cwd" "$model" "$cwd" "$cwd" "$effort" "$ctx" | sh -c "$cmd" > "$dir/statusline.out" 2>/dev/null
   printf 'StatusLine exit=%s\n' "$?" >> "$dir/statusline.log"
 }
 run_line() {
@@ -263,6 +264,8 @@ run_line() {
   esac
 }
 rule="────────────────────────────────────────"
+# Holds the next repaint for as long as `stall` is there, as a loaded machine does.
+stalled() { while [ -e "$dir/stall" ]; do sleep 0.1; done; }
 readkey() { k=$(dd bs=1 count=1 2>/dev/null; echo .); k=${k%.}; }
 # The next byte of an escape sequence, empty after a lone Esc. Git's sh ignores stty's read timeout and
 # can find nothing between an arrow's bytes, so there it takes several empty reads to call it over.
@@ -346,7 +349,7 @@ if [ -z "$tui" ]; then
         # An arrow's bytes follow at once; a lone Esc has none within 0.1 s.
         stty min 0 time 1; read_tail; seq=$k; [ -z "$k" ] || { read_tail; seq="$seq$k"; }; stty min 1 time 0
         case "$seq" in
-          "") open=""; box ;;
+          "") stalled; open=""; box ;;
           "[A") sel=1; prompt ;;
           "[B") sel=2; prompt ;;
         esac
@@ -395,7 +398,15 @@ if [ -z "$tui" ]; then
 fi
 
 cr=$(printf '\r'); tab=$(printf '\t'); ctrlu=$(printf '\025'); del=$(printf '\177')
-state=input; buf=""; said=""; note=""; hl=0; eidx=0; target=""
+state=input; buf=""; said=""; note=""; hl=0; eidx=0; target=""; due=""
+rm -f "$dir/reporting"
+# claude reads keys while its statusLine command runs, one at a time, the newest state last.
+report() { due=1; report_due; }
+report_due() {
+  [ -n "$due" ] && [ ! -e "$dir/reporting" ] || return 0
+  due=""; : > "$dir/reporting"
+  { sleep 0.3; statusline; rm -f "$dir/reporting"; } </dev/null >/dev/null 2>&1 &
+}
 # Each helper sets a variable rather than echoing: on Git's sh every `$(…)` is a fork, slow
 # enough under load that the server's echo and repaint waits miss a keystroke.
 label_of() {
@@ -547,7 +558,7 @@ switch_to() {
     hook PostModelSwitch "$(ev PostModelSwitch ',"from_model":"claude-haiku-5-5","to_model":"claude-sonnet-5-5","source":"auto"')"
     model=claude-sonnet-5-5
   fi
-  paint_input; statusline
+  paint_input; report
 }
 pick_model() {
   [ $hl -eq 5 ] && return 0
@@ -580,12 +591,12 @@ on_key() {
               eff_level $eidx
               while [ "$elevel" != "$effort" ] && [ $eidx -lt 4 ]; do eidx=$((eidx + 1)); eff_level $eidx; done
               state=effort; paint_effort ;;
-            /plan) mode=2; note="Enabled plan mode"; paint_input; sleep 0.3; statusline ;;
+            /plan) mode=2; note="Enabled plan mode"; paint_input; report ;;
             *) paint_input; run_line "$line"; paint_input ;;
           esac ;;
         "$ctrlu") buf=""; paint_input ;;
         "$del") buf=${buf%?}; paint_input ;;
-        "esc[Z") mode=$(( (mode + 1) % 4 )); paint_input; sleep 0.3; statusline ;;
+        "esc[Z") mode=$(( (mode + 1) % 4 )); paint_input; report ;;
         esc) echo "interrupted" >> "$dir/tui.log" ;;
         esc*) ;;
         *) buf="$buf$1"; paint_input ;;
@@ -610,37 +621,53 @@ on_key() {
         "esc[C") [ $eidx -lt 4 ] && eidx=$((eidx + 1)); paint_effort ;;
         s)
           eff_level $eidx; effort=$elevel; note="Set effort level to $effort (this session only)"
-          state=input; paint_input; statusline ;;
+          state=input; paint_input; report ;;
         esc) state=input; paint_input ;;
         "$cr"|"$tab"|[0-9]) trapped "$1" ;;
       esac ;;
   esac
 }
-# One byte, so `'c` gives its code without forking `hex`.
-logkey() {
-  if [ -n "$1" ]; then printf "%s %02x\n" "$state" "'$1"; else printf '%s \n' "$state"; fi >> "$dir/keys.log"
+# One long-lived reader: a process per key or per idle wait falls seconds behind on a loaded Windows, and Git's bash
+# drops keys from its own timed read. Each line is a key's bytes in hex and its name, or empty after an idle 0.2 s.
+keys() {
+  perl -e '
+    $| = 1;
+    sub byte {
+      vec(my $ready = "", 0, 1) = 1;
+      return unless select($ready, undef, undef, $_[0]) > 0;
+      sysread(STDIN, my $b, 1) or exit;
+      $b
+    }
+    while (1) {
+      my $k = byte(0.2);
+      if (!defined $k) { print "\n"; next }
+      my @bytes = ($k);
+      if ($k eq "\e") {
+        $k = "esc";
+        my $b = byte(1);
+        push @bytes, $b if defined $b;
+        if (defined $b && $b eq "[" && defined($b = byte(1))) { push @bytes, $b; $k = "esc[$b" }
+      }
+      $k = "cr" if $k eq "\r";
+      print join(",", map { sprintf "%02x", ord } @bytes), " $k\n";
+    }'
 }
 # Raw and painted before SessionStart: once the agent reads idle, keys arrive one by one onto an
-# input box. Byte at a time with a 0.2 s read timeout, so a lone ESC reads as Esc.
-stty -icanon -echo -icrnl min 0 time 2
+# input box.
+stty -icanon -echo -icrnl min 1 time 0
 paint_input
 hook SessionStart "$(ev SessionStart ',"source":"startup"')"
-while :; do
-  readkey
-  [ -n "$k" ] || continue
-  logkey "$k"
-  if [ "$k" != "$esc" ]; then
-    on_key "$k"
-    continue
-  fi
-  read_tail
-  if [ "$k" = "[" ]; then
-    logkey "$k"; read_tail; logkey "$k"
-    on_key "esc[$k"
-  else
-    [ -n "$k" ] && logkey "$k"
-    on_key esc
-  fi
+keys | while IFS= read -r line; do
+  # A test holds the TUI off its input with this file.
+  stalled
+  [ -n "$line" ] || { report_due; continue; }
+  codes=${line%% *}; k=${line#* }
+  while :; do
+    printf '%s %s\n' "$state" "${codes%%,*}" >> "$dir/keys.log"
+    case "$codes" in *,*) codes=${codes#*,} ;; *) break ;; esac
+  done
+  [ "$k" != cr ] || k=$cr
+  on_key "$k"
 done
 "#;
 

@@ -29,6 +29,7 @@ use tokio::sync::mpsc::Receiver;
 const IO: Duration = Duration::from_secs(30);
 /// Long enough for a second title call, were one made, to land.
 const SETTLE: Duration = Duration::from_secs(1);
+const READS_LATE: Duration = Duration::from_millis(3500);
 
 /// claude for one-shots only: each title prompt is appended to `title.log`; the first two calls
 /// fail, as a logged-out claude's do, and later ones answer a fixed title.
@@ -705,6 +706,46 @@ async fn pty_status_bar() {
         outcome == "applied"
             && path == ["PreModelSwitch allow", "dialog shown", "dialog answered"],
         json!({ "outcome": outcome, "switchPath": path }),
+    );
+
+    j.step("a change waits for a TUI slow to read, and a refused one cleans up after itself");
+    let stall = warm.log.join("stall");
+    let effort = |level: &str| Request::PtyAgentSetEffort {
+        terminal_id: warm.term.clone(),
+        effort: level.into(),
+    };
+    std::fs::write(&stall, "").expect("stall the TUI");
+    let (late, _) = tokio::join!(control(&mut j, &c, effort("max")), async {
+        tokio::time::sleep(READS_LATE).await;
+        std::fs::remove_file(&stall).expect("wake the TUI");
+    });
+    let maxed = until(&mut rx, &warm.term, |s| {
+        s.status.effort.as_deref() == Some("max")
+    })
+    .await;
+    j.guard(
+        "keys read seconds late still make the whole command, and the change applies",
+        late == "ok" && maxed.is_some(),
+        json!({ "outcome": late, "reported": maxed.and_then(|s| s.status.effort) }),
+    );
+    let keys_log = warm.log.join("keys.log");
+    let keys_start = lines(&keys_log).len();
+    let since = || lines(&keys_log).split_off(keys_start);
+    let erased = |keys: &[String]| keys.iter().filter(|k| *k == "input 7f").count();
+    std::fs::write(&stall, "").expect("stall the TUI");
+    let refused = control(&mut j, &c, effort("medium")).await;
+    std::fs::remove_file(&stall).expect("wake the TUI");
+    hyprlayer_e2e::eventually(IO, || erased(&since()) == "/effort".len()).await;
+    tokio::time::sleep(SETTLE).await;
+    let keys = since();
+    let again = control(&mut j, &c, effort("medium")).await;
+    j.guard(
+        "a TUI that reads nothing gets no Enter, its late keys end in an empty input, and the next change applies",
+        refused.starts_with("pty_control_failed: the agent's input didn't take /effort, so nothing was sent")
+            && keys.len() == 2 * "/effort".len()
+            && erased(&keys) == "/effort".len()
+            && again == "ok",
+        json!({ "refusal": refused, "keys": keys.len(), "erased": erased(&keys), "next": again }),
     );
 
     j.step("an unconfirmed change falls back to a relaunch, or errors mid-turn");

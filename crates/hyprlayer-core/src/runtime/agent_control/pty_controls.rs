@@ -22,8 +22,8 @@ use crate::terminal::screen::Screen;
 const TYPE_GAP: Duration = Duration::from_millis(20);
 const BEFORE_ENTER: Duration = Duration::from_millis(400);
 const PICKER_OPEN: Duration = Duration::from_secs(3);
-/// A TUI busy running a statusLine reads its input late; the Enter waits for the echo.
-const ECHO_WAIT: Duration = Duration::from_secs(2);
+// WHY: a busy TUI reads its keys late but in order, so the wait for a typed command lasts while its line still changes.
+const ECHO_LIMIT: Duration = Duration::from_secs(15);
 /// How long a read waits for a screen it knows, or a key for what it moved: a loaded machine
 /// paints late, and a read mid-repaint sees no picker at all.
 pub(super) const SCREEN_WAIT: Duration = Duration::from_secs(5);
@@ -387,10 +387,17 @@ impl Drive {
         &self,
         read: impl Fn(&[String]) -> Option<T>,
     ) -> Result<Option<T>> {
+        self.settled(|| Ok(read(&self.rows()?))).await
+    }
+
+    async fn settled<T: PartialEq>(
+        &self,
+        read: impl Fn() -> Result<Option<T>>,
+    ) -> Result<Option<T>> {
         let deadline = Instant::now() + SCREEN_WAIT;
         let mut last = None;
         loop {
-            let now = read(&self.rows()?);
+            let now = read()?;
             if now.is_some() && now == last {
                 return Ok(now);
             }
@@ -429,6 +436,31 @@ impl Drive {
         }
     }
 
+    fn typed(&self) -> Result<Option<String>> {
+        let (rows, bright) = self.rows_and_bright()?;
+        Ok(typed_text(&rows, &bright).map(str::to_string))
+    }
+
+    async fn until_typed(&self, text: &str) -> Result<bool> {
+        let limit = Instant::now() + ECHO_LIMIT;
+        let mut stalled = Instant::now() + SCREEN_WAIT;
+        let mut last = None;
+        loop {
+            let now = self.typed()?;
+            if now.as_deref() == Some(text) {
+                return Ok(true);
+            }
+            if now.is_some() && now != last {
+                stalled = Instant::now() + SCREEN_WAIT;
+                last = now;
+            }
+            if Instant::now() >= stalled.min(limit) {
+                return Ok(false);
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
     /// Types a bare slash command onto the empty input line and submits it only once the line
     /// reads exactly that.
     async fn command(&self, command: &str) -> Result<()> {
@@ -441,7 +473,7 @@ impl Drive {
         }
         tokio::time::sleep(BEFORE_ENTER).await;
         let shows = |rows: &[String]| shows_line(rows, command);
-        let typed = self.until(ECHO_WAIT, shows).await?
+        let typed = self.until_typed(command).await?
             && self.settled_some(|rows| painted(rows, shows)).await? == Some(true);
         if typed {
             return self.key_soon(shows, ENTER).await;
@@ -455,16 +487,16 @@ impl Drive {
         }))
     }
 
-    /// An Enter on anything else could submit a draft or pick a row. The line started empty, so
-    /// once it shows exactly `typed`, that many backspaces remove only what was typed.
+    // WHY: an Enter on anything else could submit a draft or pick a row. The line started empty and the TUI reads keys
+    // in order, so while it shows only a start of `typed`, that many backspaces remove just that, late keys included.
     async fn erase(&self, typed: &str) -> bool {
         if typed.is_empty() {
             return true;
         }
-        if !matches!(
-            self.until(ECHO_WAIT, |rows| shows_line(rows, typed)).await,
-            Ok(true)
-        ) {
+        let Ok(Some(line)) = self.settled(|| self.typed()).await else {
+            return false;
+        };
+        if !typed.starts_with(&line) {
             return false;
         }
         for _ in typed.chars() {
@@ -472,7 +504,7 @@ impl Drive {
                 return false;
             }
         }
-        true
+        !line.is_empty() && matches!(self.until_typed("").await, Ok(true))
     }
 
     /// Walks the highlight to `label` as `step` reads each screen; false when the list doesn't
@@ -1255,6 +1287,14 @@ fn input_line(rows: &[String]) -> Option<&str> {
 
 fn shows_line(rows: &[String], text: &str) -> bool {
     ready(rows) && input_line(rows).map(input_text) == Some(text)
+}
+
+fn typed_text<'a>(rows: &'a [String], bright: &[String]) -> Option<&'a str> {
+    let line = input_line(rows).filter(|_| ready(rows))?;
+    Some(match has_draft(rows, bright) {
+        true => input_text(line),
+        false => "",
+    })
 }
 
 /// Text on the input line in `bright`, the same screen without its dim cells.

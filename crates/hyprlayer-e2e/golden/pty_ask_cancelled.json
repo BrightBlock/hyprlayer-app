@@ -81,6 +81,22 @@
       "guards": [
         {
           "evidence": {
+            "opened": true,
+            "released": true,
+            "state": "idle",
+            "stopped": "\"stopped\"",
+            "unpainted": "awaiting_permission"
+          },
+          "guard": "it reads asking while the prompt is still painted, and idle once the input box is, with the ask's hook let go",
+          "ok": true
+        }
+      ],
+      "step": "ask: cancelled while the agent is slow to repaint"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "cleared": true,
             "sent": "\"sent\"",
             "typed": true

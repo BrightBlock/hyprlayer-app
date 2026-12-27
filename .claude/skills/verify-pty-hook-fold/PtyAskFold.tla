@@ -180,7 +180,8 @@ Deliver ==
 
 \* settle: 2 s with no output and no signal since the last input idles it, once the screen
 \* shows claude's input box or an embedded codex's composer (read_screen; with no screen no
-\* settle runs); a prompt on screen ends it; 30 s of output gives up. Output under that box
+\* settle runs); 30 s since that input gives up. Until then a prompt on screen leaves it
+\* armed (no step here), since the box can paint late after an Esc. Output under that box
 \* while an ask is open is the answered call running (close_ask, as answered() does), and the
 \* settle goes on. codex's composer shows through a turn, an approval takes its place.
 Quiet == phase \in {"flash", "trust", "boot", "prompt"} \/ open # {}
