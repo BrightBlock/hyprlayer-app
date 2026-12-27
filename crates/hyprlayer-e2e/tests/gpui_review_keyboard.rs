@@ -751,7 +751,7 @@ fn gpui_review_keyboard() {
         json!({ "draft": draft, "previous": up }),
     );
     presses(&mut shell, &["enter", "end", "shift+p", "enter"]);
-    press(&mut shell, "ctrl+tab");
+    press(&mut shell, if mac() { "ctrl+tab" } else { "ctrl+pagedown" });
     let (moved, d) = shell.wait(SETTLE, |d| review(d)["selected"] == "a/logo.bin");
     let draft = text_of(&d, "line:o:40");
     let next = review(&presses(&mut shell, &["bracketright"]))["selected"].clone();
