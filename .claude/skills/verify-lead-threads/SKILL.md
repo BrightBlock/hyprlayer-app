@@ -34,6 +34,7 @@ fail the rule that step is there for.
 | `DeliveredWasRead` | Nothing is marked delivered that its Lead has not read |
 | `NeverLost` | Every cleared message is settled: read, or held back for the user |
 | `OnlyWhatMayGo` | Nothing is handed over that the user's rules don't allow at that moment |
+| `WaitsUnread` | A message that waits for the user is with no Lead: not read, and not on its way |
 | `NoEarlyStart` | No handover is accepted while it waits for the user |
 | `Bounded` | Two Leads left alone stop at the cap |
 
@@ -42,6 +43,7 @@ fail the rule that step is there for.
 | `no_gate` | every message is cleared when it is stored | `OnlyWhatMayGo` |
 | `lead_approves` | a Lead can make the user's decision | `OnlyWhatMayGo`, `NoEarlyStart`, `Bounded` |
 | `no_recheck` | the modes are not read again before a message is handed over | `OnlyWhatMayGo` |
+| `kept_copy` | a message pulled back to the user keeps its held copy, or is pulled back from a running harness that has it | `WaitsUnread`, `InOrder` |
 | `accept_waiting` | a sent-back handover can be accepted | `NoEarlyStart` |
 | `delivered_on_send` | a message counts as delivered once it is handed over | `DeliveredWasRead` |
 | `held_only` | nothing but `held_messages` sends a message again | `NeverLost` |
@@ -64,7 +66,7 @@ Paths are `crates/hyprlayer-core/src/` unless they name another crate.
 | `Send` | `send_lead_message` in `runtime/agent_control/lead_threads.rs` and `store/lead_threads.rs`: the row, its gate, its place in the order and the count, in one transaction |
 | `Decide`, `Decline` | `decide_lead_review`, `store/lead_threads.rs`. Agents are refused in `hyprlayer-server/src/agent_access.rs` (`DecideLeadReview`, `AllowLeadThread`) |
 | `ChangeRules` | `allow_lead_thread`; `SessionService::set_permission_mode` and the Lead's mode setting, read by `lead_mode` |
-| `Post` | `post_next`, `runtime/agent_control/lead_post.rs`: `next_lead_message`, `settle_if_read`, `hold_uncleared_lead_message`, then `deliver_to_lead` (`leads.rs`) |
+| `Post` | `post_next`, `runtime/agent_control/lead_post.rs`: `next_lead_message`, `settle_if_read`, `goes_back_to_user` (`SessionRegistry::was_handed`, `hold_uncleared_lead_message`), then `deliver_to_lead` (`leads.rs`) |
 | `given`, `claimed` | a harness's queue, and `LiveSession::handed` through `SessionRegistry::claim` |
 | `held`, `resent`, `Relaunch` | `held_messages`; `held::resend` through `Db::relaunch_held`, which sends a row again once and then drops it |
 | `Read`, `stored` | the harness's echo, stored in `session_events`; `lead_message_read` looks for it in every Lead session of the project |

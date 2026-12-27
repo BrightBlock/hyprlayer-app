@@ -16,7 +16,7 @@ Projects == {"a", "b"}
 Other(p) == IF p = "a" THEN "b" ELSE "a"
 Msgs == 1..MaxMsgs
 Designs == {"current", "no_gate", "lead_approves", "delivered_on_send", "no_claim", "any_order",
-            "no_recheck", "accept_waiting", "held_only", "no_cap"}
+            "no_recheck", "accept_waiting", "held_only", "no_cap", "kept_copy"}
 
 VARIABLES
   n,          \* messages stored so far: 1..n
@@ -158,8 +158,10 @@ Owed(p) == {m \in Existing : from[m] = Other(p) /\ state[m] = "sending"}
 Next1(p) == CHOOSE m \in Owed(p) : \A o \in Owed(p) : order[m] <= order[o]
 
 (* post_next, lead_post.rs: the oldest cleared message. Already read: settle it. No longer
-   cleared: back to waiting (hold_uncleared_lead_message). Otherwise start or wake that Lead
+   cleared, and not with a running harness: back to waiting, its held row dropped with it
+   (goes_back_to_user, hold_uncleared_lead_message). Otherwise start or wake that Lead
    (deliver_to_lead) and hand it over, its id the nonce that keeps a harness from getting it twice. *)
+With(p, m) == live[p] /\ m \in claimed[p] /\ Design # "kept_copy"
 Post(p) ==
   /\ Owed(p) # {} /\ flight[p] = 0
   /\ \E m \in (IF Design = "any_order" THEN Owed(p) ELSE {Next1(p)}) :
@@ -169,13 +171,16 @@ Post(p) ==
         /\ UNCHANGED <<order, cleared, live, given, claimed, resent, flight, ungated>>
      \/ /\ m \notin stored[p]
         /\ cleared[m] \in {"modes", "thread"} /\ Design \notin {"no_gate", "no_recheck"}
-        /\ ~(~marked[m] /\ (BothBypass \/ (kind[m] = "message" /\ allowed)))
+        /\ ~(~marked[m] /\ (BothBypass \/ (kind[m] = "message" /\ allowed))) /\ ~With(p, m)
         /\ state' = [state EXCEPT ![m] = "waiting"]
         /\ cleared' = [cleared EXCEPT ![m] = "none"] /\ order' = [order EXCEPT ![m] = 0]
-        /\ UNCHANGED <<live, given, claimed, held, resent, flight, ungated>>
+        /\ IF Design = "kept_copy" THEN UNCHANGED <<held, resent>>
+           ELSE held' = [held EXCEPT ![p] = @ \ {m}] /\ resent' = [resent EXCEPT ![p] = @ \ {m}]
+        /\ UNCHANGED <<live, given, claimed, flight, ungated>>
      \/ /\ m \notin stored[p]
         /\ \/ cleared[m] \in {"user", "report"} \/ Design \in {"no_gate", "no_recheck"}
            \/ ~marked[m] /\ (BothBypass \/ (kind[m] = "message" /\ allowed))
+           \/ With(p, m)
         /\ LET (* held::resend at the relaunch: each held row once, then dropped. *)
                again == IF live[p] THEN {} ELSE held[p] \ resent[p]
                base == IF live[p] THEN given[p]
@@ -188,7 +193,7 @@ Post(p) ==
            /\ claimed' = [claimed EXCEPT ![p] = had \cup {m}]
            /\ resent' = [resent EXCEPT ![p] = IF live[p] THEN @ ELSE @ \cup again]
            /\ held' = [held EXCEPT ![p] = (IF live[p] THEN @ ELSE again) \cup {m}]
-        /\ ungated' = (ungated \/ ~Legit(m))
+        /\ ungated' = (ungated \/ (~With(p, m) /\ ~Legit(m)))
         /\ IF Design = "delivered_on_send"
            THEN state' = [state EXCEPT ![m] = "delivered"] /\ UNCHANGED flight
            ELSE flight' = [flight EXCEPT ![p] = m] /\ UNCHANGED state
@@ -317,6 +322,10 @@ DeliveredWasRead == \A m \in Existing : state[m] = "delivered" => m \in Range(to
 
 (* Nothing reaches a Lead that the user's rules did not let go. *)
 OnlyWhatMayGo == ~ungated
+
+(* What waits for the user is with no Lead: not read, and not on its way. *)
+WaitsUnread == \A m \in Existing : state[m] = "waiting" =>
+  m \notin Range(took[Other(from[m])]) \cup Range(given[Other(from[m])])
 
 (* No handover is accepted while it waits for the user. *)
 NoEarlyStart == ~early

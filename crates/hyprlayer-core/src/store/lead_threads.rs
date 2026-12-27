@@ -271,6 +271,11 @@ fn clear(conn: &Connection, id: &str, by: ClearedBy) -> rusqlite::Result<()> {
     .map(|_| ())
 }
 
+fn forget_held(conn: &Connection, id: &str) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM held_messages WHERE nonce = ?1", [id])
+        .map(|_| ())
+}
+
 struct Report<'a> {
     about: &'a StoredMessage,
     from: &'a str,
@@ -449,6 +454,7 @@ fn replaced(conn: &Connection, new: &NewLeadMessage) -> Result<bool> {
           WHERE id = ?1",
         [id],
     )?;
+    forget_held(conn, id)?;
     Ok(awaited_user)
 }
 
@@ -814,6 +820,7 @@ impl Db {
                             send_order = NULL WHERE id = ?1",
                     params![id, why.as_str()],
                 )?;
+                forget_held(&tx, id)?;
             }
             tx.commit()?;
             Ok(lapsed.is_some())
@@ -845,7 +852,7 @@ impl Db {
                 "UPDATE lead_messages SET state = 'delivered' WHERE id = ?1 AND state = 'sending'",
                 [id],
             )?;
-            tx.execute("DELETE FROM held_messages WHERE nonce = ?1", [id])?;
+            forget_held(&tx, id)?;
             tx.commit()
         })
     }
@@ -863,6 +870,7 @@ impl Db {
                   WHERE id = ?1",
                 params![id, why],
             )?;
+            forget_held(&tx, id)?;
             if message.kind != LeadMessageKind::Report {
                 report(
                     &tx,

@@ -257,11 +257,7 @@ impl AgentControlService<'_> {
         if self.settle_if_read(&message).await? {
             return Ok(Posted::Settled);
         }
-        let both_bypass = self
-            .both_bypass(&message.from_project, &message.to_project)
-            .await?;
-        let (db, id) = (self.runtime.db.clone(), message.id.clone());
-        if blocking(move || db.hold_uncleared_lead_message(&id, both_bypass)).await? {
+        if self.goes_back_to_user(&message).await? {
             let (db, id) = (self.runtime.db.clone(), message.id.clone());
             if let Some(held) = blocking(move || db.lead_message(&id)).await? {
                 self.lead_message_moved(&held).await;
@@ -313,6 +309,21 @@ impl AgentControlService<'_> {
             })
             .await;
         }
+    }
+
+    async fn goes_back_to_user(&self, message: &StoredMessage) -> Result<bool> {
+        let _one_lead = self.lock_lead(&message.to_project).await;
+        if let Some((_, lead)) = self.seated(&message.to_project).await? {
+            let registry = &self.runtime.session_registry;
+            if registry.was_handed(&lead.id, &message.id).await {
+                return Ok(false);
+            }
+        }
+        let both_bypass = self
+            .both_bypass(&message.from_project, &message.to_project)
+            .await?;
+        let (db, id) = (self.runtime.db.clone(), message.id.clone());
+        blocking(move || db.hold_uncleared_lead_message(&id, both_bypass)).await
     }
 
     async fn tell_user_unread(&self, project: &str) {
