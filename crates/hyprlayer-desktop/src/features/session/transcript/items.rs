@@ -161,7 +161,8 @@ impl Transcript {
                     .child(icon(glyph, Size::Xs).text_color(t.ink_dim))
                     .child(
                         div()
-                            .flex_shrink_0()
+                            .min_w_0()
+                            .truncate()
                             .font_family(fonts::mono().family)
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(t.ink)

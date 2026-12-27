@@ -246,10 +246,7 @@ fn from_peer(uuid: &str, name: &str, pid: Option<u32>, body: &str) -> String {
 const SUBAGENT: &str = "a0123456789abcdef";
 
 fn from_subagent(uuid: &str, body: &str, handback: bool) -> String {
-    let mut origin = json!({ "kind": "peer", "from": SUBAGENT, "name": "general-purpose", "senderTaskId": SUBAGENT, "body": body });
-    if handback {
-        origin["handback"] = json!(true);
-    }
+    let origin = json!({ "kind": "peer", "from": SUBAGENT, "name": "general-purpose", "senderTaskId": SUBAGENT, "handback": handback, "body": body });
     echoed(
         uuid,
         &format!("<agent-message from=\"{SUBAGENT}\">\n{body}\n</agent-message>"),

@@ -301,7 +301,7 @@ fn parse_origin(origin: &Value) -> Option<Origin> {
     match origin.get("kind")?.as_str()? {
         "human" => Some(Origin::Human),
         // WHY: a subagent's final report, which its finished task already shows.
-        "peer" if origin.get("handback").is_some() => None,
+        "peer" if origin["handback"] == true => None,
         "peer" => Some(Origin::Peer {
             name: str_field(origin, "name").filter(|name| !name.trim().is_empty()),
             address: str_field(origin, "from"),

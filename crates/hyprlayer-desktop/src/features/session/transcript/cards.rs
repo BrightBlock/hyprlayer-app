@@ -1,8 +1,8 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TextOverflow, canvas, div,
-    relative,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, TextOverflow, canvas,
+    div, relative,
 };
 use hyprlayer_client::session::transcript::ToolResult;
 use hyprlayer_ui::button::{Look, Scale, web_button, web_button_state};
@@ -185,15 +185,17 @@ impl Transcript {
                     .child(sent.label.clone()),
             )
             .when_some(sent.delivery.words(), |el, words| {
+                let words = format!("· {words}");
+                let (line, bad) = match why {
+                    Some(why) => (format!("{words}  · {why}"), Some(0..words.len())),
+                    None => (words, None),
+                };
                 el.child(
-                    div()
-                        .flex_shrink_0()
-                        .when(why.is_some(), |el| el.text_color(t.bad_ink))
-                        .child(format!("· {words}")),
+                    div().min_w_0().truncate().child(
+                        StyledText::new(line)
+                            .with_highlights(bad.map(|range| (range, t.bad_ink.into()))),
+                    ),
                 )
-            })
-            .when_some(why.map(str::to_string), |el, why| {
-                el.child(div().min_w_0().truncate().child(format!("· {why}")))
             })
             .child(chevron(open, None, cx));
         let body = open.then(|| {
