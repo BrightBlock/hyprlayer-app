@@ -362,6 +362,7 @@ impl LeadDockView {
 
     pub(super) fn shown_ask(&self, cx: &App) -> Option<Entity<super::LeadAsk>> {
         let project = self.props.project.as_deref()?;
+        self.lead_for(project, cx)?;
         self.ask_for(project, cx)
             .filter(|_| self.dock.phase.rest() == DockPhase::Closed)
     }
