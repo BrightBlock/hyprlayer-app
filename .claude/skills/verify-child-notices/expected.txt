@@ -3,48 +3,76 @@ PASS ChildTurnEnds.NoticeOnce
 PASS ChildTurnEnds.NoCutNotice
 PASS ChildTurnEnds.NoStaleHalt
 PASS ChildTurnEnds.NoWaitedNotice
+PASS ChildTurnEnds.NoPartialNotice
 PASS ChildTurnEnds-expiry.TypeOK
 PASS ChildTurnEnds-expiry.NoticeOnce
 PASS ChildTurnEnds-expiry.NoCutNotice
 PASS ChildTurnEnds-expiry.NoStaleHalt
 FAIL ChildTurnEnds-expiry.NoWaitedNotice # broken variant: the code before finding 14 (a wait's hand-over expired after WAIT_GRACE, so a notice queued to the spawner's turn end came anyway)
+PASS ChildTurnEnds-expiry.NoPartialNotice
 PASS ChildTurnEnds-followup.TypeOK
 PASS ChildTurnEnds-followup.NoticeOnce
 PASS ChildTurnEnds-followup.NoCutNotice
 PASS ChildTurnEnds-followup.NoStaleHalt
 PASS ChildTurnEnds-followup.NoWaitedNotice
 PASS ChildTurnEnds-followup.NoEarlyReport
+PASS ChildTurnEnds-followup.NoPartialNotice
 PASS ChildTurnEnds-grace.TypeOK
 PASS ChildTurnEnds-grace.NoticeOnce
 PASS ChildTurnEnds-grace.NoCutNotice
 FAIL ChildTurnEnds-grace.NoStaleHalt    # broken variant: the code before finding 4 (WAIT_GRACE covered a turn no wait returned)
 PASS ChildTurnEnds-grace.NoWaitedNotice
+PASS ChildTurnEnds-grace.NoPartialNotice
+PASS ChildTurnEnds-now.TypeOK
+PASS ChildTurnEnds-now.NoticeOnce
+PASS ChildTurnEnds-now.NoCutNotice
+PASS ChildTurnEnds-now.NoStaleHalt
+PASS ChildTurnEnds-now.NoWaitedNotice
+PASS ChildTurnEnds-now.NoPartialNotice
+PASS ChildTurnEnds-nowfollowup.TypeOK
+PASS ChildTurnEnds-nowfollowup.NoticeOnce
+PASS ChildTurnEnds-nowfollowup.NoCutNotice
+PASS ChildTurnEnds-nowfollowup.NoStaleHalt
+PASS ChildTurnEnds-nowfollowup.NoWaitedNotice
+PASS ChildTurnEnds-nowfollowup.NoEarlyReport
+PASS ChildTurnEnds-nowfollowup.NoPartialNotice
 PASS ChildTurnEnds-old.TypeOK
 PASS ChildTurnEnds-old.NoticeOnce
 FAIL ChildTurnEnds-old.NoCutNotice      # broken variant: the code before the fixes (finding 5)
 FAIL ChildTurnEnds-old.NoStaleHalt      # broken variant: findings 1-3
 PASS ChildTurnEnds-old.NoWaitedNotice
+PASS ChildTurnEnds-old.NoPartialNotice
 PASS ChildTurnEnds-unheld.TypeOK
 PASS ChildTurnEnds-unheld.NoticeOnce
 PASS ChildTurnEnds-unheld.NoCutNotice
 PASS ChildTurnEnds-unheld.NoStaleHalt
 PASS ChildTurnEnds-unheld.NoWaitedNotice
 FAIL ChildTurnEnds-unheld.NoEarlyReport # broken variant: the code before finding 15 (a ship child's first turn end was told before its describe turn ran)
+PASS ChildTurnEnds-unheld.NoPartialNotice
+PASS ChildTurnEnds-unjoined.TypeOK
+PASS ChildTurnEnds-unjoined.NoticeOnce
+PASS ChildTurnEnds-unjoined.NoCutNotice
+PASS ChildTurnEnds-unjoined.NoStaleHalt
+PASS ChildTurnEnds-unjoined.NoWaitedNotice
+FAIL ChildTurnEnds-unjoined.NoPartialNotice # broken variant: the code before finding 18 (a turn a send now cut was told as finished)
 PASS ChildTurnEnds-unseen.TypeOK
 PASS ChildTurnEnds-unseen.NoticeOnce
 PASS ChildTurnEnds-unseen.NoCutNotice
 FAIL ChildTurnEnds-unseen.NoStaleHalt   # broken variant: the code before finding 16 (a turn the child's own background task started was never told)
 PASS ChildTurnEnds-unseen.NoWaitedNotice
+PASS ChildTurnEnds-unseen.NoPartialNotice
 PASS ChildTurnEnds-unsent.TypeOK
 PASS ChildTurnEnds-unsent.NoticeOnce
 PASS ChildTurnEnds-unsent.NoCutNotice
 FAIL ChildTurnEnds-unsent.NoStaleHalt   # broken variant: the code before finding 17 (a failed send found its own claim, so its notice was dropped)
 PASS ChildTurnEnds-unsent.NoWaitedNotice
+PASS ChildTurnEnds-unsent.NoPartialNotice
 PASS ChildTurnEnds-waits.TypeOK
 PASS ChildTurnEnds-waits.NoticeOnce
 PASS ChildTurnEnds-waits.NoCutNotice
 PASS ChildTurnEnds-waits.NoStaleHalt
 PASS ChildTurnEnds-waits.NoWaitedNotice
+PASS ChildTurnEnds-waits.NoPartialNotice
 PASS ChildRelays.TypeOK
 PASS ChildRelays.RelayClosesWithAsk
 PASS ChildRelays.NoEarlyWithdraw

@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
-use crate::agent::declined_message;
+use crate::agent::{Pace, declined_message};
 use crate::claude::driver::PermissionMode;
 use crate::claude::events::SessionEvent;
 use crate::store::session_event_codec::questions_from_value;
@@ -146,6 +146,8 @@ pub struct Steer {
     pub text: String,
     pub echo: SessionEvent,
     sent: bool,
+    person: bool,
+    now: bool,
 }
 
 #[derive(Default)]
@@ -180,7 +182,6 @@ pub struct Translator {
     last_user_turn: Option<String>,
     steering: Vec<Steer>,
     open_tools: HashSet<String>,
-    pub restarts: bool,
     joining: usize,
     // codex reports one failure as both `error` and a failed `turn/completed`.
     error_reported: bool,
@@ -221,13 +222,23 @@ impl Translator {
         self.user_turns.saturating_sub(self.steered.len())
     }
 
-    pub fn hold(&mut self, client: String, text: String, echo: SessionEvent) {
+    pub(crate) fn hold(&mut self, client: String, text: String, echo: SessionEvent, pace: Pace) {
         self.steering.push(Steer {
             client,
             text,
             echo,
             sent: false,
+            person: pace.is_person(),
+            now: pace == Pace::Now,
         });
+    }
+
+    pub fn restarts(&self) -> bool {
+        self.steering.iter().any(|s| s.now)
+    }
+
+    pub fn mark_waiting(&mut self, now: bool) {
+        self.steering.iter_mut().for_each(|s| s.now = now);
     }
 
     pub fn take_steer(&mut self, client_id: &str) -> Option<SessionEvent> {
@@ -264,8 +275,8 @@ impl Translator {
         }
     }
 
-    pub fn holds_any(&self) -> bool {
-        self.steering.iter().any(|s| !s.sent)
+    pub fn holds_a_persons(&self) -> bool {
+        self.steering.iter().any(|s| s.person && !s.sent)
     }
 
     pub fn in_turn(&self) -> bool {
@@ -286,7 +297,7 @@ impl Translator {
         let turn = self
             .active_turn
             .clone()
-            .filter(|_| !self.restarts && (step_ended || !self.open_tools.is_empty()))?;
+            .filter(|_| !self.restarts() && (step_ended || !self.open_tools.is_empty()))?;
         let due: Vec<Steer> = self
             .steering
             .iter_mut()
@@ -300,7 +311,7 @@ impl Translator {
     }
 
     pub fn take_restart(&mut self) -> Option<Vec<Steer>> {
-        let cut = std::mem::take(&mut self.restarts);
+        let cut = self.restarts();
         let unread = std::mem::take(&mut self.steering);
         self.joining = unread.len().saturating_sub(1);
         (cut && !unread.is_empty()).then_some(unread)
@@ -327,7 +338,7 @@ impl Translator {
         }
         if !self.turn_starting() && self.running_turn().is_none() {
             self.deferred_interrupt = None;
-            self.restarts = false;
+            self.mark_waiting(false);
         }
     }
 
@@ -499,13 +510,12 @@ impl Translator {
                 self.requested_turn = None;
                 self.unnamed_turn_started = false;
                 self.open_tools.clear();
-                self.restarts &= !self.steering.is_empty();
                 let raw_status = p
                     .get("turn")
                     .and_then(|t| t.get("status"))
                     .and_then(Value::as_str);
                 let status = raw_status.unwrap_or("completed");
-                let mut out = match self.restarts {
+                let mut out = match self.restarts() {
                     true => Vec::new(),
                     false => self.decline_steers(),
                 };

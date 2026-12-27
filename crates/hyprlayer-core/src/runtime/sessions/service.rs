@@ -43,7 +43,7 @@ use sha2::{Digest, Sha256};
 
 use super::SessionAttachment;
 use super::followup::{self, Followup, FollowupTurn};
-use super::forwarder::Halt;
+use super::forwarder::{Answers, Halt};
 use super::goal_loop::is_idle;
 use super::recap;
 use super::registry::LeadLaunch;
@@ -268,6 +268,13 @@ pub struct SendContext {
     pub now: bool,
 }
 
+impl SendContext {
+    pub(crate) fn answers(&self) -> Option<Answers> {
+        let now = self.now;
+        self.base_rev.map(|rev| Answers { rev, now })
+    }
+}
+
 /// A turn the app sends on its own: a stage follow-up or a goal iteration.
 pub(crate) struct AppTurn<'a> {
     pub text: &'a str,
@@ -431,6 +438,12 @@ impl SessionService<'_> {
         let prompt = pipeline::append_docs(text.to_string(), attached_docs);
         let driver = self.live_on_current_settings(session_id, &guard).await?;
 
+        // WHY: a desktop whose link dropped before the reply sends the message again.
+        if let Some(id) = client_message_id
+            && self.runtime.session_actors.took_in(session_id, id).await
+        {
+            return Ok(());
+        }
         let nonce = self
             .reserve_turn(session_id, client_message_id, &ctx, false)
             .await?;
@@ -487,7 +500,7 @@ impl SessionService<'_> {
         let sent = if ctx.now {
             self.runtime
                 .session_actors
-                .note_cut(session_id, CutBy::User)
+                .note_cut(session_id, CutBy::SendNow)
                 .await;
             driver.send_now(message)
         } else if by_agent {
@@ -655,7 +668,7 @@ impl SessionService<'_> {
             .reserve_user_turn(
                 session_id,
                 nonce.clone(),
-                ctx.base_rev,
+                ctx.answers(),
                 ctx.author.clone(),
                 replay,
             )
@@ -696,7 +709,7 @@ impl SessionService<'_> {
         let driver = self.require_live(session_id).await?;
         self.runtime
             .session_actors
-            .note_cut(session_id, CutBy::User)
+            .note_cut(session_id, CutBy::SendNow)
             .await;
         driver.send_waiting_now()
     }
@@ -1121,6 +1134,11 @@ impl SessionService<'_> {
         .await?;
         for a in active.iter_mut() {
             a.glance = actors.glance(&a.session.id);
+            // WHY: the log ends at a cut turn's end until the message it was cut for opens the next.
+            a.session.working |= a
+                .glance
+                .as_ref()
+                .is_some_and(|glance| glance.turn_started_at.is_some());
         }
         for a in active.iter_mut().filter(|a| !a.session.working) {
             a.background_pending = self.background_pending(&a.session.id).await?;
@@ -1903,7 +1921,9 @@ impl SessionService<'_> {
         else {
             return Ok(());
         };
-        let turn = followup::await_followup(&session_id, driver.as_ref(), &mut rx, followup).await;
+        let actors = &self.runtime.session_actors;
+        let turn =
+            followup::await_followup(&session_id, driver.as_ref(), actors, &mut rx, followup).await;
         self.continue_first_turn(&session_id, turn, author).await;
         Ok(())
     }
@@ -1952,9 +1972,11 @@ impl SessionService<'_> {
             return Ok(());
         };
         let runtime = self.runtime.handle.clone();
+        let actors = self.runtime.session_actors.clone();
         tokio::spawn(async move {
             let turn =
-                followup::await_followup(&session.id, driver.as_ref(), &mut rx, followup).await;
+                followup::await_followup(&session.id, driver.as_ref(), &actors, &mut rx, followup)
+                    .await;
             if let Some(runtime) = runtime.upgrade() {
                 runtime
                     .sessions()

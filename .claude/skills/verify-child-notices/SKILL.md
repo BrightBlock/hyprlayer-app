@@ -49,6 +49,9 @@ The configs:
 | `ChildTurnEnds.cfg` | The code, without waits (`MaxWaits = 0`). Every rule passes. |
 | `ChildTurnEnds-waits.cfg` | The code with a wait. Every rule passes. |
 | `ChildTurnEnds-followup.cfg` | The waits config with a first-turn follow-up (`Followup = TRUE`). Every rule passes. |
+| `ChildTurnEnds-now.cfg` | The waits config with a message the person sends the child now. Every rule passes. |
+| `ChildTurnEnds-nowfollowup.cfg` | The followup config with one, without the lag and the failed send. Every rule passes. |
+| `ChildTurnEnds-unjoined.cfg` | The main config with one and `OldNow = TRUE`, the code before finding 18 was fixed. A broken variant: `NoPartialNotice` fails. |
 | `ChildTurnEnds-unheld.cfg` | The same with `OldFollowup = TRUE`, the code before finding 15 was fixed. A broken variant: `NoEarlyReport` fails. |
 | `ChildTurnEnds-unseen.cfg` | The main config with `OldSelf = TRUE`, the code before finding 16 was fixed. A broken variant: `NoStaleHalt` fails. |
 | `ChildTurnEnds-unsent.cfg` | The waits config with `OldClaim = TRUE`, the code before finding 17 was fixed. A broken variant: `NoStaleHalt` fails. |
@@ -70,6 +73,7 @@ The configs:
 | `ChildTurnEnds.NoCutNotice` | The spawner never reads "finished its turn" for a turn its own interrupt or kill cut short. | A notice that reads like a normal finish, for a turn the spawner stopped. |
 | `ChildTurnEnds.NoStaleHalt` | Once everything settles, every turn end the spawner did not set out to cut has reached it exactly once. The exceptions: a wait that returned the child idle handed it over, a lag lost its event (`resync` lets those go by design), or a restart cut it. | The spawner (often the Lead) never learns the child finished and waits on it forever. |
 | `ChildTurnEnds.NoWaitedNotice` | A turn end a wait returned to the spawner is never noticed to it again, however late its queued notice comes due. | The spawner (often the Lead) reads a report it already acted on, at its own turn end, sometimes for a child it has since killed. |
+| `ChildTurnEnds.NoPartialNotice` | A turn a send now cut is never noticed to the spawner while the next turn carries its work on. | You correct a running child, and its Lead reads half its work as its report. |
 | `ChildTurnEnds.NoEarlyReport` | A first turn the server's follow-up continued is never noticed to the spawner, and no wait returns the child idle before the follow-up's turn ends. | A ship child reports its placeholder PR body as done, and the Lead acts on it before `/describe_pr` has run. |
 | `ChildRelays.RelayClosesWithAsk` | Once everything settles, a question the spawner relayed to the user is open only while the child still asks. | The user is asked to answer for an ask that no longer exists, and the spawner's turn waits on them. |
 | `ChildRelays.NoEarlyWithdraw` | A relay question is never withdrawn as "answered" or "exited" while its ask is still open. | The user's question disappears with a false reason, and the child's ask is left unanswered. |
@@ -348,6 +352,15 @@ live run (`NoWaitedNotice` was added for it). All are fixed in the code. Finding
     the line. A terminal spawner still claims first: nothing is kept for one,
     and a paste refused at its Enter leaves the text in the agent's input.
     `agent_child_notices` shows the lost notice on the code before the fix.
+18. **A turn cut by a send now was told as finished.** The person sends a
+    running child a message now: the harness stops the turn and answers in the
+    next. The first turn's end was told with its partial reply, a wait returned
+    the child idle, and a ship child's `/describe_pr` was dropped. Fixed: the
+    actor keeps the turn open (`ActorState.cut_short`) until the message opens the
+    next one, a cut in between marks that one (`CutShort.on_cut`), and
+    `await_followup` waits for the turn that ends the work. A message that opens
+    no turn within `RESERVATION_TTL` makes the cut turn the end after all, for the
+    follow-up too. `agent_child_notices` shows the early notice on the code before.
 
 ## Does a change touch the verified code?
 
@@ -390,6 +403,7 @@ spawner (`session_spawner`'s `hearer`, through leads.rs `lead_heir`).
 |---|---|
 | `StartTurn`, `HaltSend` (`Open`) | forwarder.rs `open_turn` :1313 (`turn_since`), then `announce_revision` :1403 (`working: true`, `closed_turn: None`) |
 | `EndTurn`, `IdleCommit` | `handle_event_inner` reads `closed_turn` (`turn_started_at`, :1138) before `close_turn` :1347, then the persist and `announce_revision` (`working: false`). An idle commit (lapsed reservations, `release_reservation`) carries `closed_turn: None`. The actor answers `rev_state` only between events, so this is one step to `is_idle` |
+| `SendNow`, `CutShort`, `GapExpires` | `SessionService::send` (`now`) and `send_queued_now` note `CutBy::SendNow`; the interrupted `TurnDone` it stamps sets `cut_short` in `handle_event_inner` and closes nothing; `open_turn` takes it, `close_turn` on an exit does too, and `expire_cut_short` closes it after `RESERVATION_TTL` |
 | `SelfStart`, `SelfOpen`, `SelfEmpty` | forwarder.rs `author_for`: an `Init` outside a turn sets `unopened`; the first row `opens_turn` accepts runs `open_unprompted_turn`, which marks the turn when a cut waited; `close_turn` drops `unopened` when no such row came. `SelfEnd` is `OldSelf` only |
 | `HaltBegin` | `AgentControlService::cut`, notices.rs:1344: `halting` :1328 (is the caller the spawner, as `session_spawner` resolves it through `hearer`? forget its relays). Callers: dispatch.rs:1868 (`interrupt_session`), :1893 (`kill_session`), spawn.rs:501 (`send_message` with interrupt, after its own `is_idle`; an idle child gets only `halting`, :510) |
 | `HaltStamp` | `Old` only: the former `halting` stamped `now_ms()` after `is_idle` |
@@ -451,7 +465,7 @@ beside the worker and is still one step in the model; it goes through the same
 - `ChildTurnEnds`: 3 turns, 1 cut (kill, interrupt or interrupting message, by
   the spawner or the Lead), 1 turn the child starts itself (none in the broken
   variants but `-unseen`), 1 wait (`-waits`, `-unsent`, `-grace`, `-expiry`; none in the main
-  config), 1 failed send (the main config, `-waits`, `-followup` and `-unsent`), 1 idle commit, 1 lag (dropping any prefix of the queue), 1 restart.
+  config), 1 send now (`-now`, `-nowfollowup`, `-unjoined`), 1 failed send (the main config, `-waits`, `-followup` and `-unsent`), 1 idle commit, 1 lag (dropping any prefix of the queue), 1 restart.
   `ChildRelays`: 2 asks, 1 halt, 1 tab close, 1 lag, 1 restart.
 - The spawner is modeled as obeying what it is told. It relays an ask only
   after reading its notice, never one it learned ended, never one for a
@@ -521,6 +535,7 @@ action, re-run, and say what you changed.
    - `ChildTurnEnds.NoStaleHalt` on `-waits`: `t \in pending` alone in
      `SendStart` (notices in any order, so one newest mark drops an older
      queued one).
+   - `ChildTurnEnds.NoPartialNotice`: `-unjoined` as it stands.
    - `ChildTurnEnds.NoWaitedNotice` on `-waits`: drop `pending = {}` from
      `Prune` (the record goes while a notice is still queued), or `IF FALSE` in
      place of `IF Awaited(sending)` in `SendFail` (a failed send's notice is kept

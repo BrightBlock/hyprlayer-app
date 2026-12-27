@@ -356,10 +356,15 @@ fn gpui_antigravity() {
             && d["session"]["streaming"] == json!(false)
             && !painted(d, "composer:stop")
             && d["session"]["queued"].as_array().is_some_and(Vec::is_empty)
-            && d["session"]["rows"]
+            && d["session"]["kinds"]
                 .as_array()
-                .is_some_and(|rows| rows.iter().any(|r| r["kind"] == "interrupted"))
+                .is_some_and(|kinds| kinds.contains(&json!("interrupted")))
     });
+    let own_stop_quiet = !d_stopped["session"]["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|r| r["kind"] == "interrupted");
     let returned_to_composer = d_stopped["session"]["returned"]
         .as_array()
         .is_some_and(|rows| rows.iter().any(|r| r["text"] == json!("queued behind ask")))
@@ -420,6 +425,7 @@ fn gpui_antigravity() {
             && steer_queued
             && stop_clicked
             && stop_settled
+            && own_stop_quiet
             && stop_ask_withdrawn
             && stop_cancelled_turn
             && stop_queued_declined

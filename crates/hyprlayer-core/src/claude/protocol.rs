@@ -70,7 +70,11 @@ pub enum ParsedLine {
         status: String,
     },
     TaskStarted {
+        task_id: String,
         tool_use_id: String,
+    },
+    TaskMoved {
+        task_id: String,
     },
     CommandLifecycle {
         command_uuid: String,
@@ -157,11 +161,21 @@ pub fn parse_line(line: &str) -> ParsedLine {
                     },
                 },
                 "task_started" => match str_field(&v, "tool_use_id") {
-                    Some(tool_use_id) => ParsedLine::TaskStarted { tool_use_id },
+                    Some(tool_use_id) => ParsedLine::TaskStarted {
+                        task_id: str_field(&v, "task_id").unwrap_or_default(),
+                        tool_use_id,
+                    },
                     None => ParsedLine::System {
                         subtype: "task_started".into(),
                     },
                 },
+                "task_updated"
+                    if v.pointer("/patch/is_backgrounded") == Some(&Value::Bool(true)) =>
+                {
+                    ParsedLine::TaskMoved {
+                        task_id: str_field(&v, "task_id").unwrap_or_default(),
+                    }
+                }
                 "status" if v.get("status").and_then(Value::as_str) == Some("compacting") => {
                     ParsedLine::Compacting { active: true }
                 }

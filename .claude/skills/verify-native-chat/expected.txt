@@ -11,6 +11,7 @@ PASS SessionTurns.ResolvedOnce
 PASS SessionTurns.InterruptSafe
 PASS SessionTurns.InterruptHonored
 PASS SessionTurns.NowAnswered
+PASS SessionTurns.OneUnread
 PASS SessionTurns-now.TypeOK
 PASS SessionTurns-now.NoLostUserMessage
 PASS SessionTurns-now.NoLostAgentMessage
@@ -24,6 +25,7 @@ PASS SessionTurns-now.ResolvedOnce
 PASS SessionTurns-now.InterruptSafe
 PASS SessionTurns-now.InterruptHonored
 PASS SessionTurns-now.NowAnswered
+PASS SessionTurns-now.OneUnread
 PASS SessionTurns-nowagent.TypeOK
 PASS SessionTurns-nowagent.NoLostUserMessage
 PASS SessionTurns-nowagent.NoLostAgentMessage
@@ -37,6 +39,7 @@ PASS SessionTurns-nowagent.ResolvedOnce
 PASS SessionTurns-nowagent.InterruptSafe
 PASS SessionTurns-nowagent.InterruptHonored
 PASS SessionTurns-nowagent.NowAnswered
+PASS SessionTurns-nowagent.OneUnread
 PASS CodexTurns.TypeOK
 PASS CodexTurns.NoLostUserMessage
 PASS CodexTurns.NoLostAgentMessage
@@ -48,6 +51,7 @@ PASS CodexTurns.AskVisible
 PASS CodexTurns.InterruptSafe
 PASS CodexTurns.InterruptHonored
 PASS CodexTurns.NowAnswered
+PASS CodexTurns.RestartWanted
 PASS CodexTurns-agentcompact.TypeOK
 PASS CodexTurns-agentcompact.NoLostUserMessage
 PASS CodexTurns-agentcompact.NoLostAgentMessage
@@ -59,6 +63,7 @@ PASS CodexTurns-agentcompact.AskVisible
 PASS CodexTurns-agentcompact.InterruptSafe
 PASS CodexTurns-agentcompact.InterruptHonored
 PASS CodexTurns-agentcompact.NowAnswered
+PASS CodexTurns-agentcompact.RestartWanted
 PASS CodexTurns-compact.TypeOK
 PASS CodexTurns-compact.NoLostUserMessage
 PASS CodexTurns-compact.NoLostAgentMessage
@@ -70,6 +75,7 @@ PASS CodexTurns-compact.AskVisible
 PASS CodexTurns-compact.InterruptSafe
 PASS CodexTurns-compact.InterruptHonored
 PASS CodexTurns-compact.NowAnswered
+PASS CodexTurns-compact.RestartWanted
 PASS CodexTurns-now.TypeOK
 PASS CodexTurns-now.NoLostUserMessage
 PASS CodexTurns-now.NoLostAgentMessage
@@ -81,6 +87,7 @@ PASS CodexTurns-now.AskVisible
 PASS CodexTurns-now.InterruptSafe
 PASS CodexTurns-now.InterruptHonored
 PASS CodexTurns-now.NowAnswered
+PASS CodexTurns-now.RestartWanted
 PASS CodexTurns-nowagent.TypeOK
 PASS CodexTurns-nowagent.NoLostUserMessage
 PASS CodexTurns-nowagent.NoLostAgentMessage
@@ -92,6 +99,7 @@ PASS CodexTurns-nowagent.AskVisible
 PASS CodexTurns-nowagent.InterruptSafe
 PASS CodexTurns-nowagent.InterruptHonored
 PASS CodexTurns-nowagent.NowAnswered
+PASS CodexTurns-nowagent.RestartWanted
 PASS OpenCodeTurns.TypeOK
 PASS OpenCodeTurns.NoLostUserMessage
 PASS OpenCodeTurns.NoLostAgentMessage

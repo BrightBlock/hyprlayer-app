@@ -119,6 +119,14 @@ fn app_server(args: &[String]) {
         let params = &request["params"];
         held = match (method, held.take()) {
             ("turn/start", _) => Turn(turns).start(params),
+            ("turn/steer", Some((turn, Held::Slow))) => Some((turn, Held::Slow)),
+            ("turn/interrupt", Some((turn, Held::Slow))) => {
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    turn.interrupted(Held::Slow);
+                });
+                None
+            }
             ("turn/steer", Some((turn, held))) => {
                 turn.steered(params, held);
                 None
@@ -137,6 +145,7 @@ enum Held {
     Command,
     Approval,
     Text,
+    Slow,
 }
 
 #[derive(Clone, Copy)]
@@ -148,6 +157,7 @@ impl Turn {
         self.read(params);
         let input = params["input"].to_string();
         let held = [
+            ("E2E_SLOW", Held::Slow),
             ("E2E_LONG", Held::Command),
             ("E2E_ASKS", Held::Approval),
             ("E2E_WRITES", Held::Text),

@@ -15,7 +15,7 @@ use super::protocol::{
     question_reply,
 };
 use crate::agent::{
-    AskReply, AskTaken, KillFlag, Message, UsageSoFar, declined_message, rewind_unsupported,
+    AskReply, AskTaken, KillFlag, Message, Pace, UsageSoFar, declined_message, rewind_unsupported,
 };
 use crate::claude::events::{ExitOutcome, SessionEvent};
 use crate::error::{CoreError, Result};
@@ -419,7 +419,7 @@ impl CodexDriver {
         prompt_name: Option<&str>,
         client_message_id: Option<&str>,
     ) -> Result<()> {
-        self.send(text, stage, prompt_name, client_message_id, false)
+        self.send(text, stage, prompt_name, client_message_id, Pace::Queued)
     }
 
     fn send(
@@ -428,8 +428,9 @@ impl CodexDriver {
         stage: Option<&str>,
         prompt_name: Option<&str>,
         client_message_id: Option<&str>,
-        now: bool,
+        pace: Pace,
     ) -> Result<()> {
+        let now = pace == Pace::Now;
         let echo = SessionEvent::UserMessage {
             text: text.to_string(),
             stage: stage.map(str::to_string),
@@ -447,7 +448,7 @@ impl CodexDriver {
         if let Some((call, args)) = command {
             // Codex's TUI runs these only between turns: the sender resends it after this one.
             if let (true, Some(declined)) = (in_turn, declined_message(&echo)) {
-                let stop = now.then(|| self.link.cut(&mut state, true)).flatten();
+                let stop = now.then(|| self.link.cut_for_waiting(&mut state)).flatten();
                 drop(state);
                 let _ = self.link.events.send(declined);
                 stop.into_iter().for_each(|stop| self.link.write(stop));
@@ -470,8 +471,8 @@ impl CodexDriver {
             if self.stdin_tx.is_closed() {
                 return Err(stdin_closed());
             }
-            state.hold(client.to_string(), text.to_string(), echo);
-            let stop = now.then(|| self.link.cut(&mut state, true)).flatten();
+            state.hold(client.to_string(), text.to_string(), echo, pace);
+            let stop = now.then(|| self.link.cut(&mut state)).flatten();
             let released = state.release(false);
             drop(state);
             stop.into_iter().for_each(|stop| self.link.write(stop));
@@ -484,24 +485,24 @@ impl CodexDriver {
     }
 
     pub fn send_next_step(&self, message: Message<'_>) -> Result<()> {
-        self.send_message(message, false)
+        self.send_message(message, Pace::NextStep)
     }
 
     pub fn send_now(&self, message: Message<'_>) -> Result<()> {
-        self.send_message(message, true)
+        self.send_message(message, Pace::Now)
     }
 
-    fn send_message(&self, message: Message<'_>, now: bool) -> Result<()> {
+    fn send_message(&self, message: Message<'_>, pace: Pace) -> Result<()> {
         let minted = uuid::Uuid::new_v4().to_string();
         let client = message.client_message_id.unwrap_or(&minted);
-        self.send(message.text, None, message.prompt_name, Some(client), now)
+        self.send(message.text, None, message.prompt_name, Some(client), pace)
     }
 
     pub fn send_waiting_now(&self) -> Result<()> {
         let stop = {
             let mut state = self.link.state();
-            (state.in_turn() && state.holds_any())
-                .then(|| self.link.cut(&mut state, true))
+            (state.in_turn() && state.holds_a_persons())
+                .then(|| self.link.cut_for_waiting(&mut state))
                 .flatten()
         };
         stop.map_or(Ok(()), |stop| self.write(stop))
@@ -628,7 +629,11 @@ impl CodexDriver {
     }
 
     pub fn interrupt(&self) -> Result<()> {
-        let stop = self.link.cut(&mut self.link.state(), false);
+        let stop = {
+            let mut state = self.link.state();
+            state.mark_waiting(false);
+            self.link.cut(&mut state)
+        };
         stop.map_or(Ok(()), |stop| self.write(stop))
     }
 
@@ -775,8 +780,12 @@ impl Link {
         self.rpc_seq.fetch_add(1, Ordering::SeqCst)
     }
 
-    fn cut(&self, state: &mut Translator, restarts: bool) -> Option<Value> {
-        state.restarts |= restarts;
+    fn cut_for_waiting(&self, state: &mut Translator) -> Option<Value> {
+        state.mark_waiting(true);
+        self.cut(state)
+    }
+
+    fn cut(&self, state: &mut Translator) -> Option<Value> {
         let id = self.next_rpc_id();
         if state.active_turn.is_none() && state.turn_starting() {
             state.deferred_interrupt = Some(id);

@@ -89,6 +89,22 @@
       "guards": [
         {
           "evidence": {
+            "carriesTheReply": true,
+            "messageTaken": true,
+            "noNoticeWhileItWorks": true,
+            "partialReply": true,
+            "toldOnce": true
+          },
+          "guard": "no notice carries the cut turn's partial reply, and the answer's end sends the only one",
+          "ok": true
+        }
+      ],
+      "step": "a child cut by a send now reports once, when the message is answered"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "ask": true,
             "showsThePrompt": true
           },

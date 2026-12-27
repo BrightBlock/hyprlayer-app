@@ -105,7 +105,7 @@ pub(crate) struct Translator {
     shown: HashSet<String>,
     open: Option<OpenText>,
     logged_so_far: HashMap<String, String>,
-    /// A background subagent's session, and the call that launched it.
+    // WHY: a background subagent goes by its session, a background command by its shell.
     tasks: HashMap<String, String>,
     pub cost_total: f64,
     pub context_tokens: Option<u32>,
@@ -431,12 +431,28 @@ impl Translator {
         if id.is_empty() || question || !self.shown.insert(format!("o:{id}")) {
             return Vec::new();
         }
-        vec![SessionEvent::ToolResult {
+        let shell = self
+            .tool_names
+            .get(id)
+            .filter(|name| *name == "shell")
+            .and_then(|_| background_shell(&content));
+        if let Some(shell) = &shell {
+            self.tasks.insert(shell.clone(), id.to_string());
+        }
+        let moved = shell.map(|task_id| SessionEvent::BackgroundTaskUpdate {
+            task_id,
+            tool_use_id: Some(id.to_string()),
+            status: "running".into(),
+        });
+        [SessionEvent::ToolResult {
             tool_use_id: id.to_string(),
             content,
             is_error,
             parent_id: None,
         }]
+        .into_iter()
+        .chain(moved)
+        .collect()
     }
 
     fn note_task(&mut self, call: &str, metadata: Option<&Value>) {
@@ -464,8 +480,8 @@ impl Translator {
         }]
     }
 
-    /// A subagent's round ended: OpenCode reports it to the parent's inbox as
-    /// `<background-result kind="subagent" sessionID="…" state="…">`.
+    // WHY: OpenCode reports the end of background work to the inbox, as
+    // `<background-result kind="subagent" sessionID="…" state="…">` or `kind="shell" id="…"`.
     fn background_result(&mut self, item: Option<&Value>) -> Vec<SessionEvent> {
         let Some(item) =
             item.filter(|i| i.get("type").and_then(Value::as_str) == Some("synthetic"))
@@ -482,7 +498,8 @@ impl Translator {
         else {
             return Vec::new();
         };
-        let Some(child) = attribute(head, "sessionID") else {
+        let agent = attribute(head, "sessionID");
+        let Some(child) = agent.or_else(|| attribute(head, "id")) else {
             return Vec::new();
         };
         let status = attribute(head, "state").unwrap_or("completed");
@@ -494,7 +511,7 @@ impl Translator {
                     .trim_end_matches("</background-result>")
                     .trim()
             })
-            .filter(|body| !body.is_empty() && launch.is_some())
+            .filter(|body| !body.is_empty() && launch.is_some() && agent.is_some())
             .map(|body| SessionEvent::AssistantText {
                 text: body.to_string(),
                 parent_id: launch.clone(),
@@ -510,6 +527,11 @@ impl Translator {
             }])
             .collect()
     }
+}
+
+fn background_shell(result: &str) -> Option<String> {
+    let rest = result.strip_prefix("Command moved to the background (shell ID: ")?;
+    rest.split(')').next().map(str::to_string)
 }
 
 fn assistant_text(text: String) -> Vec<SessionEvent> {

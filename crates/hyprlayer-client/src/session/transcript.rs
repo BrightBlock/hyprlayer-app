@@ -252,6 +252,8 @@ pub struct SessionView {
     pub queued_questions: Vec<PendingQuestion>,
     #[serde(skip)]
     pub call_times: HashMap<String, CallTimes>,
+    #[serde(skip)]
+    pub declined: HashSet<String>,
     /// Undecided permission cards currently in `items`.
     #[serde(skip)]
     open_permissions: usize,
@@ -285,6 +287,7 @@ impl SessionView {
             pending_question: None,
             queued_questions: Vec::new(),
             call_times: HashMap::new(),
+            declined: HashSet::new(),
             open_permissions: 0,
             open_assistant_idx: None,
         }
@@ -1060,6 +1063,9 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
             command_uuid,
             state,
         } => {
+            if state == "cancelled" {
+                view.declined.insert(command_uuid.clone());
+            }
             if state != "started" {
                 return false;
             }

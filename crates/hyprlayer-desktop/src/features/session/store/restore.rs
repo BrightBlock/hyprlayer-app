@@ -14,7 +14,9 @@ use hyprlayer_server::streams::SessionFrame;
 
 use super::super::sync::{SyncInput, TurnAuthor, turn_openers};
 use super::controls::settle_owed;
-use super::delivery::{abandon_resumed, flush_queued_message, hand_over, resolve, settle_folded};
+use super::delivery::{
+    abandon_resumed, flush_queued_message, hand_over, resolve, settle_folded, settle_unconfirmed,
+};
 use super::dispatch::receive;
 use super::sync::{finish_reload, sync_input};
 use super::{
@@ -292,6 +294,7 @@ pub fn attached(
         stamp(entry, ctx.now);
         return effects;
     }
+    effects.extend(settle_unconfirmed(entry, ctx));
     let delivering = entry.deferred.iter().any(|d| d.until == Until::Resumed);
     // A quiet claude resume emits no init event.
     if !is_terminal(entry.view.state) && !entry.view.streaming {

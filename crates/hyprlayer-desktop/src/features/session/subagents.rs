@@ -136,10 +136,8 @@ fn running(items: &[TranscriptItem], busy: bool, questions: &[&str], naming: Nam
             else {
                 return None;
             };
-            let alive = match background::is_spawn(name, input) {
-                true => open.iter().any(|t| &t.tool_use_id == tool_use_id),
-                false => busy && result.is_none(),
-            };
+            let alive = open.iter().any(|t| &t.tool_use_id == tool_use_id)
+                || (!background::is_spawn(name, input) && busy && result.is_none());
             (matches!(name.as_str(), "Agent" | "Task") && alive)
                 .then(|| run(current, tool_use_id, input, questions, naming))
         })

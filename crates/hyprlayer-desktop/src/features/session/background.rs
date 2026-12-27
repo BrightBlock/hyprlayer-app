@@ -79,14 +79,69 @@ pub fn is_spawn(name: &str, input: &str) -> bool {
     }
 }
 
+fn opened(tool_use_id: &str, name: &str, input: &str) -> Task {
+    let obj = parse_input(input);
+    let (desc, command) = (
+        field_in(obj.as_ref(), &["description"]),
+        field_in(obj.as_ref(), &["command"]),
+    );
+    let agent = if matches!(name, "Agent" | "Task") {
+        field_in(obj.as_ref(), &["subagent_type"])
+    } else {
+        String::new()
+    };
+    let label = match (agent.is_empty(), desc.is_empty()) {
+        (false, false) => format!("{agent}: {desc}"),
+        (false, true) => agent,
+        (true, false) => desc,
+        (true, true) => first_line(&command),
+    };
+    Task {
+        task_id: None,
+        tool_use_id: tool_use_id.to_string(),
+        kind: match name {
+            "Workflow" => Kind::Workflow,
+            "Agent" | "Task" => Kind::Agent,
+            _ => Kind::Shell,
+        },
+        label,
+        command,
+        status: TaskStatus::Running,
+    }
+}
+
+fn moved(before: &[TranscriptItem], task_id: &str, id: &str) -> Option<Task> {
+    before.iter().rev().find_map(|item| match &item.kind {
+        ItemKind::Tool {
+            tool_use_id,
+            name,
+            input,
+            ..
+        } if tool_use_id == id => Some(Task {
+            task_id: Some(task_id.to_string()),
+            ..opened(id, name, input)
+        }),
+        _ => None,
+    })
+}
+
 /// `backgroundTasksFromItems`, in spawn order.
 pub fn tasks(items: &[TranscriptItem]) -> Vec<Task> {
     let mut open: Vec<Task> = Vec::new();
     let mut ids: HashMap<String, String> = HashMap::new();
     let close =
         |open: &mut Vec<Task>, tool_use_id: &str| open.retain(|t| t.tool_use_id != tool_use_id);
-    for item in items {
+    for (at, item) in items.iter().enumerate() {
         match &item.kind {
+            ItemKind::TaskUpdate {
+                task_id,
+                tool_use_id: Some(id),
+                status,
+            } if status == "running" => {
+                if !open.iter().any(|t| &t.tool_use_id == id) {
+                    open.extend(moved(&items[..at], task_id, id));
+                }
+            }
             ItemKind::TaskUpdate {
                 task_id,
                 tool_use_id,
@@ -115,34 +170,7 @@ pub fn tasks(items: &[TranscriptItem]) -> Vec<Task> {
                         continue;
                     }
                     if !open.iter().any(|t| &t.tool_use_id == tool_use_id) {
-                        let obj = parse_input(input);
-                        let (desc, cmd) = (
-                            field_in(obj.as_ref(), &["description"]),
-                            field_in(obj.as_ref(), &["command"]),
-                        );
-                        let kind = if matches!(name.as_str(), "Agent" | "Task") {
-                            field_in(obj.as_ref(), &["subagent_type"])
-                        } else {
-                            String::new()
-                        };
-                        let label = match (kind.is_empty(), desc.is_empty()) {
-                            (false, false) => format!("{kind}: {desc}"),
-                            (false, true) => kind,
-                            (true, false) => desc,
-                            (true, true) => first_line(&cmd),
-                        };
-                        open.push(Task {
-                            task_id: None,
-                            tool_use_id: tool_use_id.clone(),
-                            kind: match name.as_str() {
-                                "Bash" => Kind::Shell,
-                                "Workflow" => Kind::Workflow,
-                                _ => Kind::Agent,
-                            },
-                            label,
-                            command: cmd,
-                            status: TaskStatus::Running,
-                        });
+                        open.push(opened(tool_use_id, name, input));
                     }
                     if let Some(task_id) = ok.and_then(|r| spawned_task_id(&r.content))
                         && let Some(task) = open

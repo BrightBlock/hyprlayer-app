@@ -220,6 +220,13 @@
           },
           "guard": "it joins the running turn, which ends once, and the command is not killed",
           "ok": true
+        },
+        {
+          "evidence": {
+            "backgroundPending": true
+          },
+          "guard": "the command it moved aside counts as background work, so no update stops the server",
+          "ok": true
         }
       ],
       "step": "claude: Enter during a command is answered in the same turn"
@@ -236,7 +243,7 @@
             "toolKilled": false,
             "turnEnds": [
               {
-                "cutBy": "user",
+                "cutBy": "send_now",
                 "status": "interrupted"
               },
               {
@@ -263,7 +270,7 @@
             "toolKilled": true,
             "turnEnds": [
               {
-                "cutBy": "user",
+                "cutBy": "send_now",
                 "status": "interrupted"
               },
               {
@@ -290,7 +297,7 @@
             "toolKilled": false,
             "turnEnds": [
               {
-                "cutBy": "user",
+                "cutBy": "send_now",
                 "status": "interrupted"
               },
               {
@@ -301,9 +308,46 @@
           },
           "guard": "the waiting message cuts the turn and is answered once",
           "ok": true
+        },
+        {
+          "evidence": {
+            "backgroundPending": false
+          },
+          "guard": "the commands it moved aside have ended, and none counts any more",
+          "ok": true
         }
       ],
       "step": "claude: send now with an empty box sends the message already waiting"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "heard": {
+              "askClosed": false,
+              "echoes": 1,
+              "endsBeforeEcho": 1,
+              "handedBack": false,
+              "repliedAfterEcho": true,
+              "toolKilled": false,
+              "turnEnds": [
+                {
+                  "cutBy": "send_now",
+                  "status": "interrupted"
+                },
+                {
+                  "cutBy": null,
+                  "status": "completed"
+                }
+              ]
+            },
+            "refused": null
+          },
+          "guard": "it is not refused as stale, cuts the turn and is answered once",
+          "ok": true
+        }
+      ],
+      "step": "claude: send now cuts in ahead of another client's waiting message"
     },
     {
       "guards": [
@@ -337,11 +381,13 @@
               null,
               "user",
               null,
-              "user",
+              "send_now",
               null,
-              "user",
+              "send_now",
               null,
-              "user",
+              "send_now",
+              null,
+              "send_now",
               null,
               "user",
               null
@@ -394,13 +440,16 @@
               "userMessage:claude-long",
               "init",
               "toolUse",
+              "backgroundTaskUpdate",
               "toolResult",
               "userMessage:claude-enter",
               "assistantText:E2E_HEARD_ENTER",
               "turnDone",
               "userMessage:claude-long-again",
+              "backgroundTaskUpdate",
               "init",
               "toolUse",
+              "backgroundTaskUpdate",
               "toolResult",
               "assistantText:[Request interrupted by user]",
               "turnDone",
@@ -409,6 +458,7 @@
               "assistantText:E2E_HEARD_NOW",
               "turnDone",
               "userMessage:claude-asks",
+              "backgroundTaskUpdate",
               "init",
               "toolUse",
               "permissionAsk",
@@ -429,6 +479,16 @@
               "userMessage:claude-waits",
               "init",
               "assistantText:E2E_HEARD_WAITING",
+              "turnDone",
+              "userMessage:crowded",
+              "init",
+              "assistantText:E2E_WRITING",
+              "assistantText:[Request interrupted by user]",
+              "turnDone",
+              "userMessage:others-waits",
+              "userMessage:ahead-of-others",
+              "init",
+              "assistantText:E2E_HEARD_BOTH",
               "turnDone",
               "userMessage:esc-turn",
               "init",
@@ -451,6 +511,46 @@
         }
       ],
       "step": "a message the harness held when its process ended stays in the log"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "askClosed": false,
+            "echoes": 1,
+            "endsBeforeEcho": 1,
+            "handedBack": false,
+            "repliedAfterEcho": true,
+            "toolKilled": false,
+            "turnEnds": [
+              {
+                "cutBy": null,
+                "status": "completed"
+              },
+              {
+                "cutBy": null,
+                "status": "completed"
+              }
+            ]
+          },
+          "guard": "it is answered once, in the turn after the one claude booted for",
+          "ok": true
+        }
+      ],
+      "step": "a message sent while claude boots waits until claude can take it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "handedBack": true,
+            "shownAsSent": false
+          },
+          "guard": "it is handed back, and never shows as sent",
+          "ok": true
+        }
+      ],
+      "step": "a message sent while claude boots comes back if claude dies first"
     },
     {
       "guards": [],
@@ -491,7 +591,7 @@
             "toolKilled": false,
             "turnEnds": [
               {
-                "cutBy": "user",
+                "cutBy": "send_now",
                 "status": "interrupted"
               },
               {
@@ -518,7 +618,7 @@
             "toolKilled": true,
             "turnEnds": [
               {
-                "cutBy": "user",
+                "cutBy": "send_now",
                 "status": "interrupted"
               },
               {
@@ -545,7 +645,7 @@
             "toolKilled": false,
             "turnEnds": [
               {
-                "cutBy": "user",
+                "cutBy": "send_now",
                 "status": "interrupted"
               },
               {
@@ -594,6 +694,24 @@
         }
       ],
       "step": "a stopped Ship turn sends no follow-up"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "turns": [
+              "interrupted",
+              "E2E_NOW",
+              "completed",
+              "/describe_pr",
+              "completed"
+            ]
+          },
+          "guard": "the cut turn, the answer, then the describe turn",
+          "ok": true
+        }
+      ],
+      "step": "a Ship turn cut by a send now still sends its follow-up, after the answer"
     }
   ]
 }

@@ -54,6 +54,7 @@ struct Ask {
 struct Undelivered {
     id: String,
     echo: Option<SessionEvent>,
+    person: bool,
     post: Post,
 }
 
@@ -197,12 +198,13 @@ impl Core {
     }
 
     /// Mid-turn, a message from someone who hears back (`hold`) echoes once OpenCode reads it.
-    fn send(&mut self, id: String, echo: SessionEvent, hold: bool, post: Post) {
+    fn send(&mut self, id: String, echo: SessionEvent, hold: bool, person: bool, post: Post) {
         self.post(post.clone());
         if self.turn.open && hold {
             self.turn.undelivered.push(Undelivered {
                 id,
                 echo: Some(echo),
+                person,
                 post,
             });
             return;
@@ -217,16 +219,15 @@ impl Core {
         self.turn.undelivered.push(Undelivered {
             id,
             echo: None,
+            person,
             post,
         });
     }
 
     fn move_shells(&mut self) {
-        let waits = self
-            .turn
-            .undelivered
-            .iter()
-            .any(|sent| sent.echo.is_some() && !matches!(sent.post, Post::Compact { .. }));
+        let waits = self.turn.undelivered.iter().any(|sent| {
+            sent.person && sent.echo.is_some() && !matches!(sent.post, Post::Compact { .. })
+        });
         let running = self.turn.shells.values().any(|moved| !moved);
         if waits && running {
             self.turn
@@ -268,7 +269,8 @@ impl Core {
             .undelivered
             .iter()
             .filter(|sent| {
-                sent.echo.as_ref().is_some_and(from_person)
+                sent.person
+                    && sent.echo.is_some()
                     && !self.turn.stop_targets.contains(&sent.id)
                     && !self.turn.withdrawing.contains(&sent.id)
             })
@@ -854,16 +856,6 @@ impl Core {
     }
 }
 
-fn from_person(echo: &SessionEvent) -> bool {
-    matches!(
-        echo,
-        SessionEvent::UserMessage {
-            client_message_id: Some(_),
-            ..
-        }
-    )
-}
-
 fn stored_id(message: &Value) -> &str {
     message
         .get("id")
@@ -1155,7 +1147,7 @@ impl OpenCodeDriver {
             prompt_name,
             client_message_id,
         } = message;
-        self.send(text, None, prompt_name, client_message_id)
+        self.send(text, None, prompt_name, client_message_id, true)
     }
 
     fn send(
@@ -1164,6 +1156,7 @@ impl OpenCodeDriver {
         stage: Option<&str>,
         prompt_name: Option<&str>,
         client_message_id: Option<&str>,
+        person: bool,
     ) -> MutexGuard<'_, Core> {
         let echo = SessionEvent::UserMessage {
             text: text.to_string(),
@@ -1176,7 +1169,7 @@ impl OpenCodeDriver {
         let id = message_id();
         let post = self.invocation_body(&id, text, prompt_name);
         let mut core = lock(&self.core);
-        core.send(id, echo, client_message_id.is_some(), post);
+        core.send(id, echo, client_message_id.is_some(), person, post);
         core
     }
 
@@ -1585,7 +1578,7 @@ impl AgentDriver for OpenCodeDriver {
         prompt_name: Option<&str>,
         client_message_id: Option<&str>,
     ) -> CoreResult<()> {
-        drop(self.send(text, stage, prompt_name, client_message_id));
+        drop(self.send(text, stage, prompt_name, client_message_id, false));
         Ok(())
     }
 

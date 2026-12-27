@@ -41,6 +41,12 @@ pub(crate) enum Halt {
     Kill,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Answers {
+    pub rev: u64,
+    pub now: bool,
+}
+
 pub(crate) enum Control {
     Attach {
         echo_user_messages: bool,
@@ -83,6 +89,9 @@ pub(crate) enum Control {
         by: CutBy,
         reply: oneshot::Sender<()>,
     },
+    LastCut {
+        reply: oneshot::Sender<Option<CutBy>>,
+    },
     SetWorkflow {
         workflow: WorkflowChannel,
         reply: oneshot::Sender<()>,
@@ -98,13 +107,17 @@ pub(crate) enum Control {
     },
     ReserveUserTurn {
         client_message_id: String,
-        base_rev: Option<u64>,
+        answers: Option<Answers>,
         author: Option<ClientRef>,
         replay: bool,
         reply: oneshot::Sender<Result<()>>,
     },
     ReleaseUserTurn {
         client_message_id: String,
+    },
+    TookIn {
+        client_message_id: String,
+        reply: oneshot::Sender<bool>,
     },
     ListTurns {
         cursor: LogCursor,
@@ -242,6 +255,12 @@ impl ActorHandle {
         }
     }
 
+    pub(crate) async fn last_cut(&self) -> Option<CutBy> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.control.send(Control::LastCut { reply }).ok()?;
+        reply_rx.await.ok().flatten()
+    }
+
     pub(crate) async fn restore_after_failed_relaunch(
         &self,
         cutoff: i64,
@@ -293,7 +312,7 @@ impl ActorHandle {
     pub(crate) async fn reserve_user_turn(
         &self,
         client_message_id: String,
-        base_rev: Option<u64>,
+        answers: Option<Answers>,
         author: Option<ClientRef>,
         replay: bool,
     ) -> Result<()> {
@@ -301,7 +320,7 @@ impl ActorHandle {
         self.control
             .send(Control::ReserveUserTurn {
                 client_message_id,
-                base_rev,
+                answers,
                 author,
                 replay,
                 reply,
@@ -316,6 +335,17 @@ impl ActorHandle {
         let _ = self
             .control
             .send(Control::ReleaseUserTurn { client_message_id });
+    }
+
+    pub(crate) async fn took_in(&self, client_message_id: String) -> Result<bool> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.control
+            .send(Control::TookIn {
+                client_message_id,
+                reply,
+            })
+            .map_err(|_| actor_gone())?;
+        reply_rx.await.map_err(|_| actor_gone())
     }
 
     pub(crate) async fn list_turns(
@@ -437,6 +467,9 @@ async fn run(
                         state.note_cut(by);
                         let _ = reply.send(());
                     }
+                    Some(Control::LastCut { reply }) => {
+                        let _ = reply.send(state.last_cut);
+                    }
                     Some(Control::SetWorkflow { workflow, reply }) => {
                         state.set_workflow(workflow);
                         let _ = reply.send(());
@@ -453,11 +486,14 @@ async fn run(
                         state.end_kept_streams().await;
                         let _ = reply.send(());
                     }
-                    Some(Control::ReserveUserTurn { client_message_id, base_rev, author, replay, reply }) => {
-                        let _ = reply.send(state.reserve(client_message_id, base_rev, author, replay));
+                    Some(Control::ReserveUserTurn { client_message_id, answers, author, replay, reply }) => {
+                        let _ = reply.send(state.reserve(client_message_id, answers, author, replay));
                     }
                     Some(Control::ReleaseUserTurn { client_message_id }) => {
                         state.release_reservation(&client_message_id);
+                    }
+                    Some(Control::TookIn { client_message_id, reply }) => {
+                        let _ = reply.send(state.took_in(&client_message_id));
                     }
                     Some(Control::ListTurns { cursor, limit, caller, open, reply }) => {
                         let _ = reply.send(state.list_turns(cursor, limit, caller, open).await);
@@ -482,8 +518,9 @@ async fn run(
                     None => break,
                 }
             }
-            _ = tokio::time::sleep_until(state.next_expiry()), if !state.reservations.is_empty() => {
+            _ = tokio::time::sleep_until(state.next_expiry()), if !state.reservations.is_empty() || state.cut_short.is_some() => {
                 state.expire_reservations();
+                state.expire_cut_short();
             }
             _ = tokio::time::sleep_until(last_use + ACTOR_IDLE) => {
                 last_use = tokio::time::Instant::now();
@@ -522,11 +559,14 @@ struct ActorState {
     next_turn: Option<Option<ClientRef>>,
     unopened: Option<Unopened>,
     cut_by: Option<CutBy>,
+    last_cut: Option<CutBy>,
+    cut_short: Option<CutShort>,
     /// Rows visible since the last announced revision; flushed onto it.
     riders: Vec<RevisedTurn>,
     reservations: HashMap<String, Reservation>,
     /// Authors of reservations that lapsed unechoed: a steer can wait behind a long tool.
     lapsed: VecDeque<(String, Option<ClientRef>)>,
+    echoed: VecDeque<String>,
     attribution: Option<Arc<DocAttribution>>,
     /// Write tool id → its paths, until the result says whether it landed.
     pending_writes: HashMap<String, Vec<String>>,
@@ -638,9 +678,12 @@ impl ActorState {
             next_turn: None,
             unopened: None,
             cut_by: None,
+            last_cut: None,
+            cut_short: None,
             riders: Vec::new(),
             reservations: HashMap::new(),
             lapsed: VecDeque::new(),
+            echoed: VecDeque::new(),
             attribution,
             pending_writes: HashMap::new(),
             open_asks: HashSet::new(),
@@ -714,7 +757,7 @@ impl ActorState {
             replay,
             live,
             rev: self.rev,
-            turn_started_at: self.turn_started_at(),
+            turn_started_at: self.turn_started_at().filter(|_| self.runs_turn()),
         })
     }
 
@@ -810,7 +853,7 @@ impl ActorState {
             replay,
             live,
             rev: self.rev,
-            turn_started_at: self.turn_started_at(),
+            turn_started_at: self.turn_started_at().filter(|_| self.runs_turn()),
         }
     }
 
@@ -1178,13 +1221,27 @@ impl ActorState {
         }
         let resumed = self.settles_last_ask(&event);
         let turn_kind = event.turn_kind();
-        let closes_turn = exited || matches!(event, SessionEvent::TurnDone { .. });
+        let sent_now = matches!(
+            event,
+            SessionEvent::TurnDone {
+                cut_by: Some(CutBy::SendNow),
+                ..
+            }
+        ) && self.in_turn;
+        let closes_turn = exited || (matches!(event, SessionEvent::TurnDone { .. }) && !sent_now);
         let announce_close =
             closes_turn && (self.in_turn || exited && !self.reservations.is_empty());
         let closed_turn = closes_turn.then(|| self.turn_started_at()).flatten();
         if closes_turn {
             // Ahead of the persist, whose early return below must not leave the turn open.
             self.close_turn(exited);
+        }
+        if sent_now {
+            self.cut_by = None;
+            self.cut_short = Some(CutShort {
+                at: tokio::time::Instant::now(),
+                on_cut: None,
+            });
         }
 
         let (persisted_seq, created_at, committed_rev) = if ephemeral {
@@ -1299,7 +1356,7 @@ impl ActorState {
             client_message_id, ..
         } = event
         else {
-            if !self.in_turn {
+            if !self.runs_turn() {
                 match event {
                     SessionEvent::Init { .. } => self.unopened = Some(Unopened::default()),
                     event if opens_turn(event) => self.open_unprompted_turn(),
@@ -1309,6 +1366,10 @@ impl ActorState {
             return self.current_author();
         };
         // Follow-ups are reserved like sends; an unmatched message is author-less, nonce or not.
+        self.echoed.extend(client_message_id.clone());
+        while self.echoed.len() > LAPSED_KEPT {
+            self.echoed.pop_front();
+        }
         let author = client_message_id
             .as_ref()
             .and_then(|id| {
@@ -1316,7 +1377,7 @@ impl ActorState {
                 reserved.or_else(|| self.take_lapsed(id))
             })
             .flatten();
-        if self.in_turn {
+        if self.runs_turn() {
             // The running turn keeps its author; the harness may answer this after it or with it.
             self.next_turn = Some(author.clone());
         } else {
@@ -1361,6 +1422,14 @@ impl ActorState {
         self.turn_since = Some(crate::store::now_ms());
         self.turn_author = author;
         self.unopened = None;
+        let on_cut = self.cut_short.take().and_then(|held| held.on_cut);
+        if let Some((turn, on_cut)) = self.turn_started_at().zip(on_cut) {
+            on_cut(turn);
+        }
+    }
+
+    fn runs_turn(&self) -> bool {
+        self.in_turn && self.cut_short.is_none()
     }
 
     // WHY: claude starts a turn itself when its background task lands, with no message to open it.
@@ -1376,6 +1445,7 @@ impl ActorState {
     fn note_cut(&mut self, by: CutBy) {
         if self.in_turn || self.unopened.is_some() {
             self.cut_by = Some(by);
+            self.last_cut = Some(by);
         }
     }
 
@@ -1387,10 +1457,11 @@ impl ActorState {
     ) -> Result<Option<f64>> {
         let turn = self.turn_started_at();
         if let Some(on_cut) = on_cut {
-            match (turn, &mut self.unopened) {
-                (Some(turn), _) => on_cut(turn),
-                (None, Some(unopened)) => unopened.on_cut = Some(on_cut),
-                (None, None) => {}
+            match (&mut self.cut_short, turn, &mut self.unopened) {
+                (Some(held), ..) => held.on_cut = Some(on_cut),
+                (None, Some(turn), _) => on_cut(turn),
+                (None, None, Some(unopened)) => unopened.on_cut = Some(on_cut),
+                (None, None, None) => {}
             }
         }
         match how {
@@ -1415,6 +1486,10 @@ impl ActorState {
 
     /// Always closes: a parked mid-turn author waits for its turn's first item.
     fn close_turn(&mut self, exited: bool) {
+        let on_cut = self.cut_short.take().and_then(|held| held.on_cut);
+        if let Some((turn, on_cut)) = self.turn_started_at().zip(on_cut) {
+            on_cut(turn);
+        }
         self.in_turn = false;
         self.turn_since = None;
         self.turn_author = None;
@@ -1565,6 +1640,7 @@ impl ActorState {
         self.turn_author = None;
         self.next_turn = None;
         self.unopened = None;
+        self.cut_short = None;
         let _ = self.events.send(RuntimeEvent::SessionReset {
             session_id: self.session_id.clone(),
             workstream_id: self.workstream_id.clone(),
@@ -1582,6 +1658,13 @@ struct Unopened {
     on_cut: Option<OnCut>,
 }
 
+// WHY: a turn cut by a send now stays open until the message it was cut for opens the next, so
+// nobody reads the cut as the end of the work.
+struct CutShort {
+    at: tokio::time::Instant,
+    on_cut: Option<OnCut>,
+}
+
 /// A send accepted but not yet committed; other authors' sends are checked against it.
 struct Reservation {
     author: Option<ClientRef>,
@@ -1591,7 +1674,7 @@ struct Reservation {
 }
 
 // A UserMessage the relay dropped on lag never releases its slot.
-const RESERVATION_TTL: Duration = Duration::from_secs(30);
+pub(crate) const RESERVATION_TTL: Duration = Duration::from_secs(30);
 const LAPSED_KEPT: usize = 32;
 
 const TURNS_PAGE_MAX: u32 = 2000;
@@ -1632,6 +1715,10 @@ impl ActorState {
             // Their turns land after everything committed so far, `me`'s included.
             return self.rev + in_flight;
         }
+        self.committed_foreign_rev(me)
+    }
+
+    fn committed_foreign_rev(&self, me: Option<&str>) -> u64 {
         self.rev_by_author
             .iter()
             .filter(|(id, _)| me != Some(id.as_str()))
@@ -1642,17 +1729,25 @@ impl ActorState {
     fn reserve(
         &mut self,
         id: String,
-        base_rev: Option<u64>,
+        answers: Option<Answers>,
         author: Option<ClientRef>,
         replay: bool,
     ) -> Result<()> {
-        let foreign = self.foreign_rev(client_id(&author));
-        if let Some(base_rev) = base_rev.filter(|base| *base < foreign) {
+        let me = client_id(&author);
+        // WHY: a send now cuts ahead of the messages that still wait, so only what was read counts.
+        let missed = answers.and_then(|seen| {
+            let foreign = match seen.now {
+                true => self.committed_foreign_rev(me),
+                false => self.foreign_rev(me),
+            };
+            (seen.rev < foreign).then_some((seen.rev, foreign))
+        });
+        if let Some((seen, foreign)) = missed {
             return Err(CoreError::StaleTranscript {
                 session_id: self.session_id.clone(),
                 rev: foreign,
                 committed_rev: self.rev,
-                missing_turns: foreign - base_rev,
+                missing_turns: foreign - seen,
             });
         }
         self.reservations.insert(
@@ -1667,7 +1762,8 @@ impl ActorState {
     }
 
     fn next_expiry(&self) -> tokio::time::Instant {
-        let oldest = self.reservations.values().map(|r| r.at).min();
+        let held = self.cut_short.iter().map(|cut| cut.at);
+        let oldest = self.reservations.values().map(|r| r.at).chain(held).min();
         oldest.map_or_else(tokio::time::Instant::now, |at| at + RESERVATION_TTL)
     }
 
@@ -1687,9 +1783,29 @@ impl ActorState {
         }
     }
 
+    fn expire_cut_short(&mut self) {
+        let expired = self
+            .cut_short
+            .as_ref()
+            .is_some_and(|cut| cut.at.elapsed() >= RESERVATION_TTL);
+        if expired {
+            let turn = self.turn_started_at();
+            self.close_turn(false);
+            self.announce_revision(None, turn);
+            self.announce_working();
+            self.publish_glance();
+        }
+    }
+
     fn take_lapsed(&mut self, id: &str) -> Option<Option<ClientRef>> {
         let at = self.lapsed.iter().position(|(lapsed, _)| lapsed == id)?;
         self.lapsed.remove(at).map(|(_, author)| author)
+    }
+
+    fn took_in(&self, id: &str) -> bool {
+        self.reservations.contains_key(id)
+            || self.lapsed.iter().any(|(lapsed, _)| lapsed == id)
+            || self.echoed.iter().any(|echoed| echoed == id)
     }
 
     fn release_reservation(&mut self, id: &str) {

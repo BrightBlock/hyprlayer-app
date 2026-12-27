@@ -63,7 +63,7 @@ SetToSeq(S) == IF S = {} THEN <<>> ELSE LET x == CHOOSE y \in S : TRUE IN <<x>> 
 Init ==
   /\ alive = TRUE /\ busy = FALSE /\ turn = 0 /\ pipe = <<>> /\ queue = <<>>
   /\ cOpen = {} /\ cRun = {} /\ asked = {} /\ out = <<>>
-  /\ dBusy = FALSE /\ lifecycle = FALSE /\ waiting = {} /\ pending = {} /\ stdinOpen = TRUE /\ bus = <<>>
+  /\ dBusy = FALSE /\ lifecycle = "boot" /\ waiting = {} /\ pending = {} /\ stdinOpen = TRUE /\ bus = <<>>
   /\ eofSeen = FALSE /\ gone = {} /\ armed = {} /\ nows = 0 /\ cutOwn = FALSE
   /\ live = TRUE /\ procs = 1 /\ exits = 0 /\ inTurn = FALSE /\ stored = {}
   /\ vLive = TRUE /\ streaming = FALSE /\ vOpen = {} /\ clicked = {}
@@ -76,9 +76,14 @@ Init ==
 
 (* ---- ClaudeDriver::send_user_turn plus write_line, under the op lock ---- *)
 
-\* The inbox holds the echo only when it is not idle() and claude has sent a lifecycle frame.
+\* The inbox holds the echo when it is not idle(). lifecycle is "boot" until claude's first line, and
+\* the inbox holds the line too: every waiting message is unwritten then, and none after. It is "yes"
+\* from the first lifecycle frame of a message of ours, and "no" while claude has only opened a turn of
+\* its own: whether it sends frames is not known yet, so a message goes out and echoes at once.
+Idle == ~dBusy /\ waiting = {}
+
 EchoOrHold(m) ==
-  IF (~dBusy /\ waiting = {}) \/ ~lifecycle
+  IF Idle \/ lifecycle = "no"
     THEN /\ dBusy' = TRUE /\ waiting' = waiting /\ bus' = Append(bus, <<"echo", m>>)
     ELSE /\ dBusy' = dBusy /\ waiting' = waiting \cup {m} /\ bus' = bus
 
@@ -92,12 +97,15 @@ WriteOk(line) ==
 SendServer(m, result) ==
   IF ~live \/ eofSeen
     THEN result = "gone" /\ UNCHANGED <<driverVars, pipe>>
+  ELSE IF ~Idle /\ lifecycle = "boot"
+    THEN result = "ok" /\ EchoOrHold(m)
+         /\ UNCHANGED <<pipe, stdinOpen, pending, lifecycle, eofSeen, gone>>
   ELSE IF stdinOpen
     THEN result = "ok" /\ EchoOrHold(m) /\ WriteOk(<<"msg", m>>)
          /\ pending' = pending /\ lifecycle' = lifecycle /\ eofSeen' = eofSeen /\ gone' = gone
   ELSE \* the echo decision runs before the write; Err takes a held echo back
     /\ result = "err"
-    /\ IF (~dBusy /\ waiting = {}) \/ ~lifecycle
+    /\ IF Idle \/ lifecycle = "no"
          THEN dBusy' = TRUE /\ bus' = Append(bus, <<"echo", m>>)
          ELSE dBusy' = dBusy /\ bus' = bus
     /\ waiting' = waiting /\ pending' = pending /\ stdinOpen' = stdinOpen /\ pipe' = pipe
@@ -141,7 +149,7 @@ ClientNow(m) ==
        /\ SendServer(m, result) /\ Outcome(m, result, TRUE)
        /\ chip' = [chip EXCEPT ![m] = CASE result = "ok" -> "delivered" [] result = "gone" -> "queued"
                                         [] OTHER -> "none"]
-  /\ armed' = IF m \in waiting' THEN {m} ELSE armed
+  /\ armed' = IF m \in accepted' /\ ~Idle THEN {m} ELSE armed
   /\ sends' = [sends EXCEPT ![m] = @ + 1] /\ streaming' = streaming
   /\ stopped' = FALSE /\ UNCHANGED <<dropped, resendDue, resolves, checking, checkProc, restarts, cutOwn>>
   /\ UNCHANGED <<heldVars, alive, busy, turn, queue, cOpen, cRun, asked, out, live, procs, exits,
@@ -156,9 +164,18 @@ ClientNowWaiting ==
   /\ UNCHANGED <<heldVars, claudeVars, driverVars, live, procs, exits, inTurn, stored, viewVars,
                  accepted, failed, delivered, interrupts, droppedStop>>
 
+\* The chip's cancel, or Stop's first step, for a message not yet written: it comes back at once.
+ClientWithdraw(m) ==
+  /\ m \in waiting \cap Composer /\ lifecycle = "boot" /\ vLive /\ live /\ chip[m] = "delivered"
+  /\ waiting' = waiting \ {m} /\ armed' = armed \ {m}
+  /\ chip' = [chip EXCEPT ![m] = "returned"]
+  /\ UNCHANGED <<heldVars, claudeVars, dBusy, lifecycle, pending, stdinOpen, bus, eofSeen, gone, live,
+                 procs, exits, inTurn, stored, vLive, streaming, vOpen, clicked, sends, accepted, failed,
+                 delivered, interrupts, droppedStop>>
+
 \* interrupt {send_now, message_uuid}: claude does nothing if it already took the message in.
 DriverNow ==
-  /\ armed /= {} /\ live
+  /\ armed /= {} /\ live /\ lifecycle /= "boot"
   /\ \E m \in armed : WriteOk(<<"now", m>>)
   /\ armed' = {}
   /\ UNCHANGED <<heldVars, alive, busy, turn, queue, cOpen, cRun, asked, out, dBusy, lifecycle, waiting,
@@ -331,6 +348,14 @@ ClaudeStartQueued ==
   /\ UNCHANGED <<heldVars, alive, pipe, cOpen, cRun, asked, driverVars, live, procs, exits, inTurn,
                  stored, viewVars, accepted, failed, interrupts, droppedStop>>
 
+\* claude opens a turn itself, before it reads anything of ours: background work that ended while no
+\* claude ran, or a CLI that greets when it starts.
+ClaudeOpensOwn ==
+  /\ alive /\ ~busy /\ turn = 0
+  /\ busy' = TRUE /\ turn' = 1 /\ out' = Append(out, <<"init">>)
+  /\ UNCHANGED <<heldVars, alive, pipe, queue, cOpen, cRun, asked, driverVars, live, procs, exits, inTurn,
+                 stored, viewVars, accepted, failed, delivered, interrupts, droppedStop>>
+
 \* A crash, a kill, or the process ending: unread lines and claude's queue die with it.
 ClaudeExit ==
   /\ alive /\ exits < MaxExits
@@ -347,10 +372,16 @@ DriverRead ==
   /\ LET line == Head(out) IN
      /\ out' = Tail(out)
      /\ CASE line[1] = "init" ->
-               dBusy' = TRUE /\ bus' = Append(bus, <<"init">>) /\ UNCHANGED <<waiting, pending>>
+               \* a first line that is no frame of ours: claude is up, in a turn it opened itself
+               /\ dBusy' = TRUE /\ pending' = pending
+               /\ IF lifecycle = "boot"
+                    THEN /\ lifecycle' = "no" /\ waiting' = {}
+                         /\ bus' = bus \o SetToSeq({<<"echo", w>> : w \in waiting}) \o <<<<"init">>>>
+                    ELSE lifecycle' = lifecycle /\ waiting' = waiting /\ bus' = Append(bus, <<"init">>)
           [] line[1] = "started" ->
-               \* Inbox::frame: our own message's frame
-               /\ dBusy' = TRUE /\ lifecycle' = TRUE
+               \* Inbox::frame: our own message's frame. If claude's first line, Inbox::answers
+               \* writes what waited for it.
+               /\ dBusy' = TRUE /\ lifecycle' = "yes"
                /\ IF line[2] \in waiting
                     THEN waiting' = waiting \ {line[2]} /\ bus' = Append(bus, <<"echo", line[2]>>)
                     ELSE waiting' = waiting /\ bus' = bus
@@ -383,11 +414,16 @@ DriverRead ==
                /\ bus' = bus \o SetToSeq({<<"declined", w>> : w \in waiting}) \o <<<<"exited">>>>
                /\ waiting' = {} /\ gone' = {}
                /\ UNCHANGED <<dBusy, pending>>
-  /\ Head(out)[1] /= "started" => lifecycle' = lifecycle
+  /\ Head(out)[1] \notin {"init", "started"} => lifecycle' = lifecycle
+  /\ IF Head(out)[1] \in {"init", "started"} /\ lifecycle = "boot" /\ alive
+       THEN pipe' = pipe \o SetToSeq({<<"msg", m>> : m \in waiting \ {Head(out)[Len(Head(out))]}})
+       ELSE pipe' = pipe
   /\ Head(out)[1] \notin {"cancel", "toolResult", "result", "eof"} => gone' = gone
   /\ eofSeen' = (eofSeen \/ Head(out)[1] = "eof")
-  /\ armed' = armed \cap waiting'
-  /\ UNCHANGED <<heldVars, alive, busy, turn, pipe, queue, cOpen, cRun, asked, stdinOpen, live,
+  /\ armed' = CASE Head(out)[1] = "started" -> armed \ {Head(out)[2]}
+                [] Head(out)[1] \in {"result", "eof"} -> {}
+                [] OTHER -> armed
+  /\ UNCHANGED <<heldVars, alive, busy, turn, queue, cOpen, cRun, asked, stdinOpen, live,
                  procs, exits, inTurn, stored, viewVars, accepted, failed,
                  delivered, interrupts, droppedStop>>
 
@@ -482,19 +518,21 @@ ClientRestart ==
                  dropped, resendDue, stopped, resolves, checking, checkProc>>
 
 \* ResumeSession on a session with no live harness: launch_driver, a fresh driver, Relaunched.
-\* held::resend then sends each held message once to the fresh driver, which is idle and has seen no
-\* lifecycle frame, so it echoes at once; one already resent is reported lost instead.
+\* held::resend then sends each held message once to the fresh driver, which is idle: it writes and
+\* echoes the first, and holds the rest until claude answers. One already resent is reported lost.
 ClientResume ==
   LET again == held \ resent
       lost == held \cap resent
+      first == IF again = {} THEN {} ELSE {CHOOSE m \in again : TRUE}
   IN
   /\ ~vLive /\ ~live /\ procs < MaxProcs
   /\ alive' = TRUE /\ busy' = FALSE /\ queue' = <<>> /\ cOpen' = {} /\ cRun' = {}
-  /\ pipe' = SetToSeq({<<"msg", m>> : m \in again})
+  /\ pipe' = SetToSeq({<<"msg", m>> : m \in first})
   /\ out' = <<>>
-  /\ dBusy' = (again /= {}) /\ lifecycle' = FALSE /\ waiting' = {} /\ pending' = {} /\ stdinOpen' = TRUE
+  /\ dBusy' = (again /= {}) /\ lifecycle' = "boot" /\ waiting' = again \ first
+  /\ pending' = {} /\ stdinOpen' = TRUE
   /\ eofSeen' = FALSE /\ gone' = {} /\ armed' = {}
-  /\ bus' = <<<<"relaunched">>>> \o SetToSeq({<<"echo", m>> : m \in again})
+  /\ bus' = <<<<"relaunched">>>> \o SetToSeq({<<"echo", m>> : m \in first})
   /\ live' = TRUE /\ procs' = procs + 1 /\ vLive' = TRUE
   /\ held' = again /\ resent' = resent \cup again
   /\ failed' = failed \cup (lost \cap toldSet)
@@ -518,13 +556,13 @@ Calm(A) == Same(A /\ UNCHANGED armed)
 Frame(A) == A /\ UNCHANGED <<dropped, resendDue, stopped, resolves, checking, checkProc, restarts>>
 
 Next ==
-  \/ \E m \in Composer : Calm(ClientSend(m)) \/ ClientNow(m)
+  \/ \E m \in Composer : Calm(ClientSend(m)) \/ ClientNow(m) \/ Same(Frame(ClientWithdraw(m)))
   \/ ClientNowWaiting \/ Same(Frame(DriverNow))
   \/ \E m \in Agent : Calm(AgentCheck(m) \/ AgentHold(m))
   \/ \E r \in Asks : Calm(Frame(ClientAnswer(r) \/ AgentAnswer(r) \/ ClaudeAsk(r) \/ ClaudeRemoteAnswer(r) \/ ClaudeToolDone(r)))
   \/ Calm(Interrupt)
   \/ Frame(ClaudeRead) /\ UNCHANGED <<armed, nows>>
-  \/ Calm(Frame(ClaudeTakeQueued \/ ClaudeFinish \/ ClaudeStartQueued \/ ClaudeExit))
+  \/ Calm(Frame(ClaudeTakeQueued \/ ClaudeFinish \/ ClaudeStartQueued \/ ClaudeOpensOwn \/ ClaudeExit))
   \/ Same(Frame(DriverRead \/ ClientResume)) \/ Calm(Frame(ClientReload))
   \/ Calm(Relay \/ RelayResend \/ ClientRestart) \/ Done
 
@@ -582,6 +620,11 @@ InterruptSafe ==
 
 \* A send now never cuts the turn already answering its message: claude would not run it again.
 NowAnswered == ~cutOwn
+
+\* While claude boots, only the message it boots for shows as sent before it is read, so claude dying
+\* then can lose no other.
+OneUnread ==
+  lifecycle = "boot" => Cardinality({m \in Msgs : InSeq(<<"msg", m>>, pipe) /\ (m \in stored \/ InSeq(<<"echo", m>>, bus))}) <= 1
 
 TypeOK ==
   /\ armed \subseteq Composer /\ nows \in Nat /\ cutOwn \in BOOLEAN
