@@ -256,6 +256,23 @@
       "guards": [
         {
           "evidence": {
+            "args": [
+              "ai",
+              "status",
+              "--json",
+              "--read-only"
+            ]
+          },
+          "guard": "it is asked as the release is",
+          "ok": true
+        }
+      ],
+      "step": "the CLI is a release candidate of that version"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "antigravity": {
               "conflicts": [
                 {

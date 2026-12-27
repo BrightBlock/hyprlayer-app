@@ -415,7 +415,7 @@ everything, `BundleInstall.conflicts` lists what is in the way.
 installed agent file may have been edited, because each would replace it.
 `replace_edited(seen)` goes ahead once `seen` names every one of them, so pass
 the files the person was shown. The CLI saves a copy first. Older CLIs than
-1.7.0 don't report edits.
+1.6.6 don't report edits.
 
 ### `SetupService`
 
@@ -424,7 +424,7 @@ the files the person was shown. The CLI saves a copy first. Older CLIs than
 
 `status()` says in one `SetupStatus` which tools are found, which agents are
 linked, what the Lead needs and whether the thoughts folder can be used. It only
-reads. A CLI older than 1.7.0 isn't asked about agents while it has no config,
+reads. A CLI older than 1.6.6 isn't asked about agents while it has no config,
 because asking would install them, so they count as not linked. With a config,
 that CLI may first repair its links or download the agent files, as it does for
 every call. `needs_command` is true for a Codex that is installed but doesn't run
@@ -434,7 +434,7 @@ lists no conflict or edit has no known reason, such as a file another program ha
 locked: read the status again instead of offering to install. `edited` lists the files that may have been changed, or
 added to an installed skill, whether or not the agent is linked. A file another
 program has locked is listed too, so say "may have been edited". It is `None`
-when the CLI doesn't say, as before 1.7.0, and an empty list doesn't prove that
+when the CLI doesn't say, as before 1.6.6, and an empty list doesn't prove that
 nothing was changed. While `edited` isn't empty, empty `conflicts` don't mean
 there are none: read the status again once the files are saved or released. All four are not
 linked, with no conflicts, until the agent files have been downloaded.
@@ -444,7 +444,7 @@ On Windows it can answer `NeedsDeveloperMode`; to find out, it makes a link in
 the temporary folder and removes it. `run_onboarding` makes the same check.
 
 `resolve_agent_conflicts(replace, keep, backup)` takes the paths as `conflicts`
-gave them and needs CLI 1.7.0. It applies all of them or none.
+gave them and needs CLI 1.6.6. It applies all of them or none.
 
 ### `SkillService`
 

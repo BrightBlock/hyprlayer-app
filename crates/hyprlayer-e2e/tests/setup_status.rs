@@ -8,7 +8,8 @@ use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
 use hyprlayer_server::client::RpcClient;
 
 const BEFORE_SETUP: &str = "1.6.5";
-const WITH_SETUP: &str = "1.7.0";
+const WITH_SETUP: &str = "1.6.6";
+const RELEASE_CANDIDATE: &str = "1.6.6-rc.1";
 const HARNESSES: [&str; 4] = ["claude", "codex", "opencode", "antigravity"];
 
 struct StandInCli {
@@ -328,6 +329,19 @@ async fn setup_status() {
         }),
         got,
     );
+
+    j.step("the CLI is a release candidate of that version");
+    let candidate = StandInCli::stage(&sandbox, RELEASE_CANDIDATE);
+    candidate.links(&HARNESSES, json!([]));
+    pin(&mut j, &client, BinaryKind::Hyprlayer, &candidate.run).await;
+    setup(&mut j, &client).await;
+    let args = candidate.take_args();
+    j.guard(
+        "it is asked as the release is",
+        args == ["ai", "status", "--json", "--read-only"],
+        json!({ "args": args }),
+    );
+    pin(&mut j, &client, BinaryKind::Hyprlayer, &cli.run).await;
 
     j.step("the person has files of their own where two agents' files go");
     let settled = json!({

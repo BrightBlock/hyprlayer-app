@@ -230,7 +230,7 @@ impl SetupService<'_> {
         })
     }
 
-    // WHY: asking a CLI older than 1.7.0 with no config of its own downloads and links the agent files.
+    // WHY: asking a CLI older than 1.6.6 with no config of its own downloads and links the agent files.
     async fn ai_status(&self, cli: &BinaryStatus) -> Option<AiStatus> {
         let only_reads = cli.is_at_least(SETUP_CLI)
             || (cli.state == BinaryState::Ok && self.runtime.config.exists());

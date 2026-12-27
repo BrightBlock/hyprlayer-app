@@ -8,7 +8,7 @@ use crate::error::{CoreError, Result};
 use crate::process::binaries::{BinaryKind, BinaryResolver};
 use crate::process::{Exec, ExecOutput};
 
-pub const SETUP_CLI: [u64; 3] = [1, 7, 0];
+pub const SETUP_CLI: [u64; 3] = [1, 6, 6];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -296,7 +296,7 @@ impl<'a> HyprCli<'a> {
         .await
     }
 
-    // WHY: without `--read-only`, which came in 1.7.0, the CLI first downloads and links the agent files, and
+    // WHY: without `--read-only`, there since 1.6.6, the CLI first downloads and links the agent files, and
     // that replaces any the person edited.
     pub async fn ai_status(&self, cwd: &Path) -> Result<AiStatus> {
         let cli = self.resolver.status(BinaryKind::Hyprlayer).await;
