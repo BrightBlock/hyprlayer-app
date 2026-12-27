@@ -15,6 +15,7 @@ use hyprlayer_client::terminal::drop;
 use hyprlayer_proto::WireError;
 use hyprlayer_ui::terminal::{Highlight, Point, keys, select};
 
+use super::stream::Typed;
 use super::{Kind, TerminalView};
 use crate::effects::{self, Effect};
 use crate::keymap::COMMANDS;
@@ -169,11 +170,11 @@ impl TerminalView {
         if keys::types_text(self.screen.terminal(), k) {
             return false;
         }
-        let Some(bytes) = keys::encode_key(self.screen.terminal(), k, held) else {
+        if keys::encode_key(self.screen.terminal(), k, held).is_none() {
             return false;
-        };
+        }
         self.follow_output();
-        self.send(bytes, cx);
+        self.take_typed(Typed::Key(k.clone(), held), cx);
         cx.notify();
         true
     }
@@ -207,9 +208,8 @@ impl TerminalView {
     }
 
     fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        let bytes = keys::paste(self.screen.terminal(), text);
         self.follow_output();
-        self.send(bytes, cx);
+        self.take_typed(Typed::Paste(text.into()), cx);
         cx.notify();
     }
 
@@ -270,8 +270,7 @@ impl TerminalView {
         if e.button == MouseButton::Middle {
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             if let Some(text) = cx.read_from_primary().and_then(|i| i.text()) {
-                let bytes = keys::paste(self.screen.terminal(), &text);
-                self.send(bytes, cx);
+                self.take_typed(Typed::Paste(text), cx);
             }
             return;
         }
@@ -515,7 +514,7 @@ impl EntityInputHandler for TerminalView {
         self.preedit = None;
         self.acted();
         self.follow_output();
-        self.send(text.as_bytes().to_vec(), cx);
+        self.take_typed(Typed::Text(text.as_bytes().to_vec()), cx);
         cx.notify();
     }
 
