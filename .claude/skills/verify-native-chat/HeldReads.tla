@@ -7,7 +7,8 @@ EXTENDS Integers, Sequences
 
 CONSTANTS MaxLaunches, MaxExits, MaxRelaunches, MaxStops, MaxKills, MaxServerStops,
           LateReads,  \* the server may stop with a read it has not stored
-          Old         \* parts of the code before the fix: "echo", "lasttry", "sweep", "refuse", "store", "cut"
+          Old         \* parts of the code before the fix: "echo", "lasttry", "sweep", "refuse", "store", "cut",
+                      \* "wait", "stopped"
 
 \* "msg" has a sender to tell; "note" is what hyprlayer says itself.
 Items == {"msg", "note"}
@@ -26,14 +27,17 @@ VARIABLES
   gaveUp,      \* a report dropped after its one resend
   waits,       \* left by an exit for the next relaunch
   personStopped,
+  stands,      \* the log's last turn was stopped, and nothing has instructed the session since
+  wokeStopped, \* a restart resumed it for a report alone while that stop stood
   relaunching, sweeping,
   cutAgain,    \* a later harness was given a message a Stop had cut
   wroteLate,   \* a session was written to, or launched, while the server was stopping
   launches, exits, relaunches, stops, kills, serverStops
 
 vars == <<server, proc, pipe, shown, bus, held, resent, status, rows, reads, told, cut, gaveUp, waits,
-          personStopped, relaunching, sweeping, cutAgain, wroteLate,
+          personStopped, stands, wokeStopped, relaunching, sweeping, cutAgain, wroteLate,
           launches, exits, relaunches, stops, kills, serverStops>>
+marks == <<stands, wokeStopped>>
 counts == <<exits, relaunches, stops, kills, serverStops>>
 
 Init ==
@@ -41,6 +45,7 @@ Init ==
   /\ held = {} /\ resent = {} /\ status = [i \in Items |-> "new"]
   /\ rows = [i \in Items |-> 0] /\ reads = [i \in Items |-> 0]
   /\ told = {} /\ cut = {} /\ gaveUp = {} /\ waits = {} /\ personStopped = FALSE
+  /\ stands = FALSE /\ wokeStopped = FALSE
   /\ relaunching = FALSE /\ sweeping = FALSE /\ cutAgain = FALSE /\ wroteLate = FALSE
   /\ launches = 1 /\ exits = 0 /\ relaunches = 0 /\ stops = 0 /\ kills = 0 /\ serverStops = 0
 
@@ -69,7 +74,7 @@ Launch ==
 CanLaunch == launches < MaxLaunches /\ ~personStopped
 
 \* message_agent, and a Waiter's deliver: a live harness takes it. One on its way out refuses it, so
-\* the sender waits for the exit and tries once more (send_past_exit).
+\* the sender waits for that harness's exit (past_exit), or until another replaces it, and tries again.
 Send(i) ==
   /\ server = "up" /\ ~relaunching /\ ~sweeping /\ status[i] \in {"new", "again"}
   /\ CASE proc = "up" ->
@@ -82,7 +87,7 @@ Send(i) ==
        [] OTHER ->
             /\ ~CanLaunch
             /\ status' = [status EXCEPT ![i] = "denied"] /\ UNCHANGED <<pipe, shown, bus, held>>
-  /\ UNCHANGED <<server, proc, resent, rows, reads, told, cut, gaveUp, waits, personStopped,
+  /\ UNCHANGED <<marks, server, proc, resent, rows, reads, told, cut, gaveUp, waits, personStopped,
                  relaunching, sweeping, cutAgain, wroteLate, launches, counts>>
 
 \* revive: an agent's message, or a child's report, resumes a session that exited.
@@ -90,26 +95,27 @@ Revive ==
   /\ server = "up" /\ proc = "none" /\ ~relaunching /\ ~sweeping /\ CanLaunch
   /\ \E i \in Items : status[i] \in {"new", "again"}
   /\ Launch
-  /\ UNCHANGED <<server, status, rows, reads, cut, personStopped, sweeping, wroteLate, counts>>
+  /\ UNCHANGED <<marks, server, status, rows, reads, cut, personStopped, sweeping, wroteLate, counts>>
 
 \* Waiter::last_try: a report raised as the server stops is only held. Before the fix it was written to
-\* an idle session and resumed an exited one. One waiting to try again finds that nothing is revived
-\* now, and keep_notice holds it.
+\* an idle session and resumed an exited one. One waiting for a harness's exit (past_exit) stops
+\* waiting; "wait" is that wait running on.
 LastTry ==
   /\ server = "stopping" /\ status["note"] \in {"new", "again"}
+  /\ ~("wait" \in Old /\ status["note"] = "again" /\ proc = "leaving")
   /\ status' = [status EXCEPT !["note"] = "sent"] /\ held' = held \cup {"note"}
   /\ IF "lasttry" \in Old /\ proc = "up"
        THEN Write("note") /\ wroteLate' = TRUE
        ELSE /\ wroteLate' = (wroteLate \/ ("lasttry" \in Old /\ proc = "none" /\ CanLaunch))
             /\ UNCHANGED <<pipe, shown, bus>>
-  /\ UNCHANGED <<server, proc, resent, rows, reads, told, cut, gaveUp, waits, personStopped,
+  /\ UNCHANGED <<marks, server, proc, resent, rows, reads, told, cut, gaveUp, waits, personStopped,
                  relaunching, sweeping, cutAgain, launches, counts>>
 
 \* revive refuses a message_agent that waits to try again, and its sender hears.
 RefusedAsItStops ==
   /\ server = "stopping" /\ status["msg"] = "again"
   /\ status' = [status EXCEPT !["msg"] = "denied"]
-  /\ UNCHANGED <<server, proc, pipe, shown, bus, held, resent, rows, reads, told, cut, gaveUp, waits,
+  /\ UNCHANGED <<marks, server, proc, pipe, shown, bus, held, resent, rows, reads, told, cut, gaveUp, waits,
                  personStopped, relaunching, sweeping, cutAgain, wroteLate, launches, counts>>
 
 \* The `started` frame, or a frameless claude's first output.
@@ -119,7 +125,7 @@ ClaudeReads ==
      /\ pipe' = Tail(pipe) /\ shown' = shown \ {i}
      /\ reads' = [reads EXCEPT ![i] = @ + 1]
      /\ bus' = bus \o (IF i \in shown \/ i \in cut THEN <<>> ELSE <<<<"echo", i>>>>) \o <<<<"read", i>>>>
-  /\ UNCHANGED <<server, proc, held, resent, status, rows, told, cut, gaveUp, waits, personStopped,
+  /\ UNCHANGED <<marks, server, proc, held, resent, status, rows, told, cut, gaveUp, waits, personStopped,
                  relaunching, sweeping, cutAgain, wroteLate, launches, counts>>
 
 \* spawn_relay and the actor. An echo of what the log already holds is not stored again.
@@ -133,10 +139,13 @@ Relay ==
      /\ held' = CASE ev = "read" \/ (ev = "echo" /\ "echo" \in Old) -> held \ {of}
                   [] ev = "exit" /\ of = "itself" -> held \ {"msg"}
                   [] OTHER -> held
+     /\ stands' = CASE ev = "stop" -> TRUE
+                    [] ev = "echo" /\ of = "msg" /\ ~repeat -> FALSE
+                    [] OTHER -> stands
      /\ told' = IF ev = "exit" /\ of = "itself" THEN told \cup (held \ {"note"}) ELSE told
      /\ waits' = IF ev = "exit" /\ of = "itself" THEN held \cap {"note"} ELSE waits
      /\ proc' = IF ev = "exit" THEN "none" ELSE proc
-  /\ UNCHANGED <<server, pipe, shown, resent, status, reads, cut, gaveUp, personStopped,
+  /\ UNCHANGED <<wokeStopped, server, pipe, shown, resent, status, reads, cut, gaveUp, personStopped,
                  relaunching, sweeping, cutAgain, wroteLate, launches, counts>>
 
 \* What a harness was given and had not read dies with it.
@@ -145,73 +154,78 @@ Ends(how) == proc' = "leaving" /\ pipe' = <<>> /\ shown' = {} /\ bus' = Append(b
 Exit ==
   /\ server = "up" /\ proc = "up" /\ exits < MaxExits
   /\ exits' = exits + 1 /\ Ends("itself")
-  /\ UNCHANGED <<server, held, resent, status, rows, reads, told, cut, gaveUp, waits, personStopped,
+  /\ UNCHANGED <<marks, server, held, resent, status, rows, reads, told, cut, gaveUp, waits, personStopped,
                  relaunching, sweeping, cutAgain, wroteLate, launches, relaunches, stops, kills, serverStops>>
 
 \* A Stop. The message on show is the turn it cuts, read or not; a report stays, to be read with the
-\* reminder that the stop stands (`StopMark`).
+\* reminder that the stop stands (`StopMark`). The turn cut may be one a person's own message opened.
 Stop ==
   /\ server = "up" /\ proc = "up" /\ stops < MaxStops
   /\ stops' = stops + 1
   /\ cut' = cut \cup (shown \ {"note"})
-  /\ IF "cut" \in Old THEN UNCHANGED <<shown, bus>>
+  /\ IF "cut" \in Old THEN /\ bus' = Append(bus, <<"stop", "turn">>) /\ UNCHANGED shown
        ELSE /\ shown' = shown \cap {"note"}
-            /\ bus' = IF "msg" \in shown THEN Append(bus, <<"read", "msg">>) ELSE bus
-  /\ UNCHANGED <<server, proc, pipe, held, resent, status, rows, reads, told, gaveUp, waits, personStopped,
+            /\ bus' = bus \o (IF "msg" \in shown THEN <<<<"read", "msg">>>> ELSE <<>>) \o <<<<"stop", "turn">>>>
+  /\ UNCHANGED <<marks, server, proc, pipe, held, resent, status, rows, reads, told, gaveUp, waits, personStopped,
                  relaunching, sweeping, cutAgain, wroteLate, launches, exits, relaunches, kills, serverStops>>
 
-\* A person ends the session (stop_by_person), and later resumes it.
+\* A person ends the session (stop_by_person), and later resumes it, or one a report waits for.
 PersonKills ==
   /\ server = "up" /\ proc = "up" /\ kills < MaxKills
   /\ kills' = kills + 1 /\ personStopped' = TRUE /\ Ends("itself")
-  /\ UNCHANGED <<server, held, resent, status, rows, reads, told, cut, gaveUp, waits,
+  /\ UNCHANGED <<marks, server, held, resent, status, rows, reads, told, cut, gaveUp, waits,
                  relaunching, sweeping, cutAgain, wroteLate, launches, exits, relaunches, stops, serverStops>>
 
 PersonResumes ==
-  /\ server = "up" /\ proc = "none" /\ personStopped /\ ~sweeping /\ launches < MaxLaunches
+  /\ server = "up" /\ proc = "none" /\ (personStopped \/ waits /= {}) /\ ~relaunching /\ ~sweeping
+  /\ launches < MaxLaunches
   /\ personStopped' = FALSE /\ Launch
-  /\ UNCHANGED <<server, status, rows, reads, cut, sweeping, wroteLate, counts>>
+  /\ UNCHANGED <<marks, server, status, rows, reads, cut, sweeping, wroteLate, counts>>
 
 \* A restart of the session: kill_detached, its exit, launch_driver.
 Relaunch ==
   /\ server = "up" /\ proc = "up" /\ relaunches < MaxRelaunches /\ launches < MaxLaunches
   /\ relaunches' = relaunches + 1 /\ relaunching' = TRUE /\ Ends("detached")
-  /\ UNCHANGED <<server, held, resent, status, rows, reads, told, cut, gaveUp, waits, personStopped,
+  /\ UNCHANGED <<marks, server, held, resent, status, rows, reads, told, cut, gaveUp, waits, personStopped,
                  sweeping, cutAgain, wroteLate, launches, exits, stops, kills, serverStops>>
 
 Relaunched ==
   /\ server = "up" /\ relaunching /\ proc = "none" /\ Launch
-  /\ UNCHANGED <<server, status, rows, reads, cut, personStopped, sweeping, wroteLate, counts>>
+  /\ UNCHANGED <<marks, server, status, rows, reads, cut, personStopped, sweeping, wroteLate, counts>>
 
 \* HyprlayerRuntime::shutdown: ChildNotices::server_stops first.
 ServerStops ==
   /\ server = "up" /\ serverStops < MaxServerStops /\ ~relaunching /\ ~sweeping
   /\ server' = "stopping" /\ serverStops' = serverStops + 1
-  /\ UNCHANGED <<proc, pipe, shown, bus, held, resent, status, rows, reads, told, cut, gaveUp, waits,
+  /\ UNCHANGED <<marks, proc, pipe, shown, bus, held, resent, status, rows, reads, told, cut, gaveUp, waits,
                  personStopped, relaunching, sweeping, cutAgain, wroteLate, launches, exits, relaunches,
                  stops, kills>>
 
-\* hand_on_all has waited for each Waiter, then every harness is killed. What the relay has not
-\* stored is gone.
+\* hand_on_all has waited for each Waiter, up to TEARDOWN_BUDGET, then every harness is killed. What the
+\* relay has not stored is gone, and so is a report whose Waiter still waits.
 ServerRestarts ==
-  /\ server = "stopping" /\ \A i \in Items : status[i] /= "again"
-  /\ LateReads \/ \A k \in 1..Len(bus) : bus[k][1] /= "read"
+  /\ server = "stopping" /\ ("wait" \in Old \/ \A i \in Items : status[i] /= "again")
+  /\ LateReads \/ \A k \in 1..Len(bus) : bus[k][1] \notin {"read", "stop"}
+  /\ status' = [i \in Items |-> IF status[i] /= "again" THEN status[i] ELSE IF i = "note" THEN "sent" ELSE "denied"]
   /\ server' = "up" /\ proc' = "none" /\ pipe' = <<>> /\ shown' = {} /\ bus' = <<>>
   /\ sweeping' = TRUE /\ waits' = {}
-  /\ UNCHANGED <<held, resent, status, rows, reads, told, cut, gaveUp, personStopped, relaunching,
+  /\ UNCHANGED <<marks, held, resent, rows, reads, told, cut, gaveUp, personStopped, relaunching,
                  cutAgain, wroteLate, launches, counts>>
 
 \* A restart's wake (RestartWake) relaunches a session it finds mid-turn; sweep_after_restart then
-\* resumes any other that holds something. One it can't resume keeps its reports.
+\* resumes any other that holds something, save one that holds only a report and whose stop stands.
+\* One it doesn't resume keeps its reports. It leaves a goal's session alone (`GoalRunners`).
 Sweep ==
+  LET wanted == held /= {} /\ ("msg" \in held \/ ~stands \/ "stopped" \in Old) IN
   /\ sweeping /\ sweeping' = FALSE
-  /\ IF held /= {} /\ CanLaunch /\ "sweep" \notin Old
+  /\ wokeStopped' = (wokeStopped \/ (wanted /\ CanLaunch /\ stands /\ "msg" \notin held))
+  /\ IF wanted /\ CanLaunch /\ "sweep" \notin Old
        THEN Launch
        ELSE /\ held' = IF "sweep" \in Old THEN {} ELSE held \ {"msg"}
             /\ told' = told \cup (held \ {"note"})
             /\ waits' = IF personStopped \/ "sweep" \in Old THEN {} ELSE held \cap {"note"}
             /\ UNCHANGED <<proc, pipe, shown, bus, resent, gaveUp, cutAgain, launches, relaunching>>
-  /\ UNCHANGED <<server, status, rows, reads, cut, personStopped, wroteLate, counts>>
+  /\ UNCHANGED <<stands, server, status, rows, reads, cut, personStopped, wroteLate, counts>>
 
 Quiet ==
   /\ server = "up" /\ bus = <<>> /\ proc /= "leaving" /\ pipe = <<>> /\ ~relaunching /\ ~sweeping
@@ -243,6 +257,8 @@ NotRefused == \A i \in Items : status[i] /= "refused"
 CutStaysCut == ~cutAgain
 
 StoppedStaysDown == personStopped => proc /= "up"
+
+NoReportWakesStopped == ~wokeStopped
 
 StoppingWritesNothing == ~wroteLate
 

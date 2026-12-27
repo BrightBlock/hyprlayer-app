@@ -21,6 +21,7 @@ of those steps, up to the bounds in `GoalRunners.cfg`.
 | `IterationCap` | A goal never sends more iterations than `max_iterations`. | One turn beyond the limit the user set. |
 | `NoStrandedGoal` | Once everything settles, a running goal has a runner. | The UI shows "running" and nothing happens until someone presses resume. |
 | `CutOffSessionPickedUp` | A session whose turn a restart cut off is woken, or its goal is resumed (by the resumer or by you). | The session's own turn stays dead after a restart. |
+| `GoalSessionLeftToGoal` | Once a runner has a goal after a restart, nothing else resumes its session, even if the goal then ends without a launch. | The session runs without the goal's spend cap, or comes back after you stopped the goal. |
 | `TypeOK` | The variables stay in their domains. | None, it only guards the model. |
 
 ## Run it
@@ -34,7 +35,7 @@ From the repo root:
 It runs TLC on the Linux test host (`HL_LINUX_HOST`) through [`tlc.sh`](../tlc.sh) (16 workers, a 24g heap; `TLC_HOST=local` runs it on this machine, `TLC_HOST=<host>` elsewhere) and fetches the logs back. That host needs `java` (11+) and `mise`. It installs TLC 1.7.4 through mise, pinned by
 checksum (set `TLA2TOOLS=/path/tla2tools.jar` to skip mise), and runs TLC once per rule.
 It prints `PASS`/`FAIL` per rule, compares the list with `expected.txt`, and exits
-non-zero when they differ. Each passing rule explores about 18 M states (about
+non-zero when they differ. Each passing rule explores about 27 M states (about
 36 s on 24 cores), while failing rules stop at their first, shortest
 counterexample. `OUT=dir` keeps the logs. Each rule's TLC output is in
 `$OUT/<Rule>/tlc.out`.
@@ -138,9 +139,9 @@ check commands, prompts, spend arithmetic or `decide_boundary`'s order beyond
 | `Pause*` | `GoalService::pause` (704) → `try_pause` (1061; writes `control_request` on `Delivered`), `wait_exit` (449) |
 | `Stop*` | `stop` (753) → `end` (1047) → `try_end` (1096; writes `control_request` on `Delivered`) |
 | `Resume*` | `GoalService::resume` (719), `running_again` (299) |
-| `Restart` | server exit + `stop_all`; `spawn_after_restart` (wake.rs:29, from runtime/mod.rs:530) runs the `Srv*` steps, then the waker's (`held::sweep_after_restart` after them, which resumes a session no runner or wake did when an agent's message or a report waits for it, as a new message would, and the PTY agents' `resume_after_restart` beside them, are not modeled) |
-| `Srv*` | `resume_running` (470) → `resume_one` (511) |
-| `WakerCheck`, `WakerWake` | `wake::check`, wake.rs:159–167 (skips a running goal's session); `wake_one` (197; skips a session a person stopped, wake.rs:207, and records the wake before sending it, 220) |
+| `Restart` | server exit + `stop_all`; `spawn_after_restart` (wake.rs:29, from runtime/mod.rs:530) runs the `Srv*` steps, then the waker's (`held::sweep_after_restart` after them, which resumes a session no runner or wake did when an agent's message or a report waits for it, as a new message would, shares the waker's `is_a_goals`, so `WakerCheck` stands for it too; the PTY agents' `resume_after_restart` beside them is not modeled) |
+| `Srv*` | `resume_running` (465) → `resume_one` (519); `handed` is the set of sessions it returns |
+| `WakerCheck`, `WakerWake` | `wake::check`, wake.rs (skips a goal's session, `is_a_goals`: the goal runs, or `resume_running` left it with a runner); `wake_one` (197; skips a session a person stopped, wake.rs:207, and records the wake before sending it, 220) |
 
 Granularity: an action is one step only where the code makes it one. That means
 a section under the `live` mutex (`spawn`, `send`, `finishing`,

@@ -1,6 +1,6 @@
 ---
 name: verify-native-chat
-description: Model-check the native chat (composer) session protocol in TLA+ per provider (claude, codex app-server, OpenCode, antigravity acp): messages reaching the harness exactly once, asks clearing, turns ending, interrupts, restart wakes, and a desktop converging on the event log. Use before merging a change to the desktop's session store in hyprlayer-desktop/src/features/session (store/: dispatch.rs's dispatch, apply_event; delivery.rs's hand_back, deliver_message, hand_over, send_into_turn, send_waiting_now; restore.rs's attached, restore, resync; controls.rs's stop_session; sync.rs's pull_page, revised; mod.rs's unsent; sync.rs's route; model/; tab.rs's SessionTabs::close and SessionTab::build; kept.rs), and hyprlayer-client's session/transcript.rs, sync.rs (merge_entries); to an AgentDriver's send_user_turn, send_next_step, send_now or send_waiting_now; claude/driver.rs (Inbox and its shown_unread, Stop, stay_stopped, write_loop, read_and_wait) or claude/protocol.rs's control lines; codex/driver.rs or codex/protocol.rs's Translator (active_turn, requested_turn, steering, restarts, pending_approvals); opencode/driver.rs (Core's send/take/stop/cut/recall/resync, its Stop, spawn_posts, send_post, note_stop, note_again, read_back) or opencode/runtime.rs (spawn_sse, watch_exit); antigravity/driver.rs or antigravity/protocol.rs's Translator (active_prompts, PromptSlot::stopped, held_back, owed, pending_permissions, pending_questions) or antigravity/stop_note.rs; runtime/sessions/ service.rs (send, launch_driver, spawn_relay, list_turns), forwarder.rs, held.rs, delivery.rs, wake.rs (stop_stands), mod.rs (stops_landed); runtime/agent_control/ wake.rs (keep_notice, last_try, deliver) or spawn.rs (send_past_exit, revive, revive_for_held); slash.rs's instructs or pipeline.rs's from_hyprlayer; store/sessions.rs's settle_stale_sessions, fail_unlaunched_sessions or append_failed_start; WorkstreamService::archive; or forward_session; and whenever a message or a child's report is lost, never read or sent twice, an ask won't clear, a session stays working, or a restart wakes one it should not.
+description: Model-check the native chat (composer) session protocol in TLA+ per provider (claude, codex app-server, OpenCode, antigravity acp): messages reaching the harness exactly once, asks clearing, turns ending, interrupts, restart wakes, and a desktop converging on the event log. Use before merging a change to the desktop's session store in hyprlayer-desktop/src/features/session (store/: dispatch.rs's dispatch, apply_event; delivery.rs's hand_back, deliver_message, hand_over, send_into_turn, send_waiting_now; restore.rs's attached, restore, resync; controls.rs's stop_session; sync.rs's pull_page, revised; mod.rs's unsent; sync.rs's route; model/; tab.rs's SessionTabs::close and SessionTab::build; kept.rs), and hyprlayer-client's session/transcript.rs, sync.rs (merge_entries); to an AgentDriver's send_user_turn, send_next_step, send_now or send_waiting_now; claude/driver.rs (Inbox and its shown_unread, Stop, stay_stopped, write_loop, read_and_wait) or claude/protocol.rs's control lines; codex/driver.rs or codex/protocol.rs's Translator (active_turn, requested_turn, steering, restarts, pending_approvals); opencode/driver.rs (Core's send/take/stop/cut/recall/resync, its Stop, spawn_posts, send_post, note_stop, note_again, read_back) or opencode/runtime.rs (spawn_sse, watch_exit); antigravity/driver.rs or antigravity/protocol.rs's Translator (active_prompts, PromptSlot::stopped, held_back, owed, pending_permissions, pending_questions) or antigravity/stop_note.rs; runtime/sessions/ service.rs (send, launch_driver, spawn_relay, list_turns), forwarder.rs, held.rs, delivery.rs, wake.rs (stop_stands), mod.rs (stops_landed); runtime/agent_control/ wake.rs (keep_notice, last_try, deliver) or spawn.rs (send_past_exit, past_exit, revive, revive_for_held); slash.rs's instructs or pipeline.rs's from_hyprlayer; store/sessions.rs's settle_stale_sessions, fail_unlaunched_sessions or append_failed_start; WorkstreamService::archive; or forward_session; and whenever a message or a child's report is lost, never read or sent twice, an ask won't clear, a session stays working, or a restart wakes one it should not.
 ---
 
 # Verify the native chat
@@ -198,13 +198,15 @@ names, so each rule is checked per provider.
   claude session, across everything that ends its harness: its own exit, a relaunch, a
   person's kill and the server stopping. It has what `SessionTurns` leaves out: the
   report (`Waiter::deliver`, `last_try`, `keep_notice`), a harness on its way out that
-  refuses a send (`send_past_exit`), a detach, a second resend, the transcript's rows and
+  refuses a send (`past_exit`), a detach, a second resend, the transcript's rows and
   the restart sweep. Each broken config puts back one thing the code did before
   (`Old`): `-echo` releases the held copy on the echo, `-lasttry` writes to a session while the
   server stops, `-sweep` drops what it holds after a restart, `-refuse` gives up on a
   harness on its way out, `-store` stores a resent message's echo again, `-cut` gives a
-  stopped message again. `-latestop` (`LateReads`) is the limit that is left: the
-  server is killed before it stored a read. 43.7 k distinct states, under 1 s.
+  stopped message again, `-wait` waits for a harness's exit past the server's stop, and
+  `-stopped` resumes a session for a report alone though its last turn was stopped.
+  `-latestop` (`LateReads`) is the limit that is left: the server is killed before it
+  stored a read. 67.9 k distinct states, about 1 s.
 
 ## The rules
 
@@ -280,6 +282,7 @@ harness" is claude, codex, OpenCode or agy.
 | `HeldReads.NotRefused` | No send fails because the harness was on its way out. | `message_agent` says `session_not_found` for a child that is still in the list. |
 | `HeldReads.CutStaysCut` | A message whose turn a Stop cut is not given to a later harness. | Work you stopped starts again at the next relaunch. |
 | `HeldReads.StoppedStaysDown` | Nothing but the person resumes a session a person ended. | A child's report brings back the chat you ended. |
+| `HeldReads.NoReportWakesStopped` | A restart doesn't resume a session for a report alone while a Stop of its last turn stands. | You stop a Lead, the server restarts, and a child's report sets it going. |
 | `HeldReads.StoppingWritesNothing` | While the server stops, no report is written to a session or relaunches one. | The report goes to a harness that is killed before it reads it. |
 | `*.TypeOK` | The variables stay in their domains. | None, it only guards the model. |
 
@@ -925,8 +928,13 @@ When one of these is fixed in the code, change the model to match, run
     stopping before it lets the last turns end, a report is then only held, and the
     sweep resumes whoever still holds something. And a child between its stdout's
     end and the registry letting it go refused a send with `session_not_found`
-    (`-refuse`): `send_past_exit` waits for that exit, resumes it and sends once
-    more. Two guards came with it: a resent message the log already shows is
+    (`-refuse`): the sender now waits for that harness to go or be replaced
+    (`past_exit`), resumes the session and sends again. A child's report waits
+    without its Lead's lock, so a person can restart the Lead meanwhile, and stops
+    waiting once the server is stopping, which holds it instead (`-wait`). The sweep
+    leaves a goal's session to the goal, whose launch gives it what is held with its
+    spend cap on, and a session whose turn was stopped down when only a report
+    waits (`-stopped`). Two guards came with it: a resent message the log already shows is
     reserved as a replay, so it is stored once (`-store`), and a Stop counts the
     message on show as read, so a stopped message is not given again (`-cut`).
     e2e: `agent_person_stop`. Left: a server killed between claude's frame, or a Stop,
@@ -1085,16 +1093,16 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 
 | Model action | Code |
 |---|---|
-| `Send`, `Revive` | `message_agent` (`send_message`) and `Waiter::deliver`, both through spawn.rs `send_past_exit`: `SessionService::send`, and on `session_not_found` `await_exit`, `revive` (`admit_revive`, then `revive_session`, which refuses a session a person stopped) and one more send. `SendServer` in `SessionTurns` has the send itself |
+| `Send`, `Revive` | `message_agent` (`send_message` → `send_past_exit`) and `Waiter::run` → `deliver`: `SessionService::send`, and on `session_not_found` `past_exit` (`await_exit` on the driver that refused, or the server stopping), `revive` (`admit_revive`, then `revive_session`, which refuses a session a person stopped) and another send. The `Waiter` drops the Lead's lock for that wait and looks at the seat again after it. `SendServer` in `SessionTurns` has the send itself |
 | `Launch` (in `Revive`, `PersonResumes`, `Relaunched`, `Sweep`) | `launch_driver`, then `held::resend` → `send_again`: `is_shown` reserves a message the log holds as a replay. `Inbox` writes a booting claude only the first; the rest follow it |
-| `LastTry` | `Waiter::run`'s `server_stopping` arm → `last_try` → `held::keep_across_restart`; one whose `deliver` waits in `send_past_exit` is refused by `revive` and held by `keep_notice` |
+| `LastTry` | `Waiter::run`'s `server_stopping` arm → `last_try` → `held::keep_across_restart`; a `Waiter` in `past_exit` comes back to that arm, and one already past it is refused by `revive` and held by `keep_notice` |
 | `RefusedAsItStops` | the same refusal, returned to `message_agent` |
 | `ClaudeReads` | claude's `started` frame → `Inbox::frame`; `Inbox::read_by` for a claude without frames → `read_message` |
 | `Relay` | `spawn_relay` → `read_id` → `held::release`; an echo → `handle_event`, which stores no replay; `Exited` → `registry.remove`, `held::report_undelivered` |
 | `Stop` | `ClaudeDriver::interrupt` → `Inbox::read_by_stop` |
 | `PersonKills`, `PersonResumes` | `kill_marking` (`person_stopped_at`) and `ResumeSession` |
 | `ServerStops`, `ServerRestarts` | `HyprlayerRuntime::shutdown` → `land_stops`: `ChildNotices::server_stops`, `stops_landed`, `hand_on_all`; then every session is killed |
-| `Sweep` | `held::sweep_after_restart`: `is_awaited` → `revive_for_held`, else `report_undelivered`, which keeps a report |
+| `Sweep` | `held::sweep_after_restart`: `waiting`, `stays_stopped` (the model's `stands`) → `revive_for_held`, else `report_undelivered`, which keeps a report; it skips a goal's session (`is_a_goals`, `GoalSessionLeftToGoal` in verify-goal-runners) |
 
 `SessionTurns.tla`:
 
@@ -1278,7 +1286,9 @@ attachment together).
   restart sweep; `HeldReads` has both. A claude that opens its own turn before its
   first frame of ours counts as having read what was written to it (`SelfOpens`), so
   a message lost behind such a turn shows in the chat and is not given again.
-- Left out of `HeldReads`: more than one message and one report; the slot limit
+- Left out of `HeldReads`: more than one message and one report; goals; a session
+  resumed by someone else while a sender waits for its old harness, which
+  `await_exit` sees as gone (`Arc::ptr_eq`; `agent_person_stop`); the slot limit
   and agent control turned off (a launch either refuses stands as `CanLaunch`
   false); PTY spawners, whose report is written while the server stops if they are
   idle, and dropped if not; and a Lead's switch (`LeadNotices`). A report given
