@@ -1,0 +1,255 @@
+{
+  "scenario": "worktree_links",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": [
+            true,
+            true,
+            true,
+            true,
+            true
+          ],
+          "guard": "every linked folder reads through the worktree",
+          "ok": true
+        }
+      ],
+      "step": "link folders from outside into the worktree"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "cache": [
+              "keep.txt",
+              "run.log",
+              "deep/more.log"
+            ],
+            "data": [
+              "keep.txt",
+              "run.log",
+              "deep/more.log"
+            ],
+            "local": [
+              "keep.txt",
+              "run.log",
+              "deep/more.log"
+            ],
+            "node_modules/pkg": [
+              "keep.txt",
+              "run.log",
+              "deep/more.log"
+            ],
+            "raw/set": [
+              "keep.txt",
+              "run.log",
+              "deep/more.log"
+            ],
+            "thoughts/shared": [
+              "keep.txt",
+              "run.log",
+              "deep/more.log"
+            ]
+          },
+          "guard": "archive leaves every file behind a link where it is",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "env": true,
+            "junk": false,
+            "links": [
+              true,
+              true
+            ],
+            "log": false,
+            "nested_repository": true,
+            "node_modules": false
+          },
+          "guard": "archive prunes the ignored files and keeps the copied ones, a nested repository and the links",
+          "ok": true
+        }
+      ],
+      "step": "archive"
+    },
+    {
+      "guards": [
+        {
+          "evidence": [
+            true,
+            true
+          ],
+          "guard": "the links work again after a restore",
+          "ok": true
+        }
+      ],
+      "step": "restore"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "archive_exists": false
+          },
+          "guard": "purge removes the archive",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "cache": [
+              "keep.txt",
+              "run.log",
+              "deep/more.log"
+            ],
+            "data": [
+              "keep.txt",
+              "run.log",
+              "deep/more.log"
+            ],
+            "local": [
+              "keep.txt",
+              "run.log",
+              "deep/more.log"
+            ],
+            "node_modules/pkg": [
+              "keep.txt",
+              "run.log",
+              "deep/more.log"
+            ],
+            "raw/set": [
+              "keep.txt",
+              "run.log",
+              "deep/more.log"
+            ],
+            "thoughts/shared": [
+              "keep.txt",
+              "run.log",
+              "deep/more.log"
+            ]
+          },
+          "guard": "purge leaves every file behind a link where it is",
+          "ok": true
+        }
+      ],
+      "step": "archive again and purge"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "spared": true
+          },
+          "guard": "on Windows the prune deletes nothing behind it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "kept": true
+          },
+          "guard": "purge leaves the folder behind it",
+          "ok": true
+        }
+      ],
+      "step": "archive a worktree whose own folder was replaced by a link"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "failed": true,
+            "folders": 0,
+            "git_worktrees": 1
+          },
+          "guard": "the failed create leaves no worktree",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "files": [
+              "keep.txt",
+              "run.log",
+              "deep/more.log"
+            ],
+            "ran": true,
+            "thoughts": [
+              "keep.txt",
+              "run.log",
+              "deep/more.log"
+            ]
+          },
+          "guard": "the hook ran, and the folder it linked and thoughts keep their files",
+          "ok": true
+        }
+      ],
+      "step": "a create that fails after the project's own hook linked a folder"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "failed": true,
+            "links": [
+              true
+            ]
+          },
+          "guard": "the locked worktree stays, and its link still works",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "names_the_lock_reason": true
+          },
+          "guard": "the log says why it stayed",
+          "ok": true
+        }
+      ],
+      "step": "a create that fails after the hook also locked the worktree"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "files": [
+              "keep.txt",
+              "run.log",
+              "deep/more.log"
+            ],
+            "worktree_exists": false
+          },
+          "guard": "claude's worktree is gone, and the folder it linked keeps its files",
+          "ok": true
+        }
+      ],
+      "step": "claude removes a worktree of its own while the server is down"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "files_through_the_link": [
+              "keep.txt",
+              "run.log",
+              "deep/more.log"
+            ]
+          },
+          "guard": "the locked worktree stays, and its link still works",
+          "ok": true
+        }
+      ],
+      "step": "claude removes a worktree of its own that is locked"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "kept": true
+          },
+          "guard": "the other project's worktree and its link are as they were",
+          "ok": true
+        }
+      ],
+      "step": "claude removes a folder that is a link to another project's worktree"
+    }
+  ]
+}

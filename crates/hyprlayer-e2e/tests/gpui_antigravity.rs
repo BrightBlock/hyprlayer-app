@@ -226,6 +226,39 @@ fn gpui_antigravity() {
         }),
     );
 
+    j.step("A check that can't reach Antigravity isn't shown as signed out");
+    agy_stub::set_probe_mode(&sandbox, "error");
+    shell = shell.reopen(&io, &sandbox);
+    shell.wait(SETTLE, |d| d["connection"]["state"] == json!("connected"));
+    shell.nav(|n, _, cx| n.open_settings(Section::Harnesses, Some(HarnessTab::Antigravity), cx));
+    let (unchecked, d_unchecked) = shell.wait(SETTLE, |d| {
+        let agy = &settings_page(d)["antigravity"];
+        agy["probe"]["fetching"] == json!(false) && agy["probe"]["error"].is_string()
+    });
+    let mut checked_as = |mode: &str, status: &str| {
+        agy_stub::set_probe_mode(&sandbox, mode);
+        shell.click("settings:harness:antigravity:refresh");
+        let (shown, _) = shell.wait(SETTLE, |d| {
+            settings_page(d)["antigravity"]["status"] == json!(status)
+        });
+        shown
+    };
+    let signed_out = checked_as("signed_out", "Not signed in");
+    let failed_after = checked_as("error", "Couldn't check");
+    let back = checked_as("signed_in", "Connected");
+    let agy = &settings_page(&d_unchecked)["antigravity"];
+    j.guard(
+        "the page says it couldn't check and why, and a refresh connects",
+        unchecked && agy["status"] == json!("Couldn't check") && signed_out && failed_after && back,
+        json!({
+            "status": agy["status"],
+            "error": agy["probe"]["error"],
+            "signedOut": signed_out,
+            "failedAfterSignedOut": failed_after,
+            "back": back,
+        }),
+    );
+
     j.step("Quick Settings harness dropdown lists and selects Antigravity");
     shell.click("quick-settings");
     let (qs_open, _) = shell.wait(PAINT, |d| painted(d, "quick-settings:harness"));
@@ -452,6 +485,7 @@ fn gpui_antigravity() {
                 hyprlayer_core::SessionEvent::CommandLifecycle {
                     command_uuid,
                     state,
+                    ..
                 } if command_uuid == &queued_cmid && state == "cancelled"
             )
         });
@@ -767,14 +801,22 @@ fn gpui_antigravity() {
         .expect("list_active_sessions")
         .len();
     let waiting = queued(&d_ended);
+    let chip_state = d_ended["painted"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .find_map(|id| id.strip_prefix("queued:0:state:"))
+        .map(str::to_string);
     let relaunched = agy_stub::launches(&sandbox).len() - launches;
     j.guard(
         "No new agy starts for it, and the message waits in the chat unsent",
         ended
             && live == 0
             && relaunched == 0
-            && waiting == [("typed before the end".to_string(), false)],
-        json!({ "live": live, "newLaunches": relaunched, "queued": waiting }),
+            && waiting == [("typed before the end".to_string(), false)]
+            && chip_state.as_deref() == Some("Not delivered, waiting for you"),
+        json!({ "live": live, "newLaunches": relaunched, "queued": waiting, "chipState": chip_state }),
     );
 
     j.step("The person sends again in the ended chat");

@@ -69,9 +69,7 @@ fn nav_row(
     cx: &App,
 ) -> gpui::Stateful<gpui::Div> {
     let id: SharedString = id.into();
-    // The nav scrolls rather than squeezing its rows (CSS's min-height: auto).
     row(id, Tier::Compact, cx)
-        .flex_none()
         .w_full()
         .gap(zpx(8.0))
         .typed(Type::Ui)

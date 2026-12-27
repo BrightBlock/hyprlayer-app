@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, Result};
 
+use super::layout::AtPath as _;
+
 const VERSION: u32 = 1;
 
 /// Fields are declared in key order so the output is sorted without `preserve_order`.
@@ -54,9 +56,8 @@ fn invalid(path: &Path, detail: impl std::fmt::Display) -> CoreError {
 /// A missing file is an empty lock.
 pub fn read(path: &Path) -> Result<SkillLock> {
     let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(SkillLock::default()),
-        Err(e) => return Err(e.into()),
+        read => read.at(path)?,
     };
     let mut lock: SkillLock = serde_json::from_str(&text)
         .map_err(|e| invalid(path, format!("is not a valid lock: {e}")))?;
@@ -83,12 +84,12 @@ pub fn read(path: &Path) -> Result<SkillLock> {
 pub fn write(path: &Path, lock: &SkillLock) -> Result<()> {
     if lock.skills.is_empty() {
         return match std::fs::remove_file(path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            removed => Ok(removed.at(path)?),
         };
     }
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent).at(parent)?;
     }
     let tmp = path.with_file_name(format!(
         "{}.tmp-{}",
@@ -98,8 +99,8 @@ pub fn write(path: &Path, lock: &SkillLock) -> Result<()> {
         uuid::Uuid::new_v4()
     ));
     let text = serde_json::to_string_pretty(lock).map_err(|e| invalid(path, e))? + "\n";
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
+    std::fs::write(&tmp, text).at(path)?;
+    std::fs::rename(&tmp, path).at(path).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })?;
     Ok(())

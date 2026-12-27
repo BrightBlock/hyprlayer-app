@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use hyprlayer_models::{
     AgentCaller, AgentControlLevel, ClientRef, PrWakeUntil, PtyAgentState, RuntimeEvent,
-    SessionState, WaitUntil, Wake, WakeCondition,
+    SessionState, UiRequest, WaitUntil, Wake, WakeCondition,
 };
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{OwnedMutexGuard, broadcast, oneshot};
@@ -897,30 +897,76 @@ fn pty_readiness(rt: &HyprlayerRuntime, terminal_id: &str) -> Readiness {
     }
 }
 
+fn is_launch_failure(why: &CoreError) -> bool {
+    !matches!(
+        why,
+        CoreError::AgentControlDenied { .. } | CoreError::SessionNotFound { .. }
+    )
+}
+
+fn notify_lead_relaunch_failed(
+    rt: &HyprlayerRuntime,
+    session_id: &str,
+    workstream_id: String,
+    why: &CoreError,
+) {
+    if !is_launch_failure(why) {
+        return;
+    }
+    let _ = rt.events.send(RuntimeEvent::UiRequested {
+        request: UiRequest::Notify {
+            workstream_id,
+            title: "Lead couldn't relaunch".into(),
+            body: why.to_string(),
+            session_id: Some(session_id.to_string()),
+            terminal_id: None,
+            from_lead: true,
+        },
+    });
+}
+
+async fn lead_workstream(rt: &HyprlayerRuntime, session_id: &str) -> Option<String> {
+    let (db, id) = (rt.db.clone(), session_id.to_string());
+    blocking(move || {
+        Ok(db
+            .get_session(&id)?
+            .filter(|s| s.lead)
+            .map(|s| s.workstream_id))
+    })
+    .await
+    .unwrap_or_else(|e| {
+        tracing::warn!("session {session_id}: its row is unreadable: {e}");
+        None
+    })
+}
+
 // WHY: only a Lead is sure to relaunch or be replaced; for any other session a kept row might never be read.
 async fn keep_notice(rt: &HyprlayerRuntime, session_id: &str, text: &str, why: &CoreError) -> bool {
-    let (db, id) = (rt.db.clone(), session_id.to_string());
-    let kept = blocking(move || Ok(db.get_session(&id)?.is_some_and(|s| s.lead)))
-        .await
-        .unwrap_or_else(|e| {
-            tracing::warn!("session {session_id}: its row is unreadable: {e}");
-            false
-        });
-    if kept {
+    let workstream_id = lead_workstream(rt, session_id).await;
+    if let Some(workstream_id) = workstream_id {
         tracing::warn!(
             "a message from hyprlayer waits for session {session_id} to relaunch: {why}"
         );
         held::keep_for_relaunch(rt, session_id, text, author()).await;
+        notify_lead_relaunch_failed(rt, session_id, workstream_id, why);
+        true
     } else {
         tracing::warn!("a message from hyprlayer was dropped: session {session_id}: {why}");
+        false
     }
-    kept
 }
 
 pub(crate) fn author() -> ClientRef {
     ClientRef {
         client_id: crate::store::notice_author_id(),
         device: "hyprlayer".into(),
+    }
+}
+
+async fn server_stopping(runtime: Weak<HyprlayerRuntime>) {
+    let notices = runtime.upgrade().map(|rt| rt.child_notices.clone());
+    if let Some(notices) = notices {
+        notices.server_stopping().await;
     }
 }
 
@@ -979,9 +1025,13 @@ impl Waiter {
             false => format!("[from hyprlayer · wake {}]\n\n{report}", self.wake.id),
         };
         loop {
+            let runtime = self.runtime.clone();
             let ready = tokio::select! {
                 _ = &mut cancelled => return,
                 ready = self.caller_ready() => ready,
+                () = server_stopping(runtime), if self.notice => {
+                    return self.last_try(text).await;
+                }
             };
             // A Lead switching engines holds this until its successor stands.
             let _switch = self.wait_out_lead_switch().await;
@@ -1414,6 +1464,33 @@ impl Waiter {
         self.deliver(text).await;
     }
 
+    async fn last_try(&mut self, text: String) {
+        if self.is_stale().await {
+            return self.dropped(STALE);
+        }
+        if let Some(successor) = self.successor().await {
+            return self.forward_to(successor, text);
+        }
+        let Some(rt) = self.runtime.upgrade() else {
+            return;
+        };
+        let (agent, session) = match &self.caller {
+            AgentCaller::Session { session_id } => {
+                (Agent::Session(session_id.clone()), Some(session_id))
+            }
+            AgentCaller::Terminal { terminal_id } => (Agent::Terminal(terminal_id.clone()), None),
+        };
+        match (observe_agent(&rt, &agent).await, session) {
+            (Observed::Idle, _) => drop(self.deliver(&text).await),
+            (Observed::Exited, Some(_)) => self.revive_with(&text).await,
+            (_, Some(session_id)) => {
+                held::keep_across_restart(&rt, session_id, &text, author()).await;
+                self.told(&rt);
+            }
+            (_, None) => self.dropped("the server is stopping"),
+        }
+    }
+
     async fn keep_or_drop(&self, rt: &HyprlayerRuntime, to: &str, text: &str, why: &CoreError) {
         match !self.is_stale().await && keep_notice(rt, to, text, why).await {
             true => self.told(rt),
@@ -1463,6 +1540,9 @@ impl Waiter {
         let session_id = self.caller.id();
         if !ready && let Err(e) = rt.agent_control().revive_spawner(session_id).await {
             tracing::warn!("session {session_id}: not resumed for its held notices: {e}");
+            if let Some(workstream_id) = lead_workstream(&rt, session_id).await {
+                notify_lead_relaunch_failed(&rt, session_id, workstream_id, &e);
+            }
             return false;
         }
         held::send_notices(&rt, session_id).await

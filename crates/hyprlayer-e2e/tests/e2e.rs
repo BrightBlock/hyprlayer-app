@@ -84,4 +84,5 @@ mod update_on_stop;
 mod workstream_branch_rename;
 mod workstream_lifecycle;
 mod worktree_files;
+mod worktree_links;
 mod worktree_watch_per_connection;

@@ -122,6 +122,47 @@
         }
       ],
       "step": "a goal from the lead does not revive a child a person stopped"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "prompts": [
+              "reminded <task-notification>",
+              "plain E2E_CUT_2",
+              "reminded [from hyprlayer]",
+              "reminded [from hyprlayer]",
+              "plain E2E_GO_ON",
+              "plain [from hyprlayer]"
+            ]
+          },
+          "guard": "each turn a notice or a background task starts is reminded, until the person writes",
+          "ok": true
+        }
+      ],
+      "step": "a child's notice and /context leave a stop standing, and what a person writes ends it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "carryOn": false,
+            "keepsTheStop": true,
+            "reported": true
+          },
+          "guard": "the idle lead has the report, and its wake keeps the stop",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "carryOn": true,
+            "reported": true
+          },
+          "guard": "the busy lead has it after the restart, and carries on, as nobody stopped it",
+          "ok": true
+        }
+      ],
+      "step": "a child whose stop lands as the server stops is still reported, and a stopped lead not told to carry on"
     }
   ]
 }

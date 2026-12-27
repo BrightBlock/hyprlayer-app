@@ -139,15 +139,22 @@ impl LibraryPage {
             div()
                 .relative()
                 .size_full()
-                .flex()
-                .items_center()
                 .overflow_hidden()
                 .bg(t.surface)
                 .child(blank_art("library-blank-art", art::LIBRARY, t))
                 .child(
                     div()
+                        .id("library-blank-scroll")
                         .relative()
-                        .mx_auto()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .overflow_y_scroll()
+                        .child(
+                    div()
+                        .m_auto()
+                        .flex_none()
+                        .w_full()
                         .max_w(zpx(680.0))
                         .px(zpx(40.0))
                         .flex()
@@ -179,12 +186,14 @@ impl LibraryPage {
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .justify_center()
                                 .gap(zpx(10.0))
                                 .children(actions),
                         )
                         .children(hint),
+                ),
                 ),
         )
         .into_any_element()

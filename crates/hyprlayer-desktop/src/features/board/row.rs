@@ -6,16 +6,16 @@ use std::collections::HashMap;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_core::terminal::engines::harness_of;
-use hyprlayer_core::tool_actions::{Call, Naming, classify_terminal};
-use hyprlayer_models::{ActionCount, PtyAgent, PtyAgentState, TaskProgress};
+use hyprlayer_core::tool_actions::{Call, Naming, Titles, classify_terminal};
+use hyprlayer_models::{ActionCount, ActionKind, PtyAgent, PtyAgentState, TaskProgress};
 
 use super::Live;
 use crate::features::agents::model::model_display_name;
 use crate::features::dashboard::fleet::{Activity, pty_activity, registry_activity};
 use crate::features::session::subagents::{Ask, pty_ask, state_ask};
-use crate::features::session::tools::explore_label;
+use crate::features::session::tools::{explore_label, message_to};
 use crate::features::terminal::engine_label;
-use crate::format::{harness_brand, harness_short_name};
+use crate::format::{harness_brand, harness_short_name, title_in};
 use crate::status_controls::ContextUse;
 use hyprlayer_ui::brand::Brand;
 
@@ -30,6 +30,7 @@ pub(super) enum Source<'a> {
 pub(super) enum RowState {
     NeedsYou,
     Working,
+    Background,
     Failed,
     Finished,
     Idle,
@@ -39,7 +40,8 @@ impl RowState {
     pub(super) fn of(activity: Option<Activity>) -> Self {
         match activity {
             Some(Activity::NeedsYou) => Self::NeedsYou,
-            Some(Activity::Working | Activity::Background) => Self::Working,
+            Some(Activity::Working) => Self::Working,
+            Some(Activity::Background) => Self::Background,
             Some(Activity::Error) => Self::Failed,
             Some(Activity::Review) => Self::Finished,
             None => Self::Idle,
@@ -50,6 +52,7 @@ impl RowState {
         match self {
             Self::NeedsYou => "Needs you",
             Self::Working => "Working",
+            Self::Background => "Background",
             Self::Failed => "Failed",
             Self::Finished => "Finished",
             Self::Idle => "Idle",
@@ -174,6 +177,7 @@ fn pick_title(lead: bool, ws: &Ws<'_>) -> String {
 
 fn agents_in(inputs: &Inputs<'_>, ws: &Ws<'_>) -> Vec<TableRow> {
     let live = inputs.live.get(ws.id);
+    let titles = |id: &str| title_in(inputs.sessions, inputs.ptys, id);
     let mut sessions: Vec<&ActiveSession> = (inputs.sessions.iter())
         .filter(|a| a.session.workstream_id == ws.id)
         .collect();
@@ -207,7 +211,7 @@ fn agents_in(inputs: &Inputs<'_>, ws: &Ws<'_>) -> Vec<TableRow> {
                 branch: ws.branch.to_string(),
                 lead,
                 state,
-                agent: Some(RowAgent::of(source, inputs.settings)),
+                agent: Some(RowAgent::of(source, inputs.settings, &titles)),
                 session,
                 others: 0,
                 question: picked
@@ -236,7 +240,15 @@ pub(super) struct RowAgent {
     pub(super) context: Option<ContextUse>,
 }
 
-fn action_summary(activity: Option<&str>, actions: Option<&[ActionCount]>) -> Option<String> {
+fn action_summary(
+    activity: Option<&str>,
+    actions: Option<&[ActionCount]>,
+    titles: Titles,
+) -> Option<String> {
+    let naming = Naming {
+        titles: Some(titles),
+        ..Naming::default()
+    };
     // WHY: a server from before the counts sends the `Tool target` string alone.
     let named = || {
         let name = activity?.split_whitespace().next()?;
@@ -249,7 +261,25 @@ fn action_summary(activity: Option<&str>, actions: Option<&[ActionCount]>) -> Op
         .map(<[ActionCount]>::to_vec)
         .or_else(named)
         .filter(|actions| !actions.is_empty())
-        .map(|actions| explore_label(&actions, true))
+        .map(|actions| explore_label(&actions, true, naming))
+}
+
+fn tool_target(
+    activity: Option<&str>,
+    actions: Option<&[ActionCount]>,
+    titles: Titles,
+) -> Option<String> {
+    let naming = Naming {
+        titles: Some(titles),
+        ..Naming::default()
+    };
+    let to = actions
+        .into_iter()
+        .flatten()
+        .find(|action| action.kind == ActionKind::Message)
+        .and_then(|action| action.to.as_deref());
+    to.map(|to| message_to(to, naming))
+        .or_else(|| activity.map(str::to_string))
 }
 
 fn engine_brand(engine_id: &str) -> Option<Brand> {
@@ -260,18 +290,20 @@ fn engine_brand(engine_id: &str) -> Option<Brand> {
 }
 
 impl RowAgent {
-    pub(super) fn of(source: Source<'_>, settings: Option<&AppSettings>) -> Self {
+    pub(super) fn of(source: Source<'_>, settings: Option<&AppSettings>, titles: Titles) -> Self {
         match source {
             Source::Pty(agent) => Self {
                 summary: (agent.turn_started_at).and_then(|_| {
-                    action_summary(agent.activity.as_deref(), agent.actions.as_deref())
+                    action_summary(agent.activity.as_deref(), agent.actions.as_deref(), titles)
                 }),
                 ask: pty_ask(agent.state).as_ref().map(Ask::line),
                 title: agent.title.clone(),
                 harness: engine_label(&agent.engine_id, settings),
                 brand: engine_brand(&agent.engine_id),
                 model: agent.status.model.clone(),
-                activity: (agent.activity.clone()).filter(|_| agent.turn_started_at.is_some()),
+                activity: agent.turn_started_at.and_then(|_| {
+                    tool_target(agent.activity.as_deref(), agent.actions.as_deref(), titles)
+                }),
                 turn_started_at: agent.turn_started_at,
                 tasks: agent.tasks.clone(),
                 context: (agent.status.context.as_ref())
@@ -286,9 +318,12 @@ impl RowAgent {
                     harness: harness_short_name(session.harness).to_string(),
                     brand: Some(harness_brand(session.harness.as_str())),
                     model: model_display_name(model).or_else(|| model.map(str::to_string)),
-                    activity: glance.and_then(|g| g.activity.clone()),
-                    summary: glance
-                        .and_then(|g| action_summary(g.activity.as_deref(), g.actions.as_deref())),
+                    activity: glance.and_then(|g| {
+                        tool_target(g.activity.as_deref(), g.actions.as_deref(), titles)
+                    }),
+                    summary: glance.and_then(|g| {
+                        action_summary(g.activity.as_deref(), g.actions.as_deref(), titles)
+                    }),
                     ask: state_ask(session.state).as_ref().map(Ask::line),
                     turn_started_at: glance.and_then(|g| g.turn_started_at),
                     tasks: glance.and_then(|g| g.tasks.clone()),

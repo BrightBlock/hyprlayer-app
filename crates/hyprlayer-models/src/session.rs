@@ -45,7 +45,36 @@ pub enum CutBy {
     Unknown,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum CommandCause {
+    Message {
+        from: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        address: Option<String>,
+        #[serde(skip)]
+        pid: Option<u32>,
+    },
+    MessageHeld {
+        to: String,
+    },
+    Wakeup,
+    #[serde(other)]
+    Unknown,
+}
+
 impl CutBy {
+    pub fn is_stop(self) -> bool {
+        matches!(self, CutBy::User | CutBy::Agent | CutBy::Goal)
+    }
+
     pub fn is_noticed(self) -> bool {
         matches!(self, CutBy::Agent | CutBy::Goal)
     }
@@ -297,6 +326,8 @@ pub enum SessionEvent {
     CommandLifecycle {
         command_uuid: String,
         state: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<CommandCause>,
     },
     BackgroundTaskUpdate {
         task_id: String,

@@ -424,6 +424,87 @@ async fn mid_turn_messages() {
         json!({ "cutBy": causes }),
     );
 
+    j.step("claude: stopped work stays stopped when background commands end");
+    enter(
+        &mut j,
+        &client,
+        &session.id,
+        "E2E_CUT_SHORT a long answer",
+        "cut-short",
+    )
+    .await;
+    wait_for(&mut events, is_writing).await;
+    client
+        .interrupt_session(session.id.clone())
+        .await
+        .expect("interrupt_session");
+    let stopped = next_turns(&mut events, 3).await;
+    j.guard(
+        "each command that ends is reported, and the stopped work only offered",
+        stopped
+            == [
+                "[Request interrupted by user] interrupted",
+                "E2E_OFFERS_1 completed",
+                "E2E_OFFERS_2 completed",
+            ],
+        json!({ "turns": stopped }),
+    );
+    enter(
+        &mut j,
+        &client,
+        &session.id,
+        "E2E_THEN_ENDS carry on",
+        "written-since",
+    )
+    .await;
+    let written = next_turns(&mut events, 2).await;
+    j.guard(
+        "a message ends the stop: neither its turn nor a later command's is held back",
+        written == ["E2E_REPLY completed", "E2E_GOES_ON_3 completed"],
+        json!({ "turns": written }),
+    );
+    enter(
+        &mut j,
+        &client,
+        &session.id,
+        "E2E_DONE_FIRST a short answer",
+        "done-first",
+    )
+    .await;
+    wait_for(&mut events, is_writing).await;
+    client
+        .interrupt_session(session.id.clone())
+        .await
+        .expect("interrupt_session");
+    let done = next_turns(&mut events, 2).await;
+    j.guard(
+        "a turn that ended by itself as the stop landed was not stopped",
+        done == ["completed", "E2E_GOES_ON_4 completed"],
+        json!({ "turns": done }),
+    );
+    let log = j
+        .call(
+            &client,
+            Request::GetSessionLog {
+                session_id: session.id.clone(),
+            },
+        )
+        .await
+        .expect("get_session_log")
+        .to_string();
+    let hooks = std::fs::read_to_string(&harness_log)
+        .unwrap_or_default()
+        .matches(r#""subtype":"initialize""#)
+        .count();
+    let shown = ["stopped work", "UserPromptSubmit", "hook_callback"]
+        .iter()
+        .any(|hidden| log.contains(hidden));
+    j.guard(
+        "one hook serves every stop, and none of it reaches the log",
+        hooks == 1 && !shown,
+        json!({ "hooks": hooks, "shown": shown }),
+    );
+
     j.step("a message the harness held when its process ended stays in the log");
     send(
         &mut j,
@@ -452,7 +533,7 @@ async fn mid_turn_messages() {
     .expect("kill_session");
     let ended = recv_until(&mut events, |e| matches!(e, SessionEvent::Exited { .. })).await;
     let handed_back = ended.iter().any(|e| {
-        matches!(e, SessionEvent::CommandLifecycle { command_uuid, state } if command_uuid == "held" && state == "cancelled")
+        matches!(e, SessionEvent::CommandLifecycle { command_uuid, state, .. } if command_uuid == "held" && state == "cancelled")
     });
     j.guard(
         "the client is told the held message was never taken in",
@@ -541,7 +622,7 @@ async fn mid_turn_messages() {
     .await;
     let died = recv_until(&mut events, |e| matches!(e, SessionEvent::Exited { .. })).await;
     let handed_back = died.iter().any(|e| {
-        matches!(e, SessionEvent::CommandLifecycle { command_uuid, state } if command_uuid == "lost-second" && state == "cancelled")
+        matches!(e, SessionEvent::CommandLifecycle { command_uuid, state, .. } if command_uuid == "lost-second" && state == "cancelled")
     });
     let shown = echo_index(&died, Some("lost-second")).is_some();
     j.guard(
@@ -722,6 +803,23 @@ async fn send(j: &mut Journey, client: &RpcClient, session_id: &str, text: &str,
     )
     .await
     .expect("send_user_message");
+}
+
+async fn next_turns(events: &mut EventStream<SessionEvent>, count: usize) -> Vec<String> {
+    let mut turns = Vec::new();
+    while turns.len() < count {
+        let seen = recv_until(events, is_turn_done).await;
+        let Some(SessionEvent::TurnDone { turn_status, .. }) = seen.last() else {
+            break;
+        };
+        let replies = seen.iter().filter_map(|event| match event {
+            SessionEvent::AssistantText { text, .. } => Some(text.as_str()),
+            _ => None,
+        });
+        let turn: Vec<&str> = replies.chain(turn_status.as_deref()).collect();
+        turns.push(turn.join(" "));
+    }
+    turns
 }
 
 fn first_word(text: &str) -> String {

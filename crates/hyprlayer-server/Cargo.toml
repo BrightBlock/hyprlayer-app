@@ -19,6 +19,7 @@ path = "src/main.rs"
 
 [dependencies]
 base64 = "0.22"
+dunce = "1"
 hyprlayer-core.workspace = true
 hyprlayer-models.workspace = true
 hyprlayer-proto.workspace = true

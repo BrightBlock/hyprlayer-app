@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use gpui::AppContext as _;
 use hyprlayer_core::models::review::{ReviewCommentState, ReviewSide, ReviewVerdict};
-use hyprlayer_core::runtime::reviews::{ReviewComment, ReviewView};
+use hyprlayer_core::runtime::reviews::{AddReviewCommentRequest, ReviewComment, ReviewView};
 use hyprlayer_desktop::features::review::{Goto, request_open_at};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{Shell, mac, painted};
@@ -392,6 +392,44 @@ fn gpui_review() {
         lifted && review(&dump)["pane"]["slots"] == json!([]),
         json!({ "slots": review(&dump)["pane"]["slots"] }),
     );
+    let long = [1, 5].map(|line| {
+        let added = client.add_review_comment(AddReviewCommentRequest {
+            workstream_id: ws.clone(),
+            path: CALC.into(),
+            side: ReviewSide::Modified,
+            line,
+            anchor_text: String::new(),
+            body: "A long comment on the total.\n\n".repeat(40),
+            parent_id: None,
+            reply_to_note_id: None,
+        });
+        io.handle().block_on(added).expect("add_review_comment").id
+    });
+    let (listed, _) = shell.wait(SETTLE, |d| {
+        let view = review(d);
+        long.iter().all(|id| above(&view, id))
+    });
+    shell.next_frames(2);
+    let comments: Vec<_> = [&root_a, &root_b, &long[0], &long[1]]
+        .into_iter()
+        .filter_map(|id| shell.bounds_of(&format!("review-thread:{id}")))
+        .collect();
+    let message = shell.bounds_of("review-message");
+    let footer = shell.bounds_of("review-pane-footer");
+    let between = !comments.is_empty()
+        && (message.zip(footer)).is_some_and(|(message, footer)| {
+            comments.iter().all(|c| c.bottom() <= message.top()) && message.bottom() <= footer.top()
+        });
+    j.guard(
+        "with two long comments over it, Binary file still sits between them and the footer",
+        listed && between,
+        json!({ "listed": listed, "between": between }),
+    );
+    for id in long {
+        (io.handle()
+            .block_on(client.delete_review_comment(ws.clone(), id)))
+        .expect("delete_review_comment");
+    }
     write(&worktree, CALC, CALC_EDIT);
     let (lowered, dump) = shell.wait(SETTLE, |d| {
         let view = review(d);
@@ -661,6 +699,68 @@ fn gpui_review() {
         "with a live implement session it takes the message once, the round is marked delivered and its tab opens",
         settled && delivered,
         json!({}),
+    );
+
+    j.step("the review's status stays on one line at 1180 wide");
+    let window = shell.bounds().size;
+    let (shown, _) = shell.wait(SETTLE, |d| painted(d, "review-status"));
+    shell.chord("view.zoomIn");
+    let [wide, narrow] = [1920.0, 1180.0].map(|width| {
+        shell.resize(width, 900.0);
+        shell.bounds_of("review-status").map(|b| b.size.height)
+    });
+    let submit = shell.bounds_of("review-submit").map(|b| b.right());
+    let edge = shell.bounds().size.width;
+    shell.chord("view.zoomReset");
+    shell.resize(f32::from(window.width), f32::from(window.height));
+    j.guard(
+        "Changes requested is as tall as it is with room to spare, and Submit review stays in the window",
+        shown && wide.is_some() && narrow == wide && submit.is_some_and(|right| right <= edge),
+        json!({ "shown": shown, "oneLine": narrow == wide }),
+    );
+
+    j.step("at 1180 wide and the largest text the review's controls stay apart and in reach");
+    let controls = [
+        "review-mark-all",
+        "review-submit",
+        "review-ship",
+        "review-file-viewed",
+        "review-mode:unified",
+        "review-mode:split",
+        "review-next",
+    ];
+    let laid = |shell: &mut Shell| controls.map(|id| shell.bounds_of(id));
+    let normal = laid(&mut shell);
+    shell.resize(1180.0, 900.0);
+    for _ in 0..4 {
+        shell.chord("view.zoomIn");
+    }
+    let largest = laid(&mut shell);
+    let list = shell.bounds_of("review-filter").map(|b| b.right());
+    shell.chord("view.zoomReset");
+    shell.resize(f32::from(window.width), f32::from(window.height));
+    let drawn: Vec<&str> = (controls.iter().zip(&normal))
+        .filter_map(|(id, b)| b.map(|_| *id))
+        .collect();
+    let zoomed = (normal[2].zip(largest[2])).map_or(f32::MAX, |(n, l)| l.size.width / n.size.width);
+    let cut: Vec<&str> = (controls.iter().zip(normal.iter().zip(&largest)))
+        .filter(|(id, (normal, largest))| {
+            normal.is_some_and(|normal| {
+                largest.is_none_or(|b| {
+                    **id != "review-next" && b.size.width < normal.size.width * zoomed * 0.98
+                })
+            })
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    let shown: Vec<_> = largest.iter().flatten().collect();
+    let apart =
+        (shown.iter().enumerate()).all(|(i, a)| shown[i + 1..].iter().all(|b| !a.intersects(b)));
+    let beside = (largest[6].zip(list)).is_none_or(|(next, list)| next.left() > list);
+    j.guard(
+        "none is cut short or over another, and the footer's button stays right of the file list",
+        cut.is_empty() && apart && beside,
+        json!({ "drawn": drawn, "cut": cut, "apart": apart, "besideTheList": beside }),
     );
 
     j.step("an ended implement session is resumed for the next change request, not replaced");

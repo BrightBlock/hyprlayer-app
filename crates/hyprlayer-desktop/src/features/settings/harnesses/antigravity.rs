@@ -29,6 +29,10 @@ use crate::catalog::unique;
 use crate::query::Query;
 
 const DOCS_URL: &str = "https://antigravity.google/docs";
+const CHECKING: &str = "Checking…";
+const CONNECTED: &str = "Connected";
+const SIGNED_OUT: &str = "Not signed in";
+const UNCHECKED: &str = "Couldn't check";
 
 pub struct AntigravityTab {
     ctx: Ctx,
@@ -143,15 +147,24 @@ impl AntigravityTab {
         self.picker = Some(models_dialog::open(spec, on_save, window, cx));
     }
 
+    fn status(&self, cx: &App) -> &'static str {
+        let probe = self.probe.as_ref().map(|q| q.read(cx));
+        let signed_in = probe.and_then(|q| q.last()).map(|p| p.signed_in);
+        match signed_in {
+            _ if probe.is_some_and(|q| !q.settled()) => CHECKING,
+            Some(true) => CONNECTED,
+            _ if probe.is_some_and(|q| q.error().is_some()) => UNCHECKED,
+            Some(false) | None => SIGNED_OUT,
+        }
+    }
+
     fn status_row(&self, cx: &mut Context<Self>) -> Div {
         let this = cx.weak_entity();
         let probe = self.probe.as_ref().map(|q| q.read(cx));
-        let checking = probe.is_some_and(|q| !q.settled());
-        let signed_in = probe.and_then(|q| q.last()).is_some_and(|p| p.signed_in);
-        let badge = match (checking, signed_in) {
-            (true, _) => spinning("Checking…", cx),
-            (false, true) => badge("Connected", Tone::Ok, cx),
-            (false, false) => badge("Not signed in", Tone::Warn, cx),
+        let badge = match self.status(cx) {
+            CHECKING => spinning(CHECKING, cx),
+            CONNECTED => badge(CONNECTED, Tone::Ok, cx),
+            other => badge(other, Tone::Warn, cx),
         };
         div()
             .flex()
@@ -491,6 +504,7 @@ impl AntigravityTab {
         let installed = self.installed(cx);
         json!({
             "installed": installed,
+            "status": self.status(cx),
             "probe": self.probe.as_ref().map(|q| {
                 let q = q.read(cx);
                 query_dump(q, json!(q.last().map(|p| json!({

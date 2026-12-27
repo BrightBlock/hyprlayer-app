@@ -7,6 +7,7 @@ use super::steps::Side;
 const GAP: f32 = 10.0;
 /// The room the coach keeps from the layer's edges, in CSS px.
 pub(super) const MARGIN: f32 = 8.0;
+const MIN_HEIGHT: f32 = 120.0;
 const CARET: f32 = 9.0;
 const CARET_INSET: f32 = 12.0;
 
@@ -42,6 +43,16 @@ fn room(a: &Rect, side: Side, view: (f32, f32)) -> f32 {
         Side::Left => a.left - GAP - MARGIN,
         Side::Right => view.0 - (a.left + a.width) - GAP - MARGIN,
     }
+}
+
+pub fn max_height_for(anchor: Bounds<Pixels>, side: Side, view: Size<Pixels>) -> f32 {
+    let view = (f32::from(view.width), f32::from(view.height));
+    let cap = (view.1 - 2.0 * MARGIN).max(0.0);
+    let fit = match side {
+        Side::Top | Side::Bottom => room(&rect(anchor), side, view),
+        Side::Left | Side::Right => cap,
+    };
+    fit.max(MIN_HEIGHT).min(cap)
 }
 
 fn need(side: Side, panel: (f32, f32)) -> f32 {

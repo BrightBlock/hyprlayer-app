@@ -227,6 +227,15 @@ impl Sandbox {
         }
     }
 
+    pub fn runtime_dir(&self) -> PathBuf {
+        let hash = hyprlayer_server::socket::profile_hash(&self.app_data);
+        if cfg!(target_os = "linux") {
+            self.run.join("hyprlayer").join(hash)
+        } else {
+            self.tmp.join(format!("hl-{hash}"))
+        }
+    }
+
     /// The server's whole environment. Nothing is inherited but Windows' system vars: the shell may
     /// export the release profile's `HYPRLAYER_APP_DATA_DIR`.
     pub fn server_env(&self) -> Vec<(&'static str, OsString)> {

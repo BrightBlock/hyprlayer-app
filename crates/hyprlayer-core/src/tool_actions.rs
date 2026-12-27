@@ -5,11 +5,14 @@ use hyprlayer_models::{ActionCount, ActionKind, Harness};
 use regex::Regex;
 use serde_json::{Map, Value};
 
+pub type Titles<'a> = &'a dyn Fn(&str) -> Option<String>;
+
 #[derive(Clone, Copy, Default)]
 pub struct Naming<'a> {
     pub harness: Option<Harness>,
     pub mcp_servers: &'a [String],
     pub cwd: Option<&'a str>,
+    pub titles: Option<Titles<'a>>,
 }
 
 impl Naming<'_> {
@@ -40,6 +43,44 @@ pub fn is_bookkeeping(name: &str) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentMessage {
+    pub to: String,
+    pub text: String,
+    pub waits: bool,
+}
+
+pub fn sent_message(name: &str, input: Option<&Map<String, Value>>) -> Option<SentMessage> {
+    let own = ["mcp__hyprlayer__", "hyprlayer_"]
+        .iter()
+        .find_map(|prefix| name.strip_prefix(prefix));
+    let (to, text, waits): (&[&str], &[&str], bool) = match (name, own) {
+        ("SendMessage", _) => (
+            &["to", "recipient"],
+            &["message", "content", "summary"],
+            false,
+        ),
+        (_, Some(tool @ ("message_agent" | "prompt_and_wait"))) => (
+            &["session_id", "terminal_id"],
+            &["text", "message"],
+            tool == "prompt_and_wait",
+        ),
+        _ => return None,
+    };
+    let field = |keys: &[&str]| {
+        input
+            .and_then(|obj| keys.iter().find_map(|key| obj.get(*key)?.as_str()))
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    Some(SentMessage {
+        to: field(to),
+        text: field(text),
+        waits,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Call {
     Hidden,
     Ask,
@@ -50,11 +91,18 @@ fn one(kind: ActionKind) -> ActionCount {
     ActionCount {
         kind,
         server: None,
+        to: None,
         count: 1,
     }
 }
 
 pub fn classify(name: &str, input: Option<&Map<String, Value>>, naming: Naming) -> Call {
+    if let Some(message) = sent_message(name, input) {
+        return Call::Action(ActionCount {
+            to: Some(message.to),
+            ..one(ActionKind::Message)
+        });
+    }
     let kind = match name {
         _ if is_bookkeeping(name) => return Call::Hidden,
         "AskUserQuestion" => return Call::Ask,
@@ -401,7 +449,7 @@ impl ActionRun {
     pub fn call(&mut self, action: ActionCount) {
         let alone = matches!(
             action.kind,
-            ActionKind::Edit | ActionKind::Write | ActionKind::Skill
+            ActionKind::Edit | ActionKind::Write | ActionKind::Skill | ActionKind::Message
         );
         if self.ended || alone {
             self.clear();

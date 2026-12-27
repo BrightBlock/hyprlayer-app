@@ -3402,6 +3402,7 @@ version = "0.10.4"
 dependencies = [
  "base64 0.22.1",
  "dirs 5.0.1",
+ "dunce",
  "hyprlayer-core",
  "hyprlayer-models",
  "hyprlayer-proto",

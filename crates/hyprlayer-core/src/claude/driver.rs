@@ -12,13 +12,14 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 
 use super::context::{self, Places};
 use super::events::{ExitOutcome, SessionEvent};
-use super::protocol::{self, Block, ParsedLine};
+use super::protocol::{self, Block, Origin, ParsedLine};
 use crate::agent::{
     AskReply, AskTaken, ContextReply, KillFlag, Message, Pace, UsageSoFar, declined_message,
 };
 use crate::error::{CoreError, Result};
+use crate::pipeline::from_hyprlayer;
 use crate::store::session_event_codec::questions_from_value;
-use hyprlayer_models::session::{ClientRef, QuestionAnswers, QuestionSubject};
+use hyprlayer_models::session::{ClientRef, CommandCause, QuestionAnswers, QuestionSubject};
 
 pub use hyprlayer_models::agent::PermissionMode;
 
@@ -77,6 +78,9 @@ const REMOTE_CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
 const MOVE_TIMEOUT: Duration = Duration::from_secs(6);
 const CONTEXT_TIMEOUT: Duration = Duration::from_secs(10);
+const STOPPED: &str = "You were stopped before you had finished, and the user has not written since. \
+    Say what this background task or message from hyprlayer reports, but do not start or go on with \
+    the stopped work in this turn; offer to, once.";
 
 struct RewindOutcome {
     rewound: bool,
@@ -107,12 +111,53 @@ struct Inbox {
     waiting: Vec<Waiting>,
     calls: Vec<Call>,
     armed: Option<String>,
+    cut: bool,
     /// Our messages claude has yet to settle; their frames are ours to swallow.
     own: HashSet<String>,
     /// Being withdrawn: claude's `cancelled` for these is the user's, not a drop.
     cancelling: HashSet<String>,
     /// Stdout ended: `Exited` follows, and the relay stores nothing after it.
     ended: bool,
+    stop: Stop,
+}
+
+// WHY: claude's own terminal reminds the model of a stop when a background task then starts a
+// turn, but not over stream-json, so a hook does. An unanswered hook blocks the turn, so it is
+// asked for only once something was stopped. Claude calls it for each prompt it gives the model,
+// waiting messages joined into one, and for none of the commands it answers itself.
+#[derive(Default)]
+struct Stop {
+    hooked: bool,
+    stands: bool,
+    notices: HashMap<String, String>,
+}
+
+impl Stop {
+    fn hook(&mut self) -> Option<String> {
+        let hooked = std::mem::replace(&mut self.hooked, true);
+        (!hooked).then(|| protocol::prompt_hook_json(&uuid::Uuid::new_v4().to_string()) + "\n")
+    }
+
+    fn turn_ended(&mut self, status: &str) {
+        self.stands |= status == "interrupted";
+    }
+
+    fn reminder(&mut self, prompt: &str) -> Option<&'static str> {
+        self.stands &= !self.instructs(prompt);
+        self.stands.then_some(STOPPED)
+    }
+
+    fn instructs(&self, prompt: &str) -> bool {
+        let mut notices: Vec<&str> = self.notices.values().map(String::as_str).collect();
+        notices.sort_by_key(|notice| std::cmp::Reverse(notice.len()));
+        let rest = notices
+            .into_iter()
+            .fold(prompt.to_string(), |rest, notice| {
+                rest.replacen(notice, "", 1)
+            });
+        let rest = rest.trim();
+        prompt.is_empty() || !(rest.is_empty() || rest.starts_with("<task-notification>"))
+    }
 }
 
 impl Inbox {
@@ -135,6 +180,7 @@ impl Inbox {
         self.busy = false;
         self.calls.clear();
         self.armed = None;
+        self.cut = false;
     }
 
     // WHY: claude only moves a shell command to the background a few seconds in, once it has
@@ -157,7 +203,10 @@ impl Inbox {
             })
             .collect();
         let running = self.calls.iter().any(|call| !asking.contains(&call.id));
-        let cut = self.armed.take_if(|_| !running).map(|wire| cut_for(&wire));
+        let cut = self.armed.take_if(|_| !running).map(|wire| {
+            self.cut = true;
+            cut_for(&wire)
+        });
         moves.into_iter().chain(cut).collect()
     }
 
@@ -195,7 +244,19 @@ impl Inbox {
                 .iter_mut()
                 .filter(|call| call.id == *tool_use_id)
                 .for_each(|call| call.task = Some(task_id.clone())),
-            ParsedLine::Result { .. } => self.turn_ended(),
+            ParsedLine::Result {
+                is_error,
+                subtype,
+                terminal_reason,
+                ..
+            } => {
+                self.turn_ended();
+                self.stop.turn_ended(claude_turn_status(
+                    *is_error,
+                    subtype.as_deref(),
+                    terminal_reason.as_deref(),
+                ));
+            }
             _ => {}
         }
     }
@@ -259,10 +320,12 @@ impl Inbox {
             "queued" => None,
             "started" => {
                 self.busy = true;
+                self.cut = false;
                 self.take(wire)
             }
             _ => {
                 self.own.remove(wire);
+                self.stop.notices.remove(wire);
                 let withdrawn = self.cancelling.remove(wire);
                 self.take(wire)
                     .filter(|_| !withdrawn)
@@ -391,6 +454,8 @@ impl ClaudeDriver {
             .args(["--input-format", "stream-json"])
             .arg("--verbose")
             .arg("--include-partial-messages")
+            // WHY: a message from another session or device shows up nowhere else in the stream.
+            .arg("--replay-user-messages")
             .args(["--permission-prompt-tool", "stdio"])
             // Without it, a live switch to bypass is refused with `bypass_not_launched`.
             .arg("--allow-dangerously-skip-permissions")
@@ -631,7 +696,11 @@ impl ClaudeDriver {
                 let overdue = {
                     let mut inbox = lock(&inbox);
                     let answers = inbox.lifecycle.is_some();
-                    inbox.armed.take_if(|armed| answers && *armed == wire)
+                    let wire = inbox.armed.take_if(|armed| answers && *armed == wire);
+                    if wire.is_some() {
+                        inbox.cut = true;
+                    }
+                    wire
                 };
                 if let Some((wire, stdin)) = overdue.zip(stdin.upgrade()) {
                     let _ = stdin.send(cut_for(&wire));
@@ -674,6 +743,10 @@ impl ClaudeDriver {
             });
         }
         inbox.own.insert(wire.clone());
+        if from_hyprlayer(text) {
+            let notice = text.trim().to_string();
+            inbox.stop.notices.insert(wire.clone(), notice);
+        }
         // Without lifecycle frames nothing would say when claude took it in: it still
         // waits in claude's queue, but echoes now.
         let mid_turn = !inbox.idle();
@@ -690,6 +763,7 @@ impl ClaudeDriver {
             });
         } else {
             inbox.busy = true;
+            inbox.cut = false;
             let _ = self.events.send(echo);
         }
         let written = match booting {
@@ -851,9 +925,52 @@ impl ClaudeDriver {
     }
 
     pub fn interrupt(&self) -> Result<()> {
-        lock(&self.inbox).armed = None;
+        {
+            let mut inbox = lock(&self.inbox);
+            inbox.armed = None;
+            self.hook_prompts(&mut inbox)?;
+            if inbox.busy {
+                inbox.cut = true;
+            }
+        }
         let id = self.next_control_id();
-        self.write_line(protocol::control_request_json(&id, "interrupt", json!({})))
+        self.write_line(protocol::control_request_json(&id, "interrupt", json!({})))?;
+        let asks: Vec<(String, PendingAsk)> = lock(&self.pending_permissions).drain().collect();
+        for (request_id, ask) in asks {
+            let event = match ask.question {
+                true => SessionEvent::QuestionAnswered {
+                    request_id: request_id.clone(),
+                    withdrawn: true,
+                    by: None,
+                },
+                false => SessionEvent::PermissionResolved {
+                    request_id: request_id.clone(),
+                    allow: false,
+                    withdrawn: true,
+                    by: None,
+                },
+            };
+            let _ = self.events.send(event);
+            let _ = self.write_line(protocol::permission_response_json(
+                &request_id,
+                false,
+                Some(ask.input),
+                None,
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn stay_stopped(&self) -> Result<()> {
+        let mut inbox = lock(&self.inbox);
+        inbox.stop.stands = true;
+        self.hook_prompts(&mut inbox)
+    }
+
+    fn hook_prompts(&self, inbox: &mut Inbox) -> Result<()> {
+        inbox.stop.hook().map_or(Ok(()), |line| {
+            self.stdin_tx.send(line).map_err(|_| stdin_closed())
+        })
     }
 
     pub fn set_permission_mode(&self, mode: PermissionMode) -> Result<()> {
@@ -1089,8 +1206,8 @@ struct PendingAsk {
 
 // Claude Code 2.1.330's texts for a tool that never ran: a rejection (a deny elsewhere, or an
 // interrupt), and a rule's or hook's denial.
-fn withdrawn_outcome(content: &str, is_error: bool) -> Option<bool> {
-    let denied = content.contains("The user doesn't want to proceed with this tool use")
+fn withdrawn_outcome(content: &str, is_error: bool, cut: bool) -> Option<bool> {
+    let denied = (!cut && content.contains("The user doesn't want to proceed with this tool use"))
         || (content.contains("Permission to use ") && content.contains(" has been denied"));
     match (is_error, denied) {
         (false, _) => Some(true),
@@ -1164,7 +1281,7 @@ async fn read_and_wait(
     let mut saw_error_result = false;
     let mut model: Option<String> = None;
     let mut sent_window: Option<u32> = None;
-    let mut withdrawn_tools: HashMap<String, (String, bool)> = HashMap::new();
+    let mut withdrawn_tools: HashMap<String, (String, bool, bool)> = HashMap::new();
     let mut lines = BufReader::new(stdout).lines();
 
     loop {
@@ -1178,11 +1295,13 @@ async fn read_and_wait(
                         let mut inbox = lock(&inbox);
                         // Every turn opens with one, including those claude starts itself.
                         inbox.busy = true;
+                        inbox.cut = false;
                         answered(&mut inbox, false, &stdin, &events, &pending_permissions);
                     }
                     ParsedLine::CommandLifecycle {
                         command_uuid,
                         state,
+                        ..
                     } => {
                         let ours = lock(&inbox).frame(command_uuid, state);
                         if let Some(emit) = ours {
@@ -1252,6 +1371,15 @@ async fn read_and_wait(
                         }
                         continue;
                     }
+                    ParsedLine::PromptHook { request_id, prompt } => {
+                        let reminder = lock(&inbox).stop.reminder(prompt);
+                        if let Some(stdin) = stdin.upgrade() {
+                            let _ = stdin.send(
+                                protocol::prompt_hook_answer_json(request_id, reminder) + "\n",
+                            );
+                        }
+                        continue;
+                    }
                     ParsedLine::ControlCancel { request_id } => {
                         let withdrawn = pending_permissions
                             .lock()
@@ -1260,8 +1388,9 @@ async fn read_and_wait(
                         if let Some(ask) = withdrawn {
                             let request_id = request_id.clone();
                             if let Some(tool_use_id) = ask.tool_use_id {
+                                let cut = lock(&inbox).cut;
                                 withdrawn_tools
-                                    .insert(tool_use_id, (request_id.clone(), ask.question));
+                                    .insert(tool_use_id, (request_id.clone(), ask.question, cut));
                             }
                             let _ = events.send(match ask.question {
                                 true => SessionEvent::QuestionAnswered {
@@ -1280,8 +1409,15 @@ async fn read_and_wait(
                         continue;
                     }
                     ParsedLine::User {
-                        is_replay: true, ..
-                    } => continue,
+                        is_replay: true,
+                        uuid,
+                        ..
+                    } if uuid
+                        .as_ref()
+                        .is_none_or(|uuid| lock(&inbox).own.contains(uuid)) =>
+                    {
+                        continue;
+                    }
                     ParsedLine::ControlResponse {
                         request_id,
                         payload,
@@ -1316,8 +1452,8 @@ async fn read_and_wait(
                             is_error,
                             ..
                         } => withdrawn_tools.remove(tool_use_id).and_then(
-                            |(request_id, question)| {
-                                withdrawn_outcome(content, *is_error)
+                            |(request_id, question, cut)| {
+                                withdrawn_outcome(content, *is_error, cut)
                                     .and_then(|allow| withdrawn_settle(request_id, question, allow))
                             },
                         ),
@@ -1420,6 +1556,16 @@ pub(crate) fn parsed_to_events(parsed: ParsedLine) -> Vec<SessionEvent> {
                 .collect()
         }
         ParsedLine::User {
+            is_replay: true,
+            uuid,
+            origin,
+            blocks,
+            ..
+        } => (origin.zip(uuid))
+            .and_then(|(origin, uuid)| taken_in(origin, uuid, blocks))
+            .into_iter()
+            .collect(),
+        ParsedLine::User {
             blocks,
             parent_id,
             is_synthetic,
@@ -1503,10 +1649,16 @@ pub(crate) fn parsed_to_events(parsed: ParsedLine) -> Vec<SessionEvent> {
         ParsedLine::CommandLifecycle {
             command_uuid,
             state,
-        } => vec![SessionEvent::CommandLifecycle {
-            command_uuid,
-            state,
-        }],
+            wakeup,
+        } => (wakeup && state == "started")
+            .then(|| caused(command_uuid, &state, CommandCause::Wakeup))
+            .into_iter()
+            .collect(),
+        ParsedLine::MessageHeld { to } => vec![caused(
+            String::new(),
+            "held",
+            CommandCause::MessageHeld { to },
+        )],
         ParsedLine::Unknown { raw } => vec![SessionEvent::ProtocolError {
             detail: "unrecognized stream-json line".into(),
             raw,
@@ -1514,10 +1666,56 @@ pub(crate) fn parsed_to_events(parsed: ParsedLine) -> Vec<SessionEvent> {
         ParsedLine::PermissionMode { mode } => vec![SessionEvent::PermissionModeChanged { mode }],
         ParsedLine::ControlResponse { .. }
         | ParsedLine::ControlCancel { .. }
-        | ParsedLine::Elicitation { .. } => Vec::new(),
+        | ParsedLine::Elicitation { .. }
+        | ParsedLine::PromptHook { .. } => Vec::new(),
         ParsedLine::System { .. }
         | ParsedLine::TaskStarted { .. }
         | ParsedLine::TaskMoved { .. } => Vec::new(),
+    }
+}
+
+fn caused(command_uuid: String, state: &str, cause: CommandCause) -> SessionEvent {
+    SessionEvent::CommandLifecycle {
+        command_uuid,
+        state: state.into(),
+        cause: Some(cause),
+    }
+}
+
+fn taken_in(origin: Origin, uuid: String, blocks: Vec<Block>) -> Option<SessionEvent> {
+    let text = blocks
+        .into_iter()
+        .filter_map(|block| match block {
+            Block::Text { text } => Some(text),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    match origin {
+        Origin::Human => (!text.trim().is_empty()).then(|| SessionEvent::UserMessage {
+            text,
+            stage: None,
+            prompt_name: None,
+            client_message_id: None,
+            author: None,
+            attachments: Vec::new(),
+        }),
+        Origin::Peer {
+            name,
+            address,
+            pid,
+            body,
+        } => Some(caused(
+            uuid,
+            "started",
+            CommandCause::Message {
+                from: name.unwrap_or_else(|| "another Claude session".into()),
+                text: body.unwrap_or(text),
+                agent_id: None,
+                address,
+                pid,
+            },
+        )),
     }
 }
 

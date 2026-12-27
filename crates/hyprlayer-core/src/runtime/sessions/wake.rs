@@ -2,18 +2,19 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hyprlayer_models::{GoalStatus, WorkstreamStatus};
+use hyprlayer_models::{CutBy, GoalStatus, Harness, WorkstreamStatus};
 use serde_json::Value;
 use tokio::task::JoinSet;
 
 use crate::antigravity::stop_note::stop_unanswered;
-use crate::claude::SessionEvent;
+use crate::claude::{ExitOutcome, SessionEvent};
 use crate::error::Result;
 use crate::pipeline::RESTART_PROMPT_NAME;
 use crate::runtime::HyprlayerRuntime;
 use crate::runtime::agent_control::resume::resume_after_restart;
 use crate::runtime::goals::{GoalRunners, MAX_RESTART_RESUMES, OVERLAY_WAIT, resume_running};
 use crate::runtime::shutdown::TrackedTask;
+use crate::slash;
 use crate::store::{Session, SessionLogEntry, utc_date};
 
 use super::goal_loop::Watch;
@@ -27,6 +28,13 @@ struct Wake {
     project_path: String,
     tasks: Vec<String>,
     carry_on: bool,
+    was_stopped: bool,
+}
+
+enum Checked {
+    Wake(Box<Wake>),
+    Stopped(String),
+    Skip,
 }
 
 pub(crate) fn spawn_after_restart(
@@ -78,13 +86,15 @@ async fn wake_stopped(runtime: &Weak<HyprlayerRuntime>, restarted_at: &str) {
         return;
     };
     let mut due = Vec::new();
+    let mut stopped_children = Vec::new();
     for (id, mid_turn) in &pending {
         match check(&rt, id, *mid_turn).await {
-            Ok(Some(wake)) => {
-                due.push(wake);
+            Ok(Checked::Wake(wake)) => {
+                due.push(*wake);
                 continue;
             }
-            Ok(None) => {}
+            Ok(Checked::Stopped(id)) => stopped_children.push(id),
+            Ok(Checked::Skip) => {}
             Err(e) => tracing::warn!("session {id}: not checked for a wake after the restart: {e}"),
         }
         forget(&rt, id).await;
@@ -103,6 +113,11 @@ async fn wake_stopped(runtime: &Weak<HyprlayerRuntime>, restarted_at: &str) {
     }
     while let Some(result) = running.join_next().await {
         woken += usize::from(matches!(result, Ok(true)));
+    }
+    let stopped_set: HashSet<String> = stopped_children.iter().cloned().collect();
+    for id in &stopped_children {
+        crate::runtime::agent_control::notices::notify_stopped_not_resumed(&rt, id, &stopped_set)
+            .await;
     }
     let stopped = pending.len();
     tracing::info!("woke {woken} of {stopped} session(s) the last server stopped");
@@ -161,25 +176,26 @@ async fn forget(rt: &HyprlayerRuntime, id: &str) {
     }
 }
 
-async fn check(rt: &HyprlayerRuntime, id: &str, mid_turn: bool) -> Result<Option<Wake>> {
+async fn check(rt: &HyprlayerRuntime, id: &str, mid_turn: bool) -> Result<Checked> {
     let sessions = rt.sessions();
     let Some(session) = sessions.get(id).await? else {
-        return Ok(None);
+        return Ok(Checked::Skip);
     };
     // A running goal is the goal resumer's; a paused one's session is woken like any other.
     let goal_running = matches!(&session.goal, Some(goal) if goal.status == GoalStatus::Running);
     if session.ended_at.is_some() || session.archived_at.is_some() || goal_running {
-        return Ok(None);
+        return Ok(Checked::Skip);
     }
     let workstream = rt.workstreams().find(&session.workstream_id).await?;
     if workstream.status == WorkstreamStatus::Archived {
-        return Ok(None);
+        return Ok(Checked::Skip);
     }
     let log = sessions.log(id).await?;
     let tasks = open_background_tasks(&log);
     if !mid_turn && tasks.is_empty() {
-        return Ok(None);
+        return Ok(Checked::Skip);
     }
+    let was_stopped = stop_stands(session.harness, &log);
     let (db, sid) = (rt.db.clone(), id.to_string());
     let (stops, holds) =
         blocking(move || Ok((db.session_stops(&sid)?, !db.held_messages(&sid)?.is_empty())))
@@ -187,11 +203,11 @@ async fn check(rt: &HyprlayerRuntime, id: &str, mid_turn: bool) -> Result<Option
     let carry_on = !stop_unanswered(log, stops);
     if !carry_on && !holds {
         tracing::info!("session {id}: not woken: its turn was stopped");
-        return Ok(None);
+        return Ok(Checked::Stopped(id.to_string()));
     }
     if session.provider_session_id.is_none() {
         tracing::warn!("session {id}: not woken: it never started a conversation to resume");
-        return Ok(None);
+        return Ok(Checked::Skip);
     }
     let (db, sid) = (rt.db.clone(), id.to_string());
     let unanswered = blocking(move || db.unanswered_restart_wakes(&sid)).await?;
@@ -199,14 +215,15 @@ async fn check(rt: &HyprlayerRuntime, id: &str, mid_turn: bool) -> Result<Option
         tracing::warn!(
             "session {id}: not woken: the last {unanswered} restart wakes never finished a turn"
         );
-        return Ok(None);
+        return Ok(Checked::Skip);
     }
-    Ok(Some(Wake {
+    Ok(Checked::Wake(Box::new(Wake {
         session,
         project_path: workstream.project_path,
         tasks,
         carry_on,
-    }))
+        was_stopped,
+    })))
 }
 
 async fn wake_one(rt: &HyprlayerRuntime, wake: &Wake, text: &str) -> Result<bool> {
@@ -257,10 +274,16 @@ fn wake_text(wake: &Wake, children: &[String], restarted_at: &str) -> String {
             wake.tasks.join(", ")
         )
     };
-    let mut text = format!(
-        "[from hyprlayer]\n\nhyprlayer restarted at {restarted_at}. {stopped} \
-         Re-check what you were waiting on and carry on."
-    );
+    let next = match wake.was_stopped {
+        true => {
+            "Before that, you had been stopped before you had finished, and the user has not written \
+             since. Say what ended, but do not start or go on with the stopped work until they write; \
+             offer to, once."
+        }
+        false => "Re-check what you were waiting on and carry on.",
+    };
+    let mut text =
+        format!("[from hyprlayer]\n\nhyprlayer restarted at {restarted_at}. {stopped} {next}");
     if !children.is_empty() {
         text.push_str(&format!(
             "\n\nThe agents you spawned were stopped too and are being woken the same way: {}.",
@@ -268,6 +291,27 @@ fn wake_text(wake: &Wake, children: &[String], restarted_at: &str) -> String {
         ));
     }
     text
+}
+
+pub(crate) fn stop_stands(harness: Harness, log: &[SessionLogEntry]) -> bool {
+    let instructed = log.iter().rposition(|entry| {
+        matches!(&entry.event, SessionEvent::UserMessage { text, .. } if slash::instructs(harness, text))
+    });
+    log[instructed.unwrap_or(0)..]
+        .iter()
+        .fold((false, false), |(open, stopped), entry| {
+            match &entry.event {
+                SessionEvent::UserMessage { .. } => (true, stopped),
+                SessionEvent::TurnDone { cut_by, .. } => {
+                    (false, stopped || cut_by.is_some_and(CutBy::is_stop))
+                }
+                SessionEvent::Exited { outcome, .. } => {
+                    (false, stopped || (open && *outcome == ExitOutcome::Killed))
+                }
+                _ => (open, stopped),
+            }
+        })
+        .1
 }
 
 pub(crate) fn open_background_tasks(log: &[SessionLogEntry]) -> Vec<String> {
