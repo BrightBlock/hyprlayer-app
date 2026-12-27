@@ -386,6 +386,296 @@
         }
       ],
       "step": "confirming a switch to a server removed by another client does not relaunch"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "editorOpen": true,
+            "error": "Two is no longer in the server list.",
+            "landed": true,
+            "whileGone": [
+              "e2e-one=One",
+              "e2e-three=Three"
+            ]
+          },
+          "guard": "the Servers page keeps the editor and says the server is gone; the typed text lands once it is back",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "closed": true,
+            "editorOpen": true,
+            "error": "Three is no longer in the server list.",
+            "hosts": [
+              "e2e-one=One",
+              "e2e-moved=Three",
+              "e2e-two=Two typed"
+            ]
+          },
+          "guard": "one whose address another window changed is kept too, and Cancel closes it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "editorOpen": true,
+            "error": "e2e-new is already in the server list.",
+            "hosts": [
+              "e2e-one=One",
+              "e2e-moved=Three",
+              "e2e-two=Two typed",
+              "e2e-new=Added elsewhere"
+            ]
+          },
+          "guard": "an address another window just added is refused, and both servers stay",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "editorOpen": true,
+            "error": "Two is no longer in the server list.",
+            "landed": true
+          },
+          "guard": "the server dialog does the same",
+          "ok": true
+        }
+      ],
+      "step": "an edit to a server another window removed or moved is kept and explained"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "copied": true,
+            "hosts": [
+              "e2e-one=One",
+              "e2e-two=Two",
+              "e2e-0-saved=e2e-0-saved"
+            ],
+            "said": true,
+            "stillShown": true
+          },
+          "guard": "cut short, saved: every server stays, and a damaged file is copied beside it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "copied": true,
+            "hosts": [
+              "e2e-one=One",
+              "e2e-two=Two",
+              "e2e-0-saved=e2e-0-saved",
+              "e2e-0-reread=e2e-0-reread"
+            ],
+            "said": true,
+            "stillShown": true
+          },
+          "guard": "cut short, read again, then saved: every server stays, and a damaged file is copied beside it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "copied": true,
+            "hosts": [
+              "e2e-one=One",
+              "e2e-two=Two",
+              "e2e-0-saved=e2e-0-saved",
+              "e2e-0-reread=e2e-0-reread",
+              "e2e-1-saved=e2e-1-saved"
+            ],
+            "said": true,
+            "stillShown": true
+          },
+          "guard": "wrong shape, saved: every server stays, and a damaged file is copied beside it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "copied": true,
+            "hosts": [
+              "e2e-one=One",
+              "e2e-two=Two",
+              "e2e-0-saved=e2e-0-saved",
+              "e2e-0-reread=e2e-0-reread",
+              "e2e-1-saved=e2e-1-saved",
+              "e2e-1-reread=e2e-1-reread"
+            ],
+            "said": true,
+            "stillShown": true
+          },
+          "guard": "wrong shape, read again, then saved: every server stays, and a damaged file is copied beside it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "copied": true,
+            "hosts": [
+              "e2e-one=One",
+              "e2e-two=Two",
+              "e2e-0-saved=e2e-0-saved",
+              "e2e-0-reread=e2e-0-reread",
+              "e2e-1-saved=e2e-1-saved",
+              "e2e-1-reread=e2e-1-reread",
+              "e2e-2-saved=e2e-2-saved"
+            ],
+            "said": true,
+            "stillShown": true
+          },
+          "guard": "deleted, saved: every server stays, and a damaged file is copied beside it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "copied": true,
+            "hosts": [
+              "e2e-one=One",
+              "e2e-two=Two",
+              "e2e-0-saved=e2e-0-saved",
+              "e2e-0-reread=e2e-0-reread",
+              "e2e-1-saved=e2e-1-saved",
+              "e2e-1-reread=e2e-1-reread",
+              "e2e-2-saved=e2e-2-saved",
+              "e2e-2-reread=e2e-2-reread"
+            ],
+            "said": true,
+            "stillShown": true
+          },
+          "guard": "deleted, read again, then saved: every server stays, and a damaged file is copied beside it",
+          "ok": true
+        }
+      ],
+      "step": "a hosts.json damaged or deleted while the list is open costs no server"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "failed": true,
+            "hosts": [
+              "e2e-four=Four",
+              "e2e-one=One",
+              "e2e-two=Typed"
+            ],
+            "openAfterRemove": true,
+            "openAfterReorder": true,
+            "removed": true,
+            "reordered": true
+          },
+          "guard": "after a failed save, Remove and a drag leave the editor open, and Done then saves it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "hosts": [
+              "e2e-two=Two typed",
+              "e2e-three=Three typed",
+              "e2e-four=Four"
+            ]
+          },
+          "guard": "a save that settles after a row above it is removed marks its own row, not the next one",
+          "ok": true
+        }
+      ],
+      "step": "an unsaved edit in the dialog outlives removing and reordering other servers"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "failed": true,
+            "hosts": [
+              "e2e-one=One",
+              "e2e-two=Two",
+              "e2e-first=First"
+            ]
+          },
+          "guard": "pressing + while an Add is being saved does not lose it when it fails",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "active": "e2e-one",
+            "hosts": [
+              "e2e-one=One",
+              "e2e-two=Two",
+              "e2e-first=First"
+            ],
+            "left": true
+          },
+          "guard": "Cancel puts back the address and the default server",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "closed": true,
+            "failed": true,
+            "hosts": [
+              "e2e-one=One",
+              "e2e-two=Two",
+              "e2e-first=First"
+            ],
+            "writeError": true
+          },
+          "guard": "Cancel during a save that fails closes the editor and reports the failed write",
+          "ok": true
+        }
+      ],
+      "step": "a failed Add keeps its form, and Cancel undoes what leaving a field saved"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "first": true,
+            "hosts": [
+              "e2e-one=One",
+              "e2e-two=Two",
+              "e2e-first=e2e-first",
+              "e2e-second=e2e-second"
+            ]
+          },
+          "guard": "a second server typed while the first is being added is still there to add",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "editorOpen": false,
+            "host": "e2e-two=Typed after",
+            "sent": true
+          },
+          "guard": "an edit typed on after Save keeps its editor, and Save then takes the rest",
+          "ok": true
+        }
+      ],
+      "step": "what is typed while a save is under way is kept"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "gone": true,
+            "relaunched": false,
+            "stayed": true,
+            "unwritten": true
+          },
+          "guard": "a removed server and a failed write each raise a toast, and the window stays",
+          "ok": true
+        }
+      ],
+      "step": "a switch from the status bar that fails says so where the user is"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "shown": true,
+            "target": "e2e-one"
+          },
+          "guard": "the launch target and the Servers page do not wait for it",
+          "ok": true
+        }
+      ],
+      "step": "a launch reads the list while another window holds the lock"
     }
   ]
 }

@@ -3,6 +3,7 @@
 //! provisioning and `hosts.json` go through `hyprlayer-client`.
 
 pub(crate) mod domain;
+mod form;
 mod layer;
 mod list;
 pub(crate) mod menu;
@@ -19,7 +20,7 @@ use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Task};
 use hyprlayer_client::autostart;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::error::{AppError, SERVER_BUSY};
-use hyprlayer_client::hosts::{self, Host, HostsChange, HostsFile, Target};
+use hyprlayer_client::hosts::{self, Host, HostsChange, HostsFile, Refused, Target, Updated};
 use hyprlayer_client::provision::{self, HostProvisioning, ProvisionStep, StopFor};
 use hyprlayer_client::server_version::{self, SERVER_VERSION};
 use hyprlayer_client::ssh::SshPrompt;
@@ -43,6 +44,7 @@ pub enum Confirm {
     Switch {
         active: Option<String>,
         local_profile: Option<String>,
+        bar: bool,
     },
     Remove(String),
     /// The dialog's update or restart.
@@ -196,7 +198,7 @@ pub enum AutostartTarget {
 /// A queued `hosts.json` write waiting its turn so concurrent saves never race on disk.
 struct PendingSave {
     change: HostsChange,
-    done: tokio::sync::oneshot::Sender<Option<HostsFile>>,
+    done: tokio::sync::oneshot::Sender<Result<(), UiError>>,
 }
 
 /// An update waiting for its drop to reconnect, or for `update::SETTLE`.
@@ -478,10 +480,6 @@ impl Hosts {
         .detach();
     }
 
-    pub fn is_loaded(&self) -> bool {
-        self.loaded
-    }
-
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         if self.saving || !self.save_queue.is_empty() {
             self.reload_after_save = true;
@@ -492,9 +490,10 @@ impl Hosts {
         let rev = self.file_rev;
         let dir = self.config_dir.clone();
         let read = self.io.spawn(async move {
-            tokio::task::spawn_blocking(move || hosts::load(&dir))
+            tokio::task::spawn_blocking(move || hosts::read(&dir))
                 .await
-                .unwrap_or_default()
+                .ok()
+                .flatten()
         });
         cx.spawn(async move |this, cx| {
             let Ok(file) = read.await else {
@@ -503,7 +502,7 @@ impl Hosts {
             let _ = this.update(cx, |this, cx| {
                 this.loaded = true;
                 if !this.saving && this.save_queue.is_empty() {
-                    if this.file_rev == rev {
+                    if let Some(file) = file.filter(|_| this.file_rev == rev) {
                         this.confirmed_file = file.clone();
                         this.file = file;
                     }
@@ -521,7 +520,7 @@ impl Hosts {
             self.save_queue
                 .iter()
                 .fold(self.confirmed_file.clone(), |mut file, pending| {
-                    hosts::apply(&mut file, &pending.change);
+                    let _ = hosts::apply(&mut file, &pending.change);
                     file
                 });
     }
@@ -529,25 +528,21 @@ impl Hosts {
     /// Updates `self.file` optimistically and serializes disk writes off the UI thread so rapid
     /// edits compose without racing. Refuses writes until the initial load has landed so an early
     /// caller cannot wipe an unread `hosts.json`.
-    pub fn save(&mut self, change: HostsChange, cx: &mut Context<Self>) -> Task<bool> {
-        let saved = self.save_file(change, cx);
-        cx.spawn(async move |_, _| saved.await.is_some())
-    }
-
-    fn save_file(
+    pub fn save(
         &mut self,
         change: HostsChange,
         cx: &mut Context<Self>,
-    ) -> Task<Option<HostsFile>> {
+    ) -> Task<Result<(), UiError>> {
         if !self.loaded {
             log::warn!("refusing hosts.json save before initial load completes");
-            self.save_error = Some(UiError {
+            let error = UiError {
                 code: "hosts_not_loaded".into(),
                 message: "Still loading hosts — try again in a moment.".into(),
                 remedy: None,
-            });
+            };
+            self.save_error = Some(error.clone());
             cx.notify();
-            return Task::ready(None);
+            return Task::ready(Err(error));
         }
         self.file_rev += 1;
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -556,7 +551,24 @@ impl Hosts {
         self.save_error = None;
         self.pump_saves(cx);
         cx.notify();
-        cx.spawn(async move |_, _| rx.await.ok().flatten())
+        cx.spawn(async move |_, _| rx.await.unwrap_or_else(|_| Err(UiError::cancelled())))
+    }
+
+    fn refusal(&self, refused: Refused) -> UiError {
+        UiError::local(match refused {
+            Refused::Gone(destination) => {
+                let name = self
+                    .confirmed_file
+                    .hosts
+                    .iter()
+                    .find(|h| h.destination == destination)
+                    .map_or(destination.as_str(), domain::host_name);
+                format!("{name} is no longer in the server list.")
+            }
+            Refused::Taken(destination) => {
+                format!("{destination} is already in the server list.")
+            }
+        })
     }
 
     fn pump_saves(&mut self, cx: &mut Context<Self>) {
@@ -567,9 +579,9 @@ impl Hosts {
             return;
         };
         self.saving = true;
-        let dir = self.config_dir.clone();
+        let (dir, last_good) = (self.config_dir.clone(), self.confirmed_file.clone());
         let written = self.io.spawn(async move {
-            tokio::task::spawn_blocking(move || hosts::update(&dir, &change))
+            tokio::task::spawn_blocking(move || hosts::update(&dir, &change, &last_good))
                 .await
                 .map_err(|e| std::io::Error::other(e.to_string()))?
         });
@@ -583,28 +595,43 @@ impl Hosts {
                 let Some(pending) = this.save_queue.pop_front() else {
                     return;
                 };
-                match outcome {
-                    Ok(merged) => {
-                        log::info!(
-                            "saved {} host(s); active: {}",
-                            merged.hosts.len(),
-                            merged.active.as_deref().unwrap_or("this machine")
-                        );
-                        this.confirmed_file = merged.clone();
-                        this.save_error = None;
-                        this.recompute_file();
-                        let _ = pending.done.send(Some(merged));
+                let result = match outcome {
+                    Ok(Updated {
+                        file,
+                        refused,
+                        damaged_copy,
+                    }) => {
+                        let result = refused.map_or(Ok(()), |r| Err(this.refusal(r)));
+                        if result.is_ok() {
+                            log::info!(
+                                "saved {} host(s); active: {}",
+                                file.hosts.len(),
+                                file.active.as_deref().unwrap_or("this machine")
+                            );
+                        }
+                        this.confirmed_file = file;
+                        if let Some(copy) = damaged_copy {
+                            cx.emit(HostsEvent::Toast {
+                                message: format!(
+                                    "hosts.json was damaged. A copy of it is at {}.",
+                                    copy.display()
+                                ),
+                                bad: true,
+                            });
+                        }
+                        result
                     }
-                    Err(e) => {
-                        this.recompute_file();
-                        this.save_error = Some(UiError {
-                            code: "internal".into(),
-                            message: format!("could not write hosts.json: {e}"),
-                            remedy: None,
-                        });
-                        let _ = pending.done.send(None);
-                    }
+                    Err(e) => Err(UiError {
+                        code: "internal".into(),
+                        message: format!("could not write hosts.json: {e}"),
+                        remedy: None,
+                    }),
+                };
+                this.recompute_file();
+                if let Err(e) = &result {
+                    this.save_error = Some(e.clone());
                 }
+                let _ = pending.done.send(result);
                 this.pump_saves(cx);
                 if this.reload_after_save && !this.saving && this.save_queue.is_empty() {
                     this.reload(cx);
@@ -619,12 +646,14 @@ impl Hosts {
         &mut self,
         active: Option<String>,
         local_profile: Option<String>,
+        bar: bool,
         cx: &mut Context<Self>,
     ) {
         self.menu_open = false;
         self.confirm = Some(Confirm::Switch {
             active,
             local_profile,
+            bar,
         });
         cx.notify();
     }
@@ -634,51 +663,31 @@ impl Hosts {
         let Some(Confirm::Switch {
             active,
             local_profile,
+            bar,
         }) = self.confirm.take()
         else {
             return;
         };
-        let label = active
-            .as_deref()
-            .and_then(|dest| {
-                self.file
-                    .hosts
-                    .iter()
-                    .find(|h| h.destination == dest)
-                    .map(|h| domain::host_name(h).to_string())
-            })
-            .or_else(|| active.clone());
-        let saved = self.save_file(
+        let saved = self.save(
             HostsChange::Switch {
-                active: active.clone(),
-                local_profile: local_profile.clone(),
+                active,
+                local_profile,
             },
             cx,
         );
-        cx.spawn(async move |this, cx| {
-            let Some(merged) = saved.await else {
-                return;
-            };
-            let landed = match &active {
-                Some(dest) => {
-                    merged.active.as_deref() == Some(dest.as_str())
-                        && merged.hosts.iter().any(|h| h.destination == *dest)
-                }
-                None => merged.active.is_none() && merged.local_profile == local_profile,
-            };
-            if landed {
-                cx.update(crate::relaunch::relaunch);
-            } else {
+        cx.spawn(async move |this, cx| match saved.await {
+            Ok(()) => cx.update(crate::relaunch::relaunch),
+            Err(e) if bar => {
                 let _ = this.update(cx, |this, cx| {
-                    let name = label.as_deref().unwrap_or("That server");
-                    this.save_error = Some(UiError {
-                        code: "host_removed".into(),
-                        message: format!("{name} is no longer in the server list."),
-                        remedy: None,
+                    this.save_error = None;
+                    cx.emit(HostsEvent::Toast {
+                        message: e.message,
+                        bad: true,
                     });
                     cx.notify();
                 });
             }
+            Err(_) => {}
         })
         .detach();
         cx.notify();
@@ -1153,6 +1162,7 @@ impl Hosts {
                 Confirm::Switch {
                     active,
                     local_profile,
+                    ..
                 } => json!({ "kind": "switch", "active": active, "localProfile": local_profile }),
                 Confirm::Remove(d) => json!({ "kind": "remove", "destination": d }),
                 Confirm::Update => json!({ "kind": "update" }),

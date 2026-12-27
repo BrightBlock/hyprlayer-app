@@ -33,6 +33,10 @@ fn saved(config: &Path) -> HostsFile {
     hosts::load(config)
 }
 
+fn change(config: &Path, change: &HostsChange) -> std::io::Result<hosts::Updated> {
+    hosts::update(config, change, &HostsFile::default())
+}
+
 fn destinations(file: &HostsFile) -> Vec<String> {
     file.hosts.iter().map(|h| h.destination.clone()).collect()
 }
@@ -514,7 +518,8 @@ fn gpui_hosts() {
             destination: "e2e-while-locked".into(),
             label: "While Locked".into(),
         }),
-    );
+    )
+    .expect("add a server");
     let staged = shared_config.join("hosts.json.peer.tmp");
     std::fs::write(
         &staged,
@@ -598,7 +603,7 @@ fn gpui_hosts() {
                 match idx {
                     0..=5 => {
                         let dest = format!("e2e-worker-{idx}");
-                        hosts::update(
+                        change(
                             &dir,
                             &HostsChange::Add(Host {
                                 destination: dest.clone(),
@@ -606,7 +611,7 @@ fn gpui_hosts() {
                             }),
                         )
                         .expect("concurrent add");
-                        hosts::update(
+                        change(
                             &dir,
                             &HostsChange::Edit {
                                 destination: "e2e-contested".into(),
@@ -619,11 +624,11 @@ fn gpui_hosts() {
                         .expect("concurrent edit");
                     }
                     6 => {
-                        hosts::update(&dir, &HostsChange::Remove("e2e-removed-by-peer".into()))
+                        change(&dir, &HostsChange::Remove("e2e-removed-by-peer".into()))
                             .expect("concurrent remove");
                     }
                     _ => {
-                        hosts::update(
+                        change(
                             &dir,
                             &HostsChange::Switch {
                                 active: Some("e2e-base".into()),
@@ -870,8 +875,7 @@ fn gpui_hosts() {
     });
     sw.click("server-default:e2e-vanish");
     sw.wait(SETTLE, |d| painted(d, "hosts-switch-title"));
-    hosts::update(&sw_config, &HostsChange::Remove("e2e-vanish".into()))
-        .expect("peer removes e2e-vanish");
+    change(&sw_config, &HostsChange::Remove("e2e-vanish".into())).expect("peer removes e2e-vanish");
     sw.click("hosts-switch");
     let (sw_settled, d_sw) = sw.wait(SETTLE, |d| {
         row(d, "e2e-vanish").is_none()
@@ -1416,6 +1420,8 @@ fn a_switch_from_the_status_bar(j: &mut Journey, io: &Io, sandbox: &Sandbox) {
         painted(d, "toast:card") && toast(d) == "Two is no longer in the server list."
     });
     let stayed = hosts_model(&d)["relaunched"] == json!(false) && page(&d) == "home";
+    shell.click("toast:dismiss");
+    shell.wait(SETTLE, |d| !painted(d, "toast:card"));
     ask(&mut shell, "server-menu:e2e-one");
     let kept = p.block();
     shell.click("hosts-switch");

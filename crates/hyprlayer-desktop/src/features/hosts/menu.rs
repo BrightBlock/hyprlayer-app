@@ -73,7 +73,7 @@ pub fn render(
                     .hover(move |s| s.bg(t.edge.opacity(0.5)))
                     .on_click(move |_, _, cx| {
                         let active = active.clone();
-                        hosts.update(cx, |h, cx| h.request_switch(active, None, cx))
+                        hosts.update(cx, |h, cx| h.request_switch(active, None, true, cx))
                     })
             });
         tracked(id, el)

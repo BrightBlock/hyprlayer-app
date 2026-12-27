@@ -278,7 +278,7 @@ impl HostsLayer {
                         .enabled(!local_failed && !using_local)
                         .render(
                             Some(Box::new(move |_, _, cx| {
-                                hosts.update(cx, |h, cx| h.request_switch(None, None, cx))
+                                hosts.update(cx, |h, cx| h.request_switch(None, None, false, cx))
                             })),
                             cx,
                         ),
@@ -466,6 +466,7 @@ impl HostsLayer {
             Confirm::Switch {
                 active,
                 local_profile,
+                ..
             } => {
                 let joining = match active {
                     Some(active) => hosts

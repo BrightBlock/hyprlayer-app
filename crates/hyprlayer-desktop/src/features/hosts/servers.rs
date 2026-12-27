@@ -1,21 +1,20 @@
 //! `ServersSettings.tsx`: add, test, install, edit, remove and choose servers. Settings' Servers
 //! section; `summary` is `ServerSummary`, which the status-bar menu shares.
 
-use gpui::Focusable as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    AnyElement, App, Context, Entity, EntityId, FocusHandle, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div,
 };
 use gpui_component::Sizable as _;
 use hyprlayer_client::autostart::Status as AutostartStatus;
-use hyprlayer_client::hosts::{Host, HostsChange, HostsFile};
+use hyprlayer_client::hosts::Host;
 use hyprlayer_ui::button::click;
 use hyprlayer_ui::card::row;
 use hyprlayer_ui::dot::dot;
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
-use hyprlayer_ui::input::{Input, InputEvent, InputState};
+use hyprlayer_ui::input::{Input, InputEvent};
 
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::switch::switch;
@@ -25,9 +24,10 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
 use super::domain::{
-    self, Check, HOST_KEY_CHANGED, Link, LinkState, NO_SERVER, RowState, ServerRow,
-    destination_problem, server_rows, short_failure, sign_in_action, to_host,
+    self, Check, HOST_KEY_CHANGED, Link, LinkState, NO_SERVER, RowState, ServerRow, server_rows,
+    short_failure, sign_in_action,
 };
+use super::form::Form;
 use super::widgets::{
     Button, Variant, card, error_note, field, icon_button, label, remedy, spinner, text,
     work_status,
@@ -35,65 +35,14 @@ use super::widgets::{
 use super::{AutostartState, AutostartTarget, Hosts};
 use crate::keymap::Dismiss;
 
-struct Fields {
-    destination: Entity<InputState>,
-    label: Entity<InputState>,
-    _subs: Vec<Subscription>,
-}
-
-impl Fields {
-    fn new(
-        destination: &str,
-        label: &str,
-        submit: fn(&mut ServersPage, &mut Window, &mut Context<ServersPage>),
-        window: &mut Window,
-        cx: &mut Context<ServersPage>,
-    ) -> Self {
-        let destination = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("you@devbox.local")
-                .default_value(destination.to_string())
-        });
-        let label = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Label")
-                .default_value(label.to_string())
-        });
-        let subs = [&destination, &label]
-            .into_iter()
-            .map(|input| {
-                cx.subscribe_in(input, window, move |this, _, e: &InputEvent, window, cx| {
-                    if matches!(e, InputEvent::PressEnter { .. }) {
-                        submit(this, window, cx);
-                    }
-                    cx.notify();
-                })
-            })
-            .collect();
-        Self {
-            destination,
-            label,
-            _subs: subs,
-        }
-    }
-
-    fn values(&self, cx: &App) -> (String, String) {
-        (
-            self.destination.read(cx).value().to_string(),
-            self.label.read(cx).value().to_string(),
-        )
-    }
-}
-
 type WorktreeCount = Box<dyn Fn(&App) -> Option<usize>>;
 
 pub struct ServersPage {
     hosts: Entity<Hosts>,
     /// The worktrees the connected server owns, as the row's detail counts them.
     worktrees: WorktreeCount,
-    add: Fields,
-    /// The row edited, by key, and its fields.
-    editing: Option<(String, Fields)>,
+    add: Form,
+    editing: Option<Form>,
     retrying: bool,
     _retry: Option<Subscription>,
     info_open: bool,
@@ -111,7 +60,7 @@ impl ServersPage {
         cx.observe(&hosts, |_, _, cx| cx.notify()).detach();
         hosts.update(cx, |h, cx| h.reload(cx));
         Self {
-            add: Fields::new("", "", Self::add, window, cx),
+            add: Form::new(None, "Label", Self::on_input, window, cx),
             hosts,
             worktrees: Box::new(worktrees),
             editing: None,
@@ -122,83 +71,90 @@ impl ServersPage {
         }
     }
 
-    fn start_edit(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
-        let file = self.file(cx);
-        let Some(host) = file.hosts.iter().find(|h| h.destination == key) else {
-            return;
-        };
-        let fields = Fields::new(&host.destination, &host.label, Self::save_edit, window, cx);
-        let focus = if domain::active(&file) == Some(key.as_str()) {
-            &fields.label
-        } else {
-            &fields.destination
-        };
-        focus.read(cx).focus_handle(cx).focus(window, cx);
-        self.editing = Some((key, fields));
+    fn on_input(
+        &mut self,
+        id: EntityId,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::PressEnter { .. } if self.add.id() == id => self.add(window, cx),
+            InputEvent::PressEnter { .. } => self.save_edit(cx),
+            _ => {}
+        }
         cx.notify();
     }
 
-    fn file(&self, cx: &App) -> HostsFile {
-        self.hosts.read(cx).file.clone()
+    fn start_edit(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
+        let file = &self.hosts.read(cx).file;
+        let is_default = domain::active(file) == Some(key.as_str());
+        let Some(host) = file.hosts.iter().find(|h| h.destination == key).cloned() else {
+            return;
+        };
+        let form = Form::new(Some(host), "Label", Self::on_input, window, cx);
+        if is_default {
+            form.focus_label(window, cx);
+        } else {
+            form.focus_destination(window, cx);
+        }
+        self.editing = Some(form);
+        cx.notify();
     }
 
-    fn add_problem(&self, cx: &App) -> Option<String> {
-        let (destination, _) = self.add.values(cx);
-        destination_problem(&destination, &self.file(cx).hosts, None)
+    fn can_save(&self, form: &Form, cx: &App) -> bool {
+        form.can_save(&self.hosts.read(cx).file.hosts, cx)
+    }
+
+    fn problem(&self, form: &Form, cx: &App) -> Option<String> {
+        form.problem(&self.hosts.read(cx).file.hosts, cx)
     }
 
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (destination, label) = self.add.values(cx);
-        if destination.trim().is_empty() || self.add_problem(cx).is_some() {
+        if !self.can_save(&self.add, cx) {
             return;
         }
-        let host = to_host(&destination, &label);
-        let save = self
-            .hosts
-            .update(cx, |h, cx| h.save(HostsChange::Add(host.clone()), cx));
+        let save = self.add.save(&self.hosts, cx);
         cx.spawn_in(window, async move |this, cx| {
-            if !save.await {
-                return;
-            }
+            let landed = save.await.is_ok();
             let _ = this.update_in(cx, |this, window, cx| {
-                for input in [&this.add.destination, &this.add.label] {
-                    input.update(cx, |i, cx| i.set_value("", window, cx));
+                this.add.settle(landed);
+                let typed_on = !this.add.is_saved(cx);
+                let Some(host) = this.add.saved.take() else {
+                    return cx.notify();
+                };
+                if !typed_on {
+                    for input in [&this.add.destination, &this.add.label] {
+                        input.update(cx, |i, cx| i.set_value("", window, cx));
+                    }
                 }
                 this.hosts.update(cx, |h, cx| h.test(host, cx).detach());
             });
         })
         .detach();
+        cx.notify();
     }
 
-    fn edit_problem(&self, cx: &App) -> Option<String> {
-        let (key, fields) = self.editing.as_ref()?;
-        let (destination, _) = fields.values(cx);
-        if destination.trim().is_empty() {
-            Some("SSH destination required.".into())
-        } else {
-            destination_problem(&destination, &self.file(cx).hosts, Some(key))
-        }
-    }
-
-    fn save_edit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if self.edit_problem(cx).is_some() {
-            return;
-        }
-        let Some((key, fields)) = &self.editing else {
+    fn save_edit(&mut self, cx: &mut Context<Self>) {
+        let can_save = self.editing.as_ref().is_some_and(|f| self.can_save(f, cx));
+        let Some(form) = self.editing.as_mut().filter(|_| can_save) else {
             return;
         };
-        let (destination, label) = fields.values(cx);
-        let change = HostsChange::Edit {
-            destination: key.clone(),
-            host: to_host(&destination, &label),
-        };
-        let save = self.hosts.update(cx, |h, cx| h.save(change, cx));
+        if form.is_saved(cx) {
+            self.editing = None;
+            return cx.notify();
+        }
+        let (id, save) = (form.id(), form.save(&self.hosts, cx));
         cx.spawn(async move |this, cx| {
-            if !save.await {
-                return;
-            }
+            let landed = save.await.is_ok();
             let _ = this.update(cx, |this, cx| {
-                this.editing = None;
+                let Some(form) = this.editing.as_mut().filter(|f| f.id() == id) else {
+                    return;
+                };
+                form.settle(landed);
+                if landed && form.is_saved(cx) {
+                    this.editing = None;
+                }
                 cx.notify();
             });
         })
@@ -233,10 +189,10 @@ impl ServersPage {
         let link = h.link(cx);
         let rows = server_rows(&h.file, link.as_ref(), &h.checks);
         json!({
-            "draft": self.add.values(cx).0,
-            "addError": self.add_problem(cx),
-            "editing": self.editing.as_ref().map(|(k, _)| k),
-            "editError": self.edit_problem(cx),
+            "draft": self.add.destination.read(cx).value(),
+            "addError": self.problem(&self.add, cx),
+            "editing": self.editing.as_ref().and_then(|f| f.saved.as_ref()).map(|h| &h.destination),
+            "editError": self.editing.as_ref().and_then(|f| self.problem(f, cx)),
             "rows": rows.iter().map(|r| json!({
                 "key": r.key,
                 "name": r.name,
@@ -395,7 +351,7 @@ impl ServersPage {
                         true,
                         Box::new(move |_, _, cx| {
                             let active = active.clone();
-                            hosts.update(cx, |h, cx| h.request_switch(active, None, cx))
+                            hosts.update(cx, |h, cx| h.request_switch(active, None, false, cx))
                         }),
                         cx,
                     )
@@ -466,19 +422,14 @@ impl ServersPage {
         .into_any_element()
     }
 
-    fn render_editor(&self, row: &ServerRow, cx: &mut Context<Self>) -> AnyElement {
+    fn render_editor(&self, form: &Form, is_default: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
-        let Some((_, fields)) = &self.editing else {
-            return div().into_any_element();
-        };
-        let problem = self.edit_problem(cx);
-        let saving = false;
+        let key = form.saved.as_ref().map_or("", |h| &h.destination);
+        let (problem, can_save) = (self.problem(form, cx), self.can_save(form, cx));
         let this = cx.entity();
-        let save = Box::new(
-            move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
-                this.update(cx, |this, cx| this.save_edit(window, cx))
-            },
-        );
+        let save = Box::new(move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.save_edit(cx))
+        });
         let this = cx.entity();
         let cancel = Box::new(move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
             this.update(cx, |this, cx| {
@@ -487,7 +438,7 @@ impl ServersPage {
             })
         });
         tracked(
-            SharedString::from(format!("server-editor:{}", row.key)),
+            SharedString::from(format!("server-editor:{key}")),
             div()
                 .relative()
                 .border_t_1()
@@ -505,9 +456,9 @@ impl ServersPage {
                         .child(tracked(
                             "server-edit-destination",
                             div().relative().flex_1().min_w_0().child(
-                                field(&fields.destination, true, problem.is_some(), cx)
+                                field(&form.destination, true, problem.is_some(), cx)
                                     .small()
-                                    .disabled(row.is_default),
+                                    .disabled(is_default),
                             ),
                         ))
                         .child(tracked(
@@ -516,12 +467,12 @@ impl ServersPage {
                                 .relative()
                                 .w(zpx(170.0))
                                 .flex_none()
-                                .child(Input::new(&fields.label).small()),
+                                .child(Input::new(&form.label).small()),
                         ))
                         .child(
                             Button::new("server-save", "Save", Variant::Primary)
                                 .small(true)
-                                .enabled(problem.is_none() && !saving)
+                                .enabled(can_save)
                                 .render(Some(save), cx),
                         )
                         .child(
@@ -535,7 +486,7 @@ impl ServersPage {
                         tracked("server-edit-error", text(Type::Ui, t.bad_ink, p).relative())
                     }),
                 )
-                .when(!row.is_default, |el| {
+                .when(!is_default, |el| {
                     el.child(text(
                         Type::Ui,
                         t.ink_dim,
@@ -563,9 +514,9 @@ impl Render for ServersPage {
         // Test all probes remote hosts; this machine alone has nothing for it to test.
         let any_remote = rows.iter().any(|r| r.host.is_some());
         let save_error = h.save_error.clone();
-        let add_problem = self.add_problem(cx);
+        let add_problem = self.problem(&self.add, cx);
         let add_invalid = add_problem.is_some();
-        let can_add = !self.add.values(cx).0.trim().is_empty() && add_problem.is_none();
+        let can_add = self.can_save(&self.add, cx);
         let add_card = card(cx)
             .child(
                 div()
@@ -627,15 +578,20 @@ impl Render for ServersPage {
                         tracked("servers-add-error", text(Type::Ui, t.bad_ink, p).relative())
                     })),
             );
+        let edits = |form: &&Form, row: &ServerRow| row.host.is_some() && form.is_for(&row.key);
+        let no_longer_listed = self
+            .editing
+            .as_ref()
+            .filter(|form| !rows.iter().any(|row| edits(form, row)))
+            .map(|form| self.render_editor(form, false, cx));
         let items: Vec<AnyElement> = rows
             .iter()
-            .map(|row| {
-                if self.editing.as_ref().is_some_and(|(k, _)| *k == row.key) && row.host.is_some() {
-                    self.render_editor(row, cx)
-                } else {
-                    self.render_item(row, cx)
-                }
-            })
+            .map(
+                |row| match self.editing.as_ref().filter(|form| edits(form, row)) {
+                    Some(form) => self.render_editor(form, row.is_default, cx),
+                    None => self.render_item(row, cx),
+                },
+            )
             .collect();
         let hosts = self.hosts.clone();
         let list_card = card(cx)
@@ -664,7 +620,8 @@ impl Render for ServersPage {
                         )
                     }),
             )
-            .children(items);
+            .children(items)
+            .children(no_longer_listed);
         tracked(
             "servers-page",
             div()
