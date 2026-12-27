@@ -373,6 +373,29 @@
       "guards": [
         {
           "evidence": {
+            "outcome": "ok",
+            "reported": "max"
+          },
+          "guard": "keys read seconds late still make the whole command, and the change applies",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "erased": 7,
+            "keys": 14,
+            "next": "ok",
+            "refusal": "pty_control_failed: the agent's input didn't take /effort, so nothing was sent; it may still hold part of it"
+          },
+          "guard": "a TUI that reads nothing gets no Enter, its late keys end in an empty input, and the next change applies",
+          "ok": true
+        }
+      ],
+      "step": "a change waits for a TUI slow to read, and a refused one cleans up after itself"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "busy": "pty_control_failed: claude didn't confirm the switch to Opus 5.5",
             "idle": "relaunch",
             "relaunchKeepsModeAndEffort": true,
@@ -408,6 +431,8 @@
               "/model",
               "/effort",
               "/model",
+              "/effort",
+              "/effort",
               "/model",
               "hold",
               "/model"

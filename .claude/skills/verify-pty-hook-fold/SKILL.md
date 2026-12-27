@@ -573,7 +573,7 @@ it ends the old PTY.
 | Model action | Code (at the sync commit) |
 |---|---|
 | `Deliver` | `report_signal` (mod.rs:646), or `hold_permission` (mod.rs:710) for a held `PermissionRequest`, which folds before it holds → `apply` (pty_agents.rs:1055): `signals` bumps, `startup_prompt` taken and `unprompt` (:1075, :1829), `fold` (:1869, arms :1932-2011, asks cleared off an ask :2013), holds settled (`permission_holds::settle`, :1103), `entry.turn` bumps on a turn's start (`fold_turn`, :1653, :1114), `publish` (:1390, `entry.ask` bumps on entering an ask) |
-| `SettleWake` | `settle` (:1458): stale on a newer signal or a state `settles` (:1861) rejects; idles on 2 s quiet with claude's input box (`ready`) or an embedded codex's composer (`codex_ready`) shown (`read_screen`, :1850), ends on a prompt on screen, gives up after 30 s of output; output under the input box while asking closes the ask (`close_ask`, :1819) and the settle goes on (`AnswerShown`). `note_input` (:1427) arms it only with a screen to read, so a codex over its app-server and opencode never settle on quiet (`Settles`) |
+| `SettleWake` | `settle` (:1458): stale on a newer signal or a state `settles` (:1861) rejects; idles on 2 s quiet with claude's input box (`ready`) or an embedded codex's composer (`codex_ready`) shown (`read_screen`, :1850), keeps waiting on a prompt on screen, gives up 30 s after the last input; output under the input box while asking closes the ask (`close_ask`, :1819) and the settle goes on (`AnswerShown`). `note_input` (:1427) arms it only with a screen to read, so a codex over its app-server and opencode never settle on quiet (`Settles`) |
 | `RequestSeen` | codex_remote.rs `receive` (:460) → `requested` (:589): an approval request for the thread it follows, kept with `ask_of`, and held for a spawner (`hold`, :605 → `hold_permission`, pty_agents.rs:825) while the agent asks |
 | `ResolvedLands` | `notified`'s `serverRequest/resolved` (codex_remote.rs:514) → `release_hold`, `approval_resolved(terminal_id, ask)` (pty_agents.rs:900) |
 | `RemoteHears` | `notified`'s `turn/completed` (codex_remote.rs:540): keeps the turn id it names (`turn.id`) and sleeps `TURN_HOOK_WAIT` (5 s); a turn that started before it heard (`passed`) leaves the timer stale |
@@ -662,6 +662,10 @@ folds it on its own connection.
   holds that since `OutputRing::advance` moves a reader only up to what the screen
   was fed (`fed`, terminal/mod.rs, #489); before, a settle could read the screen
   before its last flush and idle an ask without `Working` between.
+- `PtyAskFold` repaints at once: `Interrupt` and an answer show the input box in
+  the same step. A box that paints more than 2 s after the Esc, which a settle that
+  ended on the prompt missed for good, is `pty_ask_cancelled`'s slow-repaint step.
+  One more than 30 s late still leaves the ask open.
 - Out of `PtyAskFold` and `PtySessionRow`: hooks lost outright (a report that never reaches the server
   outside a restart; `remote_turn_ended` and the plugin's `hyprlayer.idle` are
   in `PtyAskFold` only for what they do when no hook is lost), the codex
